@@ -87,8 +87,8 @@ pub(crate) fn parse_stream_manifest(raw: &[u8], fallback_name: &str, family: Gam
     Ok(ParsedStream { bin_name, format, channels, substreams, interleave, segments })
 }
 
-/// A direct mod preparation owns its sound. Composed overlays omit the voice
-/// pairs for any stream they replace, retaining the others from the library.
+/// A direct mod preparation owns its sound. In a composed overlay each
+/// library voice index lists only the lines the selected stream kept.
 pub(crate) struct VoicePack {
     family: GameFamily,
     folder: String,

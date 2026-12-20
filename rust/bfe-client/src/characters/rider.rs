@@ -1,32 +1,85 @@
 //! The hull or turret owns the exposed seat transform and names its pilot pose.
 use super::Class;
 use crate::online::replicas::Replicas;
-use bfe_content_native::BattleContent;
+use bfe_content_native::{animation2::state::State, BattleContent};
 use bfe_presentation::rider_sources::Source;
 use three::Matrix4;
 
 pub(super) struct Seat<'a> {
     names: [&'a str; 2],
     nine: bool,
+    kind: Kind,
     pub source: Source,
 }
+#[derive(Clone, Copy)]
+enum Kind {
+    Pilot,
+    Passenger,
+    Turret,
+}
+
 impl Seat<'_> {
-    pub fn pose(&self, class: &Class) -> Option<(usize, f64)> {
-        let id = self
+    fn aim(&self, tick: u32, previous: &mut Option<(u32, f64)>) -> (f64, f64) {
+        use std::f64::consts::{FRAC_PI_4, PI, TAU};
+        let s = &self.source;
+        let normalize = |x: f64, [lo, hi]: [f64; 2]| {
+            if hi > lo { (2. * (x - lo) / (hi - lo) - 1.).clamp(-1., 1.) } else { 0. }
+        };
+        // Same pitch convention as the presentation gunner. A pilot turns
+        // with the hull, an exposed passenger with the seat's aim.
+        let (pitch, heading, rate) = match self.kind {
+            Kind::Pilot => (-s.pitch / 0.7, s.hull_yaw, s.hull_yaw_rate),
+            Kind::Turret => (-s.pitch / FRAC_PI_4, s.yaw, s.yaw_rate),
+            Kind::Passenger => (-normalize(s.pitch, s.pitch_limits), s.yaw, s.yaw_rate),
+        };
+        let old = previous.replace((tick, heading));
+        let turn = if let Some(arc) = s.yaw_limits.filter(|a| a[1] - a[0] < 1.5 * PI) {
+            let relative = s.yaw - s.hull_yaw;
+            let mut yaw = relative.sin().atan2(relative.cos());
+            if s.wrap && yaw < 0. {
+                yaw += TAU;
+            }
+            normalize(yaw, arc)
+        } else if s.turn_rate > 0. {
+            // Some snapshots carry angles only. Differentiate the shorter
+            // arc once per publication, never once per rendered frame.
+            let speed = if rate != 0. {
+                rate
+            } else if let Some((at, yaw)) = old.filter(|(at, _)| *at < tick) {
+                let delta = heading - yaw;
+                delta.sin().atan2(delta.cos()) * 60. / f64::from(tick - at)
+            } else {
+                0.
+            };
+            (speed / s.turn_rate).clamp(-1., 1.)
+        } else {
+            0.
+        };
+        (pitch.clamp(-1., 1.), turn)
+    }
+
+    pub fn pose(&self, class: &Class, state: &mut State, previous: &mut Option<(u32, f64)>) {
+        let Some(id) = self
             .names
             .iter()
             .filter(|s| !s.is_empty())
-            .find_map(|s| class.animation.named_clip(s))?;
+            .find_map(|s| class.animation.named_clip(s))
+        else {
+            return;
+        };
         let clip = &class.animation.clips[id];
-        // Nine-pose aim sheets have a seated neutral sample at their centre.
-        let time = if self.nine {
+        state.seat_clip = Some(id);
+        state.seat_time = if self.nine && clip.frames == 9 && !self.source.animal {
+            let (pitch, turn) = self.aim(state.tick, previous);
+            state.seat_pitch = pitch;
+            (4. + turn) / clip.fps
+        } else if self.nine {
             (clip.frames.saturating_sub(1) / 2) as f64 / clip.fps
         } else if clip.duration() > 0. {
             self.source.age.rem_euclid(clip.duration())
         } else {
             0.
         };
-        Some((id, time))
     }
 }
 pub(super) fn seat(
@@ -43,6 +96,7 @@ pub(super) fn seat(
         return source.shown.then_some(Seat {
             names: [clip, anim],
             nine,
+            kind: if index == 0 { Kind::Pilot } else { Kind::Passenger },
             source,
         });
     }
@@ -58,6 +112,7 @@ pub(super) fn seat(
     source.shown.then_some(Seat {
         names: [clip, ""],
         nine,
+        kind: Kind::Turret,
         source,
     })
 }
@@ -152,12 +207,16 @@ mod tests {
     }
 
     fn class(bank: &str, clip: &str) -> Class {
-        let mesh = json::parse(r#"{"bones":[{"name":"spine","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#).unwrap();
+        let mesh = json::parse(r#"{"bones":[
+            {"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"grip","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+        ],"parts":[]}"#).unwrap();
         let actor = build_actor(&mesh, &[]).unwrap();
         let frames = 9;
-        let samples: Vec<f32> = (0..frames).flat_map(|i| [0f32, 0., 0., 1., 0., i as f32 / 30., 0.]).collect();
+        // Nonlinear keys distinguish blending two rows from scrubbing across row boundaries.
+        let samples: Vec<f32> = (0..frames).flat_map(|i| [0f32, 0., 0., 1., 0., (i * i) as f32, 0.]).collect();
         let meta = json::parse(
-            &serde_json::json!({"fps":30,"banks":{bank:{"clips":[{"crc":zero_hash::crc_hex(clip),"flags":0,"offset":0,"frames":frames,"tracks":[zero_hash::crc_hex("spine")]}]}}}).to_string(),
+            &serde_json::json!({"fps":30,"banks":{bank:{"clips":[{"crc":zero_hash::crc_hex(clip),"flags":0,"offset":0,"frames":frames,"tracks":[zero_hash::crc_hex("grip")]}]}}}).to_string(),
         )
         .unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
@@ -166,6 +225,72 @@ mod tests {
         let animation = Character::bind("sitter", &def, &[bank.into()], &actor, &archive, &archive).unwrap();
         let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
         Class { side: String::new(), name: "sitter".into(), model: String::new(), animation, tables }
+    }
+
+    #[test]
+    fn the_gunner_blends_adjacent_sheet_columns_and_rows_in_the_seat_frame() {
+        use bfe_content_native::animation2::player::{Arena, Player};
+        let class = class("loam", "perch");
+        let mut arena = Arena::new(1, 2).unwrap();
+        let mut pose = arena.slot(0, 2);
+        let mut seat = Seat {
+            names: ["perch", ""], nine: true, kind: Kind::Passenger,
+            source: Source {
+                pitch_limits: [-1., 1.], yaw_limits: Some([-1., 1.]), hull_yaw: 0.3,
+                ..Default::default()
+            },
+        };
+        seat.source.frame.make_translation(5., 10., 15.);
+        let mut sample = |pitch, yaw| {
+            seat.source.pitch = pitch;
+            seat.source.yaw = yaw + seat.source.hull_yaw;
+            let mut state = State { tick: 1, seat: Some((1, 2, 1)), ..Default::default() };
+            seat.pose(&class, &mut state, &mut None);
+            let mut player = Player::default();
+            player.publish(&class, state, &mut pose);
+            player.place_on(&class, 1., seat.source.frame, &mut pose);
+            assert_eq!(&pose.world[0].elements[12..15], &[5., 10., 15.]);
+            pose.world[1].elements[13] - 10.
+        };
+        for (i, pitch) in [1., 0., -1.].into_iter().enumerate() {
+            for (j, yaw) in [-1., 0., 1.].into_iter().enumerate() {
+                let key = (i * 3 + j) as f64;
+                assert!((sample(pitch, yaw) - key * key).abs() < 1e-8);
+            }
+        }
+        assert!((sample(-0.5, 0.5) - (16. + 25. + 49. + 64.) / 4.).abs() < 1e-8);
+        assert!((sample(2., -2.) - 0.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn free_turns_follow_the_drum_or_pilot_hull_and_timed_rides_keep_their_clock() {
+        let mut seat = Seat {
+            names: ["perch", ""], nine: true, kind: Kind::Turret,
+            source: Source {
+                pitch: std::f64::consts::FRAC_PI_4, yaw_rate: -1., turn_rate: 2.,
+                ..Default::default()
+            },
+        };
+        assert_eq!(seat.aim(1, &mut None), (-1., -0.5));
+        seat.kind = Kind::Pilot;
+        seat.source.pitch = -0.7;
+        seat.source.hull_yaw = std::f64::consts::PI - 0.025;
+        let mut previous = None;
+        assert_eq!(seat.aim(1, &mut previous), (1., 0.));
+        seat.source.hull_yaw = -std::f64::consts::PI + 0.025;
+        assert!((seat.aim(4, &mut previous).1 - 0.5).abs() < 1e-9);
+        seat.kind = Kind::Passenger;
+        seat.source.wrap = true;
+        seat.source.yaw_limits = Some([2., 4.]);
+        seat.source.yaw = seat.source.hull_yaw + 3.5;
+        assert!((seat.aim(5, &mut previous).1 - 0.5).abs() < 1e-9);
+        seat.nine = false;
+        seat.source.age = 10. / 30.;
+        seat.source.animal = true;
+        let mut state = State::default();
+        seat.pose(&class("loam", "perch"), &mut state, &mut previous);
+        assert!((state.seat_time - 2. / 30.).abs() < 1e-9);
+        assert_eq!(state.seat_pitch, 0.);
     }
 
     #[test]

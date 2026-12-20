@@ -21,8 +21,7 @@ pub struct ActorBone {
     pub position: Vector3,
     pub quaternion: Quaternion,
     pub scale: Vector3,
-    /// matrixWorld after `body.bind(skeleton)` (identity for a bone the
-    /// body's tree does not reach).
+    /// matrixWorld after `body.bind(skeleton)`.
     pub world: Matrix4,
     /// skeleton.boneInverses[i].
     pub inverse: Matrix4,
@@ -102,7 +101,12 @@ pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
         for (i, slot) in local.iter_mut().enumerate() {
             *slot = local_v.get(i).map(|v| num(Some(v))).unwrap_or(f64::NAN);
         }
-        let (position, quaternion, scale) = Matrix4::from_array(&local).decompose();
+        let matrix = Matrix4::from_array(&local);
+        let determinant = matrix.determinant();
+        if !determinant.is_finite() || determinant == 0. {
+            return Err(format!("bone {}: invalid bind matrix", bones.len()));
+        }
+        let (position, quaternion, scale) = matrix.decompose();
         bones.push(ActorBone {
             name: desc.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
             parent: num(desc.get("parent")),
@@ -114,31 +118,13 @@ pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
             inverse: Matrix4::identity(),
         });
     }
-    // The tree: bones[parent].add(bones[i]) in order, then body.add(bones[0])
-    // (add takes a child from its old parent first). Node n = bones.len() is
-    // the body.
-    let n = bones.len();
-    let body = n;
-    let mut parent_of: Vec<Option<usize>> = vec![None; n + 1];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
-    let add = |parent: usize, child: usize, parent_of: &mut Vec<Option<usize>>, children: &mut Vec<Vec<usize>>| {
-        if let Some(old) = parent_of[child] {
-            children[old].retain(|&c| c != child);
-        }
-        parent_of[child] = Some(parent);
-        children[parent].push(child);
-    };
-    for (i, bone) in bones.iter().enumerate().take(n) {
-        let parent = bone.parent;
-        if parent >= 0.0 {
-            if parent.fract() != 0.0 || parent as usize >= n {
-                return Err(format!("bone {i}: parent {parent} is not a bone"));
-            }
-            add(parent as usize, i, &mut parent_of, &mut children);
-        }
-    }
-    if n > 0 {
-        add(body, 0, &mut parent_of, &mut children);
+    // Palette order need not be tree order. Bind the same validated parent
+    // links that the pose evaluates, including roots listed after children.
+    let body = bones.len();
+    let mut children = vec![Vec::new(); body + 1];
+    for (i, bone) in bones.iter().enumerate() {
+        let parent = if bone.parent >= 0. { bone.parent as usize } else { body };
+        children[parent].push(i);
     }
     // body.updateMatrixWorld(true): the body's matrix (identity pose) under
     // the root's matrixWorld (never updated: identity), then down the tree.
@@ -154,8 +140,11 @@ pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
             stack.push((c, world));
         }
     }
-    for b in &mut bones {
+    for (i, b) in bones.iter_mut().enumerate() {
         b.inverse = b.world.inverted();
+        if b.inverse.elements[15] == 0. || !b.inverse.elements.iter().all(|v| v.is_finite()) {
+            return Err(format!("bone {i}: invalid inverse bind matrix"));
+        }
     }
     // The packed geometry.
     let parts = def.get("parts").and_then(Value::as_array).ok_or("actor has no parts")?;
@@ -200,4 +189,36 @@ pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
     }
     let attach = def.get("attach").and_then(Value::as_str).map(str::to_string);
     Ok(Actor { def: def.clone(), bones, bind_matrix: body_world, positions, skin_index, attach })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_walks_every_root_including_forward_references() {
+        let def = crate::json::parse(r#"{"parts":[],"bones":[
+            {"name":"child","parent":2,"local":[1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1]},
+            {"name":"other","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,3,1]},
+            {"name":"root","parent":-1,"local":[0,1,0,0,-1,0,0,0,0,0,1,0,0,1,0,1]}
+        ]}"#).unwrap();
+        let actor = build_actor(&def, &[]).unwrap();
+        for (bone, expected) in actor.bones.iter().zip([[0., 3., 0.], [0., 0., 3.], [0., 1., 0.]]) {
+            for (actual, value) in bone.world.elements[12..15].iter().zip(expected) {
+                assert!((actual - value).abs() < 1e-12);
+            }
+            let bind = Matrix4::multiply_matrices(&bone.world, &bone.inverse);
+            for (actual, value) in bind.elements.iter().zip(Matrix4::identity().elements) {
+                assert!((actual - value).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_a_collapsed_bind_axis_before_decomposition() {
+        let def = crate::json::parse(r#"{"parts":[],"bones":[
+            {"name":"root","parent":-1,"local":[1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,1]}
+        ]}"#).unwrap();
+        assert!(build_actor(&def, &[]).unwrap_err().contains("bind matrix"));
+    }
 }

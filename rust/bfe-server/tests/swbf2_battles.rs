@@ -480,6 +480,61 @@ fn a_hosted_battle_of_every_mode_runs_its_mission() {
     }
 }
 
+#[test]
+fn explicit_rotation_and_direct_host_require_an_online_prepared_chain() {
+    use bfe_family::GameFamily;
+    use bfe_server::config::{check_content, library_rotation};
+    use serde_json::json;
+    let root = temp_dir("mission-availability");
+    let game = GameFamily::Swbf2.content_dir(&root);
+    common::invented_mission_in_mode(&game, "cw", "ctf");
+    fs::write(game.join(bfe_content::layout::SWBF2_MARKER_FILE), bfe_content::layout::SWBF2_MARKER_BODY).unwrap();
+    let data = root.to_string_lossy();
+    let id = "swbf2/yard:cw:ctf";
+    let query = "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=ctf";
+    let catalog = |online: bool| {
+        fs::write(game.join("missions.json"), json!({"missions": [
+            {"id": id, "map": "yard", "era": "cw", "mode": "ctf",
+             "script": "belfry_cw", "prepared": true, "online": online}
+        ]}).to_string()).unwrap();
+    };
+    let check = || check_content(&data, &[id.into()], "off", OPEN);
+    let host = || NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN);
+    catalog(false);
+    assert!(library_rotation(&data).is_empty());
+    assert!(check().unwrap_err().contains("multiplayer"));
+    assert!(host().err().unwrap().contains("multiplayer"));
+    let selection = bfe_sim::world::admit::mission::MissionSelection {
+        family: GameFamily::Swbf2, map: "yard".into(), mode: "ctf".into(), era: "cw".into(), seed: 1,
+    };
+    let options = bfe_sim::world::admit::Options {
+        family: selection.family, map: selection.map.clone(), mode: selection.mode.clone(),
+        side: "rep".into(), seed: selection.seed, ..Default::default()
+    };
+    let developer = || NativeWorldHost::developer_mission(&game, &options, &selection, Default::default(), 1);
+    assert!(developer().err().unwrap().contains("multiplayer"));
+    catalog(true);
+    assert_eq!(library_rotation(&data), [id]);
+    check().unwrap();
+    host().unwrap();
+    let manifest = game.join("maps/yard/scripts/cw-ctf.json");
+    let mut broken: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    broken["scripts"][0]["error"] = json!("entry missing");
+    fs::write(&manifest, broken.to_string()).unwrap();
+    assert!(check().unwrap_err().contains("entry missing"));
+    assert!(host().err().unwrap().contains("entry missing"));
+    fs::write(&manifest, "{").unwrap();
+    assert!(check().unwrap_err().contains("invalid mission manifest"));
+    assert!(host().err().unwrap().contains("invalid mission manifest"));
+    fs::remove_file(manifest).unwrap();
+    assert!(check().unwrap_err().contains("missing mission manifest"));
+    assert!(host().is_err());
+    fs::remove_file(game.join("missions.json")).unwrap();
+    assert!(check().is_err());
+    assert!(host().is_err(), "a lost manifest must not turn a mission into an unscripted match");
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A scripted 2005 battle (a mode the script host runs) is admitted through
 /// the server's own loader from the content its digest covers, runs its
 /// mission to the mission's own end, and restarts as the same battle: the same

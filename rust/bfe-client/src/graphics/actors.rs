@@ -173,6 +173,7 @@ pub(crate) struct Actors {
     pub(super) draws: Vec<Draw>,
     pub(super) order: order::Publication,
     pub(super) arms_scale: f64,
+    pub(crate) cockpit: bool,
     /// The Short scenery setting leaves live actors on the normal near band.
     pub(crate) fade: Option<[f64; 2]>,
     pub(crate) ship_projection: Option<[f64; 2]>,
@@ -385,6 +386,7 @@ impl Actors {
         self.draws.clear();
         self.order.clear();
         self.arms_scale = 1.;
+        self.cockpit = false;
     }
 
     /// The first-person producer reuses bone and record offset zero. Append
@@ -422,7 +424,7 @@ impl Actors {
         };
         let culling = pose::Culling::new(
             input,
-            first_person.then_some(self.arms_scale),
+            (first_person && !self.cockpit).then_some(self.arms_scale),
             self.eyes.as_ref(),
             self.fade,
         );
@@ -522,15 +524,23 @@ impl Actors {
                 pass
             };
             let masked = blend == Blend::Cutout || flags & 4 != 0;
+            let detail = (row[draw::REC_DETAIL] as u32)
+                .checked_sub(1)
+                .and_then(|id| catalog.images.get(&id).copied());
             let bump = (row[draw::REC_BUMP] as u32)
                 .checked_sub(1)
                 .and_then(|id| catalog.images.get(&id).copied());
             let mut lighting = source.surface.lighting;
             let finish = if source.surface.highlights {
+                let environment = (row[draw::REC_ENVIRONMENT] as u32)
+                    .checked_sub(2)
+                    .and_then(|id| catalog.images.get(&id).copied());
                 map::Finish::actor(std::array::from_fn(|i| row[draw::REC_SPECULAR + i]))
+                    .reflection(environment, row[draw::REC_CONSTANT_GLOSS] > 0.5)
             } else {
                 map::Finish::default()
-            }.actor_points(!source.surface.no_points, lighting == map::Lighting::Baked);
+            }.actor_points(!source.surface.no_points, lighting == map::Lighting::Baked)
+                .actor_uv(row, detail);
             if lighting == map::Lighting::Lit && row[draw::REC_RECEIVE_SHADOW] <= 0.5 {
                 lighting = map::Lighting::LitWithoutShadow;
             }

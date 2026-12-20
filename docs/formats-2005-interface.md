@@ -89,6 +89,14 @@ the encoded top mip before decoding it, and only expands referenced
 pictures. The prepared manifest is limited to 4 MiB; a map can name up
 to 256 pictures, a group 512 tips, and a bar 64 LEDs.
 
+For a local 2005 mission the client reads the entry point from the prepared
+script manifest. Pictures and tips prefer that entry, then the world, then
+the shared fallback. A localized campaign title takes priority over the
+world title. The world's clock still controls the transition, including the
+Space Yavin correction. A network load keeps the world selection. An add-on
+can supply pictures under its own `load/` directory by script, map and mode,
+map alone, or local `common`. These pictures stay local to its missions.
+
 ## The HUD definitions (`hud_` in `ingame.lvl`)
 
 Five chunks: `hudtransforms` and one per split-screen player count
@@ -161,6 +169,22 @@ localization ID. Preparation publishes the catalog after all referenced files.
 
 
 ### Battle presentation catalog
+
+The 2005 importer applies top-level and companion localization patches to
+the game's text. Add-on core archives can contain a whole inherited language
+table, so they contribute only missing, nonblank keys in installation order.
+Split worlds retain the original title key. The HUD substitutes the player's
+current bindings in translated PC hints and supplies missing key labels when
+a template omits its fields. Gamepad hints use their own captions.
+
+The Automatic layout option picks the closest available aspect ratio with
+both a one-player tree and a transform tree when the battle starts. Explicit
+layout choices stay fixed. A layout using `_rema` fonts selects a prepared
+companion atlas from `common/hud/fonts/`. BFE uses the 4K tier from 2160
+pixels of viewport height, 2K from 1440, and the default below that. Missing
+tiers fall back to a smaller tier and then the library fonts. Resizing keeps
+the selected metrics for that battle. The original layout and shell use
+library fonts.
 
 `zero_battle_ui2.write_battle_interface` publishes `common/hud/presentation.json` after its referenced files. It maps definition names and texture names to archive-qualified files, mesh names to their projected icons, and installed languages to complete localization tables indexed by eight hexadecimal digits. A language table can list a key twice, the computer wording first and a game pad's wording (with button names) after it; the computer game shows the computer wording, and so do the tables the 2005 preparation writes, here and in `common/common.json`'s `strings` (`languageTables` 3 in the catalog; a catalog without it has its shared preparation step made again). The 2004 tools keep the later wording, as before. Small HUD meshes retain their outline, diffuse art and vertex alpha when projected onto transparent equipment and marker images. `bounds` gives, for each projected icon, the model's extent on the two axes the picture shows, in model units, as left, bottom, right and top (the picture's vertical axis points up and keeps a one pixel margin). The per-map HUD catalogs (`maps/<map>/hud/catalog.json`) carry the same `bounds` for the class and weapon models they project. They also publish every texture of the map's archives that no model draws and the world does not take: the art a battle's scripts name at run time, such as Space Assault's ship, shield and critical-system pictures (generation 11). The catalog belongs inside the prepared 2005 content root.
 

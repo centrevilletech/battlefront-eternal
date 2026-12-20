@@ -197,6 +197,16 @@ class InventoryTests(unittest.TestCase):
             index.unlink()
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
+    def test_remaster_generation_refreshes_all_related_products_together(self):
+        from zero_mission2 import still_done, REMASTER_VERSION
+        keep = ["audio:voice", "movies:shell", "reticles:hud"]
+        done = keep + ["map:alpha", "common", "side:rep", "effects:alpha", "water:alpha",
+                       "energy:alpha", "pieces:rep", "attached:alpha", "haze:alpha"]
+        for previous in (13, 19, 20):
+            self.assertEqual(still_done(done, previous), keep)
+        self.assertEqual(still_done(done, REMASTER_VERSION), done)
+
+    @mock.patch("zero_mission2.PREPARED_VERSION", 20)
     def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
         from zero_mission2 import (COLLISION_LISTS_VERSION, CYLINDERS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION,
                                    MOD_MISSIONS_VERSION, OWN_SOUND_VERSION, PREPARED_VERSION, still_done)

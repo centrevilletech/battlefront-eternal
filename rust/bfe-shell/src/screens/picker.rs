@@ -30,6 +30,7 @@ pub struct PickMap {
     pub id: String,
     /// The list's name (`"MOS EISLEY"`, `"NABOO: THEED"`).
     pub name: String,
+    pub label_color: Option<[u8; 3]>,
     /// The description box's title (`"Tatooine: Mos Eisley"`) and line.
     pub title: String,
     pub line: String,
@@ -76,12 +77,23 @@ fn era_label(era: &str) -> String {
 /// and era it has prepared, playable unless the preparation's mission list
 /// says it does not play yet).
 pub fn maps_of(data: &ShellData, family: GameFamily) -> Vec<PickMap> {
+    picker_maps(data, family, false)
+}
+
+pub fn host_maps_of(data: &ShellData, family: GameFamily) -> Vec<PickMap> {
+    picker_maps(data, family, true)
+}
+
+fn picker_maps(data: &ShellData, family: GameFamily, hosted: bool) -> Vec<PickMap> {
     data.maps
         .iter()
         .filter(|m| m.family == family && m.extracted != Some(false))
         .filter_map(|m| match family {
             GameFamily::Swbf1 => swbf1_map(m),
-            GameFamily::Swbf2 => Some(swbf2_map(data, m)),
+            GameFamily::Swbf2 => {
+                let map = swbf2_map(data, m, hosted);
+                (!map.modes.is_empty()).then_some(map)
+            }
         })
         .map(|mut map| {
             map.picture = data.map_pictures.get(&format!("{}/{}", family.as_str(), map.id)).cloned();
@@ -110,6 +122,7 @@ fn swbf1_map(map: &ShellMap) -> Option<PickMap> {
         family: GameFamily::Swbf1,
         id: map.id.clone(),
         name: map.name.to_uppercase(),
+        label_color: None,
         title: map.name.clone(),
         line: swbf1_line(&eras),
         eras: eras.iter().map(|e| (e.clone(), era_label(e))).collect(),
@@ -124,20 +137,29 @@ fn swbf1_map(map: &ShellMap) -> Option<PickMap> {
     })
 }
 
-fn swbf2_map(data: &ShellData, map: &ShellMap) -> PickMap {
+fn swbf2_map(data: &ShellData, map: &ShellMap, hosted: bool) -> PickMap {
+    let available = if hosted { &data.later_online } else { &data.later_playable };
     let mut modes: Vec<PickMode> = Vec::new();
     let mut eras = Vec::new();
     for (era, info) in &map.eras {
         eras.push((era.clone(), info.label.clone().unwrap_or_else(|| era_label(era))));
         for mode in &info.modes {
             let id = format!("swbf2/{}:{era}:{}", map.id, mode.code);
-            let plays = data.later_playable.as_ref().map_or_else(
-                || !bfe_family::swbf2::mission_on_hold(&id), |set| set.contains(&id),
+            let plays = available.as_ref().map_or_else(
+                || (!hosted || data.later_playable.is_none()) && !bfe_family::swbf2::mission_on_hold(&id),
+                |set| set.contains(&id),
             );
+            // Unavailable local missions can remain grey. Never offer an
+            // offline battle for hosting, or an online-only one locally.
+            if !plays && (hosted || data.later_online.as_ref().is_some_and(|set| set.contains(&id))) {
+                continue;
+            }
             let at = match modes.iter().position(|m| m.code == mode.code) {
                 Some(at) => at,
                 None => {
-                    let help = data.later_texts.modes.get(&mode.code).map(|(_, line)| line.clone()).unwrap_or_default();
+                    let help = data.later_texts.mission_help.get(&id)
+                        .or_else(|| data.later_texts.modes.get(&mode.code).map(|(_, line)| line))
+                        .cloned().unwrap_or_default();
                     modes.push(PickMode {
                         code: mode.code.clone(),
                         label: super::host::swbf2_mode_name(&mode.code, Some(&mode.label)),
@@ -154,6 +176,7 @@ fn swbf2_map(data: &ShellData, map: &ShellMap) -> PickMap {
             }
         }
     }
+    eras.retain(|(era, _)| modes.iter().any(|mode| mode.eras.contains(era)));
     // The game's own order of its modes, followed by extended patch/mod modes.
     modes.sort_by(|a, b| {
         let rank = |code: &str| match code {
@@ -173,7 +196,24 @@ fn swbf2_map(data: &ShellData, map: &ShellMap) -> PickMap {
     if title.trim().is_empty() {
         title = map.name.clone();
     }
-    PickMap { family: GameFamily::Swbf2, id: map.id.clone(), name: map.name.to_uppercase(), title, line, eras, modes, picture: None }
+    // v1.3 clears authored channels with custom colours off. The isModLevel
+    // orange fallback applies to each missing channel in either menu.
+    let label_color = data.later_texts.map_colors.get(&map.id)
+        .and_then(|colors| if hosted { colors.hosted } else { colors.instant })
+        .map(|color| {
+            let mut rgb = if color.mod_level { [255, 128, 0] } else { [255; 3] };
+            if data.later_texts.custom_map_color {
+                for (channel, value) in rgb.iter_mut().zip(color.rgb) {
+                    *channel = value.unwrap_or(*channel);
+                }
+            }
+            rgb
+        });
+    PickMap {
+        family: GameFamily::Swbf2, id: map.id.clone(), name: map.name.to_uppercase(),
+        label_color,
+        title, line, eras, modes, picture: None,
+    }
 }
 
 /// What the picker shows and which ticks each map keeps.
@@ -362,6 +402,51 @@ mod tests {
         data.later_texts.maps.insert("dune7".into(), ("Sand: Dune Seven".into(), "A dry place.".into()));
         data.later_texts.modes.insert("ctf".into(), ("Flags".into(), "Carry the flag home.".into()));
         data
+    }
+
+    #[test]
+    fn an_addon_can_describe_the_same_mode_differently_on_each_map() {
+        let mut data = data(None);
+        let maps = [later("bay", &[("cw", "con")]), later("hill", &[("cw", "con")])];
+        data.later_texts.modes.insert("con".into(), ("Conquête".into(), "Défendre".into()));
+        data.later_texts.mission_help.insert("swbf2/bay:cw:con".into(), "Défendre le port".into());
+        data.later_texts.mission_help.insert("swbf2/hill:cw:con".into(), "Tenir la crête".into());
+        assert_eq!(swbf2_map(&data, &maps[0], false).modes[0].help, "Défendre le port");
+        assert_eq!(swbf2_map(&data, &maps[1], false).modes[0].help, "Tenir la crête");
+    }
+
+    #[test]
+    fn host_and_instant_action_only_add_their_own_missions() {
+        let mut data = data(Some(&["swbf2/dune7:cw:con", "swbf2/void3:cw:ass"]));
+        assert!(host_maps_of(&data, GameFamily::Swbf2).is_empty(), "an IA catalog cannot authorize hosting");
+        data.later_online = Some(["swbf2/dune7:gcw:ctf".into()].into());
+        let local = maps_of(&data, GameFamily::Swbf2);
+        assert_eq!(local.len(), 2);
+        assert_eq!(local[0].modes.len(), 1);
+        assert!(local[0].plays("cw", "con"));
+        let hosted = host_maps_of(&data, GameFamily::Swbf2);
+        assert_eq!(hosted.len(), 1);
+        assert_eq!(hosted[0].modes.len(), 1);
+        assert_eq!(hosted[0].eras.len(), 1);
+        assert!(hosted[0].plays("gcw", "ctf"));
+        assert!(!hosted[0].plays("cw", "con"));
+    }
+
+    #[test]
+    fn split_world_missions_with_the_same_title_keep_their_map_ids() {
+        let campaign = "swbf2/spa2:cw:c";
+        let assault = "swbf2/spa2c:cw:ass";
+        let mut data = data(Some(&[campaign, assault]));
+        data.later_online = Some([assault.into()].into());
+        data.maps = vec![later("spa2", &[("cw", "c")]), later("spa2c", &[("cw", "ass")])];
+        for map in &mut data.maps {
+            map.name = "Space Coruscant".into();
+        }
+        let state = PickerState { family: GameFamily::Swbf2, all: true, ..PickerState::default() };
+        let ids = |maps: Vec<PickMap>| state.battles(&maps).iter()
+            .map(PlaylistEntry::format_prefixed).collect::<Vec<_>>();
+        assert_eq!(ids(maps_of(&data, GameFamily::Swbf2)), [campaign, assault]);
+        assert_eq!(ids(host_maps_of(&data, GameFamily::Swbf2)), [assault]);
     }
 
     #[test]

@@ -1408,11 +1408,21 @@ mod reachability_tests {
         assert_eq!(ticket["endpoint"], "1.1.1.1:31143");
         assert_eq!(ticket["nonce"], nonce);
         let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        probe.set_nonblocking(true).unwrap();
         probe.send_to(ticket["query"].as_str().unwrap().as_bytes(), &addr).unwrap();
-        server.udp.as_ref().unwrap().lock().unwrap().poll(|_| false);
         let mut buf = [0;64];
-        let (len, _) = probe.recv_from(&mut buf).unwrap();
+        // The test drives both ends. Keep polling for the one query while waiting for its reply.
+        let sent = Instant::now();
+        let len = loop {
+            server.udp.as_ref().unwrap().lock().unwrap().poll(|_| false);
+            match probe.recv_from(&mut buf) {
+                Ok((len, _)) => break len,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && sent.elapsed() < Duration::from_secs(1) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("lobby ping reply: {e}"),
+            }
+        };
         assert_eq!(&buf[..len], ticket["reply"].as_str().unwrap().as_bytes());
         assert!(server.offers.lock().unwrap().is_empty());
         assert_eq!(server.reachability()["tunnelSessions"], 0);

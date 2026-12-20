@@ -697,6 +697,38 @@ WRITTEN_STREAMS = {}
 STREAM_FILES = {}
 
 
+def _resolve_aliases(items, label):
+    """Resolve a data-bearing container only. External lists request their
+    original IDs from common.bnk, even when they carry placeholder aliases."""
+    by_id = {}
+    for item in items:
+        if item.get("alias") != item["id"] or item["id"] not in by_id:
+            by_id[item["id"]] = item
+    resolved = {}
+    for sid, request in by_id.items():
+        seen = set()
+        key = sid
+        while key not in resolved and key in by_id and "alias" in by_id[key] and key not in seen:
+            seen.add(key)
+            key = by_id[key]["alias"]
+        target = resolved.get(key, by_id.get(key))
+        if not target or "offset" not in target:
+            if key not in resolved:
+                reason = "cycle" if key in seen else "missing target"
+                print(f"  audio {label}: alias {hexname(sid)} {reason} at {hexname(key)}", flush=True)
+            target = None
+        for alias in seen:
+            resolved[alias] = target
+        resolved[sid] = target
+        if target is not None:
+            yield request, target
+
+
+def _stream_segments(stream, name):
+    return {hexname(item["id"]): [target["offset"], target["size"], target["frames"], item["rate"]]
+            for item, target in _resolve_aliases(stream["items"], name)}
+
+
 def write_stream(data, stream, out_dir, name):
     """Publish a stream's original encoded bytes and its own segment offsets."""
     head = stream["head"]
@@ -711,7 +743,7 @@ def write_stream(data, stream, out_dir, name):
         "channels": head.get("NumChannels", 1),
         "substreams": head.get("NumSubstreams", 1),
         "substreamInterleave": head.get("SubstreamInterleave", 0),
-        "segments": {hexname(s["id"]): [s["offset"], s["size"], s["frames"], s["rate"]] for s in stream["items"] if "offset" in s},
+        "segments": _stream_segments(stream, name),
     }
     temporary = out_dir / f"{name}.json.{os.getpid()}.part"
     write_text_lf(temporary, json.dumps(index))
@@ -798,7 +830,34 @@ def _merge_config_objects(base_objects, extra_objects):
 def _sample_sources(bank, data):
     """A repeated sample can alias its own ID. Only the original record
     points at bytes, so a self-alias must not replace it in the index."""
-    return {item["id"]: (bank, item, data) for item in bank["items"] if item.get("alias") != item["id"]}
+    label = hexname(bank.get("head", {}).get("Name", 0))
+    return {item["id"]: (bank, {**item, "offset": target["offset"], "size": target.get("size", 0)}, data)
+            for item, target in _resolve_aliases(bank["items"], label)}
+
+
+def _pack_samples(wanted, by_id):
+    pcm = bytearray()
+    samples = {}
+    offsets = {}
+    missing = 0
+    for sid in dict.fromkeys(wanted):
+        found = by_id.get(sid)
+        if not found:
+            missing += 1
+            continue
+        bank, item, source = found
+        start = bank["data"][0] + item["offset"]
+        end = start + item["size"]
+        if end > bank["data"][1]:
+            missing += 1
+            continue
+        span = (id(source), start, end)
+        if span not in offsets:
+            offsets[span] = len(pcm)
+            pcm += source[start:end]
+            pcm += bytes(-len(pcm) % 4)
+        samples[hexname(sid)] = [offsets[span], item["size"] // 2, item["rate"]]
+    return pcm, samples, missing
 
 
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
@@ -881,35 +940,12 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
             if bank["data"]:
                 by_id.update(_sample_sources(bank, bdata))
     for bank in core_banks:
-        for item in bank["items"]:
-            by_id.setdefault(item["id"], (bank, item, core_data))
+        if bank["data"]:
+            for sid, source in _sample_sources(bank, core_data).items():
+                by_id.setdefault(sid, source)
     wanted = [item["id"] for _, _, blevel, _ in resolved_levels for bank in blevel["banks"] for item in bank["items"]]
     wanted += [item["id"] for bank in core_banks for item in bank["items"]]
-    pcm = bytearray()
-    samples = {}
-    missing = 0
-    for sid in wanted:
-        if hexname(sid) in samples:
-            continue
-        found = by_id.get(sid)
-        if not found:
-            missing += 1
-            continue
-        bank, item, source = found
-        if "alias" in item:
-            target = by_id.get(item["alias"])
-            if not target or "offset" not in target[1]:
-                missing += 1
-                continue
-            bank, item_data, source = target
-        else:
-            item_data = item
-        start = bank["data"][0] + item_data["offset"]
-        raw = source[start:start + item_data["size"]]
-        samples[hexname(sid)] = [len(pcm), len(raw) // 2, item["rate"]]
-        pcm += raw
-        if len(pcm) % 4:
-            pcm += b"\x00" * (4 - len(pcm) % 4)
+    pcm, samples, missing = _pack_samples(wanted, by_id)
 
     # Names for the hashes, where any text the battle holds spells them.
     known = {int(o["Name"], 16) for o in objects if isinstance(o.get("Name"), str)}

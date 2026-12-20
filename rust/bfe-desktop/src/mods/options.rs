@@ -60,8 +60,7 @@ pub fn is_idle_option_backup(rel: &str) -> bool {
 /// `source/` or inside a wrapped mod folder). Automatic detection of 2005-only
 /// layouts (audio backup pairs, HUD aspect packs, Shader Patch preset files,
 /// `load_save` battle toggles, `user_script_9.lvl` and skin flags) runs only for
-/// `GameFamily::Swbf2`, and never invents revert toggles for mods that neither
-/// ship backup pairs nor declare options.
+/// `GameFamily::Swbf2`. Audio reverts require backup pairs or a recognized package.
 pub fn detect_mod_options(source_dir: &Path, family: GameFamily) -> Result<Vec<ModOptionGroup>, String> {
     if !source_dir.is_dir() {
         return Ok(Vec::new());
@@ -123,15 +122,19 @@ pub fn detect_mod_options(source_dir: &Path, family: GameFamily) -> Result<Vec<M
         return Ok(Vec::new());
     }
 
-    let has_audio_configurator = all_files.keys().any(|lower| {
+    // Manual installs may leave the configurator out. Require the complete
+    // sound pack layout before offering the library as a substitute.
+    let audio_pack = ["common.bnk", "gal.lvl", "global.lvl", "hot.lvl", "myg.lvl", "pol.lvl", "tat.lvl"]
+        .iter().all(|name| lvl_pc_files.contains_key(&format!("sound/{name}")));
+    let stock_audio = audio_pack || all_files.keys().any(|lower| {
         lower.starts_with("bf2rconfigurator/") || lower.contains("/bf2rconfigurator/")
     });
 
     let mut groups = Vec::new();
-    if let Some(group) = detect_sound_effects(&lvl_pc_files, has_audio_configurator) {
+    if let Some(group) = detect_sound_effects(&lvl_pc_files, stock_audio) {
         groups.push(group);
     }
-    if let Some(group) = detect_voice_over(&lvl_pc_files, has_audio_configurator) {
+    if let Some(group) = detect_voice_over(&lvl_pc_files, stock_audio) {
         groups.push(group);
     }
     if let Some(group) = detect_hud_layout(&all_files) {
@@ -147,7 +150,9 @@ pub fn detect_mod_options(source_dir: &Path, family: GameFamily) -> Result<Vec<M
     } else {
         false
     };
-    groups.extend(detect_skinchanger_options(source_dir, &lvl_pc_files, has_script9));
+    if has_script9 || !lvl_pc_files.contains_key("user_script_9-disable.lvl") {
+        groups.extend(detect_skinchanger_options(source_dir, &lvl_pc_files, has_script9));
+    }
 
     Ok(groups)
 }
@@ -191,7 +196,7 @@ fn choice(
 
 fn detect_sound_effects(
     lvl_pc_files: &BTreeMap<String, String>,
-    has_audio_configurator: bool,
+    stock_audio: bool,
 ) -> Option<ModOptionGroup> {
     if !lvl_pc_files.contains_key("sound/common.bnk") {
         return None;
@@ -264,7 +269,7 @@ fn detect_sound_effects(
             ],
         });
     }
-    if !has_audio_configurator {
+    if !stock_audio {
         return None;
     }
     // Companion configurator package without bundled stock copies: revert via the base library.
@@ -301,7 +306,7 @@ fn detect_sound_effects(
 
 fn detect_voice_over(
     lvl_pc_files: &BTreeMap<String, String>,
-    has_audio_configurator: bool,
+    stock_audio: bool,
 ) -> Option<ModOptionGroup> {
     let stems = ["gal", "global", "myg"];
     let mut og_pairs = Vec::new();
@@ -335,9 +340,9 @@ fn detect_voice_over(
             .collect();
         return Some(ModOptionGroup {
             id: "clone-voice-over".into(),
-            label: "Clone voice-over".into(),
+            label: "Battle voice-over".into(),
             section: "Audio".into(),
-            description: "Switch between the mod's clone voice-over lines and the original 2005 voices.".into(),
+            description: "Choose battle voices across factions. Mod recordings override translated lines. Music stays unchanged.".into(),
             scope: ModOptionScope::PlayerChoice,
             requires_option: None,
             default: "mod-pack".into(),
@@ -345,13 +350,13 @@ fn detect_voice_over(
                 choice(
                     "mod-pack",
                     "Mod pack",
-                    "Use the mod's alternate clone voice-over lines.",
+                    "Use the mod's alternate battle voices.",
                     keep_files,
                 ),
                 choice(
                     "original",
                     "Original 2005",
-                    "Use the original 2005 clone voice-over lines.",
+                    "Use the original 2005 voices and available translations.",
                     orig_files,
                 ),
             ],
@@ -374,9 +379,9 @@ fn detect_voice_over(
             .collect();
         return Some(ModOptionGroup {
             id: "clone-voice-over".into(),
-            label: "Clone voice-over".into(),
+            label: "Battle voice-over".into(),
             section: "Audio".into(),
-            description: "Switch between the mod's clone voice-over lines and the original 2005 voices.".into(),
+            description: "Choose battle voices across factions. Mod recordings override translated lines. Music stays unchanged.".into(),
             scope: ModOptionScope::PlayerChoice,
             requires_option: None,
             default: "original".into(),
@@ -384,13 +389,13 @@ fn detect_voice_over(
                 choice(
                     "original",
                     "Original 2005",
-                    "Use the original 2005 clone voice-over lines.",
+                    "Use the original 2005 voices and available translations.",
                     keep_files,
                 ),
                 choice(
                     "mod-pack",
                     "Mod pack",
-                    "Use the mod's alternate clone voice-over lines.",
+                    "Use the mod's alternate battle voices.",
                     alt_files,
                 ),
             ],
@@ -398,7 +403,7 @@ fn detect_voice_over(
     }
     // Companion configurator package replacing all three voice-over archives without bundled
     // stock copies: "Original 2005" reverts them directly via the base library.
-    if !has_audio_configurator
+    if !stock_audio
         || !stems
             .iter()
             .all(|stem| lvl_pc_files.contains_key(&format!("sound/{stem}.lvl")))
@@ -425,9 +430,9 @@ fn detect_voice_over(
         .collect();
     Some(ModOptionGroup {
         id: "clone-voice-over".into(),
-        label: "Clone voice-over".into(),
+        label: "Battle voice-over".into(),
         section: "Audio".into(),
-        description: "Switch between the mod's clone voice-over lines and the original 2005 voices.".into(),
+        description: "Choose battle voices across factions. Mod recordings override translated lines. Music stays unchanged.".into(),
         scope: ModOptionScope::PlayerChoice,
         requires_option: None,
         default: "mod-pack".into(),
@@ -435,13 +440,13 @@ fn detect_voice_over(
             choice(
                 "mod-pack",
                 "Mod pack",
-                "Use the mod's alternate clone voice-over lines.",
+                "Use the mod's alternate battle voices.",
                 keep_files,
             ),
             choice(
                 "original",
                 "Original 2005",
-                "Use the original 2005 clone voice-over lines.",
+                "Use the original 2005 voices and available translations.",
                 stock_files,
             ),
         ],
@@ -528,8 +533,8 @@ fn detect_battle_settings(
             ),
             "customcolor" => battle_toggle_group(
                 "custom-map-color",
-                "Custom minimap colours",
-                "Use the mod's team colours on the battle minimap.",
+                "Custom map list colours",
+                "Use each add-on's map name colours in Instant Action and Host a Server.",
                 ModOptionScope::PlayerChoice,
                 setting.default_on,
             ),
@@ -547,17 +552,8 @@ fn detect_battle_settings(
                 ModOptionScope::ServerChoice,
                 setting.default_on,
             ),
-            _ => {
-                let label = humanize_flag_key(&setting.tag);
-                let slug = slugify_flag_id(&setting.tag);
-                battle_toggle_group(
-                    &format!("battle-{slug}"),
-                    &label,
-                    &format!("Toggle the {label} battle setting. Server decides online."),
-                    ModOptionScope::ServerChoice,
-                    setting.default_on,
-                )
-            }
+            // A new load_save tag needs a consumer before it can be offered.
+            _ => continue,
         };
         groups.push(group);
     }
@@ -601,6 +597,12 @@ fn detect_hud_layout(all_files: &BTreeMap<String, String>) -> Option<ModOptionGr
             ));
         }
     }
+    choices.push(choice(
+        "auto",
+        "Automatic",
+        "Use the closest available HUD layout for the window when a battle starts.",
+        Vec::new(),
+    ));
     choices.push(choice(
         "original",
         "Original 2005",
@@ -698,38 +700,9 @@ fn detect_user_script_9(lvl_pc_files: &BTreeMap<String, String>) -> Option<ModOp
             ],
         });
     }
-    let disabled_src = lvl_pc_files.get("user_script_9-disable.lvl")?;
-    Some(ModOptionGroup {
-        id: "user-script-9".into(),
-        label: "Extra unit script".into(),
-        section: "Scripts".into(),
-        description: "Runs the mod's unit script for map-matched skins, custom props and hero rules. Server decides online.".into(),
-        scope: ModOptionScope::ServerChoice,
-        requires_option: None,
-        default: "off".into(),
-        choices: vec![
-            choice(
-                "off",
-                "Off",
-                "Disable user_script_9 and use standard unit rules.",
-                vec![ModFileSubstitution {
-                    target: target.clone(),
-                    action: ModFileAction::Disable,
-                }],
-            ),
-            choice(
-                "on",
-                "On",
-                "Enable the extra unit script.",
-                vec![ModFileSubstitution {
-                    target,
-                    action: ModFileAction::UseModFile {
-                        source: disabled_src.clone(),
-                    },
-                }],
-            ),
-        ],
-    })
+    // A renamed, disabled script is a backup. It is absent from the
+    // preparation target map, so no rules exist for an "On" choice.
+    None
 }
 
 fn skin_flag(name: &str, present: bool) -> ModFileSubstitution {
@@ -1276,7 +1249,7 @@ fn detect_skinchanger_options(
     if let Some(g) = build_known_skin_toggle(
         "republic-campaign-501st",
         "501st only in campaign",
-        "Keep the 501st Legion look on campaign missions even when another Republic skin is chosen.",
+        "Use the 501st Legion on campaign missions when Republic skins are set to automatic. A manual choice takes priority.",
         "501stOnlyCampaign",
         req.clone(),
         &discovered,
@@ -1658,6 +1631,19 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_script_backup_cannot_activate_skin_choices() {
+        let dir = temp_dir("disabled-script");
+        let data = dir.join("data/_lvl_pc");
+        fs::create_dir_all(data.join("side/Skinchanger")).unwrap();
+        fs::write(data.join("side/Skinchanger/501st.txt"), b"").unwrap();
+        fs::write(data.join("user_script_9-Disable.lvl"), b"disabled").unwrap();
+        assert!(detect_mod_options(&dir, GameFamily::Swbf2).unwrap().is_empty());
+        fs::rename(data.join("user_script_9-Disable.lvl"), data.join("user_script_9.lvl")).unwrap();
+        assert!(!detect_mod_options(&dir, GameFamily::Swbf2).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn detects_audio_hud_script_and_skin_options_with_installer_defaults() {
         use crate::mods::script_options::test_util::*;
         use bfe_script::opcode::OpCode;
@@ -1722,7 +1708,8 @@ mod tests {
         assert_eq!(groups[0].scope, ModOptionScope::PlayerChoice);
         assert_eq!(groups[1].default, "mod-pack");
         assert_eq!(groups[2].default, "16x9");
-        assert_eq!(groups[2].choices.len(), 4);
+        assert_eq!(groups[2].choices.len(), 5);
+        assert!(groups[2].choices.iter().any(|c| c.id == "auto"));
         assert_eq!(groups[3].default, "on");
         assert_eq!(groups[3].scope, ModOptionScope::ServerChoice);
         assert_eq!(
@@ -1763,6 +1750,7 @@ mod tests {
                 ("aihero", 2.0),
                 ("heroVO", 2.0),
                 ("customColor", 2.0),
+                ("unknownBattleFlag", 2.0),
                 ("awardEffects", 1.0),
                 ("awardWeapons", 2.0),
                 ("saveSpOptions", 1.0),
@@ -1783,6 +1771,7 @@ mod tests {
             .filter(|g| g.section == "Battle")
             .map(|g| (g.id.as_str(), g.default.as_str(), g.scope))
             .collect();
+        assert_eq!(groups.iter().find(|g| g.id == "custom-map-color").unwrap().label, "Custom map list colours");
         assert_eq!(
             battle,
             [
@@ -1794,6 +1783,23 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_sound_pack_without_configurator_can_restore_voices_and_effects() {
+        let dir = temp_dir("manual-sound-pack");
+        fs::create_dir_all(dir.join("sound")).unwrap();
+        for name in ["common.bnk", "gal.lvl", "global.lvl", "hot.lvl", "myg.lvl", "pol.lvl", "tat.lvl"] {
+            fs::write(dir.join("sound").join(name), b"fixture").unwrap();
+        }
+        let groups = detect_mod_options(&dir, GameFamily::Swbf2).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].id, "sound-effects");
+        assert_eq!(groups[1].id, "clone-voice-over");
+        assert_eq!(groups[1].label, "Battle voice-over");
+        assert!(groups[1].choices[1].files.iter().all(|f| f.action == ModFileAction::UseStock));
+        assert!(detect_mod_options(&dir, GameFamily::Swbf1).unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

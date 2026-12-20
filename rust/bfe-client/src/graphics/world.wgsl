@@ -1,7 +1,8 @@
 struct Surface {
     // Sky, lighting mode, alpha threshold and number of terrain layers.
     flags: vec4f,
-    frequency0: vec4f,
+    // XY detail repeat, or YZ atlas width and frame rate for animated models.
+    model_uv: vec4f,
     frequency1: vec4f,
     // Peak 2004 baked light or 2005 painted mean, and the flat-ground flag.
     baked: vec4f,
@@ -12,8 +13,10 @@ struct Surface {
     raster: vec4f,
     // Phong exponent, RGB strength, then UV speed in texture repeats/sec.
     // scroll.z selects fragment (0), vertex (1) or disabled (2) points.
+    // scroll.w bit 0 selects the reflection atlas, bit 1 constant gloss.
     specular: vec4f,
     scroll: vec4f,
+    tiles: array<vec4f, 8>,
 }
 @group(1) @binding(0) var<uniform> surface: Surface;
 @group(1) @binding(1) var repeat_sampler: sampler;
@@ -44,6 +47,7 @@ struct Interpolated {
     @location(11) @interpolate(flat) heat: vec4f,
     @location(12) @interpolate(flat) tear: vec4f,
     @location(13) @interpolate(flat) lamp_slot: u32,
+    @location(14) detail_uv: vec2f,
 }
 struct Geometry {
     @location(0) position: vec3f, @location(1) normal: vec3f,
@@ -92,6 +96,14 @@ fn project(v: Geometry, last: vec3f, moving: u32) -> Interpolated {
     var old = model * vec4f(last, 1.);
     var center = world;
     var uv = v.uv - surface.scroll.xy * camera.eye_time.w;
+    var detail_uv = v.uv * surface.model_uv.xy;
+    if surface.model_uv.z > 0. {
+        let width = surface.model_uv.y;
+        let frame = floor(camera.eye_time.w * surface.model_uv.z) % (width * width);
+        // The mesh already addresses its starting cell, including any phase.
+        uv += vec2f(frame % width, floor(frame / width)) / width;
+        detail_uv = v.uv;
+    }
     if surface.flags.x != 0. {
         // Sky meshes carry the vertical follow fraction, fixed height and
         // layer scroll in the otherwise unused vertex tint.
@@ -115,7 +127,7 @@ fn project(v: Geometry, last: vec3f, moving: u32) -> Interpolated {
     let mirrored = select(0u, 1u, dot(cross(x.xyz, y.xyz), z.xyz) < 0.);
     var out = Interpolated(clip, world.xyz, n, uv, v.color, v.weights0, v.weights1,
         current, previous, moving, mirrored, vec4f(0., 0., 0., -1.), vec4f(0.), vec4f(0.),
-        pack4x8unorm(v.weights1));
+        pack4x8unorm(v.weights1), detail_uv);
     if moving != 0u {
         // Live normals were normalized after skinning. Do the same for
         // placed parts before interpolation and before vertex point lights.
@@ -161,9 +173,10 @@ fn surface_normal(v: Interpolated, geometry: vec3f, alpha: f32) -> vec4f {
         let t = p * tx.x - q * ty.x;
         let b = p * tx.y - q * ty.y;
         let m = max(dot(t, t), dot(b, b));
-        if m <= 1e-10 { return vec4f(n, sample.a); }
+        if m <= 1e-10 || abs(tx.x * ty.y - ty.x * tx.y) <= 1e-12 { return vec4f(n, sample.a); }
         let normal = (t * bump.x + b * bump.y) * inverseSqrt(m) + n * bump.z;
-        return vec4f(normal * inverseSqrt(max(dot(normal, normal), 1e-8)), sample.a);
+        if dot(normal, normal) <= 1e-8 { return vec4f(n, sample.a); }
+        return vec4f(normalize(normal), sample.a);
     }
     let determinant = tx.x * ty.y - ty.x * tx.y;
     let t = px * ty.y - py * tx.y;
@@ -173,6 +186,27 @@ fn surface_normal(v: Interpolated, geometry: vec3f, alpha: f32) -> vec4f {
     return vec4f(normal * inverseSqrt(max(dot(normal, normal), 1e-8)), sample.a);
 }
 
+// Match ext-actor.frag. The six FACE tiles are +X, -X, +Y, -Y, +Z, -Z.
+// Clamp to texel centers so bilinear filtering never crosses into a neighbor.
+fn environment_color(r: vec3f) -> vec3f {
+    let a = abs(r);
+    var tile: vec2f;
+    var st: vec2f;
+    if a.x >= max(a.y, a.z) {
+        tile = select(vec2f(1., 0.), vec2f(0.), r.x >= 0.);
+        st = vec2f(select(r.z, -r.z, r.x >= 0.), -r.y) / max(a.x, 1e-8);
+    } else if a.y >= a.z {
+        tile = select(vec2f(0., 1.), vec2f(2., 0.), r.y >= 0.);
+        st = vec2f(r.x, select(-r.z, r.z, r.y >= 0.)) / a.y;
+    } else {
+        tile = select(vec2f(2., 1.), vec2f(1.), r.z >= 0.);
+        st = vec2f(select(-r.x, r.x, r.z >= 0.), -r.y) / a.z;
+    }
+    let edge = 1.5 / f32(textureDimensions(layer1, 0).x);
+    let uv = (tile + clamp(st * .5 + .5, vec2f(edge), vec2f(1. - edge))) / vec2f(3., 2.);
+    return textureSampleLevel(layer1, repeat_sampler, uv, 0.).rgb;
+}
+
 // The specular lobe is independent of the diffuse albedo, tint and
 // incidence. It uses the eye of this pass, including distant and VR views.
 fn highlight(p: vec3f, normal: vec4f, sun: f32, back: f32,
@@ -180,14 +214,19 @@ fn highlight(p: vec3f, normal: vec4f, sun: f32, back: f32,
     let delta = camera.eye_time.xyz - p;
     let eye = delta * inverseSqrt(max(dot(delta, delta), 1e-10));
     let power = surface.specular.x;
-    let s = pow(max(0., dot(reflect(camera.sun.xyz, normal.xyz), eye)), power);
-    var result = camera.sunlight.rgb * (s * sun);
+    var result: vec3f;
+    if (u32(surface.scroll.w) & 1u) != 0u {
+        result = environment_color(reflect(-eye, normal.xyz));
+    } else {
+        let s = pow(saturate(dot(reflect(camera.sun.xyz, normal.xyz), eye)), power);
+        result = camera.sunlight.rgb * (s * sun);
+    }
     if map_lights.back_direction.w > .5 && map_lights.back_color.w > 0. {
-        let b = pow(max(0., dot(reflect(map_lights.back_direction.xyz, normal.xyz), eye)), power);
+        let b = pow(saturate(dot(reflect(map_lights.back_direction.xyz, normal.xyz), eye)), power);
         result += map_lights.back_color.rgb * (b * back * map_lights.back_color.w);
     }
     if any(region_color > vec3f(0.)) {
-        let r = pow(max(0., dot(reflect(region_dir, normal.xyz), eye)), power);
+        let r = pow(saturate(dot(reflect(region_dir, normal.xyz), eye)), power);
         result += region_color * r;
     }
     return result * surface.specular.yzw * normal.w;
@@ -286,10 +325,17 @@ fn velocity(v: Interpolated) -> vec2f {
     return select(vec2f(0.), (now - then) * vec2f(.5, -.5), v.previous.w > 0.);
 }
 
+fn model_texel(v: Interpolated) -> vec4f {
+    let diffuse = textureSampleBias(albedo, repeat_sampler, v.uv, camera.sample_offset.z);
+    if surface.maps.x == 0. { return diffuse; }
+    let detail = textureSampleBias(detail_map, repeat_sampler, v.detail_uv, camera.sample_offset.z);
+    return vec4f(diffuse.rgb * (2. * detail.rgb), diffuse.a);
+}
+
 // Dome layers cover the whole screen and require no terrain or lighting.
 @fragment
 fn sky_fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
-    let texel = textureSampleBias(albedo, repeat_sampler, v.uv, camera.sample_offset.z);
+    let texel = model_texel(v);
     if surface.flags.y == 4. {
         return Pixel(vec4f(texel.rgb + star_field(normalize(v.world)), 1.), velocity(v));
     }
@@ -314,14 +360,15 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
         texel = vec4f(1.);
         if camera.effects.y < .5 || surface.raster.z == 0. { texel = terrain(v); }
     } else {
-        texel = textureSampleBias(albedo, repeat_sampler, v.uv, camera.sample_offset.z);
+        texel = model_texel(v);
     }
     // Instance matrices can change handedness within a batch. Actor
     // vertices are already posed, so their original parity is per draw.
     let front = (ccw != (v.mirrored != 0u)) != (surface.raster.y > .5);
     let side = surface.raster.x;
     let geo_normal = select(v.normal, -v.normal, !front && map_lights.metadata.y > 0.);
-    let normal = surface_normal(v, geo_normal, texel.a);
+    var normal = surface_normal(v, geo_normal, texel.a);
+    if surface.scroll.w >= 2. { normal.w = 1.; }
     let n = normal.xyz;
     // Use the actual triangle for the depth gradient, before any discard.
     let facet = cross(dpdx(v.world), dpdy(v.world));
@@ -337,9 +384,7 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
             let radius = .5 * max(.0001, fwidth(texel.a));
             coverage = smoothstep(.5 - radius, .5 + radius, texel.a);
         } else {
-            // Match the byte cutoff even on samplers normalizing by reciprocal.
-            let cutoff = 127.0f * (1.0f / 255.0f);
-            coverage = select(0., 1., texel.a > cutoff);
+            coverage = select(0., 1., texel.a >= surface.flags.z);
         }
     } else if coverage_test && surface.flags.z > 0. {
         let radius = max(.0001, .5 * fwidth(base.a));

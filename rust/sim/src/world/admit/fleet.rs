@@ -12,7 +12,7 @@ use super::{bodies, sequence, AdmitError, Rows, Stage};
 use crate::collision::spheres::{box_apply_matrix4, Bounds};
 use crate::gen::{BeamSource, FfBirth, FfLeg, FfMuzzle, FfSeatBirth, FfWeaponBirth, Member, SeatHullFacts, SpawnSlot, Vehicle, Weapon};
 use crate::store::Ref;
-use crate::vehicles::build::{base_of, build, local_bounds, HullExtras, HullSource};
+use crate::vehicles::build::{base_of, build, hull_bounds, local_bounds, HullExtras, HullSource};
 use crate::vehicles::hull::Hull;
 use crate::vehicles::pose::HullPose;
 use crate::vehicles::spawn::{footprints_overlap, SlotDesc};
@@ -384,7 +384,7 @@ fn construct_vehicles(world: &mut World, cx: &mut Cx, data: &Value, kernel: usiz
                 serial += 1.0;
                 world.collision.body_offset(body, serial * 16777216.0);
                 world.movement.flags_mut()[body as usize] = 1;
-                let (min, max) = local_bounds(&template.shape.positions, &template.shape.indices);
+                let (min, max) = hull_bounds(template);
                 locals.push((body, [min[0], min[1], min[2], max[0], max[1], max[2]]));
                 ColdWorld { world, kernel, locals: &locals }.move_body(body, &Matrix4::default());
                 let index = made.len();
@@ -613,7 +613,7 @@ fn collider(world: &mut World, cx: &mut Cx, m: &mut Made, hull: &Hull, data: &Va
     let walls: Vec<i32> = (0..hull.probes.len()).map(|_| world.collision.cache_new(1.5) as i32).collect();
     let springs: Vec<i32> = (0..springs).map(|_| world.collision.cache_new(1.5) as i32).collect();
     let template = &cx.content.vehicle_templates[m.template];
-    let (min, max) = local_bounds(&template.shape.positions, &template.shape.indices);
+    let (min, max) = hull_bounds(template);
     let header = crate::gen::F2ColliderHeader { body: m.body_ref.slot, kernel: m.body, min, max };
     m.collider = Some((header.clone(), walls.clone(), springs.clone()));
     // The loan sized first (veh_input), then the header and caches in it.
@@ -651,7 +651,7 @@ fn prepare_variants(world: &mut World, cx: &mut Cx, rows: &mut Rows, data: &Valu
         let body = body as u32;
         world.collision.body_offset(body, (serial + 1.0) * 16777216.0);
         world.movement.flags_mut()[body as usize] = 1;
-        let (min, max) = local_bounds(&template.shape.positions, &template.shape.indices);
+        let (min, max) = hull_bounds(template);
         let locals = [(body, [min[0], min[1], min[2], max[0], max[1], max[2]])];
         ColdWorld { world, kernel, locals: &locals }.move_body(body, &Matrix4::default());
         let index = made.len();

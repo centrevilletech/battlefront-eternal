@@ -291,6 +291,7 @@ pub(crate) fn unit_program_key(family: bfe_family::GameFamily, cascades: usize) 
         far: false,
         texture: None,
         bump: None,
+        detail: None,
         record: serde_json::Value::Null,
     };
     if family == bfe_family::GameFamily::Swbf2 {
@@ -2363,7 +2364,7 @@ impl Replicas {
     /// `size` is the frame's size in pixels and `depth` the renderer's
     /// texture of the opaque scene's depth, which soft particles read.
     pub fn present_shields(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], size: [i32; 2], depth: u32, bridge: &mut Bridge) {
-        self.combat.particles.project(bridge, camera, Some((self.soft, size, depth)));
+        self.combat.particles.project(bridge, camera, eye, Some((self.soft, size, depth)));
         self.combat.map_effects.view(camera, eye);
         self.combat.project(bridge, camera, size[1] as f64);
         self.presented.shown[11] = self.combat.total_blasters;

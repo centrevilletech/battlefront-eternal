@@ -22,6 +22,8 @@ impl Voices {
         for text in ["heardEnemy","HeardEnemySound","tac_yes","AISCResponseYessirSound","charge","ChargeSound","flee","FleeSound"] {out.add(strings,text);}
         for (_,_,suffix) in crate::ai::control::squads::VO_BANK {out.add(strings,suffix);}
         for properties in crate::ai::control::squads::VO_PROPERTIES {for property in properties {out.add(strings,property);}}
+        // The 2005 navigation graph may be installed after this table is built.
+        out.add(strings, "AcquiredTarget");
         out
     }
     fn add(&mut self,strings:&mut Strings,text:&'static str) {

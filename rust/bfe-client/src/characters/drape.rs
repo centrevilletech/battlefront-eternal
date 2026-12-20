@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use three::{Matrix4, Vector3};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Collision {
     parent: String,
@@ -25,13 +25,16 @@ struct Collision {
     rotation: [f64; 9],
     position: [f64; 3],
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Piece {
+    model: String,
     name: String,
     parent: String,
     transform: [f64; 12],
     texture: String,
+    texture_key: Option<String>,
+    properties: Option<Vec<serde_json::Value>>,
     positions: Vec<[f64; 3]>,
     uvs: Vec<[f64; 2]>,
     fixed_points: Vec<usize>,
@@ -54,6 +57,7 @@ fn bind_points(piece: &Piece, rig: &Rig) -> Result<(usize, Vec<Vector3>), String
         .ok_or("missing cloth attachment")?;
     if piece.positions.len() != piece.uvs.len()
         || piece.fixed_points.len() != piece.fixed_weights.len()
+        || !piece.fixed_points.iter().copied().eq(0..piece.fixed_weights.len())
     {
         return Err("cloth attribute counts differ".into());
     }
@@ -108,7 +112,7 @@ fn geometry(piece: &Piece, rig: &Rig) -> Result<Geometry, String> {
         }
     }
     let mut buffers = vec![Vec::new(); 5];
-    for ((p, mut normal), uv) in points.iter().zip(normals).zip(&piece.uvs) {
+    for (index, ((p, mut normal), uv)) in points.iter().zip(normals).zip(&piece.uvs).enumerate() {
         normal.normalize();
         for (i, v) in [p, &normal].into_iter().enumerate() {
             for c in [v.x, v.y, v.z] {
@@ -125,7 +129,11 @@ fn geometry(piece: &Piece, rig: &Rig) -> Result<Geometry, String> {
         nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut joints = [0u16; 4];
         let mut weights = [0f64; 4];
-        if nearest.is_empty() {
+        if let Some(&(_, joint)) = pins.get(index) {
+            // Coincident vertices along a seam can be pinned to different bones.
+            joints[0] = joint;
+            weights[0] = 1.;
+        } else if nearest.is_empty() {
             joints[0] = parent as u16;
             weights[0] = 1.;
         } else if nearest[0].0 <= 1e-12 {
@@ -188,15 +196,9 @@ struct Settings {
     hard_edge: bool,
     transparent: bool,
 }
-fn class_settings(classes: Option<&serde_json::Value>, name: &str) -> Settings {
-    let mut params = cloth::Params::default();
-    let mut lists = [true; 3];
-    let (mut hard_edge, mut transparent) = (false, false);
-    let settings = |params, lists, hard_edge, transparent| Settings { params, lists, hard_edge, transparent };
-    let Some(entc) = classes.and_then(|c| c.get("entc")) else {
-        return settings(params, lists, hard_edge, transparent);
-    };
+fn class_settings(classes: Option<&serde_json::Value>, name: &str, model: &str) -> Settings {
     let find = |key: &str| {
+        let entc = classes?.get("entc")?;
         entc.get(key.to_ascii_lowercase()).or_else(|| {
             entc.as_object()?
                 .iter()
@@ -210,43 +212,54 @@ fn class_settings(classes: Option<&serde_json::Value>, name: &str) -> Settings {
         chain.push(class);
         at = class["base"].as_str().and_then(find).filter(|c| !chain.iter().any(|seen| std::ptr::eq(*seen, *c)));
     }
-    for class in chain.into_iter().rev() {
-        for row in class["properties"].as_array().into_iter().flatten() {
-            let (Some(key), Some(value)) = (row[0].as_str(), row[1].as_str()) else {
-                continue;
-            };
-            let number = || leading_float(value);
-            let switch = |bit: &mut bool, any_nonzero: bool| {
-                if let Some(v) = leading_int(value) {
-                    let v = v.min(1);
-                    *bit = if any_nonzero { v != 0 } else { v & 1 != 0 };
-                }
-            };
-            match key.to_ascii_lowercase().as_str() {
-                "windspeed" => params.wind_speed = number().unwrap_or(params.wind_speed),
-                "dampening" => params.dampening = number().unwrap_or(params.dampening),
-                "drag" => params.drag = number().unwrap_or(params.drag),
-                "particlemass" => params.mass = number().unwrap_or(params.mass),
-                "maxacceleration" => {
-                    params.max_acceleration = number().unwrap_or(params.max_acceleration)
-                }
-                "winddirection" => {
-                    // Two angles in degrees: one from straight up, then one around it.
-                    let mut angles = value.split_whitespace().map(leading_float);
-                    let a = angles.next().flatten().unwrap_or(0.).to_radians();
-                    let b = angles.next().flatten().unwrap_or(0.).to_radians();
-                    params.wind_direction = [-a.sin() * b.cos(), a.cos(), -a.sin() * b.sin()];
-                }
-                "crossconstraint" => switch(&mut lists[0], true),
-                "bendconstraint" => switch(&mut lists[1], false),
-                "stretchconstraint" => switch(&mut lists[2], false),
-                "hardedge" => switch(&mut hard_edge, false),
-                "transparent" => switch(&mut transparent, false),
-                _ => {}
+    let rows = chain.into_iter().rev().flat_map(|class| class["properties"].as_array().into_iter().flatten());
+    settings_for(rows, model)
+}
+fn settings_for<'a>(rows: impl Iterator<Item = &'a serde_json::Value>, model: &str) -> Settings {
+    let mut params = cloth::Params::default();
+    let mut lists = [true; 3];
+    let (mut hard_edge, mut transparent) = (false, false);
+    let mut owner = "";
+    for row in rows {
+        let (Some(key), Some(value)) = (row[0].as_str(), row[1].as_str()) else {
+            continue;
+        };
+        let number = || leading_float(value);
+        let switch = |bit: &mut bool, any_nonzero: bool| {
+            if let Some(v) = leading_int(value) {
+                let v = v.min(1);
+                *bit = if any_nonzero { v != 0 } else { v & 1 != 0 };
             }
+        };
+        // Older preparations kept unrecognized ODF keys as eight hex digits.
+        match key.to_ascii_lowercase().as_str() {
+            "attachedmesh" => owner = value,
+            "windspeed" => params.wind_speed = number().unwrap_or(params.wind_speed),
+            "dampening" => params.dampening = number().unwrap_or(params.dampening),
+            "drag" => params.drag = number().unwrap_or(params.drag),
+            "particlemass" | "6eb957f3" => params.mass = number().unwrap_or(params.mass),
+            "maxacceleration" | "4e994b61" => {
+                params.max_acceleration = number().unwrap_or(params.max_acceleration)
+            }
+            "winddirection" | "415e2b30" => {
+                // Two angles in degrees: one from straight up, then one around it.
+                let mut angles = value.split_whitespace().map(leading_float);
+                let a = angles.next().flatten().unwrap_or(0.).to_radians();
+                let b = angles.next().flatten().unwrap_or(0.).to_radians();
+                params.wind_direction = [-a.sin() * b.cos(), a.cos(), -a.sin() * b.sin()];
+            }
+            "crossconstraint" | "de112858" => switch(&mut lists[0], true),
+            "bendconstraint" | "94dd79b9" => switch(&mut lists[1], false),
+            "stretchconstraint" | "8311cd99" => switch(&mut lists[2], false),
+            "hardedge" | "5caf15e1" => switch(&mut hard_edge, false),
+            "transparent" => switch(&mut transparent, false),
+            _ => {}
         }
     }
-    settings(params, lists, hard_edge, transparent)
+    if !owner.is_empty() && !owner.eq_ignore_ascii_case(model) {
+        return Settings { params: cloth::Params::default(), lists: [true; 3], hard_edge: false, transparent: false };
+    }
+    Settings { params, lists, hard_edge, transparent }
 }
 /// The number at the start of `text`, as C's `%f` reads it.
 fn leading_float(text: &str) -> Option<f32> {
@@ -396,26 +409,47 @@ pub(super) fn material(texture: Option<usize>, hard_edge: bool, transparent: boo
         far: false,
         texture,
         bump: None,
+        detail: None,
         record: Default::default(),
     }
 }
-/// The pieces a unit of `model` wears among a side's models' pieces: each named piece from the unit's
-/// own model where that model has it (a mod's low-detail copy of a model carries pieces of the same
-/// names, hung from joints the full model lacks), from the other models otherwise (a cloth class's
-/// own mesh); never a low-detail piece.
-fn worn<'a>(all: &'a BTreeMap<String, Vec<Piece>>, model: &str, names: &[&str]) -> Vec<&'a Piece> {
-    let own = |m: &str| m.eq_ignore_ascii_case(model);
-    let in_own = |name: &str| all.iter().any(|(m, v)| own(m) && v.iter().any(|p| p.name == name));
-    all.iter()
-        .flat_map(|(m, v)| v.iter().map(move |p| (m, p)))
-        .filter(|(m, p)| {
-            names.contains(&p.name.as_str())
-                && !p.name.to_ascii_lowercase().contains("low1")
-                && (own(m) || !in_own(&p.name))
-        })
-        .map(|(_, p)| p)
-        .collect()
+fn low_detail(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with("lowd") || name.split('_').any(|part| {
+        ["low1", "low2", "low3", "lod1", "lod2", "lod3"].iter().any(|suffix| part.ends_with(suffix))
+    })
 }
+
+/// Only the wearer's mesh and explicitly requested independent meshes can supply cloth.
+/// Older preparations sometimes appended another model's records to the wearer's bucket.
+fn worn<'a>(
+    all: &'a BTreeMap<String, Vec<Piece>>,
+    model: &str,
+    names: &[&str],
+    extra: Option<&'a bfe_content::Object>,
+) -> Vec<(&'a Piece, &'a str)> {
+    let mut out = Vec::new();
+    let meshes = std::iter::once((model, None)).chain(
+        extra.into_iter().flat_map(|m| m.entries()).filter_map(|(m, class)| Some((m, Some(class.as_str()?)))),
+    );
+    for (mesh, class) in meshes {
+        if low_detail(mesh) {
+            continue;
+        }
+        for piece in all.get(&mesh.to_ascii_lowercase()).into_iter().flatten() {
+            if piece.model.eq_ignore_ascii_case(mesh)
+                && names.iter().any(|name| name.eq_ignore_ascii_case(&piece.name))
+                && !low_detail(&piece.name)
+                && !out.iter().any(|&(seen, _)| seen == piece)
+            {
+                out.push((piece, class.unwrap_or(&piece.name)));
+            }
+        }
+    }
+    out
+}
+/// Return the names of the pieces actually admitted, in draw order. A
+/// replacement can list pieces that belong to another model or detail level.
 pub(super) fn admit(
     side: &SideFiles,
     unit: &Source,
@@ -423,35 +457,47 @@ pub(super) fn admit(
     library: &mut Library,
     parts: &mut Vec<Part>,
     pieces: &mut Vec<cloth::Piece>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let Some(names) = unit
         .get("cloth")
         .and_then(Source::as_array)
         .filter(|v| !v.is_empty())
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let dir = side.dir.trim_start_matches('/');
+    let side_file = format!("{dir}/cloth.json");
+    let file = unit.get("clothFile").and_then(Source::as_str).unwrap_or(&side_file);
     let all: BTreeMap<String, Vec<Piece>> =
-        serde_json::from_slice(&library.read(&format!("{dir}/cloth.json"))?)
-            .map_err(|e| e.to_string())?;
+        serde_json::from_slice(&library.read(file)?).map_err(|e| format!("{file}: {e}"))?;
     let classes: Option<serde_json::Value> = library
         .read(&format!("{dir}/classes.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let model = unit.get("model").and_then(Source::as_str).unwrap_or("");
+    let model = unit.get("clothModel").or_else(|| unit.get("model")).and_then(Source::as_str).unwrap_or("");
     let names: Vec<&str> = names.iter().filter_map(Source::as_str).collect();
-    for piece in worn(&all, model, &names) {
+    let extra = unit.get("clothMeshes").and_then(Source::as_object);
+    let mut admitted = Vec::new();
+    for (piece, class) in worn(&all, model, &names, extra) {
         let geometry = geometry(piece, rig)?;
-        let texture = image(side, &piece.texture, library)?;
-        let settings = class_settings(classes.as_ref(), &piece.name);
+        let path = piece.texture_key.as_ref()
+            .and_then(|key| unit.get("clothTextures")?.get(key)?.as_str());
+        let texture = match path {
+            Some(path) => Some(library.load(path)?),
+            None => image(side, &piece.texture, library)?,
+        };
+        let settings = match &piece.properties {
+            Some(props) => settings_for(props.iter(), model),
+            None => class_settings(classes.as_ref(), class, model),
+        };
         parts.push(Part {
             geometry,
             material: material(texture, settings.hard_edge, settings.transparent),
         });
         pieces.push(simulated(piece, rig, settings)?);
+        admitted.push(piece.name.clone());
     }
-    Ok(())
+    Ok(admitted)
 }
 
 #[cfg(test)]
@@ -468,7 +514,7 @@ mod tests {
                 ["BendConstraint", "0"], ["StretchConstraint", "7"], ["CrossConstraint", "-2"], ["MaxAcceleration", "9"],
                 ["HardEdge", "1"], ["Transparent", "1"], ["HardEdge", "0"]]},
         }});
-        let Settings { params, lists, hard_edge, transparent } = class_settings(Some(&classes), "Trim_A");
+        let Settings { params, lists, hard_edge, transparent } = class_settings(Some(&classes), "Trim_A", "body");
         assert_eq!(params.wind_speed, 1.25);
         assert_eq!(params.drag, -1.5);
         assert_eq!(params.dampening, 0.5, "an unreadable value keeps the previous one");
@@ -476,7 +522,7 @@ mod tests {
         assert_eq!(params.max_acceleration, 9.);
         assert_eq!(lists, [true, false, true]);
         assert_eq!((hard_edge, transparent), (false, true));
-        let missing = class_settings(Some(&classes), "trim_missing");
+        let missing = class_settings(Some(&classes), "trim_missing", "body");
         assert_eq!((missing.params, missing.lists), (cloth::Params::default(), [true; 3]));
         assert!(!missing.hard_edge && !missing.transparent);
     }
@@ -490,7 +536,7 @@ mod tests {
     #[test]
     fn pairs_run_cross_then_bend_then_stretch_with_rest_lengths_from_the_raw_shape() {
         let piece: Piece = serde_json::from_value(json!({
-            "name": "flap", "parent": "j0", "transform": [1,0,0, 0,1,0, 0,0,1, 0,0,0], "texture": "",
+            "model": "body", "name": "flap", "parent": "j0", "transform": [1,0,0, 0,1,0, 0,0,1, 0,0,0], "texture": "",
             "positions": [[0,0,0],[0,-1,0],[3,-1,0],[0,-1,4]], "uvs": [[0,0],[0,1],[1,1],[1,0]],
             "fixedPoints": [], "fixedWeights": [], "triangles": [[0,1,2],[1,2,3]],
             "stretchConstraints": [[0,1]], "bendConstraints": [[1,2]], "crossConstraints": [[1,3]],
@@ -509,18 +555,90 @@ mod tests {
         assert_eq!(found[0].local.elements[13], 1.);
     }
     #[test]
-    fn a_unit_wears_its_own_models_pieces_before_a_low_detail_copys_of_the_same_name() {
-        let piece = |name: &str, parent: &str| json!({
-            "name": name, "parent": parent, "transform": [1,0,0, 0,1,0, 0,0,1, 0,0,0], "texture": "",
-            "positions": [], "uvs": [], "fixedPoints": [], "fixedWeights": [], "triangles": [],
+    fn cloth_selection_checks_the_owner_lod_and_whole_piece_and_allows_an_explicit_mesh() {
+        let piece = |model: &str, name: &str, offset: i32| json!({
+            "model": model, "name": name, "parent": "root", "transform": [1,0,0, 0,1,0, 0,0,1, offset,0,0],
+            "texture": "", "positions": [], "uvs": [], "fixedPoints": [], "fixedWeights": [], "triangles": [],
         });
         let all: BTreeMap<String, Vec<Piece>> = serde_json::from_value(json!({
-            "made_up_knight": [piece("made_up_cape", "root"), piece("made_up_cape", "root")],
-            "made_up_knight_low1": [piece("made_up_cape", "made_up_knight")],
-            "made_up_cape_mesh": [piece("made_up_sash", "root")],
-        }))
-        .unwrap();
-        let worn: Vec<_> = worn(&all, "Made_Up_Knight", &["made_up_cape", "made_up_sash"]).iter().map(|p| (p.name.as_str(), p.parent.as_str())).collect();
-        assert_eq!(worn, vec![("made_up_sash", "root"), ("made_up_cape", "root"), ("made_up_cape", "root")]);
+            "knight": [piece("knight", "cape", 1), piece("knight", "cape", 1), piece("knight", "cape", 2),
+                       piece("knight", "cape_low1", 3), piece("concept", "hood", 4)],
+            "knight_low1": [piece("knight_low1", "cape", 5)],
+            "other": [piece("other", "hood", 6), piece("other", "sash", 7)],
+            "sash_mesh": [piece("sash_mesh", "sash", 8)],
+        })).unwrap();
+        let names = ["CAPE", "cape", "cape_low1", "hood", "sash"];
+        let own = worn(&all, "Knight", &names, None);
+        assert_eq!(own.iter().map(|(p, _)| p.transform[9]).collect::<Vec<_>>(), [1., 2.]);
+        let extra = bfe_content::json::parse_bytes(br#"{"sash_mesh":"belt", "knight_low1":"cape"}"#).unwrap();
+        let selected = worn(&all, "Knight", &names, extra.as_object());
+        assert_eq!(selected.iter().map(|(p, c)| (p.transform[9], *c)).collect::<Vec<_>>(),
+                   [(1., "cape"), (2., "cape"), (8., "belt")]);
+    }
+
+    #[test]
+    fn alternate_cloth_binds_the_actor_rig_and_uses_its_texture_and_settings_for_both_draws() {
+        use bfe_content::{actor::build_actor, json::parse};
+        use bfe_content_native::animation2::{Archive, Character};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("skins/pack");
+        fs::create_dir_all(&folder).unwrap();
+        let sheet = fs::File::create(folder.join("lining.png")).unwrap();
+        let mut encoder = png::Encoder::new(sheet, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[10, 20, 30, 255]).unwrap();
+        let piece = json!({
+            "model": "Coat", "name": "kama", "parent": "DummyRoot",
+            "transform": [1,0,0, 0,1,0, 0,0,1, 0,0,0], "texture": "lining", "textureKey": "snow",
+            "positions": [[0,0,0],[0,0,0],[0,-1,0],[1,0,0]], "uvs": [[0,0],[0,0],[0,1],[1,0]],
+            "fixedPoints": [0,1], "fixedWeights": ["waist","DummyRoot"], "triangles": [[0,3,2],[1,2,3]],
+            "stretchConstraints": [[0,1],[0,2]], "crossConstraints": [[1,2]],
+            "properties": [["HardEdge","1"],["ParticleMass","2"],["CrossConstraint","0"]],
+            "collision": [{"parent":"waist","type":0,"size":[1,1,1],"rotation":[1,0,0,0,1,0,0,0,1],"position":[0,0,0]}]
+        });
+        fs::write(folder.join("body.cloth"), json!({"coat":[piece,piece]}).to_string()).unwrap();
+        let side = SideFiles {
+            name: "crew".into(), dir: "/sides/crew".into(), units_file: Source::Null,
+            units: Source::Null, items: Source::Null, weapons: Source::Null, fire_points: Source::Null,
+            weapon_buf: Default::default(), weapon_index_buf: Default::default(), fx: None,
+        };
+        let unit = parse(r#"{"model":"plain","clothModel":"coat","cloth":["kama"],
+            "clothFile":"skins/pack/body.cloth","clothTextures":{"snow":"skins/pack/lining.png"}}"#).unwrap();
+        let id = Matrix4::default().elements;
+        let actor = build_actor(&parse(&json!({"parts":[], "bones":[
+            {"name":"DummyRoot","parent":-1,"local":id}, {"name":"waist","parent":0,"local":id}
+        ]}).to_string()).unwrap(), &[]).unwrap();
+        let meta = parse(r#"{"fps":30}"#).unwrap();
+        let archive = Archive::new(&meta, &[]).unwrap();
+        let c = Character::bind("wearer", &unit, &[], &actor, &archive, &archive).unwrap();
+        let mut library = Library::new(root.path(), false, 16, 0).unwrap();
+        let (mut parts, mut pieces) = (Vec::new(), Vec::new());
+        let admitted = admit(&side, &unit, &c.rig, &mut library, &mut parts, &mut pieces).unwrap();
+        assert_eq!(admitted, ["kama"]);
+        assert_eq!((parts.len(), pieces.len()), (1, 1));
+        assert_eq!(parts[0].material.texture, Some(0));
+        assert_eq!(library.images[0].path, "skins/pack/lining.png");
+        let joints = &parts[0].geometry.buffers[3];
+        assert_eq!((&joints[0..2], &joints[8..10]), (&1u16.to_le_bytes()[..], &0u16.to_le_bytes()[..]));
+        assert!(parts[0].material.cutout);
+        assert_eq!(pieces[0].params.mass, 2.);
+        assert_eq!(pieces[0].joints, [1, 0]);
+        assert_eq!(pieces[0].shapes[0].joint, 1);
+        assert_eq!(pieces[0].links.len(), 2);
+    }
+
+    #[test]
+    fn hashed_keys_in_prepared_cloth_classes_apply_only_to_the_attached_mesh() {
+        let classes = json!({"entc": {"cape": {"properties": [
+            ["AttachedMesh", "Knight"], ["5caf15e1", "1"], ["6eb957f3", "2"], ["de112858", "0"],
+            ["415e2b30", "100 -120"], ["94dd79b9", "0"], ["8311cd99", "1"], ["4e994b61", "8"]
+        ]}}});
+        let s = class_settings(Some(&classes), "cape", "knight");
+        assert!(s.hard_edge);
+        assert_eq!((s.params.mass, s.params.max_acceleration), (2., 8.));
+        assert_eq!(s.lists, [false, false, true]);
+        assert!((s.params.wind_direction[1] - 100.0f32.to_radians().cos()).abs() < 1e-6);
+        assert_eq!(class_settings(Some(&classes), "cape", "other"), class_settings(None, "", ""));
     }
 }

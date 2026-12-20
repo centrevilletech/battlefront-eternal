@@ -94,6 +94,8 @@ pub(crate) fn build_world_meshes(
             };
             let mat = if admission.family == GameFamily::Swbf2 {
                 let mut mat = material_swbf2_extended(record.clone(), kind, flags, texture, bump)?;
+                mat = mat.with_reflection(textures, &|name| map_table.get(name).cloned());
+                mat.detail = image(textures, map_table, record["material"]["detail"].as_str())?;
                 if let Some(name) = mat.extended.as_ref().and_then(|s| s.bump.as_deref()) {
                     mat.bump = image(textures, map_table, Some(name))?;
                 }

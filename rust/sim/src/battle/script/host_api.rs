@@ -2,7 +2,7 @@
 //! authoritative battle [`RuleActions`] interface.
 
 use crate::battle::rules::events::{
-    ObjectHandle, ObjectProperty, Outcome, Reinforcements, RuleError,
+    ObjectHandle, ObjectProperty, Outcome, Reinforcements, RuleActions, RuleError, RuleResult,
 };
 use crate::battle::spawning::TEAM_COUNT;
 
@@ -43,6 +43,7 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("SetMinFlyHeight", host_set_min_fly_height),
         ("SetMinPlayerFlyHeight", host_set_min_player_fly_height),
         ("SetDenseEnvironment", host_set_dense_environment),
+        ("SetStayInTurrets", host_set_stay_in_turrets),
         ("SetParticleLODBias", host_noop),
         ("SetAIVehicleNotifyRadius", host_set_ai_vehicle_notify_radius),
         ("AddCameraShot", host_add_camera_shot),
@@ -456,6 +457,13 @@ fn host_set_dense_environment(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
     charge(ctx)?;
     let flag = arg_flag(ctx, 0, false);
     ctx.host_mut().setup.dense_environment = flag;
+    Ok(())
+}
+
+fn host_set_stay_in_turrets(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let stay = arg_flag(ctx, 0, false);
+    ctx.host_mut().setup.stay_in_turrets = Some(stay);
     Ok(())
 }
 
@@ -984,6 +992,25 @@ pub(super) fn resolve_authoritative_object(
 
 fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
+    if let Some(accepted) = super::campaign::set_unit_capture(ctx) {
+        if !accepted { record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SetProperty"); }
+        return ctx.push_return(ScriptValue::Bool(accepted));
+    }
+    // SpawnTime belongs to the named spawner, not to a current vehicle life.
+    if let (ScriptValue::String(id), ScriptValue::String(prop)) = (ctx.arg(0), ctx.arg(1)) {
+        if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"spawntime")) {
+            use crate::battle::rules::events::{FlyerCommand, FlyerTarget};
+            let seconds = ctx.vm().to_number(ctx.arg(2)).and_then(lua_to_finite_f64);
+            let result = match (ctx.vm().string_str(id), seconds) {
+                (Some(name), Some(time)) => with_actions(|a| {
+                    a.command_flyer(FlyerTarget::Pad(name), FlyerCommand::SpawnTime(time))
+                }).unwrap_or(Err(RuleError::NotAvailable)),
+                _ => Err(RuleError::InvalidValue),
+            };
+            if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "SetProperty"); }
+            return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+        }
+    }
     let Some(handle) = resolve_authoritative_object(ctx, 0, "SetProperty")? else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
@@ -1087,13 +1114,26 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
 
 fn host_kill_object(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let Some(handle) = resolve_authoritative_object(ctx, 0, "KillObject")? else {
+    object_lifecycle(ctx, "KillObject", |a, handle| a.kill_object(handle))
+}
+
+pub(super) fn host_respawn_object(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    object_lifecycle(ctx, "RespawnObject", |a, handle| a.respawn_object(handle))
+}
+
+fn object_lifecycle(
+    ctx: &mut ScriptCallCtx<'_, HostState>,
+    name: &'static str,
+    apply: impl FnOnce(&mut dyn RuleActions, &ObjectHandle) -> RuleResult<()>,
+) -> Result<(), ScriptError> {
+    let Some(handle) = resolve_authoritative_object(ctx, 0, name)? else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
-    match with_actions(|a| a.kill_object(&handle)) {
+    match with_actions(|a| apply(a, &handle)) {
         Some(Ok(())) => {}
         other => {
-            record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "KillObject");
+            record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), name);
             return ctx.push_return(ScriptValue::Bool(false));
         }
     }
@@ -1959,7 +1999,8 @@ fn host_get_uber_score_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(
 fn host_set_uber_score_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let limit = check_int(ctx, 0)?.max(0) as u32;
-    ctx.host_mut().config.uber_score_limit = Some(limit);
+    let host = ctx.host_mut();
+    host.config.uber_score_limit = Some(host.mode_limits.uber_score_limit.unwrap_or(limit));
     Ok(())
 }
 
@@ -2465,9 +2506,6 @@ fn host_add_space_assault_destroy_points(
 // Group 11: Capture the Flag (flags and the regions scripts watch)
 // ---------------------------------------------------------------------------
 
-/// A flag game's time limit (minutes, 0 is off) as the game's own Instant Action
-/// settings start it; the capture limit is [`super::state::DEFAULT_CTF_CAPTURE_LIMIT`].
-const CTF_MAX_TIME_MINUTES: u32 = 0;
 
 /// A region argument: its name, or the number `GetRegion` and region
 /// callbacks hand out (its index plus one).
@@ -2749,7 +2787,7 @@ fn host_get_ctf_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), S
 
 fn host_get_ctf_capture_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let limit = super::state::DEFAULT_CTF_CAPTURE_LIMIT;
+    let limit = ctx.host().mode_limits.ctf_capture_limit.unwrap_or(super::state::DEFAULT_CTF_CAPTURE_LIMIT);
     ctx.host_mut().ctf_capture_limit = Some(limit);
     ctx.push_return(ScriptValue::Number(limit as f32))
 }
@@ -2757,7 +2795,8 @@ fn host_get_ctf_capture_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
 /// Seconds (the game keeps minutes and returns them times 60).
 fn host_get_ctf_max_time_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    ctx.push_return(ScriptValue::Number((CTF_MAX_TIME_MINUTES * 60) as f32))
+    let seconds = ctx.host().mode_limits.ctf_max_time_limit.unwrap_or(0);
+    ctx.push_return(ScriptValue::Number(seconds as f32))
 }
 
 /// `GetObjectHealth(object)`: its current and maximum health (0 and 0 for an

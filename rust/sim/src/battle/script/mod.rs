@@ -6,6 +6,7 @@
 //! constructs or invokes anything in this module.
 
 pub mod adapter;
+mod campaign;
 pub mod conquest;
 mod events;
 mod extended;
@@ -356,7 +357,11 @@ impl ScriptRules {
         if !loaded.iter().all(|name| remaining.any(|chunk| chunk == name)) {
             return Ok(false);
         }
-        let chain = ScriptChain { entry: self.entry_name.clone(), chunks: self.host.chunks.clone() };
+        let chain = ScriptChain {
+            entry: self.entry_name.clone(),
+            chunks: self.host.chunks.clone(),
+            present_files: self.host.present_files.clone(),
+        };
         let config = ScriptRulesConfig { network: false, ..self.host.config.clone() };
         let mut local = Self::new(chain, config)?;
         local.host.mode_limits = state::ModeLimits { scaled_teams: 0, ..self.host.mode_limits };

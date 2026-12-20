@@ -59,6 +59,29 @@ uniform vec2 cascades[4];
 
 #ifdef SPECULAR
 uniform vec4 specular;
+uniform vec2 bfeReflection;
+uniform sampler2D environmentMap;
+
+// FACE order +X, -X, +Y, -Y, +Z, -Z. Keep the bilinear footprint
+// inside one face of the 3x2 atlas, even at an axis tie.
+vec3 environmentColor(vec3 r) {
+  vec3 a = abs(r);
+  vec2 tile;
+  vec2 st;
+  if (a.x >= max(a.y, a.z)) {
+    tile = r.x >= 0.0 ? vec2(0.0) : vec2(1.0, 0.0);
+    st = vec2(r.x >= 0.0 ? -r.z : r.z, -r.y) / max(a.x, 1e-8);
+  } else if (a.y >= a.z) {
+    tile = r.y >= 0.0 ? vec2(2.0, 0.0) : vec2(0.0, 1.0);
+    st = vec2(r.x, r.y >= 0.0 ? r.z : -r.z) / a.y;
+  } else {
+    tile = r.z >= 0.0 ? vec2(1.0) : vec2(2.0, 1.0);
+    st = vec2(r.z >= 0.0 ? r.x : -r.x, -r.y) / a.z;
+  }
+  float edge = 1.5 / float(textureSize(environmentMap, 0).x);
+  vec2 uv = (tile + clamp(st * 0.5 + 0.5, edge, 1.0 - edge)) / vec2(3.0, 2.0);
+  return textureLod(environmentMap, uv, 0.0).rgb;
+}
 #endif
 // Painted ground reads its layers, not `map`: a sampler nobody reads is not declared, for a
 // driver that counts declared samplers against its limit.
@@ -83,35 +106,13 @@ uniform vec3 bakedLit;
 uniform sampler2D layer1Map;
 #endif
 uniform sampler2D detailMap;
-#ifdef TERRAIN_LAYERS
-uniform vec4 layerScale0;
-uniform vec4 layerScale1;
-uniform sampler2D layerMap0;
-#if TERRAIN_LAYERS > 1
-uniform sampler2D layerMap1;
-#endif
-#if TERRAIN_LAYERS > 2
-uniform sampler2D layerMap2;
-#endif
-#if TERRAIN_LAYERS > 3
-uniform sampler2D layerMap3;
-#endif
-#if TERRAIN_LAYERS > 4
-uniform sampler2D layerMap4;
-#endif
-#if TERRAIN_LAYERS > 5
-uniform sampler2D layerMap5;
-#endif
-#if TERRAIN_LAYERS > 6
-uniform sampler2D layerMap6;
-#endif
-#if TERRAIN_LAYERS > 7
-uniform sampler2D layerMap7;
-#endif
-#endif
 #endif
 #endif
 
+#if !defined(TERRAIN) && defined(USE_MAP)
+uniform sampler2D detailMap;
+in vec3 vDetail;
+#endif
 in vec2 vUv;
 in vec4 vColor;
 in vec3 vNormalW;
@@ -122,48 +123,6 @@ in float vDepth;
 in vec3 vTangent;
 in vec3 vBinormal;
 #endif
-#ifdef TERRAIN_LAYERS
-in vec4 vWeights0;
-in vec4 vWeights1;
-#endif
-
-#ifdef TERRAIN_LAYERS
-void paint(inout vec4 sum, sampler2D layer, float weight, float scale, vec2 ground, vec2 dx, vec2 dy) {
-  if (weight > 0.002) sum += weight * textureGrad(layer, ground / scale, dx / scale, dy / scale);
-}
-// `soften` widens the gradients (1: as authored): far ground reads its layers
-// from smaller levels, so their repeat fades into their own colour.
-vec4 paintedGround(vec2 ground, float soften) {
-  vec2 dx = dFdx(ground) * soften;
-  vec2 dy = dFdy(ground) * soften;
-  vec4 sum = vec4(0.0);
-  paint(sum, layerMap0, vWeights0.x, layerScale0.x, ground, dx, dy);
-  #if TERRAIN_LAYERS > 1
-    paint(sum, layerMap1, vWeights0.y, layerScale0.y, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 2
-    paint(sum, layerMap2, vWeights0.z, layerScale0.z, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 3
-    paint(sum, layerMap3, vWeights0.w, layerScale0.w, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 4
-    paint(sum, layerMap4, vWeights1.x, layerScale1.x, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 5
-    paint(sum, layerMap5, vWeights1.y, layerScale1.y, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 6
-    paint(sum, layerMap6, vWeights1.z, layerScale1.z, ground, dx, dy);
-  #endif
-  #if TERRAIN_LAYERS > 7
-    paint(sum, layerMap7, vWeights1.w, layerScale1.w, ground, dx, dy);
-  #endif
-  float total = dot(vWeights0, vec4(1.0)) + dot(vWeights1, vec4(1.0));
-  return sum / max(total, 0.004);
-}
-#endif
-
 #if defined(EXTENDED_LIGHT) && !defined(FAR)
 // The 2005 game's unit shadows (stencil volumes of soldiers and vehicles,
 // darkened by a screen quad) fall on its world surfaces at the map's
@@ -528,7 +487,7 @@ void main() {
       }
     #else
       #ifdef TERRAIN_LAYERS
-        vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
+        vec4 texel = paintedGround(vWorld, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
       #else
         vec4 texel = mix(texture(map, ground / layerScales.x), texture(layer1Map, ground / layerScales.y), vColor.a);
       #endif
@@ -540,6 +499,11 @@ void main() {
   #else
     #ifdef USE_MAP
       vec4 texel = texture(map, vUv);
+      vec2 detailDx = dFdx(vDetail.xy);
+      vec2 detailDy = dFdy(vDetail.xy);
+      if (vDetail.z > 0.0) {
+        texel.rgb *= 2.0 * textureGrad(detailMap, vDetail.xy, detailDx, detailDy).rgb;
+      }
     #else
       vec4 texel = vec4(1.0);
     #endif
@@ -768,8 +732,13 @@ void main() {
     #ifdef EXTENDED_LIGHT
       if (bfeLightMeta.z > 0.5) specSunShadow = 1.0;
     #endif
-    float highlight = pow(max(dot(reflect(sunDirection, normal), toEye), 0.0), specular.x);
-    color.rgb += highlight * specular.yzw * sunColor * sunScale * specSunShadow * dir0Scale * gloss;
+    if (bfeReflection.y > 0.5) gloss = 1.0;
+    if (bfeReflection.x > 0.5) {
+      color.rgb += environmentColor(reflect(-toEye, normal)) * specular.yzw * gloss;
+    } else {
+      float highlight = pow(max(dot(reflect(sunDirection, normal), toEye), 0.0), specular.x);
+      color.rgb += highlight * specular.yzw * sunColor * sunScale * specSunShadow * dir0Scale * gloss;
+    }
     #ifdef EXTENDED_LIGHT
       if (bfeBackLightDir.w > 0.5 && bfeBackLightColor.w > 0.0) {
         float bh = pow(max(dot(reflect(bfeBackLightDir.xyz, normal), toEye), 0.0), specular.x);

@@ -36,7 +36,7 @@ pub const UNIT_UNIT_SHADOWS: u32 = 22;
 pub const UNIT_SHADOW_MAPS: usize = 3;
 pub const UNITS: usize = 23;
 const SAMPLERS: &[(&str, u32)] = &[("map", UNIT_MAP), ("farMap", UNIT_FAR), ("bumpMap", UNIT_BUMP), ("boneTexture", UNIT_BONES), ("bfeInstances", UNIT_INSTANCES),
-    ("treeStates", UNIT_TREE_STATES), ("layer1Map", UNIT_LAYER1), ("detailMap", UNIT_DETAIL),
+    ("treeStates", UNIT_TREE_STATES), ("layer1Map", UNIT_LAYER1), ("environmentMap", UNIT_LAYER1), ("detailMap", UNIT_DETAIL),
     ("layerMap0", UNIT_LAYERS), ("layerMap1", UNIT_LAYERS + 1), ("layerMap2", UNIT_LAYERS + 2), ("layerMap3", UNIT_LAYERS + 3),
     ("layerMap4", UNIT_LAYERS + 4), ("layerMap5", UNIT_LAYERS + 5), ("layerMap6", UNIT_LAYERS + 6), ("layerMap7", UNIT_LAYERS + 7),
     ("bfeLamps", UNIT_LAMPS)];

@@ -125,6 +125,11 @@ fn class(r: &Value, models: &Object) -> Result<(), String> {
             if !name.is_empty() && models.get(name).is_none() { return Err(format!("unknown vehicle {key}")); }
         }
     }
+    if let Some(cleared) = r.get("collisionCleared") {
+        for (_, bits) in object(cleared, "collisionCleared")?.entries() {
+            integer(bits, 64, "collisionCleared")?;
+        }
+    }
     let points = list(r, "points", MAX_RECORDS)?;
     for pt in points {
         object(pt, "attachment point")?;

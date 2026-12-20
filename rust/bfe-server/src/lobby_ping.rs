@@ -239,9 +239,16 @@ mod tests {
         assert!(turn.permitted.contains(&second.into()));
         assert_eq!(game.relay_count(), 1);
         game.browser_ready(&master, now + WINDOW);
-        turn.step();
-        assert!(turn.released);
         assert_eq!(game.relay_count(), 0);
+        // The release datagram can reach the loopback socket after the first poll.
+        let sent = Instant::now();
+        while !turn.released && sent.elapsed() < Duration::from_secs(1) {
+            turn.step();
+            if !turn.released {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(turn.released);
     }
 }
 

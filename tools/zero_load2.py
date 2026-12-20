@@ -40,6 +40,7 @@ import math
 import json
 import re
 import struct
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -169,12 +170,13 @@ class PictureArchive:
     pictures: dict
 
 
-def picture_sets(lvl_pc):
+def picture_sets(lvl_pc, requested=None):
     """Index texture names without decoding the pixels. The archive digest
     keeps a previously published manifest valid while a new one is prepared."""
     sets = {}
     destinations = set()
-    archives = sorted((p for p in archive_path(lvl_pc, "load").iterdir() if p.suffix.casefold() == ".lvl"),
+    archives = sorted((p for p in archive_path(lvl_pc, "load").iterdir()
+                       if p.suffix.casefold() == ".lvl" and (requested is None or p.stem.lower() in requested)),
                       key=lambda p: (p.name.casefold(), p.name))
     if len(archives) > 512 or sum(path.stat().st_size for path in archives) > 2 << 30:
         raise ConfigError("too many loading archives or bytes")
@@ -350,7 +352,46 @@ def _default_language(requested, locales):
     return min(locales, key=rank)
 
 
-def _loading_screen(lvl_pc, language, sets):
+def _mission_art(maps, sets, display, missions):
+    """Index only a mission's own load folder. Never replace the shared common
+    archive with one from an add-on. Preserve the original title of a map alias."""
+    groups = {}
+    for row, root in missions:
+        groups.setdefault(root, []).append(row)
+    lengths = Counter(entry["durationTicks"] for entry in maps.values())
+    # Same fallback as write_root_loading for maps without authored timing.
+    ticks = min(lengths, key=lambda t: (-lengths[t], t))
+    for root, rows in groups.items():
+        def candidates(row):
+            name = row.get("nameOf", row["map"]).lower()
+            return row["script"].lower(), f"{name}_{row['mode'].lower()}", name, "common"
+
+        requested = {stem for row in rows for stem in candidates(row)}
+        local = picture_sets(root, requested) if archive_path(root, "load").is_dir() else {}
+        for stem, archive in local.items():
+            if stem not in sets or sets[stem].digest != archive.digest:
+                sets.setdefault((stem, archive.digest), archive)
+        for row in rows:
+            key = row["map"].lower()
+            script, mode, name, common = candidates(row)
+            source = maps.get(name)
+            if key not in maps:
+                stem = next((s for s in (name, common) if s in local), display["backdrop"])
+                art = local.get(stem) or sets.get(stem)
+                maps[key] = dict(source) if source else {
+                    "nameKey": f"mapname.name.{name}", "backdrop": stem,
+                    "pictures": list(art.paths.values()) if art else [],
+                    "durationTicks": ticks, "tipsPrefix": display["tipsPrefix"],
+                    "campaignLayout": None, "campaignName": None,
+                }
+            stem = next((s for s in (script, mode, name, common) if s in local and local[s].paths), None)
+            if stem and script not in maps:
+                maps[script] = {**maps[key], "backdrop": stem, "pictures": list(local[stem].paths.values())}
+            if len(maps) > 512:
+                raise ConfigError("too many loading worlds")
+
+
+def _loading_screen(lvl_pc, language, sets, extra=None, missions=()):
     """load2.json's contents: {"display": ..., "maps": {...}}.
     `display` is LoadDisplay (tips box, LED bar, text, lighting, defaults,
     and shared defaults). Languages contain the localized tip groups. Each map names its backdrop
@@ -442,6 +483,8 @@ def _loading_screen(lvl_pc, language, sets):
         }
     if not maps:
         raise ConfigError("load config contains no worlds")
+    if missions:
+        _mission_art(maps, sets, display, missions)
     core = read_archive(archive_path(lvl_pc, "core.lvl"))
     locales, advances = _language_data(core)
     language = _default_language(language, locales)
@@ -451,6 +494,9 @@ def _loading_screen(lvl_pc, language, sets):
     string_bytes = 0
     for locale, (b, e) in locales.items():
         table = _locale_table(core, b, e)
+        if extra:
+            from zero_mod_replace import localized_table
+            table = localized_table(table, extra.get(locale))
         tips = {}
         for prefix in prefixes:
             group = []
@@ -465,8 +511,12 @@ def _loading_screen(lvl_pc, language, sets):
                 max_lines = max(max_lines, len(ends))
                 group.append({"key": key, "text": text, "lineEnds": ends})
             tips[prefix] = group
-        titles = {key: table[fnv1a(world["nameKey"])] for key, world in maps.items()
-                  if fnv1a(world["nameKey"]) in table}
+        titles = {}
+        for key, world in maps.items():
+            for name in (world["campaignName"], world["nameKey"]):
+                if isinstance(name, str) and name and (title := table.get(fnv1a(name), "")).strip():
+                    titles[key] = title
+                    break
         label = table.get(fnv1a("common.loading"))
         if any(len(value.encode("utf-16-le")) > 320 for value in [*titles.values(), label or ""]):
             raise ConfigError("oversized loading label")
@@ -481,12 +531,12 @@ def loading_screen(lvl_pc, language="english"):
     return _loading_screen(lvl_pc, language, picture_sets(lvl_pc))
 
 
-def write_loading_screen(lvl_pc, out, language="english"):
+def write_loading_screen(lvl_pc, out, language="english", *, extra=None, missions=()):
     """Publish complete source-qualified pictures before replacing load2.json."""
     from zero_shell import PICTURES_AT_ONCE, usable_cores, write_picture
 
     sets = picture_sets(lvl_pc)
-    screen = _loading_screen(lvl_pc, language, sets)
+    screen = _loading_screen(lvl_pc, language, sets, extra, missions)
     display = screen["display"]
     wanted = {path for world in screen["maps"].values() for path in world["pictures"]}
     wanted.update([display["fallbackPicture"], display["tipsBox"]["texture"], display["progressBar"]["ledTexture"]])

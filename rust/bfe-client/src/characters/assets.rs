@@ -41,10 +41,12 @@ pub struct Model {
     pub bone_names: Vec<String>,
     pub attach_joint: Option<usize>,
     pub geometry: Geometry,
-    pub materials: Vec<(Group, Material)>,
+    /// Mesh range, surface, and the selected body's optional reflection map.
+    pub materials: Vec<(Group, Material, Option<usize>)>,
     /// Cloth pieces: the rest surface drawn skinned, and beside each what moves it.
     pub parts: Vec<Part>,
     pub(super) cloth: Vec<super::cloth::Piece>,
+    pub(super) addon: Option<super::addon::Prepared>,
     pub gear: Vec<Loadout>,
 }
 pub struct Prepared {
@@ -128,7 +130,7 @@ fn trail_color(blade: &Value, fallback: Option<&str>) -> Result<Option<[u8; 4]>,
         .transpose()
 }
 
-fn texture_path_in_side(s: &SideFiles, name: &str) -> Option<String> {
+pub(super) fn texture_path_in_side(s: &SideFiles, name: &str) -> Option<String> {
     let path = s
         .units_file
         .get("textures")
@@ -211,88 +213,12 @@ fn image_with_fallback(
         .map(|p| library.load(&p))
         .transpose()
 }
-fn material(rec: Value, diffuse: Option<usize>, bump: Option<usize>) -> Material {
+pub(super) fn material(rec: Value, diffuse: Option<usize>, bump: Option<usize>) -> Material {
     let flags = rec["material"]["flags"]
         .as_f64()
         .or_else(|| rec["flags"].as_f64())
         .unwrap_or(1.) as u32;
     bfe_content_native::loader::material_swbf2(rec, MaterialKind::Dynamic, flags, diffuse, bump)
-}
-fn attributed(g: &mut Geometry, def: &Source, bytes: &[u8], bones: usize) -> Result<(), String> {
-    let attrs = |name: &str| {
-        g.attributes
-            .iter()
-            .find(|a| a.name == name)
-            .map(|a| a.buffer)
-            .ok_or("missing skin attribute")
-    };
-    let (joints, weights) = (attrs("skinIndex")?, attrs("skinWeight")?);
-    let mut vertex = 0;
-    for part in def.get("parts").and_then(Source::as_array).unwrap_or(&[]) {
-        let n = part
-            .get("vertexCount")
-            .and_then(Source::as_f64)
-            .ok_or("missing vertex count")? as usize;
-        if n > g.vertices.saturating_sub(vertex) {
-            return Err("character stream exceeds geometry".into());
-        }
-        if let Some(stream) = part.get("vertexStreams") {
-            let count = part
-                .get("influencesPerVertex")
-                .and_then(Source::as_f64)
-                .unwrap_or(1.);
-            if ![1., 2., 3., 4.].contains(&count) {
-                return Err("invalid skin influence count".into());
-            }
-            let count = count as usize;
-            let extent = n.checked_mul(count * 4).ok_or("skin stream too long")?;
-            let payload = |key: &str| -> Result<&[u8], String> {
-                let offset = stream
-                    .get(key)
-                    .and_then(Source::as_f64)
-                    .filter(|x| x.is_finite() && *x >= 0. && x.fract() == 0.)
-                    .ok_or("missing skin stream offset")? as usize;
-                bytes
-                    .get(offset..offset.checked_add(extent).ok_or("skin offset overflow")?)
-                    .ok_or_else(|| "truncated skin stream".into())
-            };
-            let js = payload("joints")?;
-            let ws = (count != 1).then(|| payload("weights")).transpose()?;
-            for v in 0..n {
-                let mut sum = 0.;
-                for i in 0..4 {
-                    let at = (v * count + i) * 4;
-                    let (joint, weight) = if i < count {
-                        (
-                            u32::from_le_bytes(js[at..at + 4].try_into().unwrap()),
-                            ws.map_or(1., |w| {
-                                f32::from_le_bytes(w[at..at + 4].try_into().unwrap())
-                            }),
-                        )
-                    } else {
-                        (0, 0.)
-                    };
-                    if joint as usize >= bones
-                        || joint > u16::MAX as u32
-                        || !(0.0..=1.00001).contains(&weight)
-                    {
-                        return Err("invalid character skin influence".into());
-                    }
-                    let slot = (vertex + v) * 4 + i;
-                    g.buffers[joints][2 * slot..2 * slot + 2]
-                        .copy_from_slice(&(joint as u16).to_le_bytes());
-                    g.buffers[weights][4 * slot..4 * slot + 4]
-                        .copy_from_slice(&weight.to_le_bytes());
-                    sum += weight;
-                }
-                if (sum - 1.).abs() > 1e-4 {
-                    return Err("unnormalized character skin weights".into());
-                }
-            }
-        }
-        vertex += n;
-    }
-    Ok(())
 }
 fn find_rigid_records<'a>(
     s: &'a SideFiles,
@@ -416,6 +342,14 @@ fn rigid(
                 missing,
                 library,
             )?;
+            let detail = image_with_fallback(
+                owner,
+                all_sides,
+                texture_paths,
+                rec["material"]["detail"].as_str().unwrap_or(""),
+                "",
+                library,
+            )?;
             let bump = image_with_fallback(
                 owner,
                 all_sides,
@@ -426,15 +360,24 @@ fn rigid(
             )?;
             Ok(Part {
                 geometry,
-                material: material(rec, diffuse, bump),
+                material: material(rec, diffuse, bump).with_detail(detail)
+                    .with_reflection(library, &|name| texture_path_in_side(owner, name)),
             })
         })
         .collect()
 }
 pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
-    if c.content.battle.swbf2.is_none() {
+    let Some(battle) = c.content.battle.swbf2.as_ref() else {
         return Ok(None);
-    }
+    };
+    let glow_path = c
+        .content
+        .battle
+        .sides
+        .iter()
+        .find_map(|side| texture_path_in_side(side, "lightsabreglow"))
+        .or_else(|| c.texture_paths.get("lightsabreglow").cloned());
+    let glow_changed = glow_path.as_deref().is_some_and(|path| c.mod_changes.file(path));
     let classes = animation2::admit(c)?;
     let defs = c.defs()?;
     let mut models = Vec::new();
@@ -459,11 +402,14 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             .iter()
             .position(|n| n.eq_ignore_ascii_case(&class.name))
             .map_or(0, |n| n + 1);
-        let (body, actors_dir) = match c.content.battle.bodies.iter().find(|(n, _)| n == &class.model) {
-            Some((_, body)) => (body, format!("sides/{}/actors", side.name)),
+        let (body, actor_stem) = match c.content.battle.bodies.iter().find(|(n, _)| n == &class.model) {
+            Some((_, body)) => {
+                let model = class.model.rsplit('/').next().unwrap_or_default();
+                (body, format!("{}/actors/{model}", side.dir))
+            }
             None => {
                 let body = c.looks.body(&class.model).ok_or("missing soldier mesh")?;
-                (&body.files, format!("{}/actors", body.dir))
+                (&body.files, body.stem.clone())
             }
         };
         let mesh = c
@@ -471,23 +417,13 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             .iter()
             .find(|m| m.name == class.model)
             .ok_or("missing character geometry")?;
-        let mut geometry = mesh.geometry.clone();
-        if let Some(file) = body.def.get("attributesFile").and_then(Source::as_str) {
-            let bytes = c
-                .textures
-                .read(&format!("{actors_dir}/{file}"))?;
-            attributed(
-                &mut geometry,
-                &body.def,
-                &bytes,
-                class.animation.rig.mesh_joints,
-            )?;
-        }
+        let geometry = mesh.geometry.clone();
         let skin = c
             .skins
             .iter()
             .find(|(n, _)| *n == format!("{}/{}", class.side, class.name))
             .map_or(&mesh.textures, |v| &v.1);
+        let reflections = super::environment::load(&mut c.textures, &actor_stem, geometry.groups.len());
         let mut materials = Vec::new();
         for (rec, group) in body
             .def
@@ -499,16 +435,23 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         {
             let rec = authored_json(rec);
             let diffuse = skin.get(group.material).copied().flatten();
+            let detail_name = rec["material"]["detail"].as_str().unwrap_or("");
+            let detail = match look.and_then(|l| c.looks.texture(&l.dir, detail_name)) {
+                Some(path) => Some(c.textures.load(path)?),
+                None => image(side, detail_name, &mut c.textures)?,
+            };
             let bump_name = rec["bump"].as_str().unwrap_or("");
             let bump = match look.and_then(|l| c.looks.texture(&l.dir, bump_name)) {
                 Some(path) => Some(c.textures.load(path)?),
                 None => image(side, bump_name, &mut c.textures)?,
             };
-            materials.push((*group, material(rec, diffuse, bump)));
+            // Groups that share a diffuse override can still name different cubes.
+            let environment = reflections.get(materials.len()).copied().flatten();
+            materials.push((*group, material(rec, diffuse, bump).with_detail(detail), environment));
         }
         let mut parts = Vec::new();
         let mut cloth = Vec::new();
-        super::drape::admit(
+        let admitted = super::drape::admit(
             side,
             source,
             &class.animation.rig,
@@ -516,6 +459,26 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             &mut parts,
             &mut cloth,
         )?;
+        let addon = match super::addon::surface(source, &admitted) {
+            super::addon::Surface::Cloth => None,
+            super::addon::Surface::Accessory { replaces } => {
+                match super::addon::prepare(source, side, &class, &c.looks, battle, &mut c.textures) {
+                    Ok(Some(addon)) => {
+                        // Keep any partial cloth if the accessory itself could not be loaded.
+                        for i in replaces.into_iter().rev() {
+                            parts.remove(i);
+                            cloth.remove(i);
+                        }
+                        Some(addon)
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        eprintln!("{}: skipping GeometryAddon: {error}", class.name);
+                        None
+                    }
+                }
+            }
+        };
         let attach_joint = body
             .def
             .get("attach")
@@ -572,7 +535,9 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                         // The Enhanced glow and trail are drawn from the blade's look: a blade an enabled mod
                         // changed (its class's saber properties or its picture) keeps the mod's.
                         let own = raw["class"].as_str().is_some_and(|weapon| c.mod_changes.class_look("wpnc", weapon, SABER_LOOK))
-                            || c.mod_changes.picture(b["texture"].as_str().unwrap_or(""));
+                            || glow_changed
+                            || texture_path_in_side(side, b["texture"].as_str().unwrap_or(""))
+                                .is_some_and(|path| c.mod_changes.file(&path));
                         if own {
                             crate::online::mod_look("lightsaber", raw["class"].as_str().unwrap_or(""));
                         }
@@ -676,6 +641,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             attach_joint,
             parts,
             cloth,
+            addon,
             gear,
         });
     }
@@ -691,13 +657,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         .transpose()?;
     let light = crate::online::unit_light::UnitLight::new(world, lumi);
     let chairs = super::rider::chair_seats(c);
-    let saber_glow = c
-        .content
-        .battle
-        .sides
-        .iter()
-        .find_map(|side| texture_path_in_side(side, "lightsabreglow"))
-        .or_else(|| c.texture_paths.get("lightsabreglow").cloned())
+    let saber_glow = glow_path
         .map(|path| c.textures.load(&path))
         .transpose()?;
     Ok(Some(Prepared { models, light, chairs, saber_glow }))
@@ -706,7 +666,6 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bfe_content_native::geometry::{Attribute, Scalar};
 
     #[test]
     #[ignore = "requires stock 2005 content in BFE_SWBF2_PREPARED"]
@@ -725,7 +684,7 @@ mod tests {
         };
         let check = |content: &BattleContent, assets: &Prepared, class: &str, expected: &[&str]| {
             let model = assets.models.iter().find(|m| m.class.name == class).expect(class);
-            let mut textures: Vec<_> = model.materials.iter().map(|(_, material)| {
+            let mut textures: Vec<_> = model.materials.iter().map(|(_, material, _)| {
                 let image = &content.textures.images[material.texture.expect(class)];
                 std::path::Path::new(&image.path).file_stem().unwrap().to_str().unwrap()
             }).collect();
@@ -779,48 +738,6 @@ mod tests {
                 check(&content, &assets, class, &[expected]);
             }
         }
-    }
-
-    #[test]
-    fn all_weighted_influences_reach_the_gpu_attributes() {
-        let attrs = [("skinIndex", Scalar::U16), ("skinWeight", Scalar::Float)];
-        let mut g = Geometry {
-            buffers: vec![vec![0; 8], vec![0; 16]],
-            attributes: attrs
-                .into_iter()
-                .enumerate()
-                .map(|(buffer, (name, scalar))| Attribute {
-                    name: name.into(),
-                    buffer,
-                    size: 4,
-                    scalar,
-                    normalized: false,
-                    stride: scalar.bytes() * 4,
-                    offset: 0,
-                })
-                .collect(),
-            vertices: 1,
-            indices: vec![],
-            groups: vec![],
-        };
-        let source=bfe_content::json::parse(r#"{"parts":[{"vertexCount":1,"influencesPerVertex":4,"vertexStreams":{"joints":0,"weights":16}}]}"#).unwrap();
-        let weights = [0.125f32, 0.25, 0.375, 0.25];
-        let bytes: Vec<_> = [5u32, 1, 2, 3]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .chain(weights.into_iter().flat_map(f32::to_le_bytes))
-            .collect();
-        attributed(&mut g, &source, &bytes, 6).unwrap();
-        assert_eq!(
-            g.buffers[0],
-            [5u16, 1, 2, 3]
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(g.buffers[1], bytes[16..]);
-        assert!(attributed(&mut g, &source, &bytes, 5).is_err());
-        assert!(attributed(&mut g, &source, &bytes[..31], 6).is_err());
     }
 }
 

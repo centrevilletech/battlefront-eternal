@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""2005 (Star Wars: Battlefront II) first-person arms, animations, and camera motions.
+"""2005 (Star Wars: Battlefront II) first-person arms, cockpits, animations, and camera motions.
 
     BFE_SWBF2_DIR=<install> python3 tools/zero_fp2.py [--out DIR] [--side SIDE ...]
 
-Reads the 2005 game's first-person arm archives (`fpm/<side>/*.lvl`), first-person
+Reads the 2005 game's first-person model archives (`fpm/<side>/*.lvl`), first-person
 animation banks (`humanfp` in `ingame.lvl`, plus optional side banks such as
 `droidekafp` and `sbdroidfp`), and first-person camera motions (`globals` in
 `common.lvl`), writing a self-contained `firstperson/` tree under the prepared
@@ -19,6 +19,7 @@ Nothing here touches 2004 preparation or existing prepared side/map JSON files.
 
 import argparse
 import array
+import hashlib
 import json
 import math
 import os
@@ -34,12 +35,14 @@ if str(ROOT / "tools") not in sys.path:
 from ucfb import child, chunks, cstr_at, named_subarchives, root_section, u32  # noqa: E402
 from xform import transform_dir, transform_point  # noqa: E402
 import zero_anim  # noqa: E402
+import zero_reflections  # noqa: E402
 from zero_hash import crc, fnv1a  # noqa: E402
 from zero_lua import mission_scripts  # noqa: E402
-from zero_model import collect_models  # noqa: E402
+from zero_model import collect_models, material_textures  # noqa: E402
 from zero_outputs2 import component, relative_name
 from zero_paths import GAME, PUBLIC, read_archive  # noqa: E402
 import zero_swbf2  # noqa: E402
+from zero_vehicle2 import vehicle_sections
 from zero_texture import SWBF2_DECODABLE, collect_textures, write_png  # noqa: E402
 
 MANIFEST_VERSION = 2
@@ -276,14 +279,21 @@ def bone_local_parts(parts, skeleton, order):
     return out
 
 
-def _write_rig(model_name, parts, skeleton, out_dir):
+def _write_rig(model_name, parts, skeleton, out_dir, *, cockpit=False):
     """Write one prepared first-person rig and its material-indexed parts."""
     component(model_name)
     if len(parts) > 64:
         raise ValueError("first-person rig exceeds 64 parts")
-    bones, order, _ = _topological_skeleton(skeleton)
+    if cockpit:
+        # A cockpit is drawn in its own model frame, with no soldier animation.
+        # parse_model has already applied each segment's bind transform.
+        bones = []
+        rigid_parts = [dict(p, bone=None, skin=None, local_positions=p["positions"],
+                            local_normals=p["normals"]) for p in parts]
+    else:
+        bones, order, _ = _topological_skeleton(skeleton)
+        rigid_parts = bone_local_parts(parts, skeleton, order)
     bone_names = {b["name"] for b in bones}
-    rigid_parts = bone_local_parts(parts, skeleton, order)
     was_skinned = any(p.get("skin") is not None for p in rigid_parts)
 
     verts = array.array("f")
@@ -323,14 +333,11 @@ def _write_rig(model_name, parts, skeleton, out_dir):
 
         tex = (part.get("texture") or "").lower()
         bump = (part.get("bump") or "").lower() or None
-        if tex:
-            used_textures.add(component(tex))
-        if bump:
-            used_textures.add(component(bump))
+        used_textures.update(component(name.lower()) for name in material_textures(part))
 
         mat = dict(part.get("material") or {})
         rec = {
-            "bone": bone or bones[0]["name"],
+            "bone": None if cockpit else bone or bones[0]["name"],
             "texture": tex,
             "bump": bump,
             "material": mat,
@@ -782,6 +789,7 @@ def _collect_classes_from_prepared(public_dir, side_filter=None):
                 "side": side,
                 "name": uname.lower(),
                 "base": (udata.get("base") or "").lower(),
+                "vehicleSections": udata.get("vehicleSections"),
                 "parents": [str(p).lower() for p in (udata.get("parents") or [])],
                 "props": pairs,
             }
@@ -813,7 +821,11 @@ def _collect_classes_from_archives(game_dir, sides_units):
         sections = _all_sections(sdata)
         catalog = zero_swbf2.class_catalog([(sdata, sections), *shared])
         entc = catalog.get("entc") or {}
-        names = [n.lower() for n in wanted] if wanted else sorted(entc)
+        from extract_swbf2 import selected_side_classes
+        if wanted:
+            names, _ = selected_side_classes(sdata, sections, [n.lower() for n in wanted], catalog)
+        else:
+            names = sorted(entc)
         packages = {h for h, _, _ in named_subarchives(sdata)}
         models = None
         for uname in names:
@@ -833,9 +845,13 @@ def _collect_classes_from_archives(game_dir, sides_units):
             if not resolved:
                 raise ValueError(f"{side_l}/{uname}: cannot resolve requested class")
             base = (resolved.get("engineBase") or resolved.get("base") or "").lower()
+            sections_for_unit = None
             if base not in ("soldier", "walkerdroid"):
-                continue
+                sections_for_unit = vehicle_sections(resolved, catalog)
+                if not sections_for_unit:
+                    continue
             records[f"{side_l}/{uname}"] = {
+                "vehicleSections": sections_for_unit,
                 "side": side_l,
                 "name": uname,
                 "base": base,
@@ -843,6 +859,72 @@ def _collect_classes_from_archives(game_dir, sides_units):
                 "props": list(resolved.get("props", ())),
             }
     return records
+
+
+def _vehicle_views(rec):
+    """Coalesce inherited declarations by seat before resolving their FPM references."""
+    seats = {}
+    for section in rec.get("vehicleSections") or ():
+        name = section["name"].lower()
+        props = seats.setdefault(name, [])
+        props.extend(section["properties"])
+    for seat, props in seats.items():
+        source = _prop_from_pairs(props, "firstperson", f"{fnv1a('FirstPerson'):08x}")
+        if source and ";" in source:
+            yield seat, source.strip()
+
+
+def _cockpit_id(source):
+    canonical = source.replace("\\", "/").lower()
+    return "cockpit-" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+
+
+def _cockpit_archive(game_dir, source):
+    """Explicit add-on references must stay under that installed add-on."""
+    import zero_addon
+    raw, _, name = source.partition(";")
+    path, addon = zero_addon.normalize_addon_path(raw)
+    if not addon:
+        return resolve_fpm_archive(game_dir, source)
+    path = relative_name(path[3:].replace("\\", "/"))
+    pieces = (path if path.lower().endswith(".lvl") else path + ".lvl").split("/")
+    root = next((a.root for a in zero_addon.add_ons(game_dir) if a.name == addon), None)
+    return (_find_case_insensitive(root, pieces) if root else None), component(name.strip().lower())
+
+
+def _fpm_resources(data):
+    # A side archive may store cockpits at the root beside nested vehicle
+    # packages. Models and textures must see the same set of sections.
+    check_mesh_buffers(data)
+    models, skeletons, textures, cubes = {}, {}, {}, {}
+    sections = _all_sections(data)
+    collect_models(data, models, skeletons, sections=sections, swbf2=True)
+    collect_textures(data, textures, sections=sections, decodable=SWBF2_DECODABLE, cubes=cubes)
+    return models, skeletons, textures, cubes
+
+
+def _cockpit_source(game_dir, side, source):
+    """Try the named resource first. A side can also embed the exact model
+    alongside the class, even when the named FPM is an empty archive."""
+    import zero_addon
+
+    def contains_model(path, model):
+        if not path or not path.is_file():
+            return False
+        data = read_resource(path, 64 << 20)
+        return any(cstr_at(data, *name).lower() == model
+                   for begin, end in _all_sections(data)
+                   for tag, start, stop in chunks(data, begin, end)
+                   if tag == b"modl" and (name := child(data, start, stop, b"NAME")))
+
+    archive, model = _cockpit_archive(game_dir, source)
+    if not model or contains_model(archive, model):
+        return archive, model
+    # Stay within the selected side and the same size limit as other FPMs.
+    owner = zero_addon.side_archive(component(side), game_dir)
+    if owner and owner != archive and owner.is_file() and owner.stat().st_size <= 64 << 20 and contains_model(owner, model):
+        return owner, model
+    return archive, model
 
 
 def _bank_for_class(base, rig_model, properties=()):
@@ -947,24 +1029,26 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
         raise ValueError("missing required first-person animation bank or camera joint")
     if set(camera_motions) != set(CAMERA_MOTIONS):
         raise ValueError("missing required first-person camera curves")
-    if len(class_records) > 1024:
-        raise ValueError("first-person class count exceeds 1024")
+    vehicles = sum(bool(rec.get("vehicleSections")) for rec in class_records.values())
+    if vehicles > 1024 or len(class_records) - vehicles > 1024:
+        raise ValueError("first-person class count exceeds 1024 infantry or vehicles")
 
     # Lazy fallback texture pool from side archives and common.lvl.
-    fallback_textures = {}
-    loaded_fallback_sides = set()
+    fallback_textures, fallback_cubes = {}, {}
 
     def ensure_fallback_textures(side_name):
-        if side_name in loaded_fallback_sides:
+        if side_name in fallback_textures:
             return
-        loaded_fallback_sides.add(side_name)
+        fallback_textures[side_name], fallback_cubes[side_name] = {}, {}
         import zero_addon
         sp = zero_addon.side_archive(side_name, game_dir) if zero_addon.is_mod_run() else _find_case_insensitive(game_dir, ["side", f"{side_name}.lvl"])
         if sp and sp.is_file():
-            collect_textures(read_resource(sp), fallback_textures, decodable=SWBF2_DECODABLE)
-        if common_bytes and "common" not in loaded_fallback_sides:
-            loaded_fallback_sides.add("common")
-            collect_textures(common_bytes, fallback_textures, decodable=SWBF2_DECODABLE)
+            collect_textures(read_resource(sp), fallback_textures[side_name], decodable=SWBF2_DECODABLE,
+                             cubes=fallback_cubes[side_name])
+        if common_bytes and "common" not in fallback_textures:
+            fallback_textures["common"], fallback_cubes["common"] = {}, {}
+            collect_textures(common_bytes, fallback_textures["common"], decodable=SWBF2_DECODABLE,
+                             cubes=fallback_cubes["common"])
 
     rigs_manifest = {}
     classes_manifest = {}
@@ -973,14 +1057,34 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
     fpm_cache = {}
     bone_names = {}
 
+    requests = []
     for class_key in sorted(class_records):
         rec = class_records[class_key]
+        if rec.get("vehicleSections"):
+            for seat, source in _vehicle_views(rec):
+                requests.append((f"{class_key}/{seat}", rec, {"source": source}, True))
+            continue
         spec, reason = _classify_unit(rec)
         if reason is not None:
             third_person_only[class_key] = reason
             continue
+        requests.append((class_key, rec, spec, False))
 
-        archive_path, model_name = resolve_fpm_archive(game_dir, spec["source"])
+    for class_key, rec, spec, cockpit in requests:
+        if cockpit:
+            rig_id = _cockpit_id(spec["source"])
+            if rig_id in rigs_manifest:
+                continue
+            try:
+                archive_path, model_name = _cockpit_source(game_dir, rec["side"], spec["source"])
+            except ValueError as err:
+                print(f"{class_key}: invalid cockpit reference: {err}", flush=True)
+                continue
+            if not archive_path or not archive_path.is_file():
+                print(f"{class_key}: missing cockpit archive for {spec['source']}", flush=True)
+                continue
+        else:
+            archive_path, model_name = resolve_fpm_archive(game_dir, spec["source"])
         if archive_path is None or not archive_path.is_file():
             _missing_arms(third_person_only, class_key, spec["source"], "archive")
             continue
@@ -988,58 +1092,76 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
         cache_key = str(archive_path)
         if cache_key not in fpm_cache:
             data = read_resource(archive_path, 64 << 20)
-            check_mesh_buffers(data)
-            models, skeletons, textures = {}, {}, {}
-            if len(data) > 16:
-                collect_models(data, models, skeletons, swbf2=True)
-                collect_textures(data, textures, decodable=SWBF2_DECODABLE)
             if len(fpm_cache) >= 2:
                 fpm_cache.pop(next(iter(fpm_cache)))
-            fpm_cache[cache_key] = (models, skeletons, textures)
-        models, skeletons, fpm_textures = fpm_cache[cache_key]
+            fpm_cache[cache_key] = _fpm_resources(data)
+        models, skeletons, fpm_textures, fpm_cubes = fpm_cache[cache_key]
 
         # Match model name without regard to case.
         matched_model = next((k for k in models if k.lower() == model_name), None)
         if matched_model is None:
+            if cockpit:
+                print(f"{class_key}: missing cockpit model {model_name}", flush=True)
+                continue
             _missing_arms(third_person_only, class_key, spec["source"], "model")
             continue
         matched_skel = next((skeletons[k] for k in skeletons if k.lower() == model_name), None)
-        if matched_skel is None:
-            raise ValueError(f"{class_key}: missing skeleton for {spec['source']}")
-
-        bone_names.update((f"{crc(n):08x}", n.lower()) for n in matched_skel["names"])
-        rig_id = model_name
-        bank_name = _bank_for_class(rec["base"], model_name, rec.get("props", ()))
-        if bank_name not in banks:
-            raise ValueError(f"{class_key}: unknown first-person animation bank {bank_name}")
-        if rig_id in rigs_manifest and rigs_manifest[rig_id]["bank"] != bank_name:
-            rig_id = f"{model_name}-{bank_name}"
+        if not cockpit:
+            if matched_skel is None:
+                raise ValueError(f"{class_key}: missing skeleton for {spec['source']}")
+            bone_names.update((f"{crc(n):08x}", n.lower()) for n in matched_skel["names"])
+            rig_id = model_name
+            bank_name = _bank_for_class(rec["base"], model_name, rec.get("props", ()))
+            if bank_name not in banks:
+                raise ValueError(f"{class_key}: unknown first-person animation bank {bank_name}")
+            if rig_id in rigs_manifest and rigs_manifest[rig_id]["bank"] != bank_name:
+                rig_id = f"{model_name}-{bank_name}"
         if rig_id not in rigs_manifest:
-            if len(rigs_manifest) >= 64:
-                raise ValueError("first-person rig count exceeds 64")
-            rig_entry, used_tex = _write_rig(rig_id, models[matched_model], matched_skel, rigs_dir)
+            if sum((rig.get("kind") == "cockpit") == cockpit for rig in rigs_manifest.values()) >= 64:
+                raise ValueError("first-person rig count exceeds 64 arm rigs or cockpits")
+            parts = models[matched_model]
+            if any(p.get("environment") for p in parts):
+                # First-person arm archives can name cubes from the owning side.
+                ensure_fallback_textures(rec["side"])
+                cubes = {**fallback_cubes.get("common", {}), **fallback_cubes[rec["side"]], **fpm_cubes}
+                zero_reflections.mark_surfaces(parts)
+                written_textures.update(zero_reflections.write_surfaces(out_root, [parts], cubes))
+            rig_entry, used_tex = _write_rig(rig_id, parts, matched_skel, rigs_dir, cockpit=cockpit)
             rig_entry["source"] = spec["source"]
-            rig_entry["bank"] = bank_name
+            if cockpit:
+                rig_entry["kind"] = "cockpit"
+                rig_entry["textures"] = {}
+            else:
+                rig_entry["bank"] = bank_name
             rigs_manifest[rig_id] = rig_entry
 
             # Decode and write textures used by this rig.
             fpm_by_lower = {k.lower(): v for k, v in fpm_textures.items()}
             tex_dir.mkdir(parents=True, exist_ok=True)
             for tname in sorted(used_tex):
-                if tname in written_textures:
+                key = f"{rig_id}-{tname}" if cockpit else tname
+                if key in written_textures:
                     continue
-                img = fpm_by_lower.get(tname)
+                stem = tname.removesuffix(".tga")
+                img = fpm_by_lower.get(tname) or fpm_by_lower.get(stem)
                 if img is None:
                     ensure_fallback_textures(rec["side"])
-                    fb_by_lower = {k.lower(): v for k, v in fallback_textures.items()}
-                    img = fb_by_lower.get(tname)
+                    for scope in (rec["side"], "common"):
+                        fb_by_lower = {k.lower(): v for k, v in fallback_textures.get(scope, {}).items()}
+                        img = fb_by_lower.get(tname) or fb_by_lower.get(stem)
+                        if img is not None:
+                            break
                 if img is not None:
                     if not 1 <= img.width <= 4096 or not 1 <= img.height <= 4096:
                         raise ValueError(f"{tname}: invalid first-person texture dimensions")
                     w, h, rgba = img
-                    write_png(tex_dir / f"{tname}.png", w, h, rgba)
-                    written_textures[tname] = f"textures/{tname}.png"
+                    write_png(tex_dir / f"{key}.png", w, h, rgba)
+                    written_textures[key] = f"textures/{key}.png"
+                    if cockpit:
+                        rig_entry["textures"][tname] = key
 
+        if cockpit:
+            continue
         classes_manifest[class_key] = {
             "rig": rig_id,
             "bank": bank_name,

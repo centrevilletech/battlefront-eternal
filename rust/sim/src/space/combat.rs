@@ -10,7 +10,7 @@ use super::SpaceOwner;
 use super::digest::Fnv;
 use super::flight::{
     quat_from_axis_angle, rotate_vec, SpaceFighter, SpaceFlightProfile, SpaceLockState,
-    SpaceLockTargetKind, SpaceOrdnanceKind, SpaceWeaponSpec, PROVISIONAL_DEFAULT_MUZZLE_PAD,
+    SpaceLockTargetKind, SpaceOrdnanceKind, SpaceWeaponSpec,
     PROVISIONAL_MIN_SHOT_INTERVAL,
 };
 use crate::collision::{CollisionOwner, Ray, MISS};
@@ -1186,19 +1186,7 @@ pub fn try_fire_fighter_weapon(
             }
         }
 
-        // Resolve real vehicle-pack fire point offset rotated by fighter attitude.
-        let origin = if !spec.muzzles.is_empty() {
-            let local = spec.muzzles[barrel_idx % spec.muzzles.len()];
-            let off = rotate_vec(f_quat, local);
-            [f_pos[0] + off[0], f_pos[1] + off[1], f_pos[2] + off[2]]
-        } else {
-            let muzzle_dist = v8math::max(PROVISIONAL_MIN_MUZZLE_DISTANCE, profile.bounds_max[2] + PROVISIONAL_DEFAULT_MUZZLE_PAD);
-            [
-                f_pos[0] + fwd[0] * muzzle_dist,
-                f_pos[1] + fwd[1] * muzzle_dist,
-                f_pos[2] + fwd[2] * muzzle_dist,
-            ]
-        };
+        let origin = super::mounts::world_muzzle(profile, spec, barrel_idx, f_pos, f_quat, fighter.bank, fwd);
 
         // Converge laterally-offset wingtip muzzles onto the pilot's nose
         // reticle point (matching the 1024 m / raycast reticle anchor).

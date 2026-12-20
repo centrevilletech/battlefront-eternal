@@ -836,6 +836,69 @@ pub struct BuiltSpaceObjects {
     pub door_name_index: Vec<(String, usize)>,
 }
 
+/// A ship may be placed several times with the same names on every copy.
+/// Resolve only compatible objects. Within a layer, a reciprocal chair link
+/// and the distance at placement distinguish the copies even on one team.
+fn link_terminals(buildings: &mut [SpaceBuildingAttachment], placed: &[PlacedObject]) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Link { Gun, Next, Previous }
+
+    let remote = |b: &SpaceBuildingAttachment| {
+        b.turret.as_ref().is_some_and(|t| t.pilot_type == SpaceTurretPilotType::Remote)
+    };
+    let index = build_name_index_from(buildings.iter().enumerate()
+        .filter(|(_, b)| b.terminal.is_some() || remote(b))
+        .map(|(i, b)| (i, b.name.as_str())));
+    let mut previous = vec![None; buildings.len()];
+    for i in 0..buildings.len() {
+        let source = &buildings[i];
+        let Some(chair) = &source.terminal else { continue };
+        let origin = placed.get(source.instance);
+        let closest = |name: &str, link: Link| {
+            let name = name.trim();
+            let start = index.partition_point(|(key, _)| cmp_lower_ascii(key, name).is_lt());
+            index[start..].iter().take_while(|(key, _)| key.eq_ignore_ascii_case(name))
+                .filter_map(|&(_, j)| {
+                    let candidate = &buildings[j];
+                    let reciprocal = match link {
+                        Link::Gun if remote(candidate) => false,
+                        Link::Gun => return None,
+                        Link::Next | Link::Previous => {
+                            let other = candidate.terminal.as_ref()?;
+                            let back = if link == Link::Next { &other.prev_terminal_name } else { &other.next_terminal_name };
+                            back.trim().eq_ignore_ascii_case(&source.name)
+                        }
+                    };
+                    let target = placed.get(candidate.instance);
+                    let same_layer = origin.and_then(|o| o.layer.as_ref()) == target.and_then(|o| o.layer.as_ref());
+                    let other_team = origin.zip(target).is_some_and(|(a, b)| a.team != 0 && b.team != 0 && a.team != b.team);
+                    let taken = link == Link::Next && previous[j].is_some();
+                    let [x, y, z] = std::array::from_fn(|k| candidate.position[k] - source.position[k]);
+                    Some(((!same_layer, other_team, !reciprocal, taken), x * x + y * y + z * z, j, reciprocal))
+                })
+                .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+        };
+        let gun = closest(&chair.remote_object_name, Link::Gun).map(|(_, _, j, _)| buildings[j].building_index);
+        let next = closest(&chair.next_terminal_name, Link::Next);
+        let prev = closest(&chair.prev_terminal_name, Link::Previous).map(|(_, _, j, _)| buildings[j].building_index);
+        if let Some((_, _, j, true)) = next {
+            previous[j].get_or_insert(source.building_index);
+        }
+        let next = next.map(|(_, _, j, _)| buildings[j].building_index);
+        let chair = buildings[i].terminal.as_mut().unwrap();
+        chair.remote_turret = gun;
+        chair.next_terminal = next;
+        chair.prev_terminal = prev;
+    }
+    // Preserve an authored pair in both directions, even where two rows of
+    // chairs share names and the independently nearest neighbours differ.
+    for (building, back) in buildings.iter_mut().zip(previous) {
+        if let (Some(chair), Some(index)) = (&mut building.terminal, back) {
+            chair.prev_terminal = Some(index);
+        }
+    }
+}
+
 /// Constructs 1-to-1 space attachments for every canonical `f3_props` building
 /// (owning 2005 shields, lock-on, AI threshold, visibility, and turrets) and
 /// indestructible interior proximity doors (`base == "door"`).
@@ -1079,13 +1142,7 @@ pub fn build_space_attachments_and_doors(
             .iter()
             .map(|a| (a.building_index, a.name.as_str())),
     );
-    for att in &mut attachments {
-        if let Some(term) = att.terminal.as_mut() {
-            term.remote_turret = lookup_by_name(&building_name_index, &term.remote_object_name);
-            term.next_terminal = lookup_by_name(&building_name_index, &term.next_terminal_name);
-            term.prev_terminal = lookup_by_name(&building_name_index, &term.prev_terminal_name);
-        }
-    }
+    link_terminals(&mut attachments, placed);
 
     // Indestructible proximity doors (`base == "door"`, NO health pool).
     let mut doors = Vec::new();
@@ -1381,22 +1438,7 @@ pub fn turret_world_muzzle(
         return fallback_origin;
     }
     let bind = turret.muzzle_offsets[barrel % turret.muzzle_offsets.len()];
-    let pivot = turret.muzzle_pivot;
-    let dx = bind[0] - pivot[0];
-    let dy = bind[1] - pivot[1];
-    let dz = bind[2] - pivot[2];
-    let cp = v8math::cos(turret.pitch);
-    let sp = v8math::sin(turret.pitch);
-    let cy = v8math::cos(turret.yaw);
-    let sy = v8math::sin(turret.yaw);
-    let x1 = dx;
-    let y1 = dy * cp + dz * sp;
-    let z1 = -dy * sp + dz * cp;
-    let local = [
-        pivot[0] + x1 * cy + z1 * sy,
-        pivot[1] + y1,
-        pivot[2] - x1 * sy + z1 * cy,
-    ];
+    let local = super::mounts::rotated(bind, [turret.muzzle_pivot; 2], turret.yaw, turret.pitch);
     [
         matrix[0] * local[0] + matrix[4] * local[1] + matrix[8] * local[2] + matrix[12],
         matrix[1] * local[0] + matrix[5] * local[1] + matrix[9] * local[2] + matrix[13],
@@ -1785,6 +1827,52 @@ mod tests {
             rocket.impact_blast().damage
         };
         assert_eq!((at(140.0), at(160.0)), (23.0, 410.0));
+    }
+
+    #[test]
+    fn repeated_ship_chairs_link_to_their_own_remote_guns_and_cycle_both_ways() {
+        let classes = bfe_content::json::parse(r#"{
+            "entc":{"mount":{"base":"armedbuilding","properties":[["PilotType","remote"],["WeaponName","laser"]]}},
+            "wpnc":{"laser":{"base":"cannon"}}
+        }"#).unwrap();
+        let mut placed = Vec::new();
+        // Two copies on one layer and a third, closer copy on a different layer.
+        for (layer, x) in [("deck", 0.), ("deck", 1100.), ("other", 12.)] {
+            let names = ["left", "right", "bow"];
+            for (slot, name) in names.into_iter().enumerate() {
+                let gun = format!("gun_{name}");
+                for terminal in [true, false] {
+                    let position = [x, 0., slot as f64 * 5. + if terminal { 0. } else { 100. }];
+                    let mut matrix = three::Matrix4::default().elements;
+                    matrix[12..15].copy_from_slice(&position);
+                    placed.push(PlacedObject {
+                        index: placed.len(), layer: Some(layer.into()),
+                        name: if terminal { name.into() } else { gun.to_uppercase() },
+                        class: if terminal { "chair" } else { "mount" }.into(),
+                        base: if terminal { "remoteterminal" } else { "armedbuilding" }.into(),
+                        model: None, door_animation: None, destroyed_model: None, unbuilt_model: None,
+                        matrix, position, team: 1, radius: None, collision: None, destroyed_collision: None,
+                        unbuilt_collision: None, visible: true, settings: Value::Null, raw: Value::Null,
+                        properties: if terminal { vec![
+                            ("d50db89e".into(), gun.clone()),
+                            ("NextLinkedTerminal".into(), names[(slot + 1) % 3].into()),
+                            ("PrevLinkedTerminal".into(), names[(slot + 2) % 3].into()),
+                        ] } else { Vec::new() },
+                    });
+                }
+            }
+        }
+        let sources: Vec<_> = (0..placed.len()).map(|i| (i + 7, i, [None; 3])).collect();
+        let built = build_space_attachments_and_doors(&placed, &sources, Some(&classes), None, &[], &[], &CollisionOwner::new());
+        for (copy, ring) in built.buildings.as_chunks::<6>().0.iter().enumerate() {
+            let start = copy * 6 + 7;
+            for slot in 0..3 {
+                let chair = ring[2 * slot].terminal.as_ref().unwrap();
+                assert_eq!(chair.remote_turret, Some(start + 2 * slot + 1));
+                assert_eq!(chair.next_terminal, Some(start + (2 * slot + 2) % 6));
+                assert_eq!(chair.prev_terminal, Some(start + (2 * slot + 4) % 6));
+            }
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ use crate::units::f3;
 use crate::world::owner::World as Root;
 
 mod bot_blade;
+mod campaign;
 mod flight_approaches;
 mod flight_sorties;
 
@@ -1356,6 +1357,24 @@ fn ordinary_admission_live_spawning_weapons_and_arena_script_victory() {
 }
 
 #[test]
+fn mission_reserves_do_not_expand_the_deployable_class_quotas() {
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+    let (files, options, selection) = flat_files(FlatMission::invented(), 83, false);
+    let mut world = Root::new();
+    let (_, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection,
+        MissionPreferences::default()).unwrap();
+    let mission: serde_json::Value = serde_json::from_str(&journal.resources.mission_json).unwrap();
+    for (team, allowed) in [(1, 7), (2, 3)] {
+        assert_eq!(world.sim.store.spawning.teams[team].characters.len(), 12);
+        let row = &mission["teams"][team.to_string()];
+        let total: usize = row["classes"].as_array().unwrap().iter()
+            .map(|pair| usize::try_from(pair[1].as_u64().unwrap()).unwrap())
+            .sum();
+        assert_eq!(total, allowed);
+    }
+}
+
+#[test]
 fn conquest_counts_living_bots_apart_from_the_player_and_reserves() {
     let mission = FlatMission { mode: "con", ..FlatMission::invented() };
     let (files, _, _) = flat_files(mission, 83, false);
@@ -1455,7 +1474,9 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
     } else {
         let mut rows = Vec::new();
         let mut names = Vec::new();
-        for (name, bytes) in [(mission.entry, FIXTURE_ARENA_MATCH),("01_arena_roster",FIXTURE_ARENA_ROSTER)] {
+        let campaign = (mission.mode == "c").then(campaign::fixture);
+        let entry = campaign.as_deref().unwrap_or(FIXTURE_ARENA_MATCH);
+        for (name, bytes) in [(mission.entry, entry),("01_arena_roster",FIXTURE_ARENA_ROSTER)] {
             let sha = format!("{:x}", Sha256::digest(bytes));
             let file = format!("scripts/{sha}.luac");
             rows.push(json!({"id":name,"name":name,"archive":"trials.lvl","file":file,"sha256":sha,"length":bytes.len()})); names.push(name);
@@ -2760,7 +2781,17 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
         }
         tick_world(w,dt);
         for (r,_) in &people {assert_eq!(w.sim.store.character.get(*r).unwrap().spawn.as_ref().unwrap().timer,0.0);}
-        crate::battle::spawning::on_human_ready_named(&mut w.sim.store,human,Default::default(),&w.sim.strings,|_|None);
+        // Nine classes have two places each. A tenth character can already
+        // have taken a vacancy during the personal wait. Choose a class with
+        // a living bot so the human uses the place held for players, leaving
+        // a legal class for the bot whose wave timing we are measuring.
+        let occupied = w.sim.store.spawning.teams[1].characters.iter().find_map(|&r| {
+            let unit = w.sim.store.character.get(r)?.unit?;
+            let body = w.sim.store.unit.get(unit)?;
+            (body.alive && !body.combat.dead).then_some(body.class_name)
+        }).expect("surviving teammate");
+        let choice = crate::battle::spawning::HumanChoice { class_name: Some(occupied), ..Default::default() };
+        crate::battle::spawning::on_human_ready_named(&mut w.sim.store,human,choice,&w.sim.strings,|_|None);
         tick_world(w,dt);
         assert_eq!(w.sim.store.character.get(human).unwrap().unit.is_some(),!network);
         assert!(w.sim.store.character.get(bot).unwrap().unit.is_none());
@@ -2773,6 +2804,9 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
             }
         }
         assert_eq!(replacements.len(),if network{2}else{1});
+        let deployed = w.sim.store.character.get(human).unwrap().unit.unwrap();
+        assert_eq!(w.sim.store.unit.get(deployed).unwrap().class_name, occupied);
+        assert!(w.sim.store.character.get(bot).unwrap().unit.is_some());
         assert!(replacements[0]>=2*period+6+stagger);
         println!("Respawn network={network} personal=240 replacements={replacements:?}");
         println!("Mos Eisley network={network} classes={:?}, spawned={spawned:?}, wave={waves:?}",
@@ -3027,6 +3061,41 @@ fn capital_sections(w: &Root) -> [Vec<(ObjectHandle, usize)>; 2] {
 
 fn space_mission() -> FlatMission<'static> {
     FlatMission { map: "spa6", era: "cw", mode: "ass", entry: "spa6c_ass", prepared: true }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 mission content"]
+fn prepared_endor_keeps_bots_in_turrets() {
+    let mission = FlatMission { map: "end1", era: "gcw", mode: "con", entry: "end1g_con", prepared: true };
+    let (world, _, _) = prepared_world(mission, 777, 3);
+    assert_eq!(world.mission_state().unwrap().0.host().setup.stay_in_turrets, Some(true));
+    assert!(world.ai.battle().unwrap().settings.ai_stay_in_turrets);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 mission content"]
+fn prepared_space_vehicle_radius_follows_the_shared_script_switch() {
+    use bfe_content::files::DirFiles;
+    let rules = br#"{"schema":1,"groups":{"slot":{"default":"on"}},"switches":["slot"],
+        "rules":[["@mission","aivehiclenotifyradius","30","play"],["@mission","aivehiclenotifyradius",null,null]],
+        "sets":[[0],[1]],"missions":{"spa6c_ass":{"base":0,"choices":{"slot=off":1}}}}"#;
+    let run = |server: serde_json::Value| {
+        let options = serde_json::json!({
+            "schema": 1, "order": ["test"],
+            "mods": {"test": {"serverScope": true, "choices": {"slot":"off"}, "server": server}},
+        }).to_string();
+        let files = WrappedMission {
+            files: DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2),
+            overrides: vec![
+                ("mod-options.json".into(), options.into_bytes().into()),
+                ("skins/test/rules.json".into(), rules.to_vec().into()),
+            ],
+        };
+        let (world, _, _) = prepared_world_from(&files, space_mission(), 777, 3);
+        world.space_pilot_notify_radius()
+    };
+    assert_eq!(run(serde_json::json!({})), Some(30.0));
+    assert_eq!(run(serde_json::json!({"slot":"off"})), Some(100.0));
 }
 
 #[test]
@@ -4004,6 +4073,21 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
     assert_eq!(tally(&w), (1, 212));
     let personal = w.mission_state().unwrap().1.iter().find(|p| p.character == runner_c).map(|p| p.points);
     assert_eq!(personal, Some(12), "1 per pick-up and 10 for the delivery");
+}
+
+#[test]
+fn host_limits_override_scripted_xl_and_flag_defaults() {
+    const FIXTURE: &[u8] = include_bytes!("../../../tests/lua/27_score_targets.luac");
+    for mode in [3, 4] {
+        let mut config = ScriptRulesConfig::strict(27);
+        config.assault_num_bots = Some(mode);
+        let mut rules = ScriptRules::new(probe_chain("targets", FIXTURE), config).unwrap();
+        rules.host.mode_limits.uber_score_limit = Some(7);
+        rules.host.mode_limits.ctf_capture_limit = Some(7);
+        rules.run_load().unwrap();
+        rules.run_post_load_in_scope().unwrap();
+        assert_eq!(rules.host.score_target(Some(180)), Some(7));
+    }
 }
 
 #[test]

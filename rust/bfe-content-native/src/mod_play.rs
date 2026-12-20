@@ -253,6 +253,7 @@ pub fn server_same_play(
         let of_game = game_map(map);
         let whole = measure_battle_root(&measure, mods_dir, content_root, GameFamily::Swbf2, map, &active, options)?;
         let whole = DirFiles::from_resolved_root(swbf2_folder(&whole), GameFamily::Swbf2);
+        let battle_options = bfe_content::mod_rules::battle::Rules::contributors(&whole);
         for mission in missions.iter().filter(|m| m.map == map) {
             let reads = ReadSet::new(&whole);
             // A battle that cannot be read needs every mod.
@@ -272,7 +273,7 @@ pub fn server_same_play(
                 // game's it is weighed by its files as the others are.
                 let base = !of_game && base_at == Some(at);
                 let laid = *laid_over || (of_game && record.missions.iter().any(|m| m.map == map));
-                let untouched = !playing.contains(&record.id)
+                let untouched = !playing.contains(&record.id) && !battle_options.contains(&record.id)
                     && match footprint {
                         Some(footprint) if laid => !read.iter().any(|path| footprint.touches(path)),
                         _ => !laid,
@@ -403,6 +404,65 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bfe-mod-play-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn battle_options_host_defaults_and_choices_agree_with_players_keeping_their_own_presentation() {
+        use bfe_content::mod_rules::battle::{Presentation, Rules};
+        use bfe_content::mods::{battle_content_root, session_battle_root, ModState, ServerMod, MOD_STATE_FILE};
+        use serde_json::json;
+        let dir = scratch("battle-options");
+        let library = dir.join("library");
+        invented_library(&library);
+        let (server, player) = (dir.join("server"), dir.join("player"));
+        let toggle = |id: &str, scope: &str, default: &str| json!({
+            "id": id, "scope": scope, "label": id, "default": default,
+            "choices": [{"id":"on","label":"On"},{"id":"off","label":"Off"}]
+        });
+        let options = json!([
+            toggle("ai-heroes", "server-choice", "on"),
+            toggle("award-weapons", "server-choice", "off"),
+            toggle("custom-map-color", "player-choice", "on"),
+            toggle("hero-voice-over", "player-choice", "on"),
+            toggle("award-effects", "player-choice", "off")
+        ]);
+        let files: &[(&str, &[u8])] = &[("common/interface_scripts.json", br#"{"defaults":{"awardWeapons":false}}"#)];
+        let record = invented_mod(&server, "settings", files, options.clone());
+        invented_mod(&player, "settings", files, options);
+        let save = |root: &Path, choices: &[(&str, &str)]| {
+            let mut state = ModState::default();
+            state.default.enabled = vec![record.id.clone()];
+            state.default.options.insert(record.id.clone(), choices.iter().map(|&(k, v)| (k.to_string(), v.to_string())).collect());
+            std::fs::write(root.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+            record.server_choices(state.default.options.get(&record.id))
+        };
+        let family = GameFamily::Swbf2;
+        let open = |root: &Path| DirFiles::from_resolved_root(swbf2_folder(root), family);
+        let mut digests = BTreeSet::new();
+        for (ai, weapons) in [(true, false), (false, false), (true, true), (false, true)] {
+            let on = |v| if v { "on" } else { "off" };
+            let declared = save(&server, &[("ai-heroes", on(ai)), ("award-weapons", on(weapons))]);
+            let host = battle_content_root(&server, &library, family, "qq1", None);
+            let expected = Rules { ai_heroes: ai, award_weapons: weapons };
+            assert_eq!(Rules::read(&open(&host), None), expected);
+            let served = battle_digest(&host);
+            assert!(digests.insert(served.clone()));
+            if declared.is_empty() {
+                assert_ne!(served, battle_digest(&library), "a restrictive default still changes play");
+                let same = server_same_play(&server, &library, std::slice::from_ref(&record), &BTreeMap::new(), &["swbf2/qq1:cw:con".into()]).unwrap();
+                assert!(same["settings"].is_empty(), "the player needs the non-stock default");
+            }
+            save(&player, &[("ai-heroes", on(!ai)), ("award-weapons", on(!weapons)),
+                ("custom-map-color", "off"), ("hero-voice-over", "off"), ("award-effects", "on")]);
+            let hash = "a".repeat(64);
+            let supplied = ServerMod { id: "settings", hash: &hash, files: None, choices: Some(&declared) };
+            let joined = session_battle_root(&player, &library, family, "qq1", &[supplied], true, None);
+            assert_eq!(Rules::read(&open(&joined), None), expected);
+            assert_eq!(Presentation::read(&open(&joined)), Presentation { hero_vo: false, custom_map_color: false, award_effects: true });
+            assert_eq!(Presentation::read(&open(&host)), Presentation { hero_vo: true, custom_map_color: true, award_effects: false });
+            assert_eq!(battle_digest(&joined), served);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // A server that turns a server-chosen option off declares it; a joining player who holds the

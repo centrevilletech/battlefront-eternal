@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 
 import zero_addon
+import zero_mod_resume
 import zero_mod_skins
 import zero_mod_sound
 from zero_family import SWBF2, read_addon_listing, read_mission_manifest, read_script_globals
@@ -54,10 +55,12 @@ from zero_mod_options import (
     option_owned_targets,
     options_stamp,
     prepare_mod_options,
+    write_hud_fonts,
     write_hud_with_fallback,
 )
-from zero_mod_replace import (build_virtual_game, extra_string_archives, extract_replaced_streams,
-                              find_interface_addon_dir, is_user_script_target, load_replaces, merge_extra_strings,
+from zero_mod_replace import (_link_or_copy, build_virtual_game, extra_languages, extra_string_archives,
+                              extract_replaced_streams, find_interface_addon_dir, is_user_script_target, load_replaces,
+                              localized_table, merge_extra_strings,
                               no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps,
                               user_script_has_effect, write_interface_scripts_config, write_user_scripts)
 from zero_paths import GAME, PUBLIC, child, resolve
@@ -123,6 +126,36 @@ def library_requested_units(base, side):
     return found
 
 
+def changed_effect_missions(base, active_by_map, plan, already, setup, mission_lvl, problems):
+    """Rebuild stock FX for a replaced army or shared archive, even on unchanged maps."""
+    if not plan or not (plan["sides"] or plan["common"]):
+        return {}
+    changed = set(plan["sides"])
+    pending = {}
+    for map_id, rows in active_by_map.items():
+        todo = [row["script"] for row in rows if row["script"] not in already]
+        if not todo:
+            continue
+        try:
+            missions = json.loads((base / "maps" / map_id / "map.json").read_bytes())["missions"]
+        except (KeyError, OSError, TypeError, ValueError):
+            missions = {}
+        for script in todo:
+            # Avoid recording a script when its prepared selector rules the side out.
+            assets = missions.get(script) if isinstance(missions, dict) else None
+            sides = assets.get("sides") if isinstance(assets, dict) else None
+            if not plan["common"] and isinstance(sides, dict) and changed.isdisjoint(sides):
+                continue
+            try:
+                manifest = setup(mission_lvl, script)
+            except (OSError, ValueError, RuntimeError) as error:
+                problems.append(f"{script}: its effects setup could not be recorded ({error})")
+                continue
+            if plan["common"] or not changed.isdisjoint(mission_assets(manifest, map_id)["sides"]):
+                pending.setdefault(map_id, []).append(manifest)
+    return pending
+
+
 def unread_sides(replaced, base, *needed):
     """The replaced armies no battle reads: none the library prepared for the game's missions and none
     a mission this run records names (an alternative copy a mod's own tool swaps in, a menu army).
@@ -159,9 +192,27 @@ def classify_replaces(replaces, interface_addon=None):
     sound = False
     sound_archives = False
     user_scripts = []
+    interface_files = []
+    companion = Path(interface_addon) if interface_addon else None
 
     for target, path in sorted(replaces.items()):
         parts = target.split("/")
+        # Detection also lists companion files as replacement targets. Only
+        # classify those exact files here. An unrelated map may use HUD as
+        # its folder name, or a localization patch may share a font name.
+        source = Path(path)
+        if companion and source.parent.parent == companion:
+            folder = source.parent.name.lower()
+            if folder == "hud" and target == f"hud/{source.name.lower()}" and target.endswith(".lvl"):
+                hud = True
+                interface_files.append(target)
+                continue
+            if source.name.lower() == target and (
+                (folder == "fonts" and target in ("arialblack_default.lvl", "arialblack_2k.lvl", "arialblack_4k.lvl"))
+                or (folder == "_lvl_premunge" and target in ("noawardweapons.lvl", "tatmusicfix.lvl"))
+            ):
+                interface_files.append(target)
+                continue
         if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
             sides.add(parts[1][:-4])
             firstperson = True
@@ -208,6 +259,7 @@ def classify_replaces(replaces, interface_addon=None):
         "sound": sound,
         "sound_archives": sound_archives,
         "tat_music_fix": tat_music_fix,
+        "interface_files": interface_files,
         "user_scripts": user_scripts,
         "extra_strings": [t for t, _ in extra_string_archives(replaces, interface_addon=interface_addon)],
     }
@@ -246,11 +298,6 @@ def addon_missions(add_on, tables, stock_maps=(), stock_scripts=()):
     single, multi = ADDON_LISTS
     online = lists.get(multi) or []
     missions = list_missions({**tables, single: lists.get(single) or [], multi: online})
-    seen = {row["script"] for row in missions}
-    for row in list_missions({**tables, single: online, multi: online}):
-        if row["script"] not in seen:
-            missions.append(row)
-            seen.add(row["script"])
     for row in missions:
         if row["script"] not in held:
             if row["script"] in stock_scripts:
@@ -280,54 +327,65 @@ def read_path(spelling, own_root, game_lvl_pc):
     return found if found and found.is_file() else None
 
 
-def world_plans(missions, game_lvl_pc):
-    """The worlds each add-on map's missions are fought in (zero_addon.MOD_WORLDS). `missions` holds
-    (row, manifest, add-on root, its mission.lvl) in list order. A map's world is the one every mission reads
-    (its own <planet>/<map>.lvl first, as the game's maps are, else the first mission's first), the others any
-    of them reads are loaded beside it, and when its missions share no world, those whose first world differs
-    from the first mission's are fought on a map of their own, named for the map and the mission's era letter
-    (its plan's "nameOf" is the map its missions are named for). A map whose worlds are not found keeps only
-    its mission.lvl ("worlds" empty).
-    Returns ({map: plan}, {script: map}, problems): the map each mission is prepared on where that changes."""
-    from zero_mission2 import plain_spelling as plain, read_spelling, sky_read, world_reads
+def _world_groups(map_id, entries):
+    """Only missions with the same script source and sky can share a prepared map.
+    Relative dc: reads are scoped to the archive's add-on, even with identical spellings."""
+    from zero_mission2 import plain_spelling, sky_read, world_reads
+    scopes = {}
+    # Keep the original id for the game's shell, regardless of add-on discovery order.
+    for entry in sorted(entries, key=lambda e: bool(e[0].get("addOn"))):
+        row, manifest, root, archive = entry
+        owner = row.get("addOn")
+        scope = (archive, root, owner, sky_read(manifest, owner))
+        scopes.setdefault(scope, []).append((entry, world_reads(manifest, owner)))
+
+    convention = f"{map_id[:3]}/{map_id}.lvl"
+    for reads in scopes.values():
+        common = [s for s, _ in reads[0][1] if all(any(s == t for t, _ in found) for _, found in reads[1:])]
+        if common:
+            yield next((s for s in common if plain_spelling(s) == convention), common[0]), reads
+        else:
+            by_first = {}
+            for entry, found in reads:
+                by_first.setdefault(found[0][0] if found else None, []).append((entry, found))
+            yield from by_first.items()
+
+
+def world_plans(missions, game_lvl_pc, reserved=()):
+    """Plan each (row, manifest, add-on root, mission.lvl) before assigning map steps.
+    Split distinct worlds, skies and mission archives under unused map ids. Keep the
+    authored script and display name via nameOf. Return plans, moves by script and problems."""
+    from zero_mission2 import plain_spelling as plain, read_spelling, sky_read
     plans, moved, problems = {}, {}, []
     by_map = {}
-    for row, manifest, root, archive in missions:
-        by_map.setdefault(row["map"], []).append((row, manifest, root, archive))
-    taken = set(by_map)
+    for entry in missions:
+        by_map.setdefault(entry[0]["map"], []).append(entry)
+    taken = set(by_map).union(reserved)
 
     for map_id, entries in by_map.items():
-        reads = [(entry, world_reads(entry[1], entry[0].get("addOn"))) for entry in entries]
-        reads = [(entry, found) for entry, found in reads if found]
-        if not reads:
-            continue
-        convention = f"{map_id[:3]}/{map_id}.lvl"
-        common = [s for s, _ in reads[0][1] if all(any(s == t for t, _ in found) for _, found in reads[1:])]
-        groups = {}
-        if common:
-            first = next((s for s in common if plain(s) == convention), common[0])
-            groups[map_id] = (first, reads)
-        else:
-            for entry, found in reads:
-                lead = found[0][0]
-                key = next((k for k, (s, _) in groups.items() if s == lead), None)
-                if key is None:
-                    if not groups:
-                        key = map_id
-                    else:
-                        script = entry[0]["script"]
-                        letter = script[len(map_id)] if script.startswith(map_id) and len(script) > len(map_id) else "x"
-                        key = f"{map_id}{letter}"
-                        n = 2
-                        while key in taken:
-                            key, n = f"{map_id}{letter}{n}", n + 1
-                        taken.add(key)
-                    groups[key] = (lead, [])
-                groups[key][1].append((entry, found))
-        for key, (primary, members) in groups.items():
+        for primary, members in _world_groups(map_id, entries):
+            row, manifest, root, archive = members[0][0]
+            key = map_id
+            if key in plans:
+                script = row["script"]
+                letter = script[len(map_id)] if script.startswith(map_id) and len(script) > len(map_id) else "x"
+                suffix, n = letter, 2
+                while True:
+                    key = map_id[:32 - len(suffix)] + suffix
+                    if key not in taken:
+                        break
+                    suffix, n = f"{letter}{n}", n + 1
+                taken.add(key)
+                for (member, _, _, _), _ in members:
+                    moved[member["script"]] = key
+            # Even a missing world must not let another archive own this selection.
+            plan = plans[key] = {"worlds": [], "sky": None, "mission": Path(archive).as_posix()}
+            if key != map_id:
+                plan["nameOf"] = map_id
+            if primary is None:
+                continue
             worlds, keys = [], set()
             for spelling in dict.fromkeys([primary] + [s for _, found in members for s, _ in found]):
-                root = members[0][0][2]
                 path = read_path(spelling, root, game_lvl_pc)
                 if path is None:
                     problems.append(f"{map_id}: {spelling} is read by its missions but is not there")
@@ -343,14 +401,13 @@ def world_plans(missions, game_lvl_pc):
                 worlds.append({"read": spelling, "path": path.as_posix(), "key": world_key})
             if not worlds or worlds[0]["read"] != primary:
                 continue
-            sky = None
-            for (row, manifest, root, _), _ in members:
-                found = sky_read(manifest, row.get("addOn"))
-                path = read_path(found[0], root, game_lvl_pc) if found else None
-                if path is not None:
-                    sky = {"read": found[0], "path": path.as_posix()}
-                    break
-            plans[key] = {"worlds": worlds, "sky": sky, "mission": Path(members[0][0][3]).as_posix()}
+            plan["worlds"] = worlds
+            if row.get("addOn"):
+                plan["addOn"] = row["addOn"]
+            found = sky_read(manifest, row.get("addOn"))
+            path = read_path(found[0], root, game_lvl_pc) if found else None
+            if path is not None:
+                plan["sky"] = {"read": found[0], "path": path.as_posix()}
             # Nested add-ons load their own shared models and class definitions alongside
             # the game archives. In particular, their starting command posts can live here.
             shared = []
@@ -368,21 +425,7 @@ def world_plans(missions, game_lvl_pc):
                     if path and path.as_posix() not in shared:
                         shared.append(path.as_posix())
             if shared:
-                plans[key]["shared"] = shared
-            if members[0][0][0].get("addOn"):
-                # The add-on whose "../../addon/<id>/" reads are its own (zero_mission2.read_spelling).
-                plans[key]["addOn"] = members[0][0][0]["addOn"]
-            if key != map_id:
-                # Its missions keep their names (<map><era>_<mode>): the map they are named for.
-                plans[key]["nameOf"] = map_id
-            for (row, _, _, _), _ in members:
-                if key != map_id:
-                    moved[row["script"]] = key
-    # Every add-on map names its mission.lvl, worlds or not: in a mod's run a map the plan does not name is
-    # one of the game's, whose missions are the game's own (zero_mission2.mission_archive).
-    for row, _, _, archive in missions:
-        plans.setdefault(moved.get(row["script"], row["map"]),
-                         {"worlds": [], "sky": None, "mission": Path(archive).as_posix()})
+                plan["shared"] = shared
     return plans, moved, problems
 
 
@@ -393,11 +436,9 @@ def sky_replaced_maps(replaces, maps):
     return sorted(map_id for map_id in maps if map_id[:3] in folders)
 
 
-def dc_sides(manifest):
-    """The armies a mission reads from its own add-on ("dc:SIDE\\\\<army>.lvl" or the same file spelled from
-    the game's folder, "../../addon/<name>/data/_lvl_pc/SIDE/<army>.lvl"; zero_mission2.read_spelling), lower case."""
+def _addon_side_reads(manifest):
+    """Read the owner separately. A mission can name a different add-on's side."""
     from zero_mission2 import read_spelling
-    found = set()
     for call in (manifest or {}).get("calls", []):
         args = call.get("args") or []
         if call.get("name", call.get("function")) != "ReadDataFile" or not args or not isinstance(args[0], str):
@@ -405,8 +446,13 @@ def dc_sides(manifest):
         path = read_spelling(args[0])
         parts = path[3:].split("/") if path.startswith("dc:") else []
         if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
-            found.add(parts[1][:-4])
-    return found
+            _, owner = zero_addon.normalize_addon_path(args[0].split(";", 1)[0])
+            yield owner, parts[1][:-4]
+
+
+def dc_sides(manifest):
+    """The armies a mission reads from add-on folders, lower case."""
+    return {side for _, side in _addon_side_reads(manifest)}
 
 
 def text(locl, key, fallback):
@@ -523,12 +569,11 @@ def _missing_world_layers(plan, requested, cache):
     return [name for name in requested if available is not None and fnv1a(name) not in available]
 
 
-def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems):
+def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems, all_scopes=None):
     """Rewrite an add-on mission manifest's ReadDataFile requests so relative add-on paths
     use `dc:`, colliding per-addon sides resolve to their isolated `<addon>__<side>` archives,
-    and missing optional `dc:` archives fall back to stock or are dropped cleanly. A read of another add-on's
-    folder ("../../addon/<other>/data/_lvl_pc/...") is that add-on's file (zero_mission2.read_spelling) and
-    stays as written."""
+    and missing optional dc: archives fall back to stock or are dropped cleanly. Explicit reads of
+    another add-on keep its own side id. Other file types retain their original paths."""
     new_calls = []
     for call in (manifest or {}).get("calls", []):
         args = call.get("args") or []
@@ -539,6 +584,10 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
         path_part, sep, suffix = raw_path.partition(";")
         norm, explicit_addon = zero_addon.normalize_addon_path(path_part)
         if explicit_addon is not None and explicit_addon != add_on.name:
+            match = re.fullmatch(r"dc:side/([^/]+)\.lvl", norm.lower())
+            target = (all_scopes or {}).get(explicit_addon, {}).get(match[1]) if match else None
+            if target:
+                call = {**call, "args": [f"dc:SIDE/{target}.lvl{sep}{suffix}", *args[1:]]}
             new_calls.append(call)
             continue
         is_dc = norm[:3].lower() == "dc:"
@@ -547,7 +596,7 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
         if len(parts) == 2 and parts[0].lower() == "side" and parts[1].lower().endswith(".lvl"):
             side = parts[1][:-4].lower()
             tail = (sep + suffix) if sep else ""
-            if side in scoped_sides:
+            if side in scoped_sides and (is_dc or not child(active_lvl_pc, "side", f"{side}.lvl")):
                 target_side = scoped_sides[side]
                 new_calls.append({**call, "args": [f"dc:SIDE/{target_side}.lvl{tail}", *args[1:]]})
                 continue
@@ -576,9 +625,7 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
 
 
 def joined_archive(first, second):
-    """One archive holding the chunks of `first`, then those of `second`: an army a mission reads
-    from the game and from its add-on, as the game loads both (the later definition of a class
-    replacing the earlier)."""
+    """Join ucfb chunks in archive order for the 2004 importer (zero_mod1)."""
     import struct
     bodies = []
     for data in (first, second):
@@ -607,7 +654,9 @@ def menu_missions(rows, finished, locl):
         # A v1.3 change.name can be either a localization key or a literal name.
         missions[mission_id] = {
             "id": mission_id,
-            **{k: row[k] for k in ("map", "era", "mode", "script", "online", "addOn") if k in row},
+            **{k: row[k] for k in ("map", "era", "mode", "script", "online", "singleplayer", "addOn",
+                                   "mapColor", "modeDescription") if k in row},
+            "mapNameKey": f"mapname.name.{row.get('nameOf', row['map'])}",
             "mapName": map_name(locl, row.get("nameOf", row["map"])),
             "modeName": text(locl, row.get("modeName"), row.get("modeLabel") or row["mode"]),
             "eraName": text(locl, row.get("eraName"), row.get("eraLabel") or row["era"]),
@@ -619,15 +668,19 @@ def menu_missions(rows, finished, locl):
 def install(work, root):
     """Move what one step wrote into the mod's folder, its sound index merged with the others'."""
     from zero_outputs2 import SOUND_INDEX, merge_sound_index
+    installed = []
     for path in sorted(p for p in work.rglob("*") if p.is_file()):
         rel = path.relative_to(work).as_posix()
-        if rel == SOUND_INDEX:
+        if rel == SOUND_INDEX or rel.startswith(".locks/") or rel in (".prepare.lock", ".bfe-family.json", "missions.json"):
             continue
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         replace(path, target)
+        installed.append(target)
     if (work / SOUND_INDEX).is_file():
         merge_sound_index(root, work)
+        installed.append(root / SOUND_INDEX)
+    return zero_mod_resume.products(root, installed)
 
 
 def same_file(a, b):
@@ -676,6 +729,7 @@ def drop_library_copies(root, base):
             continue
         if same_file(path, base / rel):
             same.add(path)
+    zero_mod_sound.keep_audio_pairs(root, base, same)
     for path in files:
         if path.suffix == ".json":
             group = read_together(path)
@@ -709,17 +763,6 @@ def save(path, data):
     replace(temp, path)
 
 
-def _replaces_stamp(replaces):
-    rows = []
-    for target, src in sorted(replaces.items()):
-        try:
-            st = src.stat()
-            rows.append([target, st.st_size, int(st.st_mtime_ns)])
-        except OSError:
-            rows.append([target, 0, 0])
-    return rows
-
-
 def _extra_string_targets_with_locl(replaces, interface_addon=None):
     found = []
     for target, path in extra_string_archives(replaces, interface_addon=interface_addon):
@@ -748,19 +791,22 @@ def post_effects_stamp(settings):
 
 
 def prepare_mod(args):
-    from prepare import Ran, emit, run_steps, run_tool, say, step, why
+    from prepare import STEP, Ran, emit, needs, run_steps, run_tool, say, step, why
     from zero_hud2 import has_hud_files, write_hud_files
     from zero_load2 import write_loading_screen
 
     base = base_library()
-    if PUBLIC.resolve() == base.resolve():
+    if PUBLIC.resolve() == base.resolve() or PUBLIC.resolve() in base.resolve().parents:
         raise ValueError("A mod needs its own output folder outside the game library.")
     PUBLIC.mkdir(parents=True, exist_ok=True)
     receipt_path = PUBLIC / RECEIPT
     try:
         receipt = json.loads(receipt_path.read_bytes())
+        if not isinstance(receipt, dict):
+            receipt = {}
     except (OSError, ValueError):
         receipt = {}
+    zero_mod_resume.check_destination(PUBLIC, receipt)
     add_ons = zero_addon.mod_add_ons()
     replaces = load_replaces()
     options_spec = load_options_spec()
@@ -793,10 +839,11 @@ def prepare_mod(args):
             replaces,
             SWBF2,
             contributed_strings=contributed_strings,
-            handled_targets=option_owned_targets(options_spec),
+            handled_targets=option_owned_targets(options_spec).union(plan["interface_files"]),
         ))
 
-    scratch = Path(tempfile.mkdtemp(prefix="manifests-", dir=PUBLIC))
+    (PUBLIC / ".locks").mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="manifests-", dir=PUBLIC / ".locks"))
     install_lock = threading.Lock()
     try:
         if replaces:
@@ -844,30 +891,74 @@ def prepare_mod(args):
         # map are fought in (world_plans): a mission may be moved to a map of its own. On the way, the armies
         # each add-on's missions read from its own folder.
         add_on_by_name = {add_on.name: add_on for add_on in add_ons}
+        visible_files = zero_mod_skins.physical_files(active_lvl_pc, zero_mod_skins.flag_groups(options_spec or {}))
+        file_index = scratch / "present-files.json"
+        file_index.write_text(json.dumps(sorted(visible_files)), encoding="utf-8")
+
+        def setup(archive, script):
+            manifest = read_mission_manifest(archive, script, present_files=file_index)
+            # Keep only successful probes. An unrelated new file must not change online agreement.
+            queried = {args[0].strip().replace("\\", "/").lstrip("/").lower()
+                       for call in manifest["calls"] if call["name"] == "ScriptCB_IsFileExist"
+                       and (args := call["args"]) and isinstance(args[0], str)}
+            if queried & visible_files:
+                manifest["presentFiles"] = sorted(queried & visible_files)
+            return manifest
+
         by_map = {}
         for row in rows:
             by_map.setdefault(row["map"], []).append(row)
         read = []
         addon_present_sides = {}
-        addon_reads_stock_side = {}
         for map_id, map_rows in by_map.items():
             for row in map_rows:
                 add_on = add_on_by_name.get(row.get("addOn"))
                 archive = child(add_on.root, "mission.lvl") if add_on else None
                 archive = archive or mission_archive(map_id)
                 try:
-                    manifest = read_mission_manifest(archive, row["script"])
+                    manifest = setup(archive, row["script"])
                 except (OSError, ValueError, RuntimeError) as error:
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
                 read.append((row, manifest, add_on.root if add_on else None, archive))
                 if add_on is None:
                     continue
-                for side in dc_sides(manifest):
-                    if child(add_on.root, prof.side_dir, f"{side}.lvl"):
-                        addon_present_sides.setdefault(add_on.name, set()).add(side)
-                addon_reads_stock_side.setdefault(add_on.name, set()).update(game_sides(manifest))
-        plans, moved, plan_problems = world_plans(read, active_lvl_pc)
+                for explicit, side in _addon_side_reads(manifest):
+                    owner = add_on_by_name.get(explicit) if explicit else add_on
+                    if owner and child(owner.root, prof.side_dir, f"{side}.lvl"):
+                        addon_present_sides.setdefault(owner.name, set()).add(side)
+
+        # Replacement worlds, stock maps whose scripts in mission.lvl changed, and maps with
+        # missions added by a replacement shell.lvl (such as v1.3 Campaign missions + spa2/spa4).
+        replace_worlds = set(plan["worlds"]) if plan else set()
+        sky_maps = sky_replaced_maps(replaces, stock_by_map)
+        if sky_maps:
+            replace_worlds.discard(SKY_ARCHIVE[:-4])
+            replace_worlds.update(sky_maps)
+        if plan and plan["mission_lvl"]:
+            replace_worlds.update(changed_stock_maps(GAME, active_lvl_pc, active_listed))
+        for row in added_stock_rows:
+            replace_worlds.add(row["map"])
+        active_mission_lvl = resolve(active_lvl_pc, "mission.lvl")
+        replacements = []
+        for map_id in sorted(replace_worlds):
+            map_rows = active_by_map.get(map_id) or []
+            if not map_rows and map_id not in by_map:
+                problems.append(f"{map_id}: no mission uses this world archive.")
+            addon_scripts = {r["script"] for r in by_map.get(map_id, ())}
+            for row in map_rows:
+                if row["script"] in addon_scripts:
+                    continue
+                try:
+                    manifest = setup(active_mission_lvl, row["script"])
+                except (OSError, ValueError, RuntimeError) as error:
+                    problems.append(f"{row['script']}: its setup could not be recorded ({error})")
+                    continue
+                replacements.append((row, manifest, None, active_mission_lvl))
+
+        # Every selection must have its world and script source before any map is built.
+        # Reserve unchanged library maps too, so a split cannot shadow one of them.
+        plans, moved, plan_problems = world_plans(replacements + read, active_lvl_pc, stock_maps.union(active_by_map))
         problems.extend(plan_problems)
         os.environ.pop(zero_addon.MOD_WORLDS, None)
         if plans:
@@ -896,22 +987,22 @@ def prepare_mod(args):
                 target_side = f"{aname}__{side}" if collides else side
                 scoped_by_addon[aname][side] = target_side
                 own.add(target_side)
-                if game_archive and game_archive.is_file() and mine and mine.is_file():
-                    (joined / f"{target_side}.lvl").write_bytes(
-                        joined_archive(game_archive.read_bytes(), mine.read_bytes())
-                    )
-                elif mine and mine.is_file():
-                    (joined / f"{target_side}.lvl").write_bytes(mine.read_bytes())
+                # Keep the explicitly addressed archive intact. The class and model
+                # readers take the first match, even across same-named packages.
+                # Game reads keep their own side id, with parents shared below.
+                if mine and mine.is_file():
+                    _link_or_copy(mine, joined / f"{target_side}.lvl")
 
         # Second pass: each add-on mission's manifest reads its scoped sides and drops missing optional
         # archives; a mission world_plans moved is prepared on its own map, keeping the name it was written for.
         manifests, stock, sides, recorded = {}, set(), {}, []
         script_choices, side_classes, layer_cache = {}, {}, {}
-        for row, manifest, _, archive in read:
+        replace_map_manifests, recorded_replacements, extra_needed_sides = {}, {}, {}
+        for row, manifest, _, archive in replacements + read:
             add_on = add_on_by_name.get(row.get("addOn"))
             if add_on is not None:
                 manifest = _sanitize_addon_manifest(manifest, add_on, active_lvl_pc,
-                                                    scoped_by_addon.get(add_on.name, {}), problems)
+                                                    scoped_by_addon.get(add_on.name, {}), problems, scoped_by_addon)
                 manifest = _entity_sides(manifest, add_on, add_on_by_name, joined)
                 if dc_sides(manifest):
                     if archive not in script_choices:
@@ -927,6 +1018,16 @@ def prepare_mod(args):
             if missing:
                 problems.append(f"{row['script']}: skipped mission with missing world layers {', '.join(missing)}")
                 continue
+            if add_on is None:
+                replace_map_manifests.setdefault(map_id, []).append(manifest)
+                recorded_replacements[row["script"]] = row
+                for side, names in assets["sides"].items():
+                    units = extra_needed_sides.setdefault(side, [])
+                    for raw_name in names:
+                        cleaned = clean_unit_name(raw_name)
+                        if cleaned and cleaned not in units:
+                            units.append(cleaned)
+                continue
             manifests.setdefault(map_id, []).append(manifest)
             recorded.append(row)
             own |= dc_sides(manifest)
@@ -935,47 +1036,9 @@ def prepare_mod(args):
                 units = sides.setdefault(side, [])
                 units.extend(name for name in names if name not in units)
 
-        # Replacement worlds, stock maps whose scripts in mission.lvl changed, and maps with
-        # missions added by a replacement shell.lvl (such as v1.3 Campaign missions + spa2/spa4).
-        replace_worlds = set(plan["worlds"]) if plan else set()
-        sky_maps = sky_replaced_maps(replaces, stock_by_map)
-        if sky_maps:
-            replace_worlds.discard(SKY_ARCHIVE[:-4])
-            replace_worlds.update(sky_maps)
-        if plan and plan["mission_lvl"]:
-            replace_worlds.update(changed_stock_maps(GAME, active_lvl_pc, active_listed))
-        for row in added_stock_rows:
-            replace_worlds.add(row["map"])
-        active_mission_lvl = resolve(active_lvl_pc, "mission.lvl")
-        replace_map_manifests = {}
-        recorded_replacements = set()
-        extra_needed_sides = {}
-        for map_id in sorted(replace_worlds):
-            map_rows = active_by_map.get(map_id) or []
-            if not map_rows:
-                if map_id not in by_map and map_id not in manifests:
-                    problems.append(f"{map_id}: no mission uses this world archive.")
-                continue
-            addon_scripts_for_map = {r["script"] for r in by_map.get(map_id, ())}
-            recorded_for_map = []
-            for row in map_rows:
-                if row["script"] in addon_scripts_for_map:
-                    continue
-                try:
-                    manifest = read_mission_manifest(active_mission_lvl, row["script"])
-                except (OSError, ValueError, RuntimeError) as error:
-                    problems.append(f"{row['script']}: its setup could not be recorded ({error})")
-                    continue
-                recorded_for_map.append(manifest)
-                recorded_replacements.add(row["script"])
-                for side, names in mission_assets(manifest, map_id)["sides"].items():
-                    units = extra_needed_sides.setdefault(side, [])
-                    for raw_name in names:
-                        cleaned = clean_unit_name(raw_name)
-                        if cleaned and cleaned not in units:
-                            units.append(cleaned)
-            if recorded_for_map:
-                replace_map_manifests[map_id] = recorded_for_map
+        effect_only = changed_effect_missions(
+            base, active_by_map, plan, {row["script"] for row, *_ in replacements + read},
+            setup, active_mission_lvl, problems)
 
         # Sound replacements and companion Tatooine music fix: identify affected stock maps.
         sublevel_hashes = set()
@@ -1000,7 +1063,7 @@ def prepare_mod(args):
             recorded_for_map = []
             for row in map_rows:
                 try:
-                    recorded_for_map.append(read_mission_manifest(active_mission_lvl, row["script"]))
+                    recorded_for_map.append(setup(active_mission_lvl, row["script"]))
                 except (OSError, ValueError, RuntimeError) as error:
                     problems.append(f"{row['script']}: its sound setup could not be recorded ({error})")
             if recorded_for_map:
@@ -1046,21 +1109,28 @@ def prepare_mod(args):
             for a in add_ons
             if (core := child(a.root, "core.lvl")) is not None and core.is_file()
         ]
+        # One precedence decision for the loading catalog, HUD and mission receipt.
+        resolved_strings = extra_languages(replaces, interface_addon, addon_core_archives)
 
-        inputs = hashlib.sha256(json.dumps([
+        input_rows = [
             RECEIPT_VERSION,
             PREPARED_VERSION,
             sorted(os.environ.get(zero_addon.MOD_ADDONS, "").split(os.pathsep)),
-            _replaces_stamp(replaces),
+            zero_mod_resume.input_files(base, add_ons, replaces),
             options_stamp(options_spec),
+            sorted(visible_files),
             interface_addon.as_posix() if interface_addon else "",
+            [(rel, zero_mod_resume.digest(path))
+             for rel in ("localize_main.lvl", "fonts/arialblack_default.lvl", "fonts/arialblack_2k.lvl",
+                         "fonts/arialblack_4k.lvl")
+             if interface_addon and (path := child(interface_addon, *rel.split("/"))) and path.is_file()],
             [m for ms in manifests.values() for m in ms],
             [m for ms in replace_map_manifests.values() for m in ms],
-            sorted(audio_only_maps.keys()),
+            effect_only, audio_only_maps,
+            prepare_sides,
             sorted((key, [w["read"] for w in plan_["worlds"]], (plan_.get("sky") or {}).get("read"))
                    for key, plan_ in plans.items()),
-        ], sort_keys=True).encode()).hexdigest()
-        done = set(receipt.get("done") or []) if receipt.get("inputs") == inputs else set()
+        ]
 
         steps = []
 
@@ -1071,7 +1141,7 @@ def prepare_mod(args):
                     result = action(work)
                     if result:
                         with install_lock:
-                            install(work, PUBLIC)
+                            products.append([STEP.item[0], install(work, PUBLIC)])
                     return result
                 except Exception as error:  # noqa: BLE001 - the step fails, the others go on
                     return Ran(False, [str(error)])
@@ -1087,42 +1157,49 @@ def prepare_mod(args):
             )
             return run_tool(name, *arguments, env=env)
 
-        (PUBLIC / ".locks").mkdir(parents=True, exist_ok=True)
-
-        # Map + effects steps for add-on maps and replacement worlds (merging manifests
-        # when a stock map has both replacement missions and add-on eras/modes).
-        all_map_manifests = {}
-        for map_id in sorted(set(manifests) | set(replace_map_manifests)):
-            combined = list(replace_map_manifests.get(map_id, ())) + list(manifests.get(map_id, ()))
-            if combined:
-                all_map_manifests[map_id] = combined
-        for map_id, map_manifests in all_map_manifests.items():
-            if not map_manifests:
-                continue
+        # The plan gives each map step a single mission archive.
+        conflicts = manifests.keys() & replace_map_manifests.keys()
+        if conflicts:
+            raise ValueError(f"Several mission archives planned for the same map: {sorted(conflicts)}")
+        all_map_manifests = {**replace_map_manifests, **manifests}
+        for map_id, map_manifests in sorted(all_map_manifests.items()):
             paths = []
             for manifest in map_manifests:
                 path = scratch / f"{map_id}-{manifest['script'].lower()}.json"
                 path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
                 paths.append(path)
             flags = [v for p in paths for v in ("--manifest", p)]
-            steps.append(step(f"map:{map_id}", "core", map_id, 8, True, in_work(
-                lambda work, m=map_id, f=tuple(flags): tool(work, "extract.py", m, "--only", "map", *f))))
-
-            def effects(work, m=map_id, ps=tuple(paths)):
-                result = None
-                for p in ps:
-                    result = tool(work, "zero_fx2.py", m, p)
-                    if not result:
-                        return result
+            # Publish the map and its drawing packs in the same receipt step.
+            # Even an empty pack overrides a stock world that did have one.
+            def extract_map(work, m=map_id, f=tuple(flags), setups=tuple(map_manifests)):
+                from zero_scripts2 import validate_map_scripts
+                result = tool(work, "extract.py", m, "--only", "map", "--with-scenery", *f)
+                if result:
+                    validate_map_scripts(work, m, setups, Path(plans[m]["mission"]), plans[m].get("nameOf"))
                 return result
-            steps.append(step(f"effects:{map_id}", "core", f"{map_id} effects", 2, True, in_work(effects),
-                              after=(f"map:{map_id}",)))
+            steps.append(step(f"map:{map_id}", "core", map_id, 8, True, in_work(extract_map)))
+
+        for map_id in sorted(all_map_manifests.keys() | effect_only.keys()):
+            paths = [scratch / f"{map_id}-{m['script'].lower()}.json" for m in all_map_manifests.get(map_id, ())]
+            for manifest in effect_only.get(map_id, ()):
+                path = scratch / f"{map_id}-{manifest['script'].lower()}.json"
+                path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+                paths.append(path)
+            steps.append(step(f"effects:{map_id}", "core", f"{map_id} effects", 2, True,
+                              in_work(lambda work, m=map_id, ps=tuple(paths): tool(work, "zero_fx2.py", m, *ps)),
+                              after=(f"map:{map_id}",) if map_id in all_map_manifests else ()))
 
         # Side steps.
         for side, names in sorted(prepare_sides.items()):
             flags = [v for raw_name in names if (name := clean_unit_name(raw_name)) for v in ("--unit", name)]
-            steps.append(step(f"side:{side}", "core", side, 3, True, in_work(
-                lambda work, s=side, f=tuple(flags): tool(work, "extract.py", "--only", "side", "--side", s, *f))))
+            def extract_side(work, s=side, f=tuple(flags)):
+                result = tool(work, "extract.py", "--only", "side", "--side", s, *f)
+                if result:
+                    index = json.loads((work / "sides" / s / "units.json").read_bytes())
+                    if not isinstance(index.get("units"), dict):
+                        raise ValueError(f"{s}: invalid prepared unit index")
+                return result
+            steps.append(step(f"side:{side}", "core", side, 3, True, in_work(extract_side)))
 
         # The mod's user scripts read as class rules, with the bodies and pictures they name
         # (tools/zero_mod_skins.py), once its armies are written.
@@ -1135,7 +1212,11 @@ def prepare_mod(args):
                 [{"key": row["script"].lower(), "archive": active_mission_lvl.as_posix(), "script": row["script"],
                   "campaign": row.get("mode") == "c"} for row in active_listed]
                 + [{"key": row["script"].lower(), "archive": Path(mission_archive(row["map"])).as_posix(),
-                    "script": row["script"], "campaign": row.get("mode") == "c"} for row in recorded]), encoding="utf-8")
+                    "script": row["script"], "campaign": row.get("mode") == "c", "addOn": row.get("addOn"),
+                    "scopedSides": scoped_by_addon.get(row.get("addOn"), {}),
+                    "localOnlySides": [side for side in scoped_by_addon.get(row.get("addOn"), {})
+                                       if not child(active_lvl_pc, prof.side_dir, f"{side}.lvl")]}
+                   for row in recorded]), encoding="utf-8")
             steps.append(step("skins", "core", "Class looks", 3, True, in_work(
                 lambda work: tool(work, "zero_mod_skins.py", "--prepared", PUBLIC, "--base", base,
                                   "--missions", skin_missions, "--mod-id", skins_mod)), after=("side:",)))
@@ -1184,9 +1265,12 @@ def prepare_mod(args):
                     write_hud_files(active_lvl_pc, work)
                 return Ran(True, [])
             steps.append(step("hud", "core", "Battle interface", 3, True, in_work(run_hud)))
-        if plan and plan["loading"]:
+        loading_missions = [(row, add_on_by_name[row["addOn"]].root) for row in recorded
+                            if row.get("addOn") in add_on_by_name]
+        local_loads = any(child(root, "load") for _, root in loading_missions)
+        if (plan and plan["loading"]) or (local_loads and child(active_lvl_pc, "load", "load.lvl")):
             def run_loading(work):
-                write_loading_screen(active_lvl_pc, work)
+                write_loading_screen(active_lvl_pc, work, extra=resolved_strings[0], missions=loading_missions)
                 return Ran(True, [])
             steps.append(step("loading", "core", "Loading screens", 2, True, in_work(run_loading)))
         if plan and plan["sound_archives"]:
@@ -1204,7 +1288,7 @@ def prepare_mod(args):
             steps.append(step(f"audio:{map_id}", "core", f"{map_id} sound", 2, True, in_work(
                 lambda work, m=map_id, f=tuple(flags): tool(work, "extract.py", m, "--only", "audio", *f))))
         if effects_settings:
-            # Keyed by what the settings read, so a changed preset runs this step alone again.
+            # Include the preset and reader in the plan identity.
             def run_post_effects(work, settings=effects_settings):
                 from zero_post_effects import write_post_effects
                 if write_post_effects(settings, work, os.environ.get(MOD_NAME, "")) is None:
@@ -1213,17 +1297,9 @@ def prepare_mod(args):
                 return Ran(True, [])
             steps.append(step(f"post-effects:{post_effects_stamp(effects_settings)}", "core", "Post effects", 1, True,
                               in_work(run_post_effects)))
-        else:
-            # Settings a mod no longer ships leave no effects behind.
-            (PUBLIC / POST_EFFECTS).unlink(missing_ok=True)
         # The Enhanced sound of the mod's own banks and streams (tools/zero_mod_sound.py), once they are
         # all written; none when the library has none (the player's choice) or the run leaves it out.
         enhance = enhanced_sound_wanted(args, base)
-        if not enhance or "sound:enhanced" not in done:
-            # A resumed preparation may have used a different audio setting.
-            staged = PUBLIC / "audio/enhanced"
-            if staged.exists():
-                rmtree(staged)
         if enhance:
             def run_enhanced_sound(work):
                 result = zero_mod_sound.make(PUBLIC, base, work, args.jobs, run_tool, os.environ)
@@ -1232,7 +1308,8 @@ def prepare_mod(args):
                               after=("map:", "audio:", "sound-streams", "common")))
         if interface_addon is not None:
             def run_interface_config(work):
-                write_interface_scripts_config(interface_addon, work)
+                write_interface_scripts_config(interface_addon, work, options_spec)
+                write_hud_fonts(interface_addon, work)
                 return Ran(True, [])
             steps.append(step("interface-scripts", "core", "Interface battle settings", 1, True,
                               in_work(run_interface_config)))
@@ -1242,7 +1319,8 @@ def prepare_mod(args):
                 return Ran(True, [])
             steps.append(step("user-scripts", "core", "User scripts", 1, True,
                               in_work(run_user_scripts)))
-        if contributed_strings or addon_core_archives:
+        title_aliases = {row["map"]: row["nameOf"] for row in recorded if row.get("nameOf")}
+        if contributed_strings or addon_core_archives or title_aliases:
             after_keys = tuple(k for k in ("common", "hud") if any(s[0] == k for s in steps))
 
             def run_strings():
@@ -1251,8 +1329,10 @@ def prepare_mod(args):
                         merge_extra_strings(
                             replaces, PUBLIC, base, SWBF2,
                             interface_addon=interface_addon, extra_archives=addon_core_archives,
+                            title_aliases=title_aliases, resolved=resolved_strings,
                             full_merge=bool(add_ons),
                         )
+                        products.append(["strings", zero_mod_resume.products(PUBLIC, (PUBLIC / "common").rglob("*.json"))])
                     return Ran(True, [])
                 except Exception as error:  # noqa: BLE001 - report step failure cleanly
                     return Ran(False, [str(error)])
@@ -1267,19 +1347,26 @@ def prepare_mod(args):
         emit("plan", total=sum(s[3] for s in steps), steps=[
             dict(key=k, phase=p, label=label, weight=w, available=a) for k, p, label, w, a, *_ in steps])
         failures = []
+        input_rows.append([(s[0], needs(s)["after"]) for s in steps])
+        inputs = hashlib.sha256(json.dumps(input_rows, sort_keys=True).encode()).hexdigest()
+        products = zero_mod_resume.resume(PUBLIC, receipt, inputs, steps)
+        done = {key for key, _ in products}
         state = {"version": RECEIPT_VERSION, "swbf2Version": PREPARED_VERSION, "inputs": inputs,
-                 "done": sorted(done & {s[0] for s in steps}), "complete": False}
+                 "done": sorted(done), "products": list(products), "complete": False}
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
-            if key == "sound:enhanced" and not result:
+            if key == "sound:enhanced" and not result and not failures:
                 rmtree(PUBLIC / "audio/enhanced", ignore_errors=True)
                 problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
                 say(problems[-1])
                 result = Ran(True, [])
             error = "" if result else why(result)
             if result:
-                state["done"] = sorted(set(state["done"]) | {key})
+                done.add(key)
+                state["done"] = sorted(done)
+                with install_lock:
+                    state["products"] = [row for row in products if row[0] in done]
                 save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
             else:
                 failures.append({"id": key, "label": label, "error": error})
@@ -1293,15 +1380,13 @@ def prepare_mod(args):
             else:
                 pending.append(item)
         save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
-        run_steps(pending, args.jobs, finish)
-        locl = zero_addon.localization(active_lvl_pc, first=True)
-        for _, path in extra_string_archives(replaces, interface_addon=interface_addon):
-            try:
-                from zero_locl import localization as archive_locl
-                for k, v in archive_locl(path.read_bytes(), "english", first=True).items():
-                    locl[k] = v
-            except (OSError, ValueError):
-                pass
+        run_steps(pending, args.jobs, finish, require_success=True)
+        from zero_language import text as text_language
+        from zero_locl import localization
+        core_path = resolve(active_lvl_pc, "core.lvl")
+        core = core_path.read_bytes() if core_path.is_file() else b""
+        language = text_language(core, active_lvl_pc, family=SWBF2)
+        locl = localized_table(localization(core, language, first=True), resolved_strings[0].get(language))
     finally:
         rmtree(scratch, ignore_errors=True)
         rmtree(PUBLIC / ".locks", ignore_errors=True)
@@ -1311,9 +1396,9 @@ def prepare_mod(args):
     # bringing a single add-on map. Keep them in both the menu's receipt and
     # the replacement overlay. A failed recording must not inherit another
     # mission's successful map and effects steps, even on a resumed run.
-    added = [row for row in added_stock_rows if row["script"] in recorded_replacements]
+    added = [recorded_replacements[row["script"]] for row in added_stock_rows if row["script"] in recorded_replacements]
     missions = menu_missions(recorded + added, finished, locl)
-    shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "prepared", "plays")}
+    shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "singleplayer", "prepared", "plays") if k in row}
                       for row in missions if "addOn" not in row]
     if shell_missions:
         save(PUBLIC / "missions.json", {"version": 2, "missions": shell_missions})
@@ -1327,6 +1412,11 @@ def prepare_mod(args):
             problems.append(problem)
     overlay_files, replaced_banks = [], []
     if complete:
+        if not zero_mod_resume.matches(PUBLIC, state.pop("products")):
+            raise ValueError("Prepared files changed or went missing during mod preparation. Try preparing again.")
+        # Pruning and option deltas change the meaning of the inventory. Never
+        # resume from partially pruned files or a subsequently linked library.
+        save(receipt_path, {**state, "family": SWBF2})
         say(f"mod: {drop_library_copies(PUBLIC, base) // (1024 * 1024)} MB the library already holds left to it")
         if replaces and not add_ons:
             prune_manifest_deltas(PUBLIC, base, SWBF2)
@@ -1349,7 +1439,12 @@ def prepare_mod(args):
                 zero_mod_skins.record_hidden(PUBLIC, skins_mod, OPTIONS_RECEIPT)
     save(receipt_path, {**state, "complete": complete, "missions": missions, "problems": problems,
                         "failures": failures, "family": SWBF2,
-                        "overlayFiles": overlay_files, "replacedBanks": replaced_banks})
+                        "overlayFiles": overlay_files, "replacedBanks": replaced_banks,
+                        # The desktop fills these two indexes with the add-on's missions after linking.
+                        "overlaySizes": [None if add_ons and rel in ("missions.json", "common/shell/load2.json")
+                                         else (PUBLIC / rel).stat().st_size for rel in overlay_files],
+                        "optionFiles": sorted(p.relative_to(PUBLIC).as_posix()
+                                              for p in (PUBLIC / OPTIONS_DIR).rglob("*") if p.is_file())})
     for problem in problems:
         say(f"mod: {problem}")
     emit("finished", failed=[f["id"] for f in failures], failures=failures, addOnFailures=[], missions=len(missions))

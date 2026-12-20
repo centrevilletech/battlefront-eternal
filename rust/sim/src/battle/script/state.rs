@@ -82,6 +82,8 @@ pub struct ScriptChain {
     pub entry: String,
     /// Shared slice of compiled chunks available to the entry script and `ScriptCB_DoFile`.
     pub chunks: Rc<[ScriptChunk]>,
+    /// Successful archive-relative setup probes, never paths to open at runtime.
+    pub present_files: Rc<[String]>,
 }
 
 impl ScriptChain {
@@ -90,6 +92,7 @@ impl ScriptChain {
         Self {
             entry: entry.into(),
             chunks: Rc::from(chunks),
+            present_files: Rc::from([]),
         }
     }
 
@@ -114,12 +117,16 @@ pub enum LifecycleState {
     Faulted,
 }
 
-/// A Conquest battle's own values from the host's settings pages, kept beside
+/// A battle's own values from the host's settings pages, kept beside
 /// [`ScriptRulesConfig`] so a battle without them keeps its digest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModeLimits {
     /// Seconds returned by `ScriptCB_GetCONMaxTimeLimit()` (none: 0, no limit).
     pub conquest_max_time_limit: Option<u32>,
+    pub ctf_capture_limit: Option<u32>,
+    pub ctf_max_time_limit: Option<u32>,
+    /// An explicit match target takes precedence over the script's XL default.
+    pub uber_score_limit: Option<u32>,
     /// The percentage the game applies to each team's first reinforcement count a Conquest script
     /// sets (`SetReinforcementCount`): the launcher's Reinforcements value.
     pub reinforcement_percent: Option<u32>,
@@ -376,6 +383,7 @@ pub struct LoadSetup {
     pub min_player_fly_height: Option<f64>,
     pub dense_environment: bool,
     pub ai_vehicle_notify_radius: Option<f64>,
+    pub stay_in_turrets: Option<bool>,
     pub spawn_wave_delay: Option<f64>,
     pub spawn_slot_delay: Option<f64>,
     pub attacking_team: Option<i32>,
@@ -866,6 +874,13 @@ pub(crate) struct ObjectBinding {
 /// Retained event awaiting delivery inside `ScriptRules`.
 #[derive(Clone, Debug)]
 pub(crate) enum PendingEvent {
+    Character {
+        family: ListenerFamily,
+        character: Ref<Character>,
+        team: i32,
+        human: bool,
+        vehicle: Option<super::campaign::Craft>,
+    },
     CharacterDeath {
         death: Option<crate::units::infantry::contact::DeathRecord>,
         victim_ref: Ref<Character>,
@@ -898,6 +913,7 @@ pub(crate) enum PendingEvent {
     },
     /// A character walked into a watched region (the battle's region index).
     RegionEntered {
+        family: ListenerFamily,
         region: u32,
         character: Ref<Character>,
         team: i32,
@@ -1106,6 +1122,7 @@ pub struct HostState {
 
     // Shared prepared script chain (first-occurrence ASCII case-insensitive lookup).
     pub(crate) chunks: Rc<[ScriptChunk]>,
+    pub(crate) present_files: Rc<[String]>,
     chain_digest: Wide,
     // Indexed by VM prototype slot. Reusing a slot replaces its generation and position.
     function_sites: Vec<(u32, u32, u32)>,
@@ -1129,6 +1146,7 @@ pub struct HostState {
     pub(crate) listener_families: BTreeMap<u32, ListenerFamily>,
     /// Command post state of the mission's Conquest.
     pub post_rules: super::conquest::PostRules,
+    pub(crate) campaign: super::campaign::CampaignRules,
     /// The hero page's settings for the battle's hero award (`None`: the page as it opens). Admission data the
     /// award reads once, outside the digests, so a battle without heroes keeps its own.
     pub hero_settings: Option<crate::battle::rules::hero_award::HeroSettings>,
@@ -1137,6 +1155,10 @@ pub struct HostState {
     pub(crate) characters: Vec<CharacterEntry>,
     pub(crate) char_by_ref: BTreeMap<(u32, u32), u32>,
     pub(crate) object_bindings: Vec<ObjectBinding>,
+    pub(crate) flyer_bindings: BTreeMap<u32, (u32, ScriptValueRef)>,
+    pub(crate) unit_bindings: BTreeMap<u32, (crate::gen::F3UnitKey, ScriptValueRef)>,
+    // Immutable authored spawn paths, indexed once at admission.
+    pub(crate) spawn_paths: Vec<(String, Vec<[f64; 4]>)>,
     pub(crate) object_by_key: BTreeMap<(u8,u32,u32), u32>,
     pub(crate) active_object: Option<(ObjectHandle, i32, Option<super::super::rules::awards::Credit>, Option<u32>)>,
 
@@ -1224,6 +1246,9 @@ impl HostState {
             chain_digest: {
                 let mut digest = MissionDigest::new();
                 digest.field(&chain.entry);
+                if !chain.present_files.is_empty() {
+                    digest.field(&chain.present_files);
+                }
                 for chunk in chain.chunks.iter() {
                     digest.field(&chunk.name);
                     digest.field(&chunk.bytes.len());
@@ -1232,6 +1257,7 @@ impl HostState {
                 digest.finish()
             },
             chunks: chain.chunks,
+            present_files: chain.present_files,
             function_sites: Vec::new(),
             listeners_death: Vec::with_capacity(8),
             listeners_tickets: Vec::with_capacity(8),
@@ -1249,10 +1275,14 @@ impl HostState {
             listeners_extended: Default::default(),
             listener_families: BTreeMap::new(),
             post_rules: Default::default(),
+            campaign: Default::default(),
             hero_settings: None,
             characters: Vec::with_capacity(64),
             char_by_ref: BTreeMap::new(),
             object_bindings: Vec::with_capacity(64),
+            flyer_bindings: BTreeMap::new(),
+            unit_bindings: BTreeMap::new(),
+            spawn_paths: Vec::new(),
             object_by_key: BTreeMap::new(),
             active_object: None,
             emitted_ticket_seq: 0,
@@ -1767,6 +1797,8 @@ impl HostState {
         }
         for (id,label) in &self.labels { h.field(&(id.local_key(),label)); }
         for b in &self.object_bindings { h.field(&(&b.handle,b.userdata_ref.map(|r|r.local_key()))); }
+        for (&slot, &(generation, value)) in &self.flyer_bindings { h.field(&(slot, generation, value.local_key())); }
+        for (slot, (key, value)) in &self.unit_bindings { h.field(&(slot, key, value.local_key())); }
         for bucket in [&self.listeners_death,&self.listeners_tickets,&self.listeners_points,&self.listeners_timer,
             &self.listeners_obj_kill,&self.listeners_obj_damage,&self.listeners_obj_respawn] {
             h.field(&bucket.len());
@@ -1789,6 +1821,9 @@ impl HostState {
             for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.object,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
         }
         self.post_rules.digest_into(&mut h);
+        if self.campaign != Default::default() {
+            h.field(&self.campaign);
+        }
         // Likewise the script's map markers.
         if !self.map_markers.is_empty() { h.field(&self.map_markers); }
         h.finish()

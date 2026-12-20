@@ -69,6 +69,10 @@ pub(crate) struct Admission {
 }
 
 impl Admission {
+    pub(super) fn cockpit_active(&self) -> bool {
+        self.second.as_ref().is_some_and(|state| state.arms.cockpit_active())
+    }
+
     /// This runs between the world and arms uploads. It can reuse record
     /// zero without consuming either pass's record or joint capacity.
     pub(super) fn append_avatar(

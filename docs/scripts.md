@@ -164,6 +164,20 @@ awards and repairs. Diagnostics expose peak commands per tick, count every
 command-budget refusal and retain a warning when the limit is reached.
 A saved userdata retains the original object's generation and life.
 
+On 2005 maps without terrain, `EntityFlyerTakeOff`, `EntityFlyerLand` and
+`EntityFlyerInitAsLanded` accept a fleet callback's vehicle handle or the
+unique name of a vehicle spawn with a single fighter slot. A handle expires
+with that craft's life. A name addresses the current live craft. Takeoff and
+landing use the normal flight transitions, even for an empty transport.
+Landing needs a registered region with a deck. Initialization sets the gear
+down at the current pose and leaves the craft's health and riders intact.
+These calls return no values. The host records rejected commands in the
+mission diagnostics.
+
+`SetProperty(pad, "SpawnTime", seconds)` sets a named fleet pad's next
+respawn interval. It also works on pads with several slots. A countdown
+already underway keeps its remaining time.
+
 Soldier and system credit carries the attacker's captured team and human
 status. The authority stores signed personal points and team totals. Human
 friendly fire debits the team down to zero. Each explicit critical-system

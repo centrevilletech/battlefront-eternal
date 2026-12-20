@@ -43,6 +43,9 @@ fn yard(name: &str) -> Yard {
         "models": {"tile": {"bones": [], "parts": parts}},
         "instances": [{"model": "tile", "base": "door", "matrix": pose}]}));
     write("common/anims.json", json!({"sets": {}, "clips": {}}));
+    for dir in ["common", "sides/alpha", "sides/beta"] {
+        write(&format!("{dir}/anim_banks.json"), json!({"fps": 30, "banks": {}}));
+    }
     write("common/common.json", json!({"textures": {}}));
     write("common/effects.json", json!({"effects": {}, "models": {}}));
     for (side, units) in [("alpha", json!({"alpha_soldier": {"base": "soldier", "model": "alpha_body",
@@ -102,9 +105,9 @@ fn a_class_reskins_only_the_marked_parts_of_its_body_in_both_loaders() {
     for (channels, expected) in [
         (&[2, 0, 1, 1][..], [3, 0, 2, 2]),
         (&[0; 4], [0, 0, 0, 1]),
-        // An invalid channel or a truncated file falls back as a whole.
-        (&[0, 1, 3, 0], [2, 2, 2, 3]),
-        (&[0, 0], [2, 2, 2, 3]),
+        // Invalid metadata cannot turn a fixed sheet into an override.
+        (&[0, 1, 3, 0], [0, 0, 0, 1]),
+        (&[0, 0], [0, 0, 0, 1]),
     ] {
         fs::write(actor.with_extension("skin"), channels).unwrap();
         let ordinary = loader.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
@@ -120,6 +123,35 @@ fn a_class_reskins_only_the_marked_parts_of_its_body_in_both_loaders() {
             assert_eq!(pixels(textures), expected);
         }
     }
+
+    // A replay may name the same body and override as the side, but resolve both
+    // to another archive. The real stem also selects the channel and cloth files.
+    let pack = yard.0.join("skins/pack");
+    fs::create_dir_all(pack.join("actors")).unwrap();
+    for ext in [".json", ".bin", "_index.bin"] {
+        fs::copy(side.join(format!("actors/alpha_body{ext}")), pack.join(format!("actors/variant{ext}"))).unwrap();
+    }
+    fs::write(pack.join("actors/variant.skin"), [0, 1, 2, 1]).unwrap();
+    fs::write(pack.join("actors/variant.cloth"), r#"{"alpha_body":[]}"#).unwrap();
+    fs::write(yard.0.join("mod-options.json"), r#"{"mods":{"pack":{"choices":{}}}}"#).unwrap();
+    fs::copy(side.join("face.png"), pack.join("coat.png")).unwrap();
+    fs::copy(side.join("coat.png"), pack.join("fixed.png")).unwrap();
+    fs::write(pack.join("rules.json"), json!({
+        "schema": 1, "groups": {}, "sets": [[0,1,2]], "missions": {"yard_duel": {"base": 0}},
+        "rules": [["alpha/alpha_soldier", "geometryname", "alpha_body", "look", "outfit"],
+                  ["alpha/alpha_soldier", "overridetexture", "coat", "look", "fabric"],
+                  ["alpha/alpha_soldier", "overridetexture2", "missing", "look", "bad"]],
+        "actors": {"outfit": "actors/variant.json"},
+        "textures": {"shared": "fixed.png", "fabric": "coat.png", "bad": "missing.png"}
+    }).to_string()).unwrap();
+    let content = loader.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
+    let look = content.looks.class("alpha", "alpha_soldier").unwrap();
+    let key = look.body.as_deref().unwrap();
+    let mesh = content.actors.iter().find(|m| m.name == key).unwrap();
+    let skin = &content.skins.iter().find(|(u, _)| u == "alpha/alpha_soldier").unwrap().1;
+    let colors: Vec<_> = mesh.geometry.groups.iter()
+        .map(|g| content.textures.images[skin[g.material].unwrap()].data[0]).collect();
+    assert_eq!(colors, [2, 3, 2, 3]);
 }
 
 #[test]

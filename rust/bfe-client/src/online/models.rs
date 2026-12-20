@@ -102,34 +102,34 @@ impl Model {
         };
         Ok(Some(Self { rows: admitted.records, radius, bounds }))
     }
-    /// The given parts of a 2005 craft rig as one rigid model, in the space
-    /// they were written in (the bone each hangs from): `key` names its
-    /// batches. Built once when a battle loads; never cached by name.
-    pub fn from_parts(
+    /// Bind the entire rig in model space, keeping each vertex's joint.
+    pub fn from_craft(
         content: &BattleContent,
         bridge: &mut Bridge,
         textures: &[u32],
-        key: &str,
-        parts: &[&bfe_content::models::Part],
+        craft: &bfe_content::content::CraftRig,
         cascades: usize,
     ) -> Result<Option<Self>, String> {
+        let parts = &craft.parts;
         if parts.is_empty() {
             return Ok(None);
         }
+        let key = bfe_content::content::CraftRig::hull_name(&craft.model);
+        let count = craft.bones.as_array().map_or(0, |a| a.len()) + 1;
         let records: Vec<_> = parts
             .iter()
             .map(|p| {
                 let mut r = authored_json(&p.record);
-                // The rig places each part itself; the batch sees one rigid model.
-                r["bone"] = Value::Null;
                 r["data"] = json!(p.data);
                 r["index"] = json!(p.index);
                 r
             })
             .collect();
-        let bytes = bfe_pose::rig::construction::batches(
-            &serde_json::to_vec(&super::hulls::integers(json!({"rig":{"bones":[]},"parts":records,"separate":[]})))
-                .map_err(|e| e.to_string())?,
+        let bytes = bfe_pose::rig::construction::batches_with_materials(
+            &serde_json::to_vec(&super::hulls::integers(json!({
+                "rig":{"bones":authored_json(&craft.bones)}, "parts":records, "separate":[]
+            }))).map_err(|e| e.to_string())?,
+            &(0..parts.len()).collect::<Vec<_>>(),
         )?;
         let batches: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let mut placed = Placements { parts: vec![], deferred: 0 };
@@ -140,7 +140,7 @@ impl Model {
             placed.parts.push(Part {
                 instance: 0,
                 attachment: None,
-                model: key.into(),
+                model: key.clone(),
                 source: array(&b["part"])?,
                 colours: None,
                 geometry_key: format!("{key}/{}", b["part"]),
@@ -151,7 +151,7 @@ impl Model {
                 index: array(&b["indices"])?,
                 joints: array(&b["joints"])?,
                 weights: array(&b["weights"])?,
-                bones: vec![0.; 16],
+                bones: vec![0.; count * 16],
                 bind_inverse: Matrix4::default().elements,
                 center: array(&b["center"])?,
                 radius: r,
@@ -181,7 +181,14 @@ impl Model {
         self.append_look(bridge, matrix, records, bones, None)
     }
     /// As append, with the instance's light ([sun, darken, lighten, brightness], unit_light.rs) when given.
-    pub fn append_look(&self, bridge: &mut Bridge, matrix: &[f64; 16], mut records: usize, mut bones: usize, look: Option<[f64; 4]>) -> (usize, usize) {
+    pub fn append_look(&self, bridge: &mut Bridge, matrix: &[f64; 16], records: usize, bones: usize, look: Option<[f64; 4]>) -> (usize, usize) {
+        self.append_skin(bridge, matrix, &[Matrix4 { elements: *matrix }], records, bones, look)
+    }
+
+    pub fn append_skin(
+        &self, bridge: &mut Bridge, matrix: &[f64; 16], skin: &[Matrix4],
+        mut records: usize, mut bones: usize, look: Option<[f64; 4]>,
+    ) -> (usize, usize) {
         let mut inverse = Matrix4 { elements: *matrix };
         inverse.invert();
         let identity = Matrix4::default().elements;
@@ -190,17 +197,18 @@ impl Model {
                 bridge.r.instances.overflow.note_record_drop(1);
                 continue;
             }
-            if bones == draw::MAX_BONES {
+            if bones + skin.len() > draw::MAX_BONES {
                 bridge.r.instances.overflow.note_bone_drop(1);
                 continue;
             }
             let mut row = *template;
             row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(matrix);
             row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inverse.elements);
-            row[draw::REC_BONES] = 1.;
+            row[draw::REC_BONES] = skin.len() as f64;
             row[draw::REC_BONE_AT] = bones as f64;
-            for (i, v) in matrix.iter().enumerate() {
-                bridge.r.core.bones[bones * 16 + i] = *v as f32;
+            for (i, bone) in skin.iter().enumerate() {
+                let at = (bones + i) * 16;
+                bridge.r.core.bones[at..at + 16].copy_from_slice(&bone.elements.map(|v| v as f32));
             }
             row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&identity);
             if let Some(look) = look {
@@ -209,7 +217,7 @@ impl Model {
             let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
             records += 1;
-            bones += 1;
+            bones += skin.len();
         }
         (records, bones)
     }

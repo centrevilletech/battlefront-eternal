@@ -1,6 +1,4 @@
-//! Hosted 2005 battles report each mode's own score target (from its script),
-//! rather than Assault's 180 everywhere: Hunt 50, CTF and 1-flag 5, XL from the
-//! mission script, Hero Assault and Space Assault 180, Conquest none (tickets).
+//! Hosted 2005 battles report each mode's score target and reject offline selections.
 use bfe_family::GameFamily;
 use bfe_server::world_worker::NativeWorldHost;
 use bfe_sim::world::admit::{
@@ -37,8 +35,12 @@ fn hosted_2005_modes_report_their_own_score_targets() {
             seed: 1,
             ..Default::default()
         };
-        let mut host = NativeWorldHost::developer_mission(&root, &options, &selection, MissionPreferences::default(), 1)
-            .unwrap_or_else(|e| panic!("load {map}:{era}:{mode}: {e}"));
+        let host = NativeWorldHost::developer_mission(&root, &options, &selection, MissionPreferences::default(), 1);
+        if mode == "xl" {
+            assert!(host.err().unwrap().contains("multiplayer"), "stock XL is offline only");
+            continue;
+        }
+        let mut host = host.unwrap_or_else(|e| panic!("load {map}:{era}:{mode}: {e}"));
         host.step(1000. + 1000. / 60., 1_700_000_001_000).unwrap();
         let (target, shown) = host
             .context

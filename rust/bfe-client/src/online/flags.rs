@@ -500,6 +500,7 @@ fn rigid_actor_key(material: &Material, cascades: usize) -> Result<(String, bool
         far: material.far,
         texture: material.texture,
         bump: material.bump,
+        detail: material.detail,
         record: material.record.clone(),
     };
     if let Ok(key) = crate::static_scene::actor_key_extended(&no_spec, cascades, false, false, false) {
@@ -515,6 +516,7 @@ fn rigid_actor_key(material: &Material, cascades: usize) -> Result<(String, bool
         far: false,
         texture: None,
         bump: None,
+        detail: None,
         record: Default::default(),
     };
     let key = crate::static_scene::actor_key_extended(&fallback, cascades, false, false, false)?;
@@ -608,6 +610,7 @@ fn build_rigid_model(
         row[draw::REC_KIND] = 2.0;
         row[draw::REC_PROGRAM] = program as f64;
         row[draw::REC_GEOMETRY] = geometries[0] as f64;
+        crate::static_scene::model_uv_row(&mut row, material, textures);
         row[draw::REC_TEXTURES] = material
             .texture
             .and_then(|t| textures.get(t).copied())
@@ -728,6 +731,7 @@ impl Flags {
             far: false,
             texture: None,
             bump: None,
+            detail: None,
             record: Default::default(),
         };
         let cloth_key =
@@ -1386,6 +1390,7 @@ mod tests {
             far: false,
             texture: None,
             bump: None,
+            detail: None,
             record: serde_json::json!({"specular": [64.0, 1.0, 1.0, 1.0]}),
         };
         let (key, is_blended) = rigid_actor_key(&material, 4).expect("owned rigid selector");

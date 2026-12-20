@@ -69,6 +69,13 @@ pub fn default_rotation() -> Vec<String> {
     vec!["swbf1/nab2:rep:conquest".to_string()]
 }
 
+fn check_hosted(dir: &Path, id: &str) -> Result<(), String> {
+    let entry = swbf2::Entry::parse_complete(id).ok_or_else(|| format!("invalid rotation entry: {id}"))?;
+    let files = DirFiles::from_resolved_root(dir, GameFamily::Swbf2);
+    bfe_content_native::missions::hosted(dir, &files, &entry)?;
+    files.check_budget()
+}
+
 /// The initial playlist when an operator selects a library for a new server.
 pub fn library_rotation(data: &str) -> Vec<String> {
     if data.is_empty() || resolve_content_root(data).is_ok() {
@@ -77,11 +84,8 @@ pub fn library_rotation(data: &str) -> Vec<String> {
     let Ok(library) = resolve_content_root_for(data, GameFamily::Swbf2) else {
         return default_rotation();
     };
-    if let Some(missions) = bfe_content_native::missions::playable(&library.root) {
-        return missions.into_iter().take(1).collect();
-    }
-    if library.root.join("missions.json").exists() {
-        return Vec::new();
+    if let Some(lists) = bfe_content_native::missions::lists(&library.root, &library.root) {
+        return lists.hosted.into_iter().find(|id| check_hosted(&library.root, id).is_ok()).into_iter().collect();
     }
     // Older prepared libraries have the mission scripts before they have a menu catalog.
     for map in library.maps {
@@ -94,7 +98,7 @@ pub fn library_rotation(data: &str) -> Vec<String> {
             let name = file.file_name().into_string().ok()?;
             let (era, mode) = name.strip_suffix(".json")?.split_once('-')?;
             let id = format!("swbf2/{map}:{era}:{mode}");
-            (swbf2::Entry::parse_complete(&id).is_some() && !swbf2::mission_on_hold(&id)).then_some(id)
+            check_hosted(&library.root, &id).is_ok().then_some(id)
         }).min();
         if let Some(id) = first {
             return vec![id];
@@ -147,6 +151,11 @@ pub struct ModeRules {
     pub conquest_ai_units: Option<u32>,
     pub conquest_timer: Option<u32>,
     pub conquest_reinforcements: Option<u32>,
+    pub ctf_ai_units: Option<u32>,
+    pub ctf_score: Option<u32>,
+    pub ctf_timer: Option<u32>,
+    pub hero_assault_score: Option<u32>,
+    pub xl_score: Option<u32>,
     pub assault_ai_units: Option<u32>,
     pub assault_score: Option<u32>,
     pub hunt_timer: Option<u32>,
@@ -164,11 +173,16 @@ pub struct ModeRules {
 
 impl ModeRules {
     // (key, field, lowest, highest), in the order they are read and written.
-    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 13] {
+    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 18] {
         [
             ("conquestAiUnits", &mut self.conquest_ai_units, 0, 64),
             ("conquestTimer", &mut self.conquest_timer, 0, 600),
             ("conquestReinforcements", &mut self.conquest_reinforcements, 1, 1000),
+            ("ctfAiUnits", &mut self.ctf_ai_units, 0, 64),
+            ("ctfScore", &mut self.ctf_score, 1, 100_000),
+            ("ctfTimer", &mut self.ctf_timer, 0, 600),
+            ("heroAssaultScore", &mut self.hero_assault_score, 1, 100_000),
+            ("xlScore", &mut self.xl_score, 1, 100_000),
             ("assaultAiUnits", &mut self.assault_ai_units, 0, 64),
             ("assaultScore", &mut self.assault_score, 1, 100_000),
             ("huntTimer", &mut self.hunt_timer, 0, 600),
@@ -1123,6 +1137,7 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     }
     let mode_units = match mode {
         Some("con" | "conquest") => rules.conquest_ai_units,
+        Some("ctf" | "1flag") => rules.ctf_ai_units,
         Some("ass") => rules.assault_ai_units,
         _ => None,
     };
@@ -1131,6 +1146,9 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     }
     let (time, limit, reinforcements) = match mode {
         Some("con" | "conquest") => (rules.conquest_timer, None, rules.conquest_reinforcements.filter(|pct| *pct != 100)),
+        Some("ctf" | "1flag") => (rules.ctf_timer, rules.ctf_score, None),
+        Some("eli") => (None, rules.hero_assault_score, None),
+        Some("xl") => (None, rules.xl_score, None),
         Some("ass") => (None, rules.assault_score, None),
         Some("hunt") => (rules.hunt_timer, rules.hunt_score, None),
         _ => (None, None, None),
@@ -1741,6 +1759,7 @@ pub fn check_content_held(
     // A 2005 entry that left its era empty plays, and is reported, with the era it plays.
     let rotation: Vec<String> = rotation.iter().map(|entry| played_entry(data, entry)).collect();
     let mut queries = Vec::with_capacity(rotation.len());
+    let mut later_swbf2 = Vec::new();
     for (at, entry) in rotation.iter().enumerate() {
         let query = query_for_rotation(entry, ai)?;
         let map = query
@@ -1766,6 +1785,8 @@ pub fn check_content_held(
             if at == 0 || !passes_over {
                 return Err(format!("map {map} is not present in {}", folder.display()));
             }
+        } else if at > 0 && rotation_family(entry) == GameFamily::Swbf2 {
+            later_swbf2.push(at);
         }
         // A 2004 side the map has no battle for would start a battle with no one in it.
         if let Some(map_json) = swbf1_side_map(mods, &root, entry, ai, present) {
@@ -1796,6 +1817,28 @@ pub fn check_content_held(
         .map(|(family, map)| bfe_content::mods::battle_content_root_held(mods, &library, *family, map, None))
         .unwrap_or_else(|| bfe_content::mods::HeldRoot { root, hold: None });
     let root = held.root;
+    if family == GameFamily::Swbf2 {
+        check_hosted(&swbf2_content(&root, &first_query)?.0, &rotation[0])?;
+    }
+    if !later_swbf2.is_empty() {
+        // Validate later entries with their own mods. Keep these temporary
+        // compositions out of the battle cache that holds the first map.
+        use bfe_content::mods::{enabled_prepared, measure_battle_root, read_mod_state, MeasureOverlays};
+        let active = enabled_prepared(mods, GameFamily::Swbf2, None);
+        let options = read_mod_state(mods).unwrap_or_default().default.options;
+        let mut measure = None;
+        for at in later_swbf2 {
+            let dir = if active.is_empty() {
+                swbf2_dir.clone()
+            } else {
+                let (_, map) = entry_map(&rotation[at], ai).ok_or("invalid Battlefront II entry")?;
+                let measure = measure.get_or_insert_with(|| MeasureOverlays::new(mods));
+                let composed = measure_battle_root(measure, mods, &library, GameFamily::Swbf2, &map, &active, &options)?;
+                swbf2_content(&composed, &queries[at])?.0
+            };
+            check_hosted(&dir, &rotation[at])?;
+        }
+    }
     let battle_mod = battle_mod.as_ref().map(bfe_content::mods::ModRecord::credit);
     let fp = match rotation_family(&rotation[0]) {
         GameFamily::Swbf1 => Some(battle_digest(&root, GameFamily::Swbf1, &first_query)?),
@@ -1816,6 +1859,10 @@ pub fn check_content_held(
 }
 
 #[cfg(test)]
+#[path = "../../bfe-content-native/tests/common/mission.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1823,6 +1870,19 @@ mod tests {
     // needed (`/info`, the listing, the LAN reply), never the password; a bad one is refused.
     // The mode pages' values reach only the Battlefront II battles of their mode; a 2004 battle's
     // query is the one it always was, and a mode's AI units win over the Global count.
+    #[test]
+    fn flag_and_score_overrides_are_scoped_to_their_modes() {
+        let config = ServerConfig::from_json_value(&json!({"modeRules": {
+            "ctfAiUnits": 18, "ctfTimer": 12, "ctfScore": 7, "heroAssaultScore": 80, "xlScore": 470
+        }})).unwrap();
+        assert_eq!(ServerConfig::from_json_value(&config.to_json_value()).unwrap().mode_rules, config.mode_rules);
+        for (mode, suffix) in [("ctf", "&bots=18&time=12&limit=7"), ("1flag", "&bots=18&time=12&limit=7"),
+            ("eli", "&limit=80"), ("xl", "&limit=470"), ("ass", "")] {
+            let query = format!("?map=swbf2/loom&mode={mode}");
+            assert_eq!(with_ai_settings(&query, &config), format!("{query}{suffix}"));
+        }
+    }
+
     #[test]
     fn a_battle_gets_its_own_modes_values() {
         let config = ServerConfig::from_json_value(&serde_json::json!({"name": "Modes", "aiUnitsPerTeam": 12, "modeRules": {
@@ -2291,6 +2351,33 @@ mod tests {
     }
 
     #[test]
+    fn all_present_rotation_entries_must_be_online_and_ready() {
+        let root = std::env::temp_dir().join(format!("bfe-later-hosted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let game = family_dir(&root, GameFamily::Swbf2);
+        fixture::write(&game, "loom", "cw", "spin", "loomc_spin");
+        fixture::write(&game, "loom", "k", "xl", "loomk_xl");
+        fs::write(game.join(bfe_content::layout::SWBF2_MARKER_FILE), bfe_content::layout::SWBF2_MARKER_BODY).unwrap();
+        let rotation = ["swbf2/loom:cw:spin".to_string(), "swbf2/loom:k:xl".to_string()];
+        let check = || check_content(&root.to_string_lossy(), &rotation, "off", OPEN);
+        let catalog = |online| {
+            fs::write(game.join("missions.json"), json!({"missions": [
+                {"id": rotation[0], "map": "loom", "era": "cw", "mode": "spin",
+                 "script": "loomc_spin", "prepared": true, "online": true},
+                {"id": rotation[1], "map": "loom", "era": "k", "mode": "xl",
+                 "script": "loomk_xl", "prepared": true, "online": online}
+            ]}).to_string()).unwrap();
+        };
+        catalog(false);
+        assert!(check().unwrap_err().contains("swbf2/loom:k:xl is not listed for multiplayer"));
+        catalog(true);
+        check().unwrap();
+        fs::remove_file(game.join("maps/loom/scripts/k-xl.json")).unwrap();
+        assert!(check().unwrap_err().contains("missing mission manifest"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_new_server_chooses_from_its_library_and_keeps_a_saved_playlist() {
         let dir = std::env::temp_dir().join(format!("bfe-default-playlist-{}", std::process::id()));
         let game = dir.join("swbf2/.content");
@@ -2299,9 +2386,10 @@ mod tests {
         fs::write(game.join("maps/loom/map.json"), b"{}").unwrap();
         fs::create_dir_all(&state).unwrap();
         let id = "swbf2/loom:cw:spin";
+        fixture::write(&game, "loom", "cw", "spin", "loomc_spin");
         fs::write(game.join("missions.json"), serde_json::json!({"missions": [
             {"id": id, "prepared": true, "map": "loom", "era": "cw", "mode": "spin",
-             "script": "loomc_spin", "plays": false, "drawn": false}
+             "script": "loomc_spin", "online": true, "plays": false, "drawn": false}
         ]}).to_string()).unwrap();
         let data = dir.to_string_lossy().into_owned();
         assert_eq!(library_rotation(&data), [id]);
@@ -2311,8 +2399,6 @@ mod tests {
         fs::write(config_path_in(&state), serde_json::json!({"rotation": default_rotation()}).to_string()).unwrap();
         assert_eq!(ServerConfig::load_for_data(&state, Some(data.clone())).unwrap().rotation, default_rotation());
         fs::remove_file(game.join("missions.json")).unwrap();
-        fs::create_dir_all(game.join("maps/loom/scripts")).unwrap();
-        fs::write(game.join("maps/loom/scripts/cw-spin.json"), b"{}").unwrap();
         assert_eq!(library_rotation(&data), [id]);
         fs::create_dir_all(dir.join("maps/nab2")).unwrap();
         fs::write(dir.join("maps/nab2/map.json"), b"{}").unwrap();
@@ -2346,6 +2432,7 @@ mod tests {
         assert_eq!(played_entry(&data, "swbf2/end1:cw:conquest"), "swbf2/end1:cw:conquest", "no Conquest mission in that era");
         assert_eq!(played_entry(&data, "swbf2/kam9:cw:conquest"), "swbf2/kam9:cw:conquest", "no such map here");
         assert_eq!(played_entry(&data, "swbf1/tat2:rep:conquest"), "swbf1/tat2:rep:conquest");
+        fixture::write(&standalone, "tat2", "cw", "con", "tat2c_con");
         let checked = check_content(&data, &["swbf2/tat2:cw:conquest".to_string()], "off", OPEN).unwrap();
         assert_eq!(checked.rotation, ["swbf2/tat2:cw:con"]);
         assert_eq!(checked.first_query, "?map=swbf2/tat2&side=rep&ai=off&seed=1&mode=con");
@@ -2437,7 +2524,9 @@ mod tests {
         assert_eq!(swbf1_side_map(&mods, &library, "swbf2/nab2:cw:con", "off", true), None);
         let mission = ModMission {
             id: entry.into(), map: "nab2".into(), map_name: "Naboo".into(), era: "cw".into(), era_name: String::new(),
-            mode: "conquest".into(), mode_name: String::new(), script: "nab2c".into(), online: true,
+            map_color: None,
+            map_name_key: None, mode_description: None,
+            mode: "conquest".into(), mode_name: String::new(), script: "nab2c".into(), singleplayer: true, online: true,
         };
         let record = ModRecord {
             schema: MOD_RECORD_SCHEMA, id: "naboo-sides".into(), name: "Naboo Sides".into(), version: "1.0".into(),
@@ -2467,7 +2556,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let bf2 = family_dir(&dir, GameFamily::Swbf2);
         fs::create_dir_all(bf2.join("maps/tat2")).unwrap();
-        fs::write(bf2.join("maps/tat2/map.json"), b"{}").unwrap();
+        fixture::write(&bf2, "tat2", "gcw", "eli", "tat2g_eli");
         fs::write(bf2.join(bfe_content::layout::SWBF2_MARKER_FILE), bfe_content::layout::SWBF2_MARKER_BODY).unwrap();
 
         let data = dir.to_string_lossy().into_owned();
@@ -2504,6 +2593,7 @@ mod tests {
         for entry in ["swbf2/tat2:cw:eli", "swbf1/nab2:rep:conquest", "swbf2/kam9"] {
             assert_eq!(played_entry(&data, entry), entry);
         }
+        fixture::write(&standalone, "tat2", "gcw", "eli", "tat2g_eli");
         let checked = check_content(&data, &["swbf2/tat2::eli".to_string()], "off", OPEN).unwrap();
         assert_eq!(checked.rotation, ["swbf2/tat2:gcw:eli"]);
         assert_eq!(checked.first_query, "?map=swbf2/tat2&side=all&ai=off&seed=1&mode=eli");
@@ -2516,7 +2606,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let standalone = dir.join("standalone-bf2");
         fs::create_dir_all(standalone.join("maps/tat2")).unwrap();
-        fs::write(standalone.join("maps/tat2/map.json"), b"{}").unwrap();
+        fixture::write(&standalone, "tat2", "gcw", "eli", "tat2g_eli");
         fs::write(standalone.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE), b"{}").unwrap();
 
         let data = standalone.to_string_lossy().into_owned();
@@ -2534,7 +2624,7 @@ mod tests {
         let nested_parent = dir.join("nested");
         let nested_bf2 = family_dir(&nested_parent, GameFamily::Swbf2);
         fs::create_dir_all(nested_bf2.join("maps/tat2")).unwrap();
-        fs::write(nested_bf2.join("maps/tat2/map.json"), b"{}").unwrap();
+        fixture::write(&nested_bf2, "tat2", "gcw", "eli", "tat2g_eli");
         fs::write(nested_bf2.join(bfe_content::layout::SWBF2_MARKER_FILE), bfe_content::layout::SWBF2_MARKER_BODY).unwrap();
         let nested_checked = check_content(&nested_bf2.to_string_lossy(), &rotation, "off", OPEN).unwrap();
         assert!(nested_checked.maps.is_empty());
@@ -2669,8 +2759,8 @@ mod tests {
         let mut missions = Vec::new();
         for map in &maps {
             fs::create_dir_all(bf2.join("maps").join(map)).unwrap();
-            fs::write(bf2.join("maps").join(map).join("map.json"), b"{}").unwrap();
-            missions.push(json!({"id": format!("swbf2/{map}:gcw:eli"), "map": map, "era": "gcw", "mode": "eli", "script": format!("{map}g_eli")}));
+            fixture::write(&bf2, map, "gcw", "eli", &format!("{map}g_eli"));
+            missions.push(json!({"id": format!("swbf2/{map}:gcw:eli"), "online": true, "prepared": true, "map": map, "era": "gcw", "mode": "eli", "script": format!("{map}g_eli")}));
         }
         fs::write(bf2.join("missions.json"), serde_json::to_vec(&json!({"version": 2, "missions": missions})).unwrap()).unwrap();
         fs::write(bf2.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE), b"{}").unwrap();
@@ -2715,7 +2805,7 @@ mod tests {
         let bf2 = family_dir(&data, GameFamily::Swbf2);
         fs::create_dir_all(bf2.join("maps/tat2")).unwrap();
         fs::create_dir_all(bf2.join("sides/cis")).unwrap();
-        fs::write(bf2.join("maps/tat2/map.json"), b"{}").unwrap();
+        fixture::write(&bf2, "tat2", "gcw", "eli", "tat2g_eli");
         fs::write(bf2.join("sides/cis/units.json"), b"stock-cis").unwrap();
         fs::write(bf2.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE), b"{}").unwrap();
 

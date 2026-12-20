@@ -7,6 +7,33 @@
 
 use super::playing::ease;
 
+/// Replace PC fields in the translated order. Some translations repeat one
+/// action, and some legacy tables omit the bracketed fields altogether.
+pub fn bind(pattern: &str, keys: &[String]) -> String {
+    let mut out = String::with_capacity(pattern.len() + 16);
+    let mut rest = pattern;
+    let mut used = 0;
+    while let Some((before, field)) = rest.split_once('[') {
+        let Some((label, tail)) = field.split_once(']') else { break };
+        let Some(key) = keys.get(used).or_else(|| (keys.len() == 1).then(|| &keys[0])) else { break };
+        out.push_str(before);
+        out.push('[');
+        out.push_str(if key.is_empty() { label } else { key });
+        out.push(']');
+        used += 1;
+        rest = tail;
+    }
+    out.push_str(rest);
+    for (i, key) in keys.iter().enumerate().skip(used) {
+        if !key.is_empty() && !keys[..i].contains(key) {
+            out.push_str(" [");
+            out.push_str(key);
+            out.push(']');
+        }
+    }
+    out
+}
+
 /// One hint's definition, in seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct TipDef {

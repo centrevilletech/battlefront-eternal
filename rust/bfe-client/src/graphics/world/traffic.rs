@@ -11,7 +11,7 @@ mod tests;
 
 use super::{buffer, Blend, Key, Materials, Pipeline, View, World};
 use crate::sky_host::SkyHost;
-use bfe_content_native::{geometry::MODEL_STRIDE, loader, BattleContent, GameFamily};
+use bfe_content_native::{geometry::MODEL_STRIDE, loader, BattleContent};
 use bfe_environment::SkyPhase;
 pub(super) use gpu::Resident;
 pub(super) use pipelines::Pipelines;
@@ -93,7 +93,7 @@ impl Frame {
         mut image: impl FnMut(usize) -> Result<usize, String>,
     ) -> Result<Self, String> {
         let mut frame = Self::default();
-        if content.family == GameFamily::Swbf1 && content.sky_flyers.is_some() {
+        if content.sky_flyers.is_some() {
             for mesh in SkyHost::models(content) {
                 frame.sources.push(Source::read(mesh, &mut image)?);
             }

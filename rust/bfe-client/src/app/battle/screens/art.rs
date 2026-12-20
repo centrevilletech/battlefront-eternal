@@ -33,9 +33,23 @@ pub struct ScreenArt {
 impl ScreenArt {
     pub fn bitmap_fonts(
         root: &Path,
+        upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
+    ) -> Result<ShellFonts, String> {
+        Self::battle_fonts(root, None, upload)
+    }
+
+    pub(super) fn battle_fonts(
+        root: &Path,
+        companion_height: Option<i32>,
         mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
     ) -> Result<ShellFonts, String> {
-        let path = child(root, "common/common.json")?;
+        // Choose the tier at admission. Resize resamples the atlas while keeping
+        // advances and wrapping stable for the duration of this battle.
+        let path = companion_height.and_then(|height| {
+            [(2160, "4k"), (1440, "2k"), (0, "default")].into_iter()
+                .filter(|(minimum, _)| height >= *minimum)
+                .find_map(|(_, tier)| child(root, &format!("common/hud/fonts/{tier}.json")).ok())
+        }).map_or_else(|| child(root, "common/common.json"), Ok)?;
         let mut bytes = Vec::new();
         File::open(path)
             .and_then(|f| f.take((16 << 20) + 1).read_to_end(&mut bytes))
@@ -226,6 +240,30 @@ mod tests {
         assert_eq!(batch.count, 3);
         art.draw_stats(&mut batch, &[]);
         assert_eq!(batch.count, 3);
+    }
+
+    #[test]
+    fn companion_tiers_keep_advances_and_original_keeps_library_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let common = root.path().join("common");
+        std::fs::create_dir_all(common.join("hud/fonts")).unwrap();
+        std::fs::write(common.join("ink.png"), []).unwrap();
+        for (name, width) in [("common", 5), ("hud/fonts/default", 6), ("hud/fonts/2k", 7), ("hud/fonts/4k", 8)] {
+            let font = serde_json::json!({"pages":["ink"],"glyphs":[[233,0,width,0,6,0,9,0,0,1,1]]});
+            let data = serde_json::json!({"textures":{"ink":"ink.png"}, "fonts":{
+                "gamefont_tiny":font, "gamefont_small":font, "gamefont_medium":font, "gamefont_large":font}});
+            std::fs::write(common.join(format!("{name}.json")), data.to_string()).unwrap();
+        }
+        let width = |height| {
+            ScreenArt::battle_fonts(root.path(), height, |_| Ok((73, 8, 8))).unwrap()
+                .medium.width(&[233, 233], 1., 0.)
+        };
+        assert_eq!(width(None), 10.);
+        assert_eq!(width(Some(1080)), 12.);
+        assert_eq!(width(Some(1440)), 14.);
+        assert_eq!(width(Some(2160)), 16.);
+        std::fs::remove_file(common.join("hud/fonts/4k.json")).unwrap();
+        assert_eq!(width(Some(2160)), 14.);
     }
 
     #[test]

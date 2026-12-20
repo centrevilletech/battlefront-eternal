@@ -116,6 +116,77 @@ class VirtualGameOverlay(unittest.TestCase):
 
 
 class ExtraStringsAndPruning(unittest.TestCase):
+    def test_companion_tiers_keep_separate_pages_and_authored_role_metrics(self):
+        import zero_mod_options
+        from test_class_art2 import bitmap
+        from ktx2 import decode_png
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for tier, width in (("default", 9), ("2k", 12), ("4k", 14)):
+                fonts = []
+                for i, role in enumerate(("tiny", "small_rema", "medium_rema", "large_rema")):
+                    glyph = struct.pack("<H6B4f", 233, 0, width + i, 0, 1, 0, 1, 0, 1, 0, 1)
+                    fonts.append(chunk(b"font", chunk(b"NAME", f"gamefont_{role}\0".encode())
+                                       + chunk(b"HEAD", struct.pack("<HBBB", 1, 1, 17, 13))
+                                       + chunk(b"FTEX", bitmap("ink", bytes((0, 0, width, 255))))
+                                       + chunk(b"FBOD", glyph)))
+                touch(root / f"Fonts/arialblack_{tier}.lvl", chunk(b"ucfb", b"".join(fonts)))
+            zero_mod_options.write_hud_fonts(root, root / "out")
+            common = root / "out/common"
+            for tier, width in (("default", 9), ("2k", 12), ("4k", 14)):
+                result = json.loads((common / f"hud/fonts/{tier}.json").read_bytes())
+                self.assertEqual(result["fonts"]["gamefont_medium"]["glyphs"][0][:3], [233, 0, width + 2])
+                self.assertEqual(decode_png((common / result["textures"]["ink"]).read_bytes())[2][0], width)
+            self.assertFalse((common / "common.json").exists())
+
+    def test_addon_core_can_add_names_without_replacing_translations_or_pc_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base"
+            locales = ("english", "french", "german", "italian", "spanish", "uk_english")
+            languages = {lang: f"core/{lang}.json" for lang in locales}
+            write_json(base / "common/hud/presentation.json", {"languages": languages})
+            for lang, rel in languages.items():
+                strings = {f"{fnv1a('offer'):08x}": f"{lang} %s [F1] [F2]",
+                           f"{fnv1a('lift'):08x}": f"{lang} [ESPACE]",
+                           f"{fnv1a('common.back'):08x}": lang}
+                write_json(base / "common/hud" / rel, strings)
+                if lang == "english":
+                    write_json(base / "common/common.json", {"language": lang, "strings": strings})
+            patch = touch(root / "patch.lvl", make_locl_archive(
+                [(lang, {"common.back": f"patched {lang}"}) for lang in locales]))
+            addon = touch(root / "core.lvl", make_locl_archive([
+                (lang, {"offer": "%s", "lift": " ", "common.back": "Back",
+                        "mapname.name.bay": f"Baie {lang}"}) for lang in locales]))
+            dlc = touch(root / "dlc.lvl", make_locl_archive([
+                (lang, {"mapname.name.bay": "Other", "mapname.name.hill": "Hill"}) for lang in locales]))
+            for pub, archives in [(root / "one", [("addon", addon)]),
+                                  (root / "both", [("addon", addon), ("dlc", dlc)])]:
+                zero_mod_replace.merge_extra_strings({"patch.lvl": patch}, pub, base, zero_family.SWBF2,
+                                                     extra_archives=archives, full_merge=True,
+                                                     title_aliases={"bay2": "bay"})
+                hud = pub / "common/hud"
+                for lang, rel in json.loads((hud / "presentation.json").read_bytes())["languages"].items():
+                    table = json.loads((hud / rel).read_bytes())
+                    self.assertEqual(table[f"{fnv1a('offer'):08x}"], f"{lang} %s [F1] [F2]")
+                    self.assertEqual(table[f"{fnv1a('lift'):08x}"], f"{lang} [ESPACE]")
+                    self.assertEqual(table[f"{fnv1a('common.back'):08x}"], f"patched {lang}")
+                    self.assertEqual(table[f"{fnv1a('mapname.name.bay'):08x}"], f"Baie {lang}")
+                    self.assertEqual(table[f"{fnv1a('mapname.name.bay2'):08x}"], f"Baie {lang}")
+                    if lang == "english":
+                        self.assertEqual(json.loads((pub / "common/common.json").read_bytes())["strings"], table)
+
+    def test_english_only_patch_does_not_rewrite_another_active_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            common = root / "out/common/common.json"
+            original = {"language": "french", "strings": {f"{fnv1a('common.back'):08x}": "Retour"}}
+            write_json(common, original)
+            patch = touch(root / "patch.lvl", make_locl_archive([("english", {"common.back": "Go back"})]))
+            zero_mod_replace.merge_extra_strings({"patch.lvl": patch}, root / "out", root / "base", zero_family.SWBF2)
+            self.assertEqual(json.loads(common.read_bytes()), original)
+
     def test_extra_locl_archive_merges_into_common_and_hud_languages(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -278,6 +349,26 @@ class ExtraStringsAndPruning(unittest.TestCase):
 
 
 class ClassificationAndInventory(unittest.TestCase):
+    def test_only_the_active_companions_hud_and_fonts_count_as_interface_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Companion"
+            targets = {
+                "arialblack_2k.lvl": root / "Fonts/arialblack_2k.lvl",
+                "hud/hud_16x09.lvl": root / "HUD/hud_16x09.lvl",
+                "tatmusicfix.lvl": root / "_LVL_PREMUNGE/TatMusicFix.lvl",
+                "hud/hud1.lvl": Path(tmp) / "Other/HUD/hud1.lvl",
+                "arialblack_default.lvl": Path(tmp) / "Other/Fonts/arialblack_default.lvl",
+            }
+            for path in targets.values():
+                touch(path, b"")
+            plan = zero_mod2.classify_replaces(targets, root)
+            self.assertTrue(plan["hud"] and plan["tat_music_fix"])
+            self.assertEqual(plan["worlds"], ["hud1"])
+            self.assertEqual(plan["interface_files"], ["arialblack_2k.lvl", "hud/hud_16x09.lvl", "tatmusicfix.lvl"])
+            notes = zero_mod_replace.no_effect_notes(targets, zero_family.SWBF2, handled_targets=plan["interface_files"])
+            self.assertEqual(len(notes), 1)
+            self.assertIn("arialblack_default.lvl", notes[0])
+
     def test_swbf2_and_swbf1_replacement_planning_and_inventory(self):
         plan2 = zero_mod2.classify_replaces({
             "side/qrk.lvl": Path("qrk.lvl"),

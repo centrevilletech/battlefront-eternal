@@ -73,18 +73,15 @@ impl Live {
     ) -> Result<Self, String> {
         let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
         let root = canonical_root.as_path();
-        let locale = std::env::var("LC_ALL")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var("LC_MESSAGES").ok())
-            .or_else(|| std::env::var("LANG").ok())
-            .unwrap_or_default();
-        let mut screens = Screens::open(root, locale.split('.').next().unwrap_or(""))?;
+        let locale = bfe_render::hud_model2::catalog::message_locale().unwrap_or_default();
+        let mut screens = Screens::new(bfe_render::hud_model2::catalog::Catalog::open_for_viewport(
+            root, &locale, scene.size,
+        )?);
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let bridge = &mut *scene.bridge;
-        let (fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, |w, h, rgba| {
+        let (fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, &screens.catalog.layout, |w, h, rgba| {
             upload_rgba(bridge, w, h, rgba)
         })?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
@@ -117,9 +114,17 @@ impl Live {
                 weapon_icons.insert(class.class_name.clone(), icons);
             }
         }
+        // A map's resolved picture wins. Only look for still missing, named
+        // scopes in side archives, once per admitted weapon picture.
         let mut scopes = Vec::new();
-        for scope in ["weapon_scope2", "weapon_scope3", "weapon_scope4"] {
-            for side in ["all", "cis", "imp", "rep", "tur"] {
+        let mut wanted = std::collections::BTreeSet::from(["weapon_scope2", "weapon_scope3", "weapon_scope4"]);
+        let mut sides = std::collections::BTreeSet::from(["all", "cis", "imp", "rep", "tur"]);
+        if let Some(replicas) = &scene.online {
+            wanted.extend(replicas.hud.scope_names().filter(|name| picture_name(name)).take(4096));
+            sides.extend(classes.iter().map(|c| c.side.as_str()).filter(|side| picture_name(side)));
+        }
+        for scope in wanted.into_iter().filter(|name| !catalog.textures.contains_key(*name)).take(64) {
+            for side in sides.iter().take(32) {
                 let rel = format!("sides/{side}/textures/{scope}.png");
                 if let Ok(path) = child(root, &rel) {
                     if let Ok(uploaded) = upload(bridge, &path) {
@@ -307,6 +312,11 @@ impl Live {
         });
     }
 
+}
+
+fn picture_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 #[derive(serde::Deserialize)]

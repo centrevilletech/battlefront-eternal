@@ -1475,9 +1475,28 @@ mod tests {
     }
 
     #[test]
+    fn instant_action_and_host_recheck_playlists_after_a_mod_change() {
+        let mut data = test_shell_data();
+        data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        data.later_playable = Some(["swbf2/zq1a:cw:con".into()].into());
+        data.later_online = Some(["swbf2/zq1a:cw:ctf".into()].into());
+        let mut app = ShellApp::new(data, None);
+        let entry = |mode: &str| PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "zq1a", Some("cw"), mode);
+        app.host_config.playlist = vec![entry("con")];
+        app.execute_host();
+        assert!(app.host_form.error.is_some() && app.take_action().is_none());
+        app.ia_entries = vec![entry("ctf")];
+        app.ia_control(ia_setup::IaControl::Launch);
+        assert!(app.ia_setup.error.is_some() && app.take_action().is_none());
+        app.open_host_dialog();
+        assert!(app.host_config.playlist.contains(&entry("ctf")));
+        assert!(!app.host_config.playlist.contains(&entry("con")));
+    }
+
+    #[test]
     fn instant_action_uses_the_unit_count_shown_on_its_mode_page() {
         use ia_setup::{mode_rules, IaControl};
-        for (mode, id) in [("con", "conAiUnits"), ("ass", "assAiUnits")] {
+        for (mode, id) in [("con", "conAiUnits"), ("ass", "assAiUnits"), ("ctf", "ctfAiUnits"), ("1flag", "ctfAiUnits")] {
             let mut app = ShellApp::new(test_shell_data(), None);
             app.ia_control(IaControl::Setting("aiUnits".into(), 32));
             let chosen = app.ia_battle_ai();

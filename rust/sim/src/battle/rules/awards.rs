@@ -73,6 +73,7 @@ impl Destroyed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemTransition {
     Damage,
+    Repair,
     Kill,
     Respawn,
 }

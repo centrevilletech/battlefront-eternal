@@ -39,6 +39,7 @@ pub use bfe_content::mods::{
     ModOptionChoice, ModOptionGroup, ModOptionScope, ModPart, ModRecord, ModReplacement, ModState,
     ProfileModState, COMPOSED_OPTIONS_FILE, MOD_RECORD_FILE, MOD_RECORD_SCHEMA, MOD_STATE_FILE,
 };
+use bfe_content::mods_overlay::{overlay_error, validate_prepared};
 use bfe_family::GameFamily;
 use serde::{Deserialize, Serialize};
 
@@ -535,7 +536,21 @@ impl ModContext {
         let generation = self.current_generation(record.game);
         let prep_dir = record.prepared_dir(&self.mods_dir, generation);
         // An earlier install's prepared files still play, but this install is not prepared.
-        let prepared_ready = record.prepared_generation == Some(generation) && prep_dir.is_dir() && !record.prepared_stale;
+        let mut prepared_ready = record.prepared_generation == Some(generation) && prep_dir.is_dir() && !record.prepared_stale;
+        if let Some(active) = record.prepared_generation {
+            let root = record.prepared_dir(&self.mods_dir, active);
+            let check = if root.is_dir() {
+                validate_prepared(&record.clone().as_prepared(), &root)
+            } else {
+                Err(format!("Missing prepared generation {active}."))
+            };
+            if let Err(error) = check {
+                prepared_ready = false;
+                record.problems.push(format!("{PREPARATION_FAILED}{error} This mod is skipped until prepared again."));
+            } else if let Some(error) = overlay_error(&root) {
+                record.problems.push(format!("{PREPARATION_FAILED}{error}"));
+            }
+        }
         let picture_path = record.local_picture.as_ref().and_then(|rel| {
             [prep_dir.join(rel), self.mods_dir.join(&record.id).join(rel)].into_iter().find(|p| p.is_file())
         });
@@ -575,7 +590,7 @@ impl ModContext {
     /// Whether `record`'s files play: it has nothing to prepare, or prepared files (an earlier
     /// install's while an update waits).
     fn plays(&self, record: &ModRecord) -> bool {
-        !is_preparable(record) || record.active_prepared_dir(&self.mods_dir).is_some()
+        !is_preparable(record) || record.clone().as_prepared().active_prepared_dir(&self.mods_dir).is_some()
     }
 
     /// What `record` requires that no installed mod meets, and, when it is on, what an
@@ -599,7 +614,7 @@ impl ModContext {
             // The mod itself before one that carries it, and those that are on in load order.
             providers.sort_by_key(|other| (position(&other.id).is_none(), position(&other.id), other.id != *id, other.id.clone()));
             let earlier = |other: &&ModRecord| position(&other.id).is_some_and(|at| at < mine);
-            if providers.iter().any(|other| earlier(other) && self.plays(other)) {
+            if providers.iter().any(|other| earlier(other) && self.plays(other) && (*other).clone().as_prepared().meets(id)) {
                 continue;
             }
             let (provider, why) = match providers.iter().find(|other| earlier(other)) {
@@ -1088,6 +1103,9 @@ impl ModContext {
             }
         };
         for layer in &mut layers {
+            if let package::LayerSource::Inside { archive, .. } | package::LayerSource::Inno { archive, member: Some(_) } = &layer.source {
+                layer.part.download_sha256 = downloads.get(archive).map(|(_, hash)| hash.clone());
+            }
             if let package::LayerSource::Installer(p) | package::LayerSource::Plain(p)
                 | package::LayerSource::Inno { archive: p, member: None } = &layer.source {
                 if let Some((size, sha)) = downloads.get(p) {
@@ -1120,7 +1138,7 @@ impl ModContext {
             archive_io::check_free_space(&self.mods_dir, total)?;
             let label = "Unpacking the mod";
             on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Extracting, label, "").bytes(0.0, total, started));
-            package::unpack_layers(&layers, &inspection.left_out, &staging.join("parts"), &staging.join(".installers"), cancel, &mut |rel, done| {
+            package::unpack_layers(&mut layers, &inspection.left_out, &staging.join("parts"), &staging.join(".installers"), cancel, &mut |rel, done| {
                 on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Extracting, label, rel).bytes(done, total.max(done), started));
             })?;
             if cancel.is_cancelled() {
@@ -1136,11 +1154,24 @@ impl ModContext {
                 return Err(format!("Prepare {} before installing this mod.", unpacked.game.title()));
             }
             let parts: Vec<ModPart> = layers.iter().map(|l| l.part.clone()).collect();
+            let mixed = releases_note(&parts, &package_parts);
+            let mut provides = meta.provides.clone();
+            if mod_id == "swbf2-bf2-remaster-harrisonfog" && !parts.iter().any(|p| {
+                own_number(p) == Some(1) || p.listed_as.as_ref().is_some_and(|name| Some(name) == package_parts.first())
+            }) {
+                provides.retain(|id| id != "swbf2-unofficial-v13-patch");
+            }
             let mut record = ModRecord {
                 schema: MOD_RECORD_SCHEMA,
                 id: mod_id.clone(),
                 name: name.clone(),
-                version: meta.version.clone().unwrap_or_default(),
+                version: if mixed.is_some() {
+                    "Mixed releases".into()
+                } else if !package_parts.is_empty() {
+                    release.as_ref().map_or_else(|| "Unversioned installer".into(), |v| format!("Release {v}"))
+                } else {
+                    meta.version.clone().unwrap_or_default()
+                },
                 authors: meta.authors.clone(),
                 game: unpacked.game,
                 kinds: unpacked.kinds.clone(),
@@ -1156,7 +1187,7 @@ impl ModContext {
                 replaces: unpacked.replaces.clone(),
                 problems: Vec::new(),
                 requires: meta.requires.clone(),
-                provides: meta.provides.clone(),
+                provides,
                 prepared_hash: None,
                 content_sha256: None,
                 prepared_generation: None,
@@ -1166,14 +1197,14 @@ impl ModContext {
                 local_picture: None,
                 installed_at: Some(iso_timestamp(SystemTime::now())),
                 options: options::detect_mod_options(&source, unpacked.game)?,
-                package_version: release.clone(),
+                package_version: release.clone().filter(|_| mixed.is_none()),
                 parts,
                 package_parts: package_parts.clone(),
             };
             let notes = parts_note(&record.missing_parts())
                 .into_iter()
                 .chain(kept_from_installed.clone())
-                .chain(releases_note(&record.parts));
+                .chain(mixed);
             for note in inspection.warnings.iter().chain(&unpacked.warnings).cloned().chain(notes) {
                 if !record.problems.contains(&note) {
                     record.problems.push(note);
@@ -1195,7 +1226,7 @@ impl ModContext {
                 return Err(err);
             }
         };
-        let complete = record.missing_parts().is_empty();
+        let complete = record.missing_parts().is_empty() && !record.problems.iter().any(|p| p.starts_with(PARTS_FROM_RELEASES));
         self.place_install(&staging, record, complete, total, started, cancel, on_progress)
     }
 
@@ -1214,9 +1245,26 @@ impl ModContext {
         let mod_dir = self.mods_dir.join(mod_id);
         let mut record = read_mod_record(&mod_dir)?;
         let family = record.game;
+        let source_dir = mod_dir.join("source");
+        let missing_source = |record: &mut ModRecord, path: &str| -> Result<InstalledMod, String> {
+            let error = format!("{path} is missing from {}. Reinstall the mod to restore the file.", record.name);
+            record.problems.retain(|p| !p.starts_with(PREPARATION_FAILED));
+            record.problems.push(format!("{PREPARATION_FAILED}{error}"));
+            write_mod_record(&mod_dir, record)?;
+            Err(error)
+        };
+        for dir in &record.addon_dirs {
+            let present = fs::read_dir(source_dir.join(dir)).is_ok_and(|entries| entries.flatten().any(|entry| {
+                entry.file_name().to_str().is_some_and(|s| s.eq_ignore_ascii_case("addme.script")) && entry.path().is_file()
+            }));
+            if !present {
+                let script = format!("{dir}/addme.script");
+                return missing_source(&mut record, &script);
+            }
+        }
         // Only add-ons with their own game data need a full library linked into
         // the result. A companion addme script can ship alongside a replacement shell.
-        let has_addons = record.addon_dirs.iter().any(|dir| detect::addon_has_game_files(&mod_dir.join("source"), dir));
+        let has_addons = record.addon_dirs.iter().any(|dir| detect::addon_has_game_files(&source_dir, dir));
         let has_replaces = detect::has_preparable_replacements(&record.replaces, family);
         // The Shader Patch's settings: their effects are prepared as the mod's post effects.
         let shader_patch = match family {
@@ -1259,12 +1307,12 @@ impl ModContext {
             .iter()
             .map(|dir| mod_dir.join("source").join(dir).to_string_lossy().into_owned())
             .collect();
-        let source_dir = mod_dir.join("source");
-        record.options = options::detect_mod_options(&source_dir, family)?;
+        let mut requested_options = options::detect_mod_options(&source_dir, family)?;
         let replaces_file = if has_replaces {
             let sources = detect::resolve_replacement_sources(&source_dir, &record.addon_dirs, &record.data_roots)?;
-            if sources.is_empty() && !has_addons {
-                return Err("This mod's replacement files could not be found in its installed folder.".to_string());
+            if let Some(missing) = record.replaces.iter().find(|r| !sources.contains_key(&r.target)) {
+                let target = missing.target.clone();
+                return missing_source(&mut record, &target);
             }
             let file = work.join(".replaces.json");
             prepare::write_replaces_map(&file, &sources)?;
@@ -1272,9 +1320,9 @@ impl ModContext {
         } else {
             None
         };
-        let options_file = if !record.options.is_empty() {
+        let options_file = if !requested_options.is_empty() {
             let file = work.join(".options-spec.json");
-            options::write_options_spec(&file, &source_dir, &record.id, &record.options)?;
+            options::write_options_spec(&file, &source_dir, &record.id, &requested_options)?;
             Some(file)
         } else {
             None
@@ -1323,17 +1371,22 @@ impl ModContext {
             }
         });
         let outcome = ran.and_then(|(status, tail)| {
-            let complete = prepare::read_receipt(&output).map(|r| r.0).unwrap_or(false);
-            if status.success() && complete {
-                Ok(())
-            } else {
-                Err(progress
-                    .error
-                    .clone()
-                    .or_else(|| progress.failures.first().cloned())
-                    .or_else(|| tail.last().cloned())
-                    .unwrap_or_else(|| format!("The preparation tools stopped ({status}).")))
+            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned());
+            if !status.success() {
+                return Err(reported_error().unwrap_or_else(|| match tail.last() {
+                    Some(line) => format!("The preparation tools stopped ({status}). {line}"),
+                    None => format!("The preparation tools stopped ({status})."),
+                }));
             }
+            // An optional asset warning can be the last line of a successful run.
+            // Report the receipt error that actually blocks activation.
+            if !prepare::read_receipt(&output)?.0 {
+                return Err(reported_error().unwrap_or_else(|| "The preparation record is incomplete.".into()));
+            }
+            let mut candidate = record.clone();
+            options::apply_prepared_options(&mut requested_options, &output)?;
+            candidate.options.clone_from(&requested_options);
+            validate_prepared(&candidate, &work)
         });
         if let Err(err) = outcome {
             let (phase, label) = if err == CANCELLED_MSG {
@@ -1353,7 +1406,7 @@ impl ModContext {
         if let Some(file) = &options_file {
             let _ = fs::remove_file(file);
         }
-        options::apply_prepared_options(&mut record.options, &output)?;
+        record.options = requested_options;
 
         // The mod's own files make its record; an add-on map root then links the library's
         // other files in so its missions play directly from it, while a pure replacement mod
@@ -1381,18 +1434,31 @@ impl ModContext {
                 prepare::write_root_loading(&output, &record.missions)?;
             }
         }
-        // The finished folder replaces any earlier one; other generations and stale overlays go.
+        // Keep the previous generation until the new files and their record have both landed.
+        validate_prepared(&record, &work)?;
+        let aside = prepared_root.join(format!(".previous-{}", random_hex_suffix()));
         if finished.exists() {
-            fs::remove_dir_all(&finished).map_err(|e| format!("Failed replacing {}: {e}", finished.display()))?;
+            fs::rename(&finished, &aside).map_err(|e| format!("Failed replacing {}: {e}", finished.display()))?;
         }
-        fs::rename(&work, &finished).map_err(|e| format!("Failed finishing {}: {e}", finished.display()))?;
+        if let Err(error) = fs::rename(&work, &finished) {
+            if aside.exists() {
+                fs::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
+            }
+            return Err(format!("Failed finishing {}: {error}", finished.display()));
+        }
+        if let Err(error) = write_mod_record(&mod_dir, &record) {
+            fs::rename(&finished, &work).map_err(|e| format!("Failed rolling back {}: {e}", finished.display()))?;
+            if aside.exists() {
+                fs::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
+            }
+            return Err(error);
+        }
         for entry in fs::read_dir(&prepared_root).map_err(|e| format!("Failed reading {}: {e}", prepared_root.display()))?.flatten() {
             if entry.path() != finished {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
         prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
-        write_mod_record(&mod_dir, &record)?;
         if let Some(check) = self.play_check.filter(|_| !record.replaces.is_empty()) {
             let mut checking = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking how it plays online", "");
             checking.fraction = 1.0;
@@ -1668,6 +1734,13 @@ impl ModContext {
             (Some(arrived), Some(installed)) => arrived.as_str() >= installed.as_str(),
             _ => unknown,
         };
+        let missing = record.missing_parts();
+        let offers_missing = found.part.iter().chain(&found.parts_inside).any(|number| {
+            record.package_parts.get(number.saturating_sub(1) as usize).is_some_and(|name| missing.contains(name))
+        });
+        if offers_missing || (releases_note(&record.parts, &record.package_parts).is_some() && !found.parts_inside.is_empty()) {
+            return came_after(true);
+        }
         match (&found.version, &record.package_version) {
             (Some(new), old) => old.as_ref() != Some(new) && came_after(true),
             (None, _) => {
@@ -1733,6 +1806,7 @@ impl ModContext {
         let names = entry.required_part_names();
         let missing = bfe_content::mods::missing_parts_of(&names, &inspection.parts);
         inspection.warnings.extend(parts_note(&missing).into_iter().chain(note));
+        inspection.warnings.extend(releases_note(&inspection.parts, &names));
         Ok(inspection)
     }
 
@@ -1876,6 +1950,7 @@ fn carry_prepared(old_dir: &Path, staging: &Path, record: &mut ModRecord) -> Opt
         options: played.options,
         addon_dirs: Some(played.addon_dirs),
         kinds: Some(played.kinds),
+        provides: Some(played.provides),
     });
     if record.local_picture.is_none() {
         record.local_picture = old.local_picture.filter(|rel| staging.join("prepared").join(&name).join(rel).is_file());
@@ -1985,8 +2060,20 @@ fn catalogue_parts_beside(entry: &CatalogueEntry, path: &Path) -> Option<Vec<Pac
     let release_time = |m: &catalogue::DownloadMatch, own: &Option<SystemTime>| {
         m.version.as_ref().and_then(|release| release_arrived.get(release).copied()).or(*own)
     };
+    // Prefer a complete main download or complete loose release over an
+    // unrelated loose part that happened to arrive later beside the add-on.
+    let required: Vec<u32> = entry.parts.iter().enumerate().filter(|(_, p)| !p.optional).map(|(i, _)| i as u32 + 1).collect();
+    let mut versions: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for (m, _) in &beside {
+        if let (Some(version), Some(part)) = (&m.version, m.part) {
+            versions.entry(version.clone()).or_default().insert(part);
+        }
+    }
+    let complete = |m: &catalogue::DownloadMatch| !required.is_empty() && (required.iter().all(|p| m.parts_inside.contains(p))
+        || m.version.as_ref().and_then(|v| versions.get(v)).is_some_and(|parts| required.iter().all(|p| parts.contains(p))));
     beside.sort_by(|(a, a_time), (b, b_time)| {
-        release_time(b, b_time).cmp(&release_time(a, a_time)).then_with(|| b_time.cmp(a_time)).then_with(|| a.path.cmp(&b.path))
+        complete(b).cmp(&complete(a)).then_with(|| release_time(b, b_time).cmp(&release_time(a, a_time)))
+            .then_with(|| b_time.cmp(a_time)).then_with(|| a.path.cmp(&b.path))
     });
     let file = |m: catalogue::DownloadMatch| PackageFile { path: m.path, part: m.part, keys: m.keys };
     // A launcher has no payload. Use its companion parts, just as when the whole
@@ -2114,9 +2201,10 @@ fn kept_parts(
             continue;
         }
         let dir = mod_dir.join("parts").join(format!("{}-{}", installed.part, installed.order));
-        if dir.is_dir() {
-            kept.push(package::installed_layer(part, &dir)?);
+        if !dir.is_dir() {
+            return Err(format!("Missing installed part {}. Add it again with this update.", part.file_name));
         }
+        kept.push(package::installed_layer(part, &dir)?);
     }
     Ok((kept, replaced))
 }
@@ -2178,13 +2266,20 @@ fn parts_note(missing: &[String]) -> Option<String> {
 }
 
 /// The note a package carries while its parts come from different releases.
-fn releases_note(parts: &[ModPart]) -> Option<String> {
-    let versions: BTreeSet<&str> = parts.iter().filter_map(|p| p.version.as_deref()).collect();
+fn releases_note(parts: &[ModPart], required: &[String]) -> Option<String> {
+    // A separately named add-on can have no release at all. Numbered
+    // main installers, including earlier self-extractors, must agree.
+    let main = |p: &&ModPart| (p.version.is_some() || own_number(p).is_some() || p.archive.is_some())
+        && (required.is_empty() || match p.listed_as.as_ref() {
+        Some(name) => required.contains(name),
+        None => required.get(p.part.saturating_sub(1) as usize).is_some_and(|name| !name.is_empty()),
+    });
+    let versions: BTreeSet<Option<&str>> = parts.iter().filter(main).map(|p| p.version.as_deref()).collect();
     (versions.len() > 1).then(|| {
-        format!(
-            "{PARTS_FROM_RELEASES} ({}): add the other parts of the newest release from the mod's page.",
-            versions.into_iter().collect::<Vec<_>>().join(", ")
-        )
+        let detail = parts.iter().filter(main).map(|p| {
+            format!("{} ({})", p.file_name, p.version.as_deref().unwrap_or("unversioned"))
+        }).collect::<Vec<_>>().join(", ");
+        format!("{PARTS_FROM_RELEASES}. {detail}. Add matching main parts before preparing.")
     })
 }
 
@@ -3238,6 +3333,82 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn a_complete_main_download_beats_a_loose_unversioned_neighbor_and_mixed_updates_are_flagged() {
+        use crate::mods::installer::tests::{paquet, part_bin, seven};
+        let root = temp("mixed-main");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let downloads = root.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let bundle = downloads.join(&entry.file_names[0]);
+        let bins: Vec<_> = ["maps", "sides", "spacemaps"].iter().enumerate().map(|(index, name)| {
+            let info = format!("Archive={name}.7z\nTitle=Battlefront 2 Remaster Part {}\nVersion=231126\n", index + 1);
+            part_bin(&seven(&[(&format!("data/_lvl_pc/side/{name}.lvl"), b"new")]), &info, &[])
+        }).collect();
+        let entries: Vec<(&str, &[u8])> = bins.iter().enumerate().map(|(index, bytes)| {
+            let name = entry.parts[index].file_names.iter().find(|name| name.ends_with(".bin")).unwrap();
+            (name.as_str(), bytes.as_slice())
+        }).collect();
+        zip(&bundle, &entries);
+        let dlc = downloads.join(&entry.parts[3].file_names[0]);
+        let extra = seven(&[("addon/UMB/addme.script", LUA50), ("addon/UMB/data/_lvl_pc/umb/umb.lvl", b"ucfb")]);
+        zip(&dlc, &[("BF2 Remaster DLC Installer - Umbara Update.exe", &paquet(&extra, "Battlefront 2 Remaster DLC", &[]))]);
+        let older = downloads.join(&entry.parts[1].file_names[0]);
+        fs::write(&older, paquet(&seven(&[("data/_lvl_pc/side/sides.lvl", b"old")]), "Battlefront 2 Remaster Part 2", &[])).unwrap();
+        let full = ctx.install_catalogue_file(&entry, &dlc, &CancelToken::new(), |_| {}).unwrap();
+        assert_eq!(full.record.package_version.as_deref(), Some("231126"), "{:?}", full.record.parts);
+        assert_eq!(fs::read(full.dir.join("source/data/_lvl_pc/side/sides.lvl")).unwrap(), b"new");
+        assert!(full.record.parts.iter().all(|p| p.sha256.is_some() && p.download_sha256.is_some()));
+        assert!(!full.record.provides.is_empty());
+        let mixed = ctx.install_catalogue_file(&entry, &older, &CancelToken::new(), |_| {}).unwrap();
+        assert!(mixed.record.problems.iter().any(|s| s.starts_with(PARTS_FROM_RELEASES) && s.contains("unversioned")));
+        assert_eq!(mixed.record.package_version, None);
+        assert_eq!(mixed.record.version, "Mixed releases");
+        fs::remove_dir_all(mixed.dir.join("parts/4-1")).unwrap();
+        fs::remove_file(&dlc).unwrap();
+        assert!(ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err().contains("Missing installed part"));
+
+        let partial = context(&root.join("partial"), [true, true]);
+        let side = root.join(entries[1].0);
+        fs::write(&side, &bins[1]).unwrap();
+        let installed = partial.install_catalogue_file(&entry, &side, &CancelToken::new(), |_| {}).unwrap();
+        assert!(installed.record.provides.is_empty());
+        let maps = root.join(entries[0].0);
+        fs::write(&maps, &bins[0]).unwrap();
+        // The missing part arrived later. A filesystem timestamp can round
+        // down to before the install even when the write happened after it.
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&maps).unwrap().set_modified(later).unwrap();
+        assert!(partial.is_update(&catalogue::match_download(&maps, &[entry]).unwrap()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expanded_parts_resolve_in_install_order_and_keep_unique_files() {
+        let root = temp("expanded-parts");
+        let ctx = context(&root, [true, true]);
+        for (index, names) in [["Part 2 - Sides", "Part 3 - Space"], ["sides", "spacemaps"]].iter().enumerate() {
+            let folder = root.join(index.to_string());
+            for (name, bytes) in names.iter().zip([b"two".as_slice(), b"three"]) {
+                let at = folder.join(name).join("data/_lvl_pc/fpm/all");
+                fs::create_dir_all(&at).unwrap();
+                fs::write(at.join("allfalcon.lvl"), bytes).unwrap();
+                fs::write(at.join(format!("{name}.lvl")), bytes).unwrap();
+            }
+            let skins = folder.join(names[0]).join("data/_lvl_pc/SIDE/Skinchanger");
+            fs::create_dir_all(&skins).unwrap();
+            fs::write(skins.join("scout.texture"), b"picture").unwrap();
+            let seen = ctx.inspect_source(&folder).unwrap();
+            assert!(seen.warnings.iter().any(|w| w.contains("Skinchanger .texture")));
+            assert!(seen.warnings.iter().any(|w| w.contains("allfalcon.lvl") && w.contains(names[1])));
+            let resolved = detect::resolve_replacement_sources(&folder, &[], &seen.data_roots).unwrap();
+            assert_eq!(resolved.len(), 3);
+            assert_eq!(fs::read(&resolved["fpm/all/allfalcon.lvl"]).unwrap(), b"three");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     // An update keeps the installed parts it does not bring: a new release of the main package
     // given alone keeps the installed add-on and says so, and a later package that numbers its
     // own part 4 adds it beside the add-on the catalogue lists fourth instead of replacing it.
@@ -3541,6 +3712,7 @@ mod tests {
             inside: None,
             kind: "archive".to_string(),
             title: "Invented".to_string(),
+            download_sha256: None,
             sha256: None,
             bytes: 0.0,
             version: Some(version.to_string()),
@@ -3549,7 +3721,7 @@ mod tests {
         };
         let failures = [
             parts_note(&["Invented Part 2".to_string()]).unwrap(),
-            releases_note(&[part("1"), part("2")]).unwrap(),
+            releases_note(&[part("1"), part("2")], &[]).unwrap(),
             format!("{PREPARATION_FAILED}the tools stopped"),
         ];
         assert!(failures.iter().all(|f| is_failure(f)), "{failures:?}");
@@ -3870,6 +4042,7 @@ case " $* " in
   *" --no-enhanced-sound "*) ;;
   *) mkdir -p "$out/audio/enhanced/qq1"; printf '{}' > "$out/audio/enhanced/qq1/manifest.json";;
 esac
+case "$BFE_MOD_ADDONS" in *BADREC*) mkdir -p "$out"; printf '{' > "$out/.prepare-mod.json"; echo 'optional picture missing'; exit 0;; esac
 case "$BFE_MOD_ADDONS" in *FAIL*) echo '@@{"event":"error","message":"invented failure"}'; exit 1;; esac
 echo '@@{"event":"plan","steps":[{"key":"map:qq1","weight":8},{"key":"side:zz","weight":2}]}'
 echo '@@{"event":"step","key":"map:qq1","status":"start","label":"qq1"}'
@@ -3879,7 +4052,7 @@ case "$BFE_FAMILY" in
   swbf1) id=swbf1/qq1:cw:conquest; mode=conquest; mkdir -p "$out/common/shell"; printf 'mod catalog' > "$out/common/shell/shell.json";;
   *) id=swbf2/qq1:cw:con; mode=con;;
 esac
-printf '{"complete": true, "problems": [], "missions": [{"id": "%s", "map": "qq1", "era": "cw", "mode": "%s", "script": "qq1c_con", "online": true, "mapName": "Quarry", "plays": true}]}' "$id" "$mode" > "$out/.prepare-mod.json"
+printf '{"complete": true, "family": "%s", "overlayFiles": ["maps/qq1/map.json"], "problems": [], "missions": [{"id": "%s", "map": "qq1", "era": "cw", "mode": "%s", "script": "qq1c_con", "online": true, "mapName": "Quarry", "plays": true}]}' "$BFE_FAMILY" "$id" "$mode" > "$out/.prepare-mod.json"
 echo '@@{"event":"step","key":"side:zz","status":"done","cached":true,"weight":2}'
 echo '@@{"event":"step","key":"map:qq1","status":"done","weight":8}'
 echo '@@{"event":"finished"}'
@@ -3958,6 +4131,12 @@ echo '@@{"event":"finished"}'
         assert!(kept.record.problems.iter().any(|p| p == "Preparation: invented failure"), "{:?}", kept.record.problems);
         assert!(kept.dir.join("prepared").join(format!("{generation}.work")).is_dir(), "kept for the next run");
 
+        let invalid = root.join("badreceipt.zip");
+        zip(&invalid, &[("BADREC/addme.script", LUA50), ("BADREC/data/_lvl_pc/qr1/qr1.lvl", b"ucfb")]);
+        let bad = ctx.install_from_path(&invalid, None, &CancelToken::new(), |_| {}).unwrap();
+        assert!(!bad.prepared_ready);
+        assert!(bad.record.problems.iter().any(|p| p.contains("preparation record is damaged")), "{:?}", bad.record.problems);
+
         // An update whose preparation fails keeps the prepared files that work until one succeeds.
         let update = ctx.mods_dir.with_file_name("quarry-2.zip");
         zip(&update, &[("FAILQ/addme.script", LUA50), ("FAILQ/data/_lvl_pc/fq1/fq1.lvl", b"ucfb")]);
@@ -3969,6 +4148,10 @@ echo '@@{"event":"finished"}'
         assert!(kept_dir.join("swbf2/.content/maps/qq1/map.json").is_file());
         assert!(stale.dir.join("source/FAILQ/addme.script").is_file(), "the new files are in");
         assert!(stale.record.problems.iter().any(|p| p == "Preparation: invented failure"), "{:?}", stale.record.problems);
+        fs::remove_file(stale.dir.join("source/FAILQ/addme.script")).unwrap();
+        let missing = ctx.prepare_mod(&stale.record.id, &CancelToken::new(), |_| {}).unwrap_err();
+        assert!(missing.contains("FAILQ/addme.script"), "{missing}");
+        assert!(kept_dir.join("swbf2/.content/maps/qq1/map.json").is_file());
 
         let slow = root.join("slow.zip");
         zip(&slow, &[("SLOWQ/addme.script", LUA50), ("SLOWQ/data/_lvl_pc/sq1/sq1.lvl", b"ucfb")]);
@@ -4407,7 +4590,7 @@ case "$body" in
   *mod-two*) printf '{"units":{"droid":{"hp":222}}}' > "$out/sides/cis/units.json";;
   *)         printf '{"units":{"droid":{"hp":111}}}' > "$out/sides/cis/units.json";;
 esac
-printf '{"complete": true, "replacement": true, "problems": [], "missions": [], "overlayFiles": ["sides/cis/units.json"]}' > "$out/.prepare-mod.json"
+printf '{"complete": true, "family": "%s", "replacement": true, "problems": [], "missions": [], "overlayFiles": ["sides/cis/units.json"]}' "$BFE_FAMILY" > "$out/.prepare-mod.json"
 echo '@@{"event":"step","key":"side:cis","status":"done","weight":3}'
 echo '@@{"event":"finished"}'
 "#;
@@ -4492,6 +4675,20 @@ echo '@@{"event":"finished"}'
         let root_21 = ctx.battle_root(GameFamily::Swbf2, "nab2");
         let units_21 = fs::read_to_string(bfe_content::layout::family_dir(&root_21, GameFamily::Swbf2).join("sides/cis/units.json")).unwrap();
         assert!(units_21.contains("111"), "{units_21}");
+
+        // One missing replacement must fail before starting the tools, even
+        // when another target is still available. The last good copy stays active.
+        fs::remove_file(shell.dir.join("source/GameData/data/_lvl_pc/SHELL.LVL")).unwrap();
+        let error = ctx.prepare_mod("shell-missions", &CancelToken::new(), |_| {}).unwrap_err();
+        assert!(error.contains("shell.lvl"), "{error}");
+        let retained = ctx.list_installed().unwrap().into_iter().find(|m| m.record.id == "shell-missions").unwrap();
+        assert!(retained.prepared_ready && retained.record.problems.iter().any(|p| p.contains("shell.lvl") && is_failure(p)));
+        fs::remove_file(one.dir.join("prepared").join(&gen).join("swbf2/.content/sides/cis/units.json")).unwrap();
+        let damaged = ctx.list_installed().unwrap().into_iter().find(|m| m.record.id == "mod-one").unwrap();
+        assert!(!damaged.prepared_ready && damaged.record.problems.iter().any(|p| p.contains("units.json")));
+        let remaining = ctx.battle_root(GameFamily::Swbf2, "nab2");
+        let units = fs::read_to_string(bfe_content::layout::family_dir(&remaining, GameFamily::Swbf2).join("sides/cis/units.json")).unwrap();
+        assert!(units.contains("222"), "{units}");
 
         // Classic only returns the exact base library untouched.
         ctx.set_classic_only(true).unwrap();

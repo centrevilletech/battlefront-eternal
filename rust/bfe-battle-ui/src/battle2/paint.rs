@@ -46,6 +46,8 @@ pub struct Rows {
 
 /// The font role of one of the game's HUD fonts (tiny, small, medium, large).
 pub fn font_role(name: &str) -> usize {
+    let name = name.rsplit_once('_').filter(|(_, suffix)| suffix.eq_ignore_ascii_case("rema"))
+        .map_or(name, |(role, _)| role);
     let is = |font: &str| name.eq_ignore_ascii_case(font);
     if is("gamefont_tiny") || is("gamefont_super_tiny") {
         0

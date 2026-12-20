@@ -17,6 +17,7 @@
 pub mod aim;
 pub mod bounds;
 mod digest;
+mod mounts;
 mod openings;
 pub mod combat;
 pub mod flight;
@@ -34,7 +35,7 @@ pub mod world_anim;
 use bfe_wide::Wide;
 use self::digest::Fnv;
 use crate::battle::props;
-use crate::battle::rules::events::{ObjectHandle, ObjectProperty, RuleError, RuleResult};
+use crate::battle::rules::events::{FlyerCommand, FlyerTarget, ObjectHandle, ObjectProperty, RuleError, RuleResult};
 use crate::collision::spheres::Bounds;
 use crate::collision::{CollisionOwner, Hit, Ray, MISS};
 use crate::combat::impacts::team_damage;
@@ -830,6 +831,7 @@ fn parse_battle_profiles(
     let floors = battle.swbf2.as_ref().map_or(&[][..], |s| s.craft_model_floors.as_slice());
     let mut profiles = Vec::new();
     for side in &battle.sides {
+        let bank = std::cell::OnceCell::new();
         if let Some(units_obj) = side.units.as_object() {
             for (class_name, def) in units_obj.entries() {
                 if flight::pilot_repairs(def) {
@@ -837,8 +839,21 @@ fn parse_battle_profiles(
                 }
                 if let Some(mut profile) = parse_flight_profile(&side.name, class_name, def) {
                     attach_vehicle_pack_to_profile(&mut profile, vehicle_pack, collision);
+                    if let Some(pack) = vehicle_pack.filter(|_| profile.weapons.iter().any(|w| !w.muzzles.is_empty())) {
+                        let anim = bank.get_or_init(|| {
+                            let (_, meta, data) = battle.swbf2.as_ref()?.side_anim_banks.iter().find(|(s, _, _)| s == &side.name)?;
+                            let samples = bfe_content::bin_arrays::f32s(data).ok()?;
+                            Some((meta, std::rc::Rc::<[f32]>::from(samples)))
+                        });
+                        if let Some((meta, samples)) = anim {
+                            mounts::airborne(&mut profile, pack, def, (meta, samples));
+                        }
+                    }
                     let model = def.get("model").and_then(Value::as_str).unwrap_or("");
-                    let floor = floors.iter().find(|(m, _)| m.eq_ignore_ascii_case(model)).map(|&(_, f)| f);
+                    let key = format!("{}/{class_name}", side.name);
+                    let floor = floors.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                        .or_else(|| floors.iter().find(|(m, _)| m.eq_ignore_ascii_case(model)))
+                        .map(|&(_, f)| f);
                     profile.landed_height = flight::class_landed_height(def, floor);
                     objects::attach_rocket_blasts(&mut profile.weapons, def, map_classes);
                     profiles.push(profile);
@@ -847,29 +862,6 @@ fn parse_battle_profiles(
         }
     }
     profiles
-}
-
-/// The team a vehicle spawn serves, read in its properties' order as the
-/// 2005 game reads them: `Team` sets it, and `ControlZone` sets it to the
-/// team of the command post it names (one of the battle's posts in `world`);
-/// a zone naming no post leaves it. Some maps' hangar spawns say team 0 and
-/// get their team from their hangar's post alone.
-fn pad_team(obj: &bfe_content::map::PlacedObject, world: &Value) -> i32 {
-    let posts = world.get("commandPosts").and_then(Value::as_array).unwrap_or(&[]);
-    let mut team = obj.team;
-    for (key, value) in &obj.properties {
-        if key.eq_ignore_ascii_case("ControlZone") || key.eq_ignore_ascii_case("447c6db0") {
-            let post = posts.iter().find(|p| p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(value.trim())));
-            if let Some(t) = post.and_then(|p| p.get("team")).and_then(Value::as_f64).filter(|t| t.is_finite()) {
-                team = t as i32;
-            }
-        } else if key.eq_ignore_ascii_case("Team") || key.eq_ignore_ascii_case("a2fd7d0c") {
-            if let Ok(t) = value.trim().parse::<i32>() {
-                team = t;
-            }
-        }
-    }
-    team
 }
 
 fn parse_vehicle_pads(
@@ -882,13 +874,9 @@ fn parse_vehicle_pads(
     let mut pads = Vec::new();
     let mut fighter_pad_indices = Vec::new();
     for obj in placed {
-        let Some((cls, spawn_count)) = bfe_content::vehicle_swbf2::space_pad(obj) else { continue };
-        let Some(profile_index) = profiles
-            .iter()
-            .position(|p| p.class_name.eq_ignore_ascii_case(cls))
-        else {
-            continue;
-        };
+        let Some((profile_index, spawn_count, team)) = bfe_content::vehicle_swbf2::space_pad(obj, world, |cls| {
+            profiles.iter().position(|p| p.class_name.eq_ignore_ascii_case(cls))
+        }) else { continue };
         let spawn_time = placed_prop_ci(&obj.properties, "SpawnTime", "4e99b371")
             .and_then(|s| s.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v >= 0.0)
@@ -916,7 +904,7 @@ fn parse_vehicle_pads(
         }
         pads.push(SpaceVehiclePad {
             name: obj.name.clone(),
-            team: pad_team(obj, world),
+            team,
             profile_index,
             control_zone,
             position: obj.position,
@@ -999,7 +987,7 @@ impl SpaceClientData {
         let profiles = parse_battle_profiles(battle, collision, |_| {});
         let (pads, fighter_pad_indices) = parse_vehicle_pads(
             &swbf2.map_admission.placed,
-            &swbf2.map_admission.world,
+            &battle.world,
             &profiles,
             collision,
             collision_world,
@@ -1129,7 +1117,7 @@ impl SpaceBattlefield {
             |swbf2| {
                 parse_vehicle_pads(
                     &swbf2.map_admission.placed,
-                    &swbf2.map_admission.world,
+                    &content.battle.world,
                     &profiles,
                     &mut world.collision,
                     collision_world,
@@ -1435,6 +1423,72 @@ impl SpaceBattlefield {
             self.events_overflowed = true;
             self.dropped_events = self.dropped_events.saturating_add(1);
         }
+    }
+
+    /// A pad is a spawner. Only a uniquely named, single-slot pad identifies
+    /// one craft for a flyer operation. Callback arguments instead carry a life.
+    pub(crate) fn command_flyer(&mut self, target: FlyerTarget<'_>, command: FlyerCommand) -> RuleResult<()> {
+        use SpaceFlightState::*;
+        let idx = match target {
+            FlyerTarget::Pad(name) => {
+                let mut found = self.pads.iter().enumerate()
+                    .filter(|(_, p)| !name.is_empty() && p.name.eq_ignore_ascii_case(name));
+                let (pad, source) = found.next().ok_or(RuleError::UnknownName)?;
+                if found.next().is_some() { return Err(RuleError::AmbiguousName); }
+                if let FlyerCommand::SpawnTime(seconds) = command {
+                    if !seconds.is_finite() || seconds < 0.0 { return Err(RuleError::InvalidValue); }
+                    // step_vehicle_pads primes a full pad with this interval.
+                    // Keep an already running countdown for a vacant slot.
+                    let full = self.fighters.iter().filter(|f| f.pad_index == pad && f.alive).count() == source.spawn_count as usize;
+                    let p = &mut self.pads[pad];
+                    p.spawn_time = seconds;
+                    if full { p.respawn_timer = seconds; }
+                    return Ok(());
+                }
+                if source.spawn_count != 1 { return Err(RuleError::AmbiguousName); }
+                self.fighters.iter().position(|f| f.pad_index == pad).ok_or(RuleError::NotAvailable)?
+            }
+            FlyerTarget::Life { slot, generation } => {
+                let idx = slot as usize;
+                if !self.fighters.get(idx).is_some_and(|f| f.generation == generation && f.alive) {
+                    return Err(RuleError::StaleHandle);
+                }
+                idx
+            }
+        };
+        let f = &mut self.fighters[idx];
+        if !f.alive { return Err(RuleError::NotAvailable); }
+        // These are explicit commands, never toggles. Repeated calls should
+        // neither reverse a transition nor keep resetting its clock.
+        match command {
+            FlyerCommand::SpawnTime(_) => return Err(RuleError::NotAvailable),
+            FlyerCommand::TakeOff if matches!(f.state, Flying | TakingOff) => {}
+            FlyerCommand::TakeOff => {
+                if !f.begin_takeoff() { return Err(RuleError::NotAvailable); }
+                let event = SpaceEvent::FighterTakeoff {
+                    fighter: idx, generation: f.generation, pilot_unit: f.pilot.map(|p| p.owner),
+                };
+                self.push_event(event);
+            }
+            FlyerCommand::Land if matches!(f.state, Landed | Landing) => {}
+            FlyerCommand::Land => {
+                let zone = self.bounds.landing_zones.iter().position(|z| z.contains(f.position));
+                if !f.begin_landing(&self.bounds, zone) { return Err(RuleError::NotAvailable); }
+            }
+            FlyerCommand::InitAsLanded => {
+                // Initialize at the authored pose. Do not teleport a flying
+                // pilot, respawn the hull, or synthesize a touchdown event.
+                if f.state != Landed && (f.occupied() || f.trick.active()) { return Err(RuleError::NotAvailable); }
+                let zone = self.bounds.landing_zones.iter().position(|z| z.contains(f.position));
+                f.state = Landed;
+                f.state_time = 0.0;
+                f.boosting = false;
+                f.rest_on_gear(&self.profiles[f.profile_index], zone);
+                f.prev_gear = f.gear;
+                f.prev_bank = f.bank;
+            }
+        }
+        Ok(())
     }
 
     /// Reports coordinate precision at the farthest reachable battlefield point.
@@ -2813,18 +2867,8 @@ impl SpaceBattlefield {
                                     } else {
                                         f.seat_input(spec.seat).aim.unwrap_or_else(|| f.forward())
                                     };
-                                    let origin = if !spec.muzzles.is_empty() {
-                                        let local = spec.muzzles[usize::from(proj.beam_barrel) % spec.muzzles.len()];
-                                        let off = flight::rotate_vec(f.quaternion, local);
-                                        [f.position[0] + off[0], f.position[1] + off[1], f.position[2] + off[2]]
-                                    } else {
-                                        let muzzle_dist = v8math::max(
-                                            combat::PROVISIONAL_MIN_MUZZLE_DISTANCE,
-                                            profile.bounds_max[2] + flight::PROVISIONAL_DEFAULT_MUZZLE_PAD,
-                                        );
-                                        std::array::from_fn(|k| f.position[k] + dir[k] * muzzle_dist)
-                                    };
-                                    proj.position = origin;
+                                    proj.position = mounts::world_muzzle(profile, spec, usize::from(proj.beam_barrel),
+                                        f.position, f.quaternion, f.bank, dir);
                                     proj.velocity = dir.map(|v| v * range);
                                 }
                             }
@@ -3171,6 +3215,7 @@ impl SpaceBattlefield {
         let mut hash = self.world_anims.mix_digest(m.finish());
         for p in &self.pads {
             let mut m = Fnv::new(hash);
+            m.bits(p.spawn_time);
             m.bits(p.respawn_timer);
             hash = m.finish();
         }
@@ -6298,9 +6343,21 @@ pub(crate) mod tests {
         let key = w.space_unit_key(marine).unwrap();
         let seat = w.space_board_terminal(&key, 3).unwrap();
         assert_eq!(seat.turret, 1);
+        let second = w.sim.store.unit.insert(crate::gen::Unit {
+            generation: 5., alive: true, human: true, team: 1.,
+            soldier: UnitBody::Soldier(crate::units::class::soldier_body(&Value::Null, 100.,0.,0.)),
+            ..Default::default()
+        });
+        let other = w.space_board_terminal(&w.space_unit_key(second).unwrap(), 4).unwrap();
+        assert_eq!(other.turret, 2);
+        assert!(w.space_cycle_terminal(seat, true).is_none());
+        assert!(w.space_cycle_terminal(other, false).is_none());
+        assert!(w.space_control_terminal(other, [0.,0.,1.], true));
         assert!(w.space_control_terminal(seat, [0.,0.,1.], true));
         for _ in 0..10 { assert!(w.space_step_tick(SPACE_FIXED_DT)); }
         assert!(w.space().unwrap().buildings[1].turret.as_ref().unwrap().shots_fired > 0);
+        assert!(w.space().unwrap().buildings[2].turret.as_ref().unwrap().shots_fired > 0);
+        assert!(w.space_leave_terminal(other));
         let next = w.space_cycle_terminal(seat, true).unwrap();
         assert_eq!((next.chair,next.turret),(4,2));
         assert!(!w.space_control_terminal(seat, [0.,0.,1.], true));
@@ -6362,6 +6419,31 @@ pub(crate) mod tests {
         assert_eq!(pads[2].profile_index, 1);
         assert!((pads[0].spawn_time - 12.5).abs() < 1e-9);
 
+        // A platform shared between eras. Both profiles are present, so
+        // availability alone cannot identify the class of the owning army.
+        let world = bfe_content::json::parse(r#"{
+            "commandPosts":[{"name":"east","team":2}],
+            "mission":{"teams":{"1":{"name":"imp"},"2":{"name":"all"}}}
+        }"#).unwrap();
+        let mut mixed = make_pad(0, "east_pad", "alpha_fighter", "2", [0.; 3]);
+        mixed.properties.extend([
+            ("ControlZone".into(), "EAST".into()),
+            ("ClassAllATK".into(), "alpha_fighter".into()),
+            (bfe_content::odf::fnv("ClassAllDEF"), "BETA_BOMBER".into()),
+            ("ClassImpATK".into(), "missing".into()),
+            ("ClassImpDEF".into(), "beta_bomber".into()),
+        ]);
+        let mut changed = mixed.clone();
+        changed.properties.push(("Team".into(), "1".into()));
+        let mut neutral = changed.clone();
+        neutral.properties.push(("ClassImpDEF".into(), " ".into()));
+        let mut unavailable = neutral.clone();
+        neutral.properties.push(("ClassNeutral".into(), "alpha_fighter".into()));
+        unavailable.properties.push(("ClassNeutral".into(), "ground_only".into()));
+        let (pads, slots) = parse_vehicle_pads(&[mixed, changed, neutral, unavailable], &world, &profiles, &mut collision, 0);
+        assert_eq!(slots, [0, 0, 1, 1, 2, 2]);
+        assert_eq!(pads.iter().map(|p| (p.team, p.profile_index)).collect::<Vec<_>>(), [(2, 1), (1, 1), (1, 0)]);
+
         // An invented hangar spawn of team 0 serves the team of the post its
         // ControlZone names; a zone naming no post leaves its Team; the last
         // of the two in property order decides.
@@ -6370,7 +6452,7 @@ pub(crate) mod tests {
             let mut obj = make_pad(3, "pad_zone", "alpha_fighter", "1", [0.0; 3]);
             obj.team = 0;
             obj.properties = props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            pad_team(&obj, &world)
+            bfe_content::vehicle_swbf2::pad_team(&obj, &world)
         };
         assert_eq!(pad(&[("Team", "0"), ("ControlZone", "bay_east")]), 2);
         assert_eq!(pad(&[("Team", "0"), ("447c6db0", "BAY_WEST")]), 1);

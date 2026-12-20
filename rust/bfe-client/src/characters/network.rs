@@ -96,18 +96,72 @@ pub(super) fn movement(state: &mut State, sprint: bool, roll: Option<(RollDirect
     }
 }
 
+/// The attack happened between two authoritative observations. The first
+/// damaged (or dead) pose owns the facing, even if feedback arrives later.
+struct HitBearing {
+    since: u32,
+    observed: u32,
+    yaw: f64,
+    event: Option<u32>,
+    direction: Option<Direction>,
+    contact: bool,
+}
+
+impl HitBearing {
+    fn new(last: Option<u32>, observed: u32, yaw: f64, previous: Option<&Self>) -> Self {
+        // A world step publishes its events at the opening tick. A dropped
+        // snapshot can leave more than one interval to cover. The boundary
+        // tick is eligible only if it wasn't used by a previous flinch.
+        let mut since = last.unwrap_or(observed.saturating_sub(3)).max(observed.saturating_sub(12));
+        if let Some(used) = previous.and_then(|b| b.event) {
+            since = since.max(used.saturating_add(1));
+        }
+        Self {
+            since, observed, yaw, event: None, direction: None, contact: false,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        now: u32,
+        damage: Option<(u32, Option<[f64; 3]>)>,
+        contact: Option<(u32, Direction)>,
+    ) -> Option<Direction> {
+        // Allow one server interval for a late bearing of this very hit.
+        // A body-space melee contact wins over a source point at the same tick.
+        if !self.contact && now.saturating_sub(self.observed) <= 3 {
+            let matches = |at| (self.since..=self.observed).contains(&at)
+                && self.event.is_none_or(|event| event == at);
+            let damage = damage.filter(|&(at, _)| matches(at));
+            let contact = contact.filter(|&(at, _)| matches(at));
+            if let Some((at, dir)) = contact.filter(|&(at, _)| damage.is_none_or(|(t, _)| at >= t)) {
+                self.event = Some(at);
+                self.direction = Some(dir);
+                self.contact = true;
+            } else if let Some((at, bearing)) = damage {
+                self.event = Some(at);
+                self.direction = self.direction.or_else(|| bearing.map(|d| Direction::from_velocity(d, self.yaw)));
+            }
+        }
+        self.direction
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Clocks {
     pub last: Option<u32>,
     pub awarded_hero: bool,
     position: Option<[f64; 3]>,
     seat: Option<(u32, u32, usize)>,
+    pub rider_heading: Option<(u32, f64)>,
     health: f64,
     fire: f64,
     /// A detailed shot notice owns this snapshot's counter edge.
     shot_notified: bool,
     death: Option<u32>,
     hit: Option<u32>,
+    last_world: Option<u32>,
+    bearing: Option<HitBearing>,
     action: Option<(Action, u32)>,
     phase: (u8, u32),
     air_start: Option<u32>,
@@ -116,13 +170,18 @@ pub(super) struct Clocks {
     vertical_speed: f64,
     jump_count: Option<u32>,
     impact: Option<(u32, Option<[f64; 3]>)>,
-    /// Directional melee hit bearing from a published 2005 `"contact"` record.
+    /// Directional hit from the local ring or the published melee journal.
     contact_impact: Option<(u32, Direction)>,
     /// Tick of the last weapon selection or respawn that keeps the soldier alert.
     alert_from: Option<u32>,
     /// Tick of the last shot, which holds alert through the weapon's shot delay plus 2.5 s.
     shot_from: Option<u32>,
     weapon: Option<usize>,
+    /// A new weapon's event can arrive before the row reporting the switch.
+    shown_reload: Option<u32>,
+    /// Elapsed reload ticks for holstered primaries. The unit presentation
+    /// payload admits up to twelve weapons per soldier.
+    paused_reload: [Option<u32>; 12],
     /// Tick of the last press of a thrown weapon, whose throw clip plays from it.
     throw_from: Option<u32>,
     choked: Option<(u32, u32)>,
@@ -271,9 +330,30 @@ impl Clocks {
             self.contact_impact = Some((tick, direction));
         }
     }
-    pub fn recent_contact_direction(&self, tick: u32) -> Option<Direction> {
-        let (at, dir) = self.contact_impact?;
-        (at <= tick && tick.saturating_sub(at) <= 12).then_some(dir)
+    fn begin_hit(&mut self, world_tick: u32, yaw: f64) {
+        self.bearing = Some(HitBearing::new(self.last_world, world_tick, yaw, self.bearing.as_ref()));
+    }
+    pub fn local_contacts(
+        &mut self,
+        contacts: impl Iterator<Item = bfe_sim::units::infantry::contact::Contact>,
+        row: &[f64; r::STRIDE],
+        tick: u32,
+    ) {
+        use bfe_sim::combat::combo::DeflectDirection as D;
+        use bfe_sim::units::infantry::contact::Outcome;
+        let dying = dead(row);
+        self.contact_impact = contacts.filter(|e| {
+            e.target.slot == row[r::ID] as u32 && e.target.generation == row[r::GENERATION] as u32
+                && e.tick <= tick && e.outcome == Outcome::Hit
+                && (!dying || (e.before > 0. && e.after <= 0.))
+        }).last().map(|e| {
+            (e.tick, match e.direction {
+                D::Left | D::FrontLeft => Direction::Left,
+                D::Right | D::FrontRight => Direction::Right,
+                D::Back => Direction::Backward,
+                D::Forward => Direction::Forward,
+            })
+        });
     }
     fn refresh_alert(&mut self, tick: u32) {
         if self.alert_from.is_none_or(|from| from < tick) {
@@ -343,6 +423,22 @@ impl Clocks {
             self.action = Some((action, tick));
         }
     }
+    fn switch_primary(&mut self, old: usize, new: usize, tick: u32) {
+        // SWBF2 deselect_for_family pauses a reload. Reselecting the weapon
+        // resumes it without publishing a second reload start. A fresh event
+        // in this same update belongs to the new selection.
+        if let (Some(from), Some(slot)) = (self.shown_reload, self.paused_reload.get_mut(old)) {
+            *slot = Some(tick.saturating_sub(from));
+        }
+        let resume = self.paused_reload.get_mut(new).and_then(Option::take);
+        if self.action.is_some_and(|(action, from)| {
+            self.last.is_none_or(|last| from > last)
+                || matches!(action, Action::FireSecondary | Action::FireSecondary2)
+        }) {
+            return;
+        }
+        self.action = resume.map(|age| (Action::Reload, tick.saturating_sub(age)));
+    }
     pub fn choke_elapsed(&mut self, anim: Option<u32>, tick: u32) -> Option<(u32, f64)> {
         let Some(crc) = anim else {
             self.choked = None;
@@ -381,10 +477,15 @@ impl Clocks {
                 .position
                 .is_some_and(|old| old != row[r::POSITION..r::POSITION + 3])
     }
-    pub fn state(
+    #[cfg(test)]
+    pub fn state(&mut self, row: &[f64; r::STRIDE], tick: u32, weapon: usize, class: &Class) -> State {
+        self.state_at(row, tick, tick, weapon, class)
+    }
+    pub fn state_at(
         &mut self,
         row: &[f64; r::STRIDE],
         tick: u32,
+        world_tick: u32,
         weapon: usize,
         class: &Class,
     ) -> State {
@@ -416,17 +517,23 @@ impl Clocks {
         }
         if dead(row) {
             self.hit = None;
-            self.death.get_or_insert(tick);
+            if self.death.is_none() {
+                self.death = Some(tick);
+                self.begin_hit(world_tick, row[r::YAW]);
+            }
         } else if let Some(last) = self.last {
             if self.death.take().is_some() {
                 self.action = None;
+                self.paused_reload.fill(None);
                 self.impact = None;
                 self.contact_impact = None;
+                self.bearing = None;
                 self.shot_from = None;
                 self.refresh_alert(tick);
             } else {
                 if row[r::HEALTH] < self.health - lifetime_fall(tick.saturating_sub(last)) {
                     self.hit = Some(tick);
+                    self.begin_hit(world_tick, row[r::YAW]);
                 }
                 if row[r::FIRE_COUNTER] != self.fire && !self.shot_notified && !self.throwing(tick) {
                     // The round a throw lets go of is counted too: it is the
@@ -435,7 +542,8 @@ impl Clocks {
                 }
             }
         }
-        if self.weapon.is_some_and(|previous| previous != weapon) {
+        if let Some(previous) = self.weapon.filter(|&previous| previous != weapon) {
+            self.switch_primary(previous, weapon, tick);
             if self.shot_from.is_some_and(|from| from < tick) {
                 self.shot_from = None;
             }
@@ -443,6 +551,7 @@ impl Clocks {
         }
         self.weapon = Some(weapon);
         self.last = Some(tick);
+        self.last_world = Some(world_tick);
         self.health = row[r::HEALTH];
         self.fire = row[r::FIRE_COUNTER];
         self.shot_notified = false;
@@ -459,7 +568,11 @@ impl Clocks {
             .map(|t| (Action::Death, t))
             .or(self.action)
             .unwrap_or((Action::None, tick));
-        self.seat = seat_lease(row);
+        let seat = seat_lease(row);
+        if seat != self.seat || discontinuity {
+            self.rider_heading = None;
+        }
+        self.seat = seat;
         let shot_alert_ticks = ALERT_TICKS.saturating_add(
             (class.tables.shot_delay(weapon).max(0.) * 60.).round() as u32,
         );
@@ -471,11 +584,9 @@ impl Clocks {
             yaw,
             pitch: row[r::PITCH],
             hit_elapsed: self.hit.map(age),
-            impact: self
-                .impact
-                .filter(|(t, _)| *t <= tick && t.abs_diff(self.hit.unwrap_or(from)) <= 3)
-                .and_then(|(_, bearing)| bearing)
-                .map(|d| Direction::from_velocity(d, yaw)),
+            impact: self.bearing.as_mut()
+                .filter(|_| self.hit.is_some() || self.death.is_some())
+                .and_then(|bearing| bearing.resolve(world_tick, self.impact, self.contact_impact)),
             hard_landing: self.hard_landing,
             seat: self.seat,
             velocity,
@@ -531,6 +642,7 @@ impl Clocks {
                 s.action = Action::None;
             }
         }
+        self.shown_reload = (s.action == Action::Reload).then_some(from);
         s
     }
 }
@@ -749,6 +861,7 @@ mod tests {
             ("stand_shoot_secondary2", [1., 5., 1.]),
             ("stand_reload", [1., 3., 1.]),
             ("stand_hitfront", [2., 1., 2.]),
+            ("stand_death_right", [1., -2., -3.]),
             ("die", [1., -1., -2.]),
         ] {
             clips.push(serde_json::json!({"crc":zero_hash::crc_hex(&format!("umber_test_{suffix}")),"flags":0,"offset":samples.len(),"frames":3,"tracks":[bone]}));
@@ -765,7 +878,8 @@ mod tests {
         let def = json::parse(r#"{"weapons":[
             {"AnimationBank":"test"},
             {"AnimationBank":"test","OffhandWeapon":1,"FireAnim":1,"InstantPlayFireAnim":1},
-            {"OffhandWeapon":1}
+            {"OffhandWeapon":1},
+            {"AnimationBank":"test"}
         ]}"#).unwrap();
         let animation = Character::bind(
             "figure",
@@ -1166,6 +1280,38 @@ mod tests {
                 assert_eq!(clocks.state(&row, 13, 0, &class).action, Action::Fire);
             }
         }
+    }
+
+    #[test]
+    fn holstered_reload_pauses_and_resumes_only_on_its_own_primary() {
+        let class = generated_class();
+        let mut clocks = Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 100.;
+        clocks.event(Action::Reload, 10);
+        assert_eq!(clocks.state(&row, 10, 0, &class).action, Action::Reload);
+        // Both guns have the same reload animation. They do not share its clock.
+        assert_eq!(clocks.state(&row, 16, 3, &class).action, Action::None);
+        clocks.event(Action::Reload, 20);
+        assert_eq!(clocks.state(&row, 20, 3, &class).action, Action::Reload);
+        let a = clocks.state(&row, 32, 0, &class);
+        assert_eq!((a.action, a.elapsed), (Action::Reload, 6. / 60.));
+        let b = clocks.state(&row, 104, 3, &class);
+        assert_eq!((b.action, b.elapsed), (Action::Reload, 12. / 60.));
+        clocks.event(Action::None, 105);
+        assert_eq!(clocks.state(&row, 105, 3, &class).action, Action::None);
+        assert_eq!(clocks.state(&row, 106, 0, &class).action, Action::None);
+        clocks.throw_pressed(110);
+        clocks.state(&row, 110, 0, &class);
+        assert_eq!(clocks.state(&row, 111, 3, &class).action, Action::FireSecondary);
+        clocks.event(Action::Fire, 112);
+        assert_eq!(clocks.state(&row, 112, 0, &class).action, Action::Fire);
+        clocks.event(Action::Reload, 115);
+        clocks.state(&row, 115, 0, &class);
+        clocks.event(Action::Fire, 119);
+        assert_eq!(clocks.state(&row, 119, 3, &class).action, Action::Fire);
+        let back = clocks.state(&row, 170, 0, &class);
+        assert_eq!((back.action, back.elapsed), (Action::Reload, 4. / 60.));
     }
 
     #[test]
@@ -1599,19 +1745,99 @@ mod tests {
 
         let class = generated_class();
         let mut clocks = Clocks::default();
-        clocks.contact_impact(50, Direction::Right);
-        assert_eq!(clocks.recent_contact_direction(55), Some(Direction::Right));
-        assert_eq!(clocks.recent_contact_direction(70), None, "stale contact expires");
-        // Death followed by respawn clears prior melee contact direction.
+        clocks.contact_impact(51, Direction::Right);
         let mut row = [0.; r::STRIDE];
         row[r::HEALTH] = 100.;
-        let _ = clocks.state(&row, 51, 0, &class);
-        row[r::DEAD] = 1.;
+        clocks.state(&row, 49, 0, &class);
+        row[r::HEALTH] = 70.;
+        assert_eq!(clocks.state(&row, 51, 0, &class).impact, Some(Direction::Right));
+        // A later death must not borrow the old flinch, even within 12 ticks.
         row[r::HEALTH] = 0.;
-        let _ = clocks.state(&row, 52, 0, &class);
-        row[r::DEAD] = 0.;
-        row[r::HEALTH] = 100.;
-        let _ = clocks.state(&row, 53, 0, &class);
-        assert_eq!(clocks.recent_contact_direction(54), None);
+        assert_eq!(clocks.state(&row, 52, 0, &class).impact, None);
+    }
+
+    #[test]
+    fn lethal_melee_direction_survives_a_missed_snapshot_and_the_whole_death_clip() {
+        use bfe_content_native::animation2::player::{Arena, Player};
+        let class = generated_class();
+        for feedback in [false, true] {
+            let mut arena = Arena::new(1, 1).unwrap();
+            let mut pose = arena.slot(0, 1);
+            let mut player = Player::default();
+            let mut clocks = Clocks::default();
+            let mut row = [0.; r::STRIDE];
+            row[r::HEALTH] = 100.;
+            clocks.state_at(&row, 29, 19, 0, &class);
+            if feedback {
+                clocks.incoming(20, Some([0., 0., 1.]));
+            }
+            clocks.contact_impact(20, Direction::Left);
+            row[r::HEALTH] = 0.;
+            for age in [0, 1, 12, 13, 180] {
+                if age == 1 {
+                    row[r::YAW] = 2.;
+                    clocks.incoming(26, Some([1., 0., 0.]));
+                    clocks.contact_impact(26, Direction::Right);
+                }
+                let s = clocks.state_at(&row, 35 + age, 25 + age, 0, &class);
+                assert_eq!(s.impact, Some(Direction::Left));
+                // Also exercise a direct publication that no longer repeats
+                // the contact once it has left the combat journal.
+                let impact = if age > 12 { None } else { s.impact };
+                player.publish(&class, State { impact, ..s }, &mut pose);
+                assert_eq!(player.clip_at(&class, s.tick.into()).unwrap().name, "stand_death_right");
+            }
+            player.place_at(&class, 215., false, &mut pose);
+            assert_eq!(pose.world[0].elements[13], -3.);
+            row[r::HEALTH] = 100.;
+            assert_eq!(clocks.state(&row, 216, 0, &class).impact, None);
+            row[r::HEALTH] = 0.;
+            assert_eq!(clocks.state(&row, 217, 0, &class).impact, None);
+        }
+    }
+
+    #[test]
+    fn late_contact_only_corrects_the_same_lethal_event_for_one_interval() {
+        let class = generated_class();
+        for (at, arrival, expected) in [
+            (20, 24, Direction::Backward),
+            (19, 24, Direction::Forward),
+            (22, 24, Direction::Forward),
+            (20, 25, Direction::Forward),
+        ] {
+            let mut clocks = Clocks::default();
+            clocks.incoming(20, Some([0., 0., 1.]));
+            let mut row = [0.; r::STRIDE];
+            assert_eq!(clocks.state(&row, 21, 0, &class).impact, Some(Direction::Forward));
+            clocks.contact_impact(at, Direction::Backward);
+            row[r::YAW] = std::f64::consts::PI;
+            assert_eq!(clocks.state(&row, arrival, 0, &class).impact, Some(expected));
+            assert_eq!(clocks.state(&row, 200, 0, &class).impact, Some(expected));
+        }
+    }
+
+    #[test]
+    fn local_contact_requires_the_right_life_and_lethal_health_then_survives_eviction() {
+        use bfe_sim::units::infantry::contact::{Cause, Contact, LifeId, Outcome};
+        use bfe_sim::combat::combo::DeflectDirection;
+        let class = generated_class();
+        let mut row = [0.; r::STRIDE];
+        row[r::ID] = 7.;
+        row[r::GENERATION] = 2.;
+        let hit = Contact {
+            sequence: 1, tick: 20, source: None, target: LifeId { slot: 7, generation: 2, slab: 1 },
+            cause: Cause::Throw { weapon: 1, launched: 15, returning: false },
+            outcome: Outcome::Hit, point: [0.; 3], direction: DeflectDirection::Back,
+            reaction: None, before: 10., after: 0., energy_spent: 0., critical: false,
+        };
+        let other = Contact { target: LifeId { generation: 1, ..hit.target }, ..hit };
+        let mut clocks = Clocks::default();
+        clocks.local_contacts([other, Contact { after: 5., ..hit }].into_iter(), &row, 21);
+        assert_eq!(clocks.state(&row, 21, 0, &class).impact, None);
+        clocks.local_contacts([hit].into_iter(), &row, 22);
+        assert_eq!(clocks.state(&row, 22, 0, &class).impact, Some(Direction::Backward));
+        clocks.local_contacts([other; 32].into_iter(), &row, 23);
+        assert_eq!(clocks.state(&row, 23, 0, &class).impact, Some(Direction::Backward));
+        assert_eq!(clocks.state(&row, 201, 0, &class).impact, Some(Direction::Backward));
     }
 }

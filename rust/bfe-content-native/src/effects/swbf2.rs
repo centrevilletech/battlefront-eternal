@@ -10,7 +10,7 @@ use std::{io::ErrorKind, rc::Rc};
 
 /// The mission effect pack layout this build reads; the preparation tool writes the same
 /// number (`PACK_VERSION` in `tools/zero_fx2.py`).
-const PACK_VERSION: f64 = 11.;
+const PACK_VERSION: f64 = 12.;
 
 /// A pack written for another layout still loads, but a binding or link it lacks or
 /// names differently shows nothing, so the log says so.
@@ -359,6 +359,7 @@ pub(crate) fn instances(pack: &Value) -> Vec<EnvironmentInstance> {
         // rests 30 s, fires again); a record without one plays once.
         let repeat = item.get("repeat").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.).unwrap_or(0.);
         Ok(EnvironmentInstance {
+            sky: item.get("sky").and_then(Value::as_object).is_some(),
             effect: effect.into(),
             owner: item.get("owner").and_then(Value::as_str).map(str::to_owned),
             hardpoint: joint.into(),
@@ -414,7 +415,7 @@ mod tests {
     #[test]
     fn a_pack_of_another_layout_version_is_named_in_the_log() {
         let pack = |text| parse_pack(text).unwrap();
-        assert_eq!(version_note("p/effects.json", &pack(r#"{"version":11,"effects":{}}"#)), None);
+        assert_eq!(version_note("p/effects.json", &pack(r#"{"version":12,"effects":{}}"#)), None);
         let older = version_note("p/effects.json", &pack(r#"{"version":10,"effects":{}}"#)).unwrap();
         assert!(older.starts_with("Mission effect pack p/effects.json has layout version 10,"), "{older}");
         let unmarked = version_note("p/effects.json", &pack(r#"{"effects":{}}"#)).unwrap();

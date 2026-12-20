@@ -229,6 +229,29 @@ def fake_install(tmp):
 
 
 class LanguageTableTests(unittest.TestCase):
+    def test_automatic_hud_only_publishes_complete_tree_pairs(self):
+        import zero_mod_options as options
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "out"
+            choices = [{"id": "auto"}]
+            for cid in ("16x9", "16x10", "4x3"):
+                names = ["1playerhud"] if cid == "16x10" else ["1playerhud", "hudtransforms"]
+                path = root / f"{cid}.lvl"
+                path.write_bytes(archive(*(chunk(b"hud_", name_chunk(name)) for name in names)))
+                action = {"kind": "use-mod-file", "source": path.name}
+                choices.append({"id": cid, "files": [{"target": "ingame.lvl", "action": action}]})
+            group = {"id": "hud-layout", "default": "16x9", "choices": choices}
+            receipt = {}
+            options._prepare_hud_group(group, root, root / "base", out, receipt)
+            hud = out / receipt["hud-layout"]["auto"]["preparedOverlay"] / "common/hud"
+            trees = json.loads((hud / "presentation.json").read_text())["trees"]
+            self.assertEqual(set(trees), {f"{name}.{cid}" for name in ("1playerhud", "hudtransforms")
+                                          for cid in ("16x9", "4x3")})
+            for key, path in trees.items():
+                self.assertEqual(json.loads((hud / path).read_text())["file"], key.split(".")[0])
+
     def test_a_key_listed_twice_keeps_its_first_wording(self):
         from zero_load2 import _locale_table
         def record(key, text):
@@ -242,6 +265,47 @@ class LanguageTableTests(unittest.TestCase):
 
 
 class LoadingScreenTests(unittest.TestCase):
+    def test_addon_pictures_stay_local_and_use_script_then_mode_then_common(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_install(tmp)
+            addon = Path(tmp) / "addon"
+            (addon / "Load").mkdir(parents=True)
+            for stem in ("Bay_Hunt", "BayG_Hunt", "common"):
+                (addon / f"Load/{stem}.lvl").write_bytes(archive(texture(stem)))
+            missions = [({"map": "bay2", "nameOf": "bay", "mode": mode,
+                          "script": f"bay{era}_{mode}"}, addon)
+                        for era, mode in [("c", "hunt"), ("g", "hunt"), ("g", "con")]]
+            extra = {lang: ({}, {fnv1a("mapname.name.bay"): title})
+                     for lang, title in (("english", "Bay"), ("spanish", "Bahía"))}
+            result, written = zero_load2.write_loading_screen(root, Path(tmp) / "out", extra=extra, missions=missions)
+            for key, stem in [("bayc_hunt", "bay_hunt"), ("bayg_hunt", "bayg_hunt"), ("bayg_con", "common")]:
+                world = result["maps"][key]
+                self.assertEqual(world["backdrop"], stem)
+                self.assertIn(world["pictures"][0], written)
+                self.assertEqual(world["durationTicks"], result["maps"]["bay2"]["durationTicks"])
+            self.assertEqual(result["languages"]["spanish"]["titles"]["bay2"], "Bahía")
+            self.assertEqual(result["languages"]["english"]["titles"]["bayg_hunt"], "Bay")
+            self.assertNotEqual(result["display"]["fallbackPicture"], result["maps"]["bayg_con"]["pictures"][0])
+
+    def test_campaign_title_and_tips_use_patch_before_inherited_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_install(tmp)
+            config = zero_load2.load_config(root)
+            config["entries"].append({"name": "map", "values": ["cisternc_c"], "children": [
+                {"name": "CampaignName", "values": ["story.cistern"]},
+                {"name": "CampaignLayout", "values": ["chapter"]},
+            ]})
+            extra = {"english": ({fnv1a("story.cistern"): "Chapter One", fnv1a("hint.tile.1"): "Début"},
+                                 {fnv1a("mapname.name.cistern"): "Wrong", fnv1a("common.loading"): "Wait"})}
+            with patch.object(zero_load2, "load_config", return_value=config):
+                screen = zero_load2._loading_screen(root, "english", zero_load2.picture_sets(root), extra)
+            lang = screen["languages"]["english"]
+            self.assertEqual(lang["titles"]["cisternc_c"], "Chapter One")
+            self.assertEqual(lang["titles"]["cistern"], "Cistern")
+            self.assertEqual(lang["label"], "Wait")
+            self.assertEqual(lang["tips"]["hint.tile"][0]["lineEnds"], [len("Début".encode())])
+            self.assertEqual(screen["maps"]["cisternc_c"]["campaignLayout"], "chapter")
+
     def test_world_can_inherit_both_art_and_duration(self):
         with tempfile.TemporaryDirectory() as tmp:
             screen = zero_load2.loading_screen(fake_install(tmp))

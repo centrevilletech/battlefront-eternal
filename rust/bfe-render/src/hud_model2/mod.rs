@@ -573,6 +573,14 @@ impl Layout {
         Ok(())
     }
 
+    /// The Original layout keeps its core fonts even when a companion is installed.
+    pub fn uses_companion_fonts(&self) -> bool {
+        self.widgets.iter().any(|w| {
+            ["gamefont_small_rema", "gamefont_medium_rema", "gamefont_large_rema"]
+                .iter().any(|name| w.font.eq_ignore_ascii_case(name))
+        })
+    }
+
     pub fn binding(&self, kind: &str, signal: &str) -> Option<&Widget> {
         let compare = |entry: &Binding| {
             let w = &self.widgets[entry.widget];

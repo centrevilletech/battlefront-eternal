@@ -5,20 +5,24 @@ use serde_json::Value;
 
 const SLOTS: usize = 8;
 
-/// A prepared vertex stores eight paint bytes. Geonosis has a ninth layer
-/// which samples the same texture at the same scale as an earlier layer.
+/// Legacy maps stored eight paint bytes even for a nine-layer palette.
+/// Recovery only applies to an identical image, scale and projection.
 /// The original weights sum to 255, so the missing contribution is exact.
 /// Leave ambiguous overflows and the all-empty vertex-alpha fallback alone.
-pub(super) fn restore_aliased_paint(images: &[usize], scales: &Value, weights: &mut [u8]) {
+pub(super) fn restore_aliased_paint(images: &[usize], record: &Value, weights: &mut [u8]) {
     if images.len() != SLOTS + 1 {
         return;
     }
+    let scales = &record["scales"];
     let Some(scale) = scales[SLOTS].as_f64().filter(|&v| v > 0.) else {
         return;
     };
-    let Some(slot) =
-        (0..SLOTS).find(|&i| images[i] == images[SLOTS] && scales[i].as_f64() == Some(scale))
-    else {
+    let Some(slot) = (0..SLOTS).find(|&i| {
+        images[i] == images[SLOTS] && scales[i].as_f64() == Some(scale)
+            && ["axes", "rotations"].iter().all(|&key| {
+                record[key][i].as_f64().unwrap_or(0.) == record[key][SLOTS].as_f64().unwrap_or(0.)
+            })
+    }) else {
         return;
     };
     if !weights.iter().any(|&w| w != 0) {
@@ -42,7 +46,7 @@ mod tests {
 
     #[test]
     fn recovers_blank_and_mixed_ground_without_changing_complete_rows() {
-        let scales = json!([12, 12, 24, 12, 32, 32, 16, 32, 32]);
+        let scales = json!({"scales":[12, 12, 24, 12, 32, 32, 16, 32, 32]});
         let mut paint = [
             [0; 8],
             [11, 0, 0, 0, 0, 0, 0, 72],
@@ -63,7 +67,7 @@ mod tests {
 
     #[test]
     fn only_an_unambiguous_alias_can_fill_a_missing_weight() {
-        let scales = json!([12, 12, 24, 12, 32, 32, 16, 32, 32, 32]);
+        let scales = json!({"scales":[12, 12, 24, 12, 32, 32, 16, 32, 32, 32]});
         let mut other = IMAGES;
         other[SLOTS] = 4;
         let mut paint = [17; 8];
@@ -72,9 +76,14 @@ mod tests {
         }
         restore_aliased_paint(
             &IMAGES,
-            &json!([12, 12, 24, 12, 32, 32, 16, 32, 16]),
+            &json!({"scales":[12, 12, 24, 12, 32, 32, 16, 32, 16]}),
             &mut paint,
         );
+        for key in ["axes", "rotations"] {
+            let mut record = scales.clone();
+            record[key] = json!([0, 0, 0, 0, 0, 0, 0, 0, 1]);
+            restore_aliased_paint(&IMAGES, &record, &mut paint);
+        }
         restore_aliased_paint(&IMAGES, &Value::Null, &mut paint);
         restore_aliased_paint(&IMAGES, &scales, &mut paint[..7]);
         assert_eq!(paint, [17; 8]);

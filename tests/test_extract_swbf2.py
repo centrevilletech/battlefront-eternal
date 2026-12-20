@@ -316,6 +316,15 @@ class ExtractSwbf2Tests(unittest.TestCase):
         # A hilt without the named point (a mod's model) sends its blade from the hilt's own root.
         _, moved = saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": rigs["bar"]}, images)
         self.assertEqual([e["transform"] for e in moved["blades"]], [turn])
+        self.assertEqual(moved["blades"][0]["unresolvedSocket"], "c")
+        self.assertNotIn("unresolvedSocket", b["blades"][0])
+        # A different hilt's hp_fire is not evidence that it replaces point C.
+        replacement = {"names": ["hp_fire", "root"], "model": [turn, IDENTITY], "parents": ["root", ""]}
+        _, moved = saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": replacement}, images)
+        self.assertEqual(moved["blades"][0]["transform"], IDENTITY)
+        ambiguous = {**replacement, "parents": ["", ""]}
+        kept, = saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": ambiguous}, images)
+        self.assertEqual(kept, a)
         with self.assertRaisesRegex(ValueError, "foil: missing hilt socket cup/c"):
             saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": {"names": [], "model": []}}, images)
 
@@ -583,7 +592,21 @@ class ExtractSwbf2Tests(unittest.TestCase):
             write(game / "core.lvl", locl_archive(english={"entity.all.hero_test": "Test Hero"}))
             write(game / "common.lvl", ucfb())
             write(game / "ingame.lvl", ucfb())
-            write(own / "mission.lvl", ucfb())
+            import zlib
+            from test_scripts2 import body, script
+            write(own / "mission.lvl", ucfb(script("qq12g_ass", body("loom")), script("qq12g_ctf", body("weft"))))
+
+            def graph(label):
+                def hub(x):
+                    return struct.pack("<16s4f8B5x", label, x, 0, 0, 2, 0, *([255] * 7))
+
+                nodes = chunk(b"NODE", hub(0) + hub(1))
+                arc = chunk(b"ARCS", struct.pack("<16sBBII", label, 0, 1, 1, 0))
+                plan = chunk(b"plan", chunk(b"INFO", struct.pack("<HHH", 2, 1, 5)) + nodes + arc)
+                packed = zlib.compress(label)
+                groups = struct.pack("<BBBI2I", 1, 1, 1, fnv1a(label.decode()), len(label), len(packed))
+                return plan + chunk(b"plnp", groups + packed)
+
             hull = _make_entc("qq_hull", "prop", [("GeometryName", "qq_hull")])
             post = _make_entc("qq_cp", "commandpost", [("GeometryName", "qq_hull")])
 
@@ -592,11 +615,13 @@ class ExtractSwbf2Tests(unittest.TestCase):
             write(game / "qqq/qq8.lvl", ucfb(
                 _make_tex("hull_tex"), _make_modl_swbf2("qq_hull", "hull_tex"), hull, post,
                 world("qq8", _make_inst("qq_hull", "near_hull", (10.0, 0.0, 0.0))),
-                lvl("qq8_ass", world("qq8_ass", _make_inst("qq_cp", "cp1", (0.0, 0.0, 5.0)))),
+                graph(b"base"),
+                lvl("qq8_ass", graph(b"primary"), world("qq8_ass", _make_inst("qq_cp", "cp1", (0.0, 0.0, 5.0)))),
             ))
             write(own / "QQ9/extra.lvl", ucfb(
                 world("extra", _make_inst("qq_hull", "far_hull", (400.0, 0.0, 0.0))),
-                lvl("qq8_ass", world("qq8_ass", _make_inst("qq_cp", "cp2", (400.0, 0.0, 5.0)))),
+                graph(b"other"),
+                lvl("qq8_ass", graph(b"secondary"), world("qq8_ass", _make_inst("qq_cp", "cp2", (400.0, 0.0, 5.0)))),
                 lvl("nobody_asks", world("unrelated", _make_inst("qq_hull", "odd_hull", (0.0, 90.0, 0.0)))),
             ))
             plan = {"qq12": {"worlds": [{"read": "qqq/qq8.lvl", "path": str(game / "qqq/qq8.lvl"), "key": None},
@@ -609,6 +634,7 @@ class ExtractSwbf2Tests(unittest.TestCase):
                 {"name": "ReadDataFile", "args": ["dc:QQ9\\extra.lvl", "qq8_ass", "extra_gone"]},
             ]}
 
+            reverse = {"script": "qq12g_ctf", "calls": list(reversed(manifest["calls"]))}
             import extract_swbf2
             import extract as extract_mod
             import zero_addon
@@ -619,7 +645,7 @@ class ExtractSwbf2Tests(unittest.TestCase):
                      mock.patch.object(extract_swbf2, "PUBLIC", out), \
                      mock.patch.object(extract_mod, "GAME", game), \
                      mock.patch.object(extract_mod, "PUBLIC", out):
-                    extract_swbf2.extract_map_swbf2("qq12", [], manifests=[manifest])
+                    extract_swbf2.extract_map_swbf2("qq12", [], manifests=[manifest, reverse])
             finally:
                 zero_addon._MOD_WORLDS.clear()
 
@@ -632,6 +658,21 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertEqual(mj["layerIndex"], {f"{fnv1a('qq8_ass'):08x}": "qq8_ass"})
             self.assertEqual(mj["missions"]["qq12g_ass"]["layers"],
                              ["qq8_ass", "world.qq9.extra", "world.qq9.extra.qq8_ass"])
+
+
+            self.assertEqual(mj["missions"]["qq12g_ass"]["planningOrder"],
+                             [None, "qq8_ass", "world.qq9.extra", "world.qq9.extra.qq8_ass"])
+            self.assertEqual(mj["missions"]["qq12g_ctf"]["planningOrder"],
+                             ["world.qq9.extra", "world.qq9.extra.qq8_ass", None, "qq8_ass"])
+            paths = set()
+            for name, scope in [("base", mj), ("primary", layers["qq8_ass"]), ("other", layers["world.qq9.extra"]),
+                                ("secondary", layers["world.qq9.extra.qq8_ass"])]:
+                self.assertEqual(scope["plan"]["arcs"][0]["name"], name)
+                groups = scope["planningGroups"]
+                self.assertEqual(groups["connectionHashes"], [f"{fnv1a(name):08x}"])
+                paths.add(groups["data"])
+                self.assertEqual(zlib.decompress((out / "maps/qq12" / groups["data"]).read_bytes()), name.encode())
+            self.assertEqual(len(paths), 4)
 
     def test_extract_side_resolves_2005_inheritance_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

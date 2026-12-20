@@ -581,6 +581,7 @@ pub(super) struct Resident {
     indices: Buffer,
     previous: Buffer,
     arms_scale: f64,
+    cockpit: bool,
     actor_fade: Option<[f32; 2]>,
     actors: [DrawList; 2],
     models: order::Models,
@@ -776,6 +777,7 @@ impl Resident {
                 BufferUsages::VERTEX | BufferUsages::COPY_DST,
             ),
             arms_scale: 1.,
+            cockpit: false,
             actor_fade: None,
             actors: Default::default(),
             models: Default::default(),
@@ -802,6 +804,7 @@ impl Resident {
         self.opaque_casters.clear();
         self.models.clear();
         self.arms_scale = actors.arms_scale;
+        self.cockpit = actors.cockpit;
         self.actor_fade = actors.fade.map(|range| range.map(|v| v as f32));
         // The shared vertex layout requires a full-length previous-position
         // binding. Only motion uses it. With single-frame reconstruction the

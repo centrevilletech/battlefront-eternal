@@ -17,14 +17,18 @@ pub(super) fn register(
     bridge: &mut Bridge,
     textures: &[u32],
     mesh: &Geometry,
-    materials: Vec<(Group, Material)>,
+    materials: Vec<(Group, Material, Option<usize>)>,
 ) -> Result<Vec<Row>, String> {
     mesh.validate()?;
     let mut batches: Vec<Batch> = Vec::new();
-    for (group, material) in materials {
+    for (group, material, environment) in materials {
         let opaque = material.blend == Blend::Opaque;
         let surface = (&material).into();
+        let reflective = material.record["swbf2Flags"].as_f64().is_some_and(|bits| bits as u32 & 0x191 == 0x181);
         let (mut row, key) = material_row(bridge, textures, material, true)?;
+        if let Some(&id) = environment.filter(|_| reflective).and_then(|i| textures.get(i)).filter(|&&id| id != u32::MAX) {
+            row[draw::REC_ENVIRONMENT] = f64::from(id) + 2.;
+        }
         let diffuse = row[draw::REC_TEXTURES];
         row[draw::REC_TEXTURES] = -1.;
         if let Some(batch) = batches

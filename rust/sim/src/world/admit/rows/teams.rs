@@ -111,6 +111,9 @@ pub fn calls_from_map(mission: Option<&Value>) -> Vec<Value> {
         push("SetSpawnDelay", value.as_array().unwrap_or(&[]).to_vec());
     }
     if let Some(value) = mission.and_then(|m| m.get("attacker")).filter(|v| !matches!(v, Value::Null)) { push("SetAttackingTeam", vec![value.clone()]); }
+    if let Some(Value::Bool(stay)) = mission.and_then(|m| m.get("stayInTurrets")) {
+        push("SetStayInTurrets", vec![Value::Number(u8::from(*stay).into())]);
+    }
     calls
 }
 

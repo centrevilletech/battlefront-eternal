@@ -49,6 +49,31 @@ fn maximum_health_must_be_positive_before_repairing_a_destroyed_object() {
 }
 
 #[test]
+fn respawning_an_indestructible_posts_building_reactivates_the_post_without_a_health_write() {
+    let mut w = world();
+    let (building, handle) = configured_prop(&mut w, false, |b| {
+        b.settings.max_health = f64::INFINITY;
+        b.live.settings.max_health = f64::INFINITY;
+        b.state.health = f64::INFINITY;
+        b.live.state.building.health = f64::INFINITY;
+    });
+    let post = w.sim.store.post.insert(Post {
+        active: false, team: 1., building: Some(building), ..Default::default()
+    });
+    w.sim.store.command_posts.posts.push(post);
+    prepare_tail(&mut w);
+    let object = ObjectHandle::Prop(handle);
+    callback(&mut w, 1, move |_, a| {
+        assert_eq!(a.set_health(&object, f64::INFINITY), Err(InvalidValue));
+        assert_eq!(a.respawn_object(&object), Ok(()));
+        assert_eq!(a.respawn_object(&object), Err(LimitReached));
+        assert_eq!(a.object_health(&object), Ok((f64::INFINITY, f64::INFINITY)));
+    });
+    tick(&mut w, 1. / 60.);
+    assert!(w.sim.store.post.get(post).unwrap().active);
+}
+
+#[test]
 fn post_team_through_the_building_resets_capture_clocks() { check_post_assignment(true); }
 
 #[test]

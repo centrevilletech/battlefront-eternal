@@ -799,3 +799,257 @@ fn excessive_joint_counts_fail_before_binding_or_pose_allocation() {
     assert!(Arena::new(1024, 80_000).is_err());
     assert!(Arena::new(1, MAX_JOINTS).is_ok());
 }
+
+mod body_links {
+    use super::*;
+    use bfe_content::actor::Actor;
+    use bfe_content_native::animation2::{
+        player::{Arena, Player},
+        state::{Action, State, Tables, TumblePhase, TumblePose},
+        Class,
+    };
+    use serde_json::Value;
+    use three::Matrix4;
+
+    fn bone(name: &str, parent: i32, x: f64, y: f64) -> Value {
+        json!({"name":name, "parent":parent, "local":[1,0,0,0,0,1,0,0,0,0,1,0,x,y,0,1]})
+    }
+
+    fn body() -> Vec<Value> {
+        vec![
+            bone("DummyRoot", -1, 0., 0.),
+            bone("bone_b_spine", 0, 0., 1.25),
+            bone("bone_ribcage", 1, 0., 0.25),
+            bone("bone_r_upperarm", 2, 0.5, 0.),
+            bone("bone_r_hand", 3, 0.5, 0.),
+            bone("hp_weapons", 4, 0.125, 0.),
+            bone("bone_pelvis", 0, 0., 1.),
+            bone("bone_l_thigh", 6, -0.125, -0.5),
+            bone("bone_r_thigh", 6, 0.125, -0.5),
+            bone("bone_head", 2, 0., 0.5),
+            bone("bone_l_upperarm", 2, -0.5, 0.),
+            bone("bone_l_hand", 10, -0.5, 0.),
+        ]
+    }
+
+    fn fixture(bones: Vec<Value>, full: bool) -> Result<(Actor, Class), String> {
+        let mesh = json!({"attach":"hp_weapons","bones":bones,"parts":[]});
+        let actor = build_actor(&json::parse(&mesh.to_string()).unwrap(), &[])?;
+        let joint = |name, parent, x: f64, y: f64| json!({
+            "boneCrc":zero_hash::crc_hex(name), "parentCrc":zero_hash::crc_hex(parent),
+            "position":[x,y,0], "rotation":[0,0,0,1]
+        });
+        let mut joints = vec![
+            joint("bone_r_upperarm", "bone_r_clavicle", 1., 0.),
+            joint("bone_l_upperarm", "bone_l_clavicle", -1., 0.),
+            joint("bone_l_clavicle", "bone_ribcage", -0.25, 0.),
+            joint("bone_r_clavicle", "bone_ribcage", 0.25, 0.),
+            joint("bone_neck", "bone_ribcage", 0., 0.25),
+            joint("bone_a_spine", "bone_root", 0., 0.125),
+            joint("bone_pelvis", "bone_root", 0., 0.),
+            joint("bone_root", "DummyRoot", 0., 1.),
+        ];
+        if full {
+            joints.push(joint("bone_b_spine", "bone_a_spine", 0., 0.25));
+            joints.push(joint("bone_head", "bone_neck", 0., 0.125));
+        }
+        let mut clips = Vec::new();
+        let mut keys = Vec::new();
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let turn = [0., 0., q, q, 0., 0., 0.];
+        let mut add = |name, tracks: &[(&str, [f32; 7])]| {
+            clips.push(json!({
+                "crc":zero_hash::crc_hex(name), "frames":2, "offset":keys.len(), "flags":0,
+                "tracks":tracks.iter().map(|(t,_)|zero_hash::crc_hex(t)).collect::<Vec<_>>()
+            }));
+            for (_, key) in tracks {
+                keys.extend(*key);
+                keys.extend(*key);
+            }
+        };
+        add("rest", &[]);
+        add("root", &[("bone_root", [0., 0., 0., 1., 0.25, 1., 0.])]);
+        add("shoulders", &[("bone_l_clavicle", turn), ("bone_r_clavicle", turn)]);
+        add("swing", &[("bone_r_upperarm", turn)]);
+        add("reed_test_standalert_runforward_full", &[("bone_l_thigh", turn)]);
+        for action in ["reed_test_stand_shoot_full", "reed_test_stand_reload_full"] {
+            add(action, &[
+                ("bone_l_thigh", [0., 0., 0., 1., 0., 0., 0.]),
+                (if full { "bone_a_spine" } else { "bone_b_spine" }, turn),
+            ]);
+        }
+        let meta = json!({
+            "fps":2, "banks":{"reed":{"clips":clips}},
+            "packages":{zero_hash::fnv1a_hex("guard"):{"skeletons":["reduced"]}},
+            "skeletons":{"full":{"joints":joints}, "reduced":{"joints":[
+                joint("bone_r_upperarm", "bone_ribcage", 0.5, 0.),
+                joint("bone_pelvis", "DummyRoot", 0., 1.)
+            ]}}
+        });
+        let meta = json::parse(&meta.to_string()).unwrap();
+        let bytes: Vec<_> = keys.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes)?;
+        let def = json::parse(r#"{"SkeletonName":"FULL","weapons":[{"AnimationBank":"test"}]}"#).unwrap();
+        let animation = Character::bind("guard", &def, &["reed".into()], &actor, &archive, &archive)?;
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null)?;
+        Ok((actor, Class {
+            side: String::new(), name: "guard".into(), model: String::new(), animation, tables,
+        }))
+    }
+
+    fn frame(class: &Class, state: State) -> (Vec<Matrix4>, Vec<f32>) {
+        let n = class.animation.rig.joints.len();
+        let mut arena = Arena::new(1, n).unwrap();
+        let mut pose = arena.slot(0, n);
+        let mut player = Player::default();
+        player.publish(class, state, &mut pose);
+        player.place_at(class, state.tick.into(), false, &mut pose);
+        (pose.world.to_vec(), pose.palette.to_vec())
+    }
+
+    fn clip(class: &Class, name: &str) -> State {
+        State { seat_clip: Some(class.animation.named_clip(name).unwrap()), ..State::default() }
+    }
+
+    fn check_bind(actor: &Actor, class: &Class) {
+        let (worlds, palette) = frame(class, clip(class, "rest"));
+        let rig = &class.animation.rig;
+        assert_eq!(rig.mesh_joints, actor.bones.len());
+        for (i, bone) in actor.bones.iter().enumerate() {
+            assert_eq!(rig.joint(&bone.name), Some(i));
+            assert_eq!(rig.joints[i].inverse.elements, bone.inverse.elements);
+            for (a, b) in worlds[i].elements.iter().zip(bone.world.elements) {
+                assert!((a - b).abs() < 1e-10, "{}", bone.name);
+            }
+            for (a, b) in palette[i * 16..].iter().zip(Matrix4::default().elements) {
+                assert!((f64::from(*a) - b).abs() < 1e-6, "{}", bone.name);
+            }
+        }
+    }
+
+    #[test]
+    fn omitted_pivots_drive_their_mesh_subtrees_and_preserve_bind() {
+        let (actor, class) = fixture(body(), true).unwrap();
+        check_bind(&actor, &class);
+        let rig = &class.animation.rig;
+        assert_eq!(rig.joints[1].parent, rig.joint("bone_a_spine"));
+        assert_eq!(rig.joints[9].parent, rig.joint("bone_neck"));
+        let (shifted, _) = frame(&class, clip(&class, "root"));
+        for (i, bone) in actor.bones.iter().enumerate().skip(1) {
+            assert_eq!(shifted[i].elements[12], bone.world.elements[12] + 0.25);
+        }
+        let (raised, _) = frame(&class, clip(&class, "shoulders"));
+        assert!((raised[4].elements[13] - 2.25).abs() < 1e-6);
+        assert!((raised[11].elements[13] - 0.75).abs() < 1e-6);
+        assert_eq!(raised[2].elements, actor.bones[2].world.elements);
+        let (rolled, _) = frame(&class, State {
+            tumble: Some(TumblePose {
+                phase: TumblePhase::Thrown, angle: std::f64::consts::FRAC_PI_2,
+                ..TumblePose::default()
+            }),
+            ..State::default()
+        });
+        assert!((rolled[9].elements[14] - 1.).abs() < 1e-6);
+        assert!((rolled[7].elements[14] + 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn matching_mesh_keeps_its_locals_and_drives_the_same_palette_as_inserted_pivots() {
+        let mut bones = body();
+        bones.extend([
+            bone("bone_root", 0, 0., 1.),
+            bone("bone_a_spine", 12, 0., 0.125),
+            bone("bone_neck", 2, 0., 0.25),
+            bone("bone_l_clavicle", 2, -0.25, 0.),
+            bone("bone_r_clavicle", 2, 0.25, 0.),
+        ]);
+        bones[1] = bone("bone_b_spine", 13, 0., 0.125);
+        bones[3] = bone("bone_r_upperarm", 16, 0.25, 0.);
+        bones[6] = bone("bone_pelvis", 12, 0., 0.);
+        bones[9] = bone("bone_head", 14, 0., 0.25);
+        bones[10] = bone("bone_l_upperarm", 15, -0.25, 0.);
+        let (actor, control) = fixture(bones, true).unwrap();
+        check_bind(&actor, &control);
+        for (bone, joint) in actor.bones.iter().zip(&control.animation.rig.joints) {
+            assert_eq!(joint.parent.map_or(-1., |i| i as f64), bone.parent);
+            let mut local = Matrix4::default();
+            local.compose(&joint.bind.position, &joint.bind.rotation, &joint.scale);
+            assert_eq!(local.elements, bone.local);
+        }
+        let (_, repaired) = fixture(body(), true).unwrap();
+        let len = repaired.animation.rig.mesh_joints * 16;
+        for name in ["root", "shoulders", "swing"] {
+            let (_, expected) = frame(&control, clip(&control, name));
+            let (_, actual) = frame(&repaired, clip(&repaired, name));
+            assert_eq!(expected[..len], actual[..len]);
+        }
+    }
+
+    #[test]
+    fn running_actions_reach_the_socket_and_preserve_the_stride() {
+        for full in [true, false] {
+            let (_, class) = fixture(body(), full).unwrap();
+            let rig = &class.animation.rig;
+            let spine = if full { "bone_a_spine" } else { "bone_b_spine" };
+            assert_eq!(rig.torso, rig.joint(spine));
+            assert_eq!(rig.aim_share(rig.joint("bone_a_spine").unwrap()), if full { 0.125 } else { 0. });
+            assert_eq!(rig.head_aim_share(9), if full { 0.375 } else { 0.625 });
+            assert!(rig.upper[5] && rig.upper[9] && rig.upper[11]);
+            assert!(!rig.upper[7] && !rig.upper[8]);
+            let run = State { velocity: [0., 0., 7.], alert: true, ..State::default() };
+            let (gait, _) = frame(&class, run);
+            assert!((gait[7].elements[1] - 1.).abs() < 1e-6);
+            for action in [Action::Fire, Action::Reload] {
+                let (pose, _) = frame(&class, State { action, elapsed: 0.2, ..run });
+                assert_eq!(pose[7], gait[7]);
+                assert_eq!(pose[8], gait[8]);
+                assert!((pose[5].elements[13] - gait[5].elements[13]).abs() > 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn no_split_when_the_real_arm_and_head_only_share_the_lower_body() {
+        let mut bones = body();
+        bones[3]["parent"] = json!(6);
+        let (_, class) = fixture(bones, true).unwrap();
+        let rig = &class.animation.rig;
+        assert!(rig.torso.is_none() && rig.aim.is_none());
+        assert!(!rig.upper.iter().any(|&upper| upper));
+    }
+
+    #[test]
+    fn rotated_helper_keeps_its_attachment_without_twisting_the_upper_arm() {
+        let mut bones = body();
+        bones.push(bone("bone_r_clavicle", 2, 0.25, 0.));
+        bones[3] = bone("bone_r_upperarm", 12, 0.25, 0.);
+        let (reference, control) = fixture(bones.clone(), true).unwrap();
+        check_bind(&reference, &control);
+        bones.push(bone("root_r_upperarm", 12, 0.125, 0.));
+        bones[13]["local"] = json!([0,1,0,0,-1,0,0,0,0,0,1,0,0.125,0,0,1]);
+        bones.push(bone("strap", 13, 0.25, 0.));
+        bones[3]["parent"] = json!(13);
+        bones[3]["local"] = json!([0,-1,0,0,1,0,0,0,0,0,1,0,0,-0.125,0,1]);
+        let (actor, class) = fixture(bones, true).unwrap();
+        check_bind(&actor, &class);
+        let rig = &class.animation.rig;
+        assert_eq!(rig.joints[3].parent, Some(12));
+        assert_eq!(rig.joints[14].parent, Some(13));
+        for name in ["swing", "shoulders"] {
+            let (pose, _) = frame(&class, clip(&class, name));
+            let (expected, _) = frame(&control, clip(&control, name));
+            for (actual, target) in pose[3..=5].iter().zip(&expected[3..=5]) {
+                for (a, b) in actual.elements.iter().zip(target.elements) {
+                    assert!((a - b).abs() < 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_joint_names_fail_binding() {
+        let mut bones = body();
+        bones.push(bone("BONE_HEAD", 2, 0., 0.));
+        assert!(fixture(bones, true).err().unwrap().contains("duplicate"));
+    }
+}

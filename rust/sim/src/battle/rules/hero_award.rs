@@ -415,11 +415,20 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
             .zip(&points)
             .filter(|(r, _)| !declined.contains(r))
             // A member is on this team (one moved by a path that skipped the roster's own bookkeeping is not).
-            .filter_map(|(&r, &points)| w.sim.store.character.get(r).filter(|c| c.team == t as f64).map(|c| Candidate { who: r, human: c.human, points }))
+            .filter_map(|(&r, &points)| w.sim.store.character.get(r)
+                .filter(|c| c.team == t as f64 && (c.human || w.battle.ai_heroes))
+                .map(|c| Candidate { who: r, human: c.human, points }))
             .collect()
     };
 
-    if !state.unlocked && unlocks(settings.unlock, tick, &candidates(w, &[])) {
+    // A scripted unlock opens the ordinary offer for this team. Keep the
+    // admitted hero, existing holder, and eligibility rules authoritative.
+    let scripted = w.event_rules_mut().and_then(|rules| rules.mission_mut())
+        .is_some_and(|rules| std::mem::take(&mut rules.host_mut().campaign.unlock_hero[t]));
+    if scripted {
+        state.declined.clear();
+    }
+    if scripted || (!state.unlocked && unlocks(settings.unlock, tick, &candidates(w, &[]))) {
         state.unlocked = true;
         state.fresh = true;
     }

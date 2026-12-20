@@ -525,71 +525,6 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
     uniform vec2 farOrigin;
     uniform vec3 bakedLit;
   #endif
-  #ifdef TERRAIN_LAYERS
-    // Every map layer a patch paints with, summed by per-vertex weight.
-    uniform vec4 layerScale0;
-    uniform vec4 layerScale1;
-    in vec4 vWeights0;
-    in vec4 vWeights1;
-    uniform sampler2D layerMap0;
-    #if TERRAIN_LAYERS > 1
-      uniform sampler2D layerMap1;
-    #endif
-    #if TERRAIN_LAYERS > 2
-      uniform sampler2D layerMap2;
-    #endif
-    #if TERRAIN_LAYERS > 3
-      uniform sampler2D layerMap3;
-    #endif
-    #if TERRAIN_LAYERS > 4
-      uniform sampler2D layerMap4;
-    #endif
-    #if TERRAIN_LAYERS > 5
-      uniform sampler2D layerMap5;
-    #endif
-    #if TERRAIN_LAYERS > 6
-      uniform sampler2D layerMap6;
-    #endif
-    #if TERRAIN_LAYERS > 7
-      uniform sampler2D layerMap7;
-    #endif
-    // Gradients come from the shared world position, so a layer can be
-    // skipped where it has no weight without breaking its mip selection.
-    void paint(inout vec4 sum, sampler2D layer, float weight, float scale, vec2 ground, vec2 dx, vec2 dy) {
-      if (weight > 0.002) sum += weight * textureGrad(layer, ground / scale, dx / scale, dy / scale);
-    }
-    // `soften` widens the gradients (1: as authored): far ground reads its
-    // layers from smaller levels, so their repeat fades into their own colour.
-    vec4 paintedGround(vec2 ground, float soften) {
-      vec2 dx = dFdx(ground) * soften;
-      vec2 dy = dFdy(ground) * soften;
-      vec4 sum = vec4(0.0);
-      paint(sum, layerMap0, vWeights0.x, layerScale0.x, ground, dx, dy);
-      #if TERRAIN_LAYERS > 1
-        paint(sum, layerMap1, vWeights0.y, layerScale0.y, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 2
-        paint(sum, layerMap2, vWeights0.z, layerScale0.z, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 3
-        paint(sum, layerMap3, vWeights0.w, layerScale0.w, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 4
-        paint(sum, layerMap4, vWeights1.x, layerScale1.x, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 5
-        paint(sum, layerMap5, vWeights1.y, layerScale1.y, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 6
-        paint(sum, layerMap6, vWeights1.z, layerScale1.z, ground, dx, dy);
-      #endif
-      #if TERRAIN_LAYERS > 7
-        paint(sum, layerMap7, vWeights1.w, layerScale1.w, ground, dx, dy);
-      #endif
-      float total = dot(vWeights0, vec4(1.0)) + dot(vWeights1, vec4(1.0));
-      return sum / max(total, 0.004);
-    }
-  #endif
   in vec2 vUv;
   in vec4 vColor;
   in vec3 vAmbient;
@@ -802,7 +737,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
           vec4 texel = texture(map, (ground - farOrigin) / layerScales);
         #else
           #ifdef TERRAIN_LAYERS
-            vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
+            vec4 texel = paintedGround(vWorld, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
           #else
             vec4 texel = mix(texture(map, ground / layerScales.x), texture(layer1Map, ground / layerScales.y), vColor.a);
           #endif

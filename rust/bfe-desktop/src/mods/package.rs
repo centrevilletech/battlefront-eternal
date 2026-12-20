@@ -20,6 +20,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use bfe_content::mods::ModPart;
+use sha2::{Digest, Sha256};
 
 use crate::mods::archive_io::{
     check_free_space, copy_entries, detect_source_format, extract_7z_range, extract_source_to, list_7z_source,
@@ -123,7 +124,7 @@ fn installer_part(info: &InstallerInfo, file_name: &str, inside: Option<String>,
         inside,
         kind: info.kind.id().to_string(),
         title: info.title.clone().unwrap_or_else(|| stem.to_string()),
-        sha256: None,
+        download_sha256: None, sha256: None,
         bytes,
         version: None,
         archive: None,
@@ -489,7 +490,7 @@ fn archive_part(file_name: &str, title: Option<String>, inside: Option<String>, 
         inside,
         kind: "7z".to_string(),
         title: title.unwrap_or_else(|| stem.to_string()),
-        sha256: None,
+        download_sha256: None, sha256: None,
         bytes,
         version: None,
         archive: None,
@@ -522,7 +523,7 @@ pub fn plain_layer(path: &Path, part: u32) -> Result<Layer, String> {
             inside: None,
             kind: kind.to_string(),
             title,
-            sha256: None,
+            download_sha256: None, sha256: None,
             bytes,
             version: None,
             archive: None,
@@ -595,6 +596,7 @@ pub fn layer_bytes(layer: &Layer, skip: &BTreeSet<String>) -> f64 {
 /// A writer to a file that reports the bytes written so far.
 struct Counting<'a, 'b> {
     out: BufWriter<File>,
+    digest: Sha256,
     rel: String,
     done: &'a Cell<f64>,
     progress: &'a RefCell<Progress<'b>>,
@@ -606,6 +608,7 @@ type Progress<'b> = &'b mut dyn FnMut(&str, f64);
 impl Write for Counting<'_, '_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let n = self.out.write(buf)?;
+        self.digest.update(&buf[..n]);
         self.done.set(self.done.get() + n as f64);
         let mut report = self.progress.borrow_mut();
         (*report)(&self.rel, self.done.get());
@@ -622,7 +625,7 @@ impl Write for Counting<'_, '_> {
 /// all of them in one pass), each removed as soon as its files are out. A layer installed
 /// before is linked in. `on_progress` gets the file and the bytes written so far.
 pub fn unpack_layers(
-    layers: &[Layer],
+    layers: &mut [Layer],
     left_out: &[String],
     parts_dir: &Path,
     work: &Path,
@@ -634,7 +637,7 @@ pub fn unpack_layers(
     // The installers inside each archive, taken out together.
     let mut taken: BTreeMap<(PathBuf, String), PathBuf> = BTreeMap::new();
     let mut by_archive: BTreeMap<PathBuf, (SourceFormat, BTreeSet<String>)> = BTreeMap::new();
-    for layer in layers {
+    for layer in layers.iter() {
         if let LayerSource::Inside { archive, format, rel } = &layer.source {
             by_archive.entry(archive.clone()).or_insert_with(|| (*format, BTreeSet::new())).1.insert(rel.clone());
         }
@@ -644,6 +647,7 @@ pub fn unpack_layers(
     }
     for (index, (archive, (format, wanted))) in by_archive.iter().enumerate() {
         let made: RefCell<Vec<(String, PathBuf)>> = RefCell::new(Vec::new());
+        let mut digests = BTreeMap::new();
         let (done_ref, progress_ref, made_ref) = (&done, &progress, &made);
         copy_entries(
             archive,
@@ -660,14 +664,26 @@ pub fn unpack_layers(
                     .map_err(|e| format!("Failed creating {}: {e}", dest.display()))?;
                 made_ref.borrow_mut().push((rel.to_string(), dest));
                 Ok(Counting {
+                    digest: Sha256::new(),
                     out: BufWriter::with_capacity(1 << 16, file),
                     rel: file_name_of(rel).to_string(),
                     done: done_ref,
                     progress: progress_ref,
                 })
             },
-            &mut |rel, mut sink| sink.flush().map_err(|e| format!("Failed writing {rel}: {e}")),
+            &mut |rel, mut sink| {
+                sink.flush().map_err(|e| format!("Failed writing {rel}: {e}"))?;
+                digests.insert(rel.to_string(), crate::archive::hex_encode(&sink.digest.finalize()));
+                Ok(())
+            },
         )?;
+        for layer in layers.iter_mut() {
+            if let LayerSource::Inside { archive: path, rel, .. } = &layer.source {
+                if path == archive {
+                    layer.part.sha256 = digests.remove(rel);
+                }
+            }
+        }
         for (rel, dest) in made.into_inner() {
             taken.insert((archive.clone(), rel), dest);
         }
@@ -789,7 +805,7 @@ mod tests {
     fn layer(part: u32, order: u32, files: &[(&str, f64)]) -> Layer {
         Layer {
             part: ModPart { part, order, file_name: format!("p{part}.exe"), inside: None, kind: "paquet-builder".into(),
-                            title: String::new(), sha256: None, bytes: 0.0, version: None, archive: None, listed_as: None },
+                            title: String::new(), download_sha256: None, sha256: None, bytes: 0.0, version: None, archive: None, listed_as: None },
             source: LayerSource::Plain(PathBuf::from("unused")),
             listing: SourceListing { format: SourceFormat::Installer, files: files.iter().map(|(r, s)| entry(r, *s)).collect(), total_bytes: 0.0 },
             notes: Vec::new(),

@@ -153,9 +153,13 @@ impl Pipeline {
                 if let Some(lights) = world.view_lights.as_ref() {
                     lights.apply(&mut camera);
                 }
-                let projection = |v: &View| lens.projection(&v.values).map(|f| f as f32);
-                camera[..16].copy_from_slice(&projection(sample.view));
-                camera[200..216].copy_from_slice(&projection(sample.previous));
+                // Keep both seat projections for a cockpit, including geometry
+                // beyond the narrower depth range used for infantry arms.
+                if !world.cockpit {
+                    let projection = |v: &View| lens.projection(&v.values).map(|f| f as f32);
+                    camera[..16].copy_from_slice(&projection(sample.view));
+                    camera[200..216].copy_from_slice(&projection(sample.previous));
+                }
             }
             if let Some(storm) = &world.storm {
                 storm.apply_flash(&mut camera, bank);

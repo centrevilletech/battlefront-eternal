@@ -229,7 +229,7 @@ impl Cameras {
     ) -> f64 {
         let lease = receiver.own.mount;
         camera.set_flight_mode(receiver.uses_flight_controls());
-        self.frame_after_flight(receiver, prediction, hulls, turrets, camera, rider_eye, drawn, dt, lease)
+        self.frame_after_flight(receiver, prediction, hulls, turrets, camera, rider_eye, drawn, dt, lease, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -244,6 +244,7 @@ impl Cameras {
         drawn: DrawnDeath,
         dt: f64,
         lease: Option<(u32, u32, usize)>,
+        views: Option<&super::first_person2::Views>,
     ) -> f64 {
         let zoom = prediction.display_zoom(&receiver.own);
         // PlayerCombat.usesEyeView also selects eyes for an authored scoped
@@ -282,6 +283,16 @@ impl Cameras {
             }
             _ => 0,
         };
+        if let (Some(views), Some((id, generation, seat))) = (views, lease) {
+            let key = match receiver.own.mount_kind {
+                k::VEHICLE => hulls.cockpit_class(id, generation).map(|class| (class, seat)),
+                k::TURRET => turrets.cockpit_class(id, generation).map(|class| (class, 0)),
+                _ => None,
+            };
+            if let Some(key) = key {
+                camera.forced_view = views.cockpit_mode(key, camera.forced_view);
+            }
+        }
         let first_person = drawn.held_camera.is_none() && camera.effective_first_person();
         self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (first_person || scoped_eye) && !rolled;
         hulls.hidden = None;
@@ -514,6 +525,19 @@ impl Cameras {
         }
         if self.owner.output[o::STATUS] == 0. { self.owner.output[o::CUE] } else { 0. }
     }
+    pub(crate) fn mounted_view(&self, hulls: &Hulls, turrets: &super::turrets::Turrets) -> Option<(u32, usize)> {
+        use bfe_presentation::layout::camera_mode as mode;
+        let (id, generation, seat) = self.life?;
+        if self.owner.input[f::FIRST_PERSON] == 0. || self.owner.output[o::STATUS] != 0. {
+            return None;
+        }
+        match self.owner.output[o::MODE] as u32 {
+            mode::VEHICLE => Some((hulls.cockpit_class(id, generation)?, seat)),
+            mode::TURRET => Some((turrets.cockpit_class(id, generation)?, 0)),
+            _ => None,
+        }
+    }
+
     // The vehicle camera retains its enclosure when a death or remote
     // camera takes over, even if the last seat lease is still present.
     fn in_cockpit(&self) -> bool {

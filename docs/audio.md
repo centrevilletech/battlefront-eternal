@@ -127,8 +127,16 @@ alone.
 Run **Prepare** for that game after adding or removing recordings. Only
 packs with matching battle lines appear as choices. If there are no extra
 voices, select the row for setup help. Each missing line uses the original
-recording, including its Enhanced version when available. A mod's replacement
-stream takes precedence over a language pack.
+recording, including its Enhanced version when available. BFII's **Battle
+voice-over** choice covers all factions and leaves music and map ambience
+alone. In a composed battle a mod recording takes precedence over a dub.
+Lines whose original bytes, rate, duration and channel layout match the
+library can still play in the selected language. Restoring original voices
+also restores the matching Enhanced recordings independently of effects.
+
+Set `BFE_AUDIO_TRACE=1` to log missing sample and stream entries, empty cues
+and their class bindings when a BFII battle loads. BFE keeps the bank's
+authored requests even when another bank contains a matching ID.
 
 ## Settings, the panel, and debugging
 
@@ -921,21 +929,15 @@ The 2004 control path, mixer, and movie muting are unchanged.
   isFraction, listenerTeam]`) load at mission admission and fire
   automatically as tickets drop.
 
-### Implemented in the control layer, waiting for callers
-
-These zero-allocation 2005 interfaces exist on `audio_control::phase::Phase`
-and `Sound::swbf2_*` (keyed by Zero FNV-1a hashes so callers do not need
-loader-internal indices) and are verified by synthetic and offline tests,
-but are not yet fed by the script-host or front-end pumps:
-
-- **Mission script runtime calls.** `set_mode_score_progress` (for
-  points-based modes), `broadcast_voice_over`, `play_in_game_music` /
-  `stop_in_game_music`, `trigger_sound_region_enable`,
-  `notify_hero_event` (`SndHeroSpawned`, `SndHeroDefeated`,
-  `SndHeroKiller`), `play_vo_tag` (`VOSound`), `set_own_hero` (`SoldierMusic`),
-  and mid-battle `set_doppler_factor` / `scale_sound_parameter`.
-  Ambient music follows its usual schedule until a script track starts.
-  An interval-blocked choice or a failed load leaves the ambient track playing.
+- **Battle music.** Score-limit missions provide the fraction of points
+  remaining for each team. A ground mount selects the occupied vehicle's
+  track for the listener's admitted faction. Leaving the vehicle, dying or
+  losing the matching vehicle generation clears that selection.
+- **Battle voices.** Mission broadcasts and hero spawn and defeat cues
+  follow battle events. A credited local kill selects the defeated hero's
+  `SndHeroKiller` once. With a known speaker, new AI contact and friendly
+  damage can play unconditional `AcquiredTarget` and `FriendlyFire` rules.
+  The existing event carries no target attributes for more specific rules.
 - **Voice-line selection.** The 2005 game requires every specified condition
   field to match. It scores a match by counting the specified fields among
   elevation, direction, distance, target type, speaker state and unit number.
@@ -943,6 +945,14 @@ but are not yet fed by the script-host or front-end pumps:
   with more than eight. In 90 stock rows it requires and scores a vehicle
   condition that the game leaves unset. The port's rule of “first authored
   on an equal score” is provisional.
+
+### Implemented in the control layer, waiting for callers
+
+- **Mission script runtime calls.** The control layer supports
+  `play_in_game_music`, `stop_in_game_music`, `trigger_sound_region_enable`,
+  and mid-battle `set_doppler_factor` and `scale_sound_parameter`.
+  Ambient music follows its usual schedule until a script track starts.
+  An interval-blocked choice or a failed load leaves the ambient track playing.
 - **Movie audio conditioning (`rust/bfe-video/src/swbf2_audio.rs`).**
   2005 movies remain silent in live playback today. An unwired
   decode-thread helper gated strictly to `GameFamily::Swbf2`

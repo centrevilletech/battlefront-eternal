@@ -126,6 +126,9 @@ const EXTRAS: &[(&str, &str, usize, &str)] = &[
     ("color", "vec3", 2, "xyz"),
     // Placed prop specular [exponent, r, g, b], stored in texel 1 on non-heated extended props.
     ("bfeSpecular", "vec4", 1, ""),
+    ("bfeConstantGloss", "bool", 2, "w"),
+    ("bfeEnvironment", "float", 3, "x"),
+    ("bfeModelUv", "vec3", 2, "xyz"),
     // How far a 2005 soldier near the camera has faded, body and all (0 for everything else).
     ("bfeFade", "float", 3, "w"),
 ];
@@ -349,12 +352,14 @@ pub fn reads_lamps(source: &str) -> bool {
 }
 
 const INSTANCE_COMMON: &str = "uniform highp sampler2D bfeInstances;
-float sunScale; vec2 ambientPull; float brightness;
+float sunScale; vec2 ambientPull; float brightness; bool bfeAdditive; bool bfeCutout;
 int zeroLightCount; int bfeBoneBase; ivec4 bfeLightIndex[4];
 vec4 bfeTexel(int x) { int cols = max(textureSize(bfeInstances, 0).x >> 5, 1); return texelFetch(bfeInstances, ivec2((bfeRow % cols) * 32 + x, bfeRow / cols), 0); }
 void bfeLoadLook() {
   vec4 look = bfeTexel(15); sunScale = look.x; ambientPull = look.yz; brightness = look.w;
   vec4 counts = bfeTexel(16); zeroLightCount = int(counts.x); bfeBoneBase = int(counts.y);
+  bfeAdditive = counts.z > 0.5;
+  bfeCutout = counts.w > 0.5;
   for (int k = 0; k < 4; k++) bfeLightIndex[k] = ivec4(bfeTexel(17 + k));
 }
 vec4 bfeLightSphere(int i) { return bfePointLights[2 * bfeLightIndex[i >> 2][i & 3]]; }
@@ -1000,6 +1005,26 @@ mod tests {
             assert!(!out.contains("gl_FragColor"), "{}: three's old output name", spec.key);
         }
     }
+    #[test]
+    fn extended_models_read_reflections_and_fog_blending_from_the_instance_row() {
+        use crate::instances::{REC_CONSTANT_GLOSS, REC_ENVIRONMENT, REC_EXTRA};
+        assert_eq!(REC_CONSTANT_GLOSS - REC_EXTRA, 11);
+        assert_eq!(REC_ENVIRONMENT - REC_EXTRA, 12);
+        let actor = include_str!("../shaders/actors/ext-actor.frag");
+        let world = include_str!("../shaders/world/ext-world.frag");
+        let projection = actor.split_once("vec3 environmentColor").unwrap().1.split_once("\n}").unwrap().0;
+        assert!(world.contains(projection));
+        for kind in [Kind::Skinned, Kind::Rigid] {
+            let out = rewrite(actor, Stage::Fragment, kind).unwrap();
+            assert!(out.contains(&format!("bfeConstantGloss = bfeTexel({}).w > 0.5;", ROW_EXTRA + 2)));
+            assert!(out.contains(&format!("bfeEnvironment = bfeTexel({}).x;", ROW_EXTRA + 3)));
+            assert!(out.contains("bfeAdditive = counts.z > 0.5;"));
+            assert!(out.contains("bfeCutout = counts.w > 0.5;"));
+            assert!(out.contains("if (bfeCutout && texel.a < 0.5) discard;"));
+            assert!(out.contains("bfeAdditive ? vec3(0.0) : bfeNearFogColor.rgb"));
+        }
+    }
+
     #[test]
     fn an_extended_actor_takes_its_soldier_fade_from_its_row() {
         // The record's EXTRA + 15 (instances::REC_FADE): texel 3 of the extras, its last component.

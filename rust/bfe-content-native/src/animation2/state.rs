@@ -138,6 +138,9 @@ pub struct State {
     pub seat: Option<(u32, u32, usize)>,
     pub seat_clip: Option<usize>,
     pub seat_time: f64,
+    /// Signed blend from the middle row of a nine-pose sheet to the row above or below.
+    #[serde(skip)]
+    pub seat_pitch: f64,
     pub choke_clip: Option<usize>,
     pub choke_time: f64,
     pub velocity: [f64; 3],
@@ -391,8 +394,7 @@ pub struct Row {
     pub attack: bool,
     pub full_body: bool,
     pub aims: bool,
-    /// The lower clip is a parent stance's legs under this stance's upper body (a gait without its own stride, or
-    /// an idle, alert or action clip without leg channels): the upper clip owns the upper body only.
+    /// The paired upper must leave the legs to the inherited lower or the gait's own base.
     pub inherited_gait: bool,
     /// An action of the standing stance resolved for a crouched soldier:
     /// it is played over the upper body only.
@@ -420,6 +422,19 @@ impl Default for Row {
     }
 }
 impl Row {
+    /// Use the same joint ownership for validation and playback.
+    pub(super) fn upper_mask(self, c: &Character) -> super::Mask<'_> {
+        if self.lower == self.upper {
+            // The shared clip is applied only once, in the upper pass.
+            super::Mask::All
+        } else if self.inherited_gait && c.rig.torso.is_some() {
+            super::Mask::Upper(&c.rig.upper)
+        } else if let Some(lower) = self.lower {
+            super::Mask::Over(&c.clips[lower])
+        } else {
+            super::Mask::All
+        }
+    }
     fn exists_stride(self) -> bool {
         self.lower.or(self.base).is_some()
     }
@@ -775,7 +790,15 @@ impl Tables {
                             if gait && !row.exists_stride() {
                                 continue;
                             }
-                            row.inherited_gait = if gait {
+                            // Even an _upper with moving thigh keys must leave a complete
+                            // idle or stride alone. Resolve the leg tracks once at admission.
+                            row.inherited_gait = if (gait || m == Motion::Idle)
+                                && row.lower.is_none()
+                                && row.upper.is_some()
+                                && c.rig.thighs != [None; 2]
+                            {
+                                row.base.is_some_and(|i| c.clips[i].binds_legs(&c.rig))
+                            } else if gait {
                                 row.lower.is_some()
                                     && row.upper.is_some_and(|i| {
                                         c.clips[i].speed <= 1e-4 || !c.clips[i].moves_legs(&c.rig)
@@ -1128,14 +1151,7 @@ impl Tables {
                 let Some(upper) = row.upper else {
                     continue;
                 };
-                let lower = row.lower.filter(|&id| id != upper);
-                let mask = match lower {
-                    Some(_) if row.inherited_gait && c.rig.torso.is_some() => {
-                        super::Mask::Upper(&c.rig.upper)
-                    }
-                    Some(id) => super::Mask::Over(&c.clips[id]),
-                    None => super::Mask::All,
-                };
+                let mask = row.upper_mask(c);
                 let clip = &c.clips[upper];
                 if clip.applied_tracks(mask) == 0 {
                     return Err(format!(

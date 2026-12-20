@@ -404,6 +404,18 @@ struct RootFiles {
     files: usize,
 }
 
+/// Expanded installers can keep each numbered part in its own directory.
+fn expanded_part(root: &str) -> Option<u32> {
+    let lower = root.to_ascii_lowercase();
+    let folder = lower.strip_suffix("/data/_lvl_pc").or_else(|| lower.strip_suffix("/_lvl_pc")).unwrap_or(&lower);
+    match file_name(folder) {
+        "maps" => Some(1),
+        "sides" => Some(2),
+        "spacemaps" => Some(3),
+        _ => crate::mods::installer::part_number(folder),
+    }
+}
+
 /// The folders whose files are used, in the order they take precedence, and the ones left
 /// aside. A folder named as an optional, alternative or backup set is left aside when a main
 /// one is there; a folder giving files a kept folder already gives is another copy of them and
@@ -415,15 +427,17 @@ fn choose_roots(groups: &BTreeMap<String, RootFiles>) -> (Vec<String>, Vec<Strin
     let mut order: Vec<&String> = groups.keys().collect();
     order.sort_by_key(|root| {
         let group = &groups[*root];
-        (is_variant_folder(root), !group.lvl_pc, depth(root), std::cmp::Reverse(group.files), (*root).clone())
+        (is_variant_folder(root), !group.lvl_pc, depth(root), std::cmp::Reverse(expanded_part(root)),
+         std::cmp::Reverse(group.files), (*root).clone())
     });
     let any_main = order.iter().any(|root| !is_variant_folder(root));
     let (mut kept, mut aside) = (Vec::new(), Vec::new());
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
     for root in order {
         let group = &groups[root];
-        let numbered = |r: &str| crate::mods::installer::part_number(r).is_some();
-        let competes = group.targets.keys().any(|t| given.get(t.as_str()).is_some_and(|by| !(numbered(by) && numbered(root))));
+        let competes = group.targets.keys().any(|t| given.get(t.as_str()).is_some_and(|by| {
+            !matches!((expanded_part(by), expanded_part(root)), (Some(first), Some(second)) if first != second)
+        }));
         if (any_main && is_variant_folder(root)) || competes {
             aside.push(root.clone());
         } else {
@@ -854,6 +868,9 @@ fn inspect_listing(
         if in_addon(&lower) {
             continue;
         }
+        if rel.starts_with("side/skinchanger/") && rel.ends_with(".texture") {
+            notes.insert("Battlefront Eternal keeps standalone Skinchanger .texture files with the mod source but cannot apply them to vehicles.".into());
+        }
         if let Some(rep) = classify_replacement(&rel) {
             let group = groups.entry(root).or_insert_with(|| RootFiles { lvl_pc: under_lvl_pc, targets: BTreeMap::new(), files: 0 });
             group.files += 1;
@@ -863,8 +880,13 @@ fn inspect_listing(
     // One set of the files is used, never a mix of copies.
     let (kept, aside) = choose_roots(&groups);
     let mut replaces: BTreeMap<String, ModReplacement> = BTreeMap::new();
+    let mut winners = BTreeMap::new();
     for root in &kept {
         for (target, rep) in &groups[root].targets {
+            let winner = winners.entry(target).or_insert(root);
+            if *winner != root && warnings.len() < 20 {
+                warnings.push(format!("Used {target} from {} over {} in package order.", shown_root(winner), shown_root(root)));
+            }
             replaces.entry(target.clone()).or_insert_with(|| rep.clone());
         }
     }

@@ -45,6 +45,101 @@ fn three_layer_painted_terrain_uses_its_own_catalog_variant() {
 }
 
 #[test]
+fn painted_terrain_binds_local_axes_and_the_whole_map_overview() {
+    let ext: ExtendedRecord = serde_json::from_value(serde_json::json!({
+        "terrain": true, "vertexCount": 3, "stride": 10, "attributes": ["position", "normal", "color"],
+        "layers": ["road", "road", "cliff", "rock"], "scales": [16, 16, 8, 4],
+        "axes": [0, 3, 5, 1], "rotations": [0., 0., 0., 1.],
+        "terrainBounds": [-16., -32., 16., 32.], "overviewRepeat": 2.
+    })).unwrap();
+    let geometry = Geometry::new(&ext.base, &[
+        0.,0.,0., 0.,1.,0., 1.,1.,1.,1.,
+        1.,0.,0., 0.,1.,0., 1.,1.,1.,1.,
+        0.,0.,1., 0.,1.,0., 1.,1.,1.,1.
+    ], &[0,1,2]).unwrap();
+    let surface = ExtendedSurface::resolve(&ext).unwrap();
+    let weights = [17, 63, 20, 155, 0, 0, 0, 0].repeat(3);
+    let samplers = [0; bfe_render::static_layout::SAMPLERS_LENGTH];
+    let material = Material::new_swbf2(&ext.base, &surface, &geometry, &weights, &samplers, &[0, 8, 0, 0]).unwrap();
+    assert_eq!(material.values["layerUV0"], [0., 2., 1./16., 0.]);
+    assert_eq!(material.values["layerUV1"], [2., 0., 1./16., 0.]);
+    assert_eq!(material.values["layerUV2"], [2., 1., 1./8., 0.]);
+    assert_eq!(material.values["layerUV3"], [0., 1., 1f32.cos()/4., 1f32.sin()/4.]);
+    assert_eq!(material.values["terrainOverview"], [-16., -32., 1./16., 1./32.]);
+    let spec = bfe_render::programs::spec(&material.key).unwrap();
+    assert!(spec.uniforms.contains(&("layerUV3", 4)));
+    assert!(spec.uniforms.contains(&("layer1Map", 32)));
+    for spec in bfe_render::programs::specs().iter().filter(|s| s.fragment_prefix.contains("#define TERRAIN_LAYERS ")) {
+        let (_, fragment) = bfe_render::programs::sources(spec);
+        assert!(fragment.contains("vec4 paintedGround(vec3 p,"), "{}", spec.key);
+        assert!(fragment.contains("paintedGround(vWorld,"), "{}", spec.key);
+        assert!(spec.uniforms.contains(&("terrainOverview", 4)), "{}", spec.key);
+    }
+}
+
+#[test]
+fn world_reflections_need_a_cube_and_the_environment_flag() {
+    let surface = |flags, cube, image, far| {
+        let ext: ExtendedRecord = serde_json::from_value(serde_json::json!({
+            "texture":"metal", "flags":33, "vertexCount":3, "stride":8, "far":far,
+            "attributes":["position","normal","uv"],
+            "material":{"swbf2Flags":flags,"environment":cube,"environmentAtlas":"env-1.png",
+                        "detail":"grain","specular":[64.,1.,1.,1.]}
+        })).unwrap();
+        let state = ExtendedSurface::resolve(&ext).unwrap();
+        let geo = Geometry::new(&ext.base, &[0.; 24], &[0, 1, 2]).unwrap();
+        let features = if far { [0; 4] } else { [0, 8, 0, 0] };
+        let draw = Material::new_swbf2(&ext.base, &state, &geo, &[], &[7, -1, image, 12], &features).unwrap();
+        (state, draw)
+    };
+    let (first, draw) = surface(0x189, "chrome", 5, false);
+    assert_eq!(draw.values["bfeReflection"], [1., 0.]);
+    assert!(draw.samplers.contains(&("environmentMap", 4, 5)));
+    assert!(draw.samplers.contains(&("detailMap", 5, 12)));
+    let spec = bfe_render::programs::spec(&draw.key).unwrap();
+    assert!(spec.uniforms.contains(&("environmentMap", 32)));
+    assert_ne!(first, surface(0x189, "other", 5, false).0);
+    assert_eq!(surface(0x181, "chrome", 5, false).1.values["bfeReflection"], [1., 1.]);
+    for (_, fallback) in [surface(0x89, "chrome", 5, false), surface(0x189, "chrome", -1, false)] {
+        assert_eq!(fallback.values["bfeReflection"], [0., 0.]);
+        assert!(!fallback.samplers.iter().any(|s| s.0 == "environmentMap"));
+    }
+    let (_, far) = surface(0x189, "chrome", -1, true);
+    assert_eq!(far.values["bfeReflection"], [0., 0.]);
+    assert!(far.samplers.contains(&("environmentMap", 4, 7)));
+}
+
+#[test]
+fn model_uv_layers_keep_independent_names_scales_and_frame_rates() {
+    let surface = |material| {
+        let ext: ExtendedRecord = serde_json::from_value(serde_json::json!({
+            "texture": "wall", "flags": 1, "vertexCount": 3, "stride": 8,
+            "attributes": ["position", "normal", "uv"], "material": material,
+        })).unwrap();
+        let state = ExtendedSurface::resolve(&ext).unwrap();
+        let geo = Geometry::new(&ext.base, &[0.; 24], &[0, 1, 2]).unwrap();
+        let detail = if state.model_uv.detail.is_some() { 12 } else { -1 };
+        let draw = Material::new_swbf2(&ext.base, &state, &geo, &[], &[7, -1, -1, detail], &[4, 8, 1, 0]).unwrap();
+        (state, draw)
+    };
+    let (first, draw) = surface(serde_json::json!({"detail":"dark","detailScale":[4,6]}));
+    assert_eq!(draw.values["bfeModelUv"], [4., 6., 0.]);
+    assert!(draw.samplers.contains(&("detailMap", 5, 12)));
+    assert_ne!(first, surface(serde_json::json!({"detail":"prison","detailScale":[4,6]})).0);
+    assert_ne!(first, surface(serde_json::json!({"detail":"dark","detailScale":[8,4]})).0);
+    let (_, zero) = surface(serde_json::json!({"detail":"dark","detailScale":[0,0]}));
+    assert_eq!(zero.values["bfeModelUv"], [1., 1., 0.]);
+    let (_, missing) = surface(serde_json::json!({"missingDetail":"lost","detailScale":[4,6]}));
+    assert_eq!(missing.values["bfeModelUv"], [0.; 3]);
+    assert!(!missing.samplers.iter().any(|s| s.0 == "detailMap"));
+    for (frames, fps, values) in [(16, 10, [0., 4., 10.]), (64, 10, [0., 8., 10.]),
+                                  (16, 7, [0., 4., 7.]), (15, 10, [0.; 3]), (16, 0, [0.; 3])] {
+        let (_, animated) = surface(serde_json::json!({"atlas":[frames,fps]}));
+        assert_eq!(animated.values["bfeModelUv"], values);
+    }
+}
+
+#[test]
 fn released_2004_admission_ignores_unknown_extended_fields() {
     let vertices = [0.,0.,0., 0.,1.,0., 0.,0., 1.,0.,0., 0.,1.,0., 1.,0., 0.,0.,1., 0.,1.,0., 0.,1.];
     let baseline_json = r#"{"texture":"stone_wall","flags":1,"vertexCount":3,"stride":8,"attributes":["position","normal","uv"]}"#;
@@ -217,6 +312,10 @@ fn every_2005_world_surface_kind_of_the_battlefields_has_its_program_at_every_sh
             }
             assert_eq!(spec.fragment_prefix.contains(&format!("NUM_DIR_LIGHT_SHADOWS {}\n", features[0])), features[0] > 0, "{label}");
             assert_eq!(spec.lamps, label == "dynamic" && features[3] != 0, "{label}");
+            if ext.base.far {
+                assert_eq!(material.values["bfeModelUv"], [0.; 3]);
+                assert!(material.samplers.contains(&("detailMap", 5, 3)));
+            }
             assert!(material.stand_in.is_none(), "{label} at {features:?} drawn by a stand-in: {:?}", material.stand_in);
         }
     }

@@ -11,12 +11,11 @@ mission alone, whose own settings are not the scripts'). Written under skins/<mo
 - rules.json: per mission, what the defaults set and what each choice changes, each rule with
   what Battlefront Eternal does with it: "look" (the client draws it), "play" (the battle's
   admission takes it for a server's choice), "skeleton" (a look while it names the class's
-  prepared skeleton), "ignored" (nothing drawn differs: low detail models, first person arms,
-  an addon's joint) or "unsupported" (the class keeps its prepared look and play); and the
-  problems met, which the preparation lists for the player;
+  prepared skeleton), "ignored" (low detail models or unused channels) or
+  "unsupported" (the class keeps its prepared look), and the problems met during preparation;
 - actors/ and textures/: the bodies and pictures the look rules name, from the side archives
-  the scripts read, those of an army's folder first (the first archive holding a name wins, as
-  in the game, which reads them before the army).
+  the replay reads, retaining the first definition in that replay's package order.
+  Each replacement body has a matching .cloth file, empty of pieces for a bare model.
 
 A replay that fails is never read as a change: a mission whose replay alone or with the
 defaults failed is left out, and so is a choice whose replay failed there. The choices that
@@ -29,25 +28,29 @@ Usage: zero_mod_skins.py --prepared DIR --base DIR --missions FILE --mod-id ID
 import argparse
 import itertools
 import json
-import re
+import math
 import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 from zero_family import script_tool, script_tool_args
 from zero_mod_options import load_options_spec
 from zero_mod_replace import SWBF2_NO_EFFECT_TARGETS, load_replaces
-from zero_paths import GAME, PUBLIC, read_archive as map_file, resolve, write_text_lf
+from zero_paths import GAME, PUBLIC, write_text_lf
 from zero_retry import rmtree
+from zero_skin_sources import BODY_NAME, SkinSources, side_reads
 
 SCHEMA = 1
 SKINS_DIR = "skins"
 # Drawn by the client (rust/bfe-content-native/src/looks.rs).
-DRAWN = frozenset({"geometryname", "overridetexture", "overridetexture2", "skeletonrootscale"})
+OVERRIDES = ("overridetexture", "overridetexture2")
+ADDON_KEYS = frozenset({"animatedaddon", "animationaddon", "addonattachjoint"})
+DRAWN = frozenset({"geometryname", "geometryaddon", "firstperson", *OVERRIDES, "skeletonrootscale", *ADDON_KEYS})
 # Nothing drawn differs: the client always draws the full model and the third person body.
-IGNORED = frozenset({"geometrylowres", "skeletonlowres", "firstperson", "animatedaddon", "addonattachjoint"})
+IGNORED = frozenset({"geometrylowres", "skeletonlowres"})
 # Taken by the battle's admission for a server's choice (rust/content/src/mod_rules.rs).
 PLAY = frozenset({"collisionrootscale"})
 # Sets of choices of one cluster replayed together, of all clusters, and every configuration
@@ -63,7 +66,6 @@ PROBLEM_LIMIT = 40
 READ_CALLS = frozenset({"SetClassProperty", "ReadDataFile"})
 # Calls that only ask the game something: nothing they do is left unread.
 QUERY_PREFIXES = ("Get", "Is", "ScriptCB_Get", "ScriptCB_Is", "uf_is", "uf_get", "print")
-BODY_NAME = re.compile(r"[a-z0-9_][a-z0-9_.-]*")
 
 
 def norm_target(target):
@@ -139,7 +141,14 @@ def user_scripts(replaces):
     return [(stem, path) for _, stem, path in sorted(found)]
 
 
-def present_files(groups, chosen):
+def physical_files(root, groups):
+    """Published game files only. The configurator owns every managed flag, even when absent."""
+    managed = {path for group in groups for choice in group["choices"] for path in choice_flags(choice)}
+    return {path.relative_to(root).as_posix().lower() for path in root.rglob("*")
+            if path.suffix.lower() in (".lvl", ".lvc", ".mvs", ".texture", ".txt") and path.is_file()} - managed
+
+
+def present_files(groups, chosen, physical=()):
     """The flag files present when each group in `chosen` has that choice and the rest their defaults."""
     flags = {}
     for group in groups:
@@ -151,7 +160,9 @@ def present_files(groups, chosen):
         for key in choice_flags(default_choice(group)):
             flags[key] = False
         flags.update(choice_flags(choice))
-    return sorted(k for k, v in flags.items() if v)
+    disabled = {norm_target(sub.get("target")) for choice in chosen.values() for sub in choice.get("files") or []
+                if (sub.get("action") or {}).get("kind") == "disable"}
+    return sorted((set(physical) | {k for k, v in flags.items() if v}) - disabled)
 
 
 def replay(missions, scripts, configurations, work, label):
@@ -160,14 +171,21 @@ def replay(missions, scripts, configurations, work, label):
     exe = script_tool()
     if exe is None or not exe.exists():
         raise FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; reading user scripts requires bfe-script-tool")
+    # The full install index is generally identical across hundreds of configurations. Keep
+    # it once in the recorder's bounded input. Disabled files stay specific to each replay.
+    common = set(configurations[0][1]) if configurations else set()
+    for _, present in configurations[1:]:
+        common.intersection_update(present)
+    choices = [{"id": cid, "present": sorted(set(present) - common)} for cid, present in configurations]
     runs = []
     for at in range(0, len(missions), MISSION_BATCH):
         spec = {
             "userScripts": [{"archive": Path(path).as_posix(), "script": name} for name, path in scripts],
-            "record": ["SetClassProperty"],
+            "record": ["SetClassProperty", "SetAIVehicleNotifyRadius"],
             "missions": [{"id": m["key"], "archive": m["archive"], "script": m["script"],
                           "campaign": bool(m.get("campaign"))} for m in missions[at:at + MISSION_BATCH]],
-            "configurations": [{"id": cid, "present": present} for cid, present in configurations],
+            "present": sorted(common),
+            "configurations": choices,
         }
         path = work / f"{label}-{at}.json"
         path.write_text(json.dumps(spec), encoding="utf-8")
@@ -210,12 +228,22 @@ def recorded(runs):
         props, reads, calls = {}, [], Counter()
         for call in (run.get("manifest") or {}).get("calls") or []:
             name, args = call.get("name"), call.get("args") or []
-            if name == "SetClassProperty" and len(args) >= 3 and isinstance(args[0], str) and isinstance(args[1], str):
+            # The recorder calls the mission's own PostLoad as a placeholder. Only
+            # the extra scripts' PostLoad assignments override the native setup.
+            if name == "SetAIVehicleNotifyRadius" and args and type(args[0]) in (int, float):
+                if call.get("phase") == "ScriptPostLoad" and math.isfinite(args[0]) and args[0] > 0:
+                    props[("@mission", "aivehiclenotifyradius")] = value_text(args[0])
+                elif call.get("phase") != "ScriptInit":
+                    calls[(name, json.dumps(args, sort_keys=True))] += 1
+            elif name == "SetClassProperty" and len(args) >= 3 and isinstance(args[0], str) and isinstance(args[1], str):
                 value = value_text(args[2])
-                if value is not None:
+                if value is not None and args[0].lower() != "@mission":
                     props[(args[0].lower(), args[1].lower())] = value
             elif name == "ReadDataFile" and args and isinstance(args[0], str):
-                reads.append(args[0])
+                reads.append(tuple(a for a in args if isinstance(a, str)))
+            elif name == "uf_updateClassIndex":
+                # The recorder updates the index used by subsequent uf_isKnownClass calls.
+                continue
             elif isinstance(name, str) and not name.startswith("mission:") and not name.startswith(QUERY_PREFIXES):
                 calls[(name, json.dumps(args, sort_keys=True))] += 1
         out[key] = (props, reads, calls)
@@ -274,31 +302,33 @@ def combo_count(options):
     return total - 1 - sum(len(choices) - 1 for choices in options)
 
 
-def side_path(raw):
-    """A side archive a script reads (`side/...lvl`), relative to the game's data/_lvl_pc, in lower
-    case with `/`; None for any other read and for a path that could leave that folder (a drive,
-    a leading separator, an empty part, `.` or `..`)."""
-    path = raw.split(";", 1)[0].strip().replace("\\", "/").lower()
-    parts = path.split("/")
-    if ":" in path or any(part in ("", ".", "..") for part in parts):
+def prepared_mask(roots, side, model):
+    """Mirror the native reader. Only unmarked legacy bodies can lack channel metadata."""
+    if not BODY_NAME.fullmatch(model):
         return None
-    return path if len(parts) > 1 and parts[0] == "side" and path.endswith(".lvl") else None
-
-
-def side_sources(read_lists):
-    """The side archives the scripts read: an army's folder (side/skinchanger/) first, then the armies."""
-    seen = []
-    for reads in read_lists:
-        for raw in reads:
-            path = side_path(raw)
-            if path is not None and path not in seen:
-                seen.append(path)
-    return [p for p in seen if p.count("/") > 1] + [p for p in seen if p.count("/") == 1]
+    for root in roots:
+        folder = Path(root) / "sides" / side / "actors"
+        actor = folder / f"{model}.json"
+        if not actor.is_file():
+            continue
+        path = folder / f"{model}.skin"
+        if not path.exists() and not (folder / "skin.version").exists():
+            return None
+        try:
+            parts = json.loads(actor.read_bytes()).get("parts")
+            if isinstance(parts, list) and path.stat().st_size == len(parts):
+                channels = path.read_bytes()
+                if all(n <= 2 for n in channels):
+                    return frozenset(channels)
+        except (OSError, ValueError):
+            pass
+        return frozenset()
+    return None
 
 
 def prepared_classes(roots):
-    """class (lower case) -> side, base, model and properties (lower-case keys); the first root naming it wins."""
-    out = {}
+    """The mod overlays stock by side and class, including isolated add-on sides."""
+    out, masks = {}, {}
     for root in roots:
         for units_file in sorted(Path(root).glob("sides/*/units.json")):
             try:
@@ -306,14 +336,19 @@ def prepared_classes(roots):
             except (OSError, ValueError):
                 continue
             for name, unit in units.items():
-                if name.lower() in out or not isinstance(unit, dict):
+                side = units_file.parent.name.lower()
+                key = f"{side}/{name.lower()}"
+                if key in out or not isinstance(unit, dict):
                     continue
                 props = {}
                 for pair in unit.get("properties") or []:
                     if isinstance(pair, list) and len(pair) == 2:
                         props[str(pair[0]).lower()] = str(pair[1])
-                out[name.lower()] = {"side": units_file.parent.name, "base": (unit.get("base") or "").lower(),
-                                     "model": (unit.get("model") or "").lower(), "props": props}
+                model = (unit.get("model") or "").lower()
+                if (side, model) not in masks:
+                    masks[side, model] = prepared_mask(roots, side, model)
+                out[key] = {"side": side, "base": (unit.get("base") or "").lower(), "model": model,
+                            "package": (unit.get("package") or "").lower(), "props": props, "mask": masks[side, model]}
     return out
 
 
@@ -329,6 +364,8 @@ def same_value(a, b):
 def prepared_value(info, prop):
     if prop == "geometryname":
         return info["model"] or info["props"].get(prop)
+    if prop == "geometryaddon" or prop in OVERRIDES:
+        return info["props"].get(prop, "")
     return info["props"].get(prop)
 
 
@@ -340,6 +377,9 @@ def applied(rules, prepared):
         by_class.setdefault(cls, []).append((prop, value, status))
     out = {}
     for cls, entries in by_class.items():
+        if cls == "@mission":
+            out[cls] = frozenset((p, v) for p, v, s in entries if s == "play")
+            continue
         info = prepared.get(cls)
         if info is None:
             continue
@@ -363,53 +403,61 @@ def compose(base, deltas):
     return rules
 
 
-def fold_first(table):
-    """A table keyed by name with names that differ only in case kept once, the first (the
-    archive read first) winning, as the game reads names."""
+class Asset(NamedTuple):
+    """Original script spelling, behavior, and the optional replay-specific resource ID."""
+    value: str
+    status: str
+    key: Optional[str] = None
+
+
+def resolve_look(sources, scope, prepared, properties):
+    """Keep play rules class-wide. Bind presentation to the side and package actually loaded."""
     out = {}
-    for name, value in table.items():
-        out.setdefault(name.lower(), value)
+    for (cls, prop), value in properties.items():
+        if cls == "@mission":
+            out[cls, prop] = value
+            continue
+        for side, names in scope.sides.items():
+            unit = f"{side}/{cls}"
+            info = prepared.get(unit)
+            if not info or info["base"] != "soldier" or (names and cls not in names and info["package"] not in names):
+                continue
+            if prop in PLAY:
+                out[unit, prop] = value
+                continue
+            if prop == "geometryname":
+                actor = sources.actor(scope, value.strip().lower())
+                if actor:
+                    out[unit, prop] = Asset(value.strip(), "look", actor[0])
+                elif not same_value(value, info["model"]):
+                    sources.problem(f"{unit}: no body {value!r} in the selected side packages")
+                    out[unit, prop] = Asset(value, "unsupported")
+            elif prop == "geometryaddon":
+                name = value.strip().lower()
+                if name in ("", "rep_addon_blank"):
+                    out[unit, prop] = Asset("", "look")
+                elif actor := sources.actor(scope, name, addon=True):
+                    out[unit, prop] = Asset(value.strip(), "look", actor[0])
+                else:
+                    sources.problem(f"{unit}: missing accessory {value!r}, keeping its prepared equipment")
+                    out[unit, prop] = Asset(value, "ignored")
+            elif prop in OVERRIDES:
+                model = properties.get((cls, "geometryname"))
+                actor = sources.actor(scope, model.strip().lower()) if model else None
+                mask = actor[1] if actor else info["mask"]
+                if mask is not None and OVERRIDES.index(prop) + 1 not in mask:
+                    continue
+                name = value.strip()
+                sheet = sources.texture(scope, name) if name else None
+                if name and not sheet:
+                    sources.problem(f"{unit}: missing {prop} {name!r}, keeping the body's material")
+                out[unit, prop] = Asset(name if sheet else "", "look", sheet)
+            else:
+                out[unit, prop] = value
+    for (unit, prop), value in list(out.items()):
+        if prop in ADDON_KEYS and (addon := out.get((unit, "geometryaddon"))) and addon.status == "ignored":
+            del out[unit, prop]
     return out
-
-
-def extract(sources, bodies_wanted, textures_wanted, out, problems):
-    """Write the wanted soldier bodies and pictures; returns (bodies written, {texture: path}). A
-    body name that is not a plain file name is never written (`problems` says so)."""
-    from extract import write_actor, write_textures
-    from extract_swbf2 import _fix_material_textures, _soldier_root_named, _write_textures_once
-    from ucfb import iter_all_archives
-    from zero_model import collect_models
-    from zero_texture import SWBF2_DECODABLE, collect_textures
-
-    models, skeletons, textures = {}, {}, {}
-    for rel in sources:
-        path = resolve(GAME, *rel.split("/"))
-        if not path.is_file():
-            problems.append(f"{rel}: the user scripts read it, and it is not in the game folder")
-            continue
-        data = map_file(path)
-        sections = list(iter_all_archives(data))
-        collect_models(data, models, skeletons, sections=sections, swbf2=True)
-        collect_textures(data, textures, sections=sections, decodable=SWBF2_DECODABLE)
-    folded_models, folded_skeletons = fold_first(models), fold_first(skeletons)
-    textures = {name: textures[name] for name in fold_first({k: k for k in textures}).values()}
-    plain = {name for name in bodies_wanted if BODY_NAME.fullmatch(name)}
-    for name in sorted(bodies_wanted - plain):
-        problems.append(f"{name!r}: a body the user scripts name is not a plain file name; the class keeps its look")
-    wanted = {name: folded_models[name] for name in sorted(plain) if name in folded_models}
-    _fix_material_textures((wanted,), textures)
-    written, used = set(), set(textures_wanted)
-    for name, parts in wanted.items():
-        skeleton = folded_skeletons.get(name)
-        if skeleton is None:
-            continue
-        named, parts = _soldier_root_named(skeleton, parts)
-        actor = write_actor({name: parts}, {name: named}, name, out / "actors", swbf2=True)
-        if actor:
-            written.add(name)
-            used.update(p[k] for p in actor["parts"] for k in ("texture", "bump") if p.get(k))
-    paths = _write_textures_once(write_textures, textures, used, out / "textures")
-    return written, {name.lower(): path for name, path in paths.items()}
 
 
 def capped(problems):
@@ -469,11 +517,12 @@ def main():
 
     # A choice that takes user scripts out is replayed with the scripts it leaves (and its own flag
     # files): what it changes is what the scripts it disables set.
+    physical = physical_files(GAME, groups)
     switches = []
     for group, choice, left in script_switches(spec, scripts):
         scope.setdefault(group["id"], group.get("scope") or "player-choice")
-        chosen = {group["id"]: c for c in group.get("choices") or [] if c.get("id") == choice} if group["id"] in by_id else {}
-        switches.append((f"{group['id']}={choice}", left, present_files(groups, chosen)))
+        chosen = {group["id"]: c for c in group.get("choices") or [] if c.get("id") == choice}
+        switches.append((f"{group['id']}={choice}", left, present_files(groups, chosen, physical)))
     switched = {cid for cid, _, _ in switches}
     singles = [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
                if c.get("id") != default_id[g["id"]] and f"{g['id']}={c['id']}" not in switched]
@@ -482,11 +531,12 @@ def main():
                         "the user scripts are not read")
         write_rules(out, spec, scripts, groups, scope, {}, [], [], {}, {}, set(), [], problems)
         return 0
-    configurations = [("base", present_files(groups, {}))] + [(cid, present_files(groups, chosen)) for cid, chosen in singles]
+    configurations = [("base", present_files(groups, {}, physical))]
+    configurations.extend((cid, present_files(groups, chosen, physical)) for cid, chosen in singles)
     keys = [m["key"] for m in missions]
     work = Path(tempfile.mkdtemp(prefix="skins-", dir=PUBLIC))
     try:
-        alone, _, errors = recorded(replay(missions, [], [("mission", [])], work, "alone"))
+        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone"))
         runs, _, more = recorded(replay(missions, scripts, configurations, work, "first"))
         errors += more
         for at, (cid, left, present) in enumerate(switches):
@@ -515,7 +565,8 @@ def main():
                 merged = c + merged
             clusters.append(sorted(merged, key=lambda gid: [g["id"] for g in groups].index(gid)))
         budget = min(TOTAL_COMBO_LIMIT, CONFIGURATION_LIMIT - len(configurations))
-        combos = [(key, present_files(groups, chosen)) for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
+        combos = [(key, present_files(groups, chosen, physical))
+                  for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
         if combos:
             extra, _, more = recorded(replay(missions, scripts, combos, work, "combos"))
             runs.update(extra)
@@ -536,18 +587,14 @@ def main():
     problems.extend(errors)
 
     prepared = prepared_classes([args.prepared, args.base])
-    bodies_wanted, textures_wanted = set(), set()
-    for found in per_mission.values():
-        for (cls, prop), value in (kv for p in found.values() for kv in p.items()):
-            info = prepared.get(cls)
-            if info is None or info["base"] != "soldier":
-                continue
-            if prop == "geometryname":
-                bodies_wanted.add(value.lower())
-            elif prop in ("overridetexture", "overridetexture2"):
-                textures_wanted.add(value)
-    sources = side_sources([entry[1] for (_, cid), entry in sorted(runs.items(), key=lambda kv: kv[0][1] != "base")])
-    written, texture_paths = extract(sources, bodies_wanted, textures_wanted, out, problems)
+    sources = SkinSources(GAME, out, problems)
+    for mission in missions:
+        key = mission["key"]
+        found = per_mission.get(key, {})
+        for cid, properties in found.items():
+            reads = tuple(side_reads(mission, runs[key, cid][1]))
+            found[cid] = resolve_look(sources, sources.scope(reads), prepared, properties)
+    written, texture_paths = sources.finish()
     # A choice taking scripts out of a group with flag files counts as any other of the group (it
     # does more than place flag files, so it is never hidden).
     shown = singles + [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
@@ -559,14 +606,24 @@ def main():
 
 def rule_status(prepared, written, texture_paths):
     def status(cls, prop, value):
+        if isinstance(value, Asset):
+            return value.status
+        if (cls, prop) == ("@mission", "aivehiclenotifyradius"):
+            return "play"
         info = prepared.get(cls) or {}
         if prop in DRAWN:
             if info.get("base") != "soldier":
                 return "unsupported"
+            name = value.strip().lower()
+            if prop == "firstperson":
+                archive, _, model = name.rpartition(";")
+                return "look" if archive.strip() and model.strip() else "ignored"
             if prop == "geometryname":
-                return "look" if value.lower() in written else "unsupported"
-            if prop in ("overridetexture", "overridetexture2"):
-                return "look" if value.lower() in texture_paths else "unsupported"
+                return "look" if name in written else "unsupported"
+            if prop == "geometryaddon":
+                return "look" if name in ("", "rep_addon_blank") or name in written else "ignored"
+            if prop in OVERRIDES:
+                return "look" if not name or name in texture_paths else "ignored"
             return "look"
         if prop == "skeletonname":
             return "skeleton"
@@ -579,19 +636,24 @@ def rule_status(prepared, written, texture_paths):
 
 
 def mission_records(per_mission, configs, prepared, status, scope):
-    """rules.json's rules, sets and missions, and the choices that change what is shown (a set of
-    choices that does makes each of its choices one)."""
+    """Store successful combinations even when they cancel. Credit a choice only when its
+    removal changes what the other choices in the same replay show."""
     entries, entry_index, sets, set_index = [], {}, [], {}
 
     def entry_id(cls, prop, value):
         key = (cls, prop, value)
         if key not in entry_index:
             entry_index[key] = len(entries)
-            entries.append([cls, prop, value, status(cls, prop, value) if value is not None else None])
+            target = cls.split("/", 1)[-1] if prop in PLAY else cls
+            raw = value.value if isinstance(value, Asset) else value
+            row = [target, prop, raw, status(cls, prop, value) if value is not None else None]
+            if isinstance(value, Asset) and value.key:
+                row.append(value.key)
+            entries.append(row)
         return entry_index[key]
 
     def set_id(delta):
-        ids = sorted(entry_id(cls, prop, value) for (cls, prop), value in delta.items())
+        ids = sorted(entry_id(cls, prop, value) for (cls, prop), value in sorted(delta.items()))
         key = tuple(ids)
         if key not in set_index:
             set_index[key] = len(sets)
@@ -599,25 +661,34 @@ def mission_records(per_mission, configs, prepared, status, scope):
         return set_index[key]
 
     def ruled(found):
-        return {k: (v, status(*k, v)) for k, v in found.items()}
+        return {k: (None if v is None else ((v.key or v.value) if isinstance(v, Asset) else v, status(*k, v)))
+                for k, v in found.items()}
 
     missions_out, works = {}, set()
     for key, found in per_mission.items():
         base = found["base"]
         record = {"base": set_id(base)}
-        base_applied = applied(ruled(base), prepared)
+        default = ruled(base)
+        effects = {"base": applied(default, prepared)}
         for cid in configs[1:]:
             if cid not in found:
                 continue
             delta = {k: found[cid].get(k) for k in set(base) | set(found[cid]) if base.get(k) != found[cid].get(k)}
+            if delta or "&" in cid:
+                record.setdefault("choices" if "&" not in cid else "combos", {})[cid] = set_id(delta)
             if not delta:
+                effects[cid] = effects["base"]
                 continue
-            record.setdefault("choices" if "&" not in cid else "combos", {})[cid] = set_id(delta)
+            server = all(scope.get(part.split("=", 1)[0]) == "server-choice" for part in cid.split("&"))
+            effects[cid] = applied(compose(default, [(ruled(delta), "server-choice" if server else "player-choice")]), prepared)
+        for cid, effect in effects.items():
+            if cid == "base":
+                continue
             parts = cid.split("&")
-            server = all(scope.get(part.split("=", 1)[0]) == "server-choice" for part in parts)
-            ruled_delta = {k: (None if v is None else (v, status(*k, v))) for k, v in delta.items()}
-            if applied(compose(ruled(base), [(ruled_delta, "server-choice" if server else "player-choice")]), prepared) != base_applied:
-                works.update(parts)
+            for part in parts:
+                paired = "&".join(other for other in parts if other != part) or "base"
+                if paired in effects and effect != effects[paired]:
+                    works.add(part)
         missions_out[key] = record
     return entries, sets, missions_out, works
 

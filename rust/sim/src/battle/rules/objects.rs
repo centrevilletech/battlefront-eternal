@@ -1,5 +1,5 @@
 //! Cold mission names and qualified native object operations for rules.
-use super::events::ObjectHandle;
+use super::events::{FlyerCommand, FlyerTarget, ObjectHandle};
 use crate::gen::{F4ObjectKind, SpawnPost, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,17 @@ pub struct ObjectState {
 }
 
 pub trait ObjectServices {
+    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4]) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    /// Space craft use fleet slots, separate from ground vehicle seats.
+    fn pilot_craft(&self, _s: &Store, _who: crate::store::Ref<crate::gen::Character>) -> Option<(u32, u32, bool)> { None }
+    fn craft_class(&self, _slot: u32, _generation: u32) -> Option<&str> { None }
+    fn command_flyer(&mut self, _target: FlyerTarget<'_>, _command: FlyerCommand) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn command_post(&self, _store: &Store, _object: &ObjectHandle) -> Option<crate::store::Ref<crate::gen::Post>> { None }
     fn set_capture_region(&mut self, _store: &mut Store, _object: &ObjectHandle, _name: &str) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }

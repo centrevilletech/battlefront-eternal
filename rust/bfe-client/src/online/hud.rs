@@ -462,6 +462,7 @@ pub struct Hud {
     // The end of battle's picture where the content has it, else 0 and the words show.
     end_picture: u32,
     pub names: HashMap<String, u32>,
+    map_icons: Vec<String>,
     pub strings: HashMap<String, String>,
     /// The latest command post changes (newest last), for a message list that words them itself.
     pub post_changes: Vec<PostChange>,
@@ -1213,6 +1214,14 @@ impl Prepared {
         input[render::IN_VIEWPORT..render::IN_VIEWPORT + 2].copy_from_slice(&[size[0] as f64, size[1] as f64]);
         let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model_text(&post.map,true)as f64};}
         let names: HashMap<String, u32> = self.names.into_iter().collect();
+        // The shared HUD addresses pictures by handle, the 2005 map by name.
+        let icon_names: HashMap<_, _> = names.iter().map(|(name, id)| (*id, name.to_ascii_lowercase())).collect();
+        let map_icons = self.unit_defs.iter().map(|row| {
+            if row[U::HAS_MAP_TEXTURE] == 0. || row[U::TEXTURE] == 0. {
+                return String::new();
+            }
+            icon_names.get(&(row[U::TEXTURE] as u32)).cloned().unwrap_or_default()
+        }).collect();
         let mut strings = HashMap::new();
         if let Some(obj) = self.strings.as_object() {
             for (k, v) in obj {
@@ -1244,6 +1253,7 @@ impl Prepared {
             loser: 0,
             end_labels,
             names,
+            map_icons,
             strings,
             class_meta: self.class_meta,
             jet_threshold: self.jet_threshold,
@@ -1453,7 +1463,13 @@ impl Hud {
         let at = (definition as usize).checked_sub(1)?;
         Some((*self.loadouts.get(at)?, self.weapons.get(at)?.channel))
     }
-    /// The roster slot of a unit life's character, from the unit summaries.
+    /// The radar texture and scale admitted with this class.
+    pub(crate) fn map_icon(&self, class: usize) -> (&str, f32) {
+        let Some(icon) = self.map_icons.get(class) else { return ("", 1.) };
+        let scale = self.unit_defs[class][U::SCALE] as f32;
+        (icon, if scale.is_finite() && scale > 0. { scale } else { 1. })
+    }
+
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
@@ -2322,6 +2338,10 @@ impl Hud {
             self.quads = bridge.hud_model.batch.count;
             self.frames += 1;
         }
+    }
+
+    pub(crate) fn scope_names(&self) -> impl Iterator<Item = &str> {
+        self.weapons.iter().filter_map(|w| resolve_scope_texture(&w.scope_name, w.sniper_scope))
     }
 
     pub fn active_scope(&self) -> Option<&str> {
@@ -3229,6 +3249,7 @@ mod heading_tests {
             loser: 0,
             end_labels: [0, 0],
             names: std::collections::HashMap::new(),
+            map_icons: Vec::new(),
             strings: std::collections::HashMap::new(),
             class_meta: Vec::new(),
             jet_threshold: Vec::new(),

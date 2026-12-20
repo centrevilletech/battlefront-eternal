@@ -44,16 +44,17 @@ pub(crate) fn request(w: &mut Root, character: Ref<Character>,services:WorldServ
         ..Default::default()
     },services);
 }
-impl Lifecycle for Native {
-    fn spawn(
+impl Native {
+    fn deploy(
         &mut self, w:&mut Root,
         character: Ref<Character>,
         class: Option<StrId>,
-        post: SpawnPost,
-        at: [f64; 3],
-        yaw: Option<f64>,
+        post: Option<SpawnPost>,
+        point: [f64; 4],
         mut services: WorldServices<'_>,
     ) -> Option<Ref<Unit>> {
+        let [x, y, z, yaw] = point;
+        let at = [x, y, z];
         let class = class?;
         let human = w.sim
             .store
@@ -62,26 +63,26 @@ impl Lifecycle for Native {
             .expect("spawning Character")
             .human;
         let local = human && self.character == Some(character);
-        let name = match post {
+        let name = post.map(|post| match post {
             SpawnPost::Post(r) => w.sim.store.post.get(r).unwrap().name,
             SpawnPost::MobilePost(r) => w.sim.store.mobile_post.get(r).unwrap().name,
-        };
+        });
         let unit = if human {
             f4_factory::player(w,
                 &F4PlayerRequest {
                     character: Some(character),
                     body: if local { self.local } else { None },
                     class_name: class,
-                    post: Some(name),
+                    post: name,
                     position: at,
-                    yaw: yaw.unwrap_or(0.0),
+                    yaw,
                     local,
                 },
                 services.reborrow(),
             )?
         } else {
             let unit = f4_factory::acquire(w,class, services.reborrow())?;
-            f3::spawn_native_in(w, unit, character, at, yaw.unwrap_or(0.0), services.reborrow());
+            f3::spawn_native_in(w, unit, character, at, yaw, services.reborrow());
             unit
         };
         if let Some(feet) = self.exact.filter(|_| human) {
@@ -93,22 +94,18 @@ impl Lifecycle for Native {
         c.class_name = Some(class);
         w.sim.store.unit.get_mut(unit).unwrap().character = Some(character);
         if human {
-            super::f4_connections::mission::spawned(w, character, unit, class, name);
+            super::f4_connections::mission::spawned(w, character, unit, class, name.expect("player spawn post"));
         }
         f4_core::mark_character_in(&mut w.battle, character);
         let u = w.sim.store.unit.get(unit).unwrap();
         let p = u.position();
         let key = F3UnitKey::of(unit, u);
-        let name = match post {
-            SpawnPost::Post(r) => w.sim.store.post.get(r).unwrap().name,
-            SpawnPost::MobilePost(r) => w.sim.store.mobile_post.get(r).unwrap().name,
-        };
         F4SpawnNotice {
             key,
             unit,
             character: Some(character),
             class_name: class,
-            post: Some(name),
+            post: name,
             team: u.team,
             position: [p.x, p.y, p.z],
             local,
@@ -116,11 +113,11 @@ impl Lifecycle for Native {
         .emit(&mut w.sim.events);
         if local {
             let team = w.sim.store.battle.own;
-            if super::human::spawned_frame(&mut w.sim.store.human_spawn, class, Some(name)) {
+            if super::human::spawned_frame(&mut w.sim.store.human_spawn, class, name) {
                 HsEvent::from(super::human::Event::Spawned {
                     team,
                     class_name: class,
-                    post: Some(name),
+                    post: name,
                 })
                 .emit(&mut w.sim.events);
             }
@@ -132,6 +129,30 @@ impl Lifecycle for Native {
                 ..Default::default()
             },services.reborrow());
         }
+        Some(unit)
+    }
+}
+
+impl Lifecycle for Native {
+    fn spawn(&mut self, w: &mut Root, who: Ref<Character>, class: Option<StrId>, post: SpawnPost,
+        at: [f64; 3], yaw: Option<f64>, services: WorldServices<'_>) -> Option<Ref<Unit>> {
+        let [x, y, z] = at;
+        self.deploy(w, who, class, Some(post), [x, y, z, yaw.unwrap_or(0.0)], services)
+    }
+    fn spawn_scripted(&mut self, w: &mut Root, who: Ref<Character>, point: [f64; 4],
+        mut services: WorldServices<'_>) -> Option<Ref<Unit>> {
+        let c = w.sim.store.character.get(who)?;
+        if c.human || c.unit.is_some() || c.spawn.is_none() { return None; }
+        let (team, class) = (c.team as usize, c.class_name?);
+        let hero = w.sim.store.spawning.teams.get(team)?.classes.iter().find(|k| k.name == class)?.hero;
+        let unit = self.deploy(w, who, Some(class), None, point, services.reborrow())?;
+        // The path replaces a queued post. Release that reservation exactly once.
+        super::spawning::change_post(&mut w.sim.store, who, None);
+        let c = w.sim.store.character.get_mut(who).unwrap();
+        c.hero = Some(hero);
+        c.spawn.as_mut().unwrap().ready = false;
+        if !hero { w.sim.store.spawning.teams[team].living += 1.; }
+        self.republish(w, who, services);
         Some(unit)
     }
     fn request_objective(&mut self, w:&mut Root, character: Ref<Character>,services:WorldServices<'_>) {

@@ -105,6 +105,8 @@ pub struct RecorderOptions {
     /// Values the preparation step supplies: globals set before the chunk runs and
     /// host calls answered with a value (recorded, not listed as unresolved).
     pub answers: Vec<ProfileAnswer>,
+    /// Optional index of game-relative paths visible to ScriptCB_IsFileExist.
+    pub present_files: Option<BTreeSet<String>>,
     /// Scripts from the same archive to execute in order before the entry script.
     pub preload_scripts: Vec<String>,
     /// A scan of the archive made once with [`scan_archive`] and reused for every
@@ -120,6 +122,7 @@ impl Default for RecorderOptions {
             recorder_limits: RecorderLimits::default(),
             extra_host_functions: Vec::new(),
             answers: Vec::new(),
+            present_files: None,
             preload_scripts: Vec::new(),
             scan: None,
         }
@@ -358,6 +361,7 @@ struct RecorderHost<'a> {
     total_nodes: usize,
     total_string_bytes: usize,
     next_audio_stream_handle: u32,
+    present_files: Option<BTreeSet<String>>,
 }
 
 /// Record the setup manifest of `script_name` from `archive` using the default
@@ -432,6 +436,7 @@ pub fn record_manifest_with_config(
         total_nodes: 0,
         total_string_bytes: 0,
         next_audio_stream_handle: 0,
+        present_files: options.present_files,
     };
 
     let scan = match &options.scan {
@@ -531,6 +536,7 @@ pub fn record_globals(
         total_nodes: 0,
         total_string_bytes: 0,
         next_audio_stream_handle: 0,
+        present_files: options.present_files,
     };
     let scan = match &options.scan {
         Some(scan) => std::rc::Rc::clone(scan),
@@ -996,6 +1002,15 @@ fn record_bound_host_call(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(),
     };
     let expected = ctx.expected_results();
     let call_index = push_recorded_call(ctx, name.clone())?;
+    if name == "ScriptCB_IsFileExist" {
+        if let Some(files) = &ctx.host().present_files {
+            let found = match ctx.arg(0) {
+                Value::String(sid) => files.contains(&user_scripts::normalize_game_path(&ctx.vm().string_latin1_unchecked(sid))),
+                _ => false,
+            };
+            return ctx.push_return(Value::Number(if found { 1.0 } else { 0.0 }));
+        }
+    }
     // Surface any call whose return value was expected by Lua (`C != 1`),
     // because the active profile did not answer it.
     if expected != Some(0) {

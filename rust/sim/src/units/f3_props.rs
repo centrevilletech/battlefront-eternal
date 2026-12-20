@@ -740,10 +740,31 @@ pub(crate) fn lock_key_in(world_ctx: &mut crate::world::owner::World, target: Re
 }
 // LiveObjects.repair rechecks eligibility when the tick fires. A preceding
 // repair or nested explosion may have changed the earlier acquisition result.
-pub(crate) fn repair_in(world_ctx: &mut crate::world::owner::World, target: Option<RepairTarget>, definition: &live::Definition, team: f64, services: WorldServices<'_>) -> bool {
-    let target = target.and_then(|r| f3::props_in(&mut world_ctx.units).index(&world_ctx.sim.store, r));
+pub(crate) fn repair_in(world_ctx: &mut crate::world::owner::World, target: Option<RepairTarget>, definition: &live::Definition, team: f64, repairer: Ref<Unit>, services: WorldServices<'_>) -> bool {
+    let Some(index) = target.and_then(|r| f3::props_in(&mut world_ctx.units).index(&world_ctx.sim.store, r)) else { return false };
     let mut world = QueryWorld { w: world_ctx, ai:services.ai,recon: services.recon, owner: OrdnanceOwner::Null };
-    services.queries.repair(target, definition, team, &mut world)
+    // The repair table appends hull slots after its buildings. Only an
+    // actual gain from the tool raises repair, never a script health write.
+    let health = |w: &crate::world::owner::World| match target {
+        Some(RepairTarget::Vehicle(r)) => w.sim.store.vehicle.get(r).map(|v| v.health),
+        _ => f3::props_read(&w.units).entries.get(index).map(|e| e.frame(&w.battle).health),
+    };
+    let before = world.w.battle.rule_events.as_ref().filter(|q| q.mission_events()).and_then(|_| health(world.w));
+    let done = services.queries.repair(Some(index), definition, team, &mut world);
+    if let Some(before) = before.filter(|_| done) {
+        use crate::battle::rules::awards::SystemTransition;
+        if let Some(added) = health(world.w).map(|v| v - before).filter(|&v| v > 0.) {
+            if let Some(RepairTarget::Vehicle(r)) = target {
+                let event = super::f3_hulls::mission_hull_event(world.w, r, SystemTransition::Repair, OrdnanceOwner::Unit(repairer));
+                world.w.battle.rule_events.as_mut().unwrap().push(event);
+            } else {
+                let entry = &f3::props_read(&world.w.units).entries[index];
+                let handle = entry.current(&world.w.battle);
+                entry.emit(&world.w.sim.store, &mut world.w.battle, handle, SystemTransition::Repair, Attacker::Unit(repairer), added);
+            }
+        }
+    }
+    done
 }
 // LiveObjects.blast reads the live construction sequence after every nested
 // death. Only the fixed numeric BuildingScale fields are needed by this layer.

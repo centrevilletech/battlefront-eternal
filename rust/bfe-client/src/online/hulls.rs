@@ -190,6 +190,7 @@ impl Cockpit<'_> {
 // identity, pose clocks and skin output belong to an admitted replica.
 // Separating them avoids both object construction and class lookup on draw.
 struct Model {
+    class_hash: u32,
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
     rows: Vec<[f64; draw::REC_STRIDE]>,
@@ -302,7 +303,8 @@ impl Hulls {
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
             // A 2005 pack holds no drawn parts (its vehicles' rigs are the
             // presentation's own): their parts are drawn on the template's rig.
-            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(&t.name, &t.parts, &content.craft_rigs);
+            let source = t.rig.get("drawModel").and_then(bfe_content::Value::as_str).unwrap_or(&t.name);
+            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(source, &t.parts, &content.craft_rigs);
             let parts: Vec<_> = drawn_parts
                 .iter()
                 .map(|p| {
@@ -491,6 +493,7 @@ impl Hulls {
             }
             descriptors.push(descriptor);
             models.push(Model {
+                class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
                 turret_seats: records["seats"].as_array().unwrap().iter()
                     .map(|s| (s["view"]["turret"].as_u64().map(|n| n as usize), s["view"]["turnRate"].as_f64().unwrap_or(2.)))
                     .collect(),
@@ -595,6 +598,11 @@ impl Hulls {
     // by Vehicles. Camera obstruction, easing, enclosure and field of view
     // remain in that owner. A seat lookup must match both id and generation;
     // resource slot reuse cannot keep another occupant's eye frame.
+    pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
+        let slot = &self.slots[*self.bound.get(&(id, generation))?];
+        Some(self.models[slot.model].class_hash)
+    }
+
     pub fn camera(&self, id: f64, generation: f64, seat: usize, x: &mut [f64]) -> Option<usize> {
         use bfe_presentation::layout::camera_frame as f;
         let slot = *self.bound.get(&(id as u32, generation as u32))?;

@@ -47,6 +47,7 @@ CYLINDERS_VERSION = 17
 MOD_MISSIONS_VERSION = 18
 HUD_ART_VERSION = 19
 BUFF_EFFECTS_VERSION = 20
+REMASTER_VERSION = 21
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -59,6 +60,7 @@ GENERATION_RULES = {
     CYLINDERS_VERSION: "every map (large cylinders)",
     MOD_MISSIONS_VERSION: "mod missions only (keep every stock step)",
     HUD_ART_VERSION: "shared HUD and map overrides with stale equipment art (checked by catalog)",
+    REMASTER_VERSION: "maps, armies, mission effects, scenery and shared first-person and HUD data",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -104,6 +106,10 @@ def still_done(done, version):
     if missing and version < PREPARED_VERSION:
         raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
                            f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
+    # These products share material, layer and attachment records. Retain the
+    # independent audio enhancement cache, videos and aiming shapes only.
+    if version < REMASTER_VERSION <= PREPARED_VERSION:
+        return [key for key in done if key.startswith(("audio:", "movies:", "reticles:"))]
     prefixes = []
     if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
@@ -264,6 +270,22 @@ def opening_manifest(map_id, script=None):
 
 
 def list_missions(tables):
+    """Both lists in menu order. Older catalogs imply single-player membership."""
+    rows = _single_player_rows(tables)
+    seen = {row["script"]: row for row in rows}
+    online = tables.get("mp_missionselect_listbox_contents") or []
+    for row in _single_player_rows({**tables, "sp_missionselect_listbox_contents": online}, "hosted"):
+        if row["script"] not in seen:
+            row["singleplayer"] = False
+            rows.append(row)
+            seen[row["script"]] = row
+        elif "mapColor" in row:
+            # The same mission can be listed with different colours in each menu.
+            seen[row["script"]].setdefault("mapColor", {}).update(row["mapColor"])
+    return rows
+
+
+def _single_player_rows(tables, menu="instant"):
     """The missions a mission list offers, in its order: dicts with map, era (cw, gcw, or custom era letter),
     mode (the script's suffix), script, and whether the multiplayer list offers it too. `tables` holds LIST_GLOBALS."""
     modes = [(m["key"], m["subst"], m) for m in _table_rows(tables.get("gMapModes"))
@@ -292,6 +314,11 @@ def list_missions(tables):
             continue
         map_id = pattern.split("%", 1)[0].lower()
         changes = entry.get("change") if isinstance(entry.get("change"), dict) else {}
+        # v1.3 applies the list entry's channels independently to the map name.
+        rgb = [int(v) if type(v) in (int, float) and 0 <= v <= 255 and int(v) == v else None
+               for v in (entry.get("red"), entry.get("green"), entry.get("blue"))]
+        mod_level = entry.get("isModLevel") == 1
+        color = {"modLevel": mod_level, "rgb": rgb} if mod_level or any(v is not None for v in rgb) else None
         for letter, era in letters:
             if not entry.get(f"era_{letter}"):
                 continue
@@ -307,13 +334,14 @@ def list_missions(tables):
                                   "online": f"{key}_{letter}" in online.get(pattern.lower(), ()),
                                   "modeName": mode_label or text(mode, "showstr"), "modeDescription": mode_desc,
                                   "eraName": era_label or text(era, "showstr"),
+                                  **({"mapColor": {menu: color}} if color else {}),
                                   **({"eraLabel": era_label} if era_label else {}),
                                   **({"modeLabel": mode_label} if mode_label else {})})
     return found
 
 
 def listed_missions(game=None, *, tables=None):
-    """Every mission the game's own Instant Action list offers whose script mission.lvl holds: list_missions
+    """Every mission the game's own lists offer whose script mission.lvl holds: list_missions
     rows, read by running the shell's mission list with the recording host."""
     from zero_scripts2 import script_index
     game = GAME if game is None else Path(game)
@@ -331,7 +359,7 @@ def write_menu_missions(root, listed, prepared):
     for row in listed:
         mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
         ready = bool(prepared(row["map"]))
-        rows.append({"id": mission_id, **{k: row[k] for k in ("map", "era", "mode", "script", "online")},
+        rows.append({"id": mission_id, **{k: row[k] for k in ("map", "era", "mode", "script", "online", "singleplayer") if k in row},
                      "prepared": ready, "plays": ready and mission_id not in held})
     data = json.dumps({"version": 2, "missions": rows}, indent=1).encode("utf-8")
     path = Path(root) / "missions.json"
@@ -458,6 +486,9 @@ def world_reads(manifest, own=None):
                   {"ingame.lvl", "common.lvl", "fpanimset.lvl", "mapmask.lvl"})):
             continue
         names = found.setdefault(spelling, [])
+        suffix = args[0].partition(";")[2].lower()
+        if suffix and suffix not in names:
+            names.append(suffix)
         names.extend(n for n in (s.lower() for s in args[1:] if isinstance(s, str)) if n not in names)
     return list(found.items())
 
@@ -470,7 +501,7 @@ def sky_read(manifest, own=None):
             spelling = read_spelling(args[0], own)
             if spelling.rsplit("/", 1)[-1] == SKY_ARCHIVE:
                 names = [s.lower() for s in args[1:] if isinstance(s, str)]
-                return spelling, names[0] if names else None
+                return spelling, args[0].partition(";")[2].lower() or (names[0] if names else None)
     return None
 
 
@@ -499,6 +530,11 @@ def mission_assets(manifest, map_id):
             sides.setdefault(archive.stem, []).extend(names)
         elif parent == "sound":
             sounds.extend(names)
+    # Two worlds can have the same relative path in different source archives.
+    from zero_addon import mod_world
+    planned = mod_world(map_id)
+    if planned and len(planned["worlds"]) > 1:
+        layers = dict(world_reads(manifest, planned.get("addOn"))).get(planned["worlds"][0]["read"], [])
     return {"layers": layers, "sides": sides, "sky": sky, "sound": sounds}
 
 

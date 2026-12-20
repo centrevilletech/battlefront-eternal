@@ -275,6 +275,7 @@ pub(crate) fn parse_craft_camera(
     if let Some(def) = def {
         if let Some(sections) = def.get("vehicleSections").and_then(Value::as_array) {
             if !sections.is_empty() {
+                let mut seats: Vec<(&str, bool, bool)> = Vec::new();
                 for sec in sections {
                     let kind = sec.get("kind").and_then(Value::as_str).unwrap_or("");
                     let props = sec
@@ -297,17 +298,21 @@ pub(crate) fn parse_craft_camera(
                             apply_body_extra_prop(&mut spec, k, v);
                         }
                     } else if kind.eq_ignore_ascii_case("seat") {
-                        let mut seat = SeatCameraSpec::default();
-                        let mut seat_eye = false;
-                        let mut seat_center = false;
+                        let name = sec.get("name").and_then(Value::as_str).unwrap_or("");
+                        let i = seats.iter().position(|(old, _, _)| !name.is_empty() && name.eq_ignore_ascii_case(old))
+                            .unwrap_or_else(|| {
+                                seats.push((name, false, false));
+                                spec.seats.push(SeatCameraSpec::default());
+                                seats.len() - 1
+                            });
+                        let (_, seat_eye, seat_center) = &mut seats[i];
                         for pair in props {
                             let (Some(k), Some(v)) = (pair.at(0).and_then(Value::as_str), pair.at(1))
                             else {
                                 continue;
                             };
-                            apply_seat_prop(&mut seat, &mut seat_eye, &mut seat_center, k, v);
+                            apply_seat_prop(&mut spec.seats[i], seat_eye, seat_center, k, v);
                         }
-                        spec.seats.push(seat);
                     }
                 }
             }
@@ -820,15 +825,13 @@ struct Drawn {
 /// settles (wings, flaps, gear, doors, the vulture droid's legs).
 struct CraftRig {
     rig: HullRig,
-    clip: bfe_pose::Clip,
-    duration: f64,
+    clip: Option<bfe_pose::Clip>,
+    // Bone indices for each gunner's yaw and pitch, in seat order after BODY.
+    mounts: [Option<(usize, usize)>; 5],
     pose: bfe_pose::Pose,
     /// The root bone (DummyRoot), which stays where it binds (see `pose_at`).
     root: usize,
-    /// Each rig bone's parts as one model, in that bone's space.
-    bones: Vec<(usize, Model)>,
-    /// Parts hung from no bone the rig knows, in the model's space.
-    unboned: Vec<Model>,
+    inverses: Vec<Matrix4>,
 }
 
 impl CraftRig {
@@ -836,17 +839,14 @@ impl CraftRig {
         content: &BattleContent,
         bridge: &mut Bridge,
         textures: &[u32],
-        class: &str,
+        class: &bfe_content::vehicle_pack::Swbf2VehicleClass,
         cascades: usize,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<(Self, Model)>, String> {
         let Some(found) = content
             .craft_rigs
             .iter()
-            .find(|r| r.class.eq_ignore_ascii_case(class))
+            .find(|r| r.class.eq_ignore_ascii_case(&class.name))
         else {
-            return Ok(None);
-        };
-        let Some(clip) = found.takeoff.as_ref() else {
             return Ok(None);
         };
         let bones = Value::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(vec![(
@@ -860,32 +860,37 @@ impl CraftRig {
             .position(|b| matches!(b.name.to_ascii_lowercase().as_str(), "dummyroot" | "dummy_root"))
             .unwrap_or(0);
         let mut rig = HullRig::try_new(&desc)?;
+        let mounts = std::array::from_fn(|i| {
+            let seat = class.seats.get(i + 1)?;
+            let joint = |key: &str| seat.points.iter().rev().find_map(|&index| {
+                let point = class.points.get(index)?;
+                if point.model != class.model || !point.property.eq_ignore_ascii_case(key) { return None; }
+                rig.by_name.named(point.name.as_deref())
+            });
+            let aimer = joint("AimerNodeName");
+            let turret = joint("TurretNodeName").or(aimer)?;
+            Some((turret, aimer.unwrap_or(turret)))
+        });
+        if found.takeoff.is_none() && mounts.iter().all(Option::is_none) {
+            return Ok(None);
+        }
         let node = rig.tree.node_mut(rig.root);
         node.matrix_auto_update = false;
         node.matrix = Matrix4::default();
-        let names = found.bone_names();
-        let mut models = Vec::new();
-        let mut unboned = Vec::new();
-        for (bone, parts) in found.groups() {
-            let key = found.group_name(bone);
-            let model = Model::from_parts(content, bridge, textures, &key, &parts, cascades)?;
-            match (bone.and_then(|i| rig.by_name.named(Some(names[i]))), model) {
-                (Some(i), Some(model)) if i < rig.bones.len() => models.push((i, model)),
-                (_, Some(model)) => unboned.push(model),
-                (_, None) => {}
-            }
-        }
+        let Some(model) = Model::from_craft(content, bridge, textures, found, cascades)? else {
+            return Ok(None);
+        };
+        let inverses = Self::inverse_binds(&mut rig);
         let mut out = Self {
             pose: bfe_pose::Pose::new(rig.bones.len(), root as i32),
             root,
-            clip: bfe_pose::rig::content::clip(clip),
-            duration: clip.duration,
+            clip: found.takeoff.as_ref().map(bfe_pose::rig::content::clip),
+            mounts,
             rig,
-            bones: models,
-            unboned,
+            inverses,
         };
         out.pose_at(0.0);
-        Ok(Some(out))
+        Ok(Some((out, model)))
     }
 
     /// Poses the rig at a lift (0 on the deck, 1 in flight). The root bone keeps
@@ -895,21 +900,31 @@ impl CraftRig {
     /// (their LandedHeight, the box's depth unless the class sets one), do not
     /// add: drawn lifted, they hung over the deck and over their own engine fire.
     fn pose_at(&mut self, lift: f64) {
-        self.pose.clear();
-        self.pose.add(&self.clip, lift.clamp(0.0, 1.0) * self.duration, 1.0, false);
-        self.pose.apply_out();
-        for (i, &id) in self.rig.bones.iter().enumerate() {
-            let node = self.rig.tree.node_mut(id);
-            if self.pose.w[i] > 1e-6 {
-                let q = &self.pose.out[7 * i..];
-                node.set_quaternion(q[0], q[1], q[2], q[3]);
-                node.position.set(q[4], q[5], q[6]);
-            } else {
-                node.copy_quaternion(&self.rig.bind_q[i]);
-                node.position = self.rig.bind_p[i];
+        if let Some(clip) = &self.clip {
+            self.rig.pose_flight(&mut self.pose, clip, lift, self.root);
+        } else {
+            for &(yaw, pitch) in self.mounts.iter().flatten() {
+                for i in [yaw, pitch] {
+                    self.rig.tree.node_mut(self.rig.bones[i]).copy_quaternion(&self.rig.bind_q[i]);
+                }
             }
-            if i == self.root {
-                node.position = self.rig.bind_p[i];
+            self.rig.tree.update_matrix_world(self.rig.root, true);
+        }
+    }
+
+    fn aim_gunners(&mut self, world: &Matrix4, aims: &[Option<[f64; 3]>; 5]) {
+        if aims.iter().all(Option::is_none) { return; }
+        let mut q = Quaternion::default();
+        q.set_from_rotation_matrix(world);
+        let attitude = [q.x, q.y, q.z, q.w];
+        for (&mount, &aim) in self.mounts.iter().zip(aims) {
+            let (Some((turret, aimer)), Some(direction)) = (mount, aim) else { continue };
+            let [yaw, pitch] = bfe_sim::space::flight::gunner_mount_angles(attitude, direction);
+            for (bone, direction, angle) in [(turret, UP, yaw), (aimer, Vector3::new(1., 0., 0.), -pitch)] {
+                let node = self.rig.tree.node_mut(self.rig.bones[bone]);
+                let mut local = node.quaternion;
+                local.multiply(&axis::<V8>(direction, angle));
+                node.copy_quaternion(&local);
             }
         }
         self.rig.tree.update_matrix_world(self.rig.root, true);
@@ -920,9 +935,23 @@ impl CraftRig {
         self.rig.tree.node(self.rig.bones[bone]).matrix_world
     }
 
-    fn rows(&self) -> usize {
-        self.bones.iter().map(|(_, m)| m.rows.len()).sum::<usize>()
-            + self.unboned.iter().map(|m| m.rows.len()).sum::<usize>()
+    fn inverse_binds(rig: &mut HullRig) -> Vec<Matrix4> {
+        rig.tree.update_matrix_world(rig.root, true);
+        rig.bones.iter().map(|&id| {
+            let mut inverse = rig.tree.node(id).matrix_world;
+            inverse.invert();
+            inverse
+        }).collect()
+    }
+
+    fn skin(&self, world: Matrix4, matrices: &mut Vec<Matrix4>) {
+        for (i, inverse) in self.inverses.iter().enumerate() {
+            let mut transform = world;
+            transform.multiply(&self.bone_matrix(i)).multiply(inverse);
+            matrices.push(transform);
+        }
+        // The batch builder assigns unbound vertices to one final static bone.
+        matrices.push(world);
     }
 }
 
@@ -946,6 +975,7 @@ pub(crate) struct Fleet {
     foot_view: bool,
     /// The gun's forward axis while the player sits in a turret chair: the reticle's aim.
     chair_aim: Option<Vector3>,
+    pub(crate) cockpit: Option<(u32, usize)>,
     /// `BFE_DEV_SWBF2_CAMERA_TRACE`: one line per drawn frame while seated in a
     /// craft, the frame's step, the craft's drawn frame and the camera.
     trace: Option<std::io::BufWriter<std::fs::File>>,
@@ -1021,8 +1051,12 @@ impl Fleet {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
-            let Some(model) = Model::new(content, bridge, textures, name, cascades)? else {
-                continue;
+            let (rig, model) = match CraftRig::load(content, bridge, textures, class, cascades)? {
+                Some((rig, model)) => (Some(rig), model),
+                None => {
+                    let Some(model) = Model::new(content, bridge, textures, name, cascades)? else { continue };
+                    (None, model)
+                }
             };
             let fallback_eye = class
                 .points
@@ -1061,7 +1095,6 @@ impl Fleet {
                     .and_then(|p| p.model_position())
                     .map(|[x, y, z]| Vector3::new(x, y, z));
             }
-            let rig = CraftRig::load(content, bridge, textures, &class.name, cascades)?;
             craft.push(Craft {
                 class: audio_control::swbf2::zero_hash(&class.name),
                 model,
@@ -1096,6 +1129,7 @@ impl Fleet {
             death_cam: None,
             foot_view: false,
             chair_aim: None,
+            cockpit: None,
             trace: std::env::var_os("BFE_DEV_SWBF2_CAMERA_TRACE")
                 .and_then(|path| std::fs::File::create(path).ok())
                 .map(std::io::BufWriter::new),
@@ -1159,20 +1193,17 @@ impl Fleet {
 
     pub fn reserve(&mut self, fighters: usize) {
         self.drawn.reserve(fighters);
-        let bones = self.craft.iter().filter_map(|c| c.rig.as_ref()).map(|r| r.bones.len()).max().unwrap_or(0);
+        let bones = self.craft.iter().filter_map(|c| c.rig.as_ref()).map(|r| r.inverses.len() + 1).max().unwrap_or(0);
         self.bone_matrices.reserve(fighters * bones);
     }
 
     /// Draws a craft at `matrix`, its rig posed at `lift`.
-    fn push_drawn(&mut self, craft: usize, matrix: Matrix4, lift: f64) {
+    fn push_drawn(&mut self, craft: usize, matrix: Matrix4, lift: f64, aims: &[Option<[f64; 3]>; 5]) {
         let bones = self.bone_matrices.len();
         if let Some(rig) = self.craft[craft].rig.as_mut() {
             rig.pose_at(lift);
-            for &(bone, _) in &rig.bones {
-                let mut world = matrix;
-                world.multiply(&rig.bone_matrix(bone));
-                self.bone_matrices.push(world);
-            }
+            rig.aim_gunners(&matrix, aims);
+            rig.skin(matrix, &mut self.bone_matrices);
         }
         self.drawn.push(Drawn { craft, matrix, bones });
     }
@@ -1218,7 +1249,8 @@ impl Fleet {
         if length > 1e-9 {
             self.chair_aim = Some(Vector3::new(fx / length, fy / length, fz / length));
         }
-        let mut position = if camera.first_person {
+        let mut position = if camera.effective_first_person() {
+            self.cockpit = Some((chair.class, 0));
             Vector3::default()
         } else {
             Vector3::new(0., chair.radius * 0.75, -chair.radius * 2.2)
@@ -1244,7 +1276,9 @@ impl Fleet {
         camera: &mut MapCamera,
         dt: f64,
         own_override: Option<&OwnSpaceOverride>,
+        views: Option<&crate::online::first_person2::Views>,
     ) {
+        self.cockpit = None;
         self.drawn.clear();
         self.bone_matrices.clear();
         self.chair_aim = None;
@@ -1253,6 +1287,13 @@ impl Fleet {
             self.foot_view = false;
             return;
         };
+        let chair = match own_override {
+            Some(OwnSpaceOverride::Chair { chair, .. }) => Some(*chair),
+            _ => frame.chair,
+        };
+        if let (Some(chair), Some(views)) = (chair, views) {
+            camera.forced_view = views.cockpit_mode((chair.class, 0), camera.forced_view);
+        }
         if let Some(OwnSpaceOverride::Chair { chair, turret_aim }) = own_override {
             // Online: the predicted chair gun's aim.
             self.chase.reset();
@@ -1288,6 +1329,7 @@ impl Fleet {
             };
             let matrix = predicted.map_or_else(|| hull.previous.matrix(&hull.current, alpha), |(matrix, _)| matrix);
             let lift = 1.0 - (hull.previous.gear + alpha * (hull.current.gear - hull.previous.gear));
+            let mut aims = hull.gunner_aims;
             if frame.mount == Some(hull.id) || predicted.is_some() {
                 mounted_found = true;
                 let bank = hull.previous.bank + alpha * (hull.current.bank - hull.previous.bank);
@@ -1326,6 +1368,9 @@ impl Fleet {
                         )
                     }),
                 };
+                if let (Some(aim), 1..=5) = (gunner_aim, frame.mount_seat) {
+                    aims[frame.mount_seat as usize - 1] = Some([aim.x, aim.y, aim.z]);
+                }
                 let mut cast = WorldCast {
                     collision: self.collision.clone(),
                     world: self.world,
@@ -1355,7 +1400,7 @@ impl Fleet {
                         view.values[EYE..EYE + 3].copy_from_slice(&[out.position.x, out.position.y, out.position.z]);
                         camera.drawn_view(view);
                         self.death_cam = Some(death);
-                        self.push_drawn(index, matrix, lift);
+                        self.push_drawn(index, matrix, lift, &aims);
                         continue;
                     }
                 }
@@ -1394,7 +1439,7 @@ impl Fleet {
                     use bfe_render::cameras::layout::shader_frame::EYE;
                     view.values[EYE..EYE + 3].copy_from_slice(&[out.position.x, out.position.y, out.position.z]);
                     camera.drawn_view(view);
-                    self.push_drawn(index, matrix, lift);
+                    self.push_drawn(index, matrix, lift, &aims);
                     continue;
                 }
                 self.rocket_chase.reset();
@@ -1413,6 +1458,10 @@ impl Fleet {
                         .unwrap_or(&craft.camera.body)
                         .force_mode
                 };
+                let seat = (craft.class, frame.mount_seat as usize);
+                if let Some(views) = views {
+                    camera.forced_view = views.cockpit_mode(seat, camera.forced_view);
+                }
                 let out = self.chase.step(
                     &craft.camera,
                     frame.mount_seat,
@@ -1424,7 +1473,7 @@ impl Fleet {
                     hull.boost_speed,
                     hull.trick,
                     gunner_aim,
-                    camera.first_person,
+                    camera.effective_first_person(),
                     (hull.id, hull.generation, frame.mount_seat),
                     dt,
                     &mut cast,
@@ -1455,17 +1504,18 @@ impl Fleet {
                     .copy_from_slice(&[out.position.x, out.position.y, out.position.z]);
                 camera.drawn_view(view);
                 if self.chase.first_person {
+                    self.cockpit = Some(seat);
                     continue;
                 }
             }
-            self.push_drawn(index, matrix, lift);
+            self.push_drawn(index, matrix, lift, &aims);
         }
         // The predicted own craft before the replicated frame holds it (its
         // own body came first): drawn where the prediction puts it.
         if let (false, Some(&OwnSpaceOverride::Pilot { class, matrix, .. })) = (own_pilot_drawn, own_override) {
             if let Some(index) = self.craft.iter().position(|c| c.class == class) {
                 if !camera.effective_first_person() {
-                    self.push_drawn(index, matrix, 1.0);
+                    self.push_drawn(index, matrix, 1.0, &[None; 5]);
                 }
             }
         }
@@ -1478,10 +1528,7 @@ impl Fleet {
     pub fn budget(&self) -> usize {
         self.drawn
             .iter()
-            .map(|d| {
-                let craft = &self.craft[d.craft];
-                craft.rig.as_ref().map_or(craft.model.rows.len(), CraftRig::rows)
-            })
+            .map(|d| self.craft[d.craft].model.rows.len())
             .sum()
     }
 
@@ -1497,12 +1544,8 @@ impl Fleet {
                 (records, bones) = craft.model.append(bridge, &d.matrix.elements, records, bones);
                 continue;
             };
-            for model in &rig.unboned {
-                (records, bones) = model.append(bridge, &d.matrix.elements, records, bones);
-            }
-            for (i, (_, model)) in rig.bones.iter().enumerate() {
-                (records, bones) = model.append(bridge, &self.bone_matrices[d.bones + i].elements, records, bones);
-            }
+            let skin = &self.bone_matrices[d.bones..=d.bones + rig.inverses.len()];
+            (records, bones) = craft.model.append_skin(bridge, &d.matrix.elements, skin, records, bones, None);
         }
         (records, bones)
     }
@@ -1708,22 +1751,73 @@ mod tests {
         let mut craft = CraftRig {
             pose: bfe_pose::Pose::new(2, 0),
             root: 0,
-            clip: bfe_pose::Clip { frames: 3, fps: 30.0, root_motion: false, tracks: vec![0, 1], data },
-            duration: 2.0 / 30.0,
+            mounts: [None; 5],
+            clip: Some(bfe_pose::Clip { frames: 3, fps: 30.0, root_motion: false, tracks: vec![0, 1], data }),
+            inverses: CraftRig::inverse_binds(&mut rig),
             rig,
-            bones: Vec::new(),
-            unboned: Vec::new(),
         };
         let wing = craft.rig.by_name.named(Some("Wing")).unwrap();
         assert_eq!(craft.rig.by_name.named(Some("WING")), Some(wing));
         for (lift, degrees) in [(0.0, 0.0), (0.5, 15.0), (1.0, 30.0), (1.4, 30.0)] {
             craft.pose_at(lift);
+            let mut skin = Vec::new();
+            craft.skin(Matrix4::default(), &mut skin);
+            assert_eq!(skin.len(), 3);
+            let mut shared = Vector3::new(3., 0., 0.);
+            shared.apply_matrix4(&skin[wing]);
+            assert!((shared.x - (2. + f64::to_radians(degrees).cos())).abs() < 1e-5);
+            assert!((shared.y - f64::to_radians(degrees).sin()).abs() < 1e-5);
             let m = craft.bone_matrix(wing).elements;
             let angle = m[1].atan2(m[0]).to_degrees();
             assert!((angle - degrees).abs() < 1e-3, "lift {lift}: {angle} degrees");
             assert!((m[12] - 2.0).abs() < 1e-9);
             assert!(m[13].abs() < 1e-9, "the root's lift is not drawn: {}", m[13]);
         }
+    }
+
+    #[test]
+    fn occupied_gun_turns_with_world_aim_and_resets_for_a_vacant_craft() {
+        let bones = bfe_content::json::parse(r#"{"bones":[
+            {"name":"turret","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"aimer","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+        ]}"#).unwrap();
+        let desc = bfe_pose::rig::content::hull_records(&Value::Null, &bones, &[], Vec::new(), true);
+        let mut rig = HullRig::new(&desc);
+        let mut craft = CraftRig {
+            root: 0,
+            clip: None,
+            pose: bfe_pose::Pose::new(2, 0),
+            mounts: [None; 5],
+            inverses: CraftRig::inverse_binds(&mut rig),
+            rig,
+        };
+        let mut world = Matrix4::default();
+        world.make_rotation_y(PI * 0.5);
+        for pitch in [0, 1] {
+            craft.mounts[0] = Some((0, pitch));
+            craft.pose_at(1.);
+            craft.aim_gunners(&world, &[Some([0., 1., 1.]), None, None, None, None]);
+            let mut gun = world;
+            gun.multiply(&craft.bone_matrix(pitch));
+            let [x, y, z] = [gun.elements[8], gun.elements[9], gun.elements[10]];
+            assert!(x.abs() < 1e-6 && (y - z).abs() < 1e-6 && y > 0.);
+            craft.pose_at(1.);
+            assert_eq!(craft.bone_matrix(pitch), Matrix4::default());
+        }
+    }
+
+    #[test]
+    fn repeated_gunner_sections_change_the_existing_seat() {
+        let def = bfe_content::json::parse(r#"{"vehicleSections":[
+            {"kind":"chassis","name":"BODY","properties":[["EyePointOffset","0 1 2"]]},
+            {"kind":"seat","name":"Rear","properties":[["TrackCenter","1 2 3"]]},
+            {"kind":"seat","name":"REAR","properties":[["EyePointOffset","3 2 1"],["ForceMode","2"]]}
+        ]}"#).unwrap();
+        let spec = parse_craft_camera(Some(&def), [0.; 3], [0.; 3]);
+        assert_eq!(spec.seats.len(), 1);
+        assert_eq!(spec.seats[0].track_center, Vector3::new(1., 2., 3.));
+        assert_eq!(spec.seats[0].eye, Vector3::new(3., 2., 1.));
+        assert_eq!(spec.seats[0].force_mode, 2);
     }
 
     #[test]

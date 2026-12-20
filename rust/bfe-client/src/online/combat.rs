@@ -697,7 +697,7 @@ impl Combat {
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
             let section = if base == "explosion" { "expc" } else { "ordc" };
             let changes = &content.mod_changes;
-            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser);
+            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
             if swbf2 || classic {
                 row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(classic) << sf::CLASSIC);
             }
@@ -1341,8 +1341,9 @@ impl Combat {
                 use bfe_presentation::layout::header as eh;
                 let h = &self.effects.owner.header;
                 eprintln!(
-                    "fx: live={} capacity={} refused={} effects={} refused_effects={}",
-                    h[eh::PARTICLES], self.effects.owner.particle_capacity(), h[eh::REFUSED_PARTICLES], h[eh::EFFECTS], h[eh::REFUSED_EFFECTS]
+                    "fx: live={} capacity={} refused={} effects={} refused_effects={} skipped_draws={} skipped_commands={}",
+                    h[eh::PARTICLES], self.effects.owner.particle_capacity(), h[eh::REFUSED_PARTICLES],
+                    h[eh::EFFECTS], h[eh::REFUSED_EFFECTS], h[eh::SKIPPED_DRAWS], h[eh::SKIPPED_COMMANDS]
                 );
             }
         }

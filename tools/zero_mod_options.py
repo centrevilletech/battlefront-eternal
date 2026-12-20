@@ -22,7 +22,7 @@ from zero_mod_replace import (
     extract_replaced_streams,
     sound_affected_maps,
 )
-from zero_paths import resolve
+from zero_paths import child, resolve
 from zero_retry import replace, rmtree
 
 OPTIONS_ENV = "BFE_MOD_OPTIONS"
@@ -69,28 +69,18 @@ def options_stamp(spec):
     """Deterministic fingerprint of the options spec and referenced source files."""
     if not spec:
         return []
+    from zero_mod_resume import digest
     src_dir = spec.get("sourceDir") or ""
-    rows = []
+    sources = {}
     for group in spec.get("options") or []:
-        gid = group.get("id") or ""
-        default = group.get("default") or ""
         for choice in group.get("choices") or []:
-            cid = choice.get("id") or ""
             for sub in choice.get("files") or []:
-                action = sub.get("action") or {}
-                kind = action.get("kind") or ""
-                src = action.get("source") or ""
-                size, mtime = 0, 0
-                if src:
-                    p = _resolve_source(src_dir, src)
-                    if p is not None:
-                        try:
-                            st = p.stat()
-                            size, mtime = st.st_size, int(st.st_mtime_ns)
-                        except OSError:
-                            pass
-                rows.append([gid, default, cid, sub.get("target") or "", kind, src, size, mtime])
-    return rows
+                src = (sub.get("action") or {}).get("source")
+                if src and src not in sources:
+                    path = _resolve_source(src_dir, src)
+                    sources[src] = digest(path) if path else None
+    # Include flags, defaults and dependencies even for choices with no files.
+    return [hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest(), sources]
 
 
 def default_hud_archive(spec):
@@ -177,10 +167,12 @@ def _same_file(a, b):
 
 
 def _drop_identical(root, base):
-    for path in sorted((p for p in root.rglob("*") if p.is_file()), reverse=True):
-        rel = path.relative_to(root)
-        if _same_file(path, base / rel):
-            path.unlink()
+    from zero_mod_sound import keep_audio_pairs
+
+    same = {p for p in root.rglob("*") if p.is_file() and _same_file(p, base / p.relative_to(root))}
+    keep_audio_pairs(root, base, same)
+    for path in same:
+        path.unlink()
     for folder in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
         try:
             folder.rmdir()
@@ -203,6 +195,41 @@ def _save_json(path, payload):
     replace(temp, path)
 
 
+def write_hud_fonts(companion, public_dir):
+    """Keep the controller's three sets separate from each other and the shell.
+    Pages from different sets can have identical texture names."""
+    from zero_font import collect_fonts
+    from zero_texture import write_png
+
+    roles = ("tiny", "small", "medium", "large")
+    for tier in ("default", "2k", "4k"):
+        archive = child(companion, "fonts", f"arialblack_{tier}.lvl")
+        if not archive or not archive.is_file():
+            continue
+        fonts, pages = collect_fonts(read_archive(archive))
+        by_name = {name.lower(): font for name, font in fonts.items()}
+        selected = {}
+        for role in roles:
+            key = "gamefont_" + role
+            font = by_name.get(key if role == "tiny" else key + "_rema")
+            if font and font["glyphs"] and font["pages"] and all(
+                    row[1] < len(font["pages"]) for row in font["glyphs"]):
+                selected[key] = font
+        if len(selected) != len(roles):
+            continue
+        names = sorted({name for font in selected.values() for name in font["pages"]})
+        if len(names) > 32 or sum(pages[name][0] * pages[name][1] for name in names) > 16 << 20:
+            raise ValueError("battle font pages exceed pixel budget")
+        textures = {}
+        directory = public_dir / "common/hud/fonts"
+        directory.mkdir(parents=True, exist_ok=True)
+        for index, name in enumerate(names):
+            filename = f"{tier}-{index}.png"
+            write_png(directory / filename, *pages[name])
+            textures[name] = f"hud/fonts/{filename}"
+        _save_json(directory / f"{tier}.json", {"fonts": selected, "textures": textures})
+
+
 def _prepare_hud_group(group, source_dir, base, public_dir, choices_receipt):
     gid = group["id"]
     default_id = group.get("default")
@@ -211,6 +238,11 @@ def _prepare_hud_group(group, source_dir, base, public_dir, choices_receipt):
     default_hud_present = (public_dir / "common/hud/1playerhud.json").is_file()
 
     by_choice = choices_receipt.setdefault(gid, {})
+    automatic = any(choice["id"] == "auto" for choice in group.get("choices") or [])
+    auto_rel = f"{OPTIONS_DIR}/{gid}/auto"
+    auto_trees = {}
+    if automatic:
+        rmtree(public_dir / auto_rel, ignore_errors=True)
     for choice in group.get("choices") or []:
         cid = choice["id"]
         sub = next(
@@ -223,13 +255,21 @@ def _prepare_hud_group(group, source_dir, base, public_dir, choices_receipt):
         kind = action.get("kind")
 
         if kind == "use-mod-file":
-            if cid == default_id and default_hud_present:
+            if not automatic and cid == default_id and default_hud_present:
                 continue
             src = _resolve_source(source_dir, action.get("source"))
             if src is None:
                 continue
             huds, raw = _hud_chunks_from_archive(src)
             digest = hashlib.sha256(raw).hexdigest()[:16]
+            if automatic and cid in ("16x9", "16x10", "4x3") and {"1playerhud", "hudtransforms"} <= huds.keys():
+                for name in ("1playerhud", "hudtransforms"):
+                    rel = f"opt-hud/auto/{cid}/{digest}/{name}.json"
+                    payload = {"file": name, "entries": to_jsonable(huds[name]["entries"])}
+                    write_json(public_dir / auto_rel, Path("common/hud") / rel, payload)
+                    auto_trees[f"{name}.{cid}"] = rel
+            if cid == default_id and default_hud_present:
+                continue
             rel_sub = f"{OPTIONS_DIR}/{gid}/{cid}"
             out_dir = public_dir / rel_sub
             rmtree(out_dir, ignore_errors=True)
@@ -259,6 +299,9 @@ def _prepare_hud_group(group, source_dir, base, public_dir, choices_receipt):
                 write_json(out_dir, Path("common/hud/presentation.json"), {"trees": dict(base_trees)})
                 delta["preparedOverlay"] = rel_sub
             by_choice[cid] = delta
+    if auto_trees:
+        write_json(public_dir / auto_rel, Path("common/hud/presentation.json"), {"trees": auto_trees})
+        by_choice["auto"] = {"preparedOverlay": auto_rel}
 
 
 def _stream_hash_to_name(base):
@@ -342,7 +385,7 @@ def _default_mod_banks(public_dir):
         entry.name.lower()
         for entry in audio.iterdir()
         if entry.is_dir() and entry.name.lower() not in ("streams", "enhanced")
-        and (entry / "sound.json").is_file()
+        and ((entry / "sound.json").is_file() or (entry / "bank.bin").is_file())
     }
 
 
@@ -350,7 +393,7 @@ def _default_mod_streams(public_dir):
     streams = public_dir / "audio/streams"
     if not streams.is_dir():
         return set()
-    return {entry.stem for entry in streams.glob("*.bin")}
+    return {entry.stem for entry in streams.iterdir() if entry.suffix in (".bin", ".json")}
 
 
 def _prepare_audio_subset(
@@ -535,6 +578,12 @@ def _prepare_audio_groups(
                     subs, strms = _diff_sound_archive(mod_path, alt_path, stream_names)
                     changed_subs |= subs
                     changed_streams |= strms
+            # The configurator archives also contain era music and map ambience.
+            # Only their voice streams follow this choice. Keep the changed
+            # sublevel objects paired with their segment lists (e.g. Mygeeto).
+            if vgid == "clone-voice-over":
+                changed_streams = {name for name in changed_streams
+                                   if name.lower().endswith("_vo") or "_vo_" in name.lower()}
             maps_for_vo = set(sound_affected_maps({}, base, changed_subs)) if changed_subs else set()
             vo_changed_maps |= maps_for_vo
             banks_for_vo = _banks_for_maps(base, maps_for_vo) & default_banks
@@ -593,10 +642,21 @@ def _prepare_audio_groups(
                         manifest_cache,
                         jobs,
                     )
-                extract_replaced_streams(overrides, base, out_dir)
+                written, _ = extract_replaced_streams(
+                    overrides, base, out_dir, only=changed_streams if vgid == "clone-voice-over" else None,
+                )
                 _drop_identical(out_dir, base)
+                # A backup can restore stock voices while keeping other parts
+                # of its archive modified. Pruned pairs still undo the default.
+                restored = (set(written) & default_streams) - _default_mod_streams(out_dir)
+                delta = {}
+                if restored:
+                    delta["omitPrepared"] = [f"audio/streams/{name}.{ext}"
+                                             for name in sorted(restored) for ext in ("bin", "json")]
                 if any(out_dir.rglob("*")):
-                    v_receipt[cid] = {"preparedOverlay": rel_sub}
+                    delta["preparedOverlay"] = rel_sub
+                if delta:
+                    v_receipt[cid] = delta
 
     if sfx_group is not None:
         sgid = sfx_group["id"]

@@ -94,6 +94,7 @@ pub struct Terrain {
     pub(super) reduced: Vec<u32>,
     /// In weight order, the image index and authored repeat distance in world units.
     pub layers: Vec<(usize, f32)>,
+    pub projection: bfe_render::static_world::TerrainProjection,
     pub detail: Option<usize>,
     /// The low-resolution image covering the entire height field.
     pub overview: Option<usize>,

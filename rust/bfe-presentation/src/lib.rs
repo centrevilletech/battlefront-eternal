@@ -108,8 +108,43 @@ pub struct Geometry {
     pub spark_length: Option<f64>,
     pub time_per_frame: Option<f64>,
     pub frame_size: Option<f64>,
+    pub frame_columns: Option<f64>,
+    pub frame_rows: Option<f64>,
+    #[serde(default)]
+    pub looping: bool,
+    pub sky_follow: Option<[f64; 2]>,
     pub total_frames: Option<f64>,
 }
+impl Geometry {
+    fn frame(&self, age: f64, seconds: f64) -> [f64; 4] {
+        let columns = v8math::round(self.frame_columns.or(self.frame_size).unwrap_or(1.)).max(1.);
+        let rows = v8math::round(self.frame_rows.unwrap_or(columns)).max(1.);
+        let total = v8math::round(self.total_frames.unwrap_or(1.)).max(1.);
+        let frame = (age / seconds).floor();
+        let index = if self.looping { frame % total } else { frame.min(total - 1.) };
+        [index % columns / columns, (index / columns).floor() / rows, 1. / columns, 1. / rows]
+    }
+}
+
+#[test]
+fn particle_frames_walk_the_sheet_in_rows_and_hold_or_loop() {
+    let mut g: Geometry = serde_json::from_str(
+        r#"{"type":"animated","blend":"additive","frameSize":32,"frameColumns":4,"frameRows":4,"totalFrames":16}"#
+    ).unwrap();
+    for i in 0..16 {
+        assert_eq!(g.frame((i as f64 + 0.5) * 0.05, 0.05), [(i % 4) as f64 / 4., (i / 4) as f64 / 4., 0.25, 0.25]);
+    }
+    assert_eq!(g.frame(1., 0.05), [0.75, 0.75, 0.25, 0.25]);
+    g.frame_rows = Some(2.);
+    g.total_frames = Some(8.);
+    g.looping = true;
+    assert_eq!(g.frame(13.5, 1.), [0.25, 0.5, 0.25, 0.5]);
+    g.frame_columns = None;
+    g.frame_rows = None;
+    g.frame_size = Some(4.);
+    assert_eq!(g.frame(5.5, 1.), [0.25, 0.25, 0.25, 0.25]);
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
@@ -646,12 +681,16 @@ impl Presentation {
                     } else {
                         1.0
                     };
-                    let count = v8math::round(
+                    let requested = v8math::round(
                         effect
                             .random
                             .range(self.content.definitions[em.definition].burst_count),
-                    )
-                    .min(128.0) as i32;
+                    );
+                    let count = requested.min(128.) as i32;
+                    if requested > 128. {
+                        let allowed = if em.limit < 0. { requested } else { requested.min(em.limit - f64::from(em.emitted)) };
+                        self.refused_particles += (allowed - 128.).max(0.);
+                    }
                     for _ in 0..count {
                         if !em.emitting() {
                             break;
@@ -951,15 +990,7 @@ impl Presentation {
                 shape = 2.0;
                 rotation = 0.0;
             } else if g.r#type == "animated" && g.time_per_frame.unwrap_or(0.0) > 0.0 {
-                let cells = v8math::round(g.frame_size.unwrap_or(1.0)).max(1.0);
-                let total = v8math::round(g.total_frames.unwrap_or(1.0)).max(1.0);
-                let index = (age / g.time_per_frame.unwrap()).floor().min(total - 1.0);
-                frame = [
-                    index % cells / cells,
-                    (index / cells).floor() / cells,
-                    1.0 / cells,
-                    1.0 / cells,
-                ];
+                frame = g.frame(age, g.time_per_frame.unwrap());
             }
         }
         if !analytic && g.r#type == "geometry" {

@@ -337,7 +337,7 @@ pub struct HostOptions {
     pub spawn_wave: Option<u8>,
 }
 
-/// The Conquest, Space Assault and Hunt pages' values a host passes to its
+/// The Conquest, Capture the Flag, Space Assault and Hunt pages' values a host passes to its
 /// server; unset values keep the battle's own. Timers are minutes (0: off),
 /// reinforcements a percentage of the battle's own count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,6 +349,12 @@ pub struct ModeRules {
     pub conquest_timer: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conquest_reinforcements: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctf_ai_units: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctf_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctf_timer: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assault_ai_units: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -48,6 +48,12 @@ pub fn mode_rules(values: &match_pages::Values, mode: &str) -> ModeRules {
             reinforcement_percent: changed("conReinforcements"),
             ..ModeRules::default()
         },
+        "ctf" | "1flag" => ModeRules {
+            units_per_team: changed("ctfAiUnits"),
+            score_limit: changed("ctfScore"),
+            time_limit_minutes: changed("ctfTimer"),
+            ..ModeRules::default()
+        },
         "ass" => ModeRules { units_per_team: changed("assAiUnits"), score_limit: changed("assScore"), ..ModeRules::default() },
         "hunt" => ModeRules { time_limit_minutes: changed("huntTimer"), score_limit: changed("huntScore"), ..ModeRules::default() },
         _ => ModeRules::default(),
@@ -273,6 +279,15 @@ impl ShellApp {
             IaControl::Launch => {
                 if self.ia_entries.is_empty() {
                     self.ia_setup.error = Some("Add at least one map to the playlist.".into());
+                    self.sound_queue.push("shell_menu_error");
+                    return;
+                }
+                if self.data.later_playable.as_ref().is_some_and(|local| {
+                    self.ia_entries.iter().any(|entry| {
+                        entry.family == GameFamily::Swbf2 && entry.era.is_some() && !local.contains(&entry.format_prefixed())
+                    })
+                }) {
+                    self.ia_setup.error = Some("The playlist includes a battle unavailable for Instant Action.".into());
                     self.sound_queue.push("shell_menu_error");
                     return;
                 }

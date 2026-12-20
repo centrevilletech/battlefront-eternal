@@ -27,44 +27,47 @@ fn ground_sample(layer: texture_2d<f32>, uv: vec2f, dx: vec2f, dy: vec2f) -> vec
     return a * w.x + b * w.y + c * w.z;
 }
 
-// Gradients are shared across painted layers. A weight can vary within a
-// quad without making the mip selection of the other layers undefined.
-fn paint(layer: texture_2d<f32>, weight: f32, frequency: f32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
+// Project the world point and both derivatives into the same tile basis.
+// XY select the axes. ZW are the signed, scaled cosine and sine.
+fn terrain_uv(p: vec3f, tile: vec4f) -> vec2f {
+    let uv = vec2f(p[u32(tile.x)], p[u32(tile.y)]);
+    return uv * tile.z + vec2f(-uv.y, uv.x) * tile.w;
+}
+
+fn paint(layer: texture_2d<f32>, weight: f32, tile: vec4f, p: vec3f, dx: vec3f, dy: vec3f) -> vec4f {
     if weight <= .002 { return vec4f(0.); }
-    return weight * ground_sample(layer, uv * frequency, dx * frequency, dy * frequency);
+    return weight * ground_sample(layer, terrain_uv(p, tile), terrain_uv(dx, tile), terrain_uv(dy, tile));
 }
 
 fn terrain(v: Interpolated) -> vec4f {
-    let uv = v.world.xz;
     let depth = v.current.w; // -view.z for both desktop and headset projections.
     let bias = exp2(camera.sample_offset.z);
-    let du = dpdx(uv) * bias;
-    let dv = dpdy(uv) * bias;
+    let du = dpdx(v.world) * bias;
+    let dv = dpdy(v.world) * bias;
     let a = v.weights0;
     let b = v.weights1;
-    let f = surface.frequency0;
-    let g = surface.frequency1;
     let count = surface.flags.w;
     // Enhanced terrain softens distant painted repeats. Two-layer vertex
     // alpha materials and the fine detail texture retain their own gradients.
     let soften = 1. + surface.maps.y * camera.top.w * 23. * smoothstep(60., 220., depth);
     let dx = du * soften;
     let dy = dv * soften;
-    var sum = paint(albedo, a.x, f.x, uv, dx, dy);
-    if count > 1. { sum += paint(layer1, a.y, f.y, uv, dx, dy); }
-    if count > 2. { sum += paint(layer2, a.z, f.z, uv, dx, dy); }
-    if count > 3. { sum += paint(layer3, a.w, f.w, uv, dx, dy); }
-    if count > 4. { sum += paint(layer4, b.x, g.x, uv, dx, dy); }
-    if count > 5. { sum += paint(layer5, b.y, g.y, uv, dx, dy); }
-    if count > 6. { sum += paint(layer6, b.z, g.z, uv, dx, dy); }
-    if count > 7. { sum += paint(layer7, b.w, g.w, uv, dx, dy); }
+    var sum = paint(albedo, a.x, surface.tiles[0], v.world, dx, dy);
+    if count > 1. { sum += paint(layer1, a.y, surface.tiles[1], v.world, dx, dy); }
+    if count > 2. { sum += paint(layer2, a.z, surface.tiles[2], v.world, dx, dy); }
+    if count > 3. { sum += paint(layer3, a.w, surface.tiles[3], v.world, dx, dy); }
+    if count > 4. { sum += paint(layer4, b.x, surface.tiles[4], v.world, dx, dy); }
+    if count > 5. { sum += paint(layer5, b.y, surface.tiles[5], v.world, dx, dy); }
+    if count > 6. { sum += paint(layer6, b.z, surface.tiles[6], v.world, dx, dy); }
+    if count > 7. { sum += paint(layer7, b.w, surface.tiles[7], v.world, dx, dy); }
     let total = dot(a + b, vec4f(1.));
     if total < .004 && surface.raster.z == 0. {
-        return textureSampleGrad(albedo, repeat_sampler, uv * f.x, dx * f.x, dy * f.x);
+        let tile = surface.tiles[0];
+        return textureSampleGrad(albedo, repeat_sampler, terrain_uv(v.world, tile), terrain_uv(dx, tile), terrain_uv(dy, tile));
     }
     let base = sum / max(total, .004);
     if surface.maps.x > 0. && depth < 80. {
-        let detail = ground_sample(detail_map, uv * .5, du * .5, dv * .5);
+        let detail = ground_sample(detail_map, v.world.xz * .5, du.xz * .5, dv.xz * .5);
         let fade = smoothstep(30., 80., depth);
         return vec4f(base.rgb * mix(detail.rgb * 2., vec3f(1.), fade), base.a);
     }

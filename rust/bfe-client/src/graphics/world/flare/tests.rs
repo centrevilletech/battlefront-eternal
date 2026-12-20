@@ -78,6 +78,7 @@ fn the_split_counts_drawable_dome_parts_including_the_default_layer() {
             far: true,
             texture: None,
             bump: None,
+            detail: None,
             record: json!({"skyLayer": layer}),
         },
     };

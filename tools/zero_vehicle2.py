@@ -34,7 +34,7 @@ SECTION_MARKERS = {name.lower(): name for name in
 LABELS = {f"{fnv1a(k):08x}": k for k in POINTS | OFFSETS.keys() | SELECTORS |
           set(SECTION_MARKERS.values()) |
           {"NextAimer", "NextBarrel", "WeaponSection", "WeaponName", "GeometryName", "ChunkSection",
-           "CollisionGeometryName", "CollisionModel", "ChunkGeometryName"}}
+           "CollisionGeometryName", "CollisionModel", "ChunkGeometryName", "UseVCollForFlyers"}}
 
 
 def _props(obj):
@@ -290,7 +290,8 @@ def _mounts(sections, geometry, models, weapons):
     return {"points": points, "seats": list(seats.values()) or [_seat("BODY")], "unresolvedPoints": missing}
 
 
-def vehicle_pack(classes, catalog, rigs, shape_table, mesh_table, sources):
+def vehicle_pack(classes, catalog, rigs, shape_table, mesh_table, sources, render_models=None):
+    from extract_swbf2 import collision_rules
     selected = {}
     names = set()
     weapons = {}
@@ -326,15 +327,37 @@ def vehicle_pack(classes, catalog, rigs, shape_table, mesh_table, sources):
                      "primitives": [i for i, row in enumerate(geom["primitives"]) if row["name"].lower() == value.lower()],
                      "meshes": [i for i, row in enumerate(geom["meshes"]) if value.lower() in
                                 {"collisionmesh", (row["node"] or "").lower()}]})
+        # Apply the same per-category class rules as world objects. Keep
+        # removals on the class because several classes can share this mesh.
+        pieces = {p["name"].lower() for p in geom["primitives"]}
+        if geom["meshes"]:
+            pieces.add("collisionmesh")
+        cleared = collision_rules({"props": props}, pieces)
         cls = classes[name]
         entry = {"base": cls["engineBase"], "model": geometry, "collisionModel": collision,
                  "properties": cls["props"], "vehicleSections": sections, "collisionSelections": selectors,
                  **_mounts(sections, geometry, models, weapons)}
-        if (os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES")) and not fire_points_placed(entry):
-            # A mod's map can place a vehicle whose class only another army's archive holds, without
-            # the model the mission never loads: the game creates no such object (tools/zero_mod2.py).
-            print(f"vehicle {name}: left out, its model is not in the archives the missions read", flush=True)
-            continue
+        removed = {piece: bits for piece in sorted(pieces) if (bits := cleared(piece))}
+        if removed:
+            entry["collisionCleared"] = removed
+        if not fire_points_placed(entry) and (os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES")):
+            if not (models[geometry]["skeleton"] or geom["meshes"] or geom["primitives"]
+                    or (render_models or {}).get(geometry)):
+                print(f"vehicle {name}: left out, missing model {geometry}", flush=True)
+                continue
+            # Keep the unresolved records for diagnostics, but never pass
+            # unplaced points to the simulation as working muzzles.
+            for seat in entry["seats"]:
+                for weapon in seat["weapons"]:
+                    placed = []
+                    for i in weapon["firePoints"]:
+                        point = entry["points"][i]
+                        if point.get("matrix") is not None or point.get("offset") is not None:
+                            placed.append(i)
+                        else:
+                            print(f"vehicle {name} model {geometry} seat {seat['name']} weapon "
+                                  f"{weapon['class']}: unresolved {point['property']} {point['name']}", flush=True)
+                    weapon["firePoints"] = placed
         result[name] = entry
     return {"family": "swbf2", "version": 1, "classes": result, "models": models}
 

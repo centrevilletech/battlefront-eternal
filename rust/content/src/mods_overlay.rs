@@ -94,7 +94,71 @@ struct ResolvedLayerOptions {
 #[serde(rename_all = "camelCase")]
 struct OverlayReceipt {
     #[serde(default)]
-    overlay_files: Vec<String>,
+    overlay_files: Option<Vec<String>>,
+    #[serde(default)]
+    complete: Option<bool>,
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    option_files: Vec<String>,
+    #[serde(default)]
+    overlay_sizes: Option<Vec<Option<usize>>>,
+}
+
+/// Check the mod's own delta before any library files can hide a missing product.
+/// Older standalone roots without an installer record can still be walked.
+pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> {
+    let dir = family_dir(root, record.game);
+    let path = dir.join(MOD_RECEIPT);
+    let managed = record.installed_at.is_some();
+    if !managed && !path.exists() {
+        return Ok(());
+    }
+    if !dir.is_dir() {
+        return Err(format!("Missing prepared {} folder for {}.", record.game.as_str(), record.name));
+    }
+    let bytes = read_file(&path, MAX_MANIFEST_BYTES).map_err(|e| format!("Cannot read {} for {} ({e}).", path.display(), record.name))?;
+    let receipt: OverlayReceipt = serde_json::from_slice(&bytes).map_err(|e| format!("Damaged {} for {} ({e}).", path.display(), record.name))?;
+    if receipt.complete == Some(false)
+        || (managed && (receipt.complete != Some(true) || receipt.family.is_none()))
+        || receipt.family.as_deref().is_some_and(|game| game != record.game.as_str())
+        || (receipt.family.is_some() && receipt.overlay_files.is_none())
+    {
+        return Err(format!("Incomplete or incompatible preparation record for {}.", record.name));
+    }
+    let files = receipt.overlay_files.unwrap_or_default();
+    if receipt.overlay_sizes.as_ref().is_some_and(|sizes| sizes.len() != files.len()) {
+        return Err(format!("Incomplete file list for {}.", record.name));
+    }
+    for (index, rel) in files.iter().chain(&receipt.option_files).enumerate() {
+        let size = receipt.overlay_sizes.as_ref().and_then(|sizes| sizes.get(index)).copied().flatten();
+        if !is_safe_rel_path(rel) || !dir.join(rel).metadata().is_ok_and(|m| {
+            m.is_file() && size.is_none_or(|n| usize::try_from(m.len()) == Ok(n))
+        }) {
+            return Err(format!("Missing or damaged prepared file {rel} in {}.", record.name));
+        }
+    }
+    // Only installed records promise every choice. Loose presentation roots
+    // may have a file list without carrying the source mod's options.
+    if !managed {
+        return Ok(());
+    }
+    for option in record.options.iter().flat_map(|group| &group.choices) {
+        for sub in option.prepared_overlay.iter().chain(option.conditional_overlays.iter().filter_map(|c| c.prepared_overlay.as_ref())) {
+            if !is_safe_rel_path(sub) || !dir.join(sub).is_dir() {
+                return Err(format!("Missing prepared option {sub} in {}.", record.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Battle composition can fail independently of the prepared files. Report the
+// last failure to the local manager without rewriting an install being updated.
+static OVERLAY_ERRORS: std::sync::Mutex<BTreeMap<PathBuf, String>> = std::sync::Mutex::new(BTreeMap::new());
+
+pub fn overlay_error(root: &Path) -> Option<String> {
+    OVERLAY_ERRORS.lock().ok()?.get(root).cloned()
 }
 
 /// Each mod's entry of the [`COMPOSED_OPTIONS_FILE`] at `family_root` (a composed root's family
@@ -339,8 +403,19 @@ pub(crate) fn compose_root_held(
     if layers.is_empty() {
         return HeldRoot::unheld(base_root.to_path_buf());
     }
-    compose_root_checked(&mods_dir.join(OVERLAY_CACHE_DIR), true, base_root, family, map, layers)
-        .unwrap_or_else(|_| HeldRoot::unheld(base_root.to_path_buf()))
+    let result = compose_root_checked(&mods_dir.join(OVERLAY_CACHE_DIR), true, base_root, family, map, layers);
+    if let Ok(mut errors) = OVERLAY_ERRORS.lock() {
+        for layer in layers {
+            if let Err(error) = &result {
+                let message = format!("Could not apply {} on {map}. {error} Using the game library.", layer.record.name);
+                eprintln!("{message}");
+                errors.insert(layer.prepared_dir.clone(), message);
+            } else {
+                errors.remove(&layer.prepared_dir);
+            }
+        }
+    }
+    result.unwrap_or_else(|_| HeldRoot::unheld(base_root.to_path_buf()))
 }
 
 /// Hidden folder inside `mods/` holding overlays composed only to be measured
@@ -549,11 +624,6 @@ struct LayerPlan {
     /// Banks whose own sound the layer brings (`sound.json`, `bank.bin`: its own files and its
     /// options' extra overlays, less the banks an option restores to stock), lower case.
     banks: BTreeSet<String>,
-    /// Streams the layer replaces (`audio/streams/<name>.bin`), lower case.
-    streams: BTreeSet<String>,
-    /// For each bank the layer has its own Enhanced version of, the root holding it (the layer's own
-    /// folder or an option's extra overlay) and the bank's folder name there.
-    enhanced: BTreeMap<String, (PathBuf, String)>,
     /// Banks of the library whose index (`sound.json`) the layer made for missions it adds to the
     /// battle's map, with the library's samples: the index adds what it names to the composed one
     /// ([`merge_bank_index`]), and the bank's sound is not the layer's. Lower case.
@@ -598,8 +668,6 @@ fn build_overlay(
                     extra_overlays: Vec::new(),
                     options: resolved,
                     banks: BTreeSet::new(),
-                    streams: BTreeSet::new(),
-                    enhanced: BTreeMap::new(),
                     indexed_banks: BTreeSet::new(),
                 });
             }
@@ -626,12 +694,11 @@ fn build_overlay(
                 !matches_omission(&format!("audio/{bank}/"), &resolved.omit_prepared)
             });
         }
-        // A bank an option restores to stock plays the base's, its Enhanced sound too: the layer's
-        // own files of it (its bank, sound settings and Enhanced version) go.
+        // Drop the Classic bank. Keep its Enhanced manifest available to the
+        // streams this layer still owns, independently of the sample choice.
         if !resolved.restore_stock_banks.is_empty() {
             base_files.retain(|rel| {
-                enhanced_bank_of(rel)
-                    .or_else(|| classic_bank_of(rel))
+                classic_bank_of(rel)
                     .is_none_or(|bank| !resolved.restore_stock_banks.contains(&bank))
             });
             for bank in &resolved.restore_stock_banks {
@@ -646,7 +713,7 @@ fn build_overlay(
         for rel_sub in &resolved.extra_overlays {
             let sub_dir = overlay_family.join(rel_sub);
             if !sub_dir.is_dir() {
-                continue;
+                return Err(format!("Missing prepared option {rel_sub} in {}.", layer.record.name));
             }
             let extra_files = collect_extra_overlay_files(&sub_dir, layer.cosmetic_only)?;
             if !extra_files.is_empty() {
@@ -655,8 +722,8 @@ fn build_overlay(
             }
         }
         // A mod adding missions to a map of the library brings the index of the map's bank made
-        // for its missions alone (the tools leave the library's samples, bank.bin, to the
-        // library): the bank's sound stays the library's, or an earlier mod's, and the index adds
+        // for its missions alone. Current deltas keep the matching bank.bin beside the index.
+        // The bank's sound stays the library's, or an earlier mod's, and the index adds
         // what it names. A mod that replaces sound keeps its index whole.
         let mut indexed_banks = BTreeSet::new();
         if stock_map && offers_map && !layer.record.replaces.iter().any(|replaced| replaced.kind == ModKind::Sound) {
@@ -665,29 +732,17 @@ fn build_overlay(
                 let in_extra = extra_overlays.iter().any(|(_, files)| {
                     files.iter().any(|rel| rel.to_ascii_lowercase().starts_with(&format!("audio/{bank}/")))
                 });
-                if own("sound.json") && !own("bank.bin") && !in_extra && base_family.join("audio").join(bank).join("bank.bin").is_file() {
+                let samples = format!("audio/{bank}/bank.bin");
+                let stock = base_family.join(&samples);
+                if own("sound.json") && !in_extra && stock.is_file()
+                    && (!own("bank.bin") || same_bytes(&overlay_family.join(&samples), &stock))
+                {
                     indexed_banks.insert(bank.clone());
+                    base_files.retain(|rel| !rel.eq_ignore_ascii_case(&samples));
                 }
             }
             layer_banks.retain(|bank| !indexed_banks.contains(bank));
         }
-        let mut enhanced = BTreeMap::new();
-        let mut streams = BTreeSet::new();
-        for (root, files) in std::iter::once((&overlay_family, &base_files)).chain(extra_overlays.iter().map(|(root, files)| (root, files))) {
-            for rel in files {
-                if let Some(stream) = stream_of(rel) {
-                    streams.insert(stream);
-                }
-                let Some(bank) = enhanced_bank_of(rel) else { continue };
-                let mut parts = rel.split('/');
-                if let (Some(_), Some(_), Some(folder), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
-                    if file.eq_ignore_ascii_case("manifest.json") {
-                        enhanced.insert(bank, (root.clone(), folder.to_string()));
-                    }
-                }
-            }
-        }
-
         let rules_file = format!("{}/{}/rules.json", crate::mod_rules::SKINS_DIR, layer.record.id);
         let has_rules = base_files.contains(&rules_file);
         if !base_files.is_empty()
@@ -709,8 +764,6 @@ fn build_overlay(
                 extra_overlays,
                 options: resolved,
                 banks: layer_banks,
-                streams,
-                enhanced,
                 indexed_banks,
             });
         }
@@ -730,17 +783,57 @@ fn build_overlay(
     // sound, a stream the last layer's that has the stream; the library's where no layer has them.
     let mut bank_owner: BTreeMap<String, usize> = BTreeMap::new();
     let mut stream_owner: BTreeMap<String, usize> = BTreeMap::new();
-    for (index, plan) in plans.iter().enumerate() {
-        for bank in &plan.banks {
-            bank_owner.insert(bank.clone(), index);
+    // Treat each conditional overlay as a separate source. Its Classic
+    // bytes need not match the default files from the same mod.
+    let mut sources = Vec::<AudioSource>::new();
+    for plan in &plans {
+        let default = sources.len();
+        for (root, files) in std::iter::once((&plan.overlay_family, &plan.base_files))
+            .chain(plan.extra_overlays.iter().map(|(root, files)| (root, files)))
+        {
+            let index = sources.len();
+            let mut banks = BTreeSet::new();
+            add_banks_from_files(files, &mut banks);
+            let mut enhanced = BTreeMap::new();
+            for rel in files {
+                if let Some(stream) = stream_of(rel) {
+                    stream_owner.insert(stream, index);
+                }
+                if let Some((bank, folder)) = enhanced_manifest(rel) {
+                    enhanced.insert(bank, folder.to_string());
+                }
+            }
+            for bank in banks.intersection(&plan.banks) {
+                // A cross-choice bank can change just the voice definitions.
+                // Only reuse sample variants for the identical PCM and index.
+                let alternate = index != default && !enhanced.contains_key(bank);
+                if alternate && sources[default].enhanced.contains_key(bank)
+                    && same_samples(root, &plan.overlay_family, bank)
+                {
+                    bank_owner.insert(bank.clone(), default);
+                } else if alternate && same_samples(root, base_family, bank) {
+                    bank_owner.remove(bank);
+                } else {
+                    bank_owner.insert(bank.clone(), index);
+                }
+            }
+            sources.push(AudioSource { root, enhanced });
         }
-        for stream in &plan.streams {
-            stream_owner.insert(stream.clone(), index);
+    }
+    let mut shared = BTreeMap::new();
+    for (name, &index) in &stream_owner {
+        let path = sources[index].root.join("audio/streams").join(format!("{name}.json"));
+        if let Some(Value::Array(keys)) = read_object(&path).and_then(|mut o| o.remove("librarySegments")) {
+            let lines: BTreeSet<String> = keys.into_iter().filter_map(|v| v.as_str().map(String::from)).collect();
+            if !lines.is_empty() {
+                shared.insert(name.clone(), lines);
+            }
         }
     }
     let sound = Sound {
         base_family,
-        plans: &plans,
+        sources: &sources,
+        shared: &shared,
         bank_owner: &bank_owner,
         stream_owner: &stream_owner,
         library_folders: enhanced_folders(base_family),
@@ -751,13 +844,15 @@ fn build_overlay(
         .iter()
         .filter(|bank| !bank_owner.contains_key(*bank))
         .filter(|bank| {
-            sound.library_version(bank).is_none_or(|version| {
-                version.stream_names().iter().all(|stream| !stream_owner.contains_key(stream))
-            })
+            !sources.iter().any(|source| source.enhanced.contains_key(*bank))
+                && sound.library_version(bank).is_none_or(|version| {
+                    version.stream_names().iter().all(|stream| !stream_owner.contains_key(stream))
+                })
         })
         .cloned()
         .collect();
     link_base(base_family, &work_family, family, map, &library_enhanced, &stream_owner)?;
+    sound.link_shared_voices(&work_family)?;
 
     // On a map of the library the last layer making the map over plays its world: its manifests of
     // the map as they are, and the layers adding missions add theirs over them, before or after it.
@@ -910,7 +1005,7 @@ impl ApplyFiles<'_> {
             }
             let src = source_root.join(rel);
             if !src.is_file() {
-                continue;
+                return Err(format!("Missing prepared file {}.", src.display()));
             }
             let dest = self.work_family.join(rel);
             if self.stock_map && is_map_file(rel, self.map) {
@@ -1061,11 +1156,18 @@ impl ApplyFiles<'_> {
     }
 }
 
-/// The bank of a file under `audio/enhanced/<bank>/` (not the shared samples and streams), lower case.
-fn enhanced_bank_of(rel: &str) -> Option<String> {
-    let lower = rel.to_ascii_lowercase();
-    let (bank, _) = lower.strip_prefix("audio/enhanced/")?.split_once('/')?;
-    (bank != "samples" && bank != "streams").then(|| bank.to_string())
+/// Keep the bank's spelling on disk alongside its case-insensitive key.
+fn enhanced_manifest(rel: &str) -> Option<(String, &str)> {
+    let mut parts = rel.split('/');
+    if !parts.next()?.eq_ignore_ascii_case("audio") || !parts.next()?.eq_ignore_ascii_case("enhanced") {
+        return None;
+    }
+    let folder = parts.next()?;
+    if !parts.next()?.eq_ignore_ascii_case("manifest.json") || parts.next().is_some() {
+        return None;
+    }
+    let bank = folder.to_ascii_lowercase();
+    (bank != "samples" && bank != "streams").then_some((bank, folder))
 }
 
 /// The bank of a file under `audio/<bank>/` (its bank, sound settings and missions' sound
@@ -1115,13 +1217,16 @@ struct Version {
 
 impl Version {
     /// The file `rel` (relative to the bank's folder) this version plays: its own, else the library's.
-    fn file(&self, rel: &str) -> Option<PathBuf> {
+    fn file(&self, rel: &str, allow_library: bool) -> Option<PathBuf> {
         if !is_safe_rel_path(rel) {
             return None;
         }
         let own = self.folder.join(rel);
         if own.is_file() {
             return Some(own);
+        }
+        if !allow_library {
+            return None;
         }
         let library = self.library.as_ref()?.join(rel);
         library.is_file().then_some(library)
@@ -1149,6 +1254,21 @@ impl Version {
     }
 }
 
+fn same_samples(selected: &Path, other: &Path, bank: &str) -> bool {
+    let folder = format!("audio/{bank}");
+    let samples = |root: &Path| {
+        read_object(&root.join(&folder).join("sound.json"))?.remove("samples").filter(Value::is_object)
+    };
+    let Some(index) = samples(selected) else { return false };
+    index == samples(other).unwrap_or(Value::Null)
+        && same_bytes(&selected.join(&folder).join("bank.bin"), &other.join(&folder).join("bank.bin"))
+}
+
+struct AudioSource<'a> {
+    root: &'a Path,
+    enhanced: BTreeMap<String, String>,
+}
+
 /// Puts the Enhanced sound of a battle bank together item by item: each sample's version is the
 /// one of the layer whose bank plays (made from its sound when the mod was prepared,
 /// tools/zero_mod_sound.py; none when it has none: its samples play as they are), each stream's the
@@ -1158,13 +1278,39 @@ impl Version {
 /// another layer replaced.
 struct Sound<'a> {
     base_family: &'a Path,
-    plans: &'a [LayerPlan],
+    sources: &'a [AudioSource<'a>],
+    shared: &'a BTreeMap<String, BTreeSet<String>>,
     bank_owner: &'a BTreeMap<String, usize>,
     stream_owner: &'a BTreeMap<String, usize>,
     library_folders: BTreeMap<String, String>,
 }
 
 impl Sound<'_> {
+    // A changed stream may still contain unmodified lines. Expose only
+    // those translations, preserving the language pack's own byte offsets.
+    fn link_shared_voices(&self, work: &Path) -> Result<(), String> {
+        for (stream, shared) in self.shared {
+            for language in ["de", "fr"] {
+                let rel = format!("audio/voices/{language}/{stream}");
+                let Some(mut index) = read_object(&self.base_family.join(format!("{rel}.json"))) else { continue };
+                let Some(lines) = index.get_mut("segments").and_then(Value::as_object_mut) else { continue };
+                lines.retain(|id, _| shared.contains(id));
+                if lines.is_empty() {
+                    continue;
+                }
+                let bin = format!("{rel}.bin");
+                let path = work.join(&bin);
+                if fs::create_dir_all(work.join("audio/voices").join(language)).is_ok()
+                    && fs::hard_link(self.base_family.join(bin), &path).is_ok()
+                {
+                    let encoded = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
+                    write_new_file(&work.join(format!("{rel}.json")), &encoded)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn library_folder(&self, bank: &str) -> Option<PathBuf> {
         let name = self.library_folders.get(bank)?;
         Some(self.base_family.join("audio/enhanced").join(name))
@@ -1177,8 +1323,8 @@ impl Sound<'_> {
     }
 
     fn layer_version(&self, index: usize, bank: &str) -> Option<Version> {
-        let (root, name) = self.plans.get(index)?.enhanced.get(bank)?;
-        let folder = root.join("audio/enhanced").join(name);
+        let source = self.sources.get(index)?;
+        let folder = source.root.join("audio/enhanced").join(source.enhanced.get(bank)?);
         let manifest = read_object(&folder.join("manifest.json"))?;
         Some(Version { folder, library: self.library_folder(bank), manifest })
     }
@@ -1186,7 +1332,7 @@ impl Sound<'_> {
     /// The version of stream `lower` that layer `index` made: from its version of `bank`, else of
     /// another bank.
     fn layer_stream(&self, index: usize, bank: &str, lower: &str) -> Option<(Version, String, Value)> {
-        let banks = self.plans.get(index)?.enhanced.keys();
+        let banks = self.sources.get(index)?.enhanced.keys();
         std::iter::once(bank)
             .chain(banks.map(String::as_str).filter(|other| *other != bank))
             .filter_map(|other| self.layer_version(index, other))
@@ -1213,7 +1359,7 @@ impl Sound<'_> {
                 match entry.get("file").and_then(Value::as_str) {
                     Some(rel) => {
                         // A sample whose file is missing plays as it is.
-                        if let Some(path) = version.file(rel) {
+                        if let Some(path) = version.file(rel, true) {
                             links.insert(rel.to_string(), path);
                             samples.insert(sid.clone(), entry.clone());
                         }
@@ -1229,7 +1375,7 @@ impl Sound<'_> {
         for version in library.iter().chain(samples_from.iter()) {
             names.extend(version.stream_names());
         }
-        for index in 0..self.plans.len() {
+        for index in 0..self.sources.len() {
             if let Some(version) = self.layer_version(index, bank) {
                 names.extend(version.stream_names());
             }
@@ -1238,25 +1384,25 @@ impl Sound<'_> {
         for lower in &names {
             let chosen = match self.stream_owner.get(lower) {
                 Some(&index) => self.layer_stream(index, bank, lower),
-                None => samples_from
-                    .iter()
-                    .chain(library.iter())
-                    .find_map(|version| version.stream(lower).map(|(name, entry)| (version, name, entry)))
-                    .map(|(version, name, entry)| {
-                        (Version { folder: version.folder.clone(), library: version.library.clone(), manifest: Map::new() }, name, entry)
-                    }),
+                None => library.as_ref().and_then(|version| {
+                    let (name, entry) = version.stream(lower)?;
+                    Some((Version { folder: version.folder.clone(), library: None, manifest: Map::new() }, name, entry))
+                }),
             };
             // A stream replaced without an Enhanced version plays as that mod has it.
             let Some((version, name, mut entry)) = chosen else { continue };
             if let Some(segments) = entry.as_object_mut() {
                 let had = segments.len();
-                segments.retain(|_, segment| {
+                segments.retain(|key, segment| {
                     let Some(files) = segment.get("files").and_then(Value::as_object) else {
                         return true;
                     };
                     let mut found = Vec::new();
                     for rel in files.values().filter_map(Value::as_str) {
-                        match version.file(rel) {
+                        // A missing encode may only borrow the library file for
+                        // a byte- and layout-identical Classic recording.
+                        let shared = self.shared.get(lower).is_some_and(|set| set.contains(key));
+                        match version.file(rel, shared) {
                             Some(path) => found.push((rel.to_string(), path)),
                             None => return false,
                         }
@@ -1280,7 +1426,7 @@ impl Sound<'_> {
             .library_folders
             .get(bank)
             .cloned()
-            .or_else(|| self.bank_owner.get(bank).and_then(|&index| self.plans[index].enhanced.get(bank)).map(|(_, name)| name.clone()))
+            .or_else(|| self.bank_owner.get(bank).and_then(|&index| self.sources[index].enhanced.get(bank)).cloned())
             .unwrap_or_else(|| bank.to_string());
         let dest = work_family.join("audio/enhanced").join(folder);
         for (rel, path) in &links {
@@ -1570,7 +1716,7 @@ fn resolve_layer_options(layer: &OverlayLayer<'_>) -> ResolvedLayerOptions {
         .record
         .resolve_options(Some(&layer.selected_options), layer.allow_server_scope);
     for group in &layer.record.options {
-        if !ModRecord::option_group_active(group, &all_choices) {
+        if !group.valid_battle_scope() || !ModRecord::option_group_active(group, &all_choices) {
             continue;
         }
         let wanted = all_choices.get(&group.id).map(String::as_str);
@@ -1713,12 +1859,37 @@ fn file_stamp(path: &Path) -> String {
         return "-".to_string();
     };
     let len = meta.len();
-    let secs = meta
+    let nanos = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    format!("{len}:{secs}")
+        .map_or(0, |d| d.as_nanos());
+    format!("{len}:{nanos}")
+}
+
+/// An atomic replacement leaves an existing hard link on the old file. It
+/// also changes the containing directory, even if the receipt was untouched.
+/// Read directory metadata only, leaving other maps and optional audio alone.
+fn asset_directories(root: &Path, map: &str) -> String {
+    let mut pending = ["sides", "common", "firstperson", "audio", ".options"].map(|name| root.join(name)).to_vec();
+    if !map.is_empty() {
+        pending.push(root.join("maps").join(map));
+    }
+    let mut stamps = Vec::new();
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        stamps.push(format!("{}={}", dir.display(), file_stamp(&dir)));
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let path = entry.path();
+                if !path.ends_with("audio/enhanced") && !path.ends_with("audio/voices") {
+                    pending.push(path);
+                }
+            }
+        }
+    }
+    stamps.sort_unstable();
+    digest(&stamps.join("|"))
 }
 
 fn cache_key(
@@ -1738,7 +1909,8 @@ fn cache_key(
         file_stamp(&base_family.join("audio/voices").join(code).join("ready.json"))
     });
     let base_stamp = format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
+        asset_directories(base_family, map),
         voice_stamps.join("|"),
         file_stamp(&base_family.join(receipt_name)),
         file_stamp(&base_family.join(MOD_RECEIPT)),
@@ -1760,16 +1932,8 @@ fn cache_key(
         let hash = layer.record.prepared_hash.as_deref().unwrap_or("");
         let gen = layer.record.prepared_generation.unwrap_or(0);
         let overlay_family = family_dir(&layer.prepared_dir, family);
-        let stamp = if hash.is_empty() {
-            let base_rc = file_stamp(&overlay_family.join(MOD_RECEIPT));
-            if layer.record.options.is_empty() {
-                base_rc
-            } else {
-                format!("{base_rc}+{}", file_stamp(&overlay_family.join(MOD_OPTIONS_RECEIPT)))
-            }
-        } else {
-            hash.to_string()
-        };
+        let stamp = format!("{hash}+{}+{}+{}", file_stamp(&overlay_family.join(MOD_RECEIPT)),
+                            file_stamp(&overlay_family.join(MOD_OPTIONS_RECEIPT)), asset_directories(&overlay_family, map));
         let opts = resolve_layer_options(layer);
         // A copy under another id than the server's records the server's choices under the
         // server's id.
@@ -1841,8 +2005,8 @@ fn collect_layer_files(
         .unwrap_or_default();
 
     let mut files = Vec::new();
-    if !receipt.overlay_files.is_empty() {
-        for rel in receipt.overlay_files {
+    if let Some(listed) = receipt.overlay_files {
+        for rel in listed {
             if is_safe_rel_path(&rel) && !is_internal_meta_path(&rel) {
                 files.push(rel);
             }

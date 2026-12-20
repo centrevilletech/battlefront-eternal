@@ -14,7 +14,8 @@ pub(super) fn draw(
     f: f32,
     takeoff_key: &str,
     hero_keys: &[String; 2],
-    pad_hints: &[String],
+    hints: &[String],
+    change_unit: &str,
     memory: &mut Memory,
     style: &mut ReticleStyle,
 ) {
@@ -26,9 +27,9 @@ pub(super) fn draw(
         hurt(p, v, f, &mut memory.hurt);
         p.instrument(Instrument::TacticalMap, |p| tactical_map(p, v, f));
         if let Some(prompt) = v.enter_prompt {
-            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt));
+            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
         } else if let Some((slot, opacity)) = v.tooltip {
-            p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, pad_hints));
+            p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
         }
         leaving(p, v, f, &mut memory.leaving);
         return;
@@ -123,7 +124,7 @@ pub(super) fn draw(
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
         let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
         if let Some(prompt) = v.enter_prompt.filter(|_| !hinted) {
-            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt));
+            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
         }
     }
     scores(p, v, f, &mut memory.bleed);
@@ -138,7 +139,7 @@ pub(super) fn draw(
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
     if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
-        p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, pad_hints));
+        p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
     }
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
     p.instrument(Instrument::Flags, |p| flags(p, v, f, &mut memory.flag_marks));
@@ -327,8 +328,8 @@ fn hero_offer(p: &mut Painter<'_>, v: &BattleView<'_>, keys: &[String; 2]) {
         // Draw each line of the localized offer below the preceding line.
         // The controls follow the hero name.
         let pattern = Caption::Key(HERO_OFFER_KEY).resolve(p.catalog);
-        let step = p.surface.line_height(&w.font) * super::paint::TEXT_SCALE;
-        let pattern = with_keys(pattern, keys);
+        let step = p.line_height(&w.font);
+        let pattern = with_keys(pattern, keys, p.catalog);
         // The game's second line names both keys, longer than the HUD's usual bound on one label.
         let bound = std::mem::replace(&mut p.glyph_limit, OFFER_GLYPHS);
         for (row, line) in pattern.split('\n').enumerate() {
@@ -354,19 +355,19 @@ const OFFER_GLYPHS: usize = 96;
 /// Substitute the assigned Accept and Decline keys in order.
 /// The two bracketed fields may contain different bindings.
 /// All other text, including line breaks, comes from the supplied pattern.
-pub(super) fn with_keys(pattern: &str, keys: &[String; 2]) -> String {
-    let mut out = String::with_capacity(pattern.len() + 16);
-    let mut rest = pattern;
-    for key in keys {
-        let Some((head, after)) = rest.split_once('[') else { break };
-        let Some((_, tail)) = after.split_once(']') else { break };
-        out.push_str(head);
-        out.push('[');
-        out.push_str(if key.is_empty() { &after[..after.len() - tail.len() - 1] } else { key });
+pub(super) fn with_keys(pattern: &str, keys: &[String; 2], catalog: &bfe_render::hud_model2::catalog::Catalog) -> String {
+    let count = pattern.split('[').skip(1).filter(|field| field.contains(']')).take(2).count();
+    let mut out = super::tips::bind(pattern, &keys[..count]);
+    let mut separator = "\n";
+    for (i, key) in keys.iter().enumerate().skip(count).filter(|(_, key)| !key.is_empty()) {
+        let (name, fallback) = [("ifs.controls.accept", "Accept"), ("ifs.controls.decline", "Decline")][i];
+        out.push_str(separator);
+        out.push_str(catalog.localized(name).unwrap_or(fallback).trim());
+        out.push_str(" [");
+        out.push_str(key);
         out.push(']');
-        rest = tail;
+        separator = "  ";
     }
-    out.push_str(rest);
     out
 }
 
@@ -1658,14 +1659,20 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         let uv = point(c.map, f);
         let dx = (uv[0] - center[0]) * 2. / span[0];
         let dy = (uv[1] - center[1]) * 2. / span[1];
-        (dx.hypot(dy) * r <= r - 5.).then_some((c, r * dx, r * dy))
+        let scale = if c.icon_scale.is_finite() && c.icon_scale > 0. {
+            f64::from(c.icon_scale).clamp(0.25, 4.)
+        } else {
+            1.
+        };
+        let half = 5. * scale;
+        (dx.hypot(dy) * r <= r - half).then_some((c, r * dx, r * dy, half))
     });
-    for (c, dx, dy) in visible.take(128) {
+    for (c, dx, dy, half) in visible.take(128) {
         let [dx, dy] = rotate(dx, dy);
         let (u, w) = (x + dx, y + dy);
         let color = team_color(c.team == v.team);
         if p.art(c.icon) != 0 {
-            p.icon([u - 5., w - 5., 10., 10.], c.icon, color);
+            p.icon([u - half, w - half, 2. * half, 2. * half], c.icon, color);
         } else {
             p.solid([u - 2., w - 2., 4., 4.], color);
         }

@@ -101,52 +101,21 @@ pub struct Content {
     pub placed_items: Vec<PlacedItem>,
 }
 
-/// A 2005 craft's or ground vehicle's model as a rig (`sides/<side>/craftrigs.json`,
-/// presentation only: read by the presentation's loader, never by a battle's
-/// admission) and the takeoff clip its class plays on the rig's bones (a flyer's).
+/// The rig used to pose a 2005 craft or ground vehicle and, for flyers, to
+/// find the landing gear contact plane at the start of the takeoff clip.
 #[derive(Clone, Debug)]
 pub struct CraftRig {
     pub class: String,
     pub model: String,
     /// The model's bones, `[{name, parent, local}]`.
     pub bones: Value,
-    /// Its parts, each in the space of the bone it hangs from (the record's `bone`).
+    /// Rigid parts are bone-local. Parts with vertex joints are model-local.
     pub parts: Vec<crate::models::Part>,
     /// The class's `takeoff` clip on these bones, when its bank has one.
     pub takeoff: Option<crate::clips::Clip>,
 }
 
 impl CraftRig {
-    /// The bones' names, in their order.
-    pub fn bone_names(&self) -> Vec<&str> {
-        self.bones
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|bone| bone.get("name").and_then(Value::as_str).unwrap_or(""))
-            .collect()
-    }
-
-    /// Its parts grouped by the bone they hang from, in the bones' order, then
-    /// the parts hung from no bone it has (`None`); each group is drawn as one
-    /// model named by [`CraftRig::group_name`].
-    pub fn groups(&self) -> Vec<(Option<usize>, Vec<&crate::models::Part>)> {
-        let names = self.bone_names();
-        let mut groups: Vec<(Option<usize>, Vec<&crate::models::Part>)> =
-            (0..names.len()).map(|i| (Some(i), Vec::new())).collect();
-        let mut unboned = Vec::new();
-        for part in &self.parts {
-            let bone = part.record.get("bone").and_then(Value::as_str);
-            match bone.and_then(|b| names.iter().position(|n| n.eq_ignore_ascii_case(b))) {
-                Some(i) => groups[i].1.push(part),
-                None => unboned.push(part),
-            }
-        }
-        groups.push((None, unboned));
-        groups.retain(|(_, parts)| !parts.is_empty());
-        groups
-    }
-
     /// The model name all of a vehicle's parts are registered under, in their
     /// order, for the hull pipeline to draw them on its own rig.
     pub fn hull_name(model: &str) -> String {
@@ -164,13 +133,6 @@ impl CraftRig {
         }
     }
 
-    /// The model name a group's parts are registered and drawn under.
-    pub fn group_name(&self, bone: Option<usize>) -> String {
-        match bone {
-            Some(i) => format!("craftrig:{}:{i}", self.model),
-            None => format!("craftrig:{}:-", self.model),
-        }
-    }
 }
 
 /// The craft rigs of one 2005 side (`craftrigs.json` and its vertex and index
@@ -178,9 +140,8 @@ impl CraftRig {
 /// rig, with its `takeoff` clip from the side's banks bound to the rig's bones
 /// by CRC (a flyer's; a ground vehicle has none).
 pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: &[u8]) -> Result<Vec<CraftRig>, String> {
-    let mut out = Vec::new();
     let Some(units) = battle.sides.iter().find(|s| s.name == side).and_then(|s| s.units.as_object()) else {
-        return Ok(out);
+        return Ok(Vec::new());
     };
     let banks = battle
         .swbf2
@@ -188,6 +149,14 @@ pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: 
         .and_then(|s| s.side_anim_banks.iter().find(|(name, _, _)| name == side))
         .map(|(_, meta, bin)| floats(bin).map(|f| (meta, f)))
         .transpose()?;
+    decode_craft_rigs(units, side, rigs, buf, index, banks)
+}
+
+fn decode_craft_rigs(
+    units: &Object, side: &str, rigs: &Value, buf: &[u8], index: &[u8],
+    banks: Option<(&Value, Rc<[f32]>)>,
+) -> Result<Vec<CraftRig>, String> {
+    let mut out = Vec::new();
     let models = rigs.get("models").and_then(Value::as_object);
     let table: Vec<(Rc<str>, Value)> = models
         .into_iter()
@@ -211,40 +180,65 @@ pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: 
             continue;
         };
         let bones = rig.get("bones").cloned().unwrap_or(Value::Null);
-        let names: Vec<String> = bones
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|bone| bone.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        let bank = def
-            .get("properties")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|p| p.at(0).and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("AnimationName")))
-            .and_then(|p| p.at(1).and_then(Value::as_str).map(str::to_string));
-        let takeoff = match (bank, banks.as_ref()) {
-            (Some(bank), Some((meta, bank_floats))) => {
-                let names_of = HashMap::from([(crate::zero_hash::crc_hex("takeoff"), vec!["takeoff".to_string()])]);
-                load_clips_by_crc(meta, bank_floats, &[bank], &names, &names_of)?
-                    .0
-                    .list
-                    .into_iter()
-                    .find(|clip| clip.name == "takeoff")
-            }
-            _ => None,
-        };
+        let takeoff = craft_takeoff(def, &bones, banks.as_ref().map(|(meta, f)| (*meta, f)))?;
         out.push(CraftRig { class: class_name.to_string(), model, bones, parts: parts.as_ref().clone(), takeoff });
     }
     Ok(out)
 }
 
-/// The lowest point of each 2005 craft model of a side at its bind pose
-/// (`craftrigs.json` and its vertex buffer, eight floats a vertex, each part in
-/// the space of its bone), by lower-case model name. The 2005 game rests a
-/// parked flyer whose class gives no LandedHeight of its own with the bottom of
-/// its model's box on the deck: this is that bottom.
+/// Bind the takeoff clip on the supplied model bones, in the same order used by the renderer.
+pub fn craft_takeoff(
+    def: &Value,
+    bones: &Value,
+    banks: Option<(&Value, &Rc<[f32]>)>,
+) -> Result<Option<crate::clips::Clip>, String> {
+    let names: Vec<String> = bones
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|bone| bone.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let bank = def
+        .get("properties")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|p| p.at(0).and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("AnimationName")))
+        .and_then(|p| p.at(1).and_then(Value::as_str).map(str::to_string));
+    Ok(match (bank, banks) {
+        (Some(bank), Some((meta, bank_floats))) => {
+            let names_of = HashMap::from([(crate::zero_hash::crc_hex("takeoff"), vec!["takeoff".to_string()])]);
+            load_clips_by_crc(meta, bank_floats, &[bank], &names, &names_of)?
+                .0
+                .list
+                .into_iter()
+                .find(|clip| clip.name == "takeoff")
+        }
+        _ => None,
+    })
+}
+
+/// Preserve the bind floor for models without a takeoff clip. Two classes
+/// sharing a model can lower their gear by different amounts.
+pub(crate) fn parked_floors(
+    units: &Value, side: &str, rigs: &Value, buf: &[u8], index: &[u8], meta: &Value, bank: &[u8],
+) -> Result<Vec<(String, f64)>, String> {
+    let mut floors = craft_model_floors(rigs, buf)?;
+    let Some(units) = units.as_object() else { return Ok(floors) };
+    for craft in decode_craft_rigs(units, side, rigs, buf, index, Some((meta, floats(bank)?)))? {
+        let Some(clip) = craft.takeoff else { continue };
+        let model = rigs.get("models").and_then(|m| m.get(&craft.model)).ok_or("missing craft rig")?;
+        crate::derived::validate_rig(model)?;
+        let batches = crate::gear::vehicle_batches(model, &craft.parts);
+        if let Some(height) = crate::gear::parked_foot(model, &batches, &clip) {
+            floors.push((format!("{side}/{}", craft.class), -height));
+        }
+    }
+    Ok(floors)
+}
+
+/// The bind-pose fallback for models without a usable lift clip. Rigid
+/// vertices are joint-local and skinned vertices are already in model space.
 pub fn craft_model_floors(rigs: &Value, buf: &[u8]) -> Result<Vec<(String, f64)>, String> {
     let floats = f32s(buf).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -882,6 +876,25 @@ mod craft_rig_tests {
         assert!((floors[0].1 - -1.75).abs() < 1e-6, "{}", floors[0].1);
         // A part reaching past the buffer is an error, not a silent floor.
         assert!(craft_model_floors(&rigs, &buf[..64]).is_err());
+    }
+
+    #[test]
+    fn parked_contact_uses_the_lowered_piston_but_ignores_the_clip_root_lift() {
+        let rigs = crate::json::parse_bytes(br#"{"models":{"sled":{"bones":[
+            {"name":"dummy_root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"piston","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,-1,0,1]}],
+            "parts":[{"joints":[0,1,0],"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}]}}}"#).unwrap();
+        let units = crate::json::parse_bytes(br#"{"ship":{"base":"flyer","model":"sled",
+            "properties":[["AnimationName","gear"]]}}"#).unwrap();
+        let meta = crate::json::parse(&format!(r#"{{"banks":{{"gear":{{"clips":[{{"crc":"{}",
+            "tracks":[0,1],"frames":1,"offset":0}}]}}}}}}"#, crate::zero_hash::crc_hex("takeoff"))).unwrap();
+        let mut vertices = [0_f32; 24];
+        vertices[9] = -1.25;
+        let buf: Vec<_> = vertices.into_iter().flat_map(f32::to_le_bytes).collect();
+        let index: Vec<_> = [0_u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect();
+        let bank: Vec<_> = [0_f32,0.,0.,1.,0.,5.,0., 0.,0.,0.,1.,0.,-3.,0.].into_iter().flat_map(f32::to_le_bytes).collect();
+        let floors = parked_floors(&units, "side", &rigs, &buf, &index, &meta, &bank).unwrap();
+        assert_eq!(floors, [("sled".into(), -1.25), ("side/ship".into(), -3.25)]);
     }
 
     fn part(texture: &str) -> crate::models::Part {

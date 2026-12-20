@@ -131,7 +131,7 @@ fn texture(content: &mut BattleContent, textures: &[u32], name: &str) -> i32 {
 impl Fountains {
     /// None on a map without fountains.
     pub fn new(content: &mut BattleContent, bridge: &mut Bridge, textures: &[u32], gpu: &mut crate::resources::Resources, at: usize) -> Result<Option<Self>, String> {
-        if content.environment_basins.is_empty() || !content.environment_instances.iter().any(|i| i.effect.ends_with("/waterfountain")) {
+        if content.environment_basins.is_empty() || !content.environment_instances.iter().any(|i| super::steam::is_fountain(&i.effect)) {
             return Ok(None);
         }
         // FountainJets.sprayAtlas: the aerated water's normals, height and

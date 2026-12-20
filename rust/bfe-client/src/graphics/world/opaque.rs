@@ -145,6 +145,7 @@ mod tests {
         m.terrain = Some(Terrain {
             source: 0,
             reduced: vec![],
+            projection: Default::default(),
             layers: vec![(0, 1.)],
             detail: None,
             overview: None,

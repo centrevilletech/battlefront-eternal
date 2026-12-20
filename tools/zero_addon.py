@@ -55,7 +55,7 @@ def skipped():
 
 
 # A mod's add-on folders (separated by os.pathsep), the armies its missions read from them, and
-# the folder holding an army a mission reads from both the game and its add-on, as one archive.
+# the folder holding the archives under their per-add-on side names.
 MOD_ADDONS = "BFE_MOD_ADDONS"
 MOD_SIDES = "BFE_MOD_SIDES"
 MOD_SIDE_DIR = "BFE_MOD_SIDE_DIR"
@@ -251,7 +251,7 @@ def battle_world(name, game=GAME):
 
 
 def side_archive(side, game=GAME):
-    """A side's archive, SIDE/<side>.lvl: a joined or per-add-on side in BFE_MOD_SIDE_DIR,
+    """A side's archive, SIDE/<side>.lvl: a per-add-on side in BFE_MOD_SIDE_DIR,
     else the mod add-on's own army, else the game's, else an installed add-on's own army."""
     prof = zero_family.profile()
     joined = os.environ.get(MOD_SIDE_DIR, "").strip()

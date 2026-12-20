@@ -563,6 +563,12 @@ fn short_target(target: &str) -> String {
     last.strip_suffix(".lvl").unwrap_or(last).to_string()
 }
 
+pub(super) fn part_line(part: &bfe_desktop::mods::ModPart) -> String {
+    let version = part.version.as_deref().unwrap_or("unversioned");
+    let source = part.inside.as_ref().map(|archive| format!(" in {archive}")).unwrap_or_default();
+    format!("{}{} ({version})", part.file_name, source)
+}
+
 pub(super) fn replaces_line(replaces: &[bfe_desktop::mods::ModReplacement]) -> String {
     let mut by_kind: BTreeMap<ModKind, Vec<String>> = BTreeMap::new();
     for r in replaces {
@@ -1528,7 +1534,8 @@ impl ModsManager {
             }
         }
         if let Some(installed) = catalogue_entry.as_ref().and_then(|e| self.installed.iter().find(|m| m.record.id == e.id)) {
-            let line = match (&installed.record.package_version, inspection.release.clone()) {
+            let incomplete = inspection.warnings.iter().any(|warning| bfe_desktop::mods::is_failure(warning));
+            let line = match (&installed.record.package_version, inspection.release.clone().filter(|_| !incomplete)) {
                 (Some(old), Some(new)) if old != &new => format!("Replaces the installed release ({old}) with release {new}."),
                 _ => "Replaces the copy installed now.".to_string(),
             };
@@ -1540,7 +1547,10 @@ impl ModsManager {
         if !inspection.addon_dirs.is_empty() {
             let names: Vec<String> = inspection.addon_dirs.iter().map(|d| short_target(d.trim_end_matches('/')).to_uppercase()).collect();
             let n = names.len();
-            facts.push(fact("ADDS", format!("{n} add-on map{}: {}", if n == 1 { "" } else { "s" }, names.join(", "))));
+            facts.push(fact("ADDS", format!("{n} add-on folder{} ({})", if n == 1 { "" } else { "s" }, names.join(", "))));
+        }
+        for part in &inspection.parts {
+            facts.push(fact("PART", part_line(part)));
         }
         if !inspection.replaces.is_empty() {
             facts.push(fact("REPLACES", replaces_line(&inspection.replaces)));

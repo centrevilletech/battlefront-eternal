@@ -368,7 +368,7 @@ def extra_string_archives(replaces, interface_addon=None):
     return found
 
 
-def write_interface_scripts_config(interface_addon, public_dir):
+def write_interface_scripts_config(interface_addon, public_dir, options_spec=None):
     """Record battle-relevant defaults and companion assets from an interface add-on
     into `common/interface_scripts.json` so battles honor them without running menu scripts."""
     if interface_addon is None:
@@ -385,7 +385,21 @@ def write_interface_scripts_config(interface_addon, public_dir):
     has_tat_music_fix = bool(prem and child(prem, "TatMusicFix.lvl"))
     scripts_dir = child(addon, "scripts")
     has_ingame_controller = bool(scripts_dir and child(scripts_dir, "ingame_controller.lvl"))
-    if not (hud_variants or has_no_award_weapons or has_tat_music_fix or has_ingame_controller):
+    # The desktop reader already decoded load_save. A HUD or fix archive
+    # alone makes no declarations about the battle.
+    fields = {
+        "ai-heroes": "aiHero",
+        "hero-voice-over": "heroVo",
+        "custom-map-color": "customColor",
+        "award-effects": "awardEffects",
+        "award-weapons": "awardWeapons",
+    }
+    defaults = {
+        fields[group["id"]]: group["default"] == "on"
+        for group in (options_spec or {}).get("options", [])
+        if group.get("id") in fields and group.get("default") in ("on", "off")
+    }
+    if not (defaults or hud_variants or has_no_award_weapons or has_tat_music_fix or has_ingame_controller):
         return None
     wanted_hud = os.environ.get("BFE_INTERFACE_HUD", "").strip().lower().removesuffix(".lvl")
     active_hud = (
@@ -393,16 +407,9 @@ def write_interface_scripts_config(interface_addon, public_dir):
         else next((h for h in ("hud_16x09", "hud_16x10", "hud_04x03") if h in hud_variants),
                   hud_variants[0] if hud_variants else None)
     )
-    # Default battle settings for the companion interface script pack:
-    # AI heroes on, hero voice-overs on, award effects off, award weapons on.
     doc = {
         "version": 1,
-        "defaults": {
-            "aiHero": True,
-            "heroVo": True,
-            "awardEffects": False,
-            "awardWeapons": True,
-        },
+        "defaults": defaults,
         "hasIngameController": has_ingame_controller,
         "hasNoAwardWeapons": has_no_award_weapons,
         "hasTatMusicFix": has_tat_music_fix,
@@ -428,16 +435,13 @@ def _write_json(path, data):
     replace(temp, path)
 
 
-def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_addon=None, extra_archives=(), full_merge=False):
-    """Merge `Locl` string tables from extra top-level `.lvl` archives (and optional
-    add-on or companion localization archives) into `common/common.json` and (for 2005)
-    `common/hud/presentation.json` language tables. When `full_merge` is True (add-on
-    roots that are not merged by overlay), start from `base_dir/common/common.json`."""
-    first = family == SWBF2
+def extra_languages(replaces, interface_addon, extra_archives, *, first=True):
+    """Separate intentional patches from add-on cores, which can include an
+    entire inherited PC or controller table. Only new keys travel globally."""
     by_lang = {}
     used = []
-    sources = list(extra_string_archives(replaces, interface_addon=interface_addon)) + list(extra_archives)
-    for target, path in sources:
+    patches = extra_string_archives(replaces, interface_addon=interface_addon)
+    for index, (target, path) in enumerate([*patches, *extra_archives]):
         try:
             data = path.read_bytes()
         except OSError:
@@ -452,21 +456,56 @@ def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_add
             entries = locl_table(data, lang, first=first)
             if entries:
                 contributed = True
-                dest = by_lang.setdefault(lang, {})
+                overrides, additions = by_lang.setdefault(lang, ({}, {}))
                 for key, text in entries.items():
-                    dest[f"{key:08x}"] = text
+                    if not first or index < len(patches):
+                        overrides[key] = text
+                    elif text.strip():
+                        additions.setdefault(key, text)
         if contributed:
             used.append(target)
+    return by_lang, used
 
-    if not by_lang:
+
+def localized_table(table, extra):
+    """Merge one locale of hashed keys. Within an archive the PC wording wins."""
+    if not extra:
+        return table
+    overrides, additions = extra
+    return {**additions, **table, **overrides}
+
+
+def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_addon=None, extra_archives=(),
+                        full_merge=False, title_aliases=None, resolved=None):
+    """Apply the same language precedence to common strings and the HUD."""
+    by_lang, used = resolved if resolved is not None else extra_languages(
+        replaces, interface_addon, extra_archives, first=family == SWBF2)
+    aliases = [(f"{fnv1a('mapname.name.' + key):08x}", f"{fnv1a('mapname.name.' + source):08x}")
+               for key, source in (title_aliases or {}).items()]
+
+    def changes(extra, original):
+        overrides, additions = extra or ({}, {})
+        fresh = {f"{k:08x}": v for k, v in additions.items() if f"{k:08x}" not in original}
+        fresh.update({f"{k:08x}": v for k, v in overrides.items()})
+        for key, source in aliases:
+            title = fresh.get(source, original.get(source))
+            if key not in original and key not in fresh and isinstance(title, str) and title.strip():
+                fresh[key] = title
+        return fresh
+
+    if not by_lang and not aliases:
         return []
 
     base_common = _read_json(base_dir / "common/common.json") or {}
     pub_common_path = public_dir / "common/common.json"
     pub_common = _read_json(pub_common_path)
     active_lang = ((pub_common or base_common).get("language") or "english").lower()
-    active_extra = by_lang.get(active_lang) or by_lang.get("english")
-    if active_extra:
+    active_extra = by_lang.get(active_lang)
+    if family != SWBF2 and not active_extra:
+        active_extra = by_lang.get("english")
+    if active_extra or aliases:
+        existing = {**(base_common.get("strings") or {}), **((pub_common or {}).get("strings") or {})}
+        active_extra = changes(active_extra, existing)
         if pub_common is not None:
             strings = dict(pub_common.get("strings") or {})
             strings.update(active_extra)
@@ -478,7 +517,7 @@ def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_add
             strings.update(active_extra)
             merged_common["strings"] = strings
             _write_json(pub_common_path, merged_common)
-        else:
+        elif active_extra:
             _write_json(pub_common_path, {"strings": dict(active_extra)})
 
     if family == SWBF2:
@@ -487,6 +526,11 @@ def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_add
         base_pres = _read_json(base_dir / "common/hud/presentation.json") or {}
         if pub_pres is not None or base_pres:
             updated_langs = {}
+            if aliases:
+                by_lang = dict(by_lang)
+                for index in (pub_pres, base_pres):
+                    for lang in (index or {}).get("languages", {}):
+                        by_lang.setdefault(lang, ({}, {}))
             for lang, additions in sorted(by_lang.items()):
                 current = {}
                 pub_rel = (pub_pres or {}).get("languages", {}).get(lang)
@@ -499,7 +543,7 @@ def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_add
                     loaded = _read_json(base_dir / "common/hud" / base_rel)
                     if loaded is not None:
                         current = loaded
-                merged = {**current, **additions}
+                merged = {**current, **changes(additions, current)}
                 if merged == current and pub_rel is None:
                     continue
                 payload = json.dumps(merged, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -527,7 +571,7 @@ def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_add
     return used
 
 
-def extract_replaced_streams(replaces, base_dir, public_dir):
+def extract_replaced_streams(replaces, base_dir, public_dir, *, only=None):
     """Extract streams directly from replaced `sound/*.lvl` archives into
     `public_dir/audio/streams/` for any stream name present in the base library.
     Returns `(written_streams, sublevel_hashes)` across replaced sound archives."""
@@ -560,25 +604,10 @@ def extract_replaced_streams(replaces, base_dir, public_dir):
             name = hash_to_name.get(head.get("Name"))
             if not name or not stream.get("data"):
                 continue
-            start, end = stream["data"]
+            if only is not None and name not in only:
+                continue
             out_streams.mkdir(parents=True, exist_ok=True)
-            bin_path = out_streams / f"{name}.bin"
-            bin_tmp = out_streams / f"{name}.bin.tmp"
-            bin_tmp.write_bytes(memoryview(data)[start:end])
-            replace(bin_tmp, bin_path)
-            index = {
-                "name": name,
-                "format": head.get("Format"),
-                "channels": head.get("NumChannels", 1),
-                "substreams": head.get("NumSubstreams", 1),
-                "substreamInterleave": head.get("SubstreamInterleave", 0),
-                "segments": {
-                    zero_sound.hexname(s["id"]): [s["offset"], s["size"], s["frames"], s["rate"]]
-                    for s in stream.get("items", [])
-                    if "offset" in s
-                },
-            }
-            _write_json(out_streams / f"{name}.json", index)
+            zero_sound.write_stream(data, stream, out_streams, name)
             if name not in written:
                 written.append(name)
     return written, sublevels
@@ -964,7 +993,7 @@ def overlay_inventory(public_dir):
             continue
         files.append(rel)
         parts = rel.split("/")
-        if len(parts) == 3 and parts[0] == "audio" and parts[2] == "sound.json" and parts[1] not in ("streams", "enhanced"):
+        if len(parts) == 3 and parts[0] == "audio" and parts[2] in ("sound.json", "bank.bin") and parts[1] not in ("streams", "enhanced"):
             banks.add(parts[1])
     return files, sorted(banks)
 

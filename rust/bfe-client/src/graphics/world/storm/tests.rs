@@ -31,6 +31,7 @@ pub(super) fn layer(index: f64, blend: Blend) -> loader::Mesh {
             far: true,
             texture: None,
             bump: None,
+            detail: None,
             record: json!({"skyLayer": index}),
         },
     }

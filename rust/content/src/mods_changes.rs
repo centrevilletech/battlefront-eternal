@@ -47,6 +47,31 @@ pub struct ModChanges {
     /// class the library does not have.
     #[serde(default)]
     pub classes: BTreeMap<String, BTreeSet<String>>,
+    /// Resolved once for a loaded battle, never written to the shared root.
+    #[serde(skip)]
+    pub selected: Option<SelectedEffects>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedEffects {
+    file: String,
+    pictures: BTreeSet<String>,
+    groups: BTreeSet<String>,
+}
+
+fn uses_picture(group: &crate::Value, pictures: &BTreeSet<String>, models: &BTreeSet<String>) -> bool {
+    let changed = |v: Option<&crate::Value>| {
+        v.and_then(crate::Value::as_str).is_some_and(|s| pictures.contains(&s.to_ascii_lowercase()))
+    };
+    group.as_array().into_iter().flatten().any(|def| {
+        let geometry = def.get("geometry");
+        changed(geometry.and_then(|g| g.get("texture")))
+            || geometry.and_then(|g| g.get("model")).and_then(crate::Value::as_str)
+                .is_some_and(|name| models.contains(&name.to_ascii_lowercase()))
+            || changed(def.get("lightning").and_then(|v| v.get("Texture")))
+            || changed(def.get("shield").and_then(|v| v.get("Texture")))
+            || geometry.and_then(|g| g.get("emitters")).is_some_and(|nested| uses_picture(nested, pictures, models))
+    })
 }
 
 fn normal(rel: &str) -> String {
@@ -168,38 +193,90 @@ impl ModChanges {
         !self.files.is_empty() && self.entry(&format!("maps/{map}/map.json"), key, entry)
     }
 
-    /// Whether a mod changed the picture `name` (any folder's `<name>.png`, or a texture of that
-    /// name among a mission's effects).
+    /// Restrict look decisions to the loaded mission and the images that won the
+    /// side/common/map/effects lookup. A changed source image owns a group even
+    /// when the emitter referring to it (possibly a child) stayed the same.
+    pub fn select_effects(
+        &mut self,
+        directory: &str,
+        paths: &BTreeMap<String, String>,
+        pack: &crate::Value,
+    ) {
+        if self.files.is_empty() {
+            return;
+        }
+        let folder = format!("{}/", normal(directory));
+        let file = format!("{folder}effects.json");
+        let changed = |table: &str, name: &str| {
+            self.files.contains(&file) && self.changed_name(&file, table, name, true)
+        };
+        let pictures = paths.iter().filter_map(|(name, path)| {
+            let path = normal(path);
+            (self.files.contains(&path) || (path.starts_with(&folder) && changed("textures", name)))
+                .then(|| name.to_ascii_lowercase())
+        }).collect();
+        // A mesh particle uses the pack-local image table even when a side
+        // supplied another sprite with the same name.
+        let local: BTreeSet<_> = pack.get("textures").and_then(crate::Value::as_object)
+            .into_iter().flat_map(|o| o.entries()).filter_map(|(name, path)| {
+                let path = normal(path.as_str()?);
+                (self.files.contains(&format!("{folder}{path}")) || changed("textures", name))
+                    .then(|| name.to_ascii_lowercase())
+            }).collect();
+        let models = pack.get("models").and_then(crate::Value::as_object).into_iter().flat_map(|o| o.entries())
+            .filter(|(name, parts)| {
+                changed("models", name) || parts.as_array().into_iter().flatten().any(|part| {
+                    [part.get("texture"), part.get("bump"), part.get("material").and_then(|m| m.get("detail"))]
+                        .into_iter().flatten().filter_map(crate::Value::as_str)
+                        .any(|name| local.contains(&name.to_ascii_lowercase()))
+                })
+            })
+            .map(|(name, _)| format!("effects/{}", name.to_ascii_lowercase())).collect();
+        let groups = pack.get("effects").and_then(crate::Value::as_object).into_iter().flat_map(|o| o.entries())
+            .filter(|(name, group)| changed("effects", name) || uses_picture(group, &pictures, &models))
+            .map(|(name, _)| name.to_ascii_lowercase()).collect();
+        self.selected = Some(SelectedEffects { file, pictures, groups });
+    }
+
+    /// A selected picture in a battle or, outside a battle, any picture with this name.
     pub fn picture(&self, name: &str) -> bool {
         if self.files.is_empty() || name.is_empty() {
             return false;
+        }
+        if let Some(selected) = &self.selected {
+            return selected.pictures.contains(&name.to_ascii_lowercase());
         }
         let wanted = format!("/{}.png", name.to_ascii_lowercase());
         self.files.iter().any(|f| f.ends_with(&wanted)) || self.named("textures", name)
     }
 
-    /// Whether a mod changed the effect `name` (an `effects` entry of any mission's `effects.json`).
     pub fn effect(&self, name: &str) -> bool {
+        if let Some(selected) = &self.selected {
+            return selected.groups.contains(&name.to_ascii_lowercase());
+        }
         self.named("effects", name)
     }
 
-    /// Whether a mod changed `name` among the `kind` entries (`effects`, `textures`, `models`) of
-    /// any mission's `effects.json`.
-    pub fn named(&self, kind: &str, name: &str) -> bool {
-        if self.files.is_empty() {
-            return false;
+    fn changed_name(&self, file: &str, kind: &str, name: &str, selected: bool) -> bool {
+        match self.keys.get(file) {
+            // Unreadable files and pre-index records may own entries actually
+            // loaded from this pack. They cannot claim names in other packs.
+            None => selected,
+            Some(keys) => match keys.get(kind) {
+                None => false,
+                Some(None) => selected,
+                Some(Some(entries)) => entries.iter().any(|e| e.eq_ignore_ascii_case(name)),
+            },
         }
-        let name = name.to_ascii_lowercase();
-        self.files.iter().filter(|f| f.ends_with("/effects.json")).any(|f| {
-            match self.keys.get(f) {
-                None => true,
-                Some(keys) => match keys.get(kind) {
-                    None => false,
-                    Some(None) => true,
-                    Some(Some(entries)) => entries.iter().any(|e| e.eq_ignore_ascii_case(&name)),
-                },
-            }
-        })
+    }
+
+    /// Changed entries of a mission effect table. Unscoped callers can only
+    /// match known names, even if a file could not be compared.
+    pub fn named(&self, kind: &str, name: &str) -> bool {
+        if let Some(selected) = &self.selected {
+            return self.files.contains(&selected.file) && self.changed_name(&selected.file, kind, name, false);
+        }
+        self.files.iter().any(|file| file.ends_with("/effects.json") && self.changed_name(file, kind, name, false))
     }
 
     /// The record of `files` (relative to `root`) a mod wrote over the library at `base`: each
@@ -228,7 +305,7 @@ impl ModChanges {
                 }
             }
             if key.ends_with(".json") {
-                if let Some(keys) = json_changes(&root.join(rel), &base.join(rel)) {
+                if let Some(keys) = json_changes(&root.join(rel), &base.join(rel), key.ends_with("/effects.json")) {
                     if keys.is_empty() {
                         // The same entries as the library's: nothing a look depends on changed.
                         continue;
@@ -247,7 +324,8 @@ impl ModChanges {
     /// This record and `later` (a mod applied after): the union of what each changed. A file
     /// either changed as a whole stays changed as a whole.
     pub fn merge(&mut self, later: ModChanges) {
-        let ModChanges { files, mut keys, classes } = later;
+        self.selected = None;
+        let ModChanges { files, mut keys, classes, .. } = later;
         for (class, properties) in classes {
             self.classes.entry(class).or_default().extend(properties);
         }
@@ -434,18 +512,22 @@ fn class_difference(a: &Value, b: &Value) -> BTreeSet<String> {
     out
 }
 
-/// The changed entries of the JSON object at `mine` against `theirs`; None when either is not a
-/// readable JSON object (the file then counts as changed as a whole).
-fn json_changes(mine: &Path, theirs: &Path) -> Option<ChangedKeys> {
-    let a: Value = serde_json::from_slice(&read_file(mine, MAX_JSON_BYTES).ok()?).ok()?;
-    let b: Value = serde_json::from_slice(&read_file(theirs, MAX_JSON_BYTES).ok()?).ok()?;
-    let (Value::Object(a), Value::Object(b)) = (a, b) else {
-        return None;
+/// A new mission pack still has a finite set of entries. Compare its tables
+/// with empty tables when the library has no counterpart.
+fn json_changes(mine: &Path, theirs: &Path, effects: bool) -> Option<ChangedKeys> {
+    let a = read_object(mine)?;
+    let b = match read_object(theirs) {
+        Some(b) => b,
+        None if effects && !theirs.exists() => Default::default(),
+        None => return None,
     };
     let mut out = ChangedKeys::new();
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
         match (a.get(key), b.get(key)) {
             (Some(x), Some(y)) if x == y => {}
+            (Some(Value::Object(x)), None) | (None, Some(Value::Object(x))) if effects => {
+                out.insert(key.clone(), Some(x.keys().cloned().collect()));
+            }
             (Some(Value::Object(x)), Some(Value::Object(y))) => {
                 let entries: BTreeSet<String> = x
                     .keys()
@@ -574,6 +656,51 @@ mod tests {
         assert!(changes.class_look("ordc", "qq1_heavy_ord", &["LaserTexture"]), "and from that one");
         assert!(!changes.class_look("ordc", "qq1_heavy_ord", &["Damage"]), "a property the mod left as it was");
         assert!(changes.class_properties("ordc", "qq2_rocket_ord").is_none(), "a class made from another");
+        let _ = fs::remove_dir_all(base);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_battle_uses_its_own_pack_and_the_image_that_won_lookup() {
+        let base = temp("effects-base");
+        let root = temp("effects-root");
+        let a = "maps/bay/effects/a/effects.json";
+        let b = "maps/bay/effects/b/effects.json";
+        let added = "maps/bay/effects/new/effects.json";
+        let broken = "maps/bay/effects/broken/effects.json";
+        let pack = r#"{"effects":{"steam":[{"geometry":{"emitters":[{"geometry":{"texture":"Mist"}}]}}],"flash":[]}}"#;
+        put(&base, a, pack);
+        put(&base, b, pack);
+        put(&root, a, &pack.replace(r#""flash":[]"#, r#""flash":[{}]"#));
+        put(&root, b, &pack.replace("Mist", "other"));
+        put(&root, added, r#"{"effects":{"sparks":[]},"textures":{"spark":"textures/spark.png"}}"#);
+        put(&root, broken, "{");
+        let changes = ModChanges::compute(&root, &base, [
+            a, b, added, broken, "maps/bay/effects/b/textures/mist.png", "sides/west/textures/mist.png",
+        ]);
+        assert!(changes.effect("sparks") && changes.picture("spark"));
+        assert!(!changes.effect("bolt") && !changes.picture("lightglow") && !changes.class("wpnc", "other"));
+        let library = crate::json::parse(pack).unwrap();
+        let mut selected = changes.clone();
+        let scope = |selected: &mut ModChanges, pack: &str, source: &str| {
+            selected.select_effects(pack, &BTreeMap::from([("mist".into(), source.into())]), &library);
+        };
+        scope(&mut selected, "maps/bay/effects/a", "common/textures/mist.png");
+        assert!(selected.effect("FLASH"));
+        assert!(!selected.effect("steam") && !selected.picture("mist") && !selected.effect("sparks"));
+        scope(&mut selected, "maps/bay/effects/a", "sides/west/textures/mist.png");
+        assert!(selected.effect("steam") && selected.picture("MIST"));
+        scope(&mut selected, "maps/bay/effects/b", "common/textures/mist.png");
+        assert!(selected.effect("steam") && !selected.effect("flash"));
+        scope(&mut selected, "maps/bay/effects/broken", "common/textures/mist.png");
+        assert!(selected.effect("steam") && !selected.effect("bolt") && !selected.picture("mist"));
+        let mesh = crate::json::parse(r#"{
+          "textures":{"mist":"textures/mist.png"},
+          "models":{"ring":[{"material":{"detail":"Mist"}}]},
+          "effects":{"burst":[{"geometry":{"model":"effects/ring"}}]}
+        }"#).unwrap();
+        selected.select_effects("maps/bay/effects/b", &BTreeMap::new(), &mesh);
+        assert!(selected.effect("burst") && !selected.picture("mist"));
         let _ = fs::remove_dir_all(base);
         let _ = fs::remove_dir_all(root);
     }

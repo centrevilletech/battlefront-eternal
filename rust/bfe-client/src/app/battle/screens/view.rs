@@ -8,6 +8,7 @@ use crate::{
     },
 };
 use bfe_battle_ui::{battle2::*, spawn::view::MapProjection, ChatChannel, ChatMessage};
+use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_sim::wire::mission::NOTICE_TICKS;
 use smallvec::SmallVec;
 
@@ -265,6 +266,34 @@ pub(super) fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'
     events.sort_unstable_by_key(|e| (e.until_tick, matches!(e.message, Message::Chat { .. }), e.sequence));
 }
 
+/// A multi-seat vehicle gets one radar marker. Resolve the seat's exact lease
+/// so a retired vehicle slot cannot light up its replacement.
+fn friendly_vehicles(receiver: &Receiver, team: u8) -> impl Iterator<Item = &[f64; r::STRIDE]> {
+    let mut seats = SmallVec::<[(u32, u32); 16]>::new();
+    if team != 0 {
+        for row in receiver.active() {
+            if matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA)
+                && row[r::ID] != receiver.own.id && row[r::SEAT_PRESENT] != 0.
+                && row[r::TEAM] == f64::from(team) && row[r::DEAD] == 0.
+            {
+                seats.push((row[r::SEAT_VEHICLE_ID] as u32, row[r::SEAT_VEHICLE_GENERATION] as u32));
+            }
+        }
+        seats.sort_unstable();
+        seats.dedup();
+    }
+    seats.into_iter().filter_map(move |(id, generation)| {
+        if receiver.own.mount_kind == k::VEHICLE
+            && receiver.own.mount.is_some_and(|lease| lease.0 == id && lease.1 == generation)
+        {
+            return None;
+        }
+        receiver.record(k::VEHICLE, id.into(), generation.into()).filter(|row| {
+            row[r::TEAM] == f64::from(team) && row[r::DEAD] == 0. && row[r::HEALTH] > 0.
+        })
+    })
+}
+
 /// All references expire after the draw or input callback. Normal mission rosters fit inline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observed<R>(
@@ -373,14 +402,46 @@ pub(super) fn observed<R>(
     let contacts: SmallVec<[_; 64]> = observed
         .bodies
         .iter()
-        .filter(|b| !hide_map && b.alive && !b.human && b.team == team)
-        .map(|b| Contact {
-            post_number: None,
-            subject: subject(b),
-            team: b.team,
-            map: point(projection, b.before.position, b.now.position),
-            icon: "",
+        .filter(|b| !hide_map && team != 0 && b.alive && !b.human && b.team == team)
+        .filter_map(|b| {
+            let (id, life) = (b.life.slot, b.life.generation);
+            let unit = [k::SOLDIER, k::DROIDEKA].into_iter()
+                .find_map(|kind| receiver.record(kind, id.into(), life.into()));
+            // A passenger rides the hull's marker.
+            if unit.is_some_and(|row| row[r::SEAT_PRESENT] != 0.
+                && receiver.record(k::VEHICLE, row[r::SEAT_VEHICLE_ID], row[r::SEAT_VEHICLE_GENERATION]).is_some())
+            {
+                return None;
+            }
+            let class = unit.map(|row| row[r::CLASS_ID] as usize)
+                .or_else(|| {
+                    let player = hud.player_slot(id, life)?;
+                    Some(observed.roster.get(player)?.as_ref()?.class? as usize)
+                });
+            let (icon, icon_scale) = class.map_or(("", 1.), |class| hud.map_icon(class));
+            Some(Contact {
+                post_number: None,
+                subject: subject(b),
+                team: b.team,
+                map: point(projection, b.before.position, b.now.position),
+                icon,
+                icon_scale,
+            })
         })
+        .chain(friendly_vehicles(receiver, if hide_map { 0 } else { team }).map(|row| {
+            let id = row[r::ID] as u32;
+            let generation = row[r::GENERATION] as u32;
+            let (icon, icon_scale) = hud.map_icon(row[r::CLASS_ID] as usize);
+            let at = [row[r::POSITION] as f32, row[r::POSITION + 2] as f32];
+            Contact {
+                post_number: None,
+                subject: Subject { id, generation },
+                team,
+                map: point(projection, at, at),
+                icon,
+                icon_scale,
+            }
+        }))
         // The mission's command posts ride the same list, under their own icon name.
         .chain(
             hud.post_meta
@@ -390,6 +451,7 @@ pub(super) fn observed<R>(
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {
                         post_number: m.map_number,
+                        icon_scale: 1.,
                         subject: Subject { id: m.id as u32, generation: 0 },
                         team: m.team,
                         map: point(projection, at, at),
@@ -899,6 +961,35 @@ fn named_color(name: &str) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radar_shows_a_friendly_vehicle_once_for_its_current_passengers() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        for (id, team) in [(7, 1), (8, 2), (9, 1)] {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::VEHICLE.into();
+            row[r::ID] = id.into();
+            row[r::GENERATION] = 3.;
+            row[r::TEAM] = team.into();
+            row[r::HEALTH] = 100.;
+            receiver.insert_fact(k::VEHICLE, row);
+        }
+        for (id, vehicle, generation) in [(1, 7, 3), (2, 7, 3), (3, 8, 3), (4, 9, 2)] {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SOLDIER.into();
+            row[r::ID] = id.into();
+            row[r::TEAM] = 1.;
+            row[r::SEAT_PRESENT] = 1.;
+            row[r::SEAT_VEHICLE_ID] = vehicle.into();
+            row[r::SEAT_VEHICLE_GENERATION] = generation.into();
+            receiver.insert_fact(k::SOLDIER, row);
+        }
+        assert_eq!(friendly_vehicles(&receiver, 1).map(|row| row[r::ID]).collect::<Vec<_>>(), [7.]);
+        assert_eq!(friendly_vehicles(&receiver, 0).count(), 0);
+        receiver.own.mount_kind = k::VEHICLE;
+        receiver.own.mount = Some((7, 3, 0));
+        assert_eq!(friendly_vehicles(&receiver, 1).count(), 0);
+    }
 
     #[test]
     fn unlinked_local_score_keeps_its_team_without_a_body() {

@@ -13,6 +13,7 @@ use attachments::Attachment;
 
 struct Instance {
     source: usize,
+    sky: bool,
     group: usize,
     position: [f64; 3],
     turn: [f64; 4],
@@ -137,12 +138,14 @@ impl MapEffects {
             let position = [position.x, position.y, position.z];
             // The Enhanced steam and fountains draw in place of these effects: an effect an enabled mod
             // changed plays as the mod has it.
-            let own = content.mod_changes.effect(item.effect.rsplit('/').next().unwrap_or(&item.effect));
-            if own && (super::steam::is_steam(&item.effect) || item.effect.ends_with("/waterfountain")) {
+            let vent = super::steam::vent(&item.effect);
+            let own = content.mod_changes.effect(&item.effect)
+                || item.effect.strip_prefix("environment/").is_some_and(|name| content.mod_changes.effect(name));
+            if own && (vent.is_some() || super::steam::is_fountain(&item.effect)) {
                 super::mod_look("steam or fountain", &item.effect);
             }
-            let volume = (super::steam::is_steam(&item.effect) && !own).then(|| {
-                let pipe = item.effect.ends_with("/prop_steampipe");
+            let volume = vent.filter(|_| !own).map(|kind| {
+                let pipe = kind == super::steam::Vent::Pipe;
                 let mut direction = if pipe { three::Vector3::new(0., 0., 1.) } else { three::Vector3::new(0., 1., 0.) };
                 direction.apply_quaternion(&turn);
                 let big = !pipe && ["hp_steam_1", "hp_steam_5"].contains(&item.hardpoint.as_str());
@@ -153,8 +156,8 @@ impl MapEffects {
                     kind: pipe as u8 as f64,
                 }
             });
-            let fountain = (item.effect.ends_with("/waterfountain") && !own).then(|| {
-                let slot = content.environment_instances.iter().take_while(|other| !std::ptr::eq(*other, item)).filter(|other| other.effect.ends_with("/waterfountain")).count();
+            let fountain = (super::steam::is_fountain(&item.effect) && !own).then(|| {
+                let slot = content.environment_instances.iter().take_while(|other| !std::ptr::eq(*other, item)).filter(|other| super::steam::is_fountain(&other.effect)).count();
                 let (level, low) = super::fountains::levels(content, position);
                 super::fountains::Fountain { slot, position, level, low }
             });
@@ -162,6 +165,7 @@ impl MapEffects {
             jets += usize::from(fountain.is_some());
             instances.push(Instance {
                 source,
+                sky: item.sky,
                 fountain,
                 volume,
                 group,
@@ -328,7 +332,9 @@ impl MapEffects {
                 }
                 continue;
             }
-            let visible = sight.sees(i.position, i.center, 16., reach);
+            // A sky socket and all its particles remain dome-local until the
+            // view is known. Turning the camera must not reset its burst clock.
+            let visible = i.sky || sight.sees(i.position, i.center, 16., reach);
             self.visible += visible as usize;
             match (visible, i.handle) {
                 (true, None) => {

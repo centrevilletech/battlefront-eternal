@@ -176,8 +176,19 @@ pub struct PreparedBackdrop {
 
 impl PreparedBackdrop {
     pub fn read(input: impl Read, world: &str, language: Option<&str>) -> Result<Self, String> {
+        Self::read_mission(input, world, None, language)
+    }
+
+    /// A script may supply its own backdrop and captions. Keep the world's
+    /// clock independent of that choice, including its fixed duration override.
+    pub fn read_mission(
+        input: impl Read,
+        world: &str,
+        script: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<Self, String> {
         let bytes = manifest_bytes(input)?;
-        let mut catalog: Catalog =
+        let catalog: Catalog =
             serde_json::from_slice(&bytes).map_err(|e| format!("loading data: {e}"))?;
         let display = catalog.display;
         let colours = display.colours();
@@ -287,14 +298,22 @@ impl PreparedBackdrop {
             .position(|&matches| matches)
             .unwrap_or(6)
         });
-        let map = catalog.maps.remove(world).ok_or("unknown loading world")?;
-        let duration_ticks = duration_override_ticks(world).unwrap_or(map.duration_ticks);
+        let keys = [script, Some(world), Some("common")];
+        let map = keys.iter().flatten().find_map(|key| catalog.maps.get(*key))
+            .ok_or("unknown loading world")?;
+        let duration_ticks = duration_override_ticks(world)
+            .unwrap_or_else(|| catalog.maps.get(world).unwrap_or(map).duration_ticks);
+        let pictures = keys.iter().flatten()
+            .filter_map(|key| catalog.maps.get(*key))
+            .find(|entry| !entry.pictures.is_empty())
+            .map(|entry| entry.pictures.clone())
+            .unwrap_or_default();
         Ok(Self {
             duration: MapLoadTicks::new(duration_ticks).ok_or("invalid map duration")?,
             tip_ticks: MapLoadTicks::new(display.tip_ticks)
                 .ok_or("invalid tip interval")?
                 .0,
-            pictures: map.pictures,
+            pictures,
             fallback: display.fallback_picture,
             panel: display.tips_box.texture,
             border,
@@ -305,19 +324,20 @@ impl PreparedBackdrop {
             tips: locales
                 .iter_mut()
                 .find_map(|(_, locale)| {
-                    locale
-                        .tips
-                        .remove(&map.tips_prefix)
-                        .filter(|group| !group.is_empty())
+                    keys.iter().flatten().filter_map(|key| catalog.maps.get(*key))
+                        .find_map(|entry| locale.tips.remove(&entry.tips_prefix).filter(|group| !group.is_empty()))
                 })
                 .unwrap_or_default(),
             title: locales
                 .iter_mut()
-                .find_map(|(_, locale)| locale.titles.remove(world).filter(|s| !s.is_empty()))
+                .find_map(|(_, locale)| {
+                    [script, Some(world)].into_iter().flatten()
+                        .find_map(|key| locale.titles.remove(key).filter(|s| !s.trim().is_empty()))
+                })
                 .unwrap_or_else(|| world.to_ascii_uppercase()),
             label: locales
                 .iter_mut()
-                .find_map(|(_, locale)| locale.label.take().filter(|s| !s.is_empty()))
+                .find_map(|(_, locale)| locale.label.take().filter(|s| !s.trim().is_empty()))
                 .unwrap_or_else(|| "LOADING".into()),
             max_lines: display.max_tip_lines,
         })
@@ -372,6 +392,37 @@ pub(crate) fn valid_line_ends(text: &str, ends: &[usize]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn campaign_art_keeps_the_world_clock_and_localized_title_fallback() {
+        let book = json!({
+            "language": "english", "languages": {
+                "english": {"titles":{"bay":"Bay","bayc_c":"Chapter One"}, "tips":{}},
+                "french": {"titles":{"bay":"Baie","bayc_c":" "}, "label":"Attendre",
+                           "tips":{"notes":[{"text":"Ici","lineEnds":[3]}]}}
+            },
+            "maps": {
+                "bay":{"pictures":["load/bay.png"], "tipsPrefix":"notes", "durationTicks":190},
+                "bayc_c":{"pictures":["load/story.png"], "tipsPrefix":"story", "durationTicks":720},
+                "common":{"pictures":["load/other.png"], "tipsPrefix":"notes", "durationTicks":600}
+            },
+            "display": {"progressBar":{"numLeds":4, "ledWidth":11, "ledHeight":8, "ledSpacing":1,
+                "ledMinIntensity":[0.25]}, "tipsBox":{}, "tipTicks":70, "loadingTextBlinkRate":0, "maxTipLines":1}
+        }).to_string();
+        let read = |world, script, locale| {
+            PreparedBackdrop::read_mission(book.as_bytes(), world, script, Some(locale)).unwrap()
+        };
+        let fr = read("bay", Some("bayc_c"), "fr_FR");
+        assert_eq!(fr.pictures, ["load/story.png"]);
+        assert_eq!(fr.duration.get(), 190);
+        assert_eq!(fr.title, "Baie");
+        assert_eq!(fr.label, "Attendre");
+        assert_eq!(fr.tips[0].text, "Ici");
+        assert_eq!(read("bay", Some("bayc_c"), "en").title, "Chapter One");
+        assert_eq!(read("bay", Some("missing"), "en").pictures, ["load/bay.png"]);
+        assert_eq!(read("bay", None, "fr").duration.get(), 190);
+        assert_eq!(read("new", None, "fr").pictures, ["load/other.png"]);
+    }
 
     #[test]
     fn localized_fields_follow_requested_base_english_and_available_order() {

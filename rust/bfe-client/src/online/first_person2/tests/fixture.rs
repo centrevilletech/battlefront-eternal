@@ -173,6 +173,7 @@ pub(super) fn admitted() -> Views {
         })
         .collect();
     Views {
+        cockpits: Default::default(),
         anims: f.anims,
         banks: vec![f.bank],
         rigs: vec![rig],

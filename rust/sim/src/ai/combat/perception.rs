@@ -799,7 +799,15 @@ impl TargetTracker {
         } else {
             self.fresh = false;
         }
-        before != self.target(w)
+        let changed = before != self.target(w);
+        // The acquisition edge belongs to the authority. A retained target
+        // or a lost contact must not replay a class line each AI update.
+        if changed && self.fresh && w.uses_swbf2() {
+            if let Some(speaker) = unit {
+                w.emit_vo(speaker, "AcquiredTarget", "AcquiredTarget");
+            }
+        }
+        changed
     }
 
     /// `assignWeaponTarget(world)`: the remembered point

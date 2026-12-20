@@ -708,6 +708,7 @@ pub static PROGRAMS: &[WarmSpec] = &[
     WarmSpec { key:"effects/sky-stars", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"effects/sky-alpha-test-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"effects/sky-blended-scroll-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
+    WarmSpec { key:"effects/sky-animated-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"utility/line-plain-solid", family:3, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"utility/line-plain-solid-premultiplied", family:3, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"utility/line-plain-solid-cutout", family:3, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },

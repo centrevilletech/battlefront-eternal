@@ -216,6 +216,91 @@ fn a_weapon_medal_counts_only_enemy_kills_before_the_boards_freeze() {
 }
 
 #[test]
+fn battle_options_control_hero_candidates_and_medal_inventory_at_admission() {
+    use crate::abi::context::Context;
+    use crate::battle::rules::{awards::medal_arsenals, hero_award::{self, HeroSettings, HeroUnlock}};
+    use crate::gen::SpawnClass;
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+    use bfe_content::files::Files;
+    use serde_json::json;
+
+    let (mut files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    // Add a replacement for the arena rifle unlocked by a Frenzy medal.
+    let path = "sides/rep/units.json";
+    let mut side: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+    for class in side["units"].as_object_mut().unwrap().values_mut() {
+        let mut award = class["weapons"][0].clone();
+        award["class"] = json!("arena_prize");
+        award["MedalsTypeToUnlock"] = json!(1);
+        class["weapons"][0]["MedalsTypeToLock"] = json!(1);
+        class["weapons"].as_array_mut().unwrap().push(award);
+    }
+    files.insert(path, serde_json::to_vec(&side).unwrap());
+    let mut digests = Vec::new();
+    for (ai, weapons) in [(true, false), (false, true)] {
+        let toggle = |on| if on { "on" } else { "off" };
+        let choices = json!({"ai-heroes":toggle(ai), "award-weapons":toggle(weapons)});
+        let doc = json!({"order":["host","local"],"mods":{
+            "host":{"serverScope":true,"server":choices,"choices":choices},
+            "local":{"choices":{"ai-heroes":toggle(!ai),"award-weapons":toggle(!weapons)}}}});
+        files.insert("mod-options.json", serde_json::to_vec(&doc).unwrap());
+        let preferences = MissionPreferences {
+            heroes: Some(HeroSettings { unlock: HeroUnlock::Points(0), ..Default::default() }),
+            career: Some([64; MEDALS]), ..Default::default()
+        };
+        let check = |w: &mut Root| {
+            // Supply the synthetic arena's team with one award class. The regular
+            // hero page still governs class availability independent of bot eligibility.
+            let champion = w.sim.strings.intern_str("rep_champion");
+            w.sim.store.spawning.heroes = true;
+            let team = &mut w.sim.store.spawning.teams[1];
+            team.classes.push(SpawnClass { name: champion, hero: true, ..Default::default() });
+            let members = team.characters.clone();
+            for &r in &members {
+                w.sim.store.character.get_mut(r).unwrap().human = false;
+            }
+            hero_award::advance(w);
+            let has_hero = |w: &Root| members.iter().any(|&r| w.sim.store.character.get(r).unwrap().class_name == Some(champion));
+            assert_eq!(has_hero(w), ai);
+            if !ai {
+                let human = members[0];
+                w.sim.store.character.get_mut(human).unwrap().human = true;
+                hero_award::advance(w);
+                assert!(hero_award::offered_class(w, human).is_some(), "a human can still take the hero");
+            }
+            let (body, player) = spawn_soldier(w, 1., true);
+            let class = w.sim.store.unit.get(body).unwrap().class_def;
+            let defs = crate::combat::module::defs_ref(&w.combat);
+            let base = defs.loadout(class).to_vec();
+            let award = defs.awards(class).to_vec();
+            assert_eq!((base.len(), award.len()), (1, 1));
+            let combat = &mut w.sim.store.unit.get_mut(body).unwrap().combat;
+            crate::combat::weapons::arm_into(&base, &defs.weapons, true, &mut combat.weapons);
+            let r = rules(w);
+            for _ in 0..12 { r.credit_medal(player, 1, true, false, 0, false); }
+            r.refresh_medal_bonuses();
+            assert_ne!(tally(w, player).unwrap().bonus & 2, 0);
+            medal_arsenals(w);
+            assert_eq!(w.armed_weapon_defs(body), if weapons { award } else { base });
+        };
+        let mut world = Root::new();
+        let (_, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        check(&mut world);
+        digests.push(journal.resources.admission_digest.clone());
+        let mut local = doc;
+        local["mods"]["local"]["choices"] = json!({"hero-voice-over":"off", "custom-map-color":"on", "award-effects":"off"});
+        files.insert("mod-options.json", serde_json::to_vec(&local).unwrap());
+        let (_, other, _) = admit_developer_mission(&mut Root::new(), &files, &options, &selection, preferences).unwrap();
+        assert_eq!(other.resources.admission_digest, journal.resources.admission_digest);
+        let context = Context::new();
+        let conflicting = MissionPreferences { disable_award_weapons: Some(weapons), ..preferences };
+        context.world_network_mission_content(&files, &options, &selection, conflicting).unwrap();
+        context.owned(check).unwrap();
+    }
+    assert_ne!(digests[0], digests[1]);
+}
+
+#[test]
 fn a_network_battle_ignores_the_career_a_player_sends() {
     use crate::abi::context::Context;
     let career = Some([64; MEDALS]);

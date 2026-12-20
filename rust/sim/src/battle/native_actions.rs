@@ -12,6 +12,7 @@ use three::Vector3;
 /// readiness commands qualify their Character life. Unit spawning itself is a
 /// native factory operation and finishes before returning its reference.
 pub trait Lifecycle {
+    fn spawn_scripted(&mut self, w: &mut Root, who: Ref<Character>, point: [f64; 4], services: WorldServices<'_>) -> Option<Ref<Unit>>;
     fn spawn(&mut self, w:&mut Root, character:Ref<Character>, class:Option<StrId>, post:SpawnPost, at:[f64;3], yaw:Option<f64>, services:WorldServices<'_>) -> Option<Ref<Unit>>;
     fn request_objective(&mut self, w:&mut Root, character:Ref<Character>, services:WorldServices<'_>);
     fn republish(&mut self, w:&mut Root, character:Ref<Character>, services:WorldServices<'_>);
@@ -189,26 +190,46 @@ impl<F:Lifecycle,H:HumanDriver> super::stats::TextWorld for Actions<'_, '_, F,H>
 
 impl<F:Lifecycle,H:HumanDriver> super::spawning::RandomWorld for Actions<'_, '_, F,H> { fn random_next(&mut self, stream:u32)->f64 { f3::random_next_in(&mut self.w.units,stream) as f64 } }
 
-use super::rules::events::{ObjectHandle, ObjectProperty, ObjectState, RuleError, RuleResult};
+use super::rules::events::{FlyerCommand, FlyerTarget, ObjectHandle, ObjectProperty, ObjectState, RuleError, RuleResult};
 use super::rules::objects::ObjectServices;
 
 impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
-    fn set_capture_region(&mut self, s: &mut Store, object: &ObjectHandle, name: &str) -> RuleResult<()> {
-        if self.current(s, object)? != *object { return Err(RuleError::StaleHandle); }
-        // A destructible post's name resolves to its building. Check its current life above
-        // before following the placement back to the post.
-        let reference = match object {
-            ObjectHandle::Post(SpawnPost::Post(r)) => *r,
+    fn spawn_scripted(&mut self, s: &mut Store, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
+        with_store_in(self.w, s, |w| self.lifecycle.spawn_scripted(w, who, point, self.services.reborrow()))
+            .map(|_| ()).ok_or(RuleError::NotAvailable)
+    }
+    fn pilot_craft(&self, s: &Store, who: Ref<Character>) -> Option<(u32, u32, bool)> {
+        let (slot, f) = self.w.space()?.fighters.iter().enumerate().find(|(_, f)| {
+            f.alive && f.pilot.and_then(|p| s.owner_snapshot.get(p.owner)).and_then(|o| o.character) == Some(who)
+        })?;
+        Some((slot as u32, f.generation, f.state == crate::space::flight::SpaceFlightState::Landed))
+    }
+    fn craft_class(&self, slot: u32, generation: u32) -> Option<&str> {
+        let space = self.w.space()?;
+        let craft = space.fighters.get(slot as usize).filter(|f| f.generation == generation && f.alive)?;
+        Some(&space.profiles.get(craft.profile_index)?.class_name)
+    }
+    fn command_flyer(&mut self, target: FlyerTarget<'_>, command: FlyerCommand) -> RuleResult<()> {
+        self.w.space_mut().ok_or(RuleError::NotAvailable)?.command_flyer(target, command)
+    }
+    fn command_post(&self, s: &Store, object: &ObjectHandle) -> Option<Ref<Post>> {
+        // A destructible post's name resolves to its physical building.
+        match object {
+            ObjectHandle::Post(SpawnPost::Post(r)) => Some(*r),
             ObjectHandle::Prop(handle) => s.command_posts.posts.iter().copied().find(|&r| {
                 s.post.get(r).and_then(|p| p.building)
                     .and_then(|b| crate::units::f3_props::building_owner(&self.w.units, s, b))
                     .is_some_and(|owner| owner.kind == handle.kind && owner.slot == handle.slot && owner.generation == handle.generation)
-            }).ok_or(RuleError::NotAvailable)?,
-            _ => return Err(RuleError::NotAvailable),
-        };
+            }),
+            _ => None,
+        }
+    }
+    fn set_capture_region(&mut self, s: &mut Store, object: &ObjectHandle, name: &str) -> RuleResult<()> {
+        if self.current(s, object)? != *object { return Err(RuleError::StaleHandle); }
+        let reference = self.command_post(s, object).ok_or(RuleError::NotAvailable)?;
         let map = self.w.fleet.map.as_ref().ok_or(RuleError::NotAvailable)?;
         let capture = match map.named.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
             Some((_, built)) => Some(super::regions::from_content(built)),

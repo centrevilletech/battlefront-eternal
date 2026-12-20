@@ -199,6 +199,8 @@ pub(crate) struct Hull {
     pub state: SpaceFlightState,
     pub weapon_count: u8,
     pub weapons: [HullWeapon; bfe_sim::space::flight::MAX_FIGHTER_WEAPONS],
+    /// Authoritative world aim for occupied turret seats in a local world.
+    pub gunner_aims: [Option<[f64; 3]>; 5],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -732,6 +734,7 @@ impl Frame {
                 state: f.state,
                 weapon_count: weapon_count as u8,
                 weapons,
+                gunner_aims: std::array::from_fn(|seat| f.gunners[seat].and(f.gunner_inputs[seat].aim)),
             });
         }
     }

@@ -1,4 +1,5 @@
 """Concurrent battles publish shared enhancement metadata atomically."""
+import hashlib
 import json
 import os
 import struct
@@ -119,6 +120,8 @@ class AudioCacheTest(unittest.TestCase):
                     finally:
                         watchdog.cancel()
                         service.kill()
+                        service.stdout.close()
+                        service.wait()
                     self.assertEqual(ends, [('yarn', True), ('spindle', True)])
                     # The log says the service is up, its workers too, and each battle it takes and what it cost.
                     for start in ('Enhanced sound service up: 2 workers within', 'Enhanced sound: first worker ready after', 'Enhanced sound: workers ready after',
@@ -148,9 +151,16 @@ class AudioCacheTest(unittest.TestCase):
             samples.mkdir()
             flac = samples / '0x1234.flac'
             flac.write_bytes(b'fLaC')
-            write_record(samples / '0x1234.json', 'weapon', False, {'file': 'samples/0x1234.flac', 'rate': 48000})
-            self.assertEqual(cached_sample('0x1234', 'weapon', False)['file'], 'samples/0x1234.flac')
-            self.assertIsNone(cached_sample('0x1234', 'weapon', True), 'other settings')
+            report = {'file': 'samples/0x1234.flac', 'rate': 48000, 'source_frames': 128}
+            write_record(samples / '0x1234.json', 'weapon', False, report,
+                         flacSha256=hashlib.sha256(flac.read_bytes()).hexdigest())
+            for family in ('swbf1', 'swbf2'):
+                with mock.patch.dict(os.environ, BFE_FAMILY=family):
+                    self.assertEqual(cached_sample('0x1234', 'weapon', False), report)
+                    self.assertIsNone(cached_sample('0x1234', 'weapon', True), 'other settings')
+            with mock.patch.dict(os.environ, BFE_FAMILY='swbf2'):
+                flac.write_bytes(b'changed')
+                self.assertIsNone(cached_sample('0x1234', 'weapon', False), 'different recording')
             flac.unlink()
             self.assertIsNone(cached_sample('0x1234', 'weapon', False), 'its file is gone')
 
@@ -159,8 +169,16 @@ class AudioCacheTest(unittest.TestCase):
             base = Path(directory) / 'streams' / 'bes1'
             base.mkdir(parents=True)
             (base / '0xdd.opus').write_bytes(b'OggS')
-            write_record(base / '0xdd.json', 'music', True, {'files': {'stereo': 'streams/bes1/0xdd.opus'}})
-            self.assertEqual(cached_segment('bes1', '0xdd', 'music', True)['files'], {'stereo': 'streams/bes1/0xdd.opus'})
+            record = base / '0xdd.json'
+            report = {'files': {'stereo': 'streams/bes1/0xdd.opus'}}
+            write_record(record, 'music', True, report)
+            with mock.patch.dict(os.environ, BFE_FAMILY='swbf1'):
+                self.assertEqual(cached_segment('bes1', '0xdd', 'music', True), report)
+            with mock.patch.dict(os.environ, BFE_FAMILY='swbf2'):
+                self.assertIsNone(cached_segment('bes1', '0xdd', 'music', True), 'missing source frame count')
+                report['source_frames'] = 128
+                write_record(record, 'music', True, report)
+                self.assertEqual(cached_segment('bes1', '0xdd', 'music', True), report)
 
     def test_refused_replace_of_a_current_record(self):
         # Windows refuses the rename while another battle holds the record open.

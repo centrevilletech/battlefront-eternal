@@ -1,13 +1,14 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 
-export struct ListEntry { cells: [string], badge: string, disabled: bool }
+export struct ListEntry { cells: [string], badge: string, disabled: bool, label-color: color }
 // A row retains column weights, end alignment and badges. Selection and
 // keyboard focus remain separate, matching ListView's selected/focused CSS.
 export component PageListRow inherits Interaction {
     in property <[string]> cells;
     in property <[float]> columns;
     in property <string> badge;
+    in property <color> label-color: transparent;
     in property <bool> selected-row: false;
     in property <bool> end-aligned: false;
     in property <bool> uppercase: true;
@@ -56,7 +57,8 @@ export component PageListRow inherits Interaction {
                 font-size: Theme.list-font-size;
                 font-weight: 700;
                 letter-spacing: (root.uppercase ? 0.08 : 0.04) * self.font-size;
-                color: root.row-ink;
+                color: index == 0 && root.label-color != transparent
+                    ? (root.selected-row ? #c80000 : root.label-color) : root.row-ink;
                 vertical-alignment: center;
                 horizontal-alignment: root.end-aligned && index == root.cells.length - 1 ? right : left;
                 overflow: elide;
@@ -172,6 +174,7 @@ export component PageList inherits FocusScope {
                 cells: entry.cells;
                 columns: root.columns;
                 badge: entry.badge;
+                label-color: entry.label-color;
                 disabled: entry.disabled || root.disabled;
                 selected-row: index == root.selected-index;
                 visual-state: self.disabled ? ControlState.disabled : (root.model-focus ? root.list-focused : (root.has-focus || root.list-focused)) && self.selected-row ? ControlState.focused

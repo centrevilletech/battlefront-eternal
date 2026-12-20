@@ -363,3 +363,64 @@ fn the_actor_fade_does_not_shorten_with_the_scenery() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn armor_reflections_follow_all_six_eye_directions_and_diffuse_gloss() {
+    use bfe_render::shader as s;
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let colors = [
+        [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255],
+        [0, 255, 255, 255], [255, 0, 255, 255], [255, 255, 0, 255],
+    ];
+    let mut world = World::new(Map {
+        textures: vec![
+            Image::rgba(1, 1, vec![0, 0, 0, 128]),
+            Image::rgba(3, 2, colors.as_flattened().to_vec()),
+        ],
+        meshes: vec![actor_backdrop()],
+        ..Default::default()
+    });
+    let mut actors = Actors::default();
+    actors.enable(&[17, 29]);
+    let mut mesh = triangle(true);
+    mesh.buffers[0] = [-0.75f32, -0.75, 0., 0.75, -0.75, 0., 0., 0.75, 0.]
+        .into_iter().flat_map(f32::to_le_bytes).collect();
+    mesh.buffers[1] = [0f32, 0., 1.].repeat(3).into_iter().flat_map(f32::to_le_bytes).collect();
+    actors.admit(42, &mesh, crate::graphics::actors::Surface { highlights: true, ..Default::default() });
+    let mut rec = row(42);
+    rec[draw::REC_KIND] = 1.;
+    rec[draw::REC_TEXTURES] = 17.;
+    rec[draw::REC_BONES] = 2.;
+    rec[draw::REC_SPECULAR..][..4].copy_from_slice(&[232., 1., 1., 1.]);
+    let bones = [IDENTITY.map(|x| x as f32); 2];
+    let mut lights = [0.; s::LIGHT2_FLOATS];
+    lights[s::LIGHT2_META + 1] = 3.;
+    let mut view = View { values: input(&[])[..frame::LEN].try_into().unwrap() };
+    // A +Z normal reverses the X and Y components of the eye vector.
+    // No sunlight. The last draw must forget the previous reflection.
+    for (i, eye) in [
+        [-3., 0., 0.], [3., 0., 0.], [0., -3., 0.], [0., 3., 0.],
+        [0., 0., 3.], [0., 0., -3.], [0., 0., 3.], [0., 0., 3.],
+    ].into_iter().enumerate() {
+        rec[draw::REC_ENVIRONMENT] = if i == 7 { 0. } else { 29. + 2. };
+        rec[draw::REC_CONSTANT_GLOSS] = f64::from(i == 6);
+        view.values[frame::EYE..][..3].copy_from_slice(&eye);
+        world.set_sun(&view, 0, 0, None, Some(&lights));
+        actors.pose(&input(&[rec]), bones.as_flattened(), 0..1);
+        let scene = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+        pipeline.draw(&device, &queue, scene, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        let at = 4 * (32 * 64 + 32);
+        let actual = &pixels[at..at + 3];
+        let expected = match i {
+            6 => colors[4],
+            7 => [0; 4],
+            _ => colors[i].map(|v| if v == 0 { 0 } else { 128 }),
+        };
+        assert!(actual.iter().zip(expected).all(|(&v, e)| v.abs_diff(e) <= 1),
+            "eye {eye:?}, pass {i}: {actual:?} vs {expected:?}");
+    }
+}

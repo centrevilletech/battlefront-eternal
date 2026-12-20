@@ -26,7 +26,10 @@ impl AiAssets {
     /// ai.json remains present; its native parser decides whether it is valid.
     pub fn read(battle: &Battle, files: &dyn Files) -> Result<Self, AdmitError> {
         let (navigation, navigation_bin) = if battle.family == bfe_content::GameFamily::Swbf2 {
-            let navigation = encode_swbf2_nav(battle)?;
+            let navigation = match &battle.swbf2 {
+                Some(data) => encode_swbf2_nav(&data.map_admission)?,
+                None => Vec::new(),
+            };
             let navigation_bin = if navigation.is_empty() {
                 Vec::new()
             } else {
@@ -62,19 +65,15 @@ impl AiAssets {
     }
 }
 
-fn encode_swbf2_nav(battle: &Battle) -> Result<Vec<u8>, AdmitError> {
-    let Some(swbf2) = battle.swbf2.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let adm = &swbf2.map_admission;
-    let map_data = &adm.map_data;
-    let opt_field = |key: &str| map_data.get(key).filter(|v| !v.is_null());
+fn encode_swbf2_nav(adm: &bfe_content::map::MapAdmission) -> Result<Vec<u8>, AdmitError> {
+    // Admission selects the active graph and its matching binary as a pair.
+    let opt_field = |key: &str| adm.world.get(key).filter(|v| !v.is_null());
     let plan = opt_field("plan");
     let groups = opt_field("planningGroups");
     let boundary_paths = opt_field("boundaryPaths");
     let mut out = Vec::with_capacity(64 * 1024);
     out.extend_from_slice(br#"{"schema":2,"map":"#);
-    let _ = serde_json::to_writer(&mut out, &battle.map);
+    let _ = serde_json::to_writer(&mut out, &adm.map);
     for (key, val) in [
         ("plan", plan),
         ("bounds", opt_field("bounds")),
@@ -88,7 +87,7 @@ fn encode_swbf2_nav(battle: &Battle) -> Result<Vec<u8>, AdmitError> {
             write_value_json(v, &mut out);
         }
     }
-    write_navigation_records(map_data, &adm.active_layers, &mut out)?;
+    write_navigation_records(&adm.map_data, &adm.active_layers, &mut out)?;
     out.extend_from_slice(br#","paths":["#);
     for (i, p) in adm.paths.iter().enumerate() {
         if i > 0 {
@@ -509,6 +508,34 @@ pub fn roster_rows_with_pads(
 mod navigation_records_tests {
     use super::*;
     use crate::ai::nav::swbf2::load_swbf2_nav;
+
+    #[test]
+    fn swbf2_planning_layer_supplies_the_return_route_and_dynamic_arc() {
+        use bfe_content::{files::MemFiles, map::MapAdmission, GameFamily};
+        let mut files = MemFiles::default();
+        let plan = |one_way| serde_json::json!({
+            "hubs":[{"position":[0,0,0],"radius":2,"slots":[0]},
+                    {"position":[20,0,0],"radius":2,"slots":[0]}],
+            "arcs":[{"name":"bridge","start":0,"end":1,"filterFlags":1,"oneWay":one_way}]
+        });
+        let map = serde_json::json!({
+            "family":"swbf2", "bounds":{"min":[-2,-2,-2],"max":[22,2,2]},
+            "plan":plan(true), "layers":{"flag":{"plan":plan(false)}},
+            "missions":{"outbound":{"layers":[]},"return":{"layers":["flag"]}}
+        });
+        files.insert("maps/arena/map.json", map.to_string().into_bytes());
+        for (mission, can_return) in [("outbound", false), ("return", true)] {
+            let adm = MapAdmission::load(&files, GameFamily::Swbf2, "arena", Some(mission), &[]).unwrap();
+            let source = bfe_content::json::parse_bytes(&encode_swbf2_nav(&adm).unwrap()).unwrap();
+            let mut graph = load_swbf2_nav(&source, None, None).unwrap().graph.unwrap();
+            assert!(graph.plan_route(0, 1, 1, false, None).is_some());
+            assert_eq!(graph.plan_route(1, 0, 1, false, None).is_some(), can_return);
+            assert!(graph.set_arcs_blocked("bridge", true));
+            assert!(graph.plan_route(0, 1, 1, false, None).is_none());
+            assert!(graph.set_arcs_blocked("bridge", false));
+            assert!(graph.plan_route(0, 1, 1, false, None).is_some());
+        }
+    }
 
     #[test]
     fn active_packages_keep_separate_source_indices_through_hint_expansion() {

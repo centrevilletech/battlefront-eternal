@@ -79,6 +79,8 @@ pub struct Swbf2Director {
     pub mode_score_progress: Option<[f64; 2]>,
     /// Current local player mounted vehicle class (for `RepMusic`/`CisMusic`).
     pub own_vehicle_class: Option<usize>,
+    /// Admitted listener factions. A missing side keeps the legacy team fallback.
+    pub vehicle_music_cis: [Option<bool>; 3],
     /// Current local player hero class (for `SoldierMusic`).
     pub own_hero_class: Option<usize>,
     /// Script-requested music sound (`PlayInGameMusic`) and its live stream voice.
@@ -114,6 +116,7 @@ impl Default for Swbf2Director {
             hero_vo_enabled: true,
             mode_score_progress: None,
             own_vehicle_class: None,
+            vehicle_music_cis: [None; 3],
             own_hero_class: None,
             script_music_sound: None,
             script_music_voice: SILENT,
@@ -645,7 +648,7 @@ impl Phase {
             let swbf2 = self.swbf2().unwrap();
             let v_track = swbf2.director.own_vehicle_class.map_or(NONE, |cls| {
                 swbf2.classes.get(cls).map_or(NONE, |c| {
-                    if team == 2 {
+                    if swbf2.director.vehicle_music_cis[team].unwrap_or(team == 2) {
                         if c.cis_music != NONE { c.cis_music } else { c.rep_music }
                     } else if c.rep_music != NONE {
                         c.rep_music

@@ -610,8 +610,9 @@ impl CombatWorld for JsWorld<'_, '_> {
         let tool = &combat.weapons[weapon as usize];
         let definition = &tool.level(defs.weapons.class(tool.def)).repair;
         let mut done = false;
+        let repairer = self.r;
         self.changing(unit, combat, |w, services| {
-            done = crate::units::f3_props::repair_in(w, target, definition, team, crate::units::f3::required_services!(&mut w.units; services, ()));
+            done = crate::units::f3_props::repair_in(w, target, definition, team, repairer, crate::units::f3::required_services!(&mut w.units; services, ()));
         });
         return done;
     }

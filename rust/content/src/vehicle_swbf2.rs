@@ -76,16 +76,71 @@ pub fn pad_class(properties: &[(String, String)], faction: &str, attacking: bool
 /// and count every slot on a pad that can produce several craft.
 pub const MAX_SPACE_SPAWN_COUNT: u32 = 16;
 
-pub fn space_pad(obj: &crate::map::PlacedObject) -> Option<(&str, u32)> {
+/// The team a vehicle spawn serves, read in its properties' order as the
+/// 2005 game reads them: `Team` sets it, and `ControlZone` sets it to the
+/// team of the command post it names (one of the battle's posts in `world`);
+/// a zone naming no post leaves it. Some maps' hangar spawns say team 0 and
+/// get their team from their hangar's post alone.
+pub fn pad_team(obj: &crate::map::PlacedObject, world: &Value) -> i32 {
+    let posts = world.get("commandPosts").and_then(Value::as_array).unwrap_or(&[]);
+    let mut team = obj.team;
+    for (key, value) in &obj.properties {
+        if key.eq_ignore_ascii_case("ControlZone") || key.eq_ignore_ascii_case("447c6db0") {
+            let post = posts.iter().find(|p| p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(value.trim())));
+            if let Some(t) = post.and_then(|p| p.get("team")).and_then(Value::as_f64).filter(|t| t.is_finite()) {
+                team = t as i32;
+            }
+        } else if key.eq_ignore_ascii_case("Team") || key.eq_ignore_ascii_case("a2fd7d0c") {
+            if let Ok(t) = value.trim().parse::<i32>() {
+                team = t;
+            }
+        }
+    }
+    team
+}
+
+/// Pick a loaded flyer for the pad owner, using the same team roles as
+/// ground pads. Resolve each candidate before committing a fighter slot.
+pub fn space_pad<T>(
+    obj: &crate::map::PlacedObject,
+    world: &Value,
+    resolve: impl Fn(&str) -> Option<T>,
+) -> Option<(T, u32, i32)> {
     if !obj.base.eq_ignore_ascii_case("vehiclespawn") { return None; }
-    let class = ["ClassRepATK", "ClassRepDEF", "ClassCISATK", "ClassCISDEF", "ClassAllATK",
-        "ClassAllDEF", "ClassImpATK", "ClassImpDEF", "ClassNeutral"]
-        .into_iter().find_map(|key| property(&obj.properties, key)).filter(|s| !s.is_empty())?;
+    let team = pad_team(obj, world);
+    let faction = |id: i32| {
+        let key = id.to_string();
+        world.get("vehicleFactions").and_then(|f| f.get(&key)).and_then(Value::as_str)
+            .or_else(|| world.get("mission")?.get("teams")?.get(&key)?.get("name")?.as_str())
+            .filter(|name| !name.is_empty())
+    };
+    let available = |key: &str| property(&obj.properties, key).map(str::trim).filter(|s| !s.is_empty()).and_then(&resolve);
+    let for_team = |id| {
+        let name = faction(id)?;
+        [id == 1, id != 1].into_iter().find_map(|attacking| {
+            let role = if attacking { "ATK" } else { "DEF" };
+            available(&format!("Class{}{role}", prefix(name)))
+        })
+    };
+    let class = for_team(team).or_else(|| available("ClassNeutral")).or_else(|| {
+        // Unowned pads can still name a class for either active army.
+        // Direct map probes may have no mission teams at all.
+        // A stand-in roster infers the era but can have the teams reversed.
+        let stand_in = world.get("vehicleFactions").is_none()
+            && world.get("mission").and_then(|m| m.get("standIn")).is_some_and(Value::truthy);
+        if faction(team).is_some() && !stand_in { return None; }
+        if faction(1).is_some() || faction(2).is_some() {
+            return for_team(1).or_else(|| for_team(2));
+        }
+        ["ClassRepATK", "ClassRepDEF", "ClassCISATK", "ClassCISDEF", "ClassAllATK",
+            "ClassAllDEF", "ClassImpATK", "ClassImpDEF", "ClassLocATK", "ClassLocDEF"]
+            .into_iter().find_map(available)
+    })?;
     let count = property(&obj.properties, "SpawnCount")
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|n| (1.0..=f64::from(MAX_SPACE_SPAWN_COUNT)).contains(n))
         .map_or(1, |n| n as u32);
-    Some((class, count))
+    Some((class, count, team))
 }
 
 /// One spawn identity per command flyer, including its replacement after
@@ -99,14 +154,15 @@ pub struct SpaceTransport<'a> {
 
 pub fn space_transports(battle: &Battle) -> impl Iterator<Item = SpaceTransport<'_>> {
     let map = battle.swbf2.as_ref().map(|b| &b.map_admission).filter(|m| !m.has_terrain);
-    map.into_iter().flat_map(|m| &m.placed).filter_map(space_pad)
-        .filter_map(|(wanted, count)| {
-            let (class, unit) = battle.sides.iter().filter_map(|s| s.units.as_object())
+    map.into_iter().flat_map(|m| &m.placed).filter_map(|pad| {
+        let (craft, count, _) = space_pad(pad, &battle.world, |wanted| {
+            battle.sides.iter().filter_map(|s| s.units.as_object())
                 .flat_map(|units| units.entries())
                 .find(|(name, def)| name.eq_ignore_ascii_case(wanted)
-                    && matches!(def.get("base").and_then(Value::as_str), Some("flyer" | "commandflyer")))?;
-            Some(std::iter::repeat_n((class, unit), count as usize))
-        })
+                    && matches!(def.get("base").and_then(Value::as_str), Some("flyer" | "commandflyer")))
+        })?;
+        Some(std::iter::repeat_n(craft, count as usize))
+    })
         .flatten().enumerate()
         .filter(|(_, (_, unit))| unit.get("base").and_then(Value::as_str) == Some("commandflyer"))
         .map(|(slot, (class, unit))| SpaceTransport { slot, name: format!("space-transport-{slot}"), class, unit })
@@ -884,9 +940,13 @@ fn class_record(
     flyers: bool,
 ) -> Option<Built> {
     let base = unit.get("base").and_then(Value::as_str)?;
-    if !(matches!(base, "hover" | "walker" | "commandwalker") || (flyers && base == "flyer")) {
-        return None;
-    }
+    // Terrain hulls use the flyer motion, rig and HUD for both kinds.
+    // Keep the source unit's command identity for space transport spawns.
+    let base = match base {
+        "hover" | "walker" | "commandwalker" => base,
+        "flyer" | "commandflyer" if flyers => "flyer",
+        _ => return None,
+    };
     let pairs = pairs_of(unit);
     let seats = seats(&pairs);
     let body = seats.first()?;
@@ -955,9 +1015,8 @@ fn class_record(
     Some(Built { record: obj(entries), model, animation })
 }
 
-/// A model's rig as the hull pipeline reads it: its bones, bounds and (none yet) drawn parts.
-fn rig(pack: &Swbf2VehiclePack, class: &str, unit: &Value) -> Option<Value> {
-    let model = pack.collision_model_for(class)?;
+/// Local bone transforms in the format shared by the hull and flight rigs.
+pub fn vehicle_bones(model: &Swbf2VehicleModel) -> Value {
     let bones: Vec<Value> = model
         .skeleton
         .iter()
@@ -969,7 +1028,16 @@ fn rig(pack: &Swbf2VehiclePack, class: &str, unit: &Value) -> Option<Value> {
             ])
         })
         .collect();
-    let mut entries = vec![("bones", arr(bones))];
+    arr(bones)
+}
+
+/// A model's rig as the hull pipeline reads it: its bones, bounds and (none yet) drawn parts.
+fn rig(pack: &Swbf2VehiclePack, class: &str, unit: &Value) -> Option<Value> {
+    let model = pack.collision_model_for(class)?;
+    let mut entries = vec![("bones", vehicle_bones(model))];
+    if let Some(drawn) = pack.class(class)?.model.as_deref() {
+        entries.push(("drawModel", text(drawn)));
+    }
     if let Some(bounds) = unit.get("bounds").filter(|b| b.as_array().is_some()) {
         entries.push(("box", bounds.clone()));
     }
@@ -981,9 +1049,15 @@ fn rig(pack: &Swbf2VehiclePack, class: &str, unit: &Value) -> Option<Value> {
 }
 
 fn collision(pack: &Swbf2VehiclePack, class: &str) -> Option<Value> {
-    let geometry = pack.collision_model_for(class)?.build_collision_geometry(COLLISION_MASK_ORDNANCE);
+    let mut geometry = pack.collision_geometry_for(class, COLLISION_MASK_ORDNANCE)?;
     if geometry.indices.is_empty() {
-        return None;
+        // A class can clear every ordnance target. Retain its contact
+        // extents for movement and probes without restoring any shot faces.
+        let source = pack.collision_geometry_for(class, 0)?;
+        if source.indices.is_empty() {
+            return None;
+        }
+        geometry.positions = source.positions;
     }
     Some(obj(vec![
         ("positions", numbers(geometry.positions.iter().map(|&p| f64::from(p)))),
@@ -1008,6 +1082,16 @@ fn find_unit<'a>(battle: &'a Battle, class: &str) -> Option<(&'a str, &'a Value)
 pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
     let Some(swbf2) = battle.swbf2.clone() else { return Ok(()) };
     let admission = &swbf2.map_admission;
+    // Joined play supplies the script's team names separately from the
+    // stand-in mission. Pads need them even without a ground vehicle pack.
+    if !admission.has_terrain {
+        if let Some(mut world) = battle.world.as_object().cloned() {
+            let factions = ["1", "2"].into_iter().zip(&setup.factions)
+                .filter_map(|(key, name)| Some((key, text(name.as_deref()?)))).collect();
+            world.set("vehicleFactions".into(), obj(factions));
+            battle.world = Value::Object(world.into());
+        }
+    }
     let Some(pack) = admission.vehicle_pack.as_ref() else { return Ok(()) };
     // A map with no terrain flies its craft in the space battlefield; its hulls on the ground stay here.
     let flies_in_hulls = admission.has_terrain;
@@ -1043,9 +1127,22 @@ pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
                         Some(Rc::new(Bank { meta: meta.clone(), floats: Rc::from(floats) }))
                     })
                     .clone();
-                let Some(built) = class_record(
+                let Some(mut built) = class_record(
                     &name, unit, pack_class, pack, bank.as_deref(), expc, &mut animation_floats, flies_in_hulls,
                 ) else { continue };
+                // Ground templates own a single collision shape. Two classes
+                // may draw the same model while selecting different pieces.
+                if let Some((other, _, _)) = classes.iter().find(|(_, _, model)| *model == built.model) {
+                    let first = pack.class(other).expect("admitted class");
+                    if first.collision_model != pack_class.collision_model
+                        || first.collision_cleared != pack_class.collision_cleared
+                    {
+                        built.model = format!("{}/{}", built.model, name);
+                        if let Value::Object(record) = &mut built.record {
+                            Rc::make_mut(record).set(Rc::from("model"), text(&built.model));
+                        }
+                    }
+                }
                 if !rigs.iter().any(|(m, _)| *m == built.model) {
                     let (Some(r), Some(c)) = (rig(pack, &name, unit), collision(pack, &name)) else { continue };
                     rigs.push((built.model.clone(), r));
@@ -1121,6 +1218,20 @@ mod tests {
     }
 
     #[test]
+    fn clearing_all_ordnance_keeps_ground_hull_extents_without_shot_triangles() {
+        let doc = crate::json::parse(r#"{"version":1,"models":{"tank":{"primitives":[
+            {"name":"plate","mask":0,"kind":4,"positions":[[-2,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2]}]},
+            "missing":{}},"classes":{"sled":{"model":"tank","collisionCleared":{"plate":16}},
+            "absent":{"model":"missing"}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&doc, "test").unwrap();
+        let shape = crate::collision::json_shape(&collision(&pack, "sled").unwrap());
+        assert_eq!(shape.positions.len(), 9);
+        assert!(shape.indices.is_empty());
+        assert!(shape.polygons.is_empty());
+        assert!(collision(&pack, "absent").is_none());
+    }
+
+    #[test]
     fn a_pad_brings_the_class_of_a_teams_faction_and_role() {
         let pad = pairs(&[
             ("ClassRepATK", "Zed_Glider"),
@@ -1132,6 +1243,25 @@ mod tests {
         assert_eq!(pad_class(&pad, "cis", false).as_deref(), Some("zed_crawler"));
         assert_eq!(pad_class(&pad, "cis", true), None);
         assert_eq!(pad_class(&pad, "imp", true), None);
+    }
+
+    #[test]
+    fn command_flyers_use_the_ground_flight_pipeline_only_on_terrain() {
+        let unit = crate::json::parse(r#"{"base":"commandflyer","properties":[
+            ["ControlSection","BODY"],["MaxHealth","1500"],["BoostSpeed","90"],
+            ["ControlSection","TURRET1"],["WeaponName","gun"]
+        ],"weapons":[{"class":"gun"}]}"#).unwrap();
+        let class = Swbf2VehicleClass::default();
+        let pack = Swbf2VehiclePack::default();
+        let build = |terrain| class_record("transport", &unit, &class, &pack, None, None, &mut Vec::new(), terrain);
+        assert!(build(false).is_none());
+        let hull = build(true).unwrap().record;
+        assert_eq!(hull.get("base").unwrap().as_str(), Some("flyer"));
+        assert_eq!(hull.get("boost").unwrap().get("speed").unwrap().as_f64(), Some(90.0));
+        let seats = hull.get("seats").unwrap().as_array().unwrap();
+        assert_eq!(seats.len(), 2);
+        assert_eq!(seats[1].get("weapons").unwrap().at(0).unwrap().get("class").unwrap().as_str(), Some("gun"));
+        assert_eq!(unit.get("base").unwrap().as_str(), Some("commandflyer"));
     }
 
     #[test]

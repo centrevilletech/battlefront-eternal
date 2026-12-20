@@ -986,6 +986,7 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
                 let players: Vec<ListEntry> = names
                     .iter()
                     .map(|name| ListEntry {
+                        label_color: Default::default(),
                         badge: SharedString::default(),
                         cells: ModelRc::new(VecModel::from(vec![SharedString::from(name.as_str())])),
                         disabled: false,

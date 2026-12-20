@@ -27,6 +27,17 @@ def bitmap(name, bgra):
 
 
 class ClassArtwork(unittest.TestCase):
+    def test_named_scope_and_reticle_survive_even_when_a_mesh_uses_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            classes = {"wpnc": {"sight": {"props": [("ScopeTexture", "Lens"), ("ReticuleTexture", "Dot"),
+                                                      ("ScopeTexture", "missing_lens")]}}}
+            textures = {name: Image(1, 1, rgba=bytes((2, 3, 4, 255))) for name in ("lens", "dot")}
+            art.write_map_art(root / "hud", classes, textures, root, loose=[])
+            catalog = json.loads((root / "hud/catalog.json").read_bytes())
+            self.assertEqual(set(catalog["textures"]), {"lens", "dot"})
+            self.assertEqual(catalog["missing"]["textures"], ["missing_lens"])
+
     def test_map_weapon_override_keeps_its_own_bounds_and_bitmap_fallback(self):
         from test_extract_swbf2 import _make_modl_swbf2
         from ucfb import iter_all_archives

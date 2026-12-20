@@ -215,7 +215,11 @@ Patch (col, row) sits at x = col × 64 − 1024 and z = row × 64 − 1024 + 8: 
 
 `CUTS` holds `CUTR` volumes, each a list of planes (normal, d); terrain inside all of them (n·p + d < 0) is removed. The munger has already applied them: the patches under a cutter carry their own `VBUF` and `IBUF`, re-tessellated around the hole.
 
-The patch colour is baked light at half strength: the renderer doubles it. Its alpha is the second texture layer's weight. `LTEX` names the layer textures, `SCAL` gives each layer's meters per repeat (UVs are x and z over it), and `DTLX` names the detail texture. `LUMI` is 256 x 256 bytes, indexed x-major (`x * 256 + z`, in grid units from the patch origin), that darkens soldiers standing on the terrain.
+The renderer doubles the patch colour to recover baked light. Each patch's `INFO` names one to four `LTEX` slots in paint order. For a two-layer blend, byte 11 in the compact kind-20770 vertex gives the second layer's weight. Without a compact stream, the colour alpha supplies that blend. For three or four layers, bytes 15 and 11 give the first two weights. The fourth weight is the alpha of the last kind-130 pass, matched by patch-local position and zero where that sparse pass omits a vertex. The third weight fills the remainder to 255.
+
+Each prepared terrain mesh binds up to eight slots. Larger palettes split along patch boundaries. `layerSlots` maps the local indices back to `LTEX`, and `terrainBounds` keeps the same whole-map overview coordinates across draws. The mesh's `weights` file has eight bytes per vertex in local slot order. Collision retains the original patches in their original order.
+
+`SCAL` gives meters per repeat. Both renderers select world coordinates from `AXIS` (XZ, XY, YZ, ZX, YX, ZY, then the same pairs negated) and apply `ROTN` to each slot independently. BFE treats the stored angles as radians. The original game's rotation convention remains unverified. `DTLX` names the detail texture. `LUMI` is 256 x 256 bytes, indexed x-major (`x * 256 + z`, in grid units from the patch origin), that darkens soldiers standing on the terrain.
 
 ## Terrain water (`WATR`)
 

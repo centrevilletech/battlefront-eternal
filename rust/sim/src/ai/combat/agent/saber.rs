@@ -233,6 +233,7 @@ mod leap_tests {
     }
 
     struct LeapTestWorld {
+        acquisitions: usize,
         now: f64,
         uniform_a: f64,
         leap_clear: bool,
@@ -354,7 +355,10 @@ mod leap_tests {
         fn steer_jet(&mut self, _controller: super::super::Obj, point: Option<&Vector3>) {
             self.steers.push(point.copied());
         }
-        fn emit_vo(&mut self, _unit: super::super::Obj, _event: &str, _property: &str) {}
+        fn emit_vo(&mut self, unit: super::super::Obj, event: &str, property: &str) {
+            assert_eq!((unit, event, property), (1, "AcquiredTarget", "AcquiredTarget"));
+            self.acquisitions += 1;
+        }
     }
 
     impl SaberWorld for LeapTestWorld {
@@ -374,6 +378,7 @@ mod leap_tests {
             def: None,
         });
         let w = LeapTestWorld {
+            acquisitions: 0,
             now: 1.0,
             uniform_a,
             leap_clear,
@@ -436,6 +441,20 @@ mod leap_tests {
         agent.pattern = 6.0;
         let combat = CombatAi::new(Default::default());
         (w, agent, combat)
+    }
+
+    #[test]
+    fn acquired_target_chatter_only_on_a_new_contact() {
+        let (mut w, mut agent, _) = leap_world(0.5, true);
+        agent.tracker.reset(&w, None);
+        assert!(agent.tracker.select(&mut w));
+        assert!(!agent.tracker.select(&mut w));
+        assert_eq!(w.acquisitions, 1);
+        w.ctl.perception.as_mut().unwrap().candidate = None;
+        agent.tracker.select(&mut w);
+        w.now += 4.;
+        agent.tracker.select(&mut w);
+        assert_eq!(w.acquisitions, 1);
     }
 
     /// A hover jetpack with fuel 0.9, 0.1 a second of flight, 0.2 at ignition, top speed 6 m/s:

@@ -600,7 +600,7 @@ impl ShellApp {
     pub fn host_maps(&self) -> Vec<picker::PickMap> {
         let family = self.host_form.picker.family;
         if host::hostable(family) {
-            picker::maps_of(&self.data, family)
+            picker::host_maps_of(&self.data, family)
         } else {
             Vec::new()
         }
@@ -610,7 +610,7 @@ impl ShellApp {
     pub fn host_offers(&self) -> (Vec<PlaylistEntry>, Vec<PlaylistEntry>) {
         let of = |family: GameFamily| {
             if host::hostable(family) {
-                host::playable_battles(&picker::maps_of(&self.data, family))
+                host::playable_battles(&picker::host_maps_of(&self.data, family))
             } else {
                 Vec::new()
             }
@@ -1301,6 +1301,15 @@ impl ShellApp {
     /// Builds a [`ServerEntry`] from `self.host_config` (its first battle is the
     /// playlist's first) and sets `pending_action = Some(ShellAction::LaunchMultiplayer(launch))`.
     pub fn execute_host(&mut self) {
+        // A profile or mod refresh can change availability after the dialog opens.
+        if self.data.later_online.as_ref().is_some_and(|online| {
+            self.host_config.playlist.iter().any(|entry| {
+                entry.family == GameFamily::Swbf2 && !online.contains(&host::rotation_entry(entry))
+            })
+        }) {
+            self.host_form.error = Some("The playlist includes a battle unavailable for multiplayer.".into());
+            return;
+        }
         if self.host_config.playlist.is_empty() {
             // An emptied playlist hosts the ready-made list of the games this host has, as the
             // screen opens with: the 2004 list for a host with the 2005 game alone was empty,

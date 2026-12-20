@@ -55,6 +55,7 @@ fn spawn_particles(
     p.input[f::DT] = 0.0;
     p.frame();
 
+    assert_eq!(p.header[h::REFUSED_PARTICLES], count.saturating_sub(128) as f64);
     let rows = p.header[h::DRAWS] as usize;
     (0..rows)
         .map(|i| &p.draws[i * d::STRIDE..(i + 1) * d::STRIDE])
@@ -64,6 +65,12 @@ fn spawn_particles(
             velocity: [row[d::VELOCITY], row[d::VELOCITY + 1], row[d::VELOCITY + 2]],
         })
         .collect()
+}
+
+#[test]
+fn births_above_the_per_burst_limit_are_counted_as_refused() {
+    let particles = spawn_particles("circle", [[-1., 1.]; 3], [1.; 2], [0.; 2], 256);
+    assert_eq!(particles.len(), 128);
 }
 
 fn radius(v: [f64; 3]) -> f64 {
