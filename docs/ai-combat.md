@@ -279,14 +279,15 @@ the released paths above:
   keeps a target no route reaches, and schedules 45-degree combat leaps every
   5 to 10 s (4 s retry if blocked, varying direction within 5 m; the 25 m
   probe starts from the nearest free edge of a barrier the bot stands in).
-- **Jet at the target:** before its own move, every 2005 attack pattern (stand
-  and shoot, pause and move, band flank, lateral, melee and the saber
-  engagement) checks a jet at the target: a soldier with JetJump and a hover
-  jetpack, 20 m or more from its target, whose fuel after the ignition cost
-  lasts the flight at its top speed, and whose straight line to the target
-  crosses no barrier, takes off along the direction to the target lifted by
-  one (scaled by 0.7071) and follows it, looking 10 m above it beyond 10 m;
-  the jet ends within 3 m or when the fuel is gone, and the pattern resumes.
+- **Jetting toward a target.** Each Battlefront II attack pattern checks
+  whether a soldier with JetJump and a hover jetpack can fly to its target.
+  Takeoff requires a clear path, at least 20 m of total distance and enough
+  fuel after ignition to cover it at top speed. The launch direction adds one
+  unit of lift to the direction toward the target and scales the result by
+  0.7071. The soldier follows the target and looks 10 m above it beyond 10 m.
+  When fuel runs out or the horizontal gap drops below 3 m, the previous
+  pattern resumes. The same horizontal limit applies at takeoff so a bot
+  directly above or below the target cannot repeatedly restart its jet.
 
 ## Weapon options (`rust/sim` (`combat::weapons`))
 
