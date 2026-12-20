@@ -23,6 +23,9 @@ pub struct Record {
     pub specular: Option<[f64; 4]>,
     pub scales: Vec<f64>,
     pub layers: Vec<String>,
+    #[serde(flatten)]
+    pub projection: TerrainProjection,
+    pub overview_repeat: Option<f32>,
     pub low_res_scale: Option<f64>,
     /// Terrain: the battlefield's centre (x, z) and radius, and the far end
     /// of the map's own near scene. Outside the battlefield the near ground
@@ -34,10 +37,113 @@ pub struct Record {
     pub ground_mean: Option<[f64; 3]>,
 }
 
+/// Parallel to the draw's layers. Older maps use unrotated XZ throughout.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TerrainProjection {
+    pub axes: Vec<u8>,
+    pub rotations: Vec<f32>,
+    /// Whole height field XZ limits, shared by every local palette.
+    pub terrain_bounds: Option<[f32; 4]>,
+}
+
+impl TerrainProjection {
+    /// ZeroEditor's TILE_MODE order, then the same six modes with both
+    /// coordinates negated. Both shader paths use this exact transform.
+    pub fn tile(&self, slot: usize, scale: f32) -> [f32; 4] {
+        let mode = self.axes.get(slot).copied().unwrap_or(0);
+        let [u, v] = [[0., 2.], [0., 1.], [1., 2.], [2., 0.], [1., 0.], [2., 1.]][usize::from(mode % 6)];
+        let frequency = if mode < 6 { 1. } else { -1. } / scale;
+        let rotation = self.rotations.get(slot).copied().unwrap_or(0.);
+        let (sin, cos) = rotation.sin_cos();
+        [u, v, cos * frequency, sin * frequency]
+    }
+}
+
+fn paint_uniforms(record: &Record, geometry: &Geometry, values: &mut BTreeMap<&'static str, Vec<f32>>) {
+    let names = ["layerUV0", "layerUV1", "layerUV2", "layerUV3", "layerUV4", "layerUV5", "layerUV6", "layerUV7"];
+    for (slot, name) in names.iter().enumerate() {
+        let scale = record.scales.get(slot).map_or(8., |s| *s as f32);
+        let scale = if scale.is_finite() && scale > 0. { scale } else { 8. };
+        values.insert(name, record.projection.tile(slot, scale).to_vec());
+    }
+    let b = geometry.bounds;
+    let mut overview = [0.; 4];
+    if let Some(repeat) = record.overview_repeat {
+        if b[7] > b[4] && b[9] > b[6] {
+            overview = [b[4] as f32, b[6] as f32, repeat / (b[7] - b[4]) as f32, repeat / (b[9] - b[6]) as f32];
+        }
+    }
+    values.insert("terrainOverview", overview.to_vec());
+}
+
+/// Authored segment properties. Keep the signed source words in the surface
+/// identity even if the referenced 2D image could not be admitted.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelUv {
+    pub detail: Option<String>,
+    pub missing_detail: Option<String>,
+    pub parameters: Option<[f64; 2]>,
+    pub detail_scale: Option<[f64; 2]>,
+    pub atlas: Option<[f64; 2]>,
+}
+
+impl ModelUv {
+    /// XY are independent detail repeats (zero means no image). Animated
+    /// surfaces use YZ for grid width and frames/sec, with unit detail UVs.
+    pub fn shader_values(&self, detail_bound: bool) -> [f32; 3] {
+        if let Some([frames, rate]) = self.atlas {
+            let width = frames.sqrt();
+            if (2.0..=15.0).contains(&width) && width.fract() == 0.
+                && (1.0..=255.0).contains(&rate) && rate.fract() == 0.
+            {
+                return [f32::from(detail_bound), width as f32, rate as f32];
+            }
+        }
+        if !detail_bound { return [0.; 3]; }
+        // An authored zero on either axis means no tiling on that axis.
+        let [u, v] = self.detail_scale.unwrap_or([1.; 2]).map(|n| {
+            if (1.0..=255.0).contains(&n) { n as f32 } else { 1. }
+        });
+        [u, v, 0.]
+    }
+}
+
+/// Slot names remain part of the grouping key even for unavailable images.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reflection {
+    environment: Option<String>,
+    source_bump: Option<String>,
+    environment_atlas: Option<String>,
+    swbf2_flags: Option<f64>,
+    #[serde(skip)]
+    pub image: Option<usize>,
+}
+
+impl Reflection {
+    pub fn atlas(&self) -> Option<&str> {
+        // Lit, non-glowing, specular with environment mapping enabled.
+        if self.swbf2_flags? as u32 & 0x191 != 0x181 || self.environment.as_deref()?.is_empty() {
+            return None;
+        }
+        self.environment_atlas.as_deref()
+    }
+
+    pub fn constant_gloss(&self) -> bool {
+        self.swbf2_flags.is_some_and(|raw| raw as u32 & 8 == 0)
+    }
+}
+
 /// Extended material overrides used only on the 2005 static-world admission path.
 #[derive(Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExtendedRecordMaterial {
+    #[serde(flatten)]
+    pub reflection: Reflection,
+    #[serde(flatten)]
+    pub model_uv: ModelUv,
     pub glow: bool,
     pub double_sided: Option<bool>,
     pub bump: Option<String>,
@@ -68,6 +174,8 @@ pub enum ExtendedBlend {
 /// static depth casters, and render bucket routing so those stages never disagree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtendedSurface {
+    pub reflection: Reflection,
+    pub model_uv: ModelUv,
     pub flags: u32,
     pub glow: bool,
     pub double_sided: bool,
@@ -83,6 +191,8 @@ impl ExtendedSurface {
         if record.base.terrain {
             return Ok(Self {
                 flags: 1,
+                reflection: Reflection::default(),
+                model_uv: ModelUv::default(),
                 glow: false,
                 double_sided: false,
                 bump: None,
@@ -151,6 +261,8 @@ impl ExtendedSurface {
         }
         Ok(Self {
             flags,
+            reflection: m.map(|m| m.reflection.clone()).unwrap_or_default(),
+            model_uv: m.map(|m| m.model_uv.clone()).unwrap_or_default(),
             glow: record.glow || m.is_some_and(|m| m.glow),
             double_sided,
             bump: record.base.bump.clone().or_else(|| m.and_then(|m| m.bump.clone())),
@@ -203,6 +315,22 @@ impl Geometry {
         // byte for byte rather than repairing values the GPU already consumed.
         let mut geometry = Self { vertices: vertices.to_vec(), index: index.to_vec(), index_width: 4, interleaved: true, fabric: false, tree_groups: None, attributes, stride: (record.stride*4) as i32, bounds: [0.;10] };
         geometry.update_bounds();
+        if record.terrain {
+            // Keep every palette on the same overview and reduced-level grid.
+            if let Some([x0, z0, x1, z1]) = record.projection.terrain_bounds {
+                let b = &mut geometry.bounds;
+                if x0 < x1 && z0 < z1 && f64::from(x0) <= b[4] && f64::from(z0) <= b[6]
+                    && f64::from(x1) >= b[7] && f64::from(z1) >= b[9] {
+                    b[4] = x0.into();
+                    b[6] = z0.into();
+                    b[7] = x1.into();
+                    b[9] = z1.into();
+                    b[0] = (b[4] + b[7]) * 0.5;
+                    b[2] = (b[6] + b[9]) * 0.5;
+                    b[3] = (b[7] - b[0]).hypot(b[8] - b[1]).hypot(b[9] - b[2]);
+                }
+            }
+        }
         if !record.far && !record.terrain && record.texture.split('_').any(|s| ["banner","flag","cloth","fabric"].iter().any(|n|s.eq_ignore_ascii_case(n))) { crate::static_special::fabric(&mut geometry)?; }
         crate::static_special::trees(&mut geometry,record)?;
         Ok(geometry)
@@ -384,7 +512,7 @@ impl Material {
                 values.insert("farOrigin",vec![0.,0.]); values.insert("layerScales",vec![scales(0),scales(1)]);
                 values.insert("bakedLit",lit.map(|v|v as f32).to_vec());
             }
-            values.insert("layerScale0",(0..4).map(scales).collect()); values.insert("layerScale1",(4..8).map(scales).collect());
+            if !record.far && mask != 0 { paint_uniforms(record, geometry, &mut values); }
             // No reach: zero, which the shaders read as no rule.
             values.insert("groundReach",record.ground_reach.map_or(vec![0.;4],|r|r.map(|v|v as f32).to_vec()));
         }
@@ -535,6 +663,36 @@ impl Material {
                 }
             }
         }
+        if !record.terrain && selector.defines.iter().any(|(n, _)| n == "SPECULAR") {
+            let reflection = &surface.reflection;
+            let environment = samplers.get(crate::static_layout::SAMPLERS_LAYER1).copied()
+                .filter(|&id| id >= 0 && reflection.atlas().is_some());
+            if let Some(id) = environment {
+                textures.push(("environmentMap", crate::core::UNIT_LAYER1, id as u32));
+            } else if record.far {
+                // Far admission requires a source for every uniform, even
+                // when the program's reflection branch is switched off.
+                if let Some(&(_, _, map)) = textures.iter().find(|(name, _, _)| *name == "map") {
+                    textures.push(("environmentMap", crate::core::UNIT_LAYER1, map));
+                }
+            }
+            values.insert("bfeReflection", vec![f32::from(environment.is_some()), f32::from(reflection.constant_gloss())]);
+        }
+        if !record.terrain && selector.map {
+            let detail = samplers.get(crate::static_layout::SAMPLERS_DETAIL).copied()
+                .filter(|&id| id >= 0 && surface.model_uv.detail.is_some());
+            if let Some(id) = detail {
+                textures.push(("detailMap", crate::core::UNIT_DETAIL, id as u32));
+            } else if record.far {
+                // The far table requires a source for every sampler. A zero
+                // transform disables the lookup, so reuse the diffuse binding.
+                if let Some(&(_, _, id)) = textures.iter().find(|(name, _, _)| *name == "map") {
+                    textures.push(("detailMap", crate::core::UNIT_DETAIL, id));
+                }
+            }
+            // Set even a zero transform, as the previous draw can share this program.
+            values.insert("bfeModelUv", surface.model_uv.shader_values(detail.is_some()).to_vec());
+        }
         // A stand-in that gives up bump or tree sway binds neither's texture.
         if samplers[1] >= 0 && selector.defines.iter().any(|(n, _)| n == "BUMP") {
             textures.push(("bumpMap", 2, samplers[1] as u32));
@@ -568,8 +726,9 @@ impl Material {
                 values.insert("layerScales", vec![scales(0), scales(1)]);
                 values.insert("bakedLit", lit.map(|v| v as f32).to_vec());
             }
-            values.insert("layerScale0", (0..4).map(scales).collect());
-            values.insert("layerScale1", (4..8).map(scales).collect());
+            if !record.far && mask != 0 {
+                paint_uniforms(record, geometry, &mut values);
+            }
             // No reach: zero, which the shaders read as no rule.
             values.insert("groundReach", record.ground_reach.map_or(vec![0.; 4], |r| r.map(|v| v as f32).to_vec()));
         }

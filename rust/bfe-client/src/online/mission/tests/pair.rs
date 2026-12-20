@@ -657,6 +657,63 @@ fn an_online_client_observes_what_the_local_world_shows_in_the_launcher_alive_an
     judge.verdict(300);
 }
 
+#[test]
+fn the_local_view_shows_a_new_soldier_on_the_tick_he_spawns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = common::minimal_content_dir(dir.path());
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut pair = Pair::start(&root, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", "yard");
+    for _ in 0..60 { pair.turn(&[], vec![]); }
+    let place = pair.host.context.owned(|w| w.probe_place_named("One")).unwrap().unwrap();
+    let classes = pair.host.registry_descriptor["classes"].as_array().unwrap();
+    let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+    pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+    for _ in 0..120 {
+        if let Some(soldier) = pair.host.context.owned(|w| w.probe_soldier(place)).unwrap() {
+            let view = &pair.history.as_ref().unwrap().current;
+            let body = view.bodies.iter().find(|b| b.human && b.alive && b.life.generation == soldier.generation as u32)
+                .expect("the soldier is visible before his first movement step");
+            assert_eq!(body.now.position, [soldier.position[0] as f32, soldier.position[2] as f32]);
+            assert_eq!(body.now.energy, body.max_energy);
+            assert!(!body.guarding);
+            return;
+        }
+        pair.turn(&[], vec![]);
+    }
+    panic!("the soldier never deployed");
+}
+
+#[test]
+fn a_zero_health_snapshot_keeps_a_living_soldier_and_his_name_until_death() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = common::minimal_content_dir(dir.path());
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut pair = Pair::start(&root, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", "yard");
+    for _ in 0..12 { pair.turn(&[], vec![]); }
+
+    // A fraction of a point and a corpse both have zero health in a shared snapshot.
+    for (kind, slot, states) in [
+        (k::SOLDIER, 44, [(0., 0., true), (6., 0., true), (7., 0., false), (8., 0., false)]),
+        (k::DROIDEKA, 45, [(0., 0., true), (0., 1., false), (7., 0., false), (7., 1., false)]),
+    ] {
+        pair.panel.units.insert(slot, (2, 1));
+        for (state, dead, alive) in states {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = f64::from(kind);
+            row[r::ID] = f64::from(slot);
+            row[r::GENERATION] = 2.;
+            row[r::STATE] = state;
+            row[r::DEAD] = dead;
+            pair.receiver.set_test_row(slot as usize, row);
+            pair.receiver.observe_mission(&pair.panel, &pair.replay);
+            let view = pair.receiver.mission_view.as_deref().unwrap();
+            let body = view.bodies.iter().find(|body| body.life.slot == slot).unwrap();
+            assert_eq!((body.now.health, body.alive), (0., alive), "kind {kind}, state {state}, dead {dead}");
+            assert_eq!(view.name_points.iter().any(|name| name.life == body.life), alive);
+        }
+    }
+}
+
 /// The prepared 2005 content's root (`BFE_SWBF2_PREPARED` names its `swbf2/.content`).
 fn prepared_root() -> std::path::PathBuf {
     let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));

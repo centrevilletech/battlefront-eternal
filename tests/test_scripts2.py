@@ -140,6 +140,33 @@ class ScriptChainTests(unittest.TestCase):
             script_chain("loom", {**recording(), "loaded_scripts": ["loomc_spin", "bobbin", "bobbin", "bobbin"]},
                          script_index(archive()))
 
+    def test_preparation_rejects_missing_entry_missing_manifest_and_reordered_scripts(self):
+        from zero_scripts2 import validate_map_scripts
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "mission.lvl"
+            source.write_bytes(archive())
+            index = script_index(archive())
+            chain = script_chain("loom", recording(), index)
+            index.pop("loomc_spin")
+            broken = script_chain("loom", recording(), index)
+            with self.assertRaisesRegex(ValueError, "No script body for 'loomc_spin'"):
+                broken.write(root)
+            helpers = script_index(archive())
+            helpers.pop("weft")
+            with self.assertRaisesRegex(ValueError, "ordered loads"):
+                script_chain("loom", recording(), helpers).write(root)
+            self.assertFalse((root / broken.path).exists())
+            put_file(root, "maps/loom/map.json", json.dumps({"missions": {"loomc_spin": chain.record()}}).encode())
+            with self.assertRaisesRegex(ValueError, "missing mission manifest"):
+                validate_map_scripts(root, "loom", [recording()], source)
+            chain.write(root)
+            validate_map_scripts(root, "loom", [recording()], source)
+            chain.manifest["chunks"].reverse()
+            (root / chain.path).write_text(json.dumps(chain.manifest))
+            with self.assertRaisesRegex(ValueError, "differ from the recorded chain"):
+                validate_map_scripts(root, "loom", [recording()], source)
+
     def test_the_menus_list_every_mission_with_whether_it_is_prepared_and_plays(self):
         from zero_mission2 import write_menu_missions
         listed = [{"map": m, "era": "cw", "mode": "spin", "script": f"{m}c_spin", "online": m != "reed"}
@@ -298,14 +325,37 @@ class ScriptChainTests(unittest.TestCase):
                     self.assertEqual(json.loads(receipt.read_bytes())["extras"], {"enhancedSound": False, "soundSteps": 1})
                     self.assertEqual(run(core_only=True), [])
                     self.assertFalse(json.loads(receipt.read_bytes())["complete"])
+                    # The dedicated server uses prepare.py's deferred-extras mode. Exercise the
+                    # real parser and receipt writer with this invented map and its sound bank.
+                    import prepare
+                    import prepare_server
+                    self.assertFalse(prepare_server.current(root))
+                    state = root / "mods" / "state.json"
+                    state.parent.mkdir()
+                    state.write_bytes(b"saved choices")
+                    prepare_server.check_standalone(root, {prepare_server.SWBF2: game})
+                    (game / "side").mkdir()
+                    ran.clear()
+                    with (mock.patch.dict(os.environ, BFE_FAMILY="swbf2", BFE_DEFER_EXTRAS="1",
+                                         BFE_STANDALONE_SERVER_DIR=str(root)),
+                          mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "1"]),
+                          mock.patch("prepare.GAME", game), mock.patch("prepare.PUBLIC", root),
+                          mock.patch("prepare.describe_computer"), mock.patch("prepare.say")):
+                        self.assertEqual(prepare.main(), 0)
+                    self.assertEqual(ran, [])
+                    self.assertTrue(prepare_server.current(root))
+                    self.assertFalse(json.loads(receipt.read_bytes())["extras"]["enhancedSound"])
+                    self.assertEqual(state.read_bytes(), b"saved choices")
+                    state.unlink()
+                    state.parent.rmdir()
                     self.assertEqual(run(), [("audio", "fabric")])
                     self.assertEqual(json.loads(receipt.read_bytes())["extras"], {"enhancedSound": True, "soundSteps": 0})
                     self.assertEqual(run(), [])
-                    for version in (6, 7):
+                    for version in (6, 7, 20):
                         saved = json.loads(receipt.read_bytes())
                         saved["swbf2Version"] = version
                         receipt.write_text(json.dumps(saved))
-                        self.assertEqual(run(), ["map"])
+                        self.assertEqual(run(), ["map", "common"])
                         self.assertEqual(run(), [])
                     saved = json.loads(world.read_bytes())
                     del saved["layers"]["reed"]["hints"]
@@ -454,8 +504,13 @@ class ScriptChainTests(unittest.TestCase):
                 old["version"] = 10
                 pack.write_text(json.dumps(old))
                 receipt.write_text(json.dumps({**data, "swbf2Version": 19}))
-                self.assertEqual(run(), [])
+                with mock.patch("zero_mission2.PREPARED_VERSION", 20):
+                    self.assertEqual(run(), [])
+                    self.assertEqual(json.loads(receipt.read_bytes())["swbf2Version"], 20)
                 self.assertGreater(json.loads(pack.read_bytes())["version"], 10)
+                # Generation 21 also rebuilds shared resources and the level,
+                # keeping the completed audio enhancement and its inventory.
+                self.assertEqual(run(), ["map", "common"])
                 self.assertEqual(json.loads(receipt.read_bytes())["swbf2Version"], PREPARED_VERSION)
                 pack.unlink()
                 self.assertEqual(run(), [])

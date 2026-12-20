@@ -652,7 +652,7 @@ impl Mission {
             // His own overdraw latch as he predicts it, else as his display record has it.
             let exhausted = own && !walker && replay.swbf2_state().filter(|_| replay.body.is_some()).map(|s| s.exhausted)
                 .or_else(|| display.map(|d| d.exhausted)).unwrap_or(false);
-            out.bodies.push(Body { life, team: row[r::TEAM] as u8, human: own, alive: if own { receiver.own.alive } else { row[r::DEAD] == 0. && row[r::HEALTH] > 0. },
+            out.bodies.push(Body { life, team: row[r::TEAM] as u8, human: own, alive: if own { receiver.own.alive } else { snapshot_body_alive(row) },
                 awarded: false, before, now, max_health, max_energy: if walker { hud.shield(class) as f32 } else { 1. }, exhausted, guarding: false });
         }
     }
@@ -668,7 +668,7 @@ impl Mission {
             (kind == k::SOLDIER && row[r::SEAT_PRESENT] == 0. && !receiver.is_space_seated(row[r::ID] as u32)) || kind == k::DROIDEKA
         }) {
             let (slot, generation) = (row[r::ID] as u32, row[r::GENERATION] as u32);
-            if (slot, generation) == own || row[r::DEAD] != 0. || row[r::HEALTH] <= 0. {
+            if (slot, generation) == own || !snapshot_body_alive(row) {
                 continue;
             }
             let Some(character) = hud.unit_slot(slot, generation) else { continue };
@@ -830,6 +830,12 @@ impl Mission {
                 refire: refire.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.refire).map_or(now, |(_, last)| last), now)) });
         }
     }
+}
+
+/// Shared health rounds to whole points, so a living hero can have zero on the wire.
+/// The unit state records death (7) and a thrown corpse (8). A droideka also has a body flag.
+fn snapshot_body_alive(row: &[f64; r::STRIDE]) -> bool {
+    row[r::DEAD] == 0. && !matches!(row[r::STATE] as u32, 7 | 8)
 }
 
 /// Whether the player is shown leaving the battlefield: alive, and his soldier

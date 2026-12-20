@@ -215,6 +215,8 @@ fn one() -> f64 {
 const EXHAUST_LOOK: &[&str] = &[
     "base", "ThrustEffect", "ThrustAttachPoint", "ThrustAttachOffset", "ThrustEffectMinScale", "ThrustEffectMaxScale",
     "ThrustEffectScaleStart", "ContrailEffect", "ContrailAttachPoint", "ContrailAttachOffset",
+    "ContrailEffectMinScale", "ContrailEffectMaxScale", "ContrailEffectScaleStart", "ContrailEffectMinSpeed",
+    "MinSpeed", "MaxSpeed", "BoostSpeed",
 ];
 
 #[derive(Deserialize)]

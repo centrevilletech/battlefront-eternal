@@ -92,6 +92,7 @@ fn basis_columns(m: &[f64]) -> [[f64; 3]; 3] {
     ]
 }
 struct Turret {
+    class_hash: u32,
     // Its place among the live buildings, which records name it by.
     building: Option<usize>,
     instance: usize,
@@ -470,6 +471,7 @@ impl Turrets {
                 camera[at] = view[key].as_f64().unwrap_or(0.);
             }
             rows.push(Turret {
+                class_hash: audio_control::swbf2::zero_hash(class_name),
                 instance,
                 building: buildings.iter().position(|source| *source == instance),
                 start,
@@ -504,6 +506,10 @@ impl Turrets {
         }
         Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::new(Default::default()), gunner_yaw: None, gunner_share: None })
     }
+    pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
+        self.source(id as f64, generation as f64).map(|i| self.rows[i].class_hash)
+    }
+
     pub fn source(&self, id: f64, generation: f64) -> Option<usize> {
         self.rows.iter().position(|t| t.id == id && t.generation == generation && t.shown)
     }

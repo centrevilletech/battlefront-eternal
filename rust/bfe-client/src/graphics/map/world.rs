@@ -42,7 +42,7 @@ pub(super) fn append(
                     if let Some(texture) = far.material.texture {
                         let repeat =
                             far.material.record["lowResScale"].as_f64().unwrap_or(1.) as f32;
-                        if overview_uv(&mut vertices, repeat) {
+                        if overview_uv(&mut vertices, repeat, ground.projection.terrain_bounds) {
                             ground.overview = Some(images.get(texture)?);
                         }
                     }
@@ -75,6 +75,7 @@ pub(super) fn append(
         );
         if material.kind != MaterialKind::Terrain {
             mesh.bump = material.bump.map(|id| images.get(id)).transpose()?;
+            mesh.finish.model_images(material, images)?;
         }
         mesh.terrain = terrain;
         lamps.world_mesh(&mut mesh, index, material.kind, material.flags);
@@ -129,7 +130,7 @@ pub(super) fn append(
 
 /// The overview is aligned to this terrain's XZ bounds. Painted layers
 /// sample in world space, leaving the mesh UV available for the overview.
-pub(super) fn overview_uv(vertices: &mut [Vertex], repeat: f32) -> bool {
+pub(super) fn overview_uv(vertices: &mut [Vertex], repeat: f32, bounds: Option<[f32; 4]>) -> bool {
     let repeat = if repeat.is_finite() && repeat > 0. {
         repeat
     } else {
@@ -142,6 +143,12 @@ pub(super) fn overview_uv(vertices: &mut [Vertex], repeat: f32) -> bool {
             let p = v.position[axis * 2];
             lo[axis] = lo[axis].min(p);
             hi[axis] = hi[axis].max(p);
+        }
+    }
+    if let Some([x0, z0, x1, z1]) = bounds {
+        if x0 <= lo[0] && z0 <= lo[1] && x1 >= hi[0] && z1 >= hi[1] {
+            lo = [x0, z0];
+            hi = [x1, z1];
         }
     }
     let span = [hi[0] - lo[0], hi[1] - lo[1]];
@@ -235,6 +242,8 @@ fn ground(
     Ok(Some(Terrain {
         source,
         reduced: Vec::new(),
+        projection: serde_json::from_value(material.record.clone())
+            .map_err(|e| format!("invalid terrain projection: {e}"))?,
         layers,
         detail: detail.map(|id| images.get(id)).transpose()?,
         overview: None,

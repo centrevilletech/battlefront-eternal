@@ -82,10 +82,28 @@ fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
 }
 
 #[test]
+fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
+    let (mut screens, mut surface, base) = radar();
+    for (icon_scale, width) in [(1.5, 15.), (0., 10.), (f32::NAN, 10.), (500., 40.)] {
+        let contacts = [Contact {
+            post_number: None, subject: Subject::default(), team: base.team,
+            map: [Sample::steady(0.51); 2], icon: "contact", icon_scale,
+        }];
+        let view = BattleView { contacts: &contacts, ..base };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let q = quad(&surface, 805);
+        let actual = (plane_corner(&surface, q, 3)[0] - plane_corner(&surface, q, 0)[0]).abs();
+        assert!((actual - width).abs() < 0.001, "{icon_scale} produced {actual}");
+    }
+}
+
+#[test]
 fn the_contact_limit_applies_inside_the_visible_circle() {
     let (mut screens, mut surface, base) = radar();
     let near = Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
         map: [Sample::steady(0.51); 2],
@@ -139,6 +157,7 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     let (mut screens, mut surface, mut view) = radar();
     let contact = Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
         map: [0.625, 0.5].map(Sample::steady),
@@ -224,6 +243,7 @@ fn the_cone_stays_inside_the_radar_and_contacts_keep_their_color() {
     let (mut screens, mut surface, base) = radar();
     let contacts = [Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
         map: [Sample::steady(0.51); 2],
@@ -1356,6 +1376,7 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     surface.textures.insert("ring".into(), 971);
     let post = |team, x| Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team,
         map: [Sample::steady(x), Sample::steady(0.5)],
@@ -2069,17 +2090,28 @@ fn a_players_name_shows_over_the_soldier_and_fades_with_distance() {
     }
 }
 
+#[test]
+fn companion_fonts_keep_their_authored_roles() {
+    use super::paint::font_role;
+    assert_eq!(["gamefont_tiny", "gamefont_small_rema", "GameFont_Medium_REMA", "gamefont_large_rema"]
+        .map(font_role), [0, 1, 2, 3]);
+    assert_eq!(font_role("gamefont_large_other"), 1);
+}
+
 // The hero offer names the player's own Accept and Decline keys: of the game's two bracketed keys, the earlier is
 // Accept's, the later Decline's; with none known the text stays the game's.
 #[test]
 fn the_hero_offer_names_the_players_own_keys() {
-    use super::playing::with_keys;
+    let mut catalog = Catalog::default();
+    catalog.push_language([("ifs.controls.accept", "Accepter"), ("ifs.controls.decline", "Refuser")]);
+    let with_keys = |pattern: &str, keys: &[String; 2]| super::playing::with_keys(pattern, keys, &catalog);
     let text = "A seat for %s\nBoard with [F1] or wait with [F2].";
     let keys = |a: &str, d: &str| [a.to_string(), d.to_string()];
     assert_eq!(with_keys(text, &keys("F1", "F2")), text);
     assert_eq!(with_keys(text, &keys("K", "PAGE DOWN")), "A seat for %s\nBoard with [K] or wait with [PAGE DOWN].");
     assert_eq!(with_keys(text, &keys("", "")), text);
-    assert_eq!(with_keys("Play as %s?", &keys("K", "L")), "Play as %s?");
+    assert_eq!(with_keys("Jouer avec %s ?", &keys("K", "L")), "Jouer avec %s ?\nAccepter [K]  Refuser [L]");
+    assert_eq!(with_keys("%s [F1]", &keys("K", "L")), "%s [K]\nRefuser [L]");
     // Drawn: the substituted line's glyphs, on screen.
     let glyphs = |s: &OwnedUiSurface| s.batch.draws.iter().filter(|d| d.texture == 1).map(|d| d.count / 6).sum::<usize>();
     {
@@ -2835,6 +2867,7 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
         surface.batch.track_anchors = tracked;
         let contact = Contact {
             post_number: None,
+            icon_scale: 1.,
             subject: Subject::default(),
             team: 12,
             map: [0.625, 0.5].map(Sample::steady),
@@ -2868,6 +2901,7 @@ fn tactical_map_toggles_in_ground_and_space_battles_without_rotating_or_zooming_
         surface.batch.track_anchors = true;
         let contact = Contact {
             post_number: None,
+            icon_scale: 1.,
             subject: Subject::default(), team: base.team,
             map: [0.9, 0.5].map(Sample::steady), icon: "contact",
         };

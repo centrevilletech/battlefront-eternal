@@ -217,6 +217,16 @@ impl Pose {
 /// the clip's first frame, negated; None without frames, bones or a finite
 /// point.
 pub fn gear_foot(rig: &Value, batches: &[Batch], clip: &Clip) -> Option<f64> {
+    foot_at_start(rig, batches, clip, false)
+}
+
+/// The 2005 flight view retains the animated root rotation, but restores
+/// its bind translation. The 2004 rig restores both.
+pub(crate) fn parked_foot(rig: &Value, batches: &[Batch], clip: &Clip) -> Option<f64> {
+    foot_at_start(rig, batches, clip, true)
+}
+
+fn foot_at_start(rig: &Value, batches: &[Batch], clip: &Clip, swbf2: bool) -> Option<f64> {
     let frames = clip.frames_f64();
     if frames == 0.0 || frames.is_nan() {
         return None;
@@ -233,7 +243,11 @@ pub fn gear_foot(rig: &Value, batches: &[Batch], clip: &Clip) -> Option<f64> {
     let mut posed: Vec<(Vector3, Quaternion)> = bind_trs.iter().map(|(p, q, _)| (*p, *q)).collect();
     pose.apply(&mut posed);
     // The root stays at its bind (/^dummyroot$/i).
-    if let Some(root) = bones.iter().position(|b| b.name.len() == 9 && b.name.eq_ignore_ascii_case("dummyroot")) {
+    if swbf2 {
+        let root = bones.iter().position(|b| b.name.eq_ignore_ascii_case("dummyroot")
+            || b.name.eq_ignore_ascii_case("dummy_root")).unwrap_or(0);
+        posed[root].0 = bind_trs[root].0;
+    } else if let Some(root) = bones.iter().position(|b| b.name.len() == 9 && b.name.eq_ignore_ascii_case("dummyroot")) {
         posed[root] = (bind_trs[root].0, bind_trs[root].1);
     }
     let local: Vec<Matrix4> = posed.iter().enumerate().map(|(i, (p, q))| Matrix4::compose(p, q, &bind_trs[i].2)).collect();

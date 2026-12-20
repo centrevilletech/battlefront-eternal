@@ -17,6 +17,9 @@ use bfe_render::static_world::{ExtendedBlend, ExtendedRecord, ExtendedSurface};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
+mod actor_draw;
+mod scenery;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialKind {
     Lit,
@@ -42,6 +45,7 @@ pub struct Material {
     pub far: bool,
     pub texture: Option<usize>,
     pub bump: Option<usize>,
+    pub detail: Option<usize>,
     // Retain authored values for the pass's load-time uniform binder. Names
     // disappear when that binder builds the native material row.
     pub record: Value,
@@ -84,6 +88,8 @@ pub struct BattleContent {
     /// Client-only presentation choice for medal buff aura particles (`award-effects`).
     /// Never read by simulation or included in admission digests.
     pub award_effects: bool,
+    /// Local hero announcements, subject to the mission's own voice gate.
+    pub hero_vo: bool,
     /// The map's placed effects: each plays its (prefixed) effect group.
     pub environment_instances: Vec<EnvironmentInstance>,
     /// The fountains' basins: centre and radius.
@@ -146,6 +152,8 @@ impl BattleContent {
     }
 }
 pub struct EnvironmentInstance {
+    /// An attachment in dome-local space rather than on a placed world object.
+    pub sky: bool,
     pub effect: String,
     pub owner: Option<String>,
     /// Column-major world matrix, as three's Matrix4.fromArray reads it.
@@ -335,6 +343,8 @@ impl Loader {
             let mut material = material(record.clone(), kind, flags, texture, bump);
             if self.family == crate::GameFamily::Swbf2 {
                 material.resolve_extended()?;
+                material = material.with_reflection(&mut textures, &|name| map_table.get(name).cloned());
+                material.detail = image(&mut textures, &map_table, record["material"]["detail"].as_str())?;
                 if let Some(name) = material.extended.as_ref().and_then(|s| s.bump.as_deref()) {
                     material.bump = image(&mut textures, &map_table, Some(name))?;
                 }
@@ -632,6 +642,7 @@ impl Loader {
                 let matrix = item.get("matrix").and_then(Authored::as_array);
                 if let (Some(name), Some(matrix)) = (name, matrix.filter(|m| m.len() == 16)) {
                     environment_instances.push(EnvironmentInstance {
+                        sky: false,
                         owner: None,
                         effect: format!("{}{name}", crate::effects::ENVIRONMENT),
                         matrix: std::array::from_fn(|i| matrix[i].as_f64().unwrap_or(0.)),
@@ -679,6 +690,7 @@ impl Loader {
             effects,
             mission_effects: None,
             award_effects: true,
+            hero_vo: true,
             environment_instances,
             environment_basins,
             buildings_bvh,
@@ -746,6 +758,7 @@ impl Loader {
             .map_admission;
         let map_path = format!("maps/{map}");
         let mission = admission.mission_name.as_deref().ok_or("missing effect mission id")?;
+        let presentation = bfe_content::mod_rules::battle::Presentation::read(&source);
         let mut looks = crate::looks::Looks::read(&source, &content.battle, mission);
         if !looks.classes.is_empty() {
             let unbound = crate::animation2::unbound_looks(&content, &|path| textures.read(path), &looks)?;
@@ -776,6 +789,7 @@ impl Loader {
             }
         });
         let mut metadata = authored_json(&content.battle.world);
+        scenery::active_foliage(&mut metadata, &admission.active_layers);
         if let Some(water) = metadata.get_mut("water") {
             crate::water::whole_numbers(water);
         }
@@ -816,18 +830,25 @@ impl Loader {
             }
         }
         let map_table = table(&map_path, content.battle.world.get("textures"));
+        // Preserve the shared fallback order, but a pack's own image always
+        // wins. Different archives can use the same name for unrelated atlases.
         let mut any = Vec::new();
+        let mut owners = BTreeMap::new();
         if let Some(side) = content.battle.sides.first() {
+            owners.insert(side.name.as_str(), any.len());
             any.push(table(&side.dir, side.units_file.get("textures")));
         }
         any.push(table("common", content.battle.common.get("textures")));
         any.push(map_table.clone());
         for side in content.battle.sides.iter().skip(1) {
+            owners.insert(side.name.as_str(), any.len());
             any.push(table(&side.dir, side.units_file.get("textures")));
         }
+        let empty = BTreeMap::new();
+        let side_table = |side: &str| owners.get(side).map_or(&empty, |&i| &any[i]);
         let resolve = |name: &str| {
-            any.iter()
-                .find_map(|t| t.get(&name.to_lowercase()).cloned())
+            let key = name.to_lowercase();
+            any.iter().find_map(|t| t.get(&key).cloned())
         };
         let world =
             crate::map::build_world_meshes(admission, &metadata, &mut textures, &map_table)?;
@@ -835,8 +856,8 @@ impl Loader {
         let mut models = Vec::new();
         let mut prop_meshes = append_battle_packs_swbf2(
             &mut models,
-            content.weapon_packs.iter().map(|(_, pack)| pack),
-            content.props_models.as_ref(),
+            content.weapon_packs.iter().map(|(side, pack)| (pack, side_table(side))),
+            content.props_models.as_ref().map(|pack| (pack, &map_table)),
             &resolve,
             &mut textures,
         )?;
@@ -873,41 +894,38 @@ impl Loader {
             Ok(None) => {}
             Err(e) => eprintln!("Skipping the {map} attached props: {e}"),
         }
-        // The craft rigs (presentation only, read here and never by a battle's
-        // admission) and their parts, one model a bone (the fleet draws them posed).
+        // Load the same craft rigs used to measure parked contact at admission.
         let mut craft_rigs = Vec::new();
+        let mut hulls = std::collections::BTreeSet::new();
         for side in &content.battle.sides {
             let file = |name: &str| textures.read(&format!("sides/{}/{name}", side.name));
             if let (Ok(rigs), Ok(buf), Ok(index)) = (file("craftrigs.json"), file("craftrigs.bin"), file("craftrigs_index.bin")) {
                 let rigs = bfe_content::json::parse_bytes(&rigs).map_err(|e| format!("sides/{}/craftrigs.json: {e}", side.name))?;
-                craft_rigs.extend(bfe_content::content::craft_rigs(&content.battle, &side.name, &rigs, &buf, &index)?);
-            }
-        }
-        let mut rigs = bfe_content::models::ModelMap::default();
-        for rig in &craft_rigs {
-            for (bone, parts) in rig.groups() {
-                let name = rig.group_name(bone);
-                if !rigs.has(&name) {
-                    rigs.set(&name, std::rc::Rc::new(parts.into_iter().cloned().collect()));
+                let side_rigs = bfe_content::content::craft_rigs(&content.battle, &side.name, &rigs, &buf, &index)?;
+                // Draw the entire rig. Keep the first copy of each hull and
+                // its original part order for the skinned material batches.
+                let mut pack = bfe_content::models::ModelMap::default();
+                for rig in &side_rigs {
+                    let name = bfe_content::content::CraftRig::hull_name(&rig.model);
+                    if hulls.insert(name.clone()) {
+                        pack.set(&name, std::rc::Rc::new(rig.parts.clone()));
+                    }
                 }
+                append_scoped_pack(&mut models, (&pack, side_table(&side.name)), &resolve, &mut textures)?;
+                craft_rigs.extend(side_rigs);
             }
         }
-        // The vehicles the battle's pads field (its hull templates) are drawn
-        // whole on their own rigs by the hull pipeline: each one's parts, in
-        // order, under one name.
-        let hull_models = content.battle.vehicle_def.as_ref().and_then(|d| d.get("models")).and_then(bfe_content::Value::as_object);
-        for rig in &craft_rigs {
-            let name = bfe_content::content::CraftRig::hull_name(&rig.model);
-            if hull_models.is_some_and(|m| m.get(&rig.model).is_some()) && !rigs.has(&name) {
-                rigs.set(&name, std::rc::Rc::new(rig.parts.clone()));
-            }
-        }
-        append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
-        append_piece_packs(&mut models, content.battle.sides.iter().map(|side| side.name.as_str()), &resolve, &mut textures);
+        // Piece exports omit images already supplied by their own side.
+        append_piece_packs(&mut models, content.battle.sides.iter().map(|side| side.name.as_str()),
+            &|side, name| side_table(side).get(&name.to_lowercase()).cloned().or_else(|| resolve(name)), &mut textures);
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
         }, &mut textures)?;
+        let sky_flyers = scenery::sky(&mut textures, &map_path, mission, &mut models).unwrap_or_else(|e| {
+            eprintln!("Skipping the {map} sky traffic: {e}");
+            None
+        });
 
         let (actors, skins) = load_actors_and_skins(&content, &looks, &resolve, &mut textures, false)?;
 
@@ -989,6 +1007,8 @@ impl Loader {
         any.push(effect_textures);
         any.push(haze_textures);
         let texture_paths = collect_texture_paths(any);
+        let mut mod_changes = bfe_content::mods_changes::ModChanges::read(&self.root);
+        mod_changes.select_effects(&directory, &texture_paths, pack);
         // The optional energy step's file: a copy without it (or with a damaged one) draws no pulse.
         let energy = textures.read(&format!("energy/{map}.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -999,7 +1019,6 @@ impl Loader {
             .filter(|json| json["version"].as_f64() == Some(1.0));
         let prop_attributes = swbf2_battle.map_admission.props_attributes_buf.as_deref()
             .map(<[u8]>::to_vec).unwrap_or_default();
-        let award_effects = read_award_effects_enabled(&self.root);
         Ok(BattleContent {
             prop_attributes,
             family: GameFamily::Swbf2,
@@ -1010,7 +1029,7 @@ impl Loader {
             world,
             models,
             prop_meshes: Some(prop_meshes),
-            sky_flyers: None,
+            sky_flyers,
             actors,
             skins,
             textures,
@@ -1019,7 +1038,8 @@ impl Loader {
             first_person: None,
             effects,
             mission_effects,
-            award_effects,
+            award_effects: presentation.award_effects,
+            hero_vo: presentation.hero_vo,
             environment_instances,
             environment_basins: Vec::new(),
             buildings_bvh,
@@ -1029,100 +1049,21 @@ impl Loader {
             energy,
             attached_props,
             post_effects,
-            mod_changes: bfe_content::mods_changes::ModChanges::read(&self.root),
+            mod_changes,
             looks,
         })
     }
 }
-fn parse_on_off(v: &Value) -> Option<bool> {
-    if let Some(s) = v.as_str() {
-        if s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true") {
-            return Some(true);
-        } else if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false") {
-            return Some(false);
-        }
-    } else if let Some(b) = v.as_bool() {
-        return Some(b);
-    }
-    None
-}
 
-/// Resolve client-only medal buff aura visibility from `mod-options.json` (player choice,
-/// enabled mods only) falling back to `common/interface_scripts.json` (`defaults.awardEffects`),
-/// defaulting to on.
+/// Resolve the visual award auras alongside the other local battle settings.
 pub fn award_effects_from_json(mod_options: Option<&[u8]>, interface_scripts: Option<&[u8]>) -> bool {
-    if let Some(raw) = mod_options {
-        if let Ok(doc) = serde_json::from_slice::<Value>(raw) {
-            if doc.get("enabled").and_then(Value::as_bool) != Some(false) {
-                if let Some(v) = doc
-                    .get("choices")
-                    .and_then(|c| c.get("award-effects"))
-                    .and_then(parse_on_off)
-                {
-                    return v;
-                }
-            }
-            if let Some(mods) = doc.get("mods").and_then(Value::as_object) {
-                let enabled_ids: Option<Vec<&str>> = doc
-                    .get("enabled")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_str).collect());
-                // The mods in load order (the file's "order"; the map itself is sorted by id),
-                // so the last mod that sets the choice wins, as everywhere else in a composition.
-                let order: Vec<&str> = doc
-                    .get("order")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|id| mods.contains_key(*id))
-                    .collect();
-                let rest = mods.keys().map(String::as_str).filter(|id| !order.contains(id));
-                let mut chosen = None;
-                for id in order.iter().copied().chain(rest) {
-                    let Some(entry) = mods.get(id) else { continue };
-                    if let Some(allowed) = &enabled_ids {
-                        if !allowed.contains(&id) {
-                            continue;
-                        }
-                    }
-                    if entry.get("enabled").and_then(Value::as_bool) == Some(false) {
-                        continue;
-                    }
-                    if let Some(v) = entry
-                        .get("choices")
-                        .and_then(|c| c.get("award-effects"))
-                        .and_then(parse_on_off)
-                    {
-                        chosen = Some(v);
-                    }
-                }
-                if let Some(v) = chosen {
-                    return v;
-                }
-            }
-        }
-    }
-    if let Some(raw) = interface_scripts {
-        if let Ok(doc) = serde_json::from_slice::<Value>(raw) {
-            if let Some(v) = doc
-                .get("defaults")
-                .and_then(|d| d.get("awardEffects"))
-                .and_then(Value::as_bool)
-            {
-                return v;
-            }
-        }
-    }
-    true
+    bfe_content::mod_rules::battle::Presentation::from_json(mod_options, interface_scripts).award_effects
 }
 
-/// Read client-only `award-effects` presentation choice from a prepared family content root.
+/// Read a local player's choice from a library or an already resolved family root.
 pub fn read_award_effects_enabled(root: &Path) -> bool {
-    let dir = family_dir(root, GameFamily::Swbf2);
-    let mod_options = std::fs::read(dir.join("mod-options.json")).ok();
-    let interface_scripts = std::fs::read(dir.join("common/interface_scripts.json")).ok();
-    award_effects_from_json(mod_options.as_deref(), interface_scripts.as_deref())
+    let files = DirFiles::from_resolved_root(crate::mod_play::swbf2_folder(root), GameFamily::Swbf2);
+    bfe_content::mod_rules::battle::Presentation::read(&files).award_effects
 }
 
 type SkinOverrides = Vec<(String, Vec<Option<usize>>)>;
@@ -1201,9 +1142,10 @@ fn load_actors_and_skins(
     };
     let mut actors = Vec::new();
     for (name, body) in &content.battle.bodies {
-        let side = name.split_once('/').map_or("", |(side, _)| side);
+        let (side, model) = name.split_once('/').unwrap_or(("", name));
         actors.push(actor_mesh(
             name,
+            &format!("sides/{side}/actors/{model}"),
             body,
             content.battle.family,
             &|t: &str| side_resolve(side, t),
@@ -1214,17 +1156,12 @@ fn load_actors_and_skins(
     // before the armies).
     let look_resolve = |dir: &str, side: &str, name: &str| looks.texture(dir, name).cloned().or_else(|| side_resolve(side, name));
     for body in &looks.bodies {
-        let side = looks
-            .classes
-            .iter()
-            .find(|c| c.body.as_deref() == Some(body.key.as_str()))
-            .and_then(|c| c.unit.split_once('/'))
-            .map_or("", |(side, _)| side);
         actors.push(actor_mesh(
             &body.key,
+            &body.stem,
             &body.files,
             content.battle.family,
-            &|t: &str| look_resolve(&body.dir, side, t),
+            &|t: &str| look_resolve(&body.dir, &body.side, t),
             textures,
         )?);
     }
@@ -1236,6 +1173,7 @@ fn load_actors_and_skins(
             let wanted = ["OverrideTexture", "OverrideTexture2"].map(|key| {
                 def.get(key)
                     .and_then(Authored::as_str)
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
             if wanted.iter().all(Option::is_none) {
@@ -1258,12 +1196,19 @@ fn load_actors_and_skins(
                 };
                 match found {
                     Some(path) => {
-                        let texture = textures.load(&path)?;
+                        let texture = match textures.load(&path) {
+                            Ok(texture) => texture,
+                            Err(error) if look.is_some() => {
+                                eprintln!("mod looks: {class} keeps its body's texture: {error}");
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
                         for &slot in slots {
                             skin[slot] = Some(texture);
                         }
                     }
-                    None if warn_missing_skin => eprintln!(
+                    None if warn_missing_skin || look.is_some() => eprintln!(
                         "native unit admission: class {}/{class} skin {name} has no texture; it keeps its body's",
                         side.name
                     ),
@@ -1326,6 +1271,7 @@ pub(crate) fn material(
         flags,
         texture,
         bump,
+        detail: None,
         record,
     }
 }
@@ -1420,10 +1366,56 @@ pub fn material_swbf2(
         flags,
         texture,
         bump,
+        detail: None,
         record,
     }
 }
 impl Material {
+    /// A held copy can refer to the same material as a placed model. Keep
+    /// its normal admission rules if the optional reflection is unavailable.
+    pub fn with_reflection(mut self, textures: &mut Library, resolve: &impl Fn(&str) -> Option<String>) -> Self {
+        self.bind_reflection(textures, resolve);
+        self
+    }
+
+    pub fn bind_reflection(&mut self, textures: &mut Library, resolve: &impl Fn(&str) -> Option<String>) {
+        if self.extended.is_none() && self.record["material"]["environmentAtlas"].is_string() {
+            self.extended = extended_surface(&self.record, self.flags).ok();
+        }
+        if let Some(surface) = &mut self.extended {
+            surface.reflection.image = surface.reflection.atlas().and_then(|atlas| {
+                let path = resolve(atlas)?;
+                let (dir, file) = path.rsplit_once('/')?;
+                if file != atlas { return None; }
+                textures.reflection(dir, file)
+            });
+        }
+    }
+
+    pub fn environment(&self) -> Option<usize> {
+        self.extended.as_ref()?.reflection.image
+    }
+
+    pub fn with_detail(mut self, detail: Option<usize>) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    pub fn model_uv(&self) -> [f32; 3] {
+        if let Some(surface) = &self.extended {
+            return surface.model_uv.shader_values(self.detail.is_some());
+        }
+        // Body and view-model parts retain their authored material directly.
+        if self.detail.is_none() && self.record["material"]["atlas"].is_null() {
+            return [0.; 3];
+        }
+        use bfe_render::static_world::ModelUv;
+        use serde::Deserialize;
+        ModelUv::deserialize(&self.record["material"])
+            .unwrap_or_default()
+            .shader_values(self.detail.is_some())
+    }
+
     fn resolve_extended(&mut self) -> Result<(), String> {
         let surface = extended_surface(&self.record, self.flags)?;
         self.apply_extended(surface);
@@ -1631,7 +1623,7 @@ fn models_lacking<'p>(
 pub(crate) fn append_piece_packs<'a>(
     models: &mut Vec<Mesh>,
     sides: impl Iterator<Item = &'a str>,
-    resolve: &impl Fn(&str) -> Option<String>,
+    resolve: &impl Fn(&str, &str) -> Option<String>,
     textures: &mut Library,
 ) {
     let had = model_names(models);
@@ -1655,9 +1647,8 @@ pub(crate) fn append_piece_packs<'a>(
                 fresh.set(name, parts.clone());
             }
         }
-        let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
         let mut meshes = Vec::new();
-        match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, textures) {
+        match append_scoped_pack(&mut meshes, (&fresh, &own), &|name| resolve(side, name), textures) {
             Ok(()) => {
                 seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
                 models.extend(meshes);
@@ -1746,13 +1737,23 @@ fn part_texture(part: &Authored) -> &str {
 }
 
 /// A 2005 segment's MNAM selects either class override (1 or 2) or neither (0).
-/// All-zero files are meaningful, even when the class supplies both overrides.
-fn read_skin_channels(name: &str, count: usize, library: &Library) -> Option<Vec<u8>> {
-    let (owner, model) = name.rsplit_once('/')?;
-    let prefix = if owner.starts_with("skins/") { "" } else { "sides/" };
-    let path = library.path(&format!("{prefix}{owner}/actors/{model}.skin")).ok()?;
-    let channels = bfe_content::files::read_file(&path, count.try_into().ok()?).ok()?;
-    (channels.len() == count && channels.iter().all(|&n| n <= 2)).then_some(channels)
+/// Only an old army with no metadata can use the ranking heuristic. A broken or
+/// missing modern sidecar leaves every material on its own original sheet.
+fn read_skin_channels(stem: &str, count: usize, library: &Library) -> Option<Vec<u8>> {
+    let path = library.path(&format!("{stem}.skin"));
+    if let Ok(path) = path {
+        match bfe_content::files::read_file(&path, u32::try_from(count).unwrap_or(u32::MAX)) {
+            Ok(bytes) if bytes.len() == count && bytes.iter().all(|&n| n <= 2) => return Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && stem.starts_with("sides/")
+                && !path.with_file_name("skin.version").exists() => {
+                eprintln!("legacy actor {stem}: missing channel data, using original sheet ranking");
+                return None;
+            }
+            _ => {}
+        }
+    }
+    eprintln!("invalid or missing {stem}.skin: keeping the actor's original materials");
+    Some(vec![0; count])
 }
 
 fn legacy_skin_channels(name: &str, family: GameFamily, parts: &[Authored]) -> Vec<u8> {
@@ -1792,6 +1793,28 @@ fn legacy_skin_channels(name: &str, family: GameFamily, parts: &[Authored]) -> V
 
 #[cfg(test)]
 #[test]
+fn skin_channels_never_rank_a_corrupt_or_missing_modern_sheet() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("bfe-skin-channels-{}", std::process::id()));
+    let folder = dir.join("sides/test/actors");
+    fs::create_dir_all(&folder).unwrap();
+    let library = Library::new(&dir, false, 128, 0).unwrap();
+    let read = || read_skin_channels("sides/test/actors/body", 3, &library);
+    assert_eq!(read(), None);
+    fs::write(folder.join("skin.version"), "1\n").unwrap();
+    assert_eq!(read(), Some(vec![0; 3]));
+    assert_eq!(read_skin_channels("skins/a/actors/body", 3, &library), Some(vec![0; 3]));
+    for bytes in [&[1, 2][..], &[1, 2, 3], &[1, 2, 0, 1], &[0, 0, 0]] {
+        fs::write(folder.join("body.skin"), bytes).unwrap();
+        assert_eq!(read(), Some(vec![0; 3]));
+    }
+    fs::write(folder.join("body.skin"), [2, 0, 1]).unwrap();
+    assert_eq!(read(), Some(vec![2, 0, 1]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
 fn older_bodies_keep_fixed_materials_and_rank_the_other_sheets_by_total_use() {
     let parts = bfe_content::json::parse(r#"[
         {"texture":"all_inf_engineer","vertexCount":6},
@@ -1811,10 +1834,11 @@ fn older_bodies_keep_fixed_materials_and_rank_the_other_sheets_by_total_use() {
     }
 }
 
-/// keeps one vertex stream for all material groups, with four skin
-/// indices/weights even though this imported actor format binds one bone.
-fn actor_mesh(
+/// Shared vertex streams for a body or a separately mounted actor, with up to
+/// four draw influences and one simulation joint per vertex.
+pub fn actor_mesh(
     name: &str,
+    stem: &str,
     body: &bfe_content::battle::BodyFiles,
     family: GameFamily,
     resolve: &impl Fn(&str) -> Option<String>,
@@ -1838,7 +1862,7 @@ fn actor_mesh(
     let mut textures = Vec::new();
     let mut override_slots = [Vec::new(), Vec::new()];
     let channels = match family {
-        GameFamily::Swbf2 => read_skin_channels(name, parts.len(), library),
+        GameFamily::Swbf2 => read_skin_channels(stem, parts.len(), library),
         GameFamily::Swbf1 => None,
     }
     .unwrap_or_else(|| legacy_skin_channels(name, family, parts));
@@ -1930,13 +1954,16 @@ fn actor_mesh(
         offset: 0,
     })
     .collect();
-    let geometry = Geometry {
+    let mut geometry = Geometry {
         buffers,
         attributes,
         indices: index,
         vertices,
         groups,
     };
+    if family == GameFamily::Swbf2 {
+        actor_draw::read(&mut geometry, body, library, stem)?;
+    }
     geometry.validate()?;
     Ok(ActorMesh {
         name: name.into(),
@@ -2051,6 +2078,12 @@ pub(crate) fn append_pack_swbf2(
                         .and_then(|m| m.get("bump"))
                         .and_then(Authored::as_str)
                 });
+            let detail = source.field("material")
+                .and_then(|m| m.get("detail"))
+                .and_then(Authored::as_str)
+                .and_then(resolve)
+                .map(|p| textures.load(&p))
+                .transpose()?;
             let bump = bump_name
                 .and_then(resolve)
                 .map(|p| textures.load(&p))
@@ -2096,28 +2129,40 @@ pub(crate) fn append_pack_swbf2(
                     flags,
                     texture,
                     bump,
-                )?,
+                )?.with_detail(detail).with_reflection(textures, resolve),
             });
         }
     }
     Ok(())
 }
 
+type ScopedPack<'a> = (&'a bfe_content::models::ModelMap, &'a BTreeMap<String, String>);
+
+fn append_scoped_pack(
+    out: &mut Vec<Mesh>,
+    (pack, own): ScopedPack<'_>,
+    fallback: &impl Fn(&str) -> Option<String>,
+    textures: &mut Library,
+) -> Result<(), String> {
+    let resolve = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| fallback(name));
+    append_pack_swbf2(out, pack, "", &resolve, textures)
+}
+
 /// A 2005 battle's side weapon packs, then the map's own prop models, in that
 /// order; returns where the map's prop models sit in `out`.
 pub(crate) fn append_battle_packs_swbf2<'a>(
     out: &mut Vec<Mesh>,
-    side_packs: impl Iterator<Item = &'a bfe_content::models::ModelMap>,
-    props: Option<&bfe_content::models::ModelMap>,
+    side_packs: impl Iterator<Item = ScopedPack<'a>>,
+    props: Option<ScopedPack<'a>>,
     resolve: &impl Fn(&str) -> Option<String>,
     textures: &mut Library,
 ) -> Result<std::ops::Range<usize>, String> {
     for pack in side_packs {
-        append_pack_swbf2(out, pack, "", resolve, textures)?;
+        append_scoped_pack(out, pack, resolve, textures)?;
     }
     let first = out.len();
     if let Some(pack) = props {
-        append_pack_swbf2(out, pack, "", resolve, textures)?;
+        append_scoped_pack(out, pack, resolve, textures)?;
     }
     Ok(first..out.len())
 }
@@ -2299,7 +2344,8 @@ mod placed_mesh_tests {
         let mut models = Vec::new();
         let side = pack("");
         let map = pack("Yard_Paint");
-        let props = append_battle_packs_swbf2(&mut models, [&side].into_iter(), Some(&map), &resolve, &mut library).unwrap();
+        let empty = BTreeMap::new();
+        let props = append_battle_packs_swbf2(&mut models, [(&side, &empty)].into_iter(), Some((&map, &empty)), &resolve, &mut library).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(props, 1..2);
         assert_eq!(models[0].material.texture, None, "the side copy names no texture");
@@ -2317,6 +2363,44 @@ mod placed_mesh_tests {
 
     const PART: &str = r#"{"material":{"flags":1},"flags":1,"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}"#;
     const TRIANGLE: [f32; 24] = [0., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+
+    #[test]
+    fn model_uv_battle_packs_prefer_local_images_for_each_slot_and_keep_shared_fallbacks() {
+        let dir = std::env::temp_dir().join(format!("bfe-uv-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let make = |owner: &str, red| {
+            let mut paths = BTreeMap::new();
+            std::fs::create_dir_all(dir.join(owner)).unwrap();
+            for name in ["animated1", "overlay", "normal"] {
+                let path = format!("{owner}/{name}.png");
+                let mut encoder = png::Encoder::new(std::fs::File::create(dir.join(&path)).unwrap(), 1, 1);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder.write_header().unwrap().write_image_data(&[red, 0, 0, 255]).unwrap();
+                paths.insert(name.to_owned(), path);
+            }
+            paths
+        };
+        let side = make("side", 32);
+        let mut map = make("map", 64);
+        map.remove("normal");
+        let records = bfe_content::json::parse(r#"{"panel":[{"flags":1,"texture":"ANIMATED1","bump":"normal",
+            "material":{"detail":"Overlay","atlas":[16,10]},"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}]}"#).unwrap();
+        let pack = bfe_content::models::model_pack_swbf2(Some(&records), &TRIANGLE, &[0, 1, 2], "pack").unwrap();
+        let mut library = Library::new(&dir, true, 4096, 0).unwrap();
+        let mut models = Vec::new();
+        let fallback = |name: &str| side.get(&name.to_lowercase()).cloned();
+        let props = append_battle_packs_swbf2(&mut models, [(&pack, &side)].into_iter(),
+            Some((&pack, &map)), &fallback, &mut library).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(props, 1..2);
+        for (mesh, owner) in models.iter().zip(["side", "map"]) {
+            let mat = &mesh.material;
+            assert_eq!(library.images[mat.texture.unwrap()].path, format!("{owner}/animated1.png"));
+            assert_eq!(library.images[mat.detail.unwrap()].path, format!("{owner}/overlay.png"));
+            assert_eq!(library.images[mat.bump.unwrap()].path, "side/normal.png");
+            assert_eq!(mat.model_uv(), [1., 4., 10.]);
+        }
+    }
 
     // Space Yavin and Space Tatooine were refused ("missing placed model resource") once the
     // turrets' optional pieces pack was built: the map and the pack both export a turret chunk
@@ -2344,8 +2428,8 @@ mod placed_mesh_tests {
         let map = bfe_content::models::model_pack_swbf2(Some(&records), &TRIANGLE, &[0, 1, 2], "map").unwrap();
         let mut models = Vec::new();
         let none = |_: &str| None;
-        let props = append_battle_packs_swbf2(&mut models, std::iter::empty(), Some(&map), &none, &mut library).unwrap();
-        append_piece_packs(&mut models, ["tur", "imp"].into_iter(), &none, &mut library);
+        let props = append_battle_packs_swbf2(&mut models, std::iter::empty(), Some((&map, &BTreeMap::new())), &none, &mut library).unwrap();
+        append_piece_packs(&mut models, ["tur", "imp"].into_iter(), &|_, _| None, &mut library);
         let _ = std::fs::remove_dir_all(&dir);
         let mut names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
         names.sort_unstable();
@@ -2367,7 +2451,8 @@ mod placed_mesh_tests {
         let pack = bfe_content::models::model_pack_swbf2(Some(&records), &TRIANGLE, &[0, 1, 2], "pack").unwrap();
         let none = |_: &str| None;
         let mut models = Vec::new();
-        let props = append_battle_packs_swbf2(&mut models, [&pack].into_iter(), Some(&pack), &none, &mut library).unwrap();
+        let empty = BTreeMap::new();
+        let props = append_battle_packs_swbf2(&mut models, [(&pack, &empty)].into_iter(), Some((&pack, &empty)), &none, &mut library).unwrap();
         append_pack_swbf2(&mut models, &pack, "", &none, &mut library).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(models.len(), 6);
@@ -2388,12 +2473,11 @@ pub fn append_pack_for_family(
     family: crate::GameFamily, out: &mut Vec<Mesh>, pack: &bfe_content::models::ModelMap,
     prefix: &str, resolve: &impl Fn(&str) -> Option<String>, textures: &mut Library,
 ) -> Result<(), String> {
-    let first = out.len();
-    append_pack(out, pack, prefix, resolve, textures)?;
     if family == crate::GameFamily::Swbf2 {
-        for mesh in &mut out[first..] { mesh.material.resolve_extended()?; }
+        append_pack_swbf2(out, pack, prefix, resolve, textures)
+    } else {
+        append_pack(out, pack, prefix, resolve, textures)
     }
-    Ok(())
 }
 
 // The far view keeps authored geometry and baked colour but replaces the

@@ -123,9 +123,17 @@ struct ReceiptMission {
     #[serde(default)]
     online: bool,
     #[serde(default)]
+    singleplayer: Option<bool>,
+    #[serde(default)]
     map_name: Option<String>,
     #[serde(default)]
+    map_color: Option<bfe_content::mods::MapListColors>,
+    #[serde(default)]
     mode_name: Option<String>,
+    #[serde(default)]
+    map_name_key: Option<String>,
+    #[serde(default)]
+    mode_description: Option<String>,
     #[serde(default)]
     era_name: Option<String>,
     #[serde(default)]
@@ -155,14 +163,18 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
         .filter(|m| m.plays && ["swbf1", "swbf2"].iter().any(|f| m.id == format!("{f}/{}:{}:{}", m.map, m.era, m.mode)))
         .map(|m| ModMission {
             map_name: m.map_name.unwrap_or_else(|| m.map.to_ascii_uppercase()),
+            map_color: m.map_color,
             era_name: m.era_name.unwrap_or_default(),
             mode_name: m.mode_name.unwrap_or_default(),
+            map_name_key: m.map_name_key,
+            mode_description: m.mode_description,
             id: m.id,
             map: m.map,
             era: m.era,
             mode: m.mode,
             script: m.script,
             online: m.online,
+            singleplayer: m.singleplayer.unwrap_or(true),
         })
         .collect();
     Ok((receipt.complete, missions, receipt.problems))
@@ -225,6 +237,9 @@ pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[
 fn is_document(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+    if lower.starts_with("side/skinchanger/") || lower.contains("/side/skinchanger/") {
+        return false;
+    }
     matches!(leaf, "thumbs.db" | "desktop.ini" | ".ds_store")
         || leaf.rsplit_once('.').is_some_and(|(_, ext)| {
             matches!(ext, "txt" | "md" | "pdf" | "rtf" | "doc" | "docx" | "htm" | "html" | "url" | "nfo" | "jpg" | "jpeg" | "gif" | "bmp")
@@ -234,8 +249,13 @@ fn is_document(rel: &str) -> bool {
 /// The name in lower case of a file a mod's play reads beyond its game files (its options file,
 /// its Shader Patch settings), wherever its folder keeps it.
 fn mod_setting(rel: &str) -> Option<String> {
-    let leaf = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
-    matches!(leaf.as_str(), "bfe-mod-options.json" | "shader patch.yml" | "shaderpatch.yml").then_some(leaf)
+    let lower = rel.to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+    if let Some((_, path)) = lower.rsplit_once("data/shaderpatch/") {
+        return Some(format!("shaderpatch/{path}"));
+    }
+    (matches!(leaf, "bfe-mod-options.json" | "shader patch.yml" | "shaderpatch.yml") || leaf.ends_with(".spfx"))
+        .then(|| leaf.to_string())
 }
 
 /// The digest of the files under `dir` but `skip`; those `unhashed` count in the size only.
@@ -395,7 +415,10 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
         for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
             let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", entry.path().display()))?;
-            if rel.is_empty() && kind.is_dir() && !top.is_empty() && !top.contains(&name.as_str()) {
+            // Standalone servers can keep this very work folder below the
+            // library. Never link installed mods back into an add-on.
+            if rel.is_empty() && kind.is_dir() && (name.eq_ignore_ascii_case("mods") || dir.starts_with(entry.path())
+                || (!top.is_empty() && !top.contains(&name.as_str()))) {
                 continue;
             }
             let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
@@ -613,8 +636,12 @@ fn own_files(dir: &Path) -> Result<Vec<String>, String> {
 pub(crate) fn write_root_missions(dir: &Path, missions: &[ModMission]) -> Result<(), String> {
     let rows: Vec<Value> = missions
         .iter()
-        .map(|m| serde_json::json!({"id": m.id, "map": m.map, "era": m.era, "mode": m.mode, "script": m.script,
-                                    "online": m.online, "prepared": true, "plays": true}))
+        .map(|m| {
+            let mut row = serde_json::json!({"id": m.id, "map": m.map, "era": m.era, "mode": m.mode, "script": m.script,
+                                         "online": m.online, "prepared": true, "plays": true});
+            if !m.singleplayer { row["singleplayer"] = Value::Bool(false); }
+            row
+        })
         .collect();
     let bytes = serde_json::to_vec_pretty(&serde_json::json!({"version": 2, "missions": rows}))
         .map_err(|e| format!("Failed writing the mod's missions: {e}"))?;
@@ -622,10 +649,9 @@ pub(crate) fn write_root_missions(dir: &Path, missions: &[ModMission]) -> Result
 }
 
 /// The mod root's own loading catalog (`common/shell/load2.json`): the library's, with an
-/// entry for each of the mod's maps it lacks. An entry takes the length most of the
-/// library's worlds load for (so every client holds the same fixed length), the game's
-/// fallback picture and its common tips, and the map's own name as its title in every
-/// language. The linked file is replaced by a new one; the library's is never written.
+/// entry for each of the mod's maps it lacks. Split worlds can reuse their original
+/// map's timings, art and translated titles. A new map gets the most common fixed
+/// length, the fallback picture and tips, and the mission's title.
 pub(crate) fn write_root_loading(dir: &Path, missions: &[ModMission]) -> Result<(), String> {
     let path = dir.join("common/shell/load2.json");
     let Ok(bytes) = bfe_content::files::read_file(&path, 64 * 1024 * 1024) else {
@@ -648,11 +674,16 @@ pub(crate) fn write_root_loading(dir: &Path, missions: &[ModMission]) -> Result<
         if maps.contains_key(&mission.map) {
             continue;
         }
-        let pictures: Vec<Value> = fallback.as_str().map(Value::from).into_iter().collect();
-        maps.insert(mission.map.clone(), serde_json::json!({
-            "nameKey": format!("mapname.name.{}", mission.map), "backdrop": "common", "pictures": pictures,
-            "durationTicks": ticks, "tipsPrefix": "level.common.tips", "campaignLayout": null, "campaignName": null}));
-        titles.insert(mission.map.clone(), mission.map_name.clone());
+        let original = mission.map_name_key.as_deref().and_then(|s| s.strip_prefix("mapname.name."));
+        let entry = original.and_then(|id| maps.get(id)).cloned().unwrap_or_else(|| {
+            let pictures: Vec<Value> = fallback.as_str().map(Value::from).into_iter().collect();
+            serde_json::json!({
+                "nameKey": format!("mapname.name.{}", original.unwrap_or(&mission.map)),
+                "backdrop": "common", "pictures": pictures, "durationTicks": ticks,
+                "tipsPrefix": "level.common.tips", "campaignLayout": null, "campaignName": null})
+        });
+        maps.insert(mission.map.clone(), entry);
+        titles.insert(mission.map.clone(), (original, mission.map_name.as_str()));
     }
     if titles.is_empty() {
         return Ok(());
@@ -660,8 +691,10 @@ pub(crate) fn write_root_loading(dir: &Path, missions: &[ModMission]) -> Result<
     if let Some(languages) = catalog.get_mut("languages").and_then(Value::as_object_mut) {
         for language in languages.values_mut() {
             if let Some(known) = language.get_mut("titles").and_then(Value::as_object_mut) {
-                for (map, name) in &titles {
-                    known.entry(map.clone()).or_insert_with(|| Value::from(name.as_str()));
+                for (map, &(original, name)) in &titles {
+                    let title = original.and_then(|id| known.get(id)).and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty()).unwrap_or(name).to_owned();
+                    known.entry(map.clone()).or_insert(Value::String(title));
                 }
             }
         }
@@ -784,6 +817,25 @@ mod tests {
     }
 
     #[test]
+    fn standalone_server_addons_exclude_the_mods_tree_and_their_own_work_folder() {
+        let library = tempfile::tempdir().unwrap();
+        let base = library.path();
+        fs::create_dir_all(base.join("mods")).unwrap();
+        fs::create_dir_all(base.join("common")).unwrap();
+        fs::write(base.join("mods/state.json"), b"settings").unwrap();
+        fs::write(base.join("common/common.json"), b"library").unwrap();
+        fs::write(base.join(".prepare-swbf2.json"), b"{}").unwrap();
+        for folder in ["mods", "custom"] {
+            let root = base.join(folder).join("pack/prepared/21.work/swbf2/.content");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("own"), b"addon").unwrap();
+            fill_from_library(&root, base, GameFamily::Swbf2, &[]).unwrap();
+            assert_eq!(fs::read(root.join("common/common.json")).unwrap(), b"library");
+            assert!(!root.join("mods").exists() && !root.join(folder).exists());
+        }
+    }
+
+    #[test]
     fn a_mods_root_gets_its_own_loading_entries_and_the_library_keeps_its_file() {
         let base = std::env::temp_dir().join(format!("bfe-mods-load-{}-{}", std::process::id(), crate::archive::random_hex_suffix()));
         let library = base.join("library");
@@ -791,18 +843,24 @@ mod tests {
         fs::create_dir_all(library.join("common/shell")).unwrap();
         let catalog = serde_json::json!({"display": {"fallbackPicture": "load/common/zz/fallback.png"},
             "maps": {"aa1": {"durationTicks": 600}, "bb1": {"durationTicks": 900}, "cc1": {"durationTicks": 900}},
-            "languages": {"english": {"titles": {"aa1": "Aa"}}, "german": {"titles": {}}}});
+            "languages": {"english": {"titles": {"aa1": "Aa"}}, "german": {"titles": {"aa1": "Küste"}}}});
         fs::write(library.join("common/shell/load2.json"), catalog.to_string()).unwrap();
         fs::write(library.join(".prepare-swbf2.json"), b"{}").unwrap();
         fs::create_dir_all(&root).unwrap();
         fill_from_library(&root, &library, GameFamily::Swbf2, &[]).unwrap();
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            map_color: None,
+            map_name_key: None, mode_description: None,
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
-            script: "qq1c_con".into(), online: true };
-        write_root_loading(&root, &[mission]).unwrap();
+            script: "qq1c_con".into(), singleplayer: true, online: true };
+        let alias = ModMission { map: "aa1c".into(), map_name_key: Some("mapname.name.aa1".into()),
+            ..mission.clone() };
+        write_root_loading(&root, &[mission, alias]).unwrap();
         let written: Value = serde_json::from_slice(&fs::read(root.join("common/shell/load2.json")).unwrap()).unwrap();
         assert_eq!(written["maps"]["qq1"]["durationTicks"], 900, "the length most worlds load for");
         assert_eq!(written["maps"]["qq1"]["pictures"][0], "load/common/zz/fallback.png");
+        assert_eq!(written["maps"]["aa1c"], written["maps"]["aa1"]);
+        assert_eq!(written["languages"]["german"]["titles"]["aa1c"], "Küste");
         assert_eq!((written["languages"]["english"]["titles"]["qq1"].as_str(), written["languages"]["german"]["titles"]["qq1"].as_str()), (Some("Quarry"), Some("Quarry")));
         let untouched: Value = serde_json::from_slice(&fs::read(library.join("common/shell/load2.json")).unwrap()).unwrap();
         assert_eq!(untouched, catalog, "the library's catalog is never written");
@@ -846,8 +904,10 @@ mod tests {
         put(&root, "audio/streams/s1.bin", "mine");
         put(&root, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":2},"zz_rocket":{"speed":1}}}"#);
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            map_color: None,
+            map_name_key: None, mode_description: None,
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
-            script: "qq1c_con".into(), online: true };
+            script: "qq1c_con".into(), singleplayer: true, online: true };
         fill_from_library(&root, &library, GameFamily::Swbf2, &[mission]).unwrap();
         assert!(!root.join("audio/unused").exists());
         assert!(!root.join("audio/enhanced/unused").exists());
@@ -902,7 +962,9 @@ mod tests {
         let receipt = serde_json::json!({
             "complete": true, "problems": ["qq9c_con: listed but not held"],
             "missions": [
-                {"id": "swbf2/qq1:cw:con", "map": "qq1", "era": "cw", "mode": "con", "script": "qq1c_con", "online": true,
+                {"id": "swbf2/qq1:cw:con", "map": "qq1", "era": "cw", "mode": "con", "script": "qq1c_con", "singleplayer": false, "online": true,
+                 "mapColor": {"instant": {"modLevel": true, "rgb": [255, 0, null]}},
+                 "mapNameKey": "mapname.name.qry", "modeDescription": "Défendre la carrière",
                  "mapName": "Quarry", "modeName": "Conquest", "eraName": "Clone Wars", "plays": true},
                 {"id": "swbf2/qq1:gcw:con", "map": "qq1", "era": "gcw", "mode": "con", "script": "qq1g_con", "plays": false},
                 {"id": "swbf2/zz1:cw:con", "map": "qq1", "era": "cw", "mode": "con", "script": "odd", "plays": true}
@@ -912,7 +974,13 @@ mod tests {
         let (complete, missions, problems) = read_receipt(&dir).unwrap();
         assert!(complete);
         assert_eq!(missions.len(), 1, "only playable missions whose id matches their fields");
+        assert!(missions[0].online && !missions[0].singleplayer);
         assert_eq!((missions[0].map_name.as_str(), missions[0].mode_name.as_str()), ("Quarry", "Conquest"));
+        assert_eq!(missions[0].map_name_key.as_deref(), Some("mapname.name.qry"));
+        assert_eq!(missions[0].mode_description.as_deref(), Some("Défendre la carrière"));
+        assert_eq!(missions[0].map_color.unwrap().instant, Some(bfe_content::mods::MapListColor {
+            mod_level: true, rgb: [Some(255), Some(0), None],
+        }));
         assert_eq!(problems.len(), 1);
         let (hash, bytes) = prepared_digest(&dir).unwrap();
         fs::write(dir.join(RECEIPT), b"{\"complete\":true,\"game\":\"elsewhere\"}").unwrap();
@@ -983,6 +1051,15 @@ mod tests {
         // Its options file counts, wherever it is kept.
         fs::write(wrapped.join("Pack/bfe-mod-options.json"), b"{\"options\":[]}").unwrap();
         assert_ne!(source_digest(&bare, &[], &[".".into()]).unwrap(), source_digest(&wrapped, &[], &["Pack/data/_lvl_pc".into()]).unwrap());
+
+        let settings_hash = || source_digest(&bare, &[], &[".".into()]).unwrap();
+        for rel in ["side/Skinchanger/501st.txt", "Look.spfx", "data/shaderpatch/fx/look.spfx"] {
+            let before = settings_hash();
+            let file = bare.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"setting").unwrap();
+            assert_ne!(before, settings_hash(), "{rel} changes what plays");
+        }
 
         fs::write(folder.join("addon/qqx/data/_lvl_pc/qqx.lvl"), b"another map").unwrap();
         let changed = source_digest(&folder, &["addon/qqx".into()], &["addon/qqx/data/_lvl_pc".into()]).unwrap();

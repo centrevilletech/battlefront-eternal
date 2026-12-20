@@ -84,16 +84,18 @@ in vec2 uv;
   out float vSoftDistance;
   void main() {
     
+    bool dome = iShape.w >= 4.0;
+    float shape = dome ? iShape.w - 4.0 : iShape.w;
     vColor = iColor;
     // Keep flat decals/shockwaves attached; soften volumetric sprites only.
-    vSoftDistance = iShape.w > 1.5 ? 0.0 : clamp(iShape.x * 0.6, 0.04, 0.6);
+    vSoftDistance = shape > 1.5 ? 0.0 : clamp(iShape.x * 0.6, 0.04, 0.6);
     float size = iShape.x;
     vec2 uv = corner * 0.5 + 0.5;
     vec4 mv;
-    if (iShape.w > 1.5) {
+    if (shape > 1.5) {
       vec3 p = iPosition + iAxis * (corner.x * size) + iAxis2 * (corner.y * size);
       mv = modelViewMatrix * vec4(p, 1.0);
-    } else if (iShape.w > 0.5) {
+    } else if (shape > 0.5) {
       float head = corner.y * 0.5 + 0.5;
       vec3 dir = normalize(iAxis + vec3(0.0, 1e-6, 0.0));
       mv = modelViewMatrix * vec4(iPosition - dir * ((1.0 - head) * iShape.z), 1.0);
@@ -110,4 +112,10 @@ in vec2 uv;
     vUv = iFrame.xy + uv * iFrame.zw;
     vDepth = -mv.z;
     gl_Position = projectionMatrix * mv;
+    // Draw against the clear depth behind opaque scenery, outside the near scene's fade.
+    if (dome) {
+      gl_Position.z = gl_Position.w;
+      vSoftDistance = 0.0;
+      vDepth = 0.0;
+    }
   }

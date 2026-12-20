@@ -164,7 +164,12 @@ pub fn create_with<W: RosterWorld + ?Sized>(s: &mut Store, army_size: Option<f64
     for number in [1usize, 2] {
         let unit_count = s.spawning.teams[number].unit_count;
         let bots = fielded(s, number);
-        let capacity = army_size.unwrap_or_else(|| v8math::min(MAX_TEAM_SIZE, v8math::max(1.0, unit_count)));
+        // A scripted army was already sized against this map's registry and
+        // snapshot budgets. The legacy player cap would discard its reserves.
+        let capacity = army_size.unwrap_or_else(|| {
+            let places = v8math::max(1.0, unit_count);
+            if world.is_swbf2_mission() { places } else { v8math::min(MAX_TEAM_SIZE, places) }
+        });
         while s.spawning.teams[number].characters.len() as f64 > capacity {
             let r = s.spawning.teams[number].characters.pop().unwrap();
             retire(s, r, world);

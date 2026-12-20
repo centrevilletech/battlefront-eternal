@@ -46,6 +46,8 @@ in vec4 skinIndex;
 in vec4 skinWeight;
 #endif
 
+uniform vec3 bfeModelUv;
+out vec3 vDetail;
 out vec2 vUv;
 out vec3 vNormalW;
 out vec3 vWorld;
@@ -99,6 +101,14 @@ void main() {
   #endif
   vTint = vertexTint.rgb;
   vUv = uv;
+  vDetail = vec3(uv * bfeModelUv.xy, bfeModelUv.x);
+  if (bfeModelUv.z > 0.0) {
+    // Original UVs already address a cell. Advance across the sheet once.
+    float width = bfeModelUv.y;
+    float frame = mod(floor(time * bfeModelUv.z), width * width);
+    vUv += vec2(mod(frame, width), floor(frame / width)) / width;
+    vDetail.xy = uv;
+  }
   #ifdef SCROLL
     vUv -= scroll * time;
   #endif

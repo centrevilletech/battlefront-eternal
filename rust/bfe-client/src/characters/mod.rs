@@ -1,9 +1,11 @@
 //! Live Battlefront II characters, sampled from the battle's published unit records.
+mod addon;
 pub(crate) mod assets;
 mod avatar;
 mod body;
 pub(crate) mod cloth;
 mod drape;
+mod environment;
 pub(crate) mod highlight;
 pub(crate) mod near;
 mod network;
@@ -272,12 +274,17 @@ struct Model {
     aim_bones: [Option<usize>; 5],
     /// Ends with one skinned rest-shape row per cloth piece.
     body: Vec<Row>,
+    addon: Option<addon::Mount>,
     /// The cloth pieces and their rows for the moving surface.
     cloth: Vec<cloth::Piece>,
     cloth_rows: Vec<Row>,
     weapons: Vec<Weapon>,
 }
 impl Model {
+    fn body_parts(&self) -> usize {
+        self.body.len() + self.addon.as_ref().map_or(0, |a| a.rows.len())
+    }
+
     fn weapon_index(&self, registry: usize) -> Option<usize> {
         self.weapons.iter().position(|w| registry != 0 && w.registry == registry)
     }
@@ -385,9 +392,10 @@ impl Slot {
     }
     /// Where the soldier stands: its seat's place when seated.
     fn feet(&self, state: &State) -> [f64; 3] {
-        match (state.seat, self.seat) {
-            (Some(_), Some(seat)) => [seat.frame.elements[12], seat.frame.elements[13], seat.frame.elements[14]],
-            _ => state.position,
+        // A remote terminal has a placed chair but no vehicle seat lease.
+        match self.seat {
+            Some(seat) => [seat.frame.elements[12], seat.frame.elements[13], seat.frame.elements[14]],
+            None => state.position,
         }
     }
     fn place(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>) -> Matrix4 {
@@ -483,6 +491,7 @@ fn material_row(
     row[draw::REC_FLAGS] = (8
         | if material.double_sided { 2 } else { 0 }
         | if material.cutout { 4 } else { 0 }) as f64;
+    crate::static_scene::model_uv_row(&mut row, &material, textures);
     if let Some(id) = material.bump {
         row[draw::REC_BUMP] = (textures[id] + 1) as f64;
     }
@@ -668,6 +677,7 @@ impl Characters {
                 head,
                 aim_bones,
                 body,
+                addon: m.addon.map(|a| a.register(bridge, textures)).transpose()?,
                 cloth: m.cloth,
                 cloth_rows,
                 weapons,
@@ -721,6 +731,7 @@ impl Characters {
                 head,
                 aim_bones,
                 body: Vec::new(),
+                addon: None,
                 cloth: m.cloth,
                 cloth_rows: Vec::new(),
                 weapons,
@@ -861,7 +872,7 @@ impl Characters {
                 }
                 let state = body_state.unwrap_or_else(|| s.actor.state_at(shown));
                 let mut records = if body_state.is_some() {
-                    model.body.len()
+                    model.body_parts()
                 } else {
                     0
                 };
@@ -897,7 +908,7 @@ impl Characters {
     pub fn max_bones(&self) -> usize {
         self.models
             .iter()
-            .map(|m| m.class.animation.rig.mesh_joints)
+            .map(|m| m.class.animation.rig.mesh_joints.max(m.addon.as_ref().map_or(0, addon::Mount::count)))
             .max()
             .unwrap_or(1)
     }
@@ -1239,7 +1250,13 @@ impl Characters {
             } else if let Some(swbf2) = ahead_swbf2 {
                 slot.clocks.note_jump_count(swbf2.jump_count, tick, row[r::STATE] as u8);
             }
-            let mut state = slot.clocks.state(row, tick, weapon, &model.class);
+            // Damage and melee records keep world time even when prediction
+            // has put the player's animation clock several ticks ahead.
+            let world_tick = snapshot_tick.max(if own { receiver.own.tick as u32 } else { row[r::TICK] as u32 });
+            if let Some(contacts) = receiver.contacts.as_deref() {
+                slot.clocks.local_contacts(contacts.since(0), row, world_tick);
+            }
+            let mut state = slot.clocks.state_at(row, tick, world_tick, weapon, &model.class);
             // Stances without alert rows stay relaxed at all times. Ordinary weapons hold the
             // player's own soldier alert only in the eye view; in the chase view everyone
             // relaxes 2.5 s plus the weapon's shot delay after their last round.
@@ -1301,24 +1318,6 @@ impl Characters {
                 network::published_combo(&mut state, &pose);
                 if state.contact_clip.is_none() {
                     state.anim_time = slot.clocks.swing.time(&pose, state.tick, state.anim_time);
-                }
-            }
-            if let Some(contacts) = receiver.contacts.as_deref() {
-                use bfe_sim::units::infantry::contact::Outcome;
-                use bfe_sim::combat::combo::DeflectDirection as D;
-                use bfe_content_native::animation2::state::{Action,Direction};
-                if let Some(e) = contacts.since(0).filter(|e| e.target.slot == id.0 &&
-                    e.target.generation == id.1 && e.tick <= tick && e.outcome == Outcome::Hit).last() {
-                    if state.hit_elapsed.is_some() || state.action == Action::Death {
-                        state.impact = Some(match e.direction {
-                            D::Left | D::FrontLeft => Direction::Left, D::Right | D::FrontRight => Direction::Right,
-                            D::Back => Direction::Backward, D::Forward => Direction::Forward,
-                        });
-                    }
-                }
-            } else if state.hit_elapsed.is_some() || state.action == Action::Death {
-                if let Some(dir) = slot.clocks.recent_contact_direction(tick) {
-                    state.impact = Some(dir);
                 }
             }
             let mut choked_active = false;
@@ -1437,13 +1436,8 @@ impl Characters {
             if !choked_active {
                 slot.clocks.choke_elapsed(None, tick);
             }
-            if let Some((clip, time)) = state
-                .seat
-                .and_then(|id| rider::seat(resources?, id))
-                .and_then(|seat| seat.pose(&model.class))
-            {
-                state.seat_clip = Some(clip);
-                state.seat_time = time;
+            if let Some(seat) = state.seat.and_then(|id| rider::seat(resources?, id)) {
+                seat.pose(&model.class, &mut state, &mut slot.clocks.rider_heading);
             } else if state.seat.is_none() && state.action != Action::Death {
                 if let Some(clip) = self.chair_riders.iter().find(|r| r.0 == id)
                     .and_then(|r| rider::chair_clip(&model.class, &self.chairs[r.2].pose))
@@ -1540,7 +1534,7 @@ impl Characters {
         }
         let shown = clock_of(self.ahead, self.shown, self.slots[i].id);
         let state = self.slots[i].actor.state_at(shown);
-        if state.action == Action::Death || state.seat.is_some() {
+        if state.action == Action::Death || state.seat.is_some() || self.slots[i].seat.is_some() {
             return None;
         }
         let m_idx = self.slots[i].model;
@@ -1630,12 +1624,7 @@ impl Characters {
             return None;
         }
         let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
-        if let Some(seat) = s.seat.filter(|_| state.seat.is_some()) {
-            let e = &seat.frame.elements;
-            Some([e[12], e[13], e[14]])
-        } else {
-            Some(state.position)
-        }
+        Some(s.feet(&state))
     }
     /// How far below where the simulation has him the soldier is drawn now (metres, never positive): non-zero only
     /// while his jump's take-off holds him on the ground he left. The player's drawn view follows it.
@@ -1794,13 +1783,8 @@ impl Characters {
             }
             let state = self.slots[i].actor.state_at(clock_of(self.ahead, self.shown, self.slots[i].id));
             let dead = state.action == Action::Death;
-            let mounted = state.seat.is_some();
-            let root = if let Some(seat) = self.slots[i].seat.filter(|_| mounted) {
-                let e = &seat.frame.elements;
-                [e[12], e[13], e[14]]
-            } else {
-                state.position
-            };
+            let mounted = state.seat.is_some() || self.slots[i].seat.is_some();
+            let root = self.slots[i].feet(&state);
             let class = self.models[m_idx].registry;
             let caster = guns.casters.get(class).copied().flatten();
             let cone = caster.map(|(_, length)| length).or_else(|| cone_of(class));
@@ -1953,7 +1937,8 @@ impl Characters {
             let state = body_visible.unwrap_or_else(|| s.actor.state_at(shown));
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
-                if bones + count <= draw::MAX_BONES && records + m.body.len() <= draw::MAX_RECORDS {
+                let extra = m.addon.as_ref().map_or(0, addon::Mount::count);
+                if bones + count + extra <= draw::MAX_BONES && records + m.body_parts() <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
                     let world = s.place(m, shown, &mut pose);
                     if self.telemetry {
@@ -1989,7 +1974,7 @@ impl Characters {
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
-                    drawn.body_parts += m.body.len();
+                    drawn.body_parts += m.body_parts();
                     bones += count;
                     // Moving cloth replaces the skinned rest shape of the same pieces.
                     let moved = if m.cloth.is_empty() {
@@ -2026,6 +2011,18 @@ impl Characters {
                             part_i,
                         );
                     }
+                    if let Some(addon) = &m.addon {
+                        let mut parent = pose.world[addon.joint];
+                        if let Some(offset) = reaction {
+                            offset.place(addon.joint, &mut parent);
+                        }
+                        let palette = &mut bridge.r.core.bones[bones * 16..(bones + extra) * 16];
+                        addon.palette(parent, s.actor.clip_at(&m.class, shown), shown, palette.as_chunks_mut::<16>().0);
+                        for (i, row) in addon.rows.iter().enumerate() {
+                            emit(bridge, &mut records, row, &world, Some((bones, extra, &inverse)), id, m.body.len() + i);
+                        }
+                        bones += extra;
+                    }
                     bridge.actors.shocks.body(body..records, || arcs.and_then(|a| a.overlay(i, id)));
                     if let Some(k) = moved {
                         for (c, template) in m.cloth_rows.iter().enumerate() {
@@ -2047,7 +2044,7 @@ impl Characters {
                         // Exposed turret chairs have a placement without a network seat.
                         .filter(|_| state.action != Action::Death && state.seat.is_none() && s.seat.is_none())
                     {
-                        let mut part = m.body.len();
+                        let mut part = m.body_parts();
                         let mut index = 0;
                         for (mount_idx, mount) in w.mounts.iter().enumerate() {
                             if mount_idx == 0 && hide_primary_in_hand {
@@ -2130,7 +2127,7 @@ impl Characters {
                     .and_then(|w| w.mounts.first())
                 {
                     let thrown_first = records;
-                    let mut part = m.body.len();
+                    let mut part = m.body_parts();
                     for r in &mount.parts {
                         drawn.held_parts += usize::from(records < draw::MAX_RECORDS);
                         emit(bridge, &mut records, r, &tm, None, id, part);
@@ -2742,6 +2739,7 @@ mod thrown_tests {
                 materials: Vec::new(),
                 parts: Vec::new(),
                 cloth: Vec::new(),
+                addon: None,
                 gear: vec![assets::Loadout {
                     registry: 11,
                     mounts: Vec::new(),
@@ -2767,6 +2765,17 @@ mod thrown_tests {
         chars.hidden_own = Some(unit);
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
         chars.hidden_own = None;
+
+        // An exposed remote terminal places the body at the chair without
+        // assigning a network vehicle seat. Its soldier gun is stowed.
+        let i = *chars.leases.get(&unit).unwrap();
+        let mut frame = Matrix4::default();
+        frame.make_translation(25., 4., -7.);
+        chars.slots[i].seat = Some(SeatPlacement { frame, animal: false, quaternion: Quaternion::default() });
+        assert_eq!(chars.feet_world(unit), Some([25., 4., -7.]));
+        assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
+        chars.slots[i].seat = None;
+        assert_eq!(chars.feet_world(unit), Some(state.position));
 
         // Dead soldier suppresses 3P fire point.
         state.tick = 11;
@@ -2844,6 +2853,7 @@ mod thrown_tests {
                 materials: Vec::new(),
                 parts: Vec::new(),
                 cloth: Vec::new(),
+                addon: None,
                 gear: Vec::new(),
             }],
         };

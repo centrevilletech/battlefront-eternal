@@ -36,16 +36,16 @@ pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32,
 
 /// The control hint on the tooltip strip at `opacity`, in the game's PC words. The take-off
 /// hint names the player's own take-off key where he has bound another than the game's.
-pub(super) fn hint(p: &mut Painter<'_>, slot: usize, opacity: f32, takeoff_key: &str, pad: &[String]) {
-    // With a game pad in use, the client words each hint with the pad's own buttons.
-    if let Some(text) = pad.get(slot).filter(|t| !t.is_empty()) {
+pub(super) fn hint(p: &mut Painter<'_>, slot: usize, opacity: f32, takeoff_key: &str, hints: &[String]) {
+    if let Some(text) = hints.get(slot).filter(|t| !t.is_empty()) {
         return strip(p, opacity, format_args!("{text}"));
     }
     let text = Caption::Key(super::tips::DEFS[slot].text).resolve(p.catalog);
-    const NAMED: &str = "[SPACE]";
-    match text.split_once(NAMED).filter(|_| slot == super::tips::slot::TAKE_OFF && !takeoff_key.is_empty()) {
-        Some((before, after)) => strip(p, opacity, format_args!("{before}[{takeoff_key}]{after}")),
-        None => strip(p, opacity, format_args!("{text}")),
+    if slot == super::tips::slot::TAKE_OFF && !takeoff_key.is_empty() {
+        let bound = super::tips::bind(text, &[takeoff_key.to_owned()]);
+        strip(p, opacity, format_args!("{bound}"));
+    } else {
+        strip(p, opacity, format_args!("{text}"));
     }
 }
 
@@ -106,8 +106,13 @@ fn seating(p: &mut Painter<'_>, ground: &GroundSeat<'_>, tick: u32, f: f32) {
 }
 
 /// The game's control hints use the tooltip strip at the bottom centre.
-pub(super) fn tooltip(p: &mut Painter<'_>, prompt: super::Caption<'_>) {
-    let text = prompt.resolve(p.catalog);
+pub(super) fn tooltip(p: &mut Painter<'_>, prompt: super::Caption<'_>, hints: &[String], change_unit: &str) {
+    let text = match prompt {
+        Caption::Key(CHANGE_UNIT) if !change_unit.is_empty() => Some(change_unit),
+        Caption::Key(ENTER_VEHICLE) => hints.get(super::tips::slot::ENTER_VEHICLE).map(String::as_str),
+        Caption::Key(ENTER_TURRET) => hints.get(super::tips::slot::ENTER_TURRET).map(String::as_str),
+        _ => None,
+    }.filter(|text| !text.is_empty()).unwrap_or_else(|| prompt.resolve(p.catalog));
     strip(p, 1., format_args!("{text}"));
 }
 

@@ -77,6 +77,10 @@ pub struct Geometry {
     spark_length: Option<f64>,
     time_per_frame: Option<f64>,
     frame_size: Option<f64>,
+    frame_columns: Option<f64>,
+    frame_rows: Option<f64>,
+    #[serde(default)]
+    looping: bool,
     total_frames: Option<f64>,
 }
 #[derive(Deserialize)]
@@ -172,9 +176,16 @@ impl Analytic {
                 0.
             };
             tracks[base + 9] =
-                v8math::round(g.frame_size.filter(|v| *v != 0.).unwrap_or(1.)).max(1.) as f32;
+                v8math::round(g.frame_columns.or(g.frame_size).filter(|v| *v != 0.).unwrap_or(1.)).max(1.) as f32;
             tracks[base + 10] =
                 v8math::round(g.total_frames.filter(|v| *v != 0.).unwrap_or(1.)).max(1.) as f32;
+            // Zero preserves legacy square sheets. A negative row count loops.
+            let rows = g.frame_rows.map_or(0., |v| v8math::round(v).max(1.) as f32);
+            tracks[base + 11] = match (g.looping, rows) {
+                (true, 0.) => -tracks[base + 9],
+                (true, _) => -rows,
+                _ => rows,
+            };
             encode(&mut tracks, base + 4 * 4, &t.position, 0);
             encode(&mut tracks, base + 20 * 4, &t.size, 1);
             encode(&mut tracks, base + 36 * 4, &t.color, 2);

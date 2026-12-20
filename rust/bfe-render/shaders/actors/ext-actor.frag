@@ -36,6 +36,30 @@ uniform float localLightCount;
 #endif
 #ifdef SPECULAR
 uniform vec4 bfeSpecular;
+uniform bool bfeConstantGloss;
+uniform float bfeEnvironment;
+uniform sampler2D environmentMap;
+
+// FACE order +X, -X, +Y, -Y, +Z, -Z. Keep the bilinear footprint
+// inside one face of the 3x2 atlas, even at an axis tie.
+vec3 environmentColor(vec3 r) {
+  vec3 a = abs(r);
+  vec2 tile;
+  vec2 st;
+  if (a.x >= max(a.y, a.z)) {
+    tile = r.x >= 0.0 ? vec2(0.0) : vec2(1.0, 0.0);
+    st = vec2(r.x >= 0.0 ? -r.z : r.z, -r.y) / max(a.x, 1e-8);
+  } else if (a.y >= a.z) {
+    tile = r.y >= 0.0 ? vec2(2.0, 0.0) : vec2(0.0, 1.0);
+    st = vec2(r.x, r.y >= 0.0 ? r.z : -r.z) / a.y;
+  } else {
+    tile = r.z >= 0.0 ? vec2(1.0) : vec2(2.0, 1.0);
+    st = vec2(r.z >= 0.0 ? r.x : -r.x, -r.y) / a.z;
+  }
+  float edge = 1.5 / float(textureSize(environmentMap, 0).x);
+  vec2 uv = (tile + clamp(st * 0.5 + 0.5, edge, 1.0 - edge)) / vec2(3.0, 2.0);
+  return textureLod(environmentMap, uv, 0.0).rgb;
+}
 #endif
 
 #ifdef USE_SHADOWMAP
@@ -69,6 +93,8 @@ in vec3 vPoint;
 #endif
 #endif
 in vec3 vTint;
+uniform sampler2D detailMap;
+in vec3 vDetail;
 in vec2 vUv;
 in vec3 vNormalW;
 in vec3 vWorld;
@@ -424,16 +450,23 @@ void main() {
     vec3 dp2 = dFdy(vWorld);
   #endif
   vec4 texel = texture(map, vUv);
+  vec2 detailDx = dFdx(vDetail.xy);
+  vec2 detailDy = dFdy(vDetail.xy);
+  if (vDetail.z > 0.0) {
+    texel.rgb *= 2.0 * textureGrad(detailMap, vDetail.xy, detailDx, detailDy).rgb;
+  }
   #ifdef ALPHA_TEST
     float coverage = 1.0;
     #ifndef BLENDED
-    if (aaSamples > 0.0) {
+    if (aaSamples > 1.0) {
       float width = max(fwidth(texel.a), 0.0001);
       coverage = smoothstep(0.5 - width * 0.5, 0.5 + width * 0.5, texel.a);
       if (coverage <= 0.0) discard;
     } else
     #endif
-    if (texel.a * 255.0 <= 127.0) discard;
+    if (texel.a < 0.5) discard;
+  #elif defined(BLENDED)
+    if (bfeCutout && texel.a < 0.5) discard;
   #endif
 
   vec3 geoNormal = normalize(vNormalW);
@@ -449,9 +482,11 @@ void main() {
       vec3 T = dp2perp * bumpDx.x + dp1perp * bumpDy.x;
       vec3 B = dp2perp * bumpDx.y + dp1perp * bumpDy.y;
       float maxLen2 = max(dot(T, T), dot(B, B));
-      if (maxLen2 > 1e-10) {
+      float uvDeterminant = bumpDx.x * bumpDy.y - bumpDx.y * bumpDy.x;
+      if (maxLen2 > 1e-10 && abs(uvDeterminant) > 1e-12) {
         float invmax = inversesqrt(maxLen2);
-        normal = normalize(mat3(T * invmax, B * invmax, normal) * bn);
+        vec3 mapped = mat3(T * invmax, B * invmax, normal) * bn;
+        if (dot(mapped, mapped) > 1e-8) normal = normalize(mapped);
       }
       gloss = bumpTexel.a;
     }
@@ -550,6 +585,7 @@ void main() {
   #endif
 
   #ifdef SPECULAR
+    if (bfeConstantGloss) gloss = 1.0;
     float specExp = max(bfeSpecular.x, 10.0);
     vec3 specCol = bfeSpecular.yzw;
     vec3 toEye = normalize(cameraPosition - vWorld);
@@ -558,15 +594,21 @@ void main() {
     #else
       float specSunShadow = shadow;
     #endif
-    float highlight = pow(max(dot(reflect(sunDirection, normal), toEye), 0.0), specExp);
-    color.rgb += highlight * specCol * sunColor * sunScale * specSunShadow * dir0Scale * gloss;
+    if (bfeEnvironment >= 2.0) {
+      // The environment sample replaces the first highlight. It has its
+      // own lighting and survives shade. Secondary lights stay independent.
+      color.rgb += environmentColor(reflect(-toEye, normal)) * specCol * gloss;
+    } else {
+      float highlight = pow(clamp(dot(reflect(sunDirection, normal), toEye), 0.0, 1.0), specExp);
+      color.rgb += highlight * specCol * sunColor * sunScale * specSunShadow * dir0Scale * gloss;
+    }
     #ifdef EXTENDED_LIGHT
       if (bfeBackLightDir.w > 0.5 && bfeBackLightColor.w > 0.0) {
-        float bh = pow(max(dot(reflect(bfeBackLightDir.xyz, normal), toEye), 0.0), specExp);
+        float bh = pow(clamp(dot(reflect(bfeBackLightDir.xyz, normal), toEye), 0.0, 1.0), specExp);
         color.rgb += bh * specCol * bfeBackLightColor.rgb * bfeBackLightColor.w * dir1Scale * gloss;
       }
       if (any(greaterThan(regSpecCol, vec3(0.0)))) {
-        float rh = pow(max(dot(reflect(regSpecDir, normal), toEye), 0.0), specExp);
+        float rh = pow(clamp(dot(reflect(regSpecDir, normal), toEye), 0.0, 1.0), specExp);
         color.rgb += rh * specCol * regSpecCol * gloss;
       }
     #endif
@@ -577,7 +619,7 @@ void main() {
       float nearFog = clamp((vDepth - bfeNearFogRange.x) / max(bfeNearFogRange.y - bfeNearFogRange.x, 0.0001), 0.0, 1.0);
       // The sky's second fog range is by height (see ext-world.frag).
       if (bfeNearFogRange.z > bfeNearFogRange.w) nearFog = max(nearFog, clamp((bfeNearFogRange.z - vWorld.y) / (bfeNearFogRange.z - bfeNearFogRange.w), 0.0, 1.0));
-      color.rgb = mix(color.rgb, bfeNearFogColor.rgb, nearFog);
+      color.rgb = mix(color.rgb, bfeAdditive ? vec3(0.0) : bfeNearFogColor.rgb, nearFog);
     }
   #endif
   float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);

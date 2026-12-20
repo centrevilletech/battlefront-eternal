@@ -175,6 +175,36 @@ impl Packed {
 mod tests {
     use super::*;
     #[test]
+    fn vehicle_seat_yaw_keeps_turning_past_both_half_turns() {
+        use std::f64::consts::{PI, TAU};
+        let strings = Strings::default();
+        let mut slots = SnapshotSlotTable::default();
+        let mut frame = Frame::new(2, 0);
+        let vehicle = WireRecord { kind: WireRecordKind::Vehicle, id: 10., generation: 1.,
+            class_id: Some(2.), team: Some(1.), health: Some(500.),
+            quaternion: Some([0., 0., 0., 1.]), ..Default::default() };
+        // The pilot turns through the signed boundary, keeps turning and
+        // reverses. A second seat looks in the opposite direction.
+        let headings = [0., PI - 0.1, PI, PI + 0.1, PI + 0.6, TAU * 3. + 0.5, TAU * 3. + 0.4, -TAU - 0.3];
+        for (tick, yaw) in headings.into_iter().enumerate() {
+            let mount = WireRecord { kind: WireRecordKind::Mount, id: 10., tilt: 4., roll: -4.,
+                seats: Some(vec![WireSeatAngles { yaw, pitch: 0.2 }, WireSeatAngles { yaw: -yaw, pitch: -0.3 }]),
+                ..Default::default() };
+            frame.capture(tick as f64 + 1., 1., &[vehicle.clone(), mount], [].iter(), &mut slots,
+                &PositionBounds::LEGACY, None, &strings).unwrap();
+            let view = &frame.snapshot.slots[0].entry.mount;
+            assert_eq!((view.tilt, view.roll), (32767., -32767.));
+            for (i, (heading, pitch)) in [(yaw, 0.2), (-yaw, -0.3)].into_iter().enumerate() {
+                let [code, elevation] = view.seats[i];
+                assert_eq!(elevation, records::angle_code(pitch));
+                if heading.abs() <= PI { assert_eq!(code, records::angle_code(heading)); }
+                let error = crate::vehicles::hull::angle(code * PI / 32767. - heading);
+                assert!(error.abs() <= PI / 65534. + 1e-12, "seat {i} heading {heading} encoded as {code}");
+            }
+        }
+    }
+
+    #[test]
     fn indexed_hints_keep_last_records_and_first_previous_slot() {
         let strings = Strings::default(); let bounds = PositionBounds::LEGACY;
         let soldier = WireRecord { kind: WireRecordKind::Soldier, id: 0., generation: 1., class_id: Some(1.),

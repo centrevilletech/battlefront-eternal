@@ -560,7 +560,7 @@ impl crate::world::owner::World {
         Ok(())
     }
 }
-fn mission_hull_event(w:&crate::world::owner::World,vehicle:Ref<Vehicle>,transition:SystemTransition,owner:OrdnanceOwner)->Event {
+pub(super) fn mission_hull_event(w:&crate::world::owner::World,vehicle:Ref<Vehicle>,transition:SystemTransition,owner:OrdnanceOwner)->Event {
     let s=&w.sim.store;
     let v=s.vehicle.get(vehicle).expect("admitted hull");
     let attacker=match owner {

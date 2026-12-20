@@ -116,8 +116,10 @@ fn animate(spawn: Sprite) -> Sprite {
     }
     p.frame = vec4f(0., 0., 1., 1.);
     if atlas.x > 0. && atlas.y > 0. {
-        let cell = min(floor(age / atlas.x), atlas.z - 1.);
-        p.frame = vec4f(cell % atlas.y, floor(cell / atlas.y), 1., 1.) / atlas.y;
+        let frame = floor(age / atlas.x);
+        let cell = select(min(frame, atlas.z - 1.), frame % atlas.z, atlas.w < 0.);
+        let rows = select(abs(atlas.w), atlas.y, atlas.w == 0.);
+        p.frame = vec4f(cell % atlas.y, floor(cell / atlas.y), 1., 1.) / vec2f(atlas.y, rows).xyxy;
     }
     if settings.x == 1. && speed < .0001 { p.shape.x = 0.; }
     return p;
@@ -132,6 +134,8 @@ fn corner_at(id: u32) -> vec2f {
 fn vertex(sprite: Sprite, @builtin(vertex_index) id: u32) -> Vertex {
     let corner = corner_at(id);
     var p = sprite;
+    let dome = p.shape.w >= 4.;
+    if dome { p.shape.w -= 4.; }
     if (p.flags & 1u) != 0u { p = animate(sprite); }
     let size = p.shape.x;
     if size <= 0. { return Vertex(vec4f(2., 2., 2., 1.), vec2f(0.), vec4f(0.), 0., 0.); }
@@ -161,6 +165,10 @@ fn vertex(sprite: Sprite, @builtin(vertex_index) id: u32) -> Vertex {
     var clip = camera.projection * mv;
     clip += vec4f(camera.sample_offset.xy * clip.w, 0., 0.);
     clip.z = .5 * (clip.z + clip.w);
+    if dome {
+        clip.z = clip.w;
+        return Vertex(clip, p.frame.xy + uv * p.frame.zw, p.color, 0., 0.);
+    }
     // Keep flat decals directly on their receiving surface.
     let radius = select(clamp(size * .6, .04, .6), 0., p.shape.w > 1.5);
     return Vertex(clip, p.frame.xy + uv * p.frame.zw, p.color, -mv.z, radius);

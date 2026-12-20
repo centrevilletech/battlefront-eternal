@@ -12,7 +12,7 @@ use super::host_api::{
     release_listener_family, resolve_authoritative_object,
 };
 use super::state::{HostState, ListenerFamily, ScriptPhase};
-use crate::battle::rules::events::{ObjectHandle, RuleError};
+use crate::battle::rules::events::{FlyerCommand, FlyerTarget, ObjectHandle, RuleError};
 
 /// Deterministic non-zero 23-bit identifier for a class name (ASCII case-insensitive),
 /// always representable exactly as a Lua 5.0 `f32` number.
@@ -68,7 +68,13 @@ pub(super) fn dispatch(
         "GetEntityClass" => get_entity_class(ctx),
         "GetCharacterVehicle" => get_character_vehicle(ctx),
         "GetEntityPtr" => host_get_object_ptr(ctx),
-        "GetEntityMatrix" | "GetCharacterUnit" | "GetPathPoint" | "GetObjectLastHitWeaponClass" => {
+        "GetCharacterUnit" => super::campaign::character_unit(ctx),
+        "GetPathPoint" => super::campaign::path_point(ctx),
+        "SpawnCharacter" => super::campaign::spawn_character(ctx),
+        "EntityFlyerLand" => command_flyer(ctx, name, FlyerCommand::Land),
+        "EntityFlyerTakeOff" => command_flyer(ctx, name, FlyerCommand::TakeOff),
+        "EntityFlyerInitAsLanded" => command_flyer(ctx, name, FlyerCommand::InitAsLanded),
+        "GetEntityMatrix" | "GetObjectLastHitWeaponClass" => {
             not_implemented_nil(ctx, name)
         }
         "GetTeamSize" => get_team_size(ctx),
@@ -86,59 +92,35 @@ pub(super) fn dispatch(
         "OnFinishCaptureName" => register_named_post(ctx, ListenerFamily::FinishCapture),
         "OnFinishNeutralizeName" => register_named_post(ctx, ListenerFamily::FinishNeutralize),
 
-        // Accepted listener registrations whose event families are not yet delivered
-        "OnObjectInitName" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_named_object(ctx, ListenerFamily::ObjectInit)
-        }
-        "OnObjectRepairName" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_named_object(ctx, ListenerFamily::ObjectRepair)
-        }
+        "OnObjectInitName" => register_named_object(ctx, ListenerFamily::ObjectInit),
+        "OnObjectRepairName" => register_named_object(ctx, ListenerFamily::ObjectRepair),
         "ReleaseObjectInit" => release_listener_family(ctx, ListenerFamily::ObjectInit),
         "ReleaseObjectRepair" => release_listener_family(ctx, ListenerFamily::ObjectRepair),
-        "OnCharacterSpawn" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_listener(ctx, 0, ListenerFamily::CharacterSpawn, None, 0)
-        }
-        "OnCharacterSpawnTeam" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            on_character_spawn_team(ctx)
-        }
+        "OnCharacterSpawn" => register_listener(ctx, 0, ListenerFamily::CharacterSpawn, None, 0),
+        "OnCharacterSpawnTeam" => on_character_spawn_team(ctx),
         "ReleaseCharacterSpawn" => release_listener_family(ctx, ListenerFamily::CharacterSpawn),
-        "OnCharacterChangeClass" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_listener(ctx, 0, ListenerFamily::CharacterChangeClass, None, 0)
-        }
+        "OnCharacterChangeClass" => register_listener(ctx, 0, ListenerFamily::CharacterChangeClass, None, 0),
         "ReleaseCharacterChangeClass" => {
             release_listener_family(ctx, ListenerFamily::CharacterChangeClass)
         }
-        "OnCharacterEnterVehicle" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_listener(ctx, 0, ListenerFamily::CharacterEnterVehicle, None, 0)
-        }
+        "OnCharacterEnterVehicle" => register_listener(ctx, 0, ListenerFamily::CharacterEnterVehicle, None, 0),
         "ReleaseCharacterEnterVehicle" => {
             release_listener_family(ctx, ListenerFamily::CharacterEnterVehicle)
         }
-        "OnCharacterLandedFlyer" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            register_listener(ctx, 0, ListenerFamily::CharacterLandedFlyer, None, 0)
-        }
+        "OnCharacterLandedFlyer" => register_listener(ctx, 0, ListenerFamily::CharacterLandedFlyer, None, 0),
         "ReleaseCharacterLandedFlyer" => {
             release_listener_family(ctx, ListenerFamily::CharacterLandedFlyer)
         }
-        "OnLeaveRegion" => {
-            ctx.host_mut().diagnostics.record_not_implemented(name);
-            on_leave_region(ctx)
-        }
+        "OnLeaveRegion" => on_leave_region(ctx),
         "ReleaseLeaveRegion" => release_listener_family(ctx, ListenerFamily::LeaveRegion),
 
         // Scoring, heroes, rules & environment queries
         "AddAssaultDestroyPoints" => add_assault_destroy_points(ctx),
+        "SetUberMode" => set_uber_mode(ctx),
         "EnableSPScriptedHeroes" => enable_sp_scripted_heroes(ctx),
         "ScriptCB_SetGameRules" => set_game_rules(ctx),
         "ScriptCB_InNetGame" | "ScriptCB_InMultiplayer" => in_net_game(ctx),
-        "ScriptCB_IsFileExist" => return_zero(ctx),
+        "ScriptCB_IsFileExist" => file_exists(ctx),
         "ScriptCB_GetControlMode" | "ScriptCB_GetYAxisFlip" => return_zero(ctx),
         "PlayAnimationFromTo" => host_play_animation(ctx),
         "SetAnimationStartPoint" => host_rewind_animation(ctx),
@@ -173,35 +155,43 @@ pub(super) fn dispatch(
         | "SetTeamAggressiveness"
         | "SetGroundFlyerMap" => ignored_hint(ctx),
 
+        "SetSpawnDelayTeam" => super::campaign::spawn_delay(ctx),
+        "AllowAISpawn" => super::campaign::allow_spawn(ctx),
+        "ForceAIOutOfVehicles" => super::campaign::force_ai_out_of_vehicles(ctx),
+        "AICanCaptureCP" => super::campaign::capture(ctx),
+        "SetAIDifficulty" => super::campaign::difficulty(ctx),
+        "DisableAIAutoBalance" | "EnableAIAutoBalance" => charge(ctx).map(|()| {
+            ctx.host_mut().campaign.disable_balance = name == "DisableAIAutoBalance";
+        }),
+
+        "UnlockHeroForTeam" => super::campaign::unlock_hero(ctx),
+        "RespawnObject" => super::host_api::host_respawn_object(ctx),
+
         // Gameplay operations accepted without error but not yet implemented
-        "UnlockHeroForTeam"
-        | "AcceptHero"
-        | "SetUberMode"
+        "AcceptHero"
         | "SetHeroUnlockRule"
         | "SetHeroRespawnRule"
         | "SelectCharacterClass"
-        | "SpawnCharacter"
         | "BatchChangeTeams"
         | "CreateEntity"
         | "DeleteEntity"
-        | "RespawnObject"
         | "EnableFlyerPath"
-        | "EntityFlyerLand"
-        | "EntityFlyerTakeOff"
-        | "EntityFlyerInitAsLanded"
         | "ExitVehicle"
-        | "AICanCaptureCP"
-        | "AllowAISpawn"
-        | "SetSpawnDelayTeam"
-        | "SetAIDifficulty"
-        | "DisableAIAutoBalance"
-        | "ForceAIOutOfVehicles"
         | "FillAsteroidPath"
         | "FillAsteroidRegion"
         | "ChangeSkin" => not_implemented_void(ctx, name),
 
         _ => return None,
     })
+}
+
+fn set_uber_mode(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    match ctx.arg(0) {
+        ScriptValue::Number(n) if n == 0.0 || n == 1.0 => ctx.host_mut().uber_mode = Some(n == 1.0),
+        _ => record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetUberMode"),
+    }
+    Ok(())
 }
 
 fn ignored_hint(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
@@ -229,6 +219,14 @@ fn not_implemented_nil(
     ctx.push_return(ScriptValue::Nil)
 }
 
+fn file_exists(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let path = opt_string(ctx, 0)?.unwrap_or_default();
+    let name = bfe_script::recorder::user_scripts::normalize_game_path(&path);
+    let found = ctx.host().present_files.binary_search(&name).is_ok();
+    ctx.push_return(ScriptValue::Number(if found { 1.0 } else { 0.0 }))
+}
+
 fn return_zero(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     ctx.push_return(ScriptValue::Number(0.0))
@@ -245,10 +243,33 @@ fn find_entity_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     ctx.push_return(ScriptValue::Number(entity_class_id(&name) as f32))
 }
 
+fn command_flyer(ctx: &mut ScriptCallCtx<'_, HostState>, op: &str, command: FlyerCommand) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let target = match ctx.arg(0) {
+        ScriptValue::String(id) => ctx.vm().string_str(id).filter(|s| !s.is_empty())
+            .map(FlyerTarget::Pad).ok_or(RuleError::UnknownName),
+        ScriptValue::Userdata(id) => match ctx.vm().userdata_info(id) {
+            Some((super::campaign::FLYER_TAG, key)) => Ok(FlyerTarget::Life { slot: key.high(), generation: key.low() }),
+            _ => Err(RuleError::NotAvailable),
+        },
+        _ => Err(RuleError::InvalidValue),
+    };
+    let result = target.and_then(|target| with_actions(|a| a.command_flyer(target, command))
+        .unwrap_or(Err(RuleError::NotAvailable)));
+    if let Err(err) = result { record_rule_error(ctx.host_mut(), err, op); }
+    Ok(())
+}
+
 fn get_entity_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     if ctx.arg(0).is_nil() {
         return ctx.push_return(ScriptValue::Nil);
+    }
+    if let ScriptValue::Userdata(uid) = ctx.arg(0) {
+        if let Some((super::campaign::FLYER_TAG, key)) = ctx.vm().userdata_info(uid) {
+            let id = with_actions(|a| a.craft_class(key.high(), key.low()).map(entity_class_id)).flatten();
+            return ctx.push_return(id.map_or(ScriptValue::Nil, |id| ScriptValue::Number(id as f32)));
+        }
     }
     let Some(handle) = resolve_authoritative_object(ctx, 0, "GetEntityClass")? else {
         return ctx.push_return(ScriptValue::Nil);
@@ -289,7 +310,13 @@ fn get_character_vehicle(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), S
             let val = ensure_object_userdata(ctx, handle)?;
             ctx.push_return(val)
         }
-        None => ctx.push_return(ScriptValue::Nil),
+        None => {
+            let Some((slot, generation, _)) = with_actions(|a| a.pilot_craft(character)).flatten() else {
+                return ctx.push_return(ScriptValue::Nil);
+            };
+            let value = super::campaign::Craft::Flyer { slot, generation }.userdata(ctx)?;
+            ctx.push_return(value)
+        }
     }
 }
 
@@ -380,14 +407,7 @@ fn on_character_death_team(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
         record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "OnCharacterDeathTeam");
         return ctx.push_return(ScriptValue::Nil);
     }
-    // The 2005 game delivers it in every mode (stock Death Star Conquest takes an extra ticket
-    // for each team 1 death). Delivering it outside campaign missions changes stock play, so it
-    // waits for a simulation version change; until then it is accepted and noted there.
-    if !ctx.host().config.is_campaign {
-        charge(ctx)?;
-        ctx.host_mut().diagnostics.record_not_implemented("OnCharacterDeathTeam");
-        return ctx.push_return(ScriptValue::Nil);
-    }
+    // Death Star Conquest also uses the team filter to deduct tickets.
     register_listener(ctx, 0, ListenerFamily::CharacterDeathTeam, None, team as u32)
 }
 
@@ -455,6 +475,10 @@ fn register_named_post(
         charge(ctx)?;
         return ctx.push_return(ScriptValue::Nil);
     };
+    // A shared name resolves to the destructible building, but capture
+    // events identify its post, even after the building has been rebuilt.
+    let object = with_actions(|a| a.command_post(&object)).flatten()
+        .map(|post| ObjectHandle::Post(crate::gen::SpawnPost::Post(post))).unwrap_or(object);
     register_listener(
         ctx,
         0,
@@ -509,7 +533,7 @@ fn in_net_game(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::battle::rules::events::{EventQueue, EventRules, RuleActions};
     use crate::battle::script::{ScriptChain, ScriptChunk, ScriptRules, ScriptRulesConfig};
@@ -519,6 +543,12 @@ mod tests {
     /// Build a minimal valid Lua 5.0 chunk (`x86` little-endian `f32` numbers)
     /// executing the provided instructions and string/number constants.
     fn synthetic_chunk(code: &[u32], strings: &[&str], nums: &[f32]) -> Vec<u8> {
+        chunk_with_functions(code, strings, nums, 0, &[])
+    }
+
+    pub(in crate::battle::script) fn chunk_with_functions(
+        code: &[u32], strings: &[&str], nums: &[f32], params: u8, functions: &[Vec<u8>],
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&[
             0x1B, b'L', b'u', b'a', 0x50, 0x01, 4, 4, 4, 6, 8, 9, 9, 4,
@@ -527,7 +557,7 @@ mod tests {
         // Source name, lineDefined, nups, numparams, is_vararg, maxstacksize
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&[0u8, 0u8, 0u8, 16u8]);
+        out.extend_from_slice(&[0u8, params, 0u8, 16u8]);
         // Line info (0), locals (0), upvalues (0)
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
@@ -544,8 +574,9 @@ mod tests {
             out.push(3); // LUA_TNUMBER
             out.extend_from_slice(&n.to_le_bytes());
         }
-        // Nested prototypes (0)
-        out.extend_from_slice(&0u32.to_le_bytes());
+        // Nested prototypes omit the 18-byte chunk header.
+        out.extend_from_slice(&(functions.len() as u32).to_le_bytes());
+        for function in functions { out.extend_from_slice(&function[18..]); }
         // Code
         out.extend_from_slice(&(code.len() as u32).to_le_bytes());
         for &ins in code {
@@ -554,13 +585,13 @@ mod tests {
         out
     }
 
-    const fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    pub(in crate::battle::script) const fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
         (op & 0x3f) | ((c & 0x1ff) << 6) | ((b & 0x1ff) << 15) | ((a & 0xff) << 24)
     }
-    const fn abx(op: u32, a: u32, bx: u32) -> u32 {
+    pub(in crate::battle::script) const fn abx(op: u32, a: u32, bx: u32) -> u32 {
         (op & 0x3f) | ((bx & 0x3ffff) << 6) | ((a & 0xff) << 24)
     }
-    const fn asbx(op: u32, a: u32, sbx: i32) -> u32 {
+    pub(in crate::battle::script) const fn asbx(op: u32, a: u32, sbx: i32) -> u32 {
         abx(op, a, (sbx + 131_071) as u32)
     }
 
@@ -630,6 +661,25 @@ mod tests {
     }
 
     #[test]
+    fn uber_mode_respects_scripted_counts_and_rejects_invalid_switches() {
+        // ScriptCB_SetNumBots(count), SetUberMode(enabled)
+        let code = [
+            abx(5, 0, 0), abx(1, 1, 2), abc(25, 0, 2, 1),
+            abx(5, 0, 1), abx(1, 1, 3), abc(25, 0, 2, 1), abc(27, 0, 1, 0),
+        ];
+        for (count, switch, expected) in [(48., 1., 48), (48., 0., 32), (7., 1., 7), (7., 2., 7)] {
+            let bytes = synthetic_chunk(&code, &["ScriptCB_SetNumBots", "SetUberMode"], &[count, switch]);
+            let chain = ScriptChain::new("armies", vec![ScriptChunk { name: "armies".into(), bytes: bytes.into() }]);
+            let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
+            rules.run_load().unwrap();
+            let host = rules.host();
+            assert_eq!(host.wave_bot_limit(), Some(expected));
+            assert_eq!(host.diagnostics.refused_writes, u32::from(switch == 2.));
+            assert_eq!(host.diagnostics.not_implemented_total, 0);
+        }
+    }
+
+    #[test]
     fn entity_class_id_is_case_insensitive_nonzero_and_exact_lua_f32() {
         let a = entity_class_id("imp_fly_trooptrans");
         let b = entity_class_id("IMP_FLY_TROOPTRANS");
@@ -647,7 +697,7 @@ mod tests {
         //   if GetEntityClass(GetCharacterVehicle(1)) == FindEntityClass("craft_a") then
         //       SetTeamPoints(1, 99)
         //   end
-        //   if ScriptCB_IsFileExist("missing.lvl") == 0 then
+        //   if ScriptCB_IsFileExist("SIDE\\SkinChanger\\CW.lvl") == 0 then
         //       SetTeamPoints(1, 7)
         //   end
         //   return
@@ -661,7 +711,7 @@ mod tests {
             "craft_a",               // K(5)
             "SetTeamPoints",         // K(6)
             "ScriptCB_IsFileExist",  // K(7)
-            "missing.lvl",           // K(8)
+            "SIDE\\SkinChanger\\CW.lvl", // K(8)
         ];
         let nums = [
             1.0,  // K(9)
@@ -688,8 +738,8 @@ mod tests {
             abx(1, 4, 10),   // R4 = 99
             abc(25, 2, 3, 1),// SetTeamPoints(1, 99)
             abx(5, 0, 7),    // R0 = ScriptCB_IsFileExist
-            abx(1, 1, 8),    // R1 = "missing.lvl"
-            abc(25, 0, 2, 2),// R0 = ScriptCB_IsFileExist("missing.lvl") -> 0
+            abx(1, 1, 8),    // R1 = path
+            abc(25, 0, 2, 2),// R0 = ScriptCB_IsFileExist(path)
             abx(1, 1, 11),   // R1 = 0
             abc(21, 0, 0, 1),// if R0 == R1 skip JMP; else execute JMP
             asbx(20, 0, 4),  // JMP +4
@@ -707,6 +757,12 @@ mod tests {
                 bytes: Rc::from(chunk),
             }],
         );
+        let mut installed = chain.clone();
+        installed.present_files = Rc::from(["side/skinchanger/cw.lvl".to_owned()]);
+        let mut visible = ScriptRules::new(installed, ScriptRulesConfig::strict(7)).unwrap();
+        visible.run_load().unwrap();
+        assert_ne!(visible.host().team_setup(1).and_then(|t| t.initial_score), Some(7));
+
         let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
         rules.run_load().unwrap();
         assert!(rules.host().config.is_campaign);
@@ -729,11 +785,11 @@ mod tests {
     }
 
     #[test]
-    fn not_implemented_calls_and_undelivered_listeners_record_once_per_name_and_allow_nil_named_cb() {
+    fn not_implemented_calls_record_once_per_name_and_allow_nil_named_cb() {
         // Script:
         //   SetBirdType(1)
-        //   SpawnCharacter(1)
-        //   SpawnCharacter(2)
+        //   DeleteEntity(1)
+        //   DeleteEntity(2)
         //   GetEntityMatrix(1)
         //   OnObjectInitName(nil, "obj_a")
         //   OnFinishCaptureName(nil, "cp_a")
@@ -741,7 +797,7 @@ mod tests {
         // Opcodes (Lua 5.0): LOADK=1, LOADNIL=3, GETGLOBAL=5, CALL=25, RETURN=27
         let strings = [
             "SetBirdType",         // K(0)
-            "SpawnCharacter",      // K(1)
+            "DeleteEntity",      // K(1)
             "GetEntityMatrix",     // K(2)
             "OnObjectInitName",    // K(3)
             "obj_a",               // K(4)
@@ -753,12 +809,12 @@ mod tests {
             abx(5, 0, 0),    // R0 = SetBirdType
             abx(1, 1, 7),    // R1 = 1
             abc(25, 0, 2, 1),// SetBirdType(1)
-            abx(5, 0, 1),    // R0 = SpawnCharacter
+            abx(5, 0, 1),    // R0 = DeleteEntity
             abx(1, 1, 7),    // R1 = 1
-            abc(25, 0, 2, 1),// SpawnCharacter(1)
-            abx(5, 0, 1),    // R0 = SpawnCharacter
+            abc(25, 0, 2, 1),// DeleteEntity(1)
+            abx(5, 0, 1),    // R0 = DeleteEntity
             abx(1, 1, 8),    // R1 = 2
-            abc(25, 0, 2, 1),// SpawnCharacter(2)
+            abc(25, 0, 2, 1),// DeleteEntity(2)
             abx(5, 0, 2),    // R0 = GetEntityMatrix
             abx(1, 1, 7),    // R1 = 1
             abc(25, 0, 2, 2),// GetEntityMatrix(1) -> nil
@@ -785,23 +841,22 @@ mod tests {
         let diag = &rules.host().diagnostics;
         assert_eq!(diag.unbound_total, 0);
         assert_eq!(diag.ignored_platform_hints, 1);
-        assert_eq!(diag.not_implemented_total, 4);
-        assert_eq!(diag.not_implemented_calls.get("SpawnCharacter"), Some(&2));
+        assert_eq!(diag.not_implemented_total, 3);
+        assert_eq!(diag.not_implemented_calls.get("DeleteEntity"), Some(&2));
         assert_eq!(diag.not_implemented_calls.get("GetEntityMatrix"), Some(&1));
-        assert_eq!(diag.not_implemented_calls.get("OnObjectInitName"), Some(&1));
+        assert!(!diag.not_implemented_calls.contains_key("OnObjectInitName"));
         assert_eq!(
             diag.notes,
             vec![
-                "accepted, not implemented: SpawnCharacter".to_string(),
+                "accepted, not implemented: DeleteEntity".to_string(),
                 "accepted, not implemented: GetEntityMatrix".to_string(),
-                "accepted, not implemented: OnObjectInitName".to_string(),
             ]
         );
         assert!(diag.errors.is_empty());
     }
 
     #[test]
-    fn on_character_death_team_waits_for_campaign_missions() {
+    fn on_character_death_team_filters_the_victim_in_every_mode() {
         // Build a synthetic chunk with one child closure that calls AddTeamPoints(1, 3):
         //   OnCharacterDeathTeam(function() AddTeamPoints(1, 3) end, 1)
         // Child proto: GETGLOBAL AddTeamPoints, LOADK 1, LOADK 3, CALL, RETURN
@@ -876,9 +931,7 @@ mod tests {
             out
         }
 
-        // Outside campaign missions the registration is accepted and noted, and never runs;
-        // in a campaign mission a team 1 death runs it (team 2 deaths never do).
-        for (is_campaign, listeners, points) in [(false, 0, 0), (true, 1, 3)] {
+        for is_campaign in [false, true] {
             let chain = ScriptChain::new(
                 "test_death_team",
                 vec![ScriptChunk {
@@ -892,10 +945,9 @@ mod tests {
             rules.run_load().unwrap();
             assert_eq!(
                 rules.host().listener_bucket(ListenerFamily::CharacterDeathTeam).len(),
-                listeners
+                1
             );
-            let noted = rules.host().diagnostics.not_implemented_calls.get("OnCharacterDeathTeam").copied();
-            assert_eq!(noted, (!is_campaign).then_some(1));
+            assert_eq!(rules.host().diagnostics.not_implemented_total, 0);
 
             let mut actions = StubActions { scores: [0; 4] };
             let mut queue = EventQueue::new(16);
@@ -922,7 +974,7 @@ mod tests {
                 relation: -1.0,
             });
             rules.tick(1.0 / 60.0, &queue2, &mut actions);
-            assert_eq!(actions.scores[1], points);
+            assert_eq!(actions.scores[1], 3);
             assert!(!rules.host().diagnostics.faulted);
         }
     }

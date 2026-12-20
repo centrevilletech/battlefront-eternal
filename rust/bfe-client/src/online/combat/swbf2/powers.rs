@@ -1879,7 +1879,11 @@ mod tests {
         let mut effects = test_spawner(3);
         let mut knight = Knight { alive: true, hidden: false };
         let mut no_ray = |_: [f64; 3], _: [f64; 3], _: f64| None;
-        let mut fx = fresh(false);
+        let hidden_by_option = |choice| {
+            let json = serde_json::json!({"mods":{"pack":{"choices":{"award-effects":choice}}}});
+            !bfe_content::mod_rules::battle::Presentation::from_json(Some(json.to_string().as_bytes()), None).award_effects
+        };
+        let mut fx = fresh(hidden_by_option("on"));
         fx.frame_with_bodies(&receiver, &mut knight, 0., &mut effects, &mut no_ray);
         let ribs = zero_hash::crc(BUFF_BONE);
         let lit: Vec<((u32, u32), u32, usize, f64)> = fx.smolders.iter().map(|s| (s.target, s.bone_crc, s.group, s.remaining)).collect();
@@ -1895,7 +1899,7 @@ mod tests {
         let mut receiver_off = Receiver::new(serde_json::Value::Null);
         receiver_off.epoch = 1.0;
         receiver_off.publications.push(&row, buffed.as_bytes());
-        let mut hidden = fresh(true);
+        let mut hidden = fresh(hidden_by_option("off"));
         hidden.frame_with_bodies(&receiver_off, &mut Knight { alive: true, hidden: false }, 0., &mut effects, &mut no_ray);
         assert!(hidden.smolders.is_empty());
 

@@ -976,15 +976,18 @@ def in_step(item):
     return run
 
 
-def run_steps(steps, jobs, finish, workers=None):
+def run_steps(steps, jobs, finish, workers=None, *, require_success=False):
     """Runs the steps as their needs and the cores allow: a step starts
     once every step it is after has finished (done or failed), while the
     cores it keeps busy fit in jobs, and never more extractions at once than
     memory allows (workers, by default extraction_workers). Ready steps start in
-    plan order. finish(step, ok, started) is called for each as it ends."""
+    plan order. finish(step, ok, started) is called for each as it ends.
+    With require_success, failed prerequisites also fail their consumers
+    without invoking them. Other steps can still finish and be saved."""
     zero_memory.give_back()  # the planning's garbage, before the steps plan with what is free
     pending = list(steps)
     unfinished = {item[0] for item in pending}
+    failed = set()
     running = {}
     with ThreadPoolExecutor(max_workers=max(2, jobs * 2)) as pool:
         while pending or running:
@@ -994,10 +997,18 @@ def run_steps(steps, jobs, finish, workers=None):
             # Twice the equal split: an extraction spends part of its time in Python, so encoders a little
             # over the cores keep them busy (one each left a third of them idle).
             TEXTURE_SHARE[0] = max(2, 2 * jobs // max(1, limit))
+            skipped = False
             for item in list(pending):
                 key, phase, label, weight, *_ = item
                 extra = needs(item)
                 if not all(satisfied(dep, unfinished) for dep in extra["after"]):
+                    continue
+                if require_success and any(not satisfied(dep, failed) for dep in extra["after"]):
+                    pending.remove(item)
+                    unfinished.discard(key)
+                    failed.add(key)
+                    skipped = True
+                    finish(item, Ran(False, ["Skipped after a required step failed."]), time.time())
                     continue
                 if running and used + extra["cores"] > jobs:
                     continue
@@ -1012,6 +1023,9 @@ def run_steps(steps, jobs, finish, workers=None):
                 extractions += 1 if batch_of(key) else 0
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="start", parallel=len(running) + 1)
                 running[pool.submit(in_step(item))] = (item, time.time())
+            if not running and skipped:
+                # A dependent earlier in the list may now be ready to skip as well.
+                continue
             if not running:
                 # Nothing can start: a need no step of the plan meets. Run
                 # the first anyway rather than stop.
@@ -1027,6 +1041,8 @@ def run_steps(steps, jobs, finish, workers=None):
                     say(f"[{item[0]}] {error}")
                     ok = False
                 unfinished.discard(item[0])
+                if not ok:
+                    failed.add(item[0])
                 finish(item, ok, began)
 
 

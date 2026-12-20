@@ -217,6 +217,7 @@ pub fn spawn_post(p: PostRef) -> Option<SpawnPost> {
 /// A soldier who can capture: his team and where he is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Capturer {
+    pub bot: bool,
     pub team: f64,
     pub position: Vector3,
 }
@@ -336,6 +337,13 @@ pub fn at(s: &Store, point: &Vector3) -> Option<Ref<Post>> {
 /// soldier counts for his team's capture team (the registry's, when the
 /// posts have its table: the world answers).
 pub fn update<W: PostsWorld + ?Sized>(s: &mut Store, dt: f64, soldiers: &[Capturer], world: &mut W) {
+    update_filtered(s, dt, soldiers, world, &[]);
+}
+
+pub(super) fn update_filtered<W: PostsWorld + ?Sized>(
+    s: &mut Store, dt: f64, soldiers: &[Capturer], world: &mut W,
+    restrictions: &[(String, Option<Ref<Post>>, u8)],
+) {
     s.command_posts.time += dt;
     for i in 0..s.command_posts.posts.len() {
         let r = s.command_posts.posts[i];
@@ -351,7 +359,12 @@ pub fn update<W: PostsWorld + ?Sized>(s: &mut Store, dt: f64, soldiers: &[Captur
             }
         }
         post.counts.clear();
+        let excluded = restrictions.iter().find(|(_, id, _)| *id == Some(r)).map_or(0, |row| row.2);
         for soldier in soldiers {
+            // Restrictions name the actual team, before allies share capture credit.
+            if soldier.bot && excluded & 1u8.checked_shl(soldier.team as u32).unwrap_or(0) != 0 {
+                continue;
+            }
             let team = world.capture_team(soldier.team);
             if team == 0.0 || team.is_nan() || !contains(post, &soldier.position) {
                 continue;

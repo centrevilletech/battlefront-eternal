@@ -275,7 +275,18 @@ fn dispatch_single_event(
                 call_out,
             )
         }
-        PendingEvent::RegionEntered { region, character, team, human } => {
+        PendingEvent::Character { character, team, human, vehicle, .. } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let (id, _) = ctx.host_mut().ensure_character(character, team, Some(human))
+                .ok_or(ScriptError::ResourceLimit("mission characters"))?;
+            let mut args = [ScriptValue::Number(id as f32), ScriptValue::Nil];
+            let count = if let Some(vehicle) = vehicle {
+                args[1] = vehicle.userdata(ctx)?;
+                2
+            } else { 1 };
+            dispatch_family(ctx, query, &args[..count], &mut current.next_listener_id, call_out)
+        }
+        PendingEvent::RegionEntered { region, character, team, human, .. } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
             let who = ctx.host_mut().ensure_character(character, team, human).map(|(id, _)| id);
             let args = [ScriptValue::Number(region.saturating_add(1) as f32), who.map_or(ScriptValue::Nil, |id| ScriptValue::Number(id as f32))];
@@ -432,7 +443,10 @@ impl ListenerQuery {
             PendingEvent::TimerElapsed { timer_id, .. } => (ListenerFamily::TimerElapse, None, *timer_id, 0),
             PendingEvent::NamedObject { family, object, .. } => (*family, Some(key(object)), 0, 0),
             PendingEvent::ExtendedObjectKill { family, filter_id, .. } => (*family, None, *filter_id, 0),
-            PendingEvent::RegionEntered { region, .. } => (ListenerFamily::EnterRegion, None, region.saturating_add(1), 0),
+            PendingEvent::Character { family: ListenerFamily::CharacterSpawn, team, .. } =>
+                (ListenerFamily::CharacterSpawn, None, *team as u32, 0),
+            PendingEvent::Character { family, .. } => (*family, None, 0, 0),
+            PendingEvent::RegionEntered { family, region, .. } => (*family, None, region.saturating_add(1), 0),
             PendingEvent::FlagChanged { family, .. } => (*family, None, 0, 0),
             PendingEvent::Post { family, .. } => (*family, None, 0, 0),
             PendingEvent::NamedPost { family, object } => (*family, Some(key(object)), 0, 0),
@@ -451,7 +465,9 @@ impl ListenerQuery {
         let bucket = host.listener_bucket(self.family);
         let start = bucket.partition_point(|slot| (slot.object, slot.id) < (self.object, cursor));
         bucket[start..].iter().take_while(|slot| slot.object == self.object).find(|slot|
-            (self.sequence == 0 || self.sequence > slot.min_seq) && (self.timer == 0 || self.timer == slot.timer_id))
+            (self.sequence == 0 || self.sequence > slot.min_seq)
+                && (self.timer == 0 || self.timer == slot.timer_id
+                    || (self.family == ListenerFamily::CharacterSpawn && slot.timer_id == 0)))
     }
 }
 
@@ -487,7 +503,7 @@ impl HostState {
         Some(&mut bucket[index])
     }
 
-    fn report_dropped_events(&mut self, dropped: u32) {
+    pub(super) fn report_dropped_events(&mut self, dropped: u32) {
         let total = self.diagnostics.queue_overflows.saturating_add(dropped);
         if self.diagnostics.queue_overflows == 0 {
             let deadline = *self.degraded_deadline.get_or_insert_with(|| self.tick.saturating_add(36_000));
@@ -972,7 +988,16 @@ impl ScriptRules {
                 Event::MissionObject { object, transition, team, kind, credit, absorbed } => {
                     let family = match transition {
                         SystemTransition::Damage => ListenerFamily::ObjectDamage,
-                        SystemTransition::Respawn => ListenerFamily::ObjectRespawn,
+                        SystemTransition::Repair => ListenerFamily::ObjectRepair,
+                        SystemTransition::Respawn => {
+                            if !self.host.listener_bucket(ListenerFamily::ObjectInit).is_empty() {
+                                extra.push(PendingEvent::NamedObject {
+                                    object: object.clone(), family: ListenerFamily::ObjectInit,
+                                    team: *team, credit: None, absorbed: 0.0,
+                                });
+                            }
+                            ListenerFamily::ObjectRespawn
+                        }
                         SystemTransition::Kill => {
                             self.host.ordinary_award(actions, *credit, *team, *kind);
                             if !self.host.listener_bucket(ListenerFamily::ObjectKillAny).is_empty() {
@@ -1118,10 +1143,12 @@ impl ScriptRules {
                         arm_gen: t.arm_gen,
                     }
                 }
-                Event::PostCaptured { post, .. } | Event::PostNeutralized { post, .. } | Event::PostLost { post, .. } => {
+                Event::PostCaptured { post, .. } | Event::PostNeutralized { post, .. }
+                | Event::PostLost { post, .. } | Event::PostRespawned { post } => {
                     let family = match ev {
                         Event::PostCaptured { .. } => ListenerFamily::FinishCapture,
                         Event::PostNeutralized { .. } => ListenerFamily::FinishNeutralize,
+                        Event::PostRespawned { .. } => ListenerFamily::CommandPostRespawn,
                         _ => ListenerFamily::CommandPostKill,
                     };
                     // Only for a mission that listens: one that does not keeps its deliveries as they were.
@@ -1145,9 +1172,12 @@ impl ScriptRules {
                 Event::MobilePostOwner { .. }
                 | Event::MobilePostLost { .. }
                 => continue,
-                Event::RegionEntered { region, character } => {
+                Event::RegionEntered { region, character } | Event::RegionLeft { region, character } => {
+                    let family = if matches!(ev, Event::RegionLeft { .. }) {
+                        ListenerFamily::LeaveRegion
+                    } else { ListenerFamily::EnterRegion };
                     let team = actions.character_team(*character).map_or(0, |t| t as i32);
-                    PendingEvent::RegionEntered { region: *region, character: *character, team,
+                    PendingEvent::RegionEntered { family, region: *region, character: *character, team,
                         human: actions.character_is_human(*character).ok() }
                 }
                 Event::FlagChanged { flag, change } => {

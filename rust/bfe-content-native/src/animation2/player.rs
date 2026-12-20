@@ -159,7 +159,15 @@ impl Player {
         self.trail = false;
         self.fallback = None;
     }
-    pub fn publish(&mut self, c: &Class, s: State, pose: &mut Pose) -> bool {
+    pub fn publish(&mut self, c: &Class, mut s: State, pose: &mut Pose) -> bool {
+        // A corpse snapshot need not repeat the lethal hit. Keep its bearing
+        // for this death, including a placement cut, until a new life begins.
+        if self.count != 0 && s.action == Action::Death && s.impact.is_none() {
+            let old = self.states[self.newest];
+            if old.action == Action::Death {
+                s.impact = old.impact;
+            }
+        }
         let cut = self.count != 0 && {
             let old = self.states[self.newest];
             s.tick >= old.tick
@@ -280,6 +288,7 @@ impl Player {
         let upper_action = fresh_upper_action || (continuing && self.upper_action);
         // Gates every pitch of the body; the torso also needs a gun or an action that aims.
         let aims_gate = s.seat.is_none()
+            && s.seat_clip.is_none()
             && s.choke_clip.is_none()
             && s.tumble.is_none()
             && s.air != Air::Thrown
@@ -432,6 +441,22 @@ impl Player {
                 *v = j.bind;
             }
             apply_row(c, sample.motion, sample.motion_time, false, pose.next);
+            if let Some(id) = s.seat_clip.filter(|&i| {
+                s.seat_pitch != 0. && sample.motion.base == Some(i) && c.animation.clips[i].frames == 9
+            }) {
+                // seat_time has already interpolated turn across the middle row.
+                // Sample the same column three frames away, then blend by pitch.
+                // Reuse the history slot this publication is about to overwrite.
+                let clip = &c.animation.clips[id];
+                let start = (self.newest + 1) % HISTORY * pose.next.len();
+                let edge = &mut pose.history[start..start + pose.next.len()];
+                edge.copy_from_slice(pose.next);
+                let time = s.seat_time + 3. * s.seat_pitch.signum() / clip.fps;
+                clip.apply(rig, time, false, Mask::All, edge);
+                for (base, &outer) in pose.next.iter_mut().zip(edge.iter()) {
+                    *base = between(*base, outer, s.seat_pitch.abs());
+                }
+            }
             if let Some(r) = sample.action {
                 apply_row(c, r, sample.action_time, upper_action, pose.next);
             }
@@ -789,7 +814,8 @@ impl Player {
             + a * (self.aim_weights[right][1] - self.aim_weights[left][1]);
         // The weights already carry the published gates (no seat, choke, tumble or combo
         // state; a gun, or an action that aims) and the animation set's AimType.
-        let allows_aim = state.pitch != 0. && state.seat.is_none() && state.action != Action::Death;
+        let allows_aim = state.pitch != 0. && state.seat.is_none() && state.seat_clip.is_none()
+            && state.action != Action::Death;
         let clamped_pitch = state.pitch.clamp(-MAX_AIM_PITCH, MAX_AIM_PITCH);
         let torso_pitch = if allows_aim && torso_weight > 0. {
             clamped_pitch * torso_weight
@@ -902,12 +928,7 @@ fn apply_row(c: &Class, row: Row, time: f64, upper: bool, dst: &mut [Local]) {
     if row.lower != row.upper {
         layer(row.lower, Mask::All);
     }
-    let mask = match row.lower.filter(|id| Some(*id) != row.upper) {
-        Some(_) if row.inherited_gait && rig.torso.is_some() => Mask::Upper(&rig.upper),
-        Some(i) => Mask::Over(&clips[i]),
-        None => Mask::All,
-    };
-    layer(row.upper, mask);
+    layer(row.upper, row.upper_mask(&c.animation));
 }
 
 fn between(mut a: Local, b: Local, t: f64) -> Local {

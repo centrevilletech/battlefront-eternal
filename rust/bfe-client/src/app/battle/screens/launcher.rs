@@ -8,7 +8,7 @@ use super::Live;
 use crate::{
     app::battle::LiveSpawnPort,
     local::{mission_view::Observation, space::Hull},
-    online::{hud::{Hud, HudOwnSummary, SpacePost}, receiver::Receiver},
+    online::{hud::{Hud, HudOwnSummary, HudPostMeta, SpacePost}, receiver::Receiver},
 };
 use bfe_battle_ui::spawn::{SpawnClassEntry, SpawnPostEntry};
 use bfe_render::hud_model2::catalog::Catalog;
@@ -113,30 +113,78 @@ fn open_classes(roster: &mut [SpawnClassEntry], ids: &[usize], own_team: bool, l
     }
 }
 
-/// Append only the player's landed transports after the permanent posts.
-/// A dead slot has no hull in the latest snapshot. A flying one has no pin.
-fn transport_posts(port: &mut LiveSpawnPort, fixed: usize, team: u8, posts: &[SpacePost], hulls: &[Hull], catalog: &Catalog) {
-    let mut index = fixed;
-    for post in posts {
-        let Some(hull) = hulls.iter().find(|h| h.id == post.slot && h.team == team
-            && h.mobile_spawn && h.state == SpaceFlightState::Landed) else { continue };
-        if port.post_ids.get(index) == Some(&post.id) {
-            port.posts[index].position = hull.current.position;
-            port.posts[index].owner = hull.team;
+/// A team's control zones can include auxiliary objectives such as Hoth's
+/// probe droid zone. Only posts with infantry spawns belong on the preview.
+fn admit_posts(port: &mut LiveSpawnPort, placed: &[HudPostMeta]) {
+    port.posts.clear();
+    port.post_ids.clear();
+    port.post_vehicles.clear();
+    for meta in placed.iter().filter(|p| p.spawnable) {
+        port.posts.push(SpawnPostEntry {
+            name: meta.name.clone(),
+            display_name: meta.display_name.clone(),
+            position: meta.position,
+            owner: meta.team,
+            eligible: meta.active,
+            vehicles: Vec::new(),
+        });
+        port.post_ids.push(meta.id);
+    }
+    port.mission.placed_posts = port.posts.len();
+}
+
+/// Live friendly command vehicles follow the placed posts. A pad keeps its
+/// registry ID even when a walker dies and the remaining pins shift up.
+fn mission_posts(
+    port: &mut LiveSpawnPort, team: u8, hidden: bool, (placed, vehicles): (&[HudPostMeta], &[HudPostMeta]),
+    posts: &[SpacePost], hulls: &[Hull], catalog: &Catalog,
+) {
+    for (post, meta) in port.posts.iter_mut().zip(placed.iter().filter(|p| p.spawnable)) {
+        post.owner = meta.team;
+        post.eligible = meta.active && !hidden;
+    }
+    let mut index = port.mission.placed_posts;
+    if hidden {
+        port.posts.truncate(index);
+        port.post_ids.truncate(index);
+        return;
+    }
+    let listed = port.spawn_eligibility.listed_posts(team);
+    let mut pin = |id: usize, name: &str, label: &str, position| {
+        if port.post_ids.get(index) == Some(&id) {
+            let post = &mut port.posts[index];
+            post.position = position;
+            post.owner = team;
+            if post.display_name != label {
+                label.clone_into(&mut post.display_name);
+            }
         } else {
             port.posts.truncate(index);
             port.post_ids.truncate(index);
             port.posts.push(SpawnPostEntry {
-                name: post.name.clone(),
-                display_name: catalog.localized(&post.label_key).unwrap_or(&post.label).to_owned(),
-                position: hull.current.position,
-                owner: hull.team,
+                name: name.to_owned(),
+                display_name: label.to_owned(),
+                position,
+                owner: team,
                 eligible: true,
                 vehicles: Vec::new(),
             });
-            port.post_ids.push(post.id);
+            port.post_ids.push(id);
         }
         index += 1;
+    };
+    // A script may give a previously pathless post a spawn path during play.
+    let scripted = placed.iter().filter(|p| !p.spawnable && listed.is_some_and(|ids| ids.contains(&(p.id as u16))));
+    // A captured walker keeps its original hull team. The server's list
+    // tracks the controlling team, even while the hull snapshot is unchanged.
+    let walkers = vehicles.iter().filter(|p| listed.map_or(p.team == team, |ids| ids.contains(&(p.id as u16))));
+    for post in scripted.chain(walkers).filter(|p| p.active) {
+        pin(post.id, &post.name, &post.display_name, post.position);
+    }
+    for post in posts {
+        let Some(hull) = hulls.iter().find(|h| h.id == post.slot && h.team == team
+            && h.mobile_spawn && h.state == SpaceFlightState::Landed) else { continue };
+        pin(post.id, &post.name, catalog.localized(&post.label_key).unwrap_or(&post.label), hull.current.position);
     }
     port.posts.truncate(index);
     port.post_ids.truncate(index);
@@ -229,14 +277,10 @@ impl Live {
                 entry.eligible = true;
             }
         }
-        for (post, meta) in port.posts.iter_mut().zip(&hud.post_meta) {
-            post.owner = hud.post_capture(&meta.name).map_or(meta.team, |row| row.0 as u8);
-            post.eligible = meta.active && !observed.posts_hidden;
-        }
         let hulls = receiver.space.as_ref().and_then(|s| s.latest())
-            .filter(|_| !observed.posts_hidden).map_or(&[][..], |frame| frame.hulls.as_slice());
+            .map_or(&[][..], |frame| frame.hulls.as_slice());
         let shown = selected_team.unwrap_or(port.human.team);
-        transport_posts(port, hud.post_meta.len(), shown, &hud.space_posts, hulls, &self.screens.catalog);
+        mission_posts(port, shown, observed.posts_hidden, hud.ground_posts(), &hud.space_posts, hulls, &self.screens.catalog);
         port.mission.deploy_wait = observed
             .wave
             .filter(|_| !observed.deploy_ready)
@@ -311,20 +355,7 @@ impl Live {
         // The 2005 game names a post by the number its spawn map prints beside
         // it (legend "Command Post"): the HUD gives each post "Command Post 3"
         // (post_names), never its mission label.
-        port.posts.clear();
-        port.post_ids.clear();
-        for meta in &hud.post_meta {
-            port.posts.push(SpawnPostEntry {
-                name: meta.name.clone(),
-                display_name: meta.display_name.clone(),
-                position: meta.position,
-                owner: meta.team,
-                eligible: meta.active,
-                vehicles: Vec::new(),
-            });
-            port.post_ids.push(meta.id);
-        }
-        port.post_vehicles.clear();
+        admit_posts(port, hud.ground_posts().0);
     }
 }
 
@@ -333,10 +364,120 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_control_zone_without_an_infantry_path_is_not_a_preview_or_default_spawn() {
+        use bfe_battle_ui::spawn::{SpawnPort, SpawnRequest};
+        let zone = HudPostMeta {
+            map_number: None, id: 7, name: "probe-zone".into(), display_name: "Landing".into(),
+            position: [251., -45., 83.], team: 1, active: true, switch_radius: 0., spawnable: false,
+        };
+        let walkers = [HudPostMeta {
+            id: 8, name: "transport-2".into(), display_name: "AT-AT".into(),
+            position: [206., -45., 119.], spawnable: true, ..zone.clone()
+        }];
+        let placed = [zone];
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &placed, &Default::default(), "gcw");
+        admit_posts(&mut port, &placed);
+        let refresh = |port: &mut LiveSpawnPort, hidden| {
+            mission_posts(port, 1, hidden, (&placed, &walkers), &[], &[], &Catalog::default());
+        };
+        port.spawn_eligibility = HudOwnSummary { valid: true, team: 2, ..Default::default() };
+        refresh(&mut port, false);
+        assert_eq!(port.post_ids, [8]);
+        assert!(port.posts(1)[0].eligible);
+        port.request(&SpawnRequest { team: 1, class_name: "trooper".into(), post: String::new() });
+        assert_eq!(port.pending_spawn.take().unwrap().post_reg_id, 8);
+
+        // A mission can add a path later. Only its own published list opens it.
+        port.spawn_eligibility.team = 1;
+        port.spawn_eligibility.post_count = 2;
+        port.spawn_eligibility.posts[..2].copy_from_slice(&[7, 8]);
+        refresh(&mut port, false);
+        assert_eq!(port.post_ids, [7, 8]);
+        assert!(port.posts(1)[0].eligible);
+        refresh(&mut port, true);
+        assert!(port.posts.is_empty());
+    }
+
+    #[test]
+    fn walker_pins_track_live_pads_through_controller_steps_clicks_and_deployment() {
+        use bfe_battle_ui::spawn::{OpenReason, SpawnHitTarget, SpawnPort, SpawnScreenController};
+        let meta = |id, name: &str, label: &str, x| HudPostMeta {
+            map_number: None, id, name: name.into(), display_name: label.into(),
+            position: [x, 0., 120.], team: 1, active: true, switch_radius: 0., spawnable: true,
+        };
+        let placed = [meta(3, "camp", "Camp", 0.)];
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &placed, &Default::default(), "gcw");
+        admit_posts(&mut port, &placed);
+        port.mission.places = true;
+        port.spawn_eligibility = HudOwnSummary { valid: true, team: 1, post_count: 3, ..Default::default() };
+        port.spawn_eligibility.posts[..3].copy_from_slice(&[3, 22, 29]);
+        let catalog = Catalog::default();
+        let refresh = |port: &mut LiveSpawnPort, team, walkers: &[HudPostMeta]| {
+            mission_posts(port, team, false, (&placed, walkers), &[], &[], &catalog);
+        };
+        let mut walkers = [meta(22, "transport-14", "AT-AT", 158.), meta(29, "transport-21", "AT-AT", 205.)];
+        refresh(&mut port, 2, &walkers);
+        assert_eq!(port.post_ids, [3]);
+        refresh(&mut port, 1, &walkers);
+        assert_eq!(port.post_ids, [3, 22, 29]);
+        assert_eq!(port.post_target(1, 0), Some(SpawnHitTarget::PostIndex(0)));
+        let mut screen = SpawnScreenController::for_mission(768.);
+        screen.open(&mut port, OpenReason::Start, 768.);
+        for (key, selected) in [("Tab", "transport-14"), ("Tab", "transport-21"), ("TabBack", "transport-14")] {
+            screen.input.key(&screen.model, key, true, false, true, |_, _| None);
+            screen.update(1. / 60., &mut port, 768., 16., false, 0.);
+            screen.input.key(&screen.model, key, false, false, true, |_, _| None);
+            assert_eq!(screen.model.post.as_deref(), Some(selected));
+        }
+        // The second pin was clicked just before the first walker died.
+        let target = port.post_target(1, 2).unwrap();
+        screen.view.theme_hotspots = Some(vec![([10., 20., 30., 40.], target)]);
+        screen.input.click(&screen.model, 20., 30., 768., true, |x, y| screen.view.themed_target(x, y));
+        walkers[0].active = false;
+        walkers[1].position[0] += 16.;
+        refresh(&mut port, 1, &walkers);
+        assert_eq!(port.post_ids, [3, 29]);
+        screen.update(1. / 60., &mut port, 768., 16., false, 0.);
+        assert_eq!(screen.model.post.as_deref(), Some("transport-21"));
+        walkers[1].position[0] += 9.;
+        refresh(&mut port, 1, &walkers);
+        let request = screen.spawn(&mut port).unwrap();
+        let pick = port.pending_spawn.take().unwrap();
+        assert_eq!(request.post, "transport-21");
+        assert_eq!(pick.post_name, request.post);
+        assert_eq!((pick.post_reg_id, pick.post_position), (29, walkers[1].position));
+
+        // The server can withdraw a still-visible pin while the next hull
+        // snapshot is in flight. Neither the pointer nor cycling may take it.
+        port.spawn_eligibility.post_count = 1;
+        assert_eq!(port.post_target(1, 1), None);
+        assert!(!port.posts(1)[1].eligible);
+        screen.uncommit();
+        screen.update(1. / 60., &mut port, 768., 16., false, 0.);
+        assert_eq!(screen.model.post.as_deref(), Some("camp"));
+        refresh(&mut port, 1, &walkers);
+        assert_eq!(port.post_ids, [3]);
+
+        // On capture the hull retains its original team, but the server
+        // authorizes the new team to use the mobile spawn.
+        port.spawn_eligibility.team = 2;
+        port.spawn_eligibility.posts[0] = 29;
+        refresh(&mut port, 2, &walkers);
+        assert_eq!(port.post_ids, [3, 29]);
+        assert_eq!(port.posts(2)[1].owner, 2);
+        assert_eq!(port.post_target(2, 1), Some(SpawnHitTarget::Post("transport-21".into())));
+        assert!(port.post_target(2, 0).is_none());
+        walkers[1].active = false;
+        refresh(&mut port, 2, &walkers);
+        assert_eq!(port.post_ids, [3]);
+    }
+
+    #[test]
     fn space_transport_pins_follow_live_allied_hulls_and_keep_their_registry_ids() {
         use bfe_battle_ui::spawn::{SpawnPort, SpawnRequest};
         let mut port = LiveSpawnPort::from_hud_meta(&[], &[], &Default::default(), "cw");
         let fixed = port.posts.len();
+        port.mission.placed_posts = fixed;
         port.human.team = 1;
         let catalog = Catalog::default();
         let posts = [3, 5, 6].map(|slot| SpacePost {
@@ -348,9 +489,9 @@ mod tests {
             mobile_spawn: true, ..Default::default()
         });
         hulls[2].current.position = [2., 4., 800.];
-        transport_posts(&mut port, fixed, 2, &posts, &hulls, &catalog);
+        mission_posts(&mut port, 2, false, (&[], &[]), &posts, &hulls, &catalog);
         assert_eq!(&port.post_ids[fixed..], &[15]);
-        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        mission_posts(&mut port, 1, false, (&[], &[]), &posts, &hulls, &catalog);
         assert_eq!(&port.post_ids[fixed..], &[13, 16]);
         port.spawn_eligibility.valid = true;
         port.spawn_eligibility.team = 1;
@@ -364,13 +505,13 @@ mod tests {
         assert_eq!((pick.post_reg_id, pick.post_position), (16, hulls[2].current.position));
         hulls[0].state = SpaceFlightState::TakingOff;
         hulls[0].mobile_spawn = false;
-        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        mission_posts(&mut port, 1, false, (&[], &[]), &posts, &hulls, &catalog);
         assert_eq!(&port.post_ids[fixed..], &[16]);
         assert_eq!(port.posts[fixed].name, pick.post_name);
         hulls[2].current.position[0] += 20.;
-        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        mission_posts(&mut port, 1, false, (&[], &[]), &posts, &hulls, &catalog);
         assert_eq!(port.posts[fixed].position, hulls[2].current.position);
-        transport_posts(&mut port, fixed, 1, &posts, &hulls[..2], &catalog);
+        mission_posts(&mut port, 1, false, (&[], &[]), &posts, &hulls[..2], &catalog);
         assert_eq!(port.posts.len(), fixed);
         assert_eq!(port.post_ids.len(), fixed);
     }

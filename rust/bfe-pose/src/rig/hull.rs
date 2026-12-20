@@ -270,6 +270,30 @@ fn missile_side_name(name: &str) -> bool {
 }
 
 impl HullRig {
+    /// Evaluate a 2005 craft at its lift fraction. Its world placement already
+    /// includes the parked height, so the root keeps its bind translation.
+    pub fn pose_flight(&mut self, pose: &mut crate::Pose, clip: &crate::Clip, lift: f64, root: usize) {
+        let duration = clip.frames.saturating_sub(1) as f64 / clip.fps;
+        pose.clear();
+        pose.add(clip, lift.clamp(0.0, 1.0) * duration, 1.0, false);
+        pose.apply_out();
+        for (i, &id) in self.bones.iter().enumerate() {
+            let node = self.tree.node_mut(id);
+            if pose.w[i] > 1e-6 {
+                let q = &pose.out[7 * i..];
+                node.set_quaternion(q[0], q[1], q[2], q[3]);
+                node.position.set(q[4], q[5], q[6]);
+            } else {
+                node.copy_quaternion(&self.bind_q[i]);
+                node.position = self.bind_p[i];
+            }
+            if i == root {
+                node.position = self.bind_p[i];
+            }
+        }
+        self.tree.update_matrix_world(self.root, true);
+    }
+
     pub fn try_new(desc: &HullDesc) -> Result<HullRig, String> {
         bfe_content::derived::validate_bone_parents(desc.bones.len(), |i| f64::from(desc.bones[i].parent))?;
         Ok(Self::new(desc))

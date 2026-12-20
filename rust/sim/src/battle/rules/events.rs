@@ -7,6 +7,23 @@ use crate::battle::spawning::TEAM_COUNT;
 use crate::gen::{Character, F3UnitKey, F4Handle, MobilePost, Post, SpawnPost, Store, Vehicle};
 use crate::store::{Ref, StrId};
 
+/// A mission can name an admitted flyer's spawner, or pass the exact
+/// vehicle life supplied to a boarding or landing callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlyerTarget<'a> {
+    Pad(&'a str),
+    Life { slot: u32, generation: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FlyerCommand {
+    /// The pad's interval in seconds, independent of any particular craft life.
+    SpawnTime(f64),
+    InitAsLanded,
+    TakeOff,
+    Land,
+}
+
 /// A placed live object or one life of a vehicle occupying a fleet slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObjectHandle {
@@ -39,11 +56,13 @@ pub enum Event {
     PostCaptured { post: Ref<Post>, team: f64 },
     PostNeutralized { post: Ref<Post>, from: f64 },
     PostLost { post: Ref<Post>, from: f64 },
+    PostRespawned { post: Ref<Post> },
     MobilePostOwner { post: Ref<MobilePost>, from: f64, to: f64 },
     MobilePostLost { post: Ref<MobilePost>, from: f64 },
     TimerElapsed { timer: StrId },
     /// A character walked into a region a script watches (the battle's region index).
     RegionEntered { region: u32, character: Ref<Character> },
+    RegionLeft { region: u32, character: Ref<Character> },
     /// A flag of the battle (its index) was taken, dropped or sent home.
     FlagChanged { flag: u32, change: FlagChange },
 }
@@ -190,10 +209,21 @@ pub trait RuleActions {
     fn character_is_human(&self, _character: Ref<Character>) -> RuleResult<bool> { Err(RuleError::NotAvailable) }
     /// The vehicle `character` currently occupies, or `Ok(None)` when on foot.
     fn character_vehicle(&self, _character: Ref<Character>) -> RuleResult<Option<ObjectHandle>> { Err(RuleError::NotAvailable) }
+    fn character_unit(&self, _who: Ref<Character>) -> Option<F3UnitKey> { None }
+    fn set_unit_ai_damage_threshold(&mut self, _key: F3UnitKey, _fraction: f64) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn spawn_scripted(&mut self, _who: Ref<Character>, _point: [f64; 4]) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn pilot_craft(&mut self, _who: Ref<Character>) -> Option<(u32, u32, bool)> { None }
+    fn craft_class(&mut self, _slot: u32, _generation: u32) -> Option<&str> { None }
+    fn command_flyer(&mut self, _target: FlyerTarget<'_>, _command: FlyerCommand) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     /// The class name string id of a vehicle hull.
     fn vehicle_class_name(&self, _vehicle: Ref<Vehicle>) -> RuleResult<StrId> { Err(RuleError::NotAvailable) }
     fn text(&mut self, _id: StrId) -> RuleResult<&[u16]> { Err(RuleError::NotAvailable) }
     fn find_object(&mut self, _name: &str) -> RuleResult<ObjectHandle> { Err(RuleError::NotAvailable) }
+    fn command_post(&mut self, _object: &ObjectHandle) -> Option<Ref<Post>> { None }
     fn object_name(&self, _object: &ObjectHandle) -> RuleResult<&str> { Err(RuleError::NotAvailable) }
     fn object_class(&self, _object: &ObjectHandle) -> RuleResult<&str> { Err(RuleError::NotAvailable) }
     fn object_state(&mut self, _object: &ObjectHandle) -> RuleResult<ObjectState> { Err(RuleError::NotAvailable) }
@@ -210,6 +240,9 @@ pub trait RuleActions {
     fn set_capture_region(&mut self, _object: &ObjectHandle, _name: &str) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
+    fn set_spawn_path(&mut self, _object: &ObjectHandle, _points: &[[f64; 4]]) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     /// AddDeathRegion (`add`) or RemoveRegion: a 2005 mission script's deadly regions.
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
@@ -221,6 +254,7 @@ pub trait RuleActions {
         self.set_property(object, ObjectProperty::Health(value))
     }
     fn kill_object(&mut self, object: &ObjectHandle) -> RuleResult<()> { self.set_health(object, 0.0) }
+    fn respawn_object(&mut self, _object: &ObjectHandle) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_building_health(&mut self, object: &F4Handle, health: f64) -> bool {
         self.set_health(&ObjectHandle::Prop(object.clone()), health).is_ok()
     }
@@ -646,8 +680,19 @@ impl EventDriven {
                 let human = s.character.get(tally.character).is_some_and(|c| c.human);
                 tally.bonus = if human { tally.bonuses(&self.career) } else { 0 };
             }
-            if let Some(script) = self.handler.script() {
-                if let Some(limit) = script.host().match_flags.num_bots {
+            if let Some(script) = self.handler.script_mut() {
+                let host = script.host_mut();
+                if let Some(ctf) = self.ctf.as_deref_mut() {
+                    ctf.report_leaves = !host.listener_bucket(crate::battle::script::ListenerFamily::LeaveRegion).is_empty();
+                }
+                if let Some(waves) = self.waves.as_mut() {
+                    if let Some((period, stagger)) = host.campaign.pending_delay.take() {
+                        waves.retime(s.spawning.wave, period, stagger);
+                    }
+                    waves.configure_teams(s.spawning.wave, &host.campaign.team_delay, host.campaign.ai_spawn_disabled);
+                }
+                host.bind_capture_rules(&self.objects);
+                if let Some(limit) = script.host().wave_bot_limit() {
                     if let Some(active) = self.waves.as_mut().and_then(|w| w.live_bot_limit.as_mut()) {
                         active.per_team = limit;
                     }
@@ -896,6 +941,46 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         let Some(v) = self.s.vehicle.get(vehicle) else { return Ok(None) };
         Ok(Some(ObjectHandle::Vehicle { vehicle, life: v.target_generation }))
     }
+    fn character_unit(&self, who: Ref<Character>) -> Option<F3UnitKey> {
+        let r = self.s.character.get(who)?.unit?;
+        let u = self.s.unit.get(r).filter(|u| u.alive && !u.removed && !u.combat.dead)?;
+        Some(F3UnitKey::of(r, u))
+    }
+    fn set_unit_ai_damage_threshold(&mut self, key: F3UnitKey, fraction: f64) -> RuleResult<()> {
+        self.check_command()?;
+        if !fraction.is_finite() { return Err(RuleError::InvalidValue); }
+        let unit = key.validate(self.s).map_err(|_| RuleError::StaleHandle)?;
+        if !unit.alive || unit.removed || unit.combat.dead { return Err(RuleError::StaleHandle); }
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?
+            .set_unit_ai_damage_threshold(key, fraction.clamp(0., 1.))?;
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
+        self.check_command()?;
+        if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point)?;
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn pilot_craft(&mut self, who: Ref<Character>) -> Option<(u32, u32, bool)> {
+        self.world.rule_objects()?.pilot_craft(self.s, who)
+    }
+    fn craft_class(&mut self, slot: u32, generation: u32) -> Option<&str> {
+        self.world.rule_objects()?.craft_class(slot, generation)
+    }
+    fn command_flyer(&mut self, target: FlyerTarget<'_>, command: FlyerCommand) -> RuleResult<()> {
+        self.check_command()?;
+        if let FlyerTarget::Pad(name) = target {
+            // Never redirect a prop, post, flag or door to a same-named pad.
+            if !matches!(self.objects.find(name), Err(RuleError::UnknownName)) {
+                return Err(RuleError::AmbiguousName);
+            }
+        }
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.command_flyer(target, command)?;
+        self.commands_used += 1;
+        Ok(())
+    }
     fn vehicle_class_name(&self, vehicle: Ref<Vehicle>) -> RuleResult<StrId> {
         Ok(self.s.vehicle.get(vehicle).ok_or(RuleError::StaleHandle)?.name)
     }
@@ -906,6 +991,9 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         let object = self.objects.find(name)?;
         if let ObjectHandle::Flag(_) = object { return Ok(object.clone()); }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.current(self.s, object)
+    }
+    fn command_post(&mut self, object: &ObjectHandle) -> Option<Ref<Post>> {
+        self.world.rule_objects()?.command_post(self.s, object)
     }
     fn object_name(&self, object: &ObjectHandle) -> RuleResult<&str> {
         self.objects.row(object)?.name.as_deref().ok_or(RuleError::NotAvailable)
@@ -932,6 +1020,19 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn set_capture_region(&mut self, object: &ObjectHandle, name: &str) -> RuleResult<()> {
         self.check_command()?;
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.set_capture_region(self.s, object, name)?;
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn set_spawn_path(&mut self, object: &ObjectHandle, points: &[[f64; 4]]) -> RuleResult<()> {
+        self.check_command()?;
+        let world = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+        if world.current(self.s, object)? != *object { return Err(RuleError::StaleHandle); }
+        let reference = world.command_post(self.s, object).ok_or(RuleError::NotAvailable)?;
+        let post = self.s.post.get_mut(reference).ok_or(RuleError::StaleHandle)?;
+        let ai = post.ai.as_mut().ok_or(RuleError::NotAvailable)?;
+        let path = ai.spawn_path.get_or_insert_with(Default::default);
+        path.present = true;
+        points.clone_into(&mut path.points);
         self.commands_used += 1;
         Ok(())
     }
@@ -980,8 +1081,52 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn kill_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
         match object {
             ObjectHandle::Flag(i) => self.reset_flag(*i),
+            ObjectHandle::Post(SpawnPost::Post(post)) => {
+                self.command()?;
+                let p = self.s.post.get_mut(*post).ok_or(RuleError::StaleHandle)?;
+                if p.active {
+                    crate::battle::posts::destroy(p);
+                    if let Some(queue) = self.world.rule_events() {
+                        queue.push(Event::PostLost { post: *post, from: p.team });
+                    }
+                }
+                Ok(())
+            }
             _ => self.set_health(object, 0.0),
         }
+    }
+    fn respawn_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
+        self.check_command()?;
+        let (post, prop) = match object {
+            ObjectHandle::Post(SpawnPost::Post(post)) => {
+                // A kill callback receives the post itself. Rebuild its current
+                // building before making the post available to the next wave.
+                let building = self.s.post.get(*post).ok_or(RuleError::StaleHandle)?.building;
+                let prop = building.map(|b| self.world.rule_objects().ok_or(RuleError::NotAvailable)?
+                    .post_building(self.s, b)).transpose()?;
+                (Some(*post), prop)
+            }
+            ObjectHandle::Prop(_) => (self.command_post(object), Some(object.clone())),
+            _ => return Err(RuleError::NotAvailable),
+        };
+        if let Some(prop) = prop {
+            let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+            port.restore_prop(self.s, &prop)?;
+            if post.is_some() {
+                let life = port.current(self.s, &prop)?;
+                if !port.state(self.s, &life)?.alive { return Err(RuleError::NotAvailable); }
+            }
+        }
+        self.commands_used += 1;
+        let Some(post) = post else { return Ok(()) };
+        let p = self.s.post.get_mut(post).ok_or(RuleError::StaleHandle)?;
+        if !p.active {
+            p.active = true;
+            if let Some(queue) = self.world.rule_events() {
+                queue.push(Event::PostRespawned { post });
+            }
+        }
+        Ok(())
     }
     fn ctf(&self) -> Option<&crate::battle::ctf::Ctf> { self.ctf.as_deref() }
     fn ctf_mut(&mut self) -> Option<&mut crate::battle::ctf::Ctf> { self.ctf.as_deref_mut() }

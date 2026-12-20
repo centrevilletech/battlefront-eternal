@@ -51,7 +51,7 @@ from zero_spawn_screen import RASTER_HUD, SPAWN_MODELS, SPAWN_TEXTURES, map_spaw
 from zero_scoreboard import SCOREBOARD_RASTER, SCOREBOARD_TEXTURES, scoreboard_strings
 from zero_sky import mission_roots as sky_mission_roots, write_sky_flyers
 from zero_shell import SHELL_COMMON_TEXTURES, SHELL_RASTER, shell_strings, shell_textures
-from zero_terrain import parse_terrain
+from zero_terrain import parse_terrain, terrain_batches
 from zero_texture import collect_textures, safe_name, write_png
 # vehicle_fx reads a building's damage effects and chunks as a hull's;
 # importing it also names their keys before any class is read.
@@ -173,6 +173,21 @@ class Bucket:
                 self.verts.extend(transform_dir(matrix, binormals[i]))
         self.count += len(part["positions"])
         self.indices.extend(base + i for i in part["indices"])
+
+
+def terrain_buckets(terrain, out):
+    """Each draw binds at most eight layers, with its own local byte order."""
+    for index, batch in enumerate(terrain_batches(terrain)):
+        ground = Bucket((batch["layers"][0], "", LIT, (), (), "lit", False))
+        ground.add(batch, IDENTITY)
+        ground.extra = {"terrain": True, **{k: batch[k] for k in (
+            "layers", "scales", "axes", "rotations", "detail", "layerSlots", "terrainBounds"
+        ) if k in batch}}
+        if batch["weights"]:
+            name = "terrain_weights.bin" if not index else f"terrain_weights_{index}.bin"
+            (out / name).write_bytes(batch["weights"])
+            ground.extra["weights"] = name
+        yield ground
 
 
 def save_mesh_buffers(buckets, extra=()):
@@ -777,6 +792,8 @@ def tree_lines(data, classes, paths):
                     continue
                 points = path_by_hash.get(as_hash(pvalues[0]))
                 step = next((v[0] for n, v, _ in pchildren if n == "Distance" and v), 18.0)
+                if not isinstance(step, (float, int)) or not math.isfinite(step) or step <= 0:
+                    continue
                 borders = [class_by_hash.get(as_hash(v[0])) for n, v, _ in pchildren if n == "%08x" % hash_name("BorderOdf") and v]
                 borders = [b for b in borders if b]
                 flip = any(n == "%08x" % hash_name("Flip") for n, _, _ in pchildren)
@@ -789,6 +806,8 @@ def tree_lines(data, classes, paths):
                     target = points[i][:3]
                     d = [target[j] - cursor[j] for j in range(3)]
                     length = math.sqrt(sum(x * x for x in d))
+                    if not math.isfinite(length) or length / step > 1_048_576 - len(placed):
+                        raise ValueError("Invalid TreeLine placement count")
                     if length <= step:
                         i += 1
                         continue
@@ -1523,15 +1542,7 @@ def extract_map(name, shared, sides):
 
     extra = list(far_buckets.values())
     if terrain:
-        # Terrain: position, normal, uv, colour (baked light, layer weight).
-        ground = Bucket((terrain["layers"][0], "", LIT, (), (), "lit", False))
-        ground.add({"positions": terrain["positions"], "normals": terrain["normals"], "uvs": terrain["uvs"],
-                    "colors": terrain["colors"], "indices": terrain["indices"]}, IDENTITY)
-        ground.extra = {"terrain": True, "layers": terrain["layers"], "scales": terrain["scales"], "detail": terrain["detail"]}
-        if terrain["weights"]:
-            (out / "terrain_weights.bin").write_bytes(terrain["weights"])
-            ground.extra["weights"] = "terrain_weights.bin"
-        extra.append(ground)
+        extra.extend(terrain_buckets(terrain, out))
         if terrain["lumi"]:
             (out / "lumi.bin").write_bytes(terrain["lumi"])
 
@@ -1722,7 +1733,7 @@ def extract_map(name, shared, sides):
 
 
 def write_actor(models, skeletons, model_name, out, swbf2=False):
-    """A unit's skinned model (hard skinned, one bone per vertex), packed as
+    """A unit's skinned model (primary bone here, additional weights in .draw), packed as
     position, normal, uv, bone (9 floats), as <model>.json, .bin, and
     _index.bin in `out`. Weapons go to the hand's hp_weapons. A model name that is not a plain
     file name (a folder, a drive, `..`) is never written: its files would leave `out`."""
@@ -1775,6 +1786,8 @@ def write_actor(models, skeletons, model_name, out, swbf2=False):
         # Drawing only. Keep the actor files used for online agreement byte-identical.
         # One byte per part, including zero for a material that keeps its own texture.
         (out / f"{model_name}.skin").write_bytes(bytes(p.get("textureOverride", 0) for p in body))
+        from zero_actor_draw import write_attributes
+        write_attributes(out, model_name, body, len(names), memoryview(verts))
     print(f"  body {model_name}: bones={len(bones)} vertices={sum(p['vertexCount'] for p in parts)}", flush=True)
     return actor
 
@@ -2517,6 +2530,8 @@ def main():
     parser.add_argument("--manifest", type=Path, action="append",
                         help="optional JSON manifest from bfe-script-tool (swbf2; repeatable: one per mission of the map)")
     parser.add_argument("--sky-sub", help="optional sky sub-archive name in spa_sky.lvl (swbf2)")
+    parser.add_argument("--with-scenery", action="store_true",
+                        help="write water, attachments, haze and energy with the 2005 map in one pass")
     args = parser.parse_args()
     if zero_family.is_swbf2():
         from extract_swbf2 import run_extraction

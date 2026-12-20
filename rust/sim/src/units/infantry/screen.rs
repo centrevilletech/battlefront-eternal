@@ -158,12 +158,9 @@ impl World {
 
     /// Whether this life of the unit holds a seat of a Space craft (its pilot or a gunner).
     pub(crate) fn in_space_craft(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
-        self.space().is_some_and(|space| {
-            space.fighters.iter().filter(|f| f.alive)
-                .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners))
-                .flatten()
-                .any(|crew| crate::combat::owners::resolve(&self.sim.store, crew.owner) == Some(unit))
-        })
+        let Some(space) = self.space() else { return false };
+        let store = &self.sim.store;
+        store.unit.get(unit).is_some_and(|u| space.carrier_seat(store, unit, u.generation).is_some())
     }
 
     pub fn visit_screen_soldiers(&self, mut observe: impl FnMut(Soldier<'_>)) {
@@ -176,22 +173,30 @@ impl World {
             let Some(unit) = self.sim.store.unit.get(*r) else {
                 continue;
             };
-            let (energy, max_energy, guarding) = match &unit.soldier {
-                crate::gen::UnitBody::Soldier(_) => {
-                    let Some(life) = infantry.lives.get(r.slot as usize).and_then(Option::as_ref)
-                        .filter(|life| life.slab == r.gen && life.generation == unit.generation)
-                    else { continue };
-                    (life.movement.energy, infantry.classes[life.class].tuning.energy_capacity, life.guard.is_some())
-                }
-                crate::gen::UnitBody::Droideka(walker) => {
-                    walker.shield.as_ref().map_or((0., 0., false), |s| (s.value, s.max, false))
-                }
-            };
             // A soldier in a seat, a vehicle's or a Space craft's (its pilot or a
             // gunner), has no body on the battlefield's screens.
             if unit.removed || unit.seat.is_some() || self.in_space_craft(*r) {
                 continue;
             }
+            let alive = unit.alive && !unit.dead && !unit.combat.dead;
+            let (energy, max_energy, guarding) = match &unit.soldier {
+                crate::gen::UnitBody::Soldier(_) => {
+                    if let Some(life) = infantry.lives.get(r.slot as usize).and_then(Option::as_ref)
+                        .filter(|life| life.slab == r.gen && life.generation == unit.generation)
+                    {
+                        (life.movement.energy, infantry.classes[life.class].tuning.energy_capacity, life.guard.is_some())
+                    } else {
+                        // A wave can deploy a soldier after movement. Show him at spawn with
+                        // his class's initial energy even if he boards on the very next tick.
+                        if !alive { continue; }
+                        let Some((tuning, state)) = infantry.life_state(*r, unit.generation, unit.class_name) else { continue };
+                        (state.energy, tuning.energy_capacity, false)
+                    }
+                }
+                crate::gen::UnitBody::Droideka(walker) => {
+                    walker.shield.as_ref().map_or((0., 0., false), |s| (s.value, s.max, false))
+                }
+            };
             let mut slots = [None; 2];
             if unit.human {
                 let mut counts = [0; 2];
@@ -256,7 +261,7 @@ impl World {
                 life: identity(*r, unit),
                 human: unit.human,
                 team: unit.team as u8,
-                alive: unit.alive && !unit.dead && !unit.combat.dead,
+                alive,
                 awarded: unit
                     .character
                     .and_then(|c| self.sim.store.character.get(c))

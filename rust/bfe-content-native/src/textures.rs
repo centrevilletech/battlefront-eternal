@@ -95,6 +95,20 @@ impl Library {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    /// Optional SWBF2 cube faces, tiled 3 by 2. A malformed or missing
+    /// image leaves the ordinary specular path available.
+    pub fn reflection(&mut self, dir: &str, name: &str) -> Option<usize> {
+        let digest = name.strip_prefix("env-")?.strip_suffix(".png")?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let id = self.load(&format!("{dir}/{name}")).ok()?;
+        let image = &self.images[id];
+        (image.width.is_multiple_of(3) && image.height.is_multiple_of(2)
+            && image.width / 3 == image.height / 2).then_some(id)
+    }
+
     /// Prepared paths are content-relative names. Query strings are a client
     /// cache detail; traversal and external schemes are never asset identifiers.
     pub fn path(&self, name: &str) -> Result<PathBuf, String> {

@@ -13,9 +13,14 @@ pub(crate) struct BattleOwner {
     pub(super) tail: Option<f4_tail::State>,
     // Recursive deaths can enqueue here while the tail owner is lent out.
     pub(crate) rule_events: Option<EventQueue>,
+    /// Mission health floors must remain available during recursive damage
+    /// while the rules are running. Store at most one life per body slot.
+    pub(crate) unit_ai_damage_thresholds: std::collections::BTreeMap<u32, (crate::gen::F3UnitKey, f64)>,
     pub(super) death_tickets: super::rules::DeathTickets,
     /// The 2005 hero award of a battle with heroes on.
     pub(crate) hero_award: Option<super::rules::hero_award::HeroAward>,
+    /// Whether bots may receive a 2005 hero award when the battle allows heroes.
+    pub(crate) ai_heroes: bool,
     /// The proximity doors of a 2005 battle on the ground.
     pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
     /// The world animations of a 2005 battle on the ground.
@@ -52,6 +57,8 @@ pub(crate) struct BattleOwner {
 impl BattleOwner {
     pub(crate) const fn new() -> Self {
         Self { live: None, core: None, io: None, metadata: None, live_phase: None,
+            ai_heroes: true,
+            unit_ai_damage_thresholds: std::collections::BTreeMap::new(),
             tail: None, rule_events: None, death_tickets: super::rules::DeathTickets::Conquest, hero_award: None, ground_doors: None, ground_anims: None,
             rule_factory: None, prepared_mission: None, mission_bot_names: Vec::new(), rule_request: None, map_goal_regions: None, roster: None, connections: None,
             goal_handles: None, melee_driver: None, soldier_phase: crate::units::f3::released_step_in, bot_phase: crate::ai::owned::entry::native_phase_in::<false>, parked_goal_bots: Vec::new(), goal_installations: 0,

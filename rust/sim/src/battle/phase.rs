@@ -113,12 +113,25 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
     // Who counts toward a post: living soldiers on foot whose class captures;
     // never anyone seated, held, or the player in a hull or at a gun.
     scratch.capturers.clear();
-    world.visit_members(s, &mut |_s, m| {
-        if m.soldier && m.alive && !m.seated && !m.held && m.captures && !m.player_mounted {
-            scratch.capturers.push(Capturer { team: m.team, position: v3(m.position) });
+    let campaign = match rules {
+        RuleSet::EventDriven(mode) => mode.mission().map(|(script, _)| &script.host().campaign),
+        RuleSet::Conquest => None,
+    };
+    world.visit_members(s, &mut |s, m| {
+        if m.soldier && m.alive && !m.seated && !m.held && !m.player_mounted {
+            let member = m.character.and_then(|r| s.character.get(r));
+            let captures = campaign.and_then(|rules| {
+                let (key, allowed) = rules.unit_capture.get(&m.character?.slot)?;
+                (member?.unit == Some(key.reference()) && key.validate(s).is_ok()).then_some(*allowed)
+            }).unwrap_or(m.captures);
+            if captures {
+                let bot = member.is_some_and(|c| !c.human);
+                scratch.capturers.push(Capturer { team: m.team, position: v3(m.position), bot });
+            }
         }
     });
-    posts::update(s, dt, &scratch.capturers, world);
+    let capture = campaign.map(|rules| rules.capture.as_slice()).unwrap_or_default();
+    posts::update_filtered(s, dt, &scratch.capturers, world, capture);
     std::mem::swap(&mut s.command_posts.events, &mut scratch.events);
     for i in 0..scratch.events.len() {
         let event = &scratch.events[i];
@@ -167,11 +180,21 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
         if let Some((waves, _)) = rules.mission_waves() { if dt > 0.0 { waves.advance(s); } }
         else { spawning::clock(s, dt, world); }
     }
+    // The roster has already queued its first wave when ScriptPostLoad
+    // gives out the opening posts. Reuse the wave's scratch for this tick.
+    let opening = s.spawning.wave == 0. && !s.spawning.characters.is_empty() && rules.awaiting_post_load();
+    if opening { spawning::mission::opening_posts(s, &mut scratch.spawning); }
     rules.tick(s, dt, strings, &stats_active, world);
+    if opening { spawning::mission::opening_handover(s, &scratch.spawning); }
     step_flags(dt, s, world, scratch, rules);
     if ai {
         if let Some((waves, scores)) = rules.mission_waves() { if dt > 0.0 { waves.update(s, strings, world, random, &mut scratch.spawning, scores); } }
         else { spawning::update_characters_with_scratch(s, dt, strings, world, random, &mut scratch.spawning); }
+    }
+    if let RuleSet::EventDriven(mode) = rules {
+        if let Some(script) = mode.mission_mut() {
+            script.host_mut().observe_deployments(s, |who| world.rule_objects()?.pilot_craft(s, who));
+        }
     }
 }
 

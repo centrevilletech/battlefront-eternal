@@ -1335,6 +1335,7 @@ struct SoundInputs {
     map: String,
     mission_sound_fallback: Option<String>,
     live_audio_json: Option<String>,
+    hero_vo: bool,
     side_names: Vec<String>,
     team_sides: [&'static str; 3],
     base_odf_classes: BTreeMap<String, ClassProps>,
@@ -1678,6 +1679,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         map,
         mission_sound_fallback,
         live_audio_json,
+        hero_vo: content.hero_vo,
         side_names,
         team_sides,
         base_odf_classes,
@@ -1722,6 +1724,29 @@ fn sound_record(library: &Library, level: &str, mission: &str) -> Result<Value, 
     Ok(record)
 }
 
+pub(super) fn configure_hero_vo(runtime: &mut Runtime, local: bool, mission: Option<&Value>) {
+    runtime.phase.enable_hero_vo(local && mission.is_none_or(|v| v.is_null() || v.truthy()));
+}
+
+// A replacement archive may omit a stream the mission still opens (e.g.
+// a map ambience). Its composed library pair is usable with baked calls too.
+// Keep legacy baked lists for manifests without the recorded calls.
+fn stream_names(calls: Option<&[Value]>, baked: Option<&Value>) -> Vec<String> {
+    let mut names = Vec::<String>::new();
+    let mut add = |name: &str| {
+        if !name.is_empty() && !names.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+            names.push(name.to_string());
+        }
+    };
+    for call in calls.unwrap_or_default() {
+        add(text(call.at(1)));
+    }
+    for name in baked.and_then(|b| b.get("streams")).and_then(Value::as_array).unwrap_or_default() {
+        add(text(Some(name)));
+    }
+    names
+}
+
 impl SoundInputs {
     fn build(mut self, language: &str) -> Result<Prepared, String> {
         let library = Library::new(&self.content_root, false, 1, 0)?;
@@ -1737,6 +1762,11 @@ impl SoundInputs {
         let pcm = library.read(&format!("audio/{level}/bank.bin"))?;
 
         let mut runtime = Runtime::new_for_family(1, GameFamily::Swbf2);
+        runtime.phase.swbf2_mut().unwrap().director.vehicle_music_cis = self.team_sides.map(|side| match side {
+            "Cis" => Some(true),
+            "Rep" => Some(false),
+            _ => None,
+        });
         let mut output = Output::new(48000., 2, false, false, false, false, cfg!(target_arch = "x86_64"));
         output.reserve_controls(65536);
         for slot in 0..audio::output::VOICES {
@@ -1835,22 +1865,9 @@ impl SoundInputs {
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok());
         let mut variants = Vec::new();
-        let mut stream_list: Vec<String> = Vec::new();
-        if let Some(calls) = live_streams {
-            for call in calls {
-                let sname = text(call.at(1));
-                if !sname.is_empty() && !stream_list.iter().any(|s| s.eq_ignore_ascii_case(sname)) {
-                    stream_list.push(sname.to_string());
-                }
-            }
-        } else {
-            for v in data.manifest.get("streams").and_then(Value::as_array).unwrap_or(&[]) {
-                let sname = text(Some(v));
-                if !sname.is_empty() && !stream_list.iter().any(|s| s.eq_ignore_ascii_case(sname)) {
-                    stream_list.push(sname.to_string());
-                }
-            }
-        }
+        let mission_stream_calls = live_streams
+            .or_else(|| baked_mission.and_then(|m| m.get("streams")).and_then(Value::as_array));
+        let mut stream_list = stream_names(mission_stream_calls, live_streams.is_none().then_some(&data.manifest));
         if let Some(appended) = appended_pairs {
             for pair in appended {
                 for idx in [0usize, 1usize] {
@@ -1866,8 +1883,6 @@ impl SoundInputs {
         let mut segment_ids: HashMap<(usize, String), usize> = HashMap::new();
         let mut segments = Vec::new();
         let mut voice_segments = Vec::new();
-        let mission_stream_calls = live_streams
-            .or_else(|| baked_mission.and_then(|m| m.get("streams")).and_then(Value::as_array));
         let voices = VoicePack::open(&library, language, GameFamily::Swbf2);
         for name in &stream_list {
             let Ok(raw) = library.read(&format!("audio/streams/{name}.json")) else {
@@ -2054,6 +2069,8 @@ impl SoundInputs {
         ]
         .map(key);
 
+        let trace = std::env::var_os("BFE_AUDIO_TRACE").is_some();
+        let mut empty_cues = HashSet::new();
         for (sid, object) in sounds.into_iter().enumerate() {
             let o = &data.objects[object].data;
             let kind = text(o.get("type"));
@@ -2132,6 +2149,13 @@ impl SoundInputs {
                     } else {
                         samples.get(text(e.at(0))).copied()
                     }) else {
+                        if trace {
+                            let cue = sound_names.get(sid).map_or("?", String::as_str);
+                            eprintln!(
+                                "battle audio missing entry bank={level} mission={} cue={cue} stream={} id={}",
+                                self.mission, text(o.get("Stream")), text(e.at(0)),
+                            );
+                        }
                         continue;
                     };
                     import(
@@ -2146,6 +2170,11 @@ impl SoundInputs {
                         ],
                     )?;
                     entry_count += 1;
+                }
+                if trace && !entries.is_empty() && row[sound::FIRST] == entry_count as f64 {
+                    let cue = sound_names.get(sid).map_or("?", String::as_str);
+                    eprintln!("battle audio empty cue bank={level} mission={} cue={cue}", self.mission);
+                    empty_cues.insert(sid);
                 }
             }
             row[sound::COUNT] = entry_count as f64 - row[sound::FIRST];
@@ -2368,6 +2397,10 @@ impl SoundInputs {
                 } else {
                     resolve_prop(val)
                 };
+                if trace && row[at] >= 0. && empty_cues.contains(&(row[at] as usize)) {
+                    let cue = prop_text(prop_first(val));
+                    eprintln!("battle audio empty binding bank={level} class={name} property={k} cue={cue}");
+                }
             }
             let ambient_vals = lookup_prop_multi(&prop_keys, m_cls, o_cls, "AmbientSound");
             let ambient_list = prop_list(ambient_vals);
@@ -2751,9 +2784,7 @@ impl SoundInputs {
         if let Some(val) = live_or_baked("enableHeroMusic").filter(|v| !v.is_null()) {
             runtime.phase.enable_hero_music(val.truthy());
         }
-        if let Some(val) = live_or_baked("enableHeroVo").filter(|v| !v.is_null()) {
-            runtime.phase.enable_hero_vo(val.truthy());
-        }
+        configure_hero_vo(&mut runtime, self.hero_vo, live_or_baked("enableHeroVo"));
         let low_reinf_rules = live_audio
             .as_ref()
             .and_then(|m| m.get("lowReinforcementsVo"))
@@ -3258,6 +3289,16 @@ mod tests {
 
     // A space battle reads its own map's parts over the sub-level it shares with other maps; a
     // mission the tools wrote no own record for (an earlier library) reads the shared one alone.
+    #[test]
+    fn missing_map_streams_use_the_same_declared_opens_live_and_baked() {
+        let bank = bfe_content::json::parse(r#"{"streams":["music"],"mission":{"streams":[
+            ["map.lvl","wind"],["map.lvl","wind"],["global.lvl","music"]]}}"#).unwrap();
+        let calls = bank.get("mission").unwrap().get("streams").and_then(Value::as_array);
+        assert_eq!(stream_names(calls, Some(&bank)), ["wind", "music"]);
+        assert_eq!(stream_names(calls, None), ["wind", "music"]);
+        assert_eq!(stream_names(None, Some(&bank)), ["music"]);
+    }
+
     #[test]
     fn a_mission_reads_its_own_parts_over_its_shared_sub_level() {
         let root = std::env::temp_dir().join(format!("bfe-own-sound-record-{}", std::process::id()));

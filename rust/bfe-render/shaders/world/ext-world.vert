@@ -36,6 +36,10 @@ out vec4 vWeights0;
 out vec4 vWeights1;
 #endif
 
+#if !defined(TERRAIN) && defined(USE_MAP)
+uniform vec3 bfeModelUv;
+out vec3 vDetail;
+#endif
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vNormalW;
@@ -56,6 +60,14 @@ void main() {
   vNormalW = n;
   #if !defined(TERRAIN) && defined(USE_MAP)
     vUv = uv;
+    vDetail = vec3(uv * bfeModelUv.xy, bfeModelUv.x);
+    if (bfeModelUv.z > 0.0) {
+      // Original UVs already address a cell. Advance across the sheet once.
+      float width = bfeModelUv.y;
+      float frame = mod(floor(time * bfeModelUv.z), width * width);
+      vUv += vec2(mod(frame, width), floor(frame / width)) / width;
+      vDetail.xy = uv;
+    }
     #ifdef SCROLL
       vUv -= scroll * time;
     #endif

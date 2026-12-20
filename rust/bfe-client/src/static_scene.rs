@@ -157,6 +157,31 @@ pub(crate) fn actor_key(material: &bfe_content_native::loader::Material, cascade
         .map(str::to_owned)
         .ok_or_else(|| format!("unowned static prop material {wanted}"))
 }
+/// One row drives both the GL instance pass and the wgpu actor draw list.
+pub(crate) fn model_uv_row(
+    row: &mut [f64; I::REC_STRIDE],
+    material: &bfe_content_native::loader::Material,
+    textures: &[u32],
+) {
+    // A legacy record without explicit SWBF2 flags retains the alpha mask.
+    row[I::REC_CONSTANT_GLOSS] = f64::from(material.extended.as_ref().map_or_else(
+        || material.record["swbf2Flags"].as_f64().is_some_and(|bits| bits as u32 & 8 == 0),
+        |surface| surface.reflection.constant_gloss(),
+    ));
+    if let Some(&id) = material.environment().and_then(|i| textures.get(i)).filter(|&&id| id != u32::MAX) {
+        row[I::REC_ENVIRONMENT] = f64::from(id) + 2.;
+    }
+    let detail = material.detail.and_then(|id| textures.get(id)).filter(|&&id| id != u32::MAX);
+    let mut uv = material.model_uv();
+    // The atlas-only marker distinguishes this row from a heated piece,
+    // which reuses the same three floats for a local tear position.
+    row[I::REC_DETAIL] = detail.map_or(if uv[2] > 0. { -1. } else { 0. }, |&id| f64::from(id) + 1.);
+    if detail.is_none() {
+        uv[0] = 0.;
+    }
+    row[I::REC_MODEL_UV..I::REC_MODEL_UV + 3].copy_from_slice(&uv.map(f64::from));
+}
+
 pub(crate) fn actor_key_extended(
     material: &bfe_content_native::loader::Material,
     cascades: usize,
@@ -200,7 +225,9 @@ pub(crate) fn actor_key_extended(
     } else {
         defines.push(("UNLIT".into(), String::new()));
     }
-    if material.cutout {
+    // Blended actors share their program and carry the cutout in the instance row.
+    // Only opaque cutouts use the alpha-to-coverage program.
+    if material.cutout && material.blend == Blend::Opaque {
         defines.push(("ALPHA_TEST".into(), String::new()));
     }
     if material.blend != Blend::Opaque {
@@ -261,6 +288,7 @@ pub(crate) fn prop_key_extended(
             far: material.far,
             texture: material.texture,
             bump: material.bump,
+            detail: material.detail,
             record: material.record.clone(),
         };
         actor_key_extended(&plain, cascades, skinned, has_bump, baked).map_err(|_| reason)
@@ -701,6 +729,7 @@ pub fn props_swbf2(
         row[I::REC_FLAGS] = (if material.double_sided { 2 } else { 0 }
             | if material.cutout { 4 } else { 0 }
             | 8) as f64;
+        model_uv_row(&mut row, material, textures);
         if let Some(scroll) = surface.scroll {
             for (i, speed) in scroll.into_iter().enumerate() {
                 row[I::REC_EXTRA + i] = if !speed.is_finite() || speed.abs() > 1000. { 0. } else { speed };
@@ -884,11 +913,13 @@ pub(crate) fn sky_swbf2(
     mesh: &bfe_content_native::loader::Mesh,
     slot: usize,
     // The layer's picture, and (a seamed dome) the same picture mirrored across its width.
-    (plain, mirror): (u32, Option<u32>),
+    (plain, mirror, detail): (u32, Option<u32>, Option<u32>),
     mode: SkyMode,
     scale: f64,
 ) -> Result<Sky, String> {
     let mut map = None;
+    let model_uv = mesh.material.model_uv();
+    let transformed = model_uv[2] > 0. || detail.is_some();
     let scroll = mesh.material.record["scroll"]
         .as_array()
         .or_else(|| mesh.material.record["material"]["scroll"].as_array())
@@ -900,13 +931,14 @@ pub(crate) fn sky_swbf2(
         SkyMode::Stars => ("effects/sky-stars", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
         SkyMode::AlphaTest => ("effects/sky-alpha-test-s2", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
         SkyMode::Blended => (
-            if scroll.is_some() {
+            if scroll.is_some() || transformed {
                 "effects/sky-blended-scroll-s2"
             } else {
                 "effects/sky-zero-lights-16-sky-no-point-blended-s2-plain-chunks"
             },
             F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | F::F_BLEND | 2,
         ),
+        SkyMode::Opaque if transformed => ("effects/sky-animated-s2", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY),
         SkyMode::Opaque => (
             "effects/sky-zero-lights-16-sky-no-point-s0-plain-chunks",
             F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY,
@@ -991,6 +1023,10 @@ pub(crate) fn sky_swbf2(
             }
         } else if *name == "sunScale" {
             bridge.far_source(id, i as u32, F::SRC_FLOATS, &[1.], 0)
+        } else if *name == "bfeModelUv" {
+            bridge.far_source(id, i as u32, F::SRC_FLOATS, &model_uv, 0)
+        } else if *name == "detailMap" {
+            bridge.far_source(id, i as u32, F::SRC_TEXTURE, &[], detail.unwrap_or(plain))
         } else if *name == "scroll" {
             let s = scroll.unwrap_or([0.; 2]);
             bridge.far_source(id, i as u32, F::SRC_FLOATS, &[s[0] as f32, s[1] as f32], 0)
@@ -1338,6 +1374,69 @@ fn select_rows(
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "requires a headless OpenGL or GLES context"]
+    fn model_uv_gl_world_uses_the_selected_image_and_time_for_each_draw() -> Result<(), String> {
+        use crate::{
+            canvas::Canvas, graphics::diagnostics::{read_rgba8, Target}, headless,
+            render_bridge::Bridge, resources::{Ranges, Resources},
+        };
+        use bfe_render::{cameras::layout::shader_frame as frame, static_world::{ExtendedRecord, ExtendedSurface}};
+        use serde_json::json;
+        let context = headless::headless()?;
+        let size = [8, 8];
+        let canvas = Canvas::new(context.gl(), size)?;
+        let mut gpu = Resources::new(context.gl());
+        gpu.canvas = Some(canvas.framebuffer);
+        let mut bridge = Bridge::new_boxed(context.gl(), Ranges::new(context.gl()));
+        let mut image = |pixels: Vec<u8>| -> Result<i32, String> {
+            let source = gpu.source(&json!({"width":4,"height":4,"depth":1,"target":glow::TEXTURE_2D,
+                "format":1023,"dataType":1009,"srgb":false}).to_string())?;
+            gpu.source_pixels(source, &pixels)?;
+            let sample = gpu.sample(source, r#"{"wrapS":1000,"wrapT":1000,"wrapR":1000,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":4,"mipmaps":false,"compare":null}"#)?;
+            gpu.upload(sample)?;
+            Ok(bridge.r.core.add_texture(gpu.texture(sample)?) as i32)
+        };
+        let panel = image((0..16).flat_map(|i| [16 * i, 120, 0, 255]).collect())?;
+        let base = image([100, 100, 100, 255].repeat(16))?;
+        let overlay = image((0..16).flat_map(|i| if i == 5 { [255, 0, 0, 0] } else { [0, 0, 255, 0] }).collect())?;
+        for (points, [u, v], texture, detail, material) in [
+            ([[-6., 0.], [0., -6.], [0., 6.]], [-0.875, 1.125], panel, -1, json!({"atlas":[16,10]})),
+            ([[0., -6.], [6., 0.], [0., 6.]], [-0.90625, 1.0625], base, overlay, json!({"detail":"paint","detailScale":[4,6]})),
+        ] {
+            let ext: ExtendedRecord = serde_json::from_value(json!({
+                "texture":"panel","flags":0,"vertexCount":3,"stride":8,
+                "attributes":["position","normal","uv"],"material":material
+            })).unwrap();
+            let surface = ExtendedSurface::resolve(&ext)?;
+            let vertices = points.into_iter().flat_map(|[x,y]| [x,y,-0.25,0.,0.,1.,u,v]).collect();
+            let source = bridge.static_source_swbf2(ext.base, surface, vertices, vec![0, 1, 2])?;
+            bridge.static_world(source, false, 1., &[texture, -1, -1, detail], &[0, 8, 0, 0], 0, 0, 0)?;
+            // The far table also needs an inactive sampler when detail is absent.
+            bridge.static_world(source, true, 1., &[texture, -1, -1, detail], &[0, 0, 0, 0], 0, 0, 0)?;
+        }
+        let r = &mut bridge.r;
+        r.world.sort(false);
+        gpu.bind(-1, 0, 0, 0, 0, 8, 8, 0, 0, 8, 8, false)?;
+        r.core.set_light2(&[]);
+        for at in [frame::PROJECTION, frame::VIEW] {
+            r.core.input[at..at + 16].copy_from_slice(&three::Matrix4::default().elements);
+        }
+        r.core.input[frame::FADE..frame::FADE + 6].copy_from_slice(&[10., 20., 8., 8., 10., 20.]);
+        for (time, cell) in [(0., 0), (0.1, 1), (0.4, 4), (1.5, 15), (1.6, 0)] {
+            r.core.input[frame::TIME] = time;
+            r.core.upload_frame(0);
+            let camera = r.core.camera();
+            r.core.opaque();
+            bfe_render::post::clear(&mut r.core, &[0.; 4]);
+            r.world.draw(&mut r.core, &camera);
+            let pixels = read_rgba8(&r.core.gl, canvas.framebuffer, size, Target::Scene)?;
+            assert_eq!(&pixels[8..12], &[16 * cell, 120, 0, 255], "atlas at {time}");
+            assert_eq!(&pixels[24..28], &[200, 0, 0, 255], "detail at {time}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_2005_moving_part_without_baked_light_takes_the_2005_drawing() {
         use bfe_content_native::GameFamily;
         // A turret hands its parts over one at a time: an unbaked glowing part
@@ -1359,6 +1458,7 @@ mod tests {
             far: false,
             texture: None,
             bump: None,
+            detail: None,
             record: serde_json::json!({"specular": [40.0, 1.0, 1.0, 1.0]}),
         };
         // The shadow settings' cascades, as a vehicle is admitted; a held model has none.
@@ -1378,11 +1478,16 @@ mod tests {
                 assert_eq!(key, super::actor_key_extended(&plain, cascades, true, false, false).unwrap());
                 assert_ne!(key, own);
             }
-            // A surface the catalog has in no form stays an error, with the reason of the
-            // surface as it is: the model then keeps the released drawing.
-            let neither = part(Blend::Alpha, true);
-            let reason = super::actor_key_extended(&neither, cascades, true, false, false).unwrap_err();
-            assert_eq!(super::prop_key_extended(&neither, cascades, true, false, false).unwrap_err(), reason);
+            // Geonosis has skinned surfaces with both flags. Their alpha test is per instance.
+            for skin in [false, true] {
+                for blend in [Blend::Alpha, Blend::Additive] {
+                    let key = super::prop_key_extended(&part(blend, true), cascades, skin, false, false).unwrap();
+                    assert_eq!(key, super::prop_key_extended(&part(blend, false), cascades, skin, false, false).unwrap());
+                }
+            }
+            let invalid = part(Blend::Alpha, true);
+            let reason = super::actor_key_extended(&invalid, 9, true, false, false).unwrap_err();
+            assert_eq!(super::prop_key_extended(&invalid, 9, true, false, false).unwrap_err(), reason);
         }
     }
     use super::*;

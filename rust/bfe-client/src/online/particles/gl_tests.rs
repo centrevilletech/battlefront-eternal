@@ -503,8 +503,10 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
     let Some(mut ctx) = HeadlessRender::open_or_skip("swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders") else {
         return;
     };
-    let white_map = ctx.add_rgba8_texture(1, 1, &[255, 255, 255, 255], false).unwrap();
-    let tracks_tex = ctx.add_rgba32f_texture(64, 1, &vec![0.0f32; 64 * 4]).unwrap();
+    let sheet = ctx.add_rgba8_texture(16, 8, &super::atlas_pixels(), false).unwrap();
+    let mut tracks = [0.0f32; 64 * 4];
+    tracks[8..12].copy_from_slice(&[0.05, 4., 8., -2.]);
+    let tracks_tex = ctx.add_rgba32f_texture(64, 1, &tracks).unwrap();
     let owner = ctx.bridge.fx_add_owner(tracks_tex, 1.0);
     ctx.bridge.r.effects.prepare_owner(&mut ctx.bridge.r.core, owner, 1);
     ctx.bridge.fx_reserve(64);
@@ -540,7 +542,7 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
             attr_loc(spec, "iAxis2"), 3,
             attr_loc(spec, "iFrame"), 4,
         ];
-        let handle = ctx.bridge.fx_add_batch(program, white_map as i32, &NO_BLEND, attr_loc(spec, "corner"), &fields, -1);
+        let handle = ctx.bridge.fx_add_batch(program, sheet as i32, &NO_BLEND, attr_loc(spec, "corner"), &fields, -1);
         ctx.bridge.fx_batch_interleaved(handle);
         ctx.bridge.fx_batch_side(handle, 2);
         ctx.bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
@@ -557,6 +559,15 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
 
         let px_50 = ctx.draw_and_read(handle, 16, &cpu_row([0.0, 0.0, -5.0], [1.0, 1.0, 1.0, 1.0], 2.0, 0.0));
         assert_eq!(pixel_at(&px_50, 32, 32)[3], 255, "cpu billboard at 5.0 m reaches full opacity");
+        let sky = cpu_row([0., 0., -6000.], [1.; 4], 600., 4.);
+        let world = cpu_row([0., 0., -6000.], [1.; 4], 600., 0.);
+        assert_eq!(pixel_at(&ctx.draw_and_read(handle, 16, &world), 32, 32)[3], 0);
+        assert_eq!(pixel_at(&ctx.draw_and_read(handle, 16, &sky), 32, 32)[3], 255);
+        for i in 0..8 {
+            let mut row = cpu_row([0., 0., -5.], [1.; 4], 2., 0.);
+            row[17..].copy_from_slice(&[(i % 4) as f32 * 0.25, (i / 4) as f32 * 0.5, 0.25, 0.5]);
+            assert_eq!(pixel_at(&ctx.draw_and_read(handle, 16, &row), 32, 32), super::atlas_color(i));
+        }
 
         // Flat world-aligned quad (shape = 2.0) bypasses billboard near-eye cull.
         let px_flat = ctx.draw_and_read(handle, 16, &cpu_row([0.0, 0.0, -0.8], [1.0, 1.0, 1.0, 1.0], 2.0, 2.0));
@@ -576,7 +587,7 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
         ];
         let handle = ctx.bridge.fx_add_batch(
             program,
-            white_map as i32,
+            sheet as i32,
             &NO_BLEND,
             attr_loc(spec, "corner"),
             &fields,
@@ -608,6 +619,14 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
 
         let px_50 = ctx.draw_and_read(handle, 16, &analytic_row(-5.0, 2.0));
         assert_eq!(pixel_at(&px_50, 32, 32)[3], 255, "analytic billboard at 5.0 m reaches full opacity");
+        let mut sky = analytic_row(-6000., 600.);
+        sky[13] = 4.;
+        assert_eq!(pixel_at(&ctx.draw_and_read(handle, 16, &sky), 32, 32)[3], 255);
+        for i in 0..10 {
+            let mut row = analytic_row(-5., 2.);
+            row[14] = emitter_row[8] - (i as f32 + 0.5) * 0.05;
+            assert_eq!(pixel_at(&ctx.draw_and_read(handle, 16, &row), 32, 32), super::atlas_color(i % 8));
+        }
     }
 }
 
@@ -684,6 +703,7 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     // A particle set with nothing but the haze, its one material bending hard and not softening,
     // so that a bent pixel is one taken from near the frame's limit away.
     let mut particles = super::Particles {
+        dome_rows: Vec::new(),
         modern: None,
         refraction: None,
         haze: None,

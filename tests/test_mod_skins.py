@@ -4,6 +4,7 @@ what is not read listed for the player. Nothing retail: every mission, class and
 invented."""
 
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,13 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_addon_import import chunk, ucfb  # noqa: E402
+from zero_hash import fnv1a  # noqa: E402
+from zero_skin_sources import side_path, side_reads, SkinSources  # noqa: E402
 import extract  # noqa: E402
 import zero_mod_skins as skins  # noqa: E402
+from zero_scripts2 import script_chain  # noqa: E402
 
 
 def run(mission, configuration, props=None, reads=(), calls=(), error=None, same=None):
@@ -40,13 +46,45 @@ def flag_choice(cid, *flags, other=False):
 
 class PathsStayInTheirFolders(unittest.TestCase):
     def test_only_side_archives_under_the_game_folder_are_read(self):
-        self.assertEqual(skins.side_path("SIDE\\SkinChanger\\Coats.lvl;harbour"), "side/skinchanger/coats.lvl")
-        self.assertEqual(skins.side_path("side\\rep.lvl"), "side/rep.lvl")
+        self.assertEqual(side_path("SIDE\\SkinChanger\\Coats.lvl;harbour"), "side/skinchanger/coats.lvl")
+        self.assertEqual(side_path("side\\rep.lvl"), "side/rep.lvl")
         for bad in ["side\\..\\..\\other.lvl", "\\side\\rep.lvl", "/side/rep.lvl", "c:side\\rep.lvl",
                     "dc:side\\rep.lvl", "side\\\\rep.lvl", "side\\.\\rep.lvl", "sound\\harbour.lvl", "side\\rep.txt"]:
-            self.assertIsNone(skins.side_path(bad), bad)
-        self.assertEqual(skins.side_sources([["side\\rep.lvl", "side\\..\\x.lvl", "side\\skinchanger\\a.lvl"]]),
-                         ["side/skinchanger/a.lvl", "side/rep.lvl"])
+            self.assertIsNone(side_path(bad), bad)
+        inputs = [("side\\rep.lvl;Alpha", "Bravo"), ("side\\..\\x.lvl",), ("side\\skinchanger\\a.lvl",),
+                  ("dc:side\\rep.lvl", "Bravo"), ("dc:side/../rep.lvl",)]
+        for addon in ("one", "two"):
+            mission = {"addOn": addon, "scopedSides": {"rep": f"{addon}__rep"}}
+            self.assertEqual(list(side_reads(mission, inputs)),
+                             [("side/rep.lvl", "rep", ("alpha", "bravo")), ("side/skinchanger/a.lvl", None, ()),
+                              (f"dc:side/{addon}__rep.lvl", f"{addon}__rep", ("bravo",))])
+            mission["localOnlySides"] = ["rep"]
+            self.assertEqual(next(side_reads(mission, inputs)),
+                             (f"dc:side/{addon}__rep.lvl", f"{addon}__rep", ("alpha", "bravo")))
+
+    def test_physical_files_exclude_managed_markers_and_disabled_scripts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            game = Path(temp)
+            folder = game / "Side" / "SkinChanger"
+            folder.mkdir(parents=True)
+            for name in ("CW.lvl", "Red.txt", "misc.exe"):
+                (folder / name).touch()
+            (game / "user_script_9.lvl").touch()
+            red = flag_choice("red", "red")
+            groups = [{"id": "coat", "choices": [flag_choice("auto"), red]}]
+            physical = skins.physical_files(game, groups)
+            self.assertEqual(physical, {"side/skinchanger/cw.lvl", "user_script_9.lvl"})
+            self.assertIn("side/skinchanger/red.txt", skins.present_files(groups, {"coat": red}, physical))
+            off = {"files": [{"target": "user_script_9.lvl", "action": {"kind": "disable"}}]}
+            self.assertEqual(skins.present_files(groups, {"script": off}, physical), ["side/skinchanger/cw.lvl"])
+
+    def test_only_the_recorded_probes_go_into_the_playable_mission(self):
+        setup = {"script": "yardc_con", "calls": []}
+        scripts = {"yardc_con": b"\x1bLua\x50"}
+        self.assertNotIn("presentFiles", script_chain("yard", setup, scripts).manifest)
+        setup["presentFiles"] = ["side/skinchanger/cw.lvl"]
+        chain = script_chain("yard", setup, scripts)
+        self.assertEqual(chain.manifest["presentFiles"], setup["presentFiles"])
 
     def test_a_body_name_that_is_not_a_plain_file_name_is_never_written(self):
         for good in ["rep_inf_scout", "scout.2", "scout-red"]:
@@ -58,6 +96,133 @@ class PathsStayInTheirFolders(unittest.TestCase):
             for bad in ["../../outside", "..", "sub/inner"]:
                 self.assertIsNone(extract.write_actor({bad: [{}]}, {bad: {}}, bad, out, swbf2=True))
             self.assertEqual(list(Path(temp).rglob("*")), [])
+
+
+class SelectedArchives(unittest.TestCase):
+    def test_first_person_rules_keep_the_archive_and_model_together(self):
+        status = skins.rule_status({"army/scout": {"base": "soldier"}}, {}, {})
+        self.assertEqual(status("army/scout", "firstperson", r"army\winter;scout_arms"), "look")
+        self.assertEqual(status("army/scout", "firstperson", "scout_arms"), "ignored")
+        self.assertEqual(status("army/scout", "firstperson", "army/winter;"), "ignored")
+        self.assertEqual(status("army/scout", "geometrylowres", "scout_low"), "ignored")
+
+    def test_prepared_mask_distinguishes_incomplete_metadata_from_old_armies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "sides/army/actors"
+            folder.mkdir(parents=True)
+            (folder / "coat.json").write_text(json.dumps({"parts": [{}, {}]}))
+            def mask():
+                return skins.prepared_mask([temp], "army", "coat")
+            self.assertIsNone(mask())
+            (folder / "skin.version").write_text("1\n")
+            self.assertEqual(mask(), set())
+            for data in (b"\x01", b"\x01\x02\x00", b"\x01\x03"):
+                (folder / "coat.skin").write_bytes(data)
+                self.assertEqual(mask(), set())
+            (folder / "coat.skin").write_bytes(b"\x01\x02")
+            self.assertEqual(mask(), {1, 2})
+
+    @staticmethod
+    def package(name, channel, color):
+        # Same authored names, independent skeleton, channel and pixel values in each package.
+        root = b"DummyRoot\0"
+        matrix = struct.pack("<12f", 1, 0, 0, 0, 1, 0, 0, 0, 1, color, 0, 0)
+        skeleton = chunk(b"skel", chunk(b"INFO", b"Coat\0\x01\0") + chunk(b"NAME", root)
+                         + chunk(b"PRNT", b"\0") + chunk(b"XFRM", matrix))
+        segment = (chunk(b"BNAM", root) + chunk(b"TNAM", bytes(4) + b"shirt\0")
+                   + chunk(b"MNAM", (b"fixed", b"override_texture", b"override_texture2")[channel] + b"\0")
+                   + chunk(b"IBUF", struct.pack("<I3H", 3, 0, 1, 2))
+                   + chunk(b"VBUF", struct.pack("<III", 3, 12, 2) + bytes(36)))
+        model = chunk(b"modl", chunk(b"NAME", b"coat\0") + chunk(b"INFO", bytes(72)) + chunk(b"segm", segment))
+        fmt = chunk(b"INFO", struct.pack("<IHHHHI", 21, 1, 1, 1, 1, 1))
+        texture = chunk(b"tex_", chunk(b"NAME", b"Shirt\0") + chunk(b"FMT_", fmt + chunk(b"FACE", bytes([color] * 4))))
+        body = skeleton + model + texture
+        return chunk(b"lvl_", struct.pack("<II", fnv1a(name), len(body)) + body)
+
+    # SkinSources keeps archives in its cache. Windows cannot delete a mapped fixture.
+    @mock.patch("zero_skin_sources.read_archive", Path.read_bytes)
+    def test_one_replays_body_skeleton_and_sheets_never_leak_into_another(self):
+        with tempfile.TemporaryDirectory() as temp:
+            game = Path(temp)
+            side = game / "side"
+            (side / "skins").mkdir(parents=True)
+            (side / "army.lvl").write_bytes(ucfb(self.package("unread", 0, 9), self.package("scout", 1, 1)))
+            (side / "skins/coat.lvl").write_bytes(ucfb(self.package("snow", 2, 2)))
+            sources = SkinSources(game, game / "out", [])
+            army = ("side/army.lvl", "scout")
+            snow = ("side/skins/coat.lvl;snow",)
+            missing = sources.scope(tuple(side_reads({}, [("side/absent.lvl", "scout"), snow])))
+            self.assertNotIn("absent", missing.sides)
+            looks = []
+            for reads in ((snow, army), (army,), (army, snow)):
+                scope = sources.scope(tuple(side_reads({}, reads)))
+                looks.append(sources.actor(scope, "coat"))
+            self.assertEqual(looks[1], looks[2])
+            self.assertNotEqual(looks[0][0], looks[1][0])
+            written, paths = sources.finish()
+            self.assertEqual(len(written), 2)
+            self.assertEqual(len(paths), 2)
+            for (key, mask), expected in zip(looks, [2, 1, 1]):
+                root = game / "out/actors"
+                actor = json.loads((root / f"{key}.json").read_bytes())
+                self.assertEqual(actor["bones"][0]["local"][12], expected)
+                self.assertEqual(mask, {expected})
+                self.assertEqual((root / f"{key}.skin").read_bytes(), bytes([expected]))
+                sheet = actor["parts"][0]["texture"]
+                self.assertEqual(sources.images[sheet].rgba, bytes([expected] * 4))
+                self.assertTrue((game / "out" / paths[sheet]).is_file())
+
+    @mock.patch("zero_skin_sources.read_archive", Path.read_bytes)
+    def test_blank_accessory_and_channel_masks_allow_body_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            game = Path(temp)
+            side = game / "side"
+            side.mkdir()
+            (side / "army.lvl").write_bytes(ucfb(*(self.package(f"p{i}", i, i + 1) for i in range(3))))
+            prepared = {"army/scout": {"model": "old", "base": "soldier", "props": {}, "package": "p0"}}
+            sources = SkinSources(game, game / "out", [])
+            props = {("scout", "geometryname"): "CoAt", ("scout", "geometryaddon"): "rep_addon_blank",
+                     ("scout", "overridetexture"): " SHIRT ", ("scout", "overridetexture2"): "absent"}
+            for channel in range(3):
+                package = f"p{channel}"
+                prepared["army/scout"]["package"] = package
+                scope = sources.scope(tuple(side_reads({}, [("side/army.lvl", package)])))
+                look = skins.resolve_look(sources, scope, prepared, props)
+                self.assertEqual(look["army/scout", "geometryaddon"], skins.Asset("", "look"))
+                self.assertEqual(look["army/scout", "geometryname"].status, "look")
+                self.assertEqual(("army/scout", "overridetexture") in look, channel == 1)
+                self.assertEqual(("army/scout", "overridetexture2") in look, channel == 2)
+                if channel == 1:
+                    self.assertEqual(look["army/scout", "overridetexture"].key, sources.texture(scope, "shirt"))
+                if channel == 2:
+                    self.assertEqual(look["army/scout", "overridetexture2"].value, "")
+                self.assertEqual(len(sources.problems), int(channel == 2))
+
+            props["scout", "geometryaddon"] = "Coat"
+            props["scout", "addonattachjoint"] = "DummyRoot"
+            look = skins.resolve_look(sources, scope, prepared, props)
+            addon = look["army/scout", "geometryaddon"]
+            self.assertEqual(addon.status, "look")
+            self.assertTrue((game / "out/actors" / f"{addon.key}.json").is_file())
+            self.assertEqual(look["army/scout", "addonattachjoint"], "DummyRoot")
+            props["scout", "geometryaddon"] = "missing"
+            look = skins.resolve_look(sources, scope, prepared, props)
+            self.assertEqual(look["army/scout", "geometryaddon"].status, "ignored")
+            self.assertEqual(look["army/scout", "geometryname"].status, "look")
+            self.assertNotIn(("army/scout", "addonattachjoint"), look)
+            self.assertIn("missing accessory", sources.problems[-1])
+
+    def test_two_addons_with_the_same_class_keep_independent_properties(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for side in ("army", "a__army", "b__army"):
+                path = Path(temp) / "sides" / side
+                path.mkdir(parents=True)
+                units = {"Scout": {"base": "soldier", "model": side}}
+                (path / "units.json").write_text(json.dumps({"units": units}))
+            prepared = skins.prepared_classes([temp])
+            self.assertEqual(prepared["b__army/scout"]["model"], "b__army")
+            self.assertEqual(prepared["a__army/scout"]["model"], "a__army")
+            self.assertEqual(prepared["army/scout"]["model"], "army")
 
 
 class SetsOfChoicesAreSizedFirst(unittest.TestCase):
@@ -102,8 +267,11 @@ class SetsOfChoicesAreSizedFirst(unittest.TestCase):
                 mock.patch.object(skins, "script_tool_args", return_value=[]), \
                 mock.patch.object(skins.subprocess, "run", side_effect=tool):
             runs = skins.replay(missions, [("user_script_9", Path(temp) / "user_script_9.lvl")],
-                                [("base", [])], Path(temp), "first")
-        self.assertEqual(len(runs), len(missions))
+                                [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])], Path(temp), "first")
+        self.assertEqual(len(runs), 2 * len(missions))
+        self.assertEqual(specs[0]["present"], ["cw.lvl"])
+        self.assertEqual(specs[0]["configurations"], [{"id": "base", "present": []},
+                                                     {"id": "army=red", "present": ["red.txt"]}])
         self.assertEqual([len(s["missions"]) for s in specs], [skins.MISSION_BATCH, 3])
         self.assertEqual([m["campaign"] for s in specs for m in s["missions"]].count(True), 1)
         self.assertNotIn("\\", specs[0]["userScripts"][0]["archive"])
@@ -168,14 +336,44 @@ class WhatIsShownAndWhatIsNotRead(unittest.TestCase):
         self.assertEqual(skins.default_choice({"default": "gone", "choices": [{"id": "a"}, {"id": "b"}]})["id"], "a")
         self.assertFalse(skins.plain_id("a=b") or skins.plain_id("a&b") or skins.plain_id(""))
 
-    def test_names_differing_in_case_keep_the_first_archives(self):
-        self.assertEqual(skins.fold_first({"Rep_Scout": "first", "rep_scout": "second"}), {"rep_scout": "first"})
+    def test_cancelled_combo_suppresses_singles_and_a_passenger_earns_no_credit(self):
+        prepared = {"scout": {"base": "soldier", "model": "grey", "props": {}}}
+        status = skins.rule_status(prepared, {"red"}, {"blue": "blue.png"})
+        self.assertEqual(status("scout", "geometryaddon", "rep_addon_blank"), "look")
+        self.assertEqual(status("scout", "overridetexture", "blue "), "look")
+        self.assertEqual(skins.applied({("scout", "geometryaddon"): ("", "look")}, prepared), {})
+        red = {("scout", "geometryname"): "red"}
+        ids = ["base", "a=on", "b=on", "c=on", "a=on&b=on", "a=on&c=on", "b=on&c=on"]
+        replayed = dict(zip(ids, [{}, red, {}, {}, {}, red]))
+        status = skins.rule_status(prepared, {"red"}, {})
+        _, sets, missions, works = skins.mission_records({"yard": replayed}, ids, prepared, status, {})
+        combos = missions["yard"]["combos"]
+        self.assertEqual(sets[combos["a=on&b=on"]], [])
+        self.assertNotIn("b=on&c=on", combos)
+        self.assertEqual(works, {"a=on", "b=on"})
+
+    def test_vehicle_notice_is_a_postload_play_rule_and_a_switch_can_remove_it(self):
+        def record(cid, radii):
+            row = run("space", cid, {("@mission", "aivehiclenotifyradius"): 999})
+            calls = row["manifest"]["calls"]
+            calls.append({"name": "SetAIVehicleNotifyRadius", "phase": "ScriptInit", "args": [100]})
+            calls.extend({"name": "SetAIVehicleNotifyRadius", "phase": "ScriptPostLoad", "args": [r]} for r in radii)
+            return row
+        alone, _, _ = skins.recorded([record("mission", [])])
+        runs, _, _ = skins.recorded([record("base", [80, 30]), record("slot=off", [])])
+        ids = ["base", "slot=off"]
+        self.assertEqual(skins.unread_calls(["space"], ids, alone, runs), [])
+        found, _ = skins.replays_of(["space"], ids, alone, runs)
+        rules, sets, rows, _ = skins.mission_records(found, ids, {}, skins.rule_status({}, set(), {}), {"slot": "server-choice"})
+        self.assertEqual(rules[sets[rows["space"]["base"]][0]], ["@mission", "aivehiclenotifyradius", "30", "play"])
+        self.assertIsNone(rules[sets[rows["space"]["choices"]["slot=off"]][0]][2])
 
     def test_other_calls_the_scripts_make_are_named(self):
         hero = ("SetHeroClass", [1, "hero_a"])
         alone, _, _ = skins.recorded([run("harbour_con", "mission", {}, calls=[hero, ("GetWorldName", [])])])
         runs, _, _ = skins.recorded([run("harbour_con", "base", {}, calls=[("SetHeroClass", [1, "hero_b"]),
                                                                           ("AddUnitClass", [1, "extra", 2]),
+                                                                          ("uf_updateClassIndex", ["extra"]),
                                                                           ("ScriptCB_IsFileExist", ["x"])])])
         self.assertEqual(skins.unread_calls(["harbour_con"], ["base"], alone, runs), ["AddUnitClass", "SetHeroClass"])
         runs, _, _ = skins.recorded([run("harbour_con", "base", {}, calls=[hero])])

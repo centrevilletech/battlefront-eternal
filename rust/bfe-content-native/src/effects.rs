@@ -232,6 +232,15 @@ fn tracks(defs: &[Value]) -> Vec<f32> {
                 0.0,
             ],
         );
+        let frame_count = |value, minimum| v8math::max(minimum, v8math::round(number(value, minimum)));
+        let columns = frame_count(g.get("frameColumns").or_else(|| g.get("frameSize")), 1.);
+        let rows = frame_count(g.get("frameRows"), 0.);
+        // Old tracks have zero here (square grid). Negative rows request looping.
+        let rows = match (g.get("looping").is_some_and(Value::truthy), rows) {
+            (true, 0.) => -columns,
+            (true, _) => -rows,
+            _ => rows,
+        };
         put(
             2,
             &[
@@ -240,9 +249,9 @@ fn tracks(defs: &[Value]) -> Vec<f32> {
                 } else {
                     0.0
                 },
-                number(g.get("frameSize"), 1.0).round().max(1.0),
-                number(g.get("totalFrames"), 1.0).round().max(1.0),
-                0.0,
+                columns,
+                frame_count(g.get("totalFrames"), 1.),
+                rows,
             ],
         );
         for (kind, column, ops) in [
@@ -293,4 +302,16 @@ fn tracks(defs: &[Value]) -> Vec<f32> {
         }
     }
     data
+}
+
+#[test]
+fn native_and_presentation_tracks_agree_on_rectangular_looping_sheets() {
+    let text = r#"[{"geometry":{"type":"animated","texture":"sheet","blend":"additive","frameSize":32,
+        "frameColumns":4,"frameRows":2,"totalFrames":8,"timePerFrame":0.05,"looping":true},
+        "transformer":{"lifetime":1}}]"#;
+    let source = bfe_content::json::parse(text).unwrap();
+    let native = tracks(source.as_array().unwrap());
+    let player = bfe_presentation::analytic_effects::Analytic::new(serde_json::from_str(text).unwrap());
+    assert_eq!(&native[8..12], &[0.05, 4., 8., -2.]);
+    assert_eq!(native[8..12], player.tracks[8..12]);
 }

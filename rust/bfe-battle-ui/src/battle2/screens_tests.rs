@@ -101,6 +101,12 @@ fn the_spawn_phase_leaves_the_screen_to_the_launcher_and_the_end_is_black() {
 
 #[test]
 fn a_take_off_hint_names_the_pilots_own_key_in_the_games_words() {
+    for pattern in ["Lift: [SPACE]", "Décoller [ESPACE]"] {
+        check_takeoff_hint(pattern);
+    }
+}
+
+fn check_takeoff_hint(pattern: &str) {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
         br#"{"file":"1playerhud","entries":[{"name":"text","values":["hint"],"children":[
@@ -110,7 +116,7 @@ fn a_take_off_hint_names_the_pilots_own_key_in_the_games_words() {
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
     )
     .unwrap();
-    catalog.push_language([(super::tips::DEFS[super::tips::slot::TAKE_OFF].text, "Lift: [SPACE]")]);
+    catalog.push_language([(super::tips::DEFS[super::tips::slot::TAKE_OFF].text, pattern)]);
     let mut screens = Screens::new(catalog);
     let mut surface = OwnedUiSurface::default();
     for (ch, page) in [(b'Q', 912), (b'J', 913), (b'S', 914)] {
@@ -215,6 +221,7 @@ fn the_radar_samples_its_authored_window_about_the_player() {
     });
     let c = Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team: 7,
         map: [Sample::steady(0.5); 2],
@@ -407,6 +414,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         .collect();
     let contacts = [Contact {
         post_number: None,
+        icon_scale: 1.,
         subject: Subject::default(),
         team: 7,
         map: [Sample::steady(0.5); 2],

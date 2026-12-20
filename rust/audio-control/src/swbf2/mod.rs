@@ -548,15 +548,20 @@ impl Phase {
         position: Option<Point>,
         positional: bool,
     ) -> bool {
-        let Some(swbf2) = self.swbf2() else {
-            return false;
-        };
-        let Some(class) = swbf2.class_by_hash(class_hash) else {
-            return false;
-        };
-        let Some(cls) = swbf2.classes.get(class) else {
-            return false;
-        };
+        let Some(class) = self.swbf2_class_by_hash(class_hash) else { return false };
+        self.play_class_vo_tag(class, event_hash, conditions, position, positional)
+    }
+
+    /// The same lookup for a speaker already resolved by the battle registry.
+    pub fn play_class_vo_tag(
+        &mut self,
+        class: usize,
+        event_hash: u32,
+        conditions: &[u32],
+        position: Option<Point>,
+        positional: bool,
+    ) -> bool {
+        let Some(cls) = self.swbf2().and_then(|s| s.classes.get(class)) else { return false };
         let mut best: Option<VoRule> = None;
         for &rule in &cls.vo_rules {
             if rule.matches(event_hash, conditions)

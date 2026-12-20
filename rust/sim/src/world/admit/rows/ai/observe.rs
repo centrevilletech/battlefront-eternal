@@ -80,7 +80,7 @@ fn numbers(values: &[f64]) -> Value { Value::Array(std::rc::Rc::new(values.iter(
 /// preparedPads(fleet, posts): for every mobile post, the hulls its pad's
 /// slot constructed (slot.variants, in construction order: the fleet's plan
 /// for that pad) and the pad's live vehicle, each as padHull reads it from
-/// the constructed Vehicle and the mission's commandClasses record.
+/// the constructed Vehicle and its command post record.
 /// Shared by the AI roster (createNativeAI) and F4Tail (`pads ??=
 /// preparedPads(fleet, posts)`), which call it over the same constructed
 /// hulls before any tick.
@@ -89,7 +89,6 @@ pub fn prepared_pads(world: &World, cx: &Cx) -> Result<Vec<super::PadFacts>, Adm
     let plans = match battle.vehicle_def.as_ref() { Some(data) => fleet::hulls(data, &battle.world)?, None => Vec::new() };
     let mobile: Vec<_> = world.sim.store.mobile_post.iter().map(|(reference, post)| (reference, post.clone())).collect();
     let (mission, _) = mission_calls(battle);
-    let classes = mission.as_ref().and_then(|m| m.get("commandClasses")).cloned();
     let data = battle.vehicle_def.as_ref();
     let text = |id: crate::store::StrId| String::from_utf16_lossy(world.sim.strings.units(id));
     let mut out = Vec::new();
@@ -102,12 +101,7 @@ pub fn prepared_pads(world: &World, cx: &Cx) -> Result<Vec<super::PadFacts>, Adm
             let row = world.sim.store.vehicle.get(binding.setup.hull).ok_or_else(|| error("pad hull has no vehicle row"))?;
             let def = data.and_then(|d| d.get("classes")).and_then(|c| c.get(&plan.name));
             let settings = def.and_then(|d| d.get("settings"));
-            let record = classes.as_ref().and_then(|c| c.get(&plan.name)).filter(|v| v.truthy()).map(|r| crate::gen::PsClass {
-                atk: r.get("values").and_then(|v| v.get("atk")).and_then(Value::as_array).map(|a| a.iter().map(|v| bfe_content::js::to_number(Some(v))).collect()),
-                def: r.get("values").and_then(|v| v.get("def")).and_then(Value::as_array).map(|a| a.iter().map(|v| bfe_content::js::to_number(Some(v))).collect()),
-                value_bleed: r.get("valueBleed").filter(|v| !v.is_null()).map(|v| bfe_content::js::to_number(Some(v))),
-                points: r.get("spawnPoints").and_then(Value::as_array).map(|a| a.iter().map(|p| std::array::from_fn(|k| p.at(k).filter(|v| !v.is_null()).map_or(0.0, |v| bfe_content::js::to_number(Some(v))))).collect()).unwrap_or_default(),
-            });
+            let record = super::mobile::command_record(battle.family, &plan.name, def, mission.as_ref());
             // Vehicle.spawn(team) gives a spawned hull its pad's team; a
             // prepared variant never spawned has none (`v.team | 0`).
             // v.controllingTeam is a seated lease's team, else the hull's;
@@ -117,7 +111,7 @@ pub fn prepared_pads(world: &World, cx: &Cx) -> Result<Vec<super::PadFacts>, Adm
             let label = def.and_then(|d| d.get("label")).filter(|v| v.truthy()).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| plan.name.clone());
             let facts = super::PadHullFacts {
                 vehicle: binding.setup.hull, alive: row.alive,
-                command: matches!(def.and_then(|d| d.get("base")).and_then(Value::as_str), Some("commandwalker" | "commandhover")),
+                command: super::command_class(def),
                 // v.aiTarget.generation: the VehicleTarget's own life counter.
                 generation: row.target_generation,
                 team, controlling_team: team, seated: false, yaw: row.yaw, name: text(row.name), label,

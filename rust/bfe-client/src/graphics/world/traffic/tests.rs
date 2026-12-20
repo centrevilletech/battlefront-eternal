@@ -180,6 +180,7 @@ fn material_flags_keep_glass_cutout_emission_and_the_texture_remap_distinct() {
             far: true,
             texture: Some(7),
             bump: None,
+            detail: None,
             record: json!({}),
         },
     };

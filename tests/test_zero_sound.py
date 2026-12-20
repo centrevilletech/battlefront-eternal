@@ -118,6 +118,21 @@ class ZeroSoundTest(unittest.TestCase):
         self.assertEqual(list(dl), list(ml))
         self.assertEqual(list(dr), list(mr))
 
+    def test_alias_chains_share_data_and_retain_request_rates(self):
+        bank = {"data": (0, 4), "items": [
+            {"id": 1, "offset": 0, "size": 4, "frames": 2, "rate": 8000},
+            {"id": 1, "alias": 1},
+            {"id": 3, "alias": 2, "rate": 24000},
+            {"id": 2, "alias": 1, "rate": 12000},
+            {"id": 4, "alias": 5}, {"id": 5, "alias": 4}, {"id": 6, "alias": 7},
+        ]}
+        pcm, samples, missing = zs._pack_samples(range(1, 7), zs._sample_sources(bank, b"tone"))
+        self.assertEqual(pcm, b"tone")
+        self.assertEqual(missing, 3)
+        self.assertEqual(samples, {zs.hexname(i): [0, 2, hz] for i, hz in enumerate([8000, 12000, 24000], 1)})
+        segments = zs._stream_segments(bank, "test")
+        self.assertEqual(segments, {key: [0, 4, 2, row[2]] for key, row in samples.items()})
+
     def test_archive_streams_banks_and_sublevels(self):
         block, _ = ima_block([1000 * math.sin(i / 3) for i in range(64)])
         stream_info = info(

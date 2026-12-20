@@ -153,8 +153,10 @@ in vec2 uv;
   } else if (settings.x > 0.5 && speed > 0.0) iAxis = velocity / speed;
   vec4 iFrame = vec4(0.0, 0.0, 1.0, 1.0);
   if (atlas.x > 0.0) {
-    float index = min(floor(age / atlas.x), atlas.z - 1.0);
-    iFrame = vec4(mod(index, atlas.y), floor(index / atlas.y), 1.0, 1.0) / atlas.y;
+    float frame = floor(age / atlas.x);
+    float index = atlas.w < 0.0 ? mod(frame, atlas.z) : min(frame, atlas.z - 1.0);
+    float rows = atlas.w == 0.0 ? atlas.y : abs(atlas.w);
+    iFrame = vec4(mod(index, atlas.y), floor(index / atlas.y), 1.0, 1.0) / vec2(atlas.y, rows).xyxy;
   }
   // The CPU owns expiry: a float-rounded GPU lifetime comparison can remove
   // a still-live flash one frame early. Only invisible shapes are clipped here.
@@ -162,6 +164,7 @@ in vec2 uv;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
   }
 
+    bool dome = spawnShape.w >= 4.0;
     vColor = iColor;
     // Keep flat decals/shockwaves attached; soften volumetric sprites only.
     vSoftDistance = iShape.w > 1.5 ? 0.0 : clamp(iShape.x * 0.6, 0.04, 0.6);
@@ -188,4 +191,10 @@ in vec2 uv;
     vUv = iFrame.xy + uv * iFrame.zw;
     vDepth = -mv.z;
     gl_Position = projectionMatrix * mv;
+    // Draw against the clear depth behind opaque scenery, outside the near scene's fade.
+    if (dome) {
+      gl_Position.z = gl_Position.w;
+      vSoftDistance = 0.0;
+      vDepth = 0.0;
+    }
   }

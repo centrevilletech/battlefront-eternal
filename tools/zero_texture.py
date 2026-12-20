@@ -398,6 +398,18 @@ class Image:
         self._rgba = rgba
         self._source = source  # (fmt, data, face_body, face_end)
 
+    def same_source(self, other):
+        """Compare lazy images before export without expanding either to RGBA."""
+        if self is other:
+            return True
+        if (self.width, self.height) != (other.width, other.height):
+            return False
+        if self._source is None or other._source is None:
+            return self._source is other._source and self._rgba == other._rgba
+        fmt, data, start, end = self._source
+        alt_fmt, alt_data, a, b = other._source
+        return fmt == alt_fmt and memoryview(data)[start:end] == memoryview(alt_data)[a:b]
+
     @property
     def rgba(self):
         if self._rgba is None:
@@ -428,7 +440,23 @@ def mip0(data, face_body, face_end):
     return data[raw[0]:raw[1]] if info else data[raw[0]:raw[1]]
 
 
-def decode_texture(data, body, end, lazy=False, decodable=DECODABLE):
+def _cube_faces(data, body, end, fmt, size):
+    """A type-2 surface stores +X, -X, +Y, -Y, +Z, -Z as separate FACE chunks."""
+    faces = children_of(data, body, end, b"FACE")
+    if len(faces) != 6 or not size:
+        return None
+    if fmt in (DXT1, DXT3, DXT5):
+        expected = ((size + 3) // 4) ** 2 * (8 if fmt == DXT1 else 16)
+    else:
+        expected = size * size * (4 if fmt in (A8R8G8B8, X8R8G8B8) else 1 if fmt == L8 else 2)
+    # The ordinary decoder pads short data. A missing face must not become a
+    # black square or prevent selection of a complete lower-ranked format.
+    if any(len(mip0(data, b, e)) < expected for b, e in faces):
+        return None
+    return tuple(Image(size, size, source=(fmt, data, b, e)) for b, e in faces)
+
+
+def decode_texture(data, body, end, lazy=False, decodable=DECODABLE, *, cubes=None):
     """(name, image, formats) for a tex_ chunk: the image (width, height,
     rgba) from the best decodable format, None when there is none; lazy
     gives an Image that decodes when read."""
@@ -439,6 +467,8 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE):
     formats = []
     best = None
     best_rank = 99
+    cube_rank = 99
+    cube = None
     for t, b, e in chunks(data, body, end):
         if t != b"FMT_":
             continue
@@ -448,6 +478,12 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE):
             continue
         fmt, width, height, depth, mips, type_bias = struct.unpack_from("<IHHHHI", data, info[0])
         formats.append(fmt)
+        if cubes is not None and (type_bias & 0xFF) == 2 and width == height and fmt in decodable:
+            rank = decodable.index(fmt)
+            if rank < cube_rank and name.lower() not in cubes:
+                faces = _cube_faces(data, b, e, fmt, width)
+                if faces:
+                    cube, cube_rank = faces, rank
         if (type_bias & 0xFF) != 1:
             continue
         if fmt not in decodable:
@@ -456,6 +492,8 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE):
         if rank < best_rank:
             best_rank = rank
             best = (fmt, width, height, None, face[0], face[1])
+    if cube:
+        cubes[name.lower()] = cube
     if best is None:
         return name, None, formats
     fmt, width, height, _unused, face_body, face_end = best
@@ -464,18 +502,19 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE):
     return name, (width, height, decode_pixels(fmt, mip0(data, face_body, face_end), width, height)), formats
 
 
-def collect_textures(data, textures, sections=None, decodable=DECODABLE):
+def collect_textures(data, textures, sections=None, decodable=DECODABLE, *, cubes=None):
     unknown = {}
     for start, end in (iter_archives(data) if sections is None else sections):
         for t, b, e in chunks(data, start, end):
             if t != b"tex_":
                 continue
-            parsed = decode_texture(data, b, e, lazy=True, decodable=decodable)
+            parsed = decode_texture(data, b, e, lazy=True, decodable=decodable, cubes=cubes)
             if parsed is None:
                 continue
             name, image, formats = parsed
             if image is None:
-                unknown[name] = formats
+                if cubes is None or name.lower() not in cubes:
+                    unknown[name] = formats
                 continue
             if name not in textures:
                 textures[name] = image

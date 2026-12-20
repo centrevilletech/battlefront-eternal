@@ -218,9 +218,10 @@ pub(super) fn request(
                         .map(|(r, _)| SpawnPost::MobilePost(r))
                 });
             let Some(found) = found else { return false };
-            // A first choice can name a scripted post before its handover.
-            // A dropship always requires a live landing for the player's team.
-            let transport = crate::battle::f4_tail::space_posts(&w.battle).iter().any(|&(_, r)| found == SpawnPost::Post(r));
+            // A first choice can name a scripted placed post before its
+            // handover. A walker or dropship must already be available.
+            let transport = matches!(found, SpawnPost::MobilePost(_))
+                || crate::battle::f4_tail::space_posts(&w.battle).iter().any(|&(_, r)| found == SpawnPost::Post(r));
             if (again || transport) && !spawning::may_spawn_at(store, found, team) {
                 return false;
             }
@@ -375,6 +376,39 @@ mod tests {
         assert_eq!(w.local_spawn_due(100), Some(220));
         w.sim.store.character.get_mut(local_human).unwrap().spawn.as_mut().unwrap().timer = 0.0;
         assert_eq!(w.local_spawn_due(100), None);
+    }
+
+    #[test]
+    fn command_walker_requests_require_a_live_friendly_post_with_points() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        let soldier = w.sim.strings.intern_str("soldier");
+        let name = w.sim.strings.intern_str("transport-3");
+        let r = w.sim.store.mobile_post.insert(MobilePost { name, team: 1., active: true, ..Default::default() });
+        w.sim.store.spawning.teams = make_teams(8.);
+        w.sim.store.spawning.teams[1].classes.push(SpawnClass { name: soldier, target: 1., hero: false });
+        let human = w.sim.store.character.insert(Character {
+            team: 1., human: true, spawn: Some(Spawn { timer: 0., ordinal: Some(-1.), ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.teams[1].characters.push(human);
+        let mut player = Entry { handle: F4Handle::default(), ordinal: 1., view: Default::default(), mission: Some(1) };
+        let mut choose = |w: &mut Root| request(w, &mut player, human, Some(soldier), Some(name));
+        assert!(!choose(&mut w), "no authored points");
+        let post = w.sim.store.mobile_post.get_mut(r).unwrap();
+        post.ai.points.push([4., 0., -3., 5.]);
+        post.ai.class_spawn_points = 1.;
+        post.active = false;
+        assert!(!choose(&mut w), "destroyed");
+        let post = w.sim.store.mobile_post.get_mut(r).unwrap();
+        post.active = true;
+        post.team = 2.;
+        assert!(!choose(&mut w), "other team");
+        w.sim.store.mobile_post.get_mut(r).unwrap().team = 1.;
+        assert!(choose(&mut w));
+        assert_eq!(w.sim.store.character.get(human).unwrap().spawn.as_ref().unwrap().post, PostRef::MobilePost(r));
+        w.sim.store.mobile_post.get_mut(r).unwrap().active = false;
+        assert!(!choose(&mut w), "lost before the next pick");
     }
 
     #[test]

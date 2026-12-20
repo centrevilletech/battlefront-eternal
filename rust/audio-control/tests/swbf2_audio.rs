@@ -795,6 +795,23 @@ fn asymmetric_team_progress_follows_last_team_wins_stage_rule() {
 }
 
 #[test]
+fn vehicle_music_uses_the_admitted_side_when_team_order_is_reversed() {
+    let mut rt = make_synth_swbf2();
+    let sw = rt.phase.swbf2_mut().unwrap();
+    sw.director.vehicle_music_cis = [None, Some(true), Some(false)];
+    sw.classes[0].rep_music = 3;
+    sw.classes[0].cis_music = 4;
+    rt.phase.set_own_mount_swbf2(Some(zero_hash("synth_actor")), true);
+    rt.phase.frame[frame::TEAM] = 1.0;
+    let t = step_n(&mut rt, 5, 0.0);
+    assert!(rt.phase.director.tracks[4].playing());
+    rt.phase.frame[frame::TEAM] = 2.0;
+    step_n(&mut rt, 20, t);
+    assert!(rt.phase.director.tracks[3].playing());
+    assert!(!rt.phase.director.tracks[4].playing());
+}
+
+#[test]
 fn the_opening_music_is_the_players_own_teams_as_soon_as_the_team_changes() {
     let mut rt = make_synth_swbf2();
     rt.phase.enable_hero_music(false);

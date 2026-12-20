@@ -190,6 +190,61 @@ pub struct HudOwnSummary {
     pub slot: u8,
 }
 
+impl HudOwnSummary {
+    /// The schema 3 summary has a 24-byte header followed by optional
+    /// pending requests, the player's eligible posts and classes, and slot.
+    pub(crate) fn read(&mut self, bytes: &[u8]) {
+        if bytes.len() < 24 { return; }
+        self.valid = true;
+        self.unit_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        self.generation = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        self.team = bytes[8];
+        self.phase = bytes[9];
+        self.class_id = u16::from_le_bytes([bytes[10], bytes[11]]);
+        self.post_id = u16::from_le_bytes([bytes[12], bytes[13]]);
+        (self.spawned_once, self.spawn_protected) =
+            decode_own_spawn_flags(bytes[14]);
+        self.ended = bytes[15] != 0;
+        self.dead_time = f64::from_le_bytes(bytes[16..24].try_into().unwrap());
+        let mut at = 24usize;
+        // Pending requests carry class and post. Auto-spawn also carries the team.
+        for size in [4, 5] {
+            if let Some(&present) = bytes.get(at) {
+                at += 1 + if present != 0 { size } else { 0 };
+            }
+        }
+        if let Some(&pcount) = bytes.get(at) {
+            at += 1;
+            let n = (pcount as usize).min(self.posts.len()).min(bytes.len().saturating_sub(at) / 2);
+            self.post_count = n;
+            for i in 0..n {
+                self.posts[i] =
+                    u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]);
+            }
+            at += (pcount as usize) * 2;
+        }
+        if let Some(&ccount) = bytes.get(at) {
+            at += 1;
+            let n = (ccount as usize).min(self.classes.len()).min(bytes.len().saturating_sub(at) / 2);
+            self.class_count = n;
+            for i in 0..n {
+                self.classes[i] =
+                    u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]);
+            }
+            at += (ccount as usize) * 2;
+        }
+        if let Some(&slot) = bytes.get(at) {
+            self.slot = slot;
+        }
+    }
+
+    /// A missing list means the team is being previewed. An empty list
+    /// means the authority has closed every post for this player.
+    pub(crate) fn listed_posts(&self, team: u8) -> Option<&[u16]> {
+        (self.valid && self.team == team).then(|| &self.posts[..self.post_count.min(self.posts.len())])
+    }
+}
+
 impl Default for HudOwnSummary {
     fn default() -> Self {
         Self {
@@ -299,6 +354,17 @@ impl Post {
         self.row[P::ACTIVE]!=0.&&self.region.as_ref().is_some_and(|region|bfe_sim::vehicles::native::in_region(region,&three::Vector3::new(at[0],at[1],at[2])))
     }
 }
+
+/// Team previews can precede the player's own eligibility list. A 2005
+/// walker needs authored chassis points even then. The 2004 game gets
+/// its command vehicles' points separately from the mission.
+fn mobile_spawn_class(family: bfe_family::GameFamily, class: &bfe_content::Value) -> bool {
+    use bfe_content::Value as V;
+    matches!(class.get("base").and_then(V::as_str), Some("commandwalker" | "commandhover"))
+        && (family == bfe_family::GameFamily::Swbf1 || class.get("commandPost")
+            .and_then(|post| post.get("spawnPoints")).and_then(V::as_array).is_some_and(|points| !points.is_empty()))
+}
+
 // PlayerCombat.updateHud uses the mounted object's authored health/icon;
 // vehicle seats also name their position independently of their weapons.
 /// The most seats the 2005 screens chart for one hull.
@@ -462,6 +528,7 @@ pub struct Hud {
     // The end of battle's picture where the content has it, else 0 and the words show.
     end_picture: u32,
     pub names: HashMap<String, u32>,
+    map_icons: Vec<String>,
     pub strings: HashMap<String, String>,
     /// The latest command post changes (newest last), for a message list that words them itself.
     pub post_changes: Vec<PostChange>,
@@ -963,7 +1030,7 @@ impl Prepared {
             for (_, name) in variants.entries() {
                 let Some(name) = name.as_str() else { continue };
                 let Some(class) = defs.vehicles.iter().find(|v| defs.names.text(v.name) == name) else { continue };
-                if !matches!(class.record.get("base").and_then(bfe_content::Value::as_str), Some("commandwalker" | "commandhover")) { continue; }
+                if !mobile_spawn_class(family, &class.record) { continue; }
                 let Some(id) = class.registry_id else { continue };
                 let label = class.record.get("label").and_then(bfe_content::Value::as_str).unwrap_or(name).to_string();
                 classes.push((id as usize, label));
@@ -1213,6 +1280,14 @@ impl Prepared {
         input[render::IN_VIEWPORT..render::IN_VIEWPORT + 2].copy_from_slice(&[size[0] as f64, size[1] as f64]);
         let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model_text(&post.map,true)as f64};}
         let names: HashMap<String, u32> = self.names.into_iter().collect();
+        // The shared HUD addresses pictures by handle, the 2005 map by name.
+        let icon_names: HashMap<_, _> = names.iter().map(|(name, id)| (*id, name.to_ascii_lowercase())).collect();
+        let map_icons = self.unit_defs.iter().map(|row| {
+            if row[U::HAS_MAP_TEXTURE] == 0. || row[U::TEXTURE] == 0. {
+                return String::new();
+            }
+            icon_names.get(&(row[U::TEXTURE] as u32)).cloned().unwrap_or_default()
+        }).collect();
         let mut strings = HashMap::new();
         if let Some(obj) = self.strings.as_object() {
             for (k, v) in obj {
@@ -1244,6 +1319,7 @@ impl Prepared {
             loser: 0,
             end_labels,
             names,
+            map_icons,
             strings,
             class_meta: self.class_meta,
             jet_threshold: self.jet_threshold,
@@ -1453,10 +1529,21 @@ impl Hud {
         let at = (definition as usize).checked_sub(1)?;
         Some((*self.loadouts.get(at)?, self.weapons.get(at)?.channel))
     }
-    /// The roster slot of a unit life's character, from the unit summaries.
+    /// The radar texture and scale admitted with this class.
+    pub(crate) fn map_icon(&self, class: usize) -> (&str, f32) {
+        let Some(icon) = self.map_icons.get(class) else { return ("", 1.) };
+        let scale = self.unit_defs[class][U::SCALE] as f32;
+        (icon, if scale.is_finite() && scale > 0. { scale } else { 1. })
+    }
+
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
+    }
+    /// Placed map posts followed by command vehicles in pad order. A pad
+    /// stays in the HUD even while its vehicle is awaiting a respawn.
+    pub(crate) fn ground_posts(&self) -> (&[HudPostMeta], &[HudPostMeta]) {
+        self.post_meta.split_at(self.posts.partition_point(|post| post.mobile.is_none()))
     }
     /// The roster slot of the player whose unit this is, as the unit summaries say.
     pub(crate) fn player_slot(&self, id: u32, generation: u32) -> Option<usize> {
@@ -1751,47 +1838,8 @@ impl Hud {
                             u16::from_le_bytes([bytes[24 + i * 3], bytes[25 + i * 3]]) as f64;
                     }
                 }
-            } else if field.row[r::SCHEMA] == 3. && bytes.len() >= 24 {
-                self.own_summary.valid = true;
-                self.own_summary.unit_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-                self.own_summary.generation = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-                self.own_summary.team = bytes[8];
-                self.own_summary.phase = bytes[9];
-                self.own_summary.class_id = u16::from_le_bytes([bytes[10], bytes[11]]);
-                self.own_summary.post_id = u16::from_le_bytes([bytes[12], bytes[13]]);
-                (self.own_summary.spawned_once, self.own_summary.spawn_protected) =
-                    decode_own_spawn_flags(bytes[14]);
-                self.own_summary.ended = bytes[15] != 0;
-                self.own_summary.dead_time = f64::from_le_bytes(bytes[16..24].try_into().unwrap());
-                let mut at = 24usize;
-                for _ in 0..2 {
-                    if let Some(&present) = bytes.get(at) {
-                        at += 1 + if present != 0 { 5 } else { 0 };
-                    }
-                }
-                if let Some(&pcount) = bytes.get(at) {
-                    at += 1;
-                    let n = (pcount as usize).min(self.own_summary.posts.len()).min(bytes.len().saturating_sub(at) / 2);
-                    self.own_summary.post_count = n;
-                    for i in 0..n {
-                        self.own_summary.posts[i] =
-                            u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]);
-                    }
-                    at += (pcount as usize) * 2;
-                }
-                if let Some(&ccount) = bytes.get(at) {
-                    at += 1;
-                    let n = (ccount as usize).min(32).min(bytes.len().saturating_sub(at) / 2);
-                    self.own_summary.class_count = n;
-                    for i in 0..n {
-                        self.own_summary.classes[i] =
-                            u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]);
-                    }
-                    at += (ccount as usize) * 2;
-                }
-                if let Some(&slot) = bytes.get(at) {
-                    self.own_summary.slot = slot;
-                }
+            } else if field.row[r::SCHEMA] == 3. {
+                self.own_summary.read(bytes);
             }
         }
         for (i, post) in self.posts.iter_mut().enumerate() {
@@ -2324,6 +2372,10 @@ impl Hud {
         }
     }
 
+    pub(crate) fn scope_names(&self) -> impl Iterator<Item = &str> {
+        self.weapons.iter().filter_map(|w| resolve_scope_texture(&w.scope_name, w.sniper_scope))
+    }
+
     pub fn active_scope(&self) -> Option<&str> {
         if !self.scoped || !self.zoom_first_person {
             return None;
@@ -2781,6 +2833,73 @@ mod spawn_countdown_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_deployment_keeps_the_list_of_authorized_walker_pads_aligned() {
+        let mut bytes = vec![0u8; 24];
+        bytes[8] = 1;
+        bytes.extend_from_slice(&[1, 5, 0, 17, 0]); // pending class and post
+        bytes.extend_from_slice(&[0]); // no automatic deployment
+        bytes.extend_from_slice(&[2, 17, 0, 22, 0, 1, 5, 0, 3]); // posts, classes, slot
+        let mut summary = HudOwnSummary::default();
+        summary.read(&bytes);
+        assert_eq!(summary.listed_posts(1), Some(&[17, 22][..]));
+        assert_eq!(summary.listed_posts(2), None);
+        assert_eq!(&summary.classes[..summary.class_count], &[5]);
+        assert_eq!(summary.slot, 3);
+    }
+
+    fn check_prepared_walker_pins(map: &str, era: &str, class: &str, count: usize) {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        for mode in ["con", "xl"] {
+            let query = format!("?map={map}&era={era}&mode={mode}&seed=1");
+            let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+            let mut content = crate::scene::Scene::online_content_swbf2(&root, map, &query, textures, None).unwrap();
+            let hud = Prepared::new(&mut content).unwrap();
+            let defs = content.defs().unwrap();
+            let mut pads = Vec::new();
+            for (post, meta) in hud.posts.iter().zip(&hud.post_meta) {
+                let Some((slot, variants)) = &post.mobile else { continue };
+                assert!(variants.iter().any(|(id, _)| defs.registry.classes[id - 1].eq_ignore_ascii_case(class)));
+                assert_eq!(meta.name, format!("transport-{slot}"));
+                assert_eq!(defs.registry.posts[meta.id - 1], meta.name);
+                assert!(meta.spawnable && !meta.active && !meta.display_name.is_empty());
+                pads.push(meta.name.as_str());
+            }
+            assert_eq!(pads.len(), count, "{map} {mode} walker pads {pads:?}");
+            if map == "hot1" {
+                let zone = hud.post_meta.iter().find(|m| m.name == "com_bldg_invisible_controlzone").unwrap();
+                assert!(!zone.spawnable, "the probe droid zone has no infantry spawn path");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires prepared 2005 Hoth content in BFE_SWBF2_PREPARED"]
+    fn prepared_walker_pins_hot1() {
+        check_prepared_walker_pins("hot1", "gcw", "imp_walk_atat", 2);
+    }
+
+    #[test]
+    #[ignore = "requires prepared 2005 Geonosis content in BFE_SWBF2_PREPARED"]
+    fn prepared_walker_pins_geo1() {
+        check_prepared_walker_pins("geo1", "cw", "rep_walk_atte", 1);
+    }
+
+    #[test]
+    fn walker_team_preview_requires_a_spawn_point_on_the_2005_chassis() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let walker = bfe_content::json::parse(r#"{"base":"commandwalker"}"#).unwrap();
+        let empty = bfe_content::json::parse(r#"{"base":"commandwalker","commandPost":{"spawnPoints":[]}}"#).unwrap();
+        let valid = bfe_content::json::parse(r#"{"base":"commandwalker","commandPost":{"spawnPoints":[[4,0,3,5]]}}"#).unwrap();
+        let ordinary = bfe_content::json::parse(r#"{"base":"walker","commandPost":{"spawnPoints":[[4,0,3,5]]}}"#).unwrap();
+        assert!(mobile_spawn_class(Swbf1, &walker));
+        assert!(!mobile_spawn_class(Swbf2, &walker));
+        assert!(!mobile_spawn_class(Swbf2, &empty));
+        assert!(mobile_spawn_class(Swbf2, &valid));
+        assert!(!mobile_spawn_class(Swbf2, &ordinary));
+    }
+
     #[test]
     fn a_destroyed_post_shows_no_capture_gauge() {
         let capture = bfe_content::json::parse(r#"{"type":"box","center":[0,0,0],"size":[4,4,4]}"#).unwrap();
@@ -3229,6 +3348,7 @@ mod heading_tests {
             loser: 0,
             end_labels: [0, 0],
             names: std::collections::HashMap::new(),
+            map_icons: Vec::new(),
             strings: std::collections::HashMap::new(),
             class_meta: Vec::new(),
             jet_threshold: Vec::new(),

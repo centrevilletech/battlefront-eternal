@@ -34,7 +34,6 @@ pub(super) struct MpModels {
     pub(super) host_relay: Rc<VecModel<SharedString>>,
     pub(super) host_game: Rc<VecModel<SharedString>>,
     pub(super) host_maps: Rc<VecModel<ListEntry>>,
-    pub(super) host_maps_shown: std::cell::RefCell<Vec<Vec<String>>>,
     pub(super) host_modes: Rc<VecModel<PickTick>>,
     pub(super) host_eras: Rc<VecModel<PickTick>>,
     pub(super) host_playlist: Rc<VecModel<ListEntry>>,
@@ -111,7 +110,6 @@ impl MpModels {
             host_relay: Rc::new(VecModel::default()),
             host_game: Rc::new(VecModel::default()),
             host_maps: Rc::new(VecModel::default()),
-            host_maps_shown: Default::default(),
             host_modes: Rc::new(VecModel::default()),
             host_eras: Rc::new(VecModel::default()),
             host_playlist: Rc::new(VecModel::default()),
@@ -152,6 +150,7 @@ pub(super) fn sync_cells(model: &VecModel<ListEntry>, shown: &std::cell::RefCell
     let mut shown = shown.borrow_mut();
     let entry = |cells: &[String]| ListEntry {
         cells: ModelRc::new(VecModel::from(cells.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+        label_color: Default::default(),
         badge: "".into(),
         disabled: false,
     };
@@ -1196,11 +1195,7 @@ impl SlintHost {
         // MAP, MODE and ERA: every map of the game shown, every mode and era it offers.
         let maps = app.host_maps();
         let picker = &form.picker;
-        let rows: Vec<Vec<String>> = maps
-            .iter()
-            .map(|m| if m.any_playable() { vec![m.name.clone()] } else { vec![m.name.clone(), "NOT YET".to_string()] })
-            .collect();
-        sync_cells(&self.mp_models.host_maps, &self.mp_models.host_maps_shown, rows);
+        super::slint_ia::sync_map_rows(&self.mp_models.host_maps, &maps, |_| String::new());
         mp.set_host_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
         mp.set_host_all_maps(picker.all);
         let modes: Vec<PickTick> = picker

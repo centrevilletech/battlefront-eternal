@@ -62,6 +62,7 @@ pub(super) fn append(
         }
         mesh.finish = super::Finish::mesh(material, true)
             .actor_points(material.flags & 1 != 0, mesh.lighting == super::Lighting::Baked);
+        mesh.finish.model_images(material, images)?;
         if transform.is_some() {
             rigid.insert(key, (part, meshes.len()));
         }

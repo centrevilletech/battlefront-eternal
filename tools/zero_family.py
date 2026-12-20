@@ -338,7 +338,7 @@ def read_addon_listing(addme_script, tool=None, *, answers=(("ScriptCB_IsFileExi
     return listing
 
 
-def read_mission_manifest(mission_archive, script_name, tool=None):
+def read_mission_manifest(mission_archive, script_name, tool=None, *, present_files=None):
     """Run `bfe-script-tool manifest <mission.lvl> <script>` and return its
     parsed JSON manifest. Raises FileNotFoundError when BFE_SCRIPT_TOOL is
     not set or missing, and RuntimeError when the tool fails."""
@@ -349,8 +349,9 @@ def read_mission_manifest(mission_archive, script_name, tool=None):
         )
     prefix = script_tool_args() if tool is None else []
     try:
+        flags = ["--present-files", str(present_files)] if present_files else []
         run = subprocess.run(
-            [str(exe), *prefix, "manifest", str(mission_archive), str(script_name)],
+            [str(exe), *prefix, "manifest", *flags, str(mission_archive), str(script_name)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=RECORDER_TIMEOUT_SECONDS,
         )

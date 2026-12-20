@@ -888,6 +888,50 @@ fn canonicalize_key(
     Some(canonical.clone())
 }
 
+/// Each plan replaces the preceding graph, including its arc groups. A mission
+/// reading several worlds may load their packages in a different order from
+/// geometry composition. Its order must name exactly the active layers and root.
+pub fn swbf2_planning_source<'a>(
+    map: &'a Value,
+    mission: Option<&Value>,
+    active: &[String],
+) -> Result<&'a Value, String> {
+    let layers = map.get("layers");
+    let mut source = map;
+    let mut consider = |scope: &'a Value| {
+        if scope.get("plan").is_some_and(|plan| !plan.is_null()) {
+            source = scope;
+        }
+    };
+    if let Some(order) = mission.and_then(|m| m.get("planningOrder")) {
+        let mut remaining: std::collections::BTreeSet<_> = active.iter().map(|key| Some(key.as_str())).collect();
+        remaining.insert(None);
+        for key in order.as_array().ok_or("invalid planningOrder")? {
+            let name = match key {
+                Value::Null => None,
+                _ => Some(key.as_str().ok_or("invalid planningOrder layer")?),
+            };
+            if !remaining.remove(&name) {
+                return Err(format!("inactive or repeated planningOrder layer {name:?}"));
+            }
+            consider(match name {
+                None => map,
+                Some(key) => layers.and_then(|l| l.get(key)).ok_or("missing planningOrder layer")?,
+            });
+        }
+        if !remaining.is_empty() {
+            return Err("incomplete planningOrder".into());
+        }
+    } else {
+        for key in active {
+            if let Some(layer) = layers.and_then(|l| l.get(key)) {
+                consider(layer);
+            }
+        }
+    }
+    Ok(source)
+}
+
 impl MapAdmission {
     /// Admits a 2005 map independently of any side or unit roster.
     ///
@@ -1270,7 +1314,10 @@ impl MapAdmission {
                 return Err(format!("{map_classes_path}: expected JSON object"));
             }
         }
-        let planning_bin = if let Some(rel) = map_data
+        let mission_record = mission_name.as_deref().filter(|_| explicit_layers.is_empty())
+            .and_then(|name| map_data.get("missions")?.get(name));
+        let planning = swbf2_planning_source(&map_data, mission_record, &active_layers)?;
+        let planning_bin = if let Some(rel) = planning
             .get("planningGroups")
             .and_then(|pg| pg.get("data"))
             .and_then(Value::as_str)
@@ -2003,6 +2050,11 @@ impl MapAdmission {
 
         // Build composed `world` JSON view.
         let mut world_obj = map_data.as_object().cloned().unwrap_or_default();
+        for key in ["plan", "planningGroups"] {
+            if planning.get(key).is_some() || map_data.get(key).is_some() {
+                world_obj.set(Rc::from(key), planning.get(key).cloned().unwrap_or(Value::Null));
+            }
+        }
         world_obj.set(Rc::from("lights"), Value::Array(Rc::new(lights.clone())));
         world_obj.set(Rc::from("regions"), Value::Array(Rc::new(regions.clone())));
         world_obj.set(Rc::from("deathRegions"), Value::Array(Rc::new(death_regions.clone())));
@@ -3070,6 +3122,43 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("2005-only"), "expected 2005-only error: {err}");
+    }
+
+    #[test]
+    fn swbf2_planning_follows_active_read_order_and_replaces_groups_with_the_graph() {
+        let mut files = MemFiles::default();
+        files.insert("maps/arena/map.json", br#"{
+            "family":"swbf2","bounds":{"min":[-12,-8,-9],"max":[9,17,11]},
+            "plan":{"id":"base"},"planningGroups":{"data":"planning.bin"},
+            "layers":{
+                "flag":{"plan":{"id":"flag"},"planningGroups":{"data":"layers/flag/routes.bin"}},
+                "extra":{"plan":{"id":"extra"}},"props":{},
+                "other":{"plan":{"id":"other"},"planningGroups":{"data":"missing.bin"}}
+            },
+            "missions":{
+                "a":{"layers":["props"]},"b":{"layers":["FLAG","props"]},"c":{"layers":["flag","extra"]},
+                "d":{"layers":["flag","extra"],"planningOrder":["extra",null,"flag"]},
+                "e":{"layers":["extra"],"planningOrder":["extra",null]},
+                "bad":{"layers":["flag"],"planningOrder":[null,"other"]},
+                "missing":{"layers":["other"]}
+            }
+        }"#.to_vec());
+        files.insert("maps/arena/planning.bin", vec![1]);
+        files.insert("maps/arena/layers/flag/routes.bin", vec![2]);
+        let load = |name| MapAdmission::load(&files, GameFamily::Swbf2, "arena", Some(name), &[]);
+        for (name, expected, bytes) in [
+            ("a", "base", Some(1)), ("b", "flag", Some(2)), ("c", "extra", None),
+            ("d", "flag", Some(2)), ("e", "base", Some(1)),
+        ] {
+            let admission = load(name).unwrap();
+            let id = |scope: &Value| scope.get("plan").unwrap().get("id").unwrap().as_str().unwrap().to_string();
+            assert_eq!(id(&admission.map_data), "base");
+            assert_eq!(id(&admission.world), expected);
+            assert_eq!(admission.planning_bin.as_deref().map(|data| data[0]), bytes);
+            assert_eq!(admission.world.get("planningGroups").unwrap().is_null(), bytes.is_none());
+        }
+        assert!(load("bad").err().unwrap().contains("planningOrder"));
+        assert!(load("missing").err().unwrap().contains("missing.bin"));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 fn source(position: [f64; 3]) -> Instance {
     Instance {
         source: 0,
+        sky: false,
         group: 0,
         position,
         turn: [0., 0., 0., 1.],
@@ -169,4 +170,23 @@ fn looking_away_does_not_replay_a_burst_or_skip_its_rest() {
     assert_eq!(map.started, 2);
     map.reset(&mut effects);
     assert_eq!(map.instances[0].rested, 0.);
+}
+
+#[test]
+fn a_distant_dome_plays_in_its_own_space_and_ignores_near_scene_reach() {
+    let mut effects = spawner();
+    let mut map = map();
+    let mut sky = source([0., 30., 6000.]);
+    sky.sky = true;
+    map.instances = vec![sky, source([0., 30., 6000.])];
+    let base = view([0.; 3], 0., [-1., 1., 1., -1.]);
+    map.view(&base.values, [100., 10., -100.]);
+    map.update(&mut effects, 0.01);
+    assert_eq!(map.visible, 1);
+    let handle = map.instances[0].handle.unwrap();
+    map.tracked = Some(turned());
+    map.update(&mut effects, 0.01);
+    assert_eq!(map.instances[0].handle, Some(handle));
+    assert!(map.instances[1].handle.is_none());
+    assert_eq!(map.started, 1);
 }

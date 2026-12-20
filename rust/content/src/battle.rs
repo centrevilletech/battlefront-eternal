@@ -239,9 +239,8 @@ pub struct Swbf2Battle {
     pub common_anim_banks: Value,
     pub common_anim_bin: Rc<[u8]>,
     pub side_anim_banks: Vec<(String, Value, Rc<[u8]>)>,
-    /// Each side's craft models' lowest points at bind pose, by lower-case model
-    /// name (`sides/<side>/craftrigs.json`; none for a copy prepared without it):
-    /// where a parked flyer without a LandedHeight of its own rests.
+    /// Parked contact heights by side/class, with bind heights by model
+    /// for craft without a lift clip. An explicit LandedHeight wins.
     pub craft_model_floors: Vec<(String, f64)>,
     /// Ordered animation bank names per `"<side>/<class>"` (common first, then
     /// unit-specific side banks so overrides win).
@@ -823,14 +822,17 @@ impl Battle {
             }
             let units_file = Value::Object(Rc::new(units_file_obj));
 
-            side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
             let rigs_path = format!("{dir}/craftrigs.json");
             if let Some(rigs) = f.optional_json_strict(&rigs_path)? {
                 let buf = f.bin(&format!("{dir}/craftrigs.bin"))?;
                 craft_model_floors.extend(
-                    crate::content::craft_model_floors(&rigs, &buf).map_err(|e| format!("{rigs_path}: {e}"))?,
+                    crate::content::parked_floors(
+                        &units_val, sname, &rigs, &buf, &f.bin(&format!("{dir}/craftrigs_index.bin"))?,
+                        &s_anim_json, &s_anim_bin,
+                    ).map_err(|e| format!("{rigs_path}: {e}"))?,
                 );
             }
+            side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
             raw_sides.push(SideFiles {
                 name: sname.clone(),
                 dir,
@@ -872,6 +874,9 @@ impl Battle {
         );
         let mut world_obj = map_admission.world.as_object().cloned().unwrap_or_default();
         world_obj.set(Rc::from("mission"), synthesized_mission.clone());
+        if let Some(radius) = play_rules.vehicle_notify_radius() {
+            world_obj.set(Rc::from("modVehicleNotifyRadius"), Value::Number(radius));
+        }
         if let Some(sky) = mission_rec.get("sky").filter(|v| v.truthy()) {
             world_obj.set(Rc::from("missionSky"), sky.clone());
         }

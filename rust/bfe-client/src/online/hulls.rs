@@ -13,7 +13,7 @@ use bfe_presentation::{
         cast_ray as ray, vehicle_entry as e, vehicle_entry_output as o, vehicle_frame as f, vehicle_header as h, vehicle_mode as mode,
         vehicle_node as n, vehicle_seat_input as seat, VERSION,
     },
-    network_layout::{net_kind as k, net_record as r},
+    network_layout::{net_kind as k, net_mount_output as mo, net_record as r},
     vehicles::Vehicles,
 };
 use bfe_render::instances as draw;
@@ -49,9 +49,22 @@ pub(super) fn hull_heading(row: &[f64]) -> f64 {
     angles.set_from_quaternion(&three::Quaternion::new(q[0], q[1], q[2], q[3]), Some(three::EulerOrder::YXZ));
     angles.y
 }
-/// A hull record's tilt or roll in radians, from the wire's signed angle code (32767 is a half turn).
+/// Decode a signed mount angle in radians (32767 is a half turn).
 pub(super) fn lean_angle(code: f64) -> f64 {
     code * std::f64::consts::PI / 32767.
+}
+fn seat_aim(row: &[f64], mount: &[f64], seat_no: usize) -> [f64; 2] {
+    // Sampled mount history uses radians. Before the first sample for a
+    // seat, the vehicle row still carries the signed snapshot codes.
+    if mount[mo::VALID] != 0. && seat_no < (mount[mo::SEAT_COUNT] as usize).min(16) {
+        let at = mo::SEAT_ANGLES + seat_no * 2;
+        [mount[at], mount[at + 1]]
+    } else if seat_no < (row[r::SEAT_COUNT] as usize).min(16) {
+        let at = r::SEAT_ANGLES + seat_no * 2;
+        [lean_angle(row[at]), lean_angle(row[at + 1])]
+    } else {
+        [0.; 2]
+    }
 }
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
@@ -190,6 +203,7 @@ impl Cockpit<'_> {
 // identity, pose clocks and skin output belong to an admitted replica.
 // Separating them avoids both object construction and class lookup on draw.
 struct Model {
+    class_hash: u32,
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
     rows: Vec<[f64; draw::REC_STRIDE]>,
@@ -302,7 +316,8 @@ impl Hulls {
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
             // A 2005 pack holds no drawn parts (its vehicles' rigs are the
             // presentation's own): their parts are drawn on the template's rig.
-            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(&t.name, &t.parts, &content.craft_rigs);
+            let source = t.rig.get("drawModel").and_then(bfe_content::Value::as_str).unwrap_or(&t.name);
+            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(source, &t.parts, &content.craft_rigs);
             let parts: Vec<_> = drawn_parts
                 .iter()
                 .map(|p| {
@@ -491,6 +506,7 @@ impl Hulls {
             }
             descriptors.push(descriptor);
             models.push(Model {
+                class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
                 turret_seats: records["seats"].as_array().unwrap().iter()
                     .map(|s| (s["view"]["turret"].as_u64().map(|n| n as usize), s["view"]["turnRate"].as_f64().unwrap_or(2.)))
                     .collect(),
@@ -595,6 +611,11 @@ impl Hulls {
     // by Vehicles. Camera obstruction, easing, enclosure and field of view
     // remain in that owner. A seat lookup must match both id and generation;
     // resource slot reuse cannot keep another occupant's eye frame.
+    pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
+        let slot = &self.slots[*self.bound.get(&(id, generation))?];
+        Some(self.models[slot.model].class_hash)
+    }
+
     pub fn camera(&self, id: f64, generation: f64, seat: usize, x: &mut [f64]) -> Option<usize> {
         use bfe_presentation::layout::camera_frame as f;
         let slot = *self.bound.get(&(id as u32, generation as u32))?;
@@ -718,7 +739,7 @@ impl Hulls {
         history: &super::replay::History,
         fx: &mut super::hull_effects::HullEffects,
     ) {
-        use bfe_presentation::network_layout::{net_mount_frame as mf, net_mount_input as mi, net_mount_output as mo};
+        use bfe_presentation::network_layout::{net_mount_frame as mf, net_mount_input as mi};
         if self.epoch != receiver.epoch {
             self.mounts.reset();
             self.bodies.clear();
@@ -919,14 +940,7 @@ impl Hulls {
                 x.fill(0.);
                 x[seat::HELD] = ((held >> seat_no) & 1) as f64;
                 x[seat::POSE] = x[seat::HELD];
-                if seat_no < (row[r::SEAT_COUNT] as usize).min(16) {
-                    x[seat::AIM_YAW] = row[r::SEAT_ANGLES + seat_no * 2];
-                    x[seat::PITCH] = row[r::SEAT_ANGLES + seat_no * 2 + 1];
-                }
-                if mount[mo::VALID] != 0. && seat_no < (mount[mo::SEAT_COUNT] as usize).min(16) {
-                    x[seat::AIM_YAW] = mount[mo::SEAT_ANGLES + seat_no * 2];
-                    x[seat::PITCH] = mount[mo::SEAT_ANGLES + seat_no * 2 + 1];
-                }
+                [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
                 let mut aim = prediction.aim;
@@ -1298,6 +1312,24 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn seat_aim_is_in_radians_even_before_mount_history_arrives() {
+        let mut row = [0.; r::STRIDE];
+        row[r::SEAT_COUNT] = 2.;
+        row[r::SEAT_ANGLES] = -32767.;
+        row[r::SEAT_ANGLES + 1] = 204.;
+        row[r::SEAT_ANGLES + 2] = 32767.;
+        let mut mount = [0.; mo::STRIDE];
+        assert_eq!(seat_aim(&row, &mount, 0), [-std::f64::consts::PI, lean_angle(204.)]);
+        mount[mo::VALID] = 1.;
+        mount[mo::SEAT_COUNT] = 1.;
+        mount[mo::SEAT_ANGLES] = -3.1;
+        mount[mo::SEAT_ANGLES + 1] = 0.05;
+        assert_eq!(seat_aim(&row, &mount, 0), [-3.1, 0.05]);
+        assert_eq!(seat_aim(&row, &mount, 1), [std::f64::consts::PI, 0.]);
+        assert_eq!(seat_aim(&row, &mount, 2), [0.; 2]);
+    }
 
     #[test]
     fn an_empty_corner_of_the_collision_box_cannot_support_an_item() {

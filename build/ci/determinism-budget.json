@@ -15,11 +15,10 @@
     "f64::atan2": 7,
     "f64::cos": 6,
     "f64::hypot": 4,
-    "f64::max": 11,
+    "f64::max": 9,
     "f64::min": 9,
     "f64::powf": 1,
     "f64::powi": 3,
-    "f64::round": 2,
     "f64::sin": 6,
     "f64::sin_cos": 4,
     "hash-order iteration (functions)": 1

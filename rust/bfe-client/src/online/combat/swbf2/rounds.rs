@@ -98,7 +98,7 @@ pub(in crate::online::combat) fn prepare_rounds(
         // A class whose look an enabled mod changed keeps it (combat.rs BOLT_LOOK).
         let changes = &battle.mod_changes;
         if changes.class_look("ordc", name.strip_prefix("ordc/").unwrap_or(name), super::super::BOLT_LOOK)
-            || texture.is_some_and(|t| changes.picture(t))
+            || texture.is_some_and(|t| changes.picture(t)) || changes.picture("lightglow")
         {
             row[s::STYLE_FLAGS] = f64::from(row[s::STYLE_FLAGS] as u32 | 1 << sf::CLASSIC);
             crate::online::mod_look("round", name);

@@ -288,10 +288,16 @@ pub struct Target<'a> {
 pub struct Contact<'a> {
     #[serde(default)]
     pub post_number: Option<u32>,
+    #[serde(default = "contact_scale")]
+    pub icon_scale: f32,
     pub subject: Subject,
     pub team: u8,
     pub map: Point,
     pub icon: &'a str,
+}
+
+fn contact_scale() -> f32 {
+    1.
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]

@@ -14,6 +14,15 @@ pub enum SeatAction {
     RequestTurret {unit:Option<Obj>,options:ExitOptions},
     Unboard {unit:Option<Obj>,options:ExitOptions},
 }
+
+// The campaign sets this before deployment. Check it both when choosing a
+// hull and at boarding, since the script can change it during the approach.
+fn mission_blocks_boarding(w: &crate::world::owner::World, unit: &crate::gen::Unit) -> bool {
+    !crate::seats::boarding::person_unit(unit) && w.mission_view().is_some_and(|view| {
+        view.host.ai_vehicle_entry_disabled.get(unit.team as usize) == Some(&true)
+    })
+}
+
 /// The source passes the physical soldier to F2, never its planner proxy.
 /// Missing identities reject without redirecting to a replacement occupant.
 pub fn seat_command<C:Changes+?Sized,M:Mounted>(rows:&Rows<'_,C,M>,action:SeatAction)->Option<F2SeatCommand> {
@@ -34,6 +43,7 @@ pub fn seat_command<C:Changes+?Sized,M:Mounted>(rows:&Rows<'_,C,M>,action:SeatAc
     }
     match action {
         SeatAction::Board {hull,..}=>{
+            if mission_blocks_boarding(rows.w,unit) {return None;}
             let Entity::Hull(hull)=rows.state.entities.get(hull)? else{return None};
             out.hull=Some(hull);out.hull_life=row_store!(rows).vehicle.get(hull)?.target_generation;
         },
@@ -81,7 +91,7 @@ pub fn eligible<C:Changes+?Sized,M:Mounted>(rows:&Rows<'_,C,M>,unit:Obj,hull:Obj
     let Some(Entity::Hull(hull))=rows.state.entities.get(hull) else{return -1.};
     let Some(body)=row_store!(rows).unit.get(unit) else{return -1.};
     let network=crate::seats::lease::network_human(body);
-    if body.human&&!network {return -1.;}
+    if (body.human&&!network)||mission_blocks_boarding(rows.w,body) {return -1.;}
     let no_enter=row_seats!(rows).hulls.riders.get(&unit.slot).map_or(0.,|facts|facts.no_enter);
     if !crate::seats::boarding::can_board(body,network,no_enter) {return -1.;}
     let Some(vehicle)=row_store!(rows).vehicle.get(hull) else{return -1.};

@@ -8,13 +8,14 @@ import tempfile
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
 from zero_hud_icon import equipment, extent, parts, raster
+from zero_model import material_textures
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
 from zero_paths import write_text_lf  # noqa: E402
 from zero_retry import replace  # noqa: E402
 
 
-BITMAP_FIELDS = {"maptexture", "icontexture", "healthtexture"}
+BITMAP_FIELDS = {"maptexture", "icontexture", "healthtexture", "scopetexture", "reticuletexture"}
 MODEL_FIELDS = {"hudtag", "hudmodel"}
 
 
@@ -149,9 +150,7 @@ def loose_textures(textures, model_sets, taken=()):
     for models in model_sets:
         for parts in models.values():
             for part in parts:
-                for key in ("texture", "bump"):
-                    if part.get(key):
-                        drawn.add(part[key].lower())
+                drawn.update(name.lower() for name in material_textures(part))
     return {name.lower() for name in textures if name.lower() not in drawn}
 
 

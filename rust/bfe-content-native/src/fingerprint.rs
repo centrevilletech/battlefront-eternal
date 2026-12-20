@@ -245,17 +245,6 @@ pub fn manifest_for_family(
     ] {
         paths.insert(format!("/maps/{map}/{name}"));
     }
-    let planning_file = world
-        .get("planningGroups")
-        .and_then(|p| p.get("data"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("planning.bin");
-    validate_rel_path(planning_file, "planning")?;
-    let planning_path = format!("/maps/{map}/{planning_file}");
-    raw_paths.insert(planning_path.clone());
-    paths.insert(planning_path);
-
     let vehicles = world
         .get("vehicles")
         .and_then(Value::as_str)
@@ -299,6 +288,19 @@ pub fn manifest_for_family(
             paths.insert(format!("{stem}_poly.bin"));
             paths.insert(format!("{stem}_mask.bin"));
         }
+    }
+
+    let planning = bfe_content::map::swbf2_planning_source(&world, mission_rec, &active_layers)?;
+    if let Some(file) = planning
+        .get("planningGroups")
+        .and_then(|p| p.get("data"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        validate_rel_path(file, "planning")?;
+        let path = format!("/maps/{map}/{file}");
+        raw_paths.insert(path.clone());
+        paths.insert(path);
     }
 
     // Sides, per-side animation banks, combos, classes, and referenced actor definitions.
@@ -350,7 +352,8 @@ pub fn manifest_for_family(
     // The play rules of the mods composed as the server's (none without a mod's rules), named
     // for each loaded class they change.
     let play_rules = mission_name.as_deref().map(|name| bfe_content::mod_rules::PlayRules::read(files, name)).unwrap_or_default();
-    let mut play = std::collections::BTreeMap::new();
+    // A mission-wide override also applies when no side contributes a unit.
+    let mut play = bfe_content::mod_rules::play_entries(&play_rules, std::iter::empty());
     for (side, pkgs) in &sides {
         for name in [
             "units.json",
@@ -450,6 +453,11 @@ pub fn manifest_for_family(
     if let Some(chosen) = server_options(files)? {
         result.push(("/mod-options.json".into(), Some(chosen)));
     }
+    // The raw server overrides omit defaults and sort by mod id. The effective
+    // rules also cover changed defaults and the order of competing layers.
+    if let Some(flags) = bfe_content::mod_rules::battle::Rules::read(files, None).changes() {
+        result.push(("battle-options".into(), Some(digest(&flags))));
+    }
     for (name, value) in play {
         result.push((name, Some(value)));
     }
@@ -463,16 +471,13 @@ fn server_options(files: &dyn Files) -> Result<Option<String>, String> {
     let Some(bytes) = files.read("/mod-options.json") else { return Ok(None) };
     let value = parsed(&bytes)?;
     let mut chosen: Vec<(String, String)> = Vec::new();
-    if let Some(mods) = value.get("mods").and_then(Value::as_object) {
-        for (id, entry) in mods.entries() {
-            let Some(server) = entry.get("server").filter(|s| s.as_object().is_some_and(|o| o.entries().next().is_some())) else { continue };
-            let mut text = String::new();
-            canonical(server, &mut text, 0)?;
-            // Under the id the server declares the mod by: a player's copy may be installed
-            // under another.
-            let id = entry.get("serverId").and_then(Value::as_str).unwrap_or(id);
-            chosen.push((id.to_string(), text));
-        }
+    for (id, entry) in bfe_content::mod_rules::battle::server_layers(&value) {
+        let Some(server) = entry.get("server").filter(|s| s.as_object().is_some_and(|o| o.entries().next().is_some())) else { continue };
+        let mut text = String::new();
+        canonical(server, &mut text, 0)?;
+        // A player's copy may be installed under another id.
+        let id = entry.get("serverId").and_then(Value::as_str).unwrap_or(id);
+        chosen.push((id.to_string(), text));
     }
     chosen.sort();
     if chosen.is_empty() {
@@ -537,6 +542,33 @@ mod family_tests {
             manifest(&files, "?map=nab2&side=rep").unwrap(),
             manifest_for_family(&files, GameFamily::Swbf1, "?map=nab2&side=rep").unwrap()
         );
+    }
+
+    #[test]
+    fn swbf2_planning_fingerprint_uses_only_the_selected_group_bytes() {
+        let mut files = MemFiles::default();
+        files.insert("maps/arena/map.json", br#"{
+            "family":"swbf2","plan":{},"planningGroups":{"data":"planning.bin"},
+            "layers":{"flag":{"plan":{},"planningGroups":{"data":"layers/flag/routes.bin"}}},
+            "missions":{"base":{},"capture":{"layers":["flag"]},
+                "reverse":{"layers":["flag"],"planningOrder":["flag",null]}}
+        }"#.to_vec());
+        files.insert("maps/arena/planning.bin", vec![1]);
+        files.insert("maps/arena/layers/flag/routes.bin", vec![2]);
+        let hash = |files: &MemFiles, mission: &str| {
+            hash_for_family(files, GameFamily::Swbf2, &format!("?map=arena&mission={mission}")).unwrap()
+        };
+        let base = hash(&files, "base");
+        let reverse = hash(&files, "reverse");
+        let capture = hash(&files, "capture");
+        files.insert("maps/arena/layers/flag/routes.bin", vec![3]);
+        assert_ne!(hash(&files, "capture"), capture);
+        assert_eq!(hash(&files, "base"), base);
+        assert_eq!(hash(&files, "reverse"), reverse);
+        files.insert("maps/arena/layers/flag/routes.bin", vec![2]);
+        files.insert("maps/arena/planning.bin", vec![4]);
+        assert_eq!(hash(&files, "capture"), capture);
+        assert_ne!(hash(&files, "reverse"), reverse);
     }
 
     #[test]

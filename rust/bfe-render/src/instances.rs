@@ -11,7 +11,7 @@
 // Source), with its material's blending, depth and passes (add_blend), at
 // the place three's sort would draw it. A rigid part that blends (a flying
 // round's glow) is the same, of a fourth kind.
-use crate::core::{bytes, upload_texture, Camera, Core, MultiDraw, PASS_INSTANCES, UNIT_BONES, UNIT_BUMP, UNIT_INSTANCES, UNIT_MAP};
+use crate::core::{bytes, upload_texture, Camera, Core, MultiDraw, PASS_INSTANCES, UNIT_BONES, UNIT_BUMP, UNIT_DETAIL, UNIT_INSTANCES, UNIT_LAYER1, UNIT_MAP};
 use crate::transparent::{three_z, Item, Source, View};
 use crate::lights::{box_to_world, light_mask, sphere_light_mask};
 use crate::math;
@@ -32,7 +32,7 @@ pub const REC_BOX: usize = 14; // object space: min, max (the light mask of a ri
 pub const REC_WORLD: usize = 20; // matrixWorld
 pub const REC_BIND_INVERSE: usize = 36;
 pub const REC_LOOK: usize = 52; // sunScale, ambientPull, brightness
-pub const REC_FLAGS: usize = 56; // cull side (0 front, 1 back, 2 both) | 4 alpha to coverage | 8 depth write
+pub const REC_FLAGS: usize = 56; // cull side (0 front, 1 back, 2 both) | 4 cutout (alpha to coverage when opaque) | 8 depth write
 // A native caster can be excluded without changing its colour draw state.
 pub const NO_SHADOW: u32 = 16;
 // Native temporal identity uses the three reserved scalar slots after flags.
@@ -54,6 +54,11 @@ pub const REC_RECEIVE_SHADOW: usize = REC_EXTRA + 14;
 // (shader.rs EXTRAS: bfeFade, the record's EXTRA + 15); 0 leaves every program's output as it was.
 pub const REC_FADE: usize = REC_EXTRA + 15;
 pub const REC_BUMP: usize = REC_EXTRA + 2;
+pub const REC_DETAIL: usize = REC_EXTRA + 3; // 1 + texture id, -1 for atlas only
+// Extended models share this texel with the separate 2004 heat and shock programs.
+pub const REC_MODEL_UV: usize = REC_EXTRA + 8;
+pub const REC_CONSTANT_GLOSS: usize = REC_EXTRA + 11;
+pub const REC_ENVIRONMENT: usize = REC_EXTRA + 12; // 2 + id, leaving [0, 1] to dissolve
 pub const REC_SPECULAR: usize = REC_EXTRA + 4;
 pub const KIND_BLENDED: f64 = 3.0;
 pub const KIND_BLENDED_RIGID: f64 = 4.0;
@@ -222,6 +227,8 @@ struct Blended {
     geometry: usize,
     texture: u32,
     bump: u32,
+    detail: u32,
+    environment: u32,
     mirrored: bool,
 }
 
@@ -243,7 +250,7 @@ pub struct InstancePass<C: HasContext> {
     rows: Vec<f32>,
     bone_upload: Vec<f32>,
     // Draw instances this frame: (key, record, group).
-    draws: Vec<([u32; 7], usize, usize)>,
+    draws: Vec<([u32; 9], usize, usize)>,
     templates: Vec<[f32; ROW_TEXELS * 4]>,
     blends: Vec<BlendState>,
     // This frame's blending rigs and parts, their rows after the others' (the
@@ -337,6 +344,13 @@ impl<C: HasContext> InstancePass<C> {
         if used == 0 {
             return;
         }
+        // Fog follows the actual RGB blend, including blended rigid parts
+        // and glow variants that share a program with ordinary transparency.
+        for item in &self.blended {
+            let blend = self.blends[item.blend].blend;
+            let additive = blend[0] != 0 && blend[1] == glow::FUNC_ADD && blend[4] == glow::ONE;
+            self.rows[item.row * ROW_TEXELS * 4 + shader::ROW_COUNTS * 4 + 2] = f32::from(additive);
+        }
         unsafe {
             let tex_width = self.pack_cols * ROW_TEXELS;
             let upload_height = used.div_ceil(self.pack_cols);
@@ -387,8 +401,10 @@ impl<C: HasContext> InstancePass<C> {
                 // A geometry whose upload came up short draws nothing (core.rs buffer_upload).
                 if geo.short { i = j; continue; }
                 state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(key[3] as usize).copied().unwrap_or(self.empty)));
-                if key[6] != u32::MAX {
-                    state.bind_texture(gl, stats, UNIT_BUMP, Some(textures.get(key[6] as usize).copied().unwrap_or(self.empty)));
+                for (unit, id) in [(UNIT_BUMP, key[6]), (UNIT_DETAIL, key[7]), (UNIT_LAYER1, key[8])] {
+                    if id != u32::MAX {
+                        state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
+                    }
                 }
                 state.set_state(gl, stats, key[4] & 3, key[4] & 4 != 0, key[4] & 8 != 0);
                 // Mirrored objects' faces wind the other way (three's frontFaceCW).
@@ -448,8 +464,10 @@ impl<C: HasContext> InstancePass<C> {
             let (Some(blend), Some(geo)) = (self.blends.get(b.blend), geometries.get(b.geometry)) else { return };
             if geo.short { return; }
             state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(b.texture as usize).copied().unwrap_or(self.empty)));
-            if b.bump != u32::MAX {
-                state.bind_texture(gl, stats, UNIT_BUMP, Some(textures.get(b.bump as usize).copied().unwrap_or(self.empty)));
+            for (unit, id) in [(UNIT_BUMP, b.bump), (UNIT_DETAIL, b.detail), (UNIT_LAYER1, b.environment)] {
+                if id != u32::MAX {
+                    state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
+                }
             }
             let f = &blend.blend;
             state.blend(gl, stats, f[0] != 0);
@@ -513,7 +531,7 @@ fn pack_instance_batch(
     blend_count: usize,
     max_rows: usize,
     max_bones: usize,
-    draws: &mut Vec<([u32; 7], usize, usize)>,
+    draws: &mut Vec<([u32; 9], usize, usize)>,
     templates: &mut Vec<[f32; ROW_TEXELS * 4]>,
     blended_out: &mut Vec<Blended>,
     blended_templates: &mut Vec<usize>,
@@ -588,6 +606,7 @@ fn pack_instance_batch(
         }
         row[shader::ROW_COUNTS * 4] = n as f32;
         row[shader::ROW_COUNTS * 4 + 1] = bone_cursor as f32;
+        row[shader::ROW_COUNTS * 4 + 3] = f32::from(rec[REC_FLAGS] as u32 & 4 != 0);
         if skinned {
             let at = rec[REC_BONE_AT] as usize * 16;
             // The bind inverse and bind matrices go into each bone row here (bindInverse * bone * bind);
@@ -610,14 +629,16 @@ fn pack_instance_batch(
         if (rec[REC_GEOMETRY] as usize) >= geometry_count || (!blended && (rec[REC_PROGRAM] as usize) >= program_count) {
             continue;
         }
-        let bump = if rec[REC_BUMP] > 0.0 { rec[REC_BUMP] as u32 - 1 } else { u32::MAX };
+        let bump = (rec[REC_BUMP] as u32).checked_sub(1).unwrap_or(u32::MAX);
+        let detail = (rec[REC_DETAIL] as u32).checked_sub(1).unwrap_or(u32::MAX);
+        let environment = (rec[REC_ENVIRONMENT] as u32).checked_sub(2).unwrap_or(u32::MAX);
         if blended {
             let b = rec[REC_BLEND] as usize;
             if b < blend_count {
                 if blended_out.len() < MAX_BLENDED {
                     let texture = if rec[REC_TEXTURES] < 0.0 { u32::MAX } else { rec[REC_TEXTURES] as u32 };
                     let key = [rec[REC_BLEND + 1], rec[REC_BLEND + 2], center[0], center[1], center[2], rec[REC_BLEND + 3]];
-                    blended_out.push(Blended { blend: b, row: 0, key, geometry: rec[REC_GEOMETRY] as usize, texture, bump, mirrored: math::mirrors(&world) });
+                    blended_out.push(Blended { blend: b, row: 0, key, geometry: rec[REC_GEOMETRY] as usize, texture, bump, detail, environment, mirrored: math::mirrors(&world) });
                     blended_templates.push(template);
                 } else {
                     overflow.note_blended_drop(1);
@@ -630,7 +651,7 @@ fn pack_instance_batch(
         for g in 0..groups.min(4) {
             // No texture (none below 0): nothing bound on the map's unit.
             let texture = if rec[REC_TEXTURES + g] < 0.0 { u32::MAX } else { rec[REC_TEXTURES + g] as u32 };
-            let key = [rec[REC_PROGRAM] as u32, rec[REC_GEOMETRY] as u32, g as u32, texture, (rec[REC_FLAGS] as u32 & 15) | mirrored << 4, rec[REC_GROUPS] as u32, bump];
+            let key = [rec[REC_PROGRAM] as u32, rec[REC_GEOMETRY] as u32, g as u32, texture, (rec[REC_FLAGS] as u32 & 15) | mirrored << 4, rec[REC_GROUPS] as u32, bump, detail, environment];
             if draws.len() < max_rows {
                 draws.push((key, template, g));
             } else {
@@ -704,6 +725,52 @@ mod limit_tests {
         row[REC_WORLD + 10] = 1.0;
         row[REC_WORLD + 15] = 1.0;
         row[REC_BLEND] = 0.0;
+    }
+
+    #[test]
+    fn blended_cutouts_keep_their_mask_when_sharing_a_program_with_translucent_parts() {
+        let mut input = vec![0.; INPUT_LEN];
+        input[shader::FRAME_OFFSETS[18] + 1] = 1000.;
+        for (i, kind) in [KIND_BLENDED, KIND_BLENDED, KIND_BLENDED_RIGID, KIND_BLENDED_RIGID].into_iter().enumerate() {
+            write_record(&mut input, i, kind, 1);
+            input[IN_RECORDS + i * REC_STRIDE + REC_FLAGS] = if i % 2 == 0 { 6. } else { 2. };
+        }
+        let mut rows = vec![0.; 4 * ROW_TEXELS * 4];
+        let (used, _) = pack_instance_batch(
+            &input, &[], &identity_camera(), 4, 1, 1, 1, 4, 0, &mut Vec::new(), &mut Vec::new(),
+            &mut Vec::new(), &mut Vec::new(), &mut rows, &mut [], &mut InstanceOverflow::default(),
+        );
+        assert_eq!(used, 4);
+        let mask = |i: usize| rows[i * ROW_TEXELS * 4 + shader::ROW_COUNTS * 4 + 3];
+        assert_eq!([mask(0), mask(1), mask(2), mask(3)], [1., 0., 1., 0.]);
+    }
+
+    #[test]
+    fn model_uv_instance_batches_separate_sampler_bindings_and_keep_per_row_scales() {
+        let mut input = vec![0.; INPUT_LEN];
+        input[shader::FRAME_OFFSETS[18] + 1] = 1000.;
+        for i in 0..5 {
+            write_record(&mut input, i, if i == 4 { KIND_BLENDED_RIGID } else { 2. }, 1);
+            let at = IN_RECORDS + i * REC_STRIDE;
+            input[at + REC_DETAIL] = if i == 2 { 6. } else { 3. };
+            input[at + REC_ENVIRONMENT] = if i > 2 { 9. } else { 1. };
+            input[at + REC_MODEL_UV] = 4. + i as f64;
+        }
+        let mut draws = Vec::new();
+        let mut blended = Vec::new();
+        let mut rows = vec![0.; 5 * ROW_TEXELS * 4];
+        let (used, _) = pack_instance_batch(
+            &input, &[], &identity_camera(), 5, 1, 1, 1, 5, 0, &mut draws, &mut Vec::new(),
+            &mut blended, &mut Vec::new(), &mut rows, &mut [], &mut InstanceOverflow::default(),
+        );
+        assert_eq!(used, 5);
+        assert_eq!(draws[1].0, draws[2].0);
+        assert_eq!(&draws[0].0[7..], &[2, 7]);
+        assert_eq!(&draws[1].0[7..], &[2, u32::MAX]);
+        assert_eq!(&draws[3].0[7..], &[5, u32::MAX]);
+        let scale = |i: usize| rows[i * ROW_TEXELS * 4 + shader::ROW_EXTRA * 4 + 8];
+        assert_eq!([scale(1), scale(2), scale(4)], [4., 5., 8.]);
+        assert_eq!((blended[0].detail, blended[0].environment), (2, 7));
     }
 
     #[test]

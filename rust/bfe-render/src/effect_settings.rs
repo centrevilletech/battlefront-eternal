@@ -56,6 +56,41 @@ pub(crate) fn program<C:HasContext,M:MultiDraw>(core:&mut Core<C,M>,old:usize,sh
 mod tests{
     use super::*;
     #[test]
+    fn sky_flyer_programs_keep_their_material_when_shadows_change() {
+        use crate::{prepare::Prepare, programs::{sources, spec}};
+        for shadows in [false, true] {
+            let mut warm = Prepare::default();
+            warm.begin(2, 3, false, shadows);
+            let keys: Vec<_> = std::iter::from_fn(|| warm.next_key())
+                .filter(|key| key.starts_with("effects/sky-flyer-"))
+                .collect();
+            assert_eq!(keys.len(), 8);
+            for lit in ["", "-lit"] {
+                for (style, define) in [
+                    ("-s0", ""), ("-alpha-test-s2", "ALPHA_TEST"),
+                    ("-blended-s2", "BLENDED"), ("-additive-s2", "ADDITIVE"),
+                ] {
+                    let base = format!("effects/sky-flyer{lit}{style}-fading");
+                    let shadow = format!("{base}-shadow");
+                    let (from, to) = if shadows { (&base, &shadow) } else { (&shadow, &base) };
+                    assert_eq!(key(from, shadows).as_ref(), Some(to));
+                    assert!(keys.contains(&to.as_str()), "{to}");
+                    let program = spec(to).unwrap();
+                    assert_eq!(program.uniforms, spec(from).unwrap().uniforms);
+                    let (vertex, fragment) = sources(program);
+                    assert_eq!(vertex.contains("#define LIT\n"), !lit.is_empty());
+                    for name in ["ALPHA_TEST", "BLENDED", "ADDITIVE"] {
+                        assert_eq!(fragment.contains(&format!("#define {name}\n")), name == define, "{to}");
+                    }
+                    for text in [vertex, fragment] {
+                        assert_eq!(text.contains("#define USE_SHADOWMAP\n"), shadows);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn effect_twins_preserve_vertex_bindings_and_round_trip(){
         let mut pairs=0;
         for spec in crate::programs::specs(){

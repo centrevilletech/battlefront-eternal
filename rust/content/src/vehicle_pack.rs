@@ -11,7 +11,7 @@ pub use validate::{MAX_AUTHORED_SEATS, MAX_FILE_BYTES, MAX_SALVO, MAX_SEATS, MAX
 
 use crate::js::to_number;
 use crate::value::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Collision mask bit for soldier hits (`1 << 0`).
 pub const COLLISION_MASK_SOLDIER: u32 = 1 << 0;
@@ -86,19 +86,10 @@ pub struct Swbf2VehiclePoint {
 }
 
 impl Swbf2VehiclePoint {
-    /// Returns the model-space 3D position of this point, applying `offset`
-    /// inside `matrix` when both are authored.
+    /// The pack writer has already translated the matrix by the local
+    /// offset. An offset alone is a model-space point.
     pub fn model_position(&self) -> Option<[f64; 3]> {
-        match (self.matrix, self.offset) {
-            (Some(m), Some(off)) => Some([
-                m[0] * off[0] + m[4] * off[1] + m[8] * off[2] + m[12],
-                m[1] * off[0] + m[5] * off[1] + m[9] * off[2] + m[13],
-                m[2] * off[0] + m[6] * off[1] + m[10] * off[2] + m[14],
-            ]),
-            (Some(m), None) => Some([m[12], m[13], m[14]]),
-            (None, Some(off)) => Some(off),
-            (None, None) => None,
-        }
+        self.matrix.map(|m| [m[12], m[13], m[14]]).or(self.offset)
     }
 }
 
@@ -126,6 +117,7 @@ pub struct Swbf2VehicleClass {
     pub base: String,
     pub model: Option<String>,
     pub collision_model: Option<String>,
+    pub collision_cleared: BTreeMap<String, u32>,
     pub points: Vec<Swbf2VehiclePoint>,
     pub seats: Vec<Swbf2VehicleSeat>,
 }
@@ -406,6 +398,8 @@ fn parse_class(name: &str, rec: &Value) -> Swbf2VehicleClass {
         base,
         model,
         collision_model,
+        collision_cleared: rec.get("collisionCleared").and_then(Value::as_object).into_iter()
+            .flat_map(|o| o.entries()).map(|(n, v)| (n.to_ascii_lowercase(), to_number(Some(v)) as u32)).collect(),
         points,
         seats,
     }
@@ -459,6 +453,19 @@ impl Swbf2VehiclePack {
         self.models
             .get(name)
             .or_else(|| self.model_lower.get(&name.to_ascii_lowercase()).and_then(|k| self.models.get(k)))
+    }
+
+    /// Apply the class's named exclusions after expanding wildcard masks.
+    /// An explicitly empty selection must stay empty.
+    pub fn collision_geometry_for(&self, class: &str, mask: u32) -> Option<Swbf2CollisionGeometry> {
+        let model = self.collision_model_for(class)?;
+        let cleared = &self.class(class)?.collision_cleared;
+        Some(if cleared.values().any(|bits| bits & mask != 0) {
+            model.collect_geometry(mask, cleared)
+        } else {
+            // A rule for another category does not change the mask fallback.
+            model.build_collision_geometry(mask)
+        })
     }
 
     /// Resolves the collision model for class `class_name` (preferring
@@ -543,15 +550,23 @@ impl Swbf2VehicleModel {
     /// mesh and primitive regardless of mask). When a non-zero `mask_filter`
     /// selects zero triangles, falls back to all meshes and primitives.
     pub fn build_collision_geometry(&self, mask_filter: u32) -> Swbf2CollisionGeometry {
-        let geom = self.collect_geometry(mask_filter);
+        let cleared = BTreeMap::new();
+        let geom = self.collect_geometry(mask_filter, &cleared);
         if geom.indices.is_empty() && mask_filter != 0 {
-            self.collect_geometry(0)
+            self.collect_geometry(0, &cleared)
         } else {
             geom
         }
     }
 
-    fn collect_geometry(&self, mask_filter: u32) -> Swbf2CollisionGeometry {
+    fn collect_geometry(&self, mask_filter: u32, cleared: &BTreeMap<String, u32>) -> Swbf2CollisionGeometry {
+        let selected = |mask: u32, name: &str| {
+            let bits = if mask == 0 { u32::MAX } else { mask };
+            let removed = if cleared.is_empty() { 0 } else {
+                cleared.get(&name.to_ascii_lowercase()).copied().unwrap_or(0)
+            };
+            mask_filter == 0 || (bits & mask_filter & !removed) != 0
+        };
         let mut positions: Vec<f32> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut polygons: Vec<u32> = Vec::new();
@@ -573,7 +588,7 @@ impl Swbf2VehicleModel {
         };
 
         for mesh in &self.meshes {
-            if mask_filter != 0 && mesh.mask != 0 && (mesh.mask & mask_filter) == 0 {
+            if !selected(mesh.mask, "collisionmesh") {
                 continue;
             }
             if mesh.positions.is_empty() || mesh.indices.len() < 3 {
@@ -611,7 +626,7 @@ impl Swbf2VehicleModel {
         }
 
         for prim in &self.primitives {
-            if mask_filter != 0 && prim.mask != 0 && (prim.mask & mask_filter) == 0 {
+            if !selected(prim.mask, &prim.name) {
                 continue;
             }
             if prim.positions.is_empty() || prim.indices.len() < 3 {
@@ -675,6 +690,31 @@ impl Swbf2VehicleModel {
 mod tests {
     use super::*;
     use crate::json::parse;
+
+    #[test]
+    fn class_masks_filter_shared_wildcard_shapes_and_keep_an_empty_selection_empty() {
+        let raw = parse(r#"{"version":1,"models":{"shared":{"primitives":[
+            {"name":"A","mask":0,"kind":4,"positions":[[0,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2]},
+            {"name":"B","mask":16,"kind":4,"positions":[[5,0,0],[6,0,0],[5,1,0]],"indices":[0,1,2]}]}},
+            "classes":{"all":{"model":"shared"},"left":{"model":"shared","collisionCleared":{"b":16}},
+            "right":{"model":"shared","collisionCleared":{"a":16}},
+            "clear":{"model":"shared","collisionCleared":{"a":16,"b":16}}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&raw, "test").unwrap();
+        let shots = |name| pack.collision_geometry_for(name, COLLISION_MASK_ORDNANCE).unwrap();
+        assert_eq!(shots("left").bounds_max[0], 1.);
+        assert_eq!(shots("right").bounds_min[0], 5.);
+        assert!(shots("clear").indices.is_empty());
+        assert_eq!(shots("all").primitive_count, 2);
+        assert_eq!(pack.collision_geometry_for("clear", COLLISION_MASK_SOLDIER).unwrap().primitive_count, 1);
+    }
+
+    #[test]
+    fn offset_is_already_in_the_packed_matrix() {
+        let raw = parse(r#"{"version":1,"models":{},"classes":{"bus":{"points":[
+            {"offset":[2,0,0],"matrix":[0,1,0,0,-1,0,0,0,0,0,1,0,2,5,4,1]}]}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&raw, "test").unwrap();
+        assert_eq!(pack.classes["bus"].points[0].model_position(), Some([2., 5., 4.]));
+    }
 
     #[test]
     fn extra_transport_passengers_keep_the_original_gunner_indices() {

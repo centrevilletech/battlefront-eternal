@@ -42,6 +42,22 @@ fn setup() -> (Store, World) {
     (s, World { commands: Some(Commands::new(8)), ..World::default() })
 }
 #[test]
+fn scripted_rosters_keep_the_admitted_asymmetric_armies() {
+    for (scripted, expected) in [(true, 36), (false, 32)] {
+        let (mut s, mut w) = setup();
+        w.swbf2_mission = scripted;
+        for (team, count) in [(1, 36), (2, 12)] {
+            s.spawning.teams[team].unit_count = count as f64;
+            for _ in 0..count { character(&mut s, team, None); }
+        }
+        roster::create_with(&mut s, None, None, &mut w);
+        assert_eq!(s.spawning.teams[1].characters.len(), expected);
+        assert_eq!(s.spawning.teams[1].unit_count, expected as f64);
+        assert_eq!(s.spawning.teams[2].characters.len(), 12);
+    }
+}
+
+#[test]
 fn network_reserve_prefers_first_dead_bot_and_releases_same_scoreboard_slot() {
     let (mut s, mut w) = setup(); let live = character(&mut s, 1, Some(true)); let dead = character(&mut s, 1, Some(false));
     let absent = character(&mut s, 1, None); let order = s.battle.characters.clone();

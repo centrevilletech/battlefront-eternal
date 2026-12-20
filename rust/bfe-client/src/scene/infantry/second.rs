@@ -46,10 +46,10 @@ impl Second {
             rider_eye,
             drawn,
             dt,
-            state.arms.class_fov(receiver.own.class),
+            &state.arms,
             &state.weapons,
         );
-        if resources.cameras.eye_view && !receiver.uses_flight_controls() {
+        if resources.cameras.eye_view && receiver.own.mount.is_none() && !receiver.uses_flight_controls() {
             if let Some((offset, turn)) = state.arms.roll_motion(receiver.clock.shown) {
                 camera.apply_arm_motion(offset, turn);
             }
@@ -72,7 +72,7 @@ impl Second {
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        state.arms.enabled = resources.cameras.eye_view && !piloting;
+        state.arms.enabled = resources.cameras.eye_view && !piloting && receiver.own.mount.is_none();
         state.arms.look = resources.infantry_view_light(receiver, world);
         state
             .arms
@@ -217,11 +217,13 @@ impl Scene {
                     camera,
                     dt.min(8. / 60.),
                     own_override,
+                    self.infantry.second.as_ref().map(|state| &state.arms),
                 );
                 if let Some((frame, alpha)) = history.sample(receiver.clock.shown) {
                     piloting = frame.mount.is_some()
+                        || frame.chair.is_some()
                         || own_override.is_some()
-                        || history.latest().is_some_and(|latest| latest.mount.is_some());
+                        || history.latest().is_some_and(|latest| latest.mount.is_some() || latest.chair.is_some());
                     resources.hidden_crew.extend_from_slice(&frame.hidden_crew);
                     if let Some(latest) = history.latest() {
                         for &id in &latest.hidden_crew {
@@ -251,7 +253,7 @@ impl Scene {
                     };
                     resources
                         .sound
-                        .swbf2_set_own_mount(mount_class, camera.first_person);
+                        .swbf2_set_own_mount(mount_class, camera.effective_first_person());
                     fleet.place_props(&mut self.static_content, frame, alpha);
                 } else if own_override.is_some() {
                     piloting = true;
@@ -272,6 +274,19 @@ impl Scene {
                 .elements
                 .copy_from_slice(&camera.snapshot().values[16..32]);
             world.invert();
+            let cockpit = if fixed || !receiver.own.alive || receiver.own.remote.is_some() {
+                None
+            } else if piloting {
+                resources.space_fleet.as_ref().and_then(|fleet| fleet.cockpit)
+            } else {
+                resources.cameras.mounted_view(&resources.hulls, &resources.turrets)
+            };
+            if cockpit.is_some() {
+                resources.cameras.arms_scale = 1.;
+            }
+            if let Some(state) = &mut self.infantry.second {
+                state.arms.select_cockpit(cockpit, world);
+            }
             resources.first_person.enabled =
                 resources.cameras.eye_view && !piloting && self.spectator.is_none();
             if let Some(characters) = &mut self.characters {
@@ -318,6 +333,18 @@ impl Scene {
                 cue,
                 &mut self.bridge.r.core.profile,
             );
+            // Aim from the simulation eye. The hands, muzzle and effects below
+            // share the drawn eye, including the jump's temporary vertical lag.
+            resources.capture_shot_scene(receiver, replay, camera);
+            if let (false, Some(characters)) = (fixed || piloting || receiver.own.mount.is_some() || replay.recon.is_some(), &self.characters) {
+                camera.draw_lifted(
+                    characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)),
+                );
+                world
+                    .elements
+                    .copy_from_slice(&camera.snapshot().values[16..32]);
+                world.invert();
+            }
             Second::pose(
                 &mut self.infantry,
                 resources,
@@ -328,16 +355,6 @@ impl Scene {
                 dt,
                 piloting,
             );
-            resources.capture_shot_scene(receiver, replay, camera);
-            if let (false, Some(characters)) = (fixed || replay.recon.is_some(), &self.characters) {
-                camera.draw_lifted(
-                    characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)),
-                );
-                world
-                    .elements
-                    .copy_from_slice(&camera.snapshot().values[16..32]);
-                world.invert();
-            }
             let ordnance_timer = self.bridge.r.core.profile.clock();
             Second::ordnance(
                 &mut self.infantry,

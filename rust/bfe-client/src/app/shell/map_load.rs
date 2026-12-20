@@ -7,6 +7,36 @@ use bfe_shell::{
 };
 use std::io::Read;
 
+/// Resolve the actual prepared script, including renamed add-on worlds.
+/// A missing or mismatched record leaves loading on the ordinary map art.
+fn loading_script(lib: &Library, map: &str, era: &str, mode: &str) -> Option<String> {
+    let path = lib.path(&format!("maps/{map}/scripts/{era}-{mode}.json")).ok()?;
+    let bytes = bfe_content::files::read_file(&path, 4 << 20).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if record["version"] != 1 || record["family"] != "swbf2" || record["map"] != map
+        || record["era"] != era || record["mode"] != mode
+    {
+        return None;
+    }
+    Some(record["entry"].as_str()?.to_ascii_lowercase())
+}
+
+#[test]
+fn loading_uses_the_prepared_entry_not_a_script_guessed_from_the_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("maps/bay2/scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = Library::new(root.path(), false, 2048, 0).unwrap();
+    let manifest = serde_json::json!({
+        "version":1,"family":"swbf2","map":"bay2","era":"gcw","mode":"c","entry":"CoastG_C"
+    });
+    std::fs::write(dir.join("gcw-c.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("cw-c.json"), manifest.to_string()).unwrap();
+    assert_eq!(loading_script(&lib, "bay2", "gcw", "c").as_deref(), Some("coastg_c"));
+    assert_eq!(loading_script(&lib, "bay2", "cw", "c"), None);
+    assert_eq!(loading_script(&lib, "bay2", "gcw", "con"), None);
+}
+
 pub(super) struct MapLoad {
     data: PreparedBackdrop,
     sequence: MapLoadSequence,
@@ -33,13 +63,20 @@ impl ShellHost {
         planned: bfe_shell::launch::PlannedBattle<'_>,
         audio: &SharedAudioRouter,
     ) -> Result<(), String> {
-        self.prepare_family_loading(planned.family, planned.map, audio)
+        let selection = (planned.era.unwrap_or("cw"), planned.mode);
+        self.prepare_loading_for(planned.family, planned.map, Some(selection), audio)
     }
 
     /// The loading screen of `map`. A 2005 map's comes from its prepared game data: when that
     /// cannot be read the error is returned and the screen already shown stays.
     pub(crate) fn prepare_family_loading(
         &mut self, family: GameFamily, map: &str, audio: &SharedAudioRouter,
+    ) -> Result<(), String> {
+        self.prepare_loading_for(family, map, None, audio)
+    }
+
+    fn prepare_loading_for(
+        &mut self, family: GameFamily, map: &str, selection: Option<(&str, &str)>, audio: &SharedAudioRouter,
     ) -> Result<(), String> {
         if family == GameFamily::Swbf1 {
             self.release_map_load();
@@ -54,10 +91,12 @@ impl ShellHost {
         let root = played.root.clone();
         let lib = Library::new(&root, false, 2048, 0)?;
         let path = lib.path("common/shell/load2.json")?;
-        let data = PreparedBackdrop::read(
+        let script = selection.and_then(|(era, mode)| loading_script(&lib, map, era, mode));
+        let data = PreparedBackdrop::read_mission(
             std::fs::File::open(path).map_err(|e| format!("2005 loading manifest: {e}"))?,
             map,
-            None,
+            script.as_deref(),
+            bfe_render::hud_model2::catalog::message_locale().as_deref(),
         )?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -2,7 +2,7 @@
 //! authoritative battle [`RuleActions`] interface.
 
 use crate::battle::rules::events::{
-    ObjectHandle, ObjectProperty, Outcome, Reinforcements, RuleError,
+    ObjectHandle, ObjectProperty, Outcome, Reinforcements, RuleActions, RuleError, RuleResult,
 };
 use crate::battle::spawning::TEAM_COUNT;
 
@@ -43,6 +43,7 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("SetMinFlyHeight", host_set_min_fly_height),
         ("SetMinPlayerFlyHeight", host_set_min_player_fly_height),
         ("SetDenseEnvironment", host_set_dense_environment),
+        ("SetStayInTurrets", host_set_stay_in_turrets),
         ("SetParticleLODBias", host_noop),
         ("SetAIVehicleNotifyRadius", host_set_ai_vehicle_notify_radius),
         ("AddCameraShot", host_add_camera_shot),
@@ -459,6 +460,13 @@ fn host_set_dense_environment(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
     Ok(())
 }
 
+fn host_set_stay_in_turrets(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let stay = arg_flag(ctx, 0, false);
+    ctx.host_mut().setup.stay_in_turrets = Some(stay);
+    Ok(())
+}
+
 fn host_set_ai_vehicle_notify_radius(
     ctx: &mut ScriptCallCtx<'_, HostState>,
 ) -> Result<(), ScriptError> {
@@ -650,14 +658,16 @@ fn host_add_hero_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
 
 fn host_set_spawn_delay(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    setup_only(ctx)?;
     let wave = ctx.check_number(0)?;
     let slot = ctx.check_number(1)?;
-    if let Some(v) = lua_to_finite_f64(wave) {
-        ctx.host_mut().setup.spawn_wave_delay = Some(v);
-    }
-    if let Some(v) = lua_to_finite_f64(slot) {
-        ctx.host_mut().setup.spawn_slot_delay = Some(v);
+    if !wave.is_finite() || !slot.is_finite() || wave < 0. || slot < 0. {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetSpawnDelay");
+    } else if ctx.host().phase == ScriptPhase::Tick {
+        // Campaign timers may retime subsequent waves after deployment.
+        ctx.host_mut().campaign.pending_delay = Some((wave.into(), slot.into()));
+    } else {
+        ctx.host_mut().setup.spawn_wave_delay = Some(wave.into());
+        ctx.host_mut().setup.spawn_slot_delay = Some(slot.into());
     }
     Ok(())
 }
@@ -683,11 +693,17 @@ fn host_set_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     Ok(())
 }
 
+// Zero is a character only after the local campaign player has been bound.
+// Timers, listeners, goals and regions keep their positive handle ranges.
+fn character_handle(host: &HostState, value: f32) -> Option<u32> {
+    if value == 0.0 { host.character(0).map(|_| 0) } else { lua_to_exact_handle(value) }
+}
+
 fn host_get_character_team(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let team = match ctx.arg(0) {
         ScriptValue::Number(n) => {
-            if let Some(handle) = lua_to_exact_handle(n) {
+            if let Some(handle) = character_handle(ctx.host(), n) {
                 resolve_character_team(ctx.host(), handle)
             } else {
                 0
@@ -797,7 +813,7 @@ fn host_is_character_human(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
     charge(ctx)?;
     let human = match ctx.arg(0) {
         ScriptValue::Number(n) => {
-            if let Some(handle) = lua_to_exact_handle(n) {
+            if let Some(handle) = character_handle(ctx.host(), n) {
                 if let Some(active) = ctx.host().active_death {
                     if handle == active.victim_handle {
                         active.victim_human
@@ -846,7 +862,7 @@ fn parse_ai_goal_target(
             ctx.vm().string_bytes(sid).ok_or(ScriptError::InvalidHandle("string"))?.to_vec(),
         ))),
         ScriptValue::Number(n) => {
-            let Some(handle) = lua_to_exact_handle(n) else {
+            let Some(handle) = character_handle(ctx.host(), n) else {
                 return Err(ScriptError::runtime(
                     "AddAIGoal target character handle out of exact range",
                 ));
@@ -984,6 +1000,25 @@ pub(super) fn resolve_authoritative_object(
 
 fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
+    if let Some(accepted) = super::campaign::set_unit_capture(ctx) {
+        if !accepted { record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SetProperty"); }
+        return ctx.push_return(ScriptValue::Bool(accepted));
+    }
+    // SpawnTime belongs to the named spawner, not to a current vehicle life.
+    if let (ScriptValue::String(id), ScriptValue::String(prop)) = (ctx.arg(0), ctx.arg(1)) {
+        if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"spawntime")) {
+            use crate::battle::rules::events::{FlyerCommand, FlyerTarget};
+            let seconds = ctx.vm().to_number(ctx.arg(2)).and_then(lua_to_finite_f64);
+            let result = match (ctx.vm().string_str(id), seconds) {
+                (Some(name), Some(time)) => with_actions(|a| {
+                    a.command_flyer(FlyerTarget::Pad(name), FlyerCommand::SpawnTime(time))
+                }).unwrap_or(Err(RuleError::NotAvailable)),
+                _ => Err(RuleError::InvalidValue),
+            };
+            if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "SetProperty"); }
+            return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+        }
+    }
     let Some(handle) = resolve_authoritative_object(ctx, 0, "SetProperty")? else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
@@ -992,10 +1027,16 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     let num_val = ctx.vm().to_number(val).and_then(lua_to_finite_f64);
     let flag_val = arg_flag(ctx, 2, false);
 
-    if ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"captureregion")) {
+    let spawn_path = ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"spawnpath"));
+    if spawn_path || ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"captureregion")) {
         let result = match val {
             ScriptValue::String(sid) => ctx.vm().string_str(sid).ok_or(RuleError::InvalidValue).and_then(|name| {
-                with_actions(|a| a.set_capture_region(&handle, name)).unwrap_or(Err(RuleError::NotAvailable))
+                if spawn_path {
+                    let (_, points) = super::campaign::spawn_path(ctx.host(), name)?;
+                    with_actions(|a| a.set_spawn_path(&handle, points)).unwrap_or(Err(RuleError::NotAvailable))
+                } else {
+                    with_actions(|a| a.set_capture_region(&handle, name)).unwrap_or(Err(RuleError::NotAvailable))
+                }
             }),
             _ => Err(RuleError::InvalidValue),
         };
@@ -1087,13 +1128,26 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
 
 fn host_kill_object(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let Some(handle) = resolve_authoritative_object(ctx, 0, "KillObject")? else {
+    object_lifecycle(ctx, "KillObject", |a, handle| a.kill_object(handle))
+}
+
+pub(super) fn host_respawn_object(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    object_lifecycle(ctx, "RespawnObject", |a, handle| a.respawn_object(handle))
+}
+
+fn object_lifecycle(
+    ctx: &mut ScriptCallCtx<'_, HostState>,
+    name: &'static str,
+    apply: impl FnOnce(&mut dyn RuleActions, &ObjectHandle) -> RuleResult<()>,
+) -> Result<(), ScriptError> {
+    let Some(handle) = resolve_authoritative_object(ctx, 0, name)? else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
-    match with_actions(|a| a.kill_object(&handle)) {
+    match with_actions(|a| apply(a, &handle)) {
         Some(Ok(())) => {}
         other => {
-            record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "KillObject");
+            record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), name);
             return ctx.push_return(ScriptValue::Bool(false));
         }
     }
@@ -1215,7 +1269,12 @@ fn host_enable_building_lock_on(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
 
 fn host_set_ai_damage_threshold(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let Some(handle) = resolve_authoritative_object(ctx, 0, "SetAIDamageThreshold")? else {
+    enum Target { Unit(crate::gen::F3UnitKey), Object(ObjectHandle) }
+    let target = if let Some((_, key)) = super::campaign::bound_unit(ctx) {
+        Target::Unit(key)
+    } else if let Some(handle) = resolve_authoritative_object(ctx, 0, "SetAIDamageThreshold")? {
+        Target::Object(handle)
+    } else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
     let frac = ctx.check_number(1)?;
@@ -1223,7 +1282,10 @@ fn host_set_ai_damage_threshold(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
         record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetAIDamageThreshold");
         return ctx.push_return(ScriptValue::Bool(false));
     };
-    match with_actions(|a| a.set_property(&handle, ObjectProperty::AiDamageThreshold(v))) {
+    match with_actions(|a| match target {
+        Target::Unit(key) => a.set_unit_ai_damage_threshold(key, v),
+        Target::Object(handle) => a.set_property(&handle, ObjectProperty::AiDamageThreshold(v)),
+    }) {
         Some(Ok(())) => {}
         other => {
             record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "SetAIDamageThreshold");
@@ -1959,7 +2021,8 @@ fn host_get_uber_score_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(
 fn host_set_uber_score_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let limit = check_int(ctx, 0)?.max(0) as u32;
-    ctx.host_mut().config.uber_score_limit = Some(limit);
+    let host = ctx.host_mut();
+    host.config.uber_score_limit = Some(host.mode_limits.uber_score_limit.unwrap_or(limit));
     Ok(())
 }
 
@@ -2438,7 +2501,7 @@ fn host_add_space_assault_destroy_points(
     let ScriptValue::Number(killer_num) = ctx.arg(0) else {
         return Ok(());
     };
-    let Some(killer_handle) = lua_to_exact_handle(killer_num) else {
+    let Some(killer_handle) = character_handle(ctx.host(), killer_num) else {
         return Ok(());
     };
     let active = ctx.host().active_object.clone();
@@ -2465,9 +2528,6 @@ fn host_add_space_assault_destroy_points(
 // Group 11: Capture the Flag (flags and the regions scripts watch)
 // ---------------------------------------------------------------------------
 
-/// A flag game's time limit (minutes, 0 is off) as the game's own Instant Action
-/// settings start it; the capture limit is [`super::state::DEFAULT_CTF_CAPTURE_LIMIT`].
-const CTF_MAX_TIME_MINUTES: u32 = 0;
 
 /// A region argument: its name, or the number `GetRegion` and region
 /// callbacks hand out (its index plus one).
@@ -2498,7 +2558,7 @@ pub(super) fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usiz
 /// A character handle argument as the battle's character.
 pub(super) fn arg_character(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<crate::store::Ref<crate::gen::Character>> {
     let ScriptValue::Number(n) = ctx.arg(idx) else { return None };
-    ctx.host().character(lua_to_exact_handle(n)?).map(|entry| entry.sim_ref)
+    ctx.host().character(character_handle(ctx.host(), n)?).map(|entry| entry.sim_ref)
 }
 
 /// A flag argument: its name, or what `GetObjectPtr` returned for it.
@@ -2749,7 +2809,7 @@ fn host_get_ctf_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), S
 
 fn host_get_ctf_capture_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let limit = super::state::DEFAULT_CTF_CAPTURE_LIMIT;
+    let limit = ctx.host().mode_limits.ctf_capture_limit.unwrap_or(super::state::DEFAULT_CTF_CAPTURE_LIMIT);
     ctx.host_mut().ctf_capture_limit = Some(limit);
     ctx.push_return(ScriptValue::Number(limit as f32))
 }
@@ -2757,7 +2817,8 @@ fn host_get_ctf_capture_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
 /// Seconds (the game keeps minutes and returns them times 60).
 fn host_get_ctf_max_time_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    ctx.push_return(ScriptValue::Number((CTF_MAX_TIME_MINUTES * 60) as f32))
+    let seconds = ctx.host().mode_limits.ctf_max_time_limit.unwrap_or(0);
+    ctx.push_return(ScriptValue::Number(seconds as f32))
 }
 
 /// `GetObjectHealth(object)`: its current and maximum health (0 and 0 for an

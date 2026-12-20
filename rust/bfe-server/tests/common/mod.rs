@@ -180,7 +180,7 @@ pub fn invented_battle(dir: &Path) {
 /// [`invented_battle`] with a roll clip of `frames` frames, and with the
 /// classes' movement properties or with an unreadable one in their place.
 pub fn invented_battle_rolling(dir: &Path, frames: usize, properties: bool) {
-    let missions = r#"{"yard_duel":{"mode":"duel","era":"cw","layers":[],"sides":{"rep":[]}}}"#;
+    let missions = r#"{"yard_duel":{"legacyFixture":true,"mode":"duel","era":"cw","layers":[],"sides":{"rep":[]}}}"#;
     invented_yard(dir, frames, properties, missions, &[("rep", &["blue_trooper", "gold_scout"])]);
 }
 

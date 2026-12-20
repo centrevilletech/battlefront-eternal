@@ -116,6 +116,7 @@ impl FlightMap {
             } else {
                 contacts.push(Contact {
                     post_number: None,
+                    icon_scale: 1.,
                     subject: id,
                     team: hull.team,
                     map,

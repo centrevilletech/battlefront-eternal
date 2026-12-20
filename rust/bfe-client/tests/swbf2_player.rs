@@ -9,7 +9,14 @@
 
 use bfe_client::generated_input::{ClientAction, ClientCommand, ClientFlightAction, ClientFlightCommand, ClientHeld, ClientLook};
 use bfe_client::local::{launch::Prepared, runtime::Runtime, thread::PublicationSlot};
+use bfe_client::online::receiver::Receiver;
 use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
+use bfe_presentation::{
+    cameras::{math::V8, Cast, Phase as Camera},
+    layout::{camera_frame as f, camera_output as o},
+    network::mounts::Phase as Mounts,
+    network_layout::{net_kind as k, net_mount_frame as mf, net_mount_input as mi, net_mount_output as mo, net_record as r},
+};
 use bfe_sim::{
     abi::context::Context,
     units::infantry::Controls,
@@ -62,21 +69,132 @@ fn turn(error: f64) -> f64 {
 
 type Counts = BTreeMap<(usize, usize), (u32, f64, f64)>;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Script { Survey, CameraCycle, SustainedTurns, DeployAtWalker(usize) }
+
+const ATTE: &str = "geo1:cw:xl|1|rep_inf_ep2_sniper|rep_walk_atte";
+
 #[test]
 #[ignore = "requires prepared 2005 content (BFE_SWBF2_PREPARED) and a case (BFE_PLAYER_CASE)"]
 fn a_scripted_player_boards_drives_fires_and_leaves() {
     let (Some(root), Ok(case)) = (std::env::var_os("BFE_SWBF2_PREPARED"), std::env::var("BFE_PLAYER_CASE")) else { return };
-    play(root, case, false);
+    play(root, case, Script::Survey);
 }
 
 #[test]
 #[ignore = "requires prepared 2005 content with ground vehicles (BFE_SWBF2_PREPARED)"]
 fn atte_driver_can_reverse_steering_across_a_camera_cycle() {
     let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
-    play(root, "geo1:cw:xl|1|rep_inf_ep2_sniper|rep_walk_atte".into(), true);
+    play(root, ATTE.into(), Script::CameraCycle);
 }
 
-fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
+#[test]
+#[ignore = "requires prepared 2005 Hoth content (BFE_SWBF2_PREPARED)"]
+fn sustained_walker_steering_on_a_tauntaun() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    play(root, "hot1:gcw:xl|2|all_inf_rifleman_snow|all_walk_tauntaun".into(), Script::SustainedTurns);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Geonosis content (BFE_SWBF2_PREPARED)"]
+fn sustained_walker_steering_in_an_atte() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    play(root, ATTE.into(), Script::SustainedTurns);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth content (BFE_SWBF2_PREPARED)"]
+fn deploy_at_command_walkers_on_hot1() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    for mode in ["con", "xl"] {
+        for which in 0..2 {
+            play(root.clone(), format!("hot1:gcw:{mode}|1|imp_inf_rifleman_snow|imp_walk_atat"), Script::DeployAtWalker(which));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Geonosis content (BFE_SWBF2_PREPARED)"]
+fn deploy_at_command_walkers_on_geo1() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    for mode in ["con", "xl"] {
+        play(root.clone(), format!("geo1:cw:{mode}|1|rep_inf_ep2_sniper|rep_walk_atte"), Script::DeployAtWalker(0));
+    }
+}
+
+// The shared mount history feeds the walker camera when there is no private prediction.
+// Use an unobstructed, level chase camera so only the decoded aim can turn the view.
+struct Clear;
+impl Cast for Clear {
+    fn cast(&mut self, _: three::Vector3, _: three::Vector3, _: f64, _: bool) -> Option<f64> { None }
+}
+
+struct WalkerView {
+    mounts: Mounts,
+    camera: Camera,
+}
+
+impl WalkerView {
+    fn new(receiver: &Receiver) -> Self {
+        let (id, generation, seat) = receiver.own.mount.unwrap();
+        assert_eq!(seat, 0);
+        let mut mounts = Mounts::new();
+        mounts.frame[mf::COUNT] = 1.;
+        mounts.input[mi::ID] = id.into();
+        mounts.input[mi::GENERATION] = generation.into();
+        mounts.input[mi::ALIVE] = 1.;
+        mounts.input[mi::SEAT_COUNT] = 1.;
+        let mut camera = Camera::new(Default::default());
+        let x = &mut camera.input;
+        x[f::VERSION] = bfe_presentation::layout::VERSION as f64;
+        x[f::DT] = 1. / 60.;
+        x[f::CAMERA_ASPECT] = 16. / 9.;
+        x[f::CAMERA_NEAR] = 0.1;
+        x[f::CAMERA_FAR] = 2000.;
+        x[f::VEHICLE_ID] = id.into();
+        x[f::VEHICLE_ACTIVE] = 1.;
+        x[f::VEHICLE_WALKING] = 1.;
+        x[f::VEHICLE_HUMAN] = 1.;
+        x[f::SEAT_THIRD] = 75_f64.to_radians();
+        x[f::SEAT_OFFSET..f::SEAT_OFFSET + 3].copy_from_slice(&[0., 2., 6.]);
+        x[f::SEAT_RATES..f::SEAT_RATES + 6].fill(30.);
+        Self { mounts, camera }
+    }
+
+    fn sample(&mut self, receiver: &mut Receiver) -> [f64; 2] {
+        let own = receiver.own;
+        let m = &mut self.mounts;
+        assert_eq!(own.mount, Some((m.input[mi::ID] as u32, m.input[mi::GENERATION] as u32, 0)));
+        for row in receiver.publications.iter().map(|field| &field.row).filter(|row|
+            row[r::KIND] == k::MOUNT as f64 && row[r::ID] == own.vehicle && row[r::GENERATION] == own.vehicle_generation)
+        {
+            if row[r::TICK] == own.tick {
+                let yaw = row[r::SEAT_ANGLES];
+                assert!(turn(yaw - own.yaw).abs() <= 0.00005, "tick {}: mount {yaw}, driver {}", own.tick, own.yaw);
+            }
+            m.ingest(row);
+        }
+        receiver.publications.clear();
+        m.present(own.tick);
+        assert_eq!(m.output[mo::SEAT_COUNT], 1., "no driver sample at {}", own.tick);
+        let x = &mut self.camera.input;
+        x[f::SEAT_YAW] = m.output[mo::SEAT_ANGLES];
+        x[f::SEAT_PITCH] = m.output[mo::SEAT_ANGLES + 1];
+        x[f::SEAT_POSITION..f::SEAT_POSITION + 3].copy_from_slice(&own.position);
+        self.camera.frame::<V8, _>(&mut Clear);
+        let out = &self.camera.output;
+        self.camera.input[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(&out[o::POSITION..o::POSITION + 3]);
+        // The camera looks down its negative Z axis. Compare the drawn direction
+        // with the full precision pilot correction to within one signed angle code.
+        let [dx, dy, dz] = std::array::from_fn(|i| -out[o::MATRIX + 8 + i]);
+        let (yaw, pitch) = (dx.atan2(dz), dy.atan2(dx.hypot(dz)));
+        assert!(turn(yaw - own.yaw).abs() < 0.0001 && (pitch - own.pitch).abs() < 0.0001,
+            "tick {}: camera [{yaw}, {pitch}], driver [{}, {}]", own.tick, own.yaw, own.pitch);
+        [yaw, pitch]
+    }
+}
+
+fn play(root: std::ffi::OsString, case: String, script: Script) {
     let parts: Vec<&str> = case.split('|').collect();
     let [mission, team, soldier, class] = parts[..] else { panic!("case is mission|team|soldier|class") };
     let team: u8 = team.parse().unwrap();
@@ -84,7 +202,7 @@ fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
     let (map, era, mode) = (m.next().unwrap(), m.next().unwrap(), m.next().unwrap());
     let seed: u32 = std::env::var("BFE_MISSION_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let bots: u32 = std::env::var("BFE_PLAYER_BOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let (seed, bots) = if camera_cycle { (1, 0) } else { (seed, bots) };
+    let (seed, bots) = if script == Script::Survey { (seed, bots) } else { (1, 0) };
     let options = Options {
         family: bfe_content::GameFamily::Swbf2, map: map.into(), mode: mode.into(),
         side: std::env::var("BFE_PLAYER_SIDE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| soldier.split('_').next().unwrap_or("all").into()), unit: None, seed,
@@ -93,12 +211,15 @@ fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
     let selection = MissionSelection { family: options.family, map: map.into(), era: era.into(), mode: mode.into(), seed };
     let preferences = MissionPreferences { bots_per_team: Some(bots), ..Default::default() };
     let context = Context::new();
-    let (prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
+    let (mut prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
         .unwrap_or_else(|e| panic!("admission: {e}"));
+    // Leave the player on the deployment screen while the pads activate. A
+    // developer battle otherwise requests a default post on its first input.
+    prepared.engine.use_mission_spawn_screen();
     let mut slot = PublicationSlot::new_preallocated();
     // BFE_PLAYER_RECEIVER: run as the window does, through the display receiver, which says by itself whether the player
     // is in flight controls (the seat he sits in) and what context his keys are in.
-    let through_receiver = camera_cycle || std::env::var_os("BFE_PLAYER_RECEIVER").is_some();
+    let through_receiver = script != Script::Survey || std::env::var_os("BFE_PLAYER_RECEIVER").is_some();
     let mut runtime = if through_receiver {
         Runtime::new(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS).unwrap()
     } else {
@@ -131,6 +252,45 @@ fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
             }
         }};
     }
+    if let Script::DeployAtWalker(which) = script {
+        // Select by the pad identity the spawn screen receives. Store order can differ.
+        for _ in 0..3 { tick!(0, 0, [0., 0.]); }
+        let mut hulls = context.owned(|w| {
+            let mut result = Vec::new();
+            w.vehicle_positions(|_, name, alive, at, _| {
+                if alive && name == &class_units[..] { result.push(at); }
+            });
+            result
+        }).unwrap();
+        assert_eq!(hulls.len(), if map == "hot1" { 2 } else { 1 }, "{case}");
+        hulls.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[2].total_cmp(&b[2])));
+        let at = hulls[which];
+        let distance = |x: f64, z: f64| (x - at[0]).hypot(z - at[2]);
+        let row = runtime.receiver().active().find(|row| {
+            row[r::KIND] == k::VEHICLE as f64 && row[r::TEAM] == f64::from(team)
+                && row[r::HEALTH] > 0. && row[r::STATE] != 6.
+                && distance(row[r::POSITION], row[r::POSITION + 2]) < 0.5
+        }).unwrap_or_else(|| panic!("missing {class} at {at:?} in {case}"));
+        let post = format!("transport-{}", row[r::SLOT] as usize);
+        assert!(context.owned(|w| w.human_body().is_none_or(|h| !h.alive)).unwrap());
+        runtime.spawn_human(team, soldier, &post).unwrap();
+        for _ in 0..1200 {
+            tick!(0, 0, [0., 0.]);
+            let Some(h) = context.owned(|w| w.human_body()).unwrap().filter(|h| h.alive) else { continue };
+            let gap = distance(h.position[0], h.position[2]);
+            println!("{case} {post} at {at:?}, soldier {h:?}, distance {gap:.2} m");
+            assert_eq!(h.team, u32::from(team));
+            assert!(h.seat.is_none());
+            // The six offsets are 7 to 9 metres from the hull. A fallback to a
+            // fixed command post or to the other walker must fail this check.
+            assert!((6.0..=10.0).contains(&gap), "{post} deployed {gap} m from the selected {class}");
+            assert_eq!(runtime.battle_faults().unwrap(), 0);
+            assert_eq!(runtime.publication_faults().0, 0);
+            runtime.close();
+            return;
+        }
+        panic!("no living soldier after requesting {post} in {case}");
+    }
     let nearest = || -> Option<(Body, Option<(u32, [f64; 3], f64)>)> {
         context.owned(|w| {
             let human = w.human_body().map(|h| Body { position: h.position, aim_yaw: h.aim_yaw, alive: h.alive, seat: h.seat })?;
@@ -152,7 +312,7 @@ fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
         }).unwrap_or_default()
     };
     let fail = |stage: &str, log: &[String], extra: &str| {
-        assert!(!camera_cycle, "AT-TE setup failed at {stage}: {log:?} {extra} hulls: {}", hulls());
+        assert!(script == Script::Survey, "{class} setup failed at {stage}: {log:?} {extra} hulls: {}", hulls());
         println!("PLAYER {{\"case\":{},\"stage\":{},{extra}\"hulls\":{},\"log\":{}}}", quoted(&case), quoted(stage), quoted(&hulls()), quoted(&log.join("; ")));
     };
 
@@ -241,7 +401,57 @@ fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
         let r = runtime.receiver();
         println!("RECEIVER after boarding: mount {:?} kind {} uses_flight_controls {} in_aircraft {}", r.own.mount, r.own.mount_kind, r.uses_flight_controls(), r.in_aircraft());
     }
-    if camera_cycle {
+    if script == Script::SustainedTurns {
+        assert_eq!(first_seat, 0);
+        let mut view = WalkerView::new(runtime.receiver());
+        let start = runtime.receiver().own.position;
+        let heading = || context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().unwrap().0;
+        // Walk first, then keep walking while turning more than a full circle
+        // in each direction. No seat or perspective change resets the camera.
+        for _ in 0..150 { tick!(FORWARD, 0, [0., 0.]); }
+        let at = runtime.receiver().own.position;
+        assert!((at[0] - start[0]).hypot(at[2] - start[2]) > 0.5, "{class} did not move");
+        let mut previous = view.sample(runtime.receiver_mut());
+        for dx in [72.0_f64, -72.0] {
+            let before = heading();
+            let mut swept = 0.;
+            for i in 0..180 {
+                let dy = if i < 4 { dx.signum() * 16. } else { 0. };
+                tick!(FORWARD, 0, [dx, dy]);
+                let current = view.sample(runtime.receiver_mut());
+                let yaw = turn(current[0] - previous[0]);
+                assert!((yaw + dx / 2048.).abs() < 0.0002, "{class} tick {}: dx {dx}, yaw {yaw}", runtime.tick());
+                if i < 4 { assert!((current[1] - previous[1] + dy / 2048.).abs() < 0.0002); }
+                swept += yaw;
+                previous = current;
+                if i == 59 {
+                    let change = turn(heading() - before);
+                    assert!(-dx.signum() * change > 0.04, "{class} dx {dx}: hull turned {change}");
+                }
+            }
+            assert!(swept.abs() > std::f64::consts::TAU);
+        }
+        // The AT-TE needs 2.5 / 1.5 seconds to coast down from full speed.
+        // Check the response to releasing the stick as well as the final rest.
+        let speed = |[vx, _, vz]: [f64; 3]| vx.hypot(vz);
+        let moving = speed(runtime.receiver().own.velocity);
+        let mut stopped = None;
+        for i in 1..=150 {
+            tick!(0, 0, [0., 0.]);
+            let current = view.sample(runtime.receiver_mut());
+            assert!(turn(current[0] - previous[0]).abs() < 0.0002, "{class} kept panning after release");
+            let now = speed(runtime.receiver().own.velocity);
+            if i == 30 {
+                assert!(now < moving || now < 0.001, "{class} did not slow down: {moving} to {now}");
+            }
+            if now < 0.001 { stopped.get_or_insert(i); }
+            if i > 135 { assert!(now < 0.001, "{class} kept moving at {now} m/s after release"); }
+        }
+        println!("{class} turned both ways, released at {moving:.3} m/s, stopped by tick {}", stopped.unwrap());
+        runtime.close();
+        return;
+    }
+    if script == Script::CameraCycle {
         assert_eq!(first_seat, 0);
         let mut camera = bfe_client::scene::MapCamera::new([0.; 3], [1280, 720]).unwrap();
         let heading = || context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().unwrap().0;

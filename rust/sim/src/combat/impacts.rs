@@ -130,6 +130,7 @@ pub trait ImpactWorld {
     fn impact_scale(&mut self, _attacker: Attacker) -> Option<f64> {
         None
     }
+    fn impact_ai_damage_threshold(&self, _attacker: Attacker) -> f64 { 0.0 }
     /// The game family of the battle; the damage path selects the released
     /// body for every family but the 2005 game.
     fn impact_family(&self) -> bfe_family::GameFamily {
@@ -181,6 +182,9 @@ impl<W: CombatWorld + ?Sized> ImpactWorld for W {
     }
     fn impact_scale(&mut self, attacker: Attacker) -> Option<f64> {
         self.damage_scale(attacker)
+    }
+    fn impact_ai_damage_threshold(&self, attacker: Attacker) -> f64 {
+        self.ai_damage_threshold(attacker)
     }
     fn impact_family(&self) -> bfe_family::GameFamily {
         self.battle_family()

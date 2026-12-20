@@ -48,11 +48,94 @@ def owned_games(retail):
     return games
 
 
+def second_game_dir(data):
+    """Keep a standalone Battlefront II library in its existing location."""
+    return data if os.path.lexists(data / ".prepare-swbf2.json") else data / SWBF2 / ".content"
+
+
+def menu_present(data):
+    path = data / "missions.json"
+    try:
+        menu = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    return isinstance(menu, dict) and isinstance(menu.get("missions"), list)
+
+
+def check_standalone(data, games):
+    """A standalone library cannot share its destination with the first game."""
+    import zero_outputs2 as products
+    from zero_mission2 import rows_by_path
+
+    if set(games) != {SWBF2} or os.path.lexists(data / ".prepare.json") or os.path.lexists(data / SWBF2 / ".content"):
+        raise ValueError(f"Choose a separate data folder for a mixed library. {data} contains standalone Battlefront II data.")
+    if products.destination_origin(data) != "dedicated":
+        raise ValueError(f"Cannot identify a standalone Battlefront II library in {data}.")
+    products.check_existing(data / "missions.json", directory=False)
+    if (data / "missions.json").exists() and not menu_present(data):
+        raise ValueError(f"Unrecognized mission list in {data}. Nothing was changed.")
+    receipt = json.loads((data / ".prepare-swbf2.json").read_bytes())
+    if not isinstance(receipt.get("game"), str) or not isinstance(receipt.get("done"), list):
+        raise ValueError(f"Cannot identify the installation that prepared {data}. Nothing was changed.")
+    recorded = set()
+    for key in ("outputs", "previousOutputs"):
+        groups = receipt.get(key)
+        if isinstance(groups, dict):
+            for rows in groups.values():
+                recorded.update(rows_by_path(rows))
+    for rows in products.inventory(data, standalone=True).values():
+        for path, *_ in rows:
+            if path not in recorded:
+                raise ValueError(f"Unrecognized file in the standalone library: {data / path}. Nothing was changed.")
+
+
+def second_game_finished(folder, receipt, versions, *, standalone):
+    """Only accept a finished plan with its core products still on disk."""
+    import zero_outputs2 as products
+
+    stamps = {"version": "state", "mapImportVersion": "maps", "muzzleVersion": "sides", "commonVersion": "common"}
+    if any(receipt.get(key) != versions[version] for key, version in stamps.items()) or receipt.get("clearing"):
+        return False
+    plan, done, outputs = (receipt.get(key) for key in ("plan", "done", "outputs"))
+    if (receipt.get("family") != SWBF2 or not menu_present(folder)
+            or receipt.get("complete") is not True or receipt.get("failed") != [] or receipt.get("skipped") != []
+            or receipt.get("addOns") != [] or not isinstance(plan, list) or not isinstance(done, list)
+            or not all(isinstance(k, str) for k in plan + done) or len(set(plan)) != len(plan)
+            or "common" not in plan or not any(k.startswith("map:") for k in plan) or not set(plan) <= set(done)
+            or not isinstance(outputs, dict) or not isinstance(outputs.get("*"), list)):
+        return False
+    if any(key != "*" and key not in plan and (rows != [] or key not in done) for key, rows in outputs.items()):
+        return False
+    try:
+        actual = products.inventory(folder, standalone=standalone)
+    except (OSError, ValueError):
+        return False
+    if set(actual) - set(plan) - {"*"}:
+        return False
+    for step in plan:
+        rows = actual.get(step, [])
+        if not products.matches(outputs.get(step), rows):
+            return False
+        if step == "common" or step.startswith(("map:", "side:")):
+            if not products.core_present(step, rows):
+                return False
+        elif step.startswith("effects:"):
+            if not any(row[0].endswith("/effects.json") and row[1] for row in rows):
+                return False
+        elif not step.startswith("audio:"):
+            return False
+    # Optional drawing packs can finish outside the recorded plan.
+    def shared(rows):
+        return [row for row in rows if not (isinstance(row, list) and row and isinstance(row[0], str)
+                                           and row[0].split("/", 1)[0] in products.OPTIONAL_PACKS)]
+    return products.matches(shared(outputs["*"]), shared(actual.get("*", [])))
+
+
 def current(data, families=None, *, fresh=False):
     versions = json.loads((TOOLS / "content-version.json").read_text(encoding="utf-8"))
-    second = data / "swbf2" / ".content"
-    if (data / ".prepare-swbf2.json").is_file():
-        second = data
+    second = second_game_dir(data)
+    if second == data and (os.path.lexists(data / ".prepare.json") or os.path.lexists(data / SWBF2 / ".content")):
+        return False
     receipts = {SWBF1: (data, ".prepare.json", "mapImportVersion", versions["maps"]),
                 SWBF2: (second, ".prepare-swbf2.json", "swbf2Version", versions["swbf2"])}
     if families is None:
@@ -67,10 +150,10 @@ def current(data, families=None, *, fresh=False):
             return False
         if not isinstance(receipt, dict) or receipt.get(field) != wanted or not (folder / "maps").is_dir():
             return False
-        # A server's core-only preparation may leave optional client work pending.
+        # A 2004 core-only preparation may leave optional client work pending.
         if receipt.get("failed") or (fresh and receipt.get("skipped")):
             return False
-        if family == SWBF2 and (receipt.get("family") != SWBF2 or not (folder / "missions.json").is_file()):
+        if family == SWBF2 and not second_game_finished(folder, receipt, versions, standalone=second == data):
             return False
     return True
 
@@ -96,12 +179,26 @@ def main():
         return 0 if current(data, games or None) else 1
     if SWBF2 in games and (not args.server or not args.server.is_file()):
         parser.error("preparing Battlefront II requires this release's bfeserver")
+    second = second_game_dir(data)
+    if second == data:
+        check_standalone(data, games)
+    elif os.path.lexists(data / ".bfe-family.json"):
+        raise ValueError(f"Cannot identify a standalone library without its preparation receipt in {data}.")
     for family, install in sorted(games.items()):
-        out = data if family == SWBF1 else data / "swbf2" / ".content"
+        out = data if family == SWBF1 else second
         env = dict(os.environ, BFE_FAMILY=family, BFE_GAME_DIR=str(install), BFE_CONTENT_DIR=str(out))
+        env.pop("BFE_KEEP_COMPLETE", None)
+        env.pop("BFE_STANDALONE_SERVER_DIR", None)
+        command = [sys.executable, "-u", str(TOOLS / "prepare.py")]
         if family == SWBF2:
-            env.update(BFE_SCRIPT_TOOL=str(args.server.resolve()), BFE_SCRIPT_TOOL_ARG="--mission-recorder")
-        command = [sys.executable, "-u", str(TOOLS / "prepare.py"), "--core-only"]
+            # PLAY NOW runs the core plan and marks it complete on success.
+            # --core-only leaves an unfinished receipt that cannot admit mods.
+            env.update(BFE_SCRIPT_TOOL=str(args.server.resolve()), BFE_SCRIPT_TOOL_ARG="--mission-recorder",
+                       BFE_DEFER_EXTRAS="1")
+            if out == data:
+                env["BFE_STANDALONE_SERVER_DIR"] = str(data)
+        else:
+            command.append("--core-only")
         if args.jobs is not None:
             command.extend(["--jobs", str(args.jobs)])
         run = subprocess.run(command, env=env)

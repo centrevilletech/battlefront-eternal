@@ -71,6 +71,14 @@ pub fn text_id(key: &str) -> u32 {
     })
 }
 
+/// Menu, loading and battle captions use the same message locale.
+pub fn message_locale() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .map(|value| value.split(['.', '@']).next().unwrap_or_default().to_owned())
+}
+
 fn locale(name: &str) -> String {
     let tag = name.to_ascii_lowercase().replace('_', "-");
     let (base, region) = tag.split_once('-').unwrap_or((&tag, ""));
@@ -125,6 +133,10 @@ impl Catalog {
     }
 
     pub fn open(root: &Path, language: &str) -> Result<Self, String> {
+        Self::open_for_viewport(root, language, [0, 0])
+    }
+
+    pub fn open_for_viewport(root: &Path, language: &str, size: [i32; 2]) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let folder = confined(&root, "common/hud")?;
         let index: Index = json(&child(&folder, "presentation.json")?, 1 << 20)?;
@@ -132,12 +144,14 @@ impl Catalog {
             || index.meshes.len() > 4096
             || index.bounds.len() > 4096
             || index.bounds.values().flatten().any(|v| !v.is_finite() || v.abs() > 1e4)
-            || !(1..=32).contains(&index.languages.len())
+            || index.trees.len() > 64
         {
             return Err("oversized or empty battle catalog".into());
         }
+        let aspect = automatic_aspect(&index.trees, size);
         let file = |name: &str| {
-            let rel = index.trees.get(name).ok_or("missing HUD definition")?;
+            let key = aspect.map_or_else(|| name.to_owned(), |id| format!("{name}.{id}"));
+            let rel = index.trees.get(&key).ok_or("missing HUD definition")?;
             File::open(child(&folder, rel)?).map_err(|e| e.to_string())
         };
         let layout = Layout::read(file("1playerhud")?, file("hudtransforms")?)?;
@@ -145,7 +159,36 @@ impl Catalog {
         for (id, rel) in index.textures {
             textures.insert(id, child(&folder, &rel)?);
         }
-        let mut locales: Vec<_> = index.languages.into_iter().collect();
+        let mut catalog = Self::read_languages(&folder, index.languages, language)?;
+        catalog.layout = layout;
+        catalog.textures = textures;
+        catalog.meshes = index.meshes;
+        catalog.bounds = index.bounds;
+        Ok(catalog)
+    }
+
+    /// Menu labels can come from a partial overlay containing only text.
+    pub fn open_languages(root: &Path, language: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct TextIndex {
+            languages: BTreeMap<String, String>,
+        }
+        let folder = confined(root, "common/hud")?;
+        let mut index: TextIndex = json(&child(&folder, "presentation.json")?, 1 << 20)?;
+        if index.languages.len() > 32 {
+            return Err("oversized battle languages".into());
+        }
+        // Unchanged tables can still belong to the base library. The menu
+        // reads this overlay separately from the composed battle directory.
+        index.languages.retain(|_, rel| child(&folder, rel).is_ok());
+        Self::read_languages(&folder, index.languages, language)
+    }
+
+    fn read_languages(folder: &Path, paths: BTreeMap<String, String>, language: &str) -> Result<Self, String> {
+        if !(1..=32).contains(&paths.len()) {
+            return Err("oversized or empty battle languages".into());
+        }
+        let mut locales: Vec<_> = paths.into_iter().collect();
         let exact = language.to_ascii_lowercase().replace('_', "-");
         let requested = locale(language);
         let base = requested.split('-').next().unwrap_or(&requested);
@@ -168,7 +211,7 @@ impl Catalog {
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
         for (_, rel) in locales {
-            let path = child(&folder, &rel)?;
+            let path = child(folder, &rel)?;
             let bytes = path.metadata().map_err(|e| e.to_string())?.len();
             if bytes > budget as u64 {
                 return Err("oversized HUD languages".into());
@@ -184,21 +227,13 @@ impl Catalog {
                     return Err("invalid localized entry".into());
                 }
                 let id = u32::from_str_radix(&key, 16).map_err(|_| "invalid localized ID")?;
-                if !value.is_empty() {
+                if !value.trim().is_empty() {
                     table.insert(id, value);
                 }
             }
             languages.push(table);
         }
-        Ok(Self {
-            layout,
-            tooltip_rows: None,
-            textures,
-            meshes: index.meshes,
-            bounds: index.bounds,
-            language,
-            languages,
-        })
+        Ok(Self { language, languages, ..Default::default() })
     }
 
     /// Add a language table after the prepared ones: keys are text keys or prepared IDs.
@@ -219,9 +254,58 @@ impl Catalog {
     }
 }
 
+/// Only the automatic option contributes paired aspect-specific definitions.
+fn automatic_aspect(trees: &BTreeMap<String, String>, [w, h]: [i32; 2]) -> Option<&'static str> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let aspect = f64::from(w) / f64::from(h);
+    [("16x9", 16. / 9.), ("16x10", 16. / 10.), ("4x3", 4. / 3.)]
+        .into_iter()
+        .filter(|(id, _)| trees.contains_key(&format!("1playerhud.{id}"))
+            && trees.contains_key(&format!("hudtransforms.{id}")))
+        .min_by(|a, b| (a.1 - aspect).abs().total_cmp(&(b.1 - aspect).abs()))
+        .map(|(id, _)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_only_overlay_can_translate_a_split_world_without_the_library_trees() {
+        let root = std::env::temp_dir().join(format!("bfe-menu-languages-{}", std::process::id()));
+        let hud = root.join("common/hud");
+        std::fs::create_dir_all(&hud).unwrap();
+        std::fs::write(hud.join("presentation.json"), br#"{"languages":{
+            "french":"fr.json","english":"en.json","italian":"library.json"}}"#).unwrap();
+        let title = text_id("mapname.name.bay");
+        let help = text_id("bay.help");
+        for (file, label, line) in [("fr.json", "Baie d’été", "  "), ("en.json", "Bay", "Hold the tide")] {
+            let table = BTreeMap::from([(format!("{title:08x}"), label), (format!("{help:08x}"), line)]);
+            std::fs::write(hud.join(file), serde_json::to_vec(&table).unwrap()).unwrap();
+        }
+        let catalog = Catalog::open_languages(&root, "fr_CA").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(catalog.localized("mapname.name.bay"), Some("Baie d’été"));
+        assert_eq!(catalog.localized("bay.help"), Some("Hold the tide"));
+    }
+
+    #[test]
+    fn automatic_layout_needs_both_trees_and_explicit_layouts_stay_fixed() {
+        let mut trees = BTreeMap::from([("1playerhud".into(), "fixed".into())]);
+        assert_eq!(automatic_aspect(&trees, [1024, 768]), None);
+        for id in ["16x9", "4x3", "16x10"] {
+            for name in ["1playerhud", "hudtransforms"] {
+                trees.insert(format!("{name}.{id}"), String::new());
+            }
+        }
+        assert_eq!(automatic_aspect(&trees, [1024, 768]), Some("4x3"));
+        assert_eq!(automatic_aspect(&trees, [1920, 1200]), Some("16x10"));
+        assert_eq!(automatic_aspect(&trees, [3440, 1440]), Some("16x9"));
+        trees.remove("hudtransforms.16x10");
+        assert_eq!(automatic_aspect(&trees, [1920, 1200]), Some("16x9"));
+    }
 
     #[test]
     fn a_loadout_picture_can_use_the_other_triggers_mesh_binding() {

@@ -131,6 +131,68 @@ fn probe() -> (BattleContent, placed::Placements, [usize; 3]) {
 }
 
 #[test]
+fn actor_reflection_world_and_placed_props_share_a_scoped_cube_across_draw_paths() {
+    use bfe_render::instances as draw;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("maps/probe");
+    fs::create_dir_all(path.join("reflections")).unwrap();
+    let name = format!("env-{}.png", "a".repeat(64));
+    let file = fs::File::create(path.join("reflections").join(&name)).unwrap();
+    let mut encoder = png::Encoder::new(file, 3, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().unwrap().write_image_data(&[255; 24]).unwrap();
+    let mesh = json!({
+        "texture":"metal", "flags":33, "vertexOffset":0, "vertexCount":3, "indexOffset":0, "indexCount":3,
+        "stride":8, "attributes":["position","normal","uv"],
+        "material":{"flags":33, "swbf2Flags":393, "environment":"chrome", "environmentAtlas":name,
+                    "detail":"overlay", "detailScale":[4,6], "specular":[75., 1., 1., 1.]}
+    });
+    let map = json!({
+        "textures":{"metal":"metal.ktx2","overlay":"overlay.ktx2",(name.clone()):format!("reflections/{name}")},
+        "meshes":[mesh]
+    });
+    let props = json!({"models":{"hull":[mesh]}, "instances":[{"model":"hull","matrix":IDENTITY}]});
+    fs::write(path.join("map.json"), map.to_string()).unwrap();
+    fs::write(path.join("props.json"), props.to_string()).unwrap();
+    fs::write(path.join("metal.ktx2"), OPAQUE).unwrap();
+    fs::write(path.join("overlay.ktx2"), ALPHA).unwrap();
+    let vertices = [0f32,0.,0., 0.,1.,0., 0.,0., 1.,0.,0., 0.,1.,0., 1.,0., 0.,0.,1., 0.,1.,0., 0.,1.];
+    for file in ["geom.bin", "props.bin"] {
+        fs::write(path.join(file), vertices.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    }
+    for file in ["index.bin", "props_index.bin"] {
+        fs::write(path.join(file), [0u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    }
+    for file in ["terrain_collision.bin", "terrain_collision_index.bin", "collision.bin", "collision_index.bin", "collision_poly.bin"] {
+        fs::write(path.join(file), []).unwrap();
+    }
+    let loader = Loader::from_resolved_root(dir.path(), GameFamily::Swbf2);
+    let content = loader.inspect("probe", None).unwrap();
+    let placed = placed::admit_bind_poses(&content).unwrap();
+    let prop = &content.placed_mesh("hull", 0).unwrap().material;
+    let cube = content.world[0].material.environment().unwrap();
+    let detail = content.world[0].material.detail.unwrap();
+    assert_eq!(prop.environment(), Some(cube));
+    assert_eq!(prop.detail, Some(detail));
+    assert_ne!(cube, detail);
+    let handles = [11, 15, 21];
+    let mut row = [0.; draw::REC_STRIDE];
+    crate::static_scene::model_uv_row(&mut row, prop, &handles);
+    assert_eq!(row[draw::REC_ENVIRONMENT], f64::from(handles[cube]) + 2.);
+    assert_eq!(row[draw::REC_DETAIL], f64::from(handles[detail]) + 1.);
+    assert_eq!(row[draw::REC_MODEL_UV..][..3], [4., 6., 0.]);
+    let map = extract(&content, (&[], &[]), (&[], &[]), &placed, (&[], &[], None), &Default::default(), false).unwrap();
+    assert_eq!(map.meshes.len(), 2);
+    assert_eq!(map.textures.len(), 3);
+    for mesh in map.meshes {
+        assert_eq!(mesh.texture, Some(0));
+        assert_eq!(mesh.finish.detail, Some(1));
+        assert_eq!(mesh.finish.environment, Some(2));
+        assert_eq!(mesh.finish.model_uv.map(f32::from_bits), [4., 6., 0.]);
+    }
+}
+
+#[test]
 fn baked_world_cutouts_keep_texture_coverage_independent_of_vertex_tint() {
     let (mut content, placed, [_, leaf, _]) = probe();
     content.world.truncate(1);
@@ -343,11 +405,15 @@ fn overview_uses_the_horizontal_extent_and_map_repeat() {
         position,
         ..Default::default()
     });
-    assert!(world::overview_uv(&mut corners, 2.));
+    assert!(world::overview_uv(&mut corners, 2., None));
     assert_eq!(corners.map(|v| v.uv), [[0., 0.], [1., 0.5], [2., 2.]]);
-    assert!(world::overview_uv(&mut corners, f32::NAN));
+    assert!(world::overview_uv(&mut corners, f32::NAN, None));
     assert_eq!(corners[2].uv, [1., 1.]);
     let mut flat = [corners[1]; 3];
-    assert!(!world::overview_uv(&mut flat, 1.));
+    assert!(!world::overview_uv(&mut flat, 1., None));
     assert_eq!(flat[0].uv, corners[1].uv);
+    // Different palettes cover different parts of one overview.
+    let bounds = Some([-20., 4., 40., 20.]);
+    assert!(world::overview_uv(&mut flat, 2., bounds));
+    assert_eq!(flat[0].uv, [1., 0.5]);
 }

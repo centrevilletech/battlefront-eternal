@@ -17,6 +17,8 @@ pub trait Services: Mounts + Targets {
     fn building_attacker(&mut self, s: &Store, building: Ref<Building>) -> Option<Ref<Character>>;
     fn vehicle_attacker(&mut self, s: &Store, vehicle: Ref<Vehicle>) -> Option<Ref<Character>>;
     fn piloted(&mut self, s: &Store, unit: Ref<Unit>) -> Option<[f64;3]>;
+    /// See [`BattlefieldWorld::space_crew_timer`].
+    fn space_crew_timer(&self, _s: &Store, _unit: Ref<Unit>) -> Option<f64> { None }
     /// See [`PhaseWorld::flying`].
     fn flying(&mut self, _s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { out.clear(); }
     /// See [`PhaseWorld::flag_carriers`].
@@ -231,6 +233,7 @@ impl<S: Services> PhaseWorld for World<'_, S> {
 }
 impl<S: Services> BattlefieldWorld for World<'_, S> {
     fn body(&mut self, s: &Store, r: Ref<Unit>) -> Body { self.body(s,r) }
+    fn space_crew_timer(&self, s: &Store, r: Ref<Unit>) -> Option<f64> { self.services.space_crew_timer(s, r) }
     fn vehicle(&mut self, s: &Store, r: Ref<Unit>) -> Option<Ref<Vehicle>> {
         s.unit.get(r).and_then(|u|u.seat).and_then(|r|s.seat_lease.get(r)).and_then(|l|l.vehicle)
     }

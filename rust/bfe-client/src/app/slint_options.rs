@@ -87,6 +87,7 @@ impl BindingRow {
     fn entry(&self) -> ListEntry {
         ListEntry {
             cells: slint::ModelRc::new(slint::VecModel::from(self.cells.clone())),
+            label_color: Default::default(),
             badge: "".into(),
             disabled: self.disabled,
         }

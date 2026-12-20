@@ -38,6 +38,57 @@ fn event_driven_boundary_wreck_credits_nobody() {
 }
 
 #[test]
+fn space_crew_share_the_hulls_leaving_timer_until_they_step_out() {
+    use crate::space::{bounds::SpaceBounds, flight::{SpaceFighter, SpaceFlightProfile, SpacePilotId, SpaceVehiclePad}, SpaceBattlefield};
+
+    let mut w = world();
+    let (pilot, pc) = soldier(&mut w, 1.);
+    let (gunner, gc) = soldier(&mut w, 1.);
+    // The seats are just outside (x < 4) while the centre of the craft is inside.
+    let profile = SpaceFlightProfile { seat_count: 2, ..Default::default() };
+    let pad = SpaceVehiclePad {
+        name: "deck".into(), team: 1, profile_index: 0, control_zone: String::new(),
+        position: [6., 0., 0.], yaw: 0., matrix: three::Matrix4::default().elements,
+        spawn_count: 1, spawn_time: 6., expire_time_enemy: 8., expire_time_field: 11.,
+        decay_time: 3., respawn_timer: 0., floor_y: 0.,
+    };
+    let mut fighter = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0., None, None);
+    let mut board = |unit| {
+        let key = F3UnitKey::of(unit, w.sim.store.unit.get(unit).unwrap());
+        let owner = crate::combat::owners::capture(&mut w.sim.store, &key).unwrap();
+        SpacePilotId { owner, team: 1, is_human: false, repair_capable: false }
+    };
+    fighter.pilot = Some(board(pilot));
+    fighter.gunners[0] = Some(board(gunner));
+    w.space = Some(Box::new(SpaceBattlefield::from_parts(
+        SpaceBounds::from_world_json(&bfe_content::Value::Null), Default::default(),
+        vec![profile], vec![pad], vec![fighter], vec![], vec![], 0, 0,
+    )));
+    prepare_tail_with_boundary(&mut w, BfConfig {
+        polygons: vec![BfPolygon { edges: vec![[4., 0., -1., 0.]] }],
+    });
+    let events = record(&mut w);
+    let timers = |w: &Root| [pc, gc].map(|c| w.sim.store.character.get(c).unwrap().out_of_bounds);
+    tick(&mut w, 0.5);
+    assert_eq!(timers(&w), [-1., -1.]);
+    // Only flight spends the remaining time, even if the ground step is longer.
+    let craft = &mut w.space_mut().unwrap().fighters[0];
+    craft.position[0] = 0.;
+    craft.oob_timer = 0.125;
+    tick(&mut w, 0.5);
+    assert_eq!(timers(&w), [0.125, 0.125]);
+    assert!(events.borrow().is_empty());
+    let craft = &mut w.space_mut().unwrap().fighters[0];
+    craft.position[0] = 6.;
+    craft.oob_timer = -1.;
+    tick(&mut w, 0.5);
+    assert_eq!(timers(&w), [-1., -1.]);
+    w.space_mut().unwrap().fighters[0].gunners[0] = None;
+    tick(&mut w, 0.5);
+    assert_eq!(timers(&w), [-1., 6.]);
+}
+
+#[test]
 fn lethal_hit_before_the_boundary_wreck_credits_the_shooter() {
     for event_driven in [false, true] {
         check_boundary_credit(event_driven, true);

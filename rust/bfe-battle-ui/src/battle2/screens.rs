@@ -13,6 +13,9 @@ pub struct Screens {
     pub hero_keys: [String; 2],
     /// The control hints worded for the game pad in use, by hint slot; empty with keyboard and mouse.
     pub pad_hints: Vec<String>,
+    /// Translated keyboard hints, rebuilt when the player changes bindings.
+    pub keyboard_hints: Vec<String>,
+    pub change_unit_hint: String,
     /// The end of the battle as the end display shows it this frame (set before each draw).
     pub end: Option<super::EndShow>,
     /// The line the player is typing: the team channel and whether the cursor is lit, with
@@ -41,6 +44,8 @@ impl Screens {
             takeoff_key: String::new(),
             hero_keys: Default::default(),
             pad_hints: Vec::new(),
+            keyboard_hints: Vec::new(),
+            change_unit_hint: String::new(),
             end: None,
             entry: None,
             draft: String::new(),
@@ -127,7 +132,8 @@ impl Screens {
                     fraction,
                     &self.takeoff_key,
                     &self.hero_keys,
-                    &self.pad_hints,
+                    if self.pad_hints.is_empty() { &self.keyboard_hints } else { &self.pad_hints },
+                    if self.pad_hints.is_empty() { &self.change_unit_hint } else { "" },
                     &mut self.playing,
                     &mut self.reticle,
                 );

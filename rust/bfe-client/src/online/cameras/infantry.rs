@@ -14,7 +14,7 @@ impl Cameras {
         rider_eye: Option<[f64; 3]>,
         drawn: DrawnDeath,
         dt: f64,
-        class_fov: Option<f64>,
+        views: &crate::online::first_person2::Views,
         weapons: &[Vec<usize>],
     ) -> f64 {
         if receiver.own.mount.is_some()
@@ -23,9 +23,10 @@ impl Cameras {
             || receiver.uses_flight_controls()
         {
             return self.frame_second(
-                receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt,
+                receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, views,
             );
         }
+        let class_fov = views.class_fov(receiver.own.class);
         let eligible = class_fov.is_some();
         let zoom = replay.display_zoom(&receiver.own);
         let scoped = eligible && drawn.held_camera.is_none() && zoom > 1. && self.checkpoint_scope(receiver, weapons);
@@ -34,7 +35,7 @@ impl Cameras {
         // A scoped weapon can also select eyes through the ordinary replay input.
         let hidden_scopes = (!eligible).then(|| std::mem::take(&mut self.zoom_eyes));
         let cue = self.frame_second(
-            receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt,
+            receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, views,
         );
         if let Some(scopes) = hidden_scopes {
             self.zoom_eyes = scopes;
@@ -66,11 +67,12 @@ impl Cameras {
         rider_eye: Option<[f64; 3]>,
         drawn: DrawnDeath,
         dt: f64,
+        views: &crate::online::first_person2::Views,
     ) -> f64 {
         let lease = receiver.own.mount;
         camera.set_flight_mode(receiver.uses_flight_controls());
         self.frame_after_flight(
-            receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, lease,
+            receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, lease, Some(views),
         )
     }
 

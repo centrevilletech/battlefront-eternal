@@ -264,8 +264,10 @@ impl Piece {
             }
         } else {
             p.pos.copy_from_slice(&self.rest);
-            self.pin(p.pos, scratch);
         }
+        // Coincident vertices can pick the same nearest joint in the restart table.
+        // Each pinned vertex must still follow its own joint before settling.
+        self.pin(p.pos, scratch);
         self.settle(p.pos, scratch);
         p.old.copy_from_slice(p.pos);
         self.normals(p.pos, p.normal);
@@ -442,6 +444,9 @@ impl Piece {
 /// both move half the way (as the game does, it tests end `a` before end `b`).
 fn project(pos: &mut [V3], fixed: usize, link: Link) {
     let (a, b) = (usize::from(link.a), usize::from(link.b));
+    if a < fixed && b < fixed {
+        return;
+    }
     let d = sub(pos[b], pos[a]);
     let length = dot(d, d).sqrt();
     if length <= 0. {
@@ -943,6 +948,27 @@ mod tests {
         let p = Particles { pos: &mut run.pos, old: &mut run.old, normal: &mut run.normal };
         piece.draw(&p, &run.scratch, &mut out);
         assert!(near(&out[8..11], &[0.7, 1.5, -1.]), "{:?}", &out[8..11]);
+    }
+    #[test]
+    fn a_link_between_two_moving_pins_never_displaces_either_end() {
+        let mut piece = strip(Vec::new(), still());
+        piece.joints.push(0);
+        piece.pins[1].0 = 1;
+        piece.links.insert(0, Link { a: 0, b: 1, rest: 0.4 });
+        piece.start = piece.rest.iter().map(|&x| [(0, x, 1.), (0, [0.; 3], 0.), (0, [0.; 3], 0.)]).collect();
+        let mut run = Run::new(&piece);
+        let mut targets = Vec::new();
+        for (frame, angle) in [0.1, 0.2, -0.1, 1.4, 1.4, 0.3].into_iter().enumerate() {
+            let mut bones = bones_at(frame as f64 * 0.05);
+            bones[1].make_rotation_z(angle);
+            let root = piece.frame(&bones);
+            piece.prepare(&root, &bones, &mut run.scratch);
+            let mut p = Particles { pos: &mut run.pos, old: &mut run.old, normal: &mut run.normal };
+            piece.frame_step(&mut p, &mut run.clock, &run.scratch, [0.; 3], FRAME, frame == 0 || frame == 5, 7);
+            piece.pin_targets(&run.scratch, &mut targets);
+            assert_eq!(&p.pos[..2], targets.as_slice());
+            assert!(p.normal.iter().flatten().all(|x| x.is_finite()));
+        }
     }
     #[test]
     fn a_restart_starts_from_the_rest_shape_in_the_current_pose() {

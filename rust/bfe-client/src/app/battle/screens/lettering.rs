@@ -221,11 +221,13 @@ impl ScreenArt {
     pub fn hud_fonts(
         root: &Path,
         size: [i32; 2],
+        layout: &bfe_render::hud_model2::Layout,
         mut upload: impl FnMut(u32, u32, &[u8]) -> Result<u32, String>,
     ) -> Result<([Font; 4], FontAtlas), String> {
         let mut pages = Vec::new();
         let mut remaining = MAX_PAGE_PIXELS;
-        let bitmap = Self::bitmap_fonts(root, |path| {
+        let height = layout.uses_companion_fonts().then_some(size[1]);
+        let bitmap = Self::battle_fonts(root, height, |path| {
             let image = super::art::read_image(path)?;
             remaining = remaining
                 .checked_sub(image.rgba.len() / 4)
@@ -408,7 +410,7 @@ mod tests {
             .write_image_data(&[255; 8 * 8 * 4])
             .unwrap();
         let mut uploads = Vec::new();
-        let (mut fonts, mut atlas) = ScreenArt::hud_fonts(root.path(), [1024, 768], |w, h, rgba| {
+        let (mut fonts, mut atlas) = ScreenArt::hud_fonts(root.path(), [1024, 768], &Default::default(), |w, h, rgba| {
             assert_eq!(rgba.len(), (w * h * 4) as usize);
             uploads.push([w, h]);
             Ok(78)

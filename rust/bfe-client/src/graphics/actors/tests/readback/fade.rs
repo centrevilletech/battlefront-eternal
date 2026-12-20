@@ -83,6 +83,52 @@ fn pixel(device: &Device, queue: &Queue, image: &Texture, x: usize) -> [u8; 4] {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn blended_cutouts_test_texture_alpha_before_the_actor_fade() {
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut world = World::new(Map {
+        meshes: vec![actor_backdrop()],
+        textures: [127, 128].map(|a| Image::rgba(1, 1, vec![255, 0, 0, a])).into(),
+        ..Default::default()
+    });
+    let mut actors = Actors::default();
+    actors.enable(&[17, 18]);
+    actors.admit(42, &triangle(true), Surface { additive: true, ..unlit() });
+    actors.admit(43, &triangle(false), unlit());
+    let bones = [IDENTITY.map(|v| v as f32); 2];
+    for (mesh, kind, green) in [(42, draw::KIND_BLENDED, 255), (43, draw::KIND_BLENDED_RIGID, 191)] {
+        for (texture, visible) in [(17., false), (18., true)] {
+            // Two copies share the same image and blend. Only the left one is masked.
+            let rows = [true, false].map(|masked| {
+                let mut part = row(mesh);
+                part[draw::REC_KIND] = kind;
+                part[draw::REC_BONES] = if mesh == 42 { 2. } else { 0. };
+                part[draw::REC_TEXTURES] = texture;
+                part[draw::REC_FLAGS] = if masked { 12. } else { 8. };
+                part[draw::REC_FADE] = 0.5;
+                part[draw::REC_WORLD + 12] = if masked { -0.75 } else { 0.25 };
+                part[draw::REC_WORLD + 13] = -0.25;
+                part
+            });
+            let bank = input(&rows);
+            actors.pose(&bank, bones.as_flattened(), 0..2);
+            let view = View { values: bank[..frame::LEN].try_into().unwrap() };
+            let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+            pipeline.draw(&device, &queue, resident, &view, &target);
+            let image = read_pixels(&device, &queue, &target.color);
+            for (x, drawn) in [(16, visible), (48, true)] {
+                let actual = image.as_chunks::<4>().0[32 * SIZE as usize + x];
+                let expected = if drawn { [64, green, 0] } else { [0, 255, 0] };
+                assert!(actual.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                    "mesh {mesh}, texture {texture}, x {x}, got {actual:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn fading_solids_write_matching_depth_and_motion_only_inside_the_mask_in_both_eyes() {
     let (device, queue) = gpu();
     let pipeline = Pipeline::new(&device);

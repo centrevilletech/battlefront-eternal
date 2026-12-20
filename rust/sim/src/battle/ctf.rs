@@ -175,6 +175,7 @@ pub struct Ctf {
     pub gameplay: Gameplay,
     /// A space battle: a craft takes a flag by touching it.
     pub space: bool,
+    pub(crate) report_leaves: bool,
     /// Everyone as the last tick saw them, for the scripts' questions about a character.
     walkers: Vec<Walker>,
 }
@@ -218,7 +219,7 @@ impl Ctf {
                 stand_rise: f.stand_rise.max(0.0),
             })
             .collect();
-        Ctf { regions, flags, gameplay: Gameplay::None, space: false, walkers: Vec::new() }
+        Ctf { regions, flags, gameplay: Gameplay::None, space: false, report_leaves: false, walkers: Vec::new() }
     }
 
     /// A character as the last tick saw him.
@@ -381,7 +382,14 @@ impl Ctf {
             if !region.active {
                 continue;
             }
-            region.inside.retain(|c| walkers.iter().any(|w| w.character == *c && w.alive && in_region(&region.built, &v3(w.position))));
+            region.inside.retain(|c| {
+                let Some(w) = walkers.iter().find(|w| w.character == *c && w.alive) else { return false };
+                let inside = in_region(&region.built, &v3(w.position));
+                if !inside && self.report_leaves {
+                    events.push(Event::RegionLeft { region: index as u32, character: *c });
+                }
+                inside
+            });
             for w in walkers {
                 if w.alive && !region.inside.contains(&w.character) && in_region(&region.built, &v3(w.position)) {
                     region.inside.push(w.character);
@@ -596,6 +604,25 @@ mod tests {
         events.clear();
         ctf.step(1.0, &[], &mut events);
         assert_eq!(events, vec![Event::FlagChanged { flag: 0, change: FlagChange::Reset }]);
+    }
+
+    #[test]
+    fn a_watched_exit_requires_a_living_character_crossing_the_boundary() {
+        let mut ctf = field();
+        ctf.report_leaves = true;
+        let goal = ctf.region(b"goal_a").unwrap();
+        ctf.set_region_active(goal, true);
+        let mut events = Vec::new();
+        let mut one = walker(5, 1.0, [40.0, 0.0, 1.0]);
+        let mut two = walker(6, 1.0, one.position);
+        ctf.step(0.1, &[one, two], &mut events);
+        assert_eq!(events.len(), 2);
+        events.clear();
+        one.position = [10.0, 0.0, 0.0];
+        two.alive = false;
+        ctf.step(0.1, &[one, two], &mut events);
+        ctf.step(0.1, &[one, two], &mut events);
+        assert_eq!(events, vec![Event::RegionLeft { region: goal, character: one.character }]);
     }
 
     #[test]

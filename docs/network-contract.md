@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-51`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-52`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -334,7 +334,17 @@ collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
 
-**Space battles.** With `bfe-sim-51`, the Battlefront II server suppresses ship
+**Modded missions.** Revision `bfe-sim-52` changes mission admission, active
+navigation layers, campaign events, vehicle selection and bot behavior.
+Team death callbacks now also run outside campaigns, including Death Star
+Conquest. Endor bots honor the mission’s turret assignment rule.
+In space, the hull, pilot and gunners share a single out-of-bounds timer.
+Passengers can cross a boundary ahead of the hull during a turn.
+The hull's position determines when the countdown starts and ends.
+Server and client must use the same revision. Prepare the Battlefront II
+library and its mods with generation 21 before comparing gameplay fingerprints.
+
+**Space battles.** Since `bfe-sim-51`, the Battlefront II server suppresses ship
 weapons in landing regions and offers eligible landed transports as spawn
 points. It sends the mission's landing regions to clients for flight
 prediction. Update clients and dedicated servers together.

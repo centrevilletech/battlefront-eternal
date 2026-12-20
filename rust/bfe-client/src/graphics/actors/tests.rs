@@ -106,6 +106,50 @@ fn late_flag_images_share_aliases_without_displacing_existing_samplers() {
 }
 
 #[test]
+fn model_uv_actor_rows_keep_distinct_detail_handles_and_leave_wrapped_coordinates_intact() {
+    use bfe_content_native::loader::{material_swbf2, MaterialKind};
+    let textures = [17, 31, 0];
+    let mut actors = Actors::default();
+    actors.enable(&textures);
+    let mut mesh = triangle(false);
+    mesh.attributes.push(Attribute {
+        name: "uv".into(), buffer: mesh.buffers.len(), size: 2, scalar: Scalar::Float,
+        normalized: false, offset: 0, stride: 0,
+    });
+    mesh.buffers.push([-1.25f32, 2.5].repeat(3).into_iter().flat_map(f32::to_le_bytes).collect());
+    actors.admit(4, &mesh, Surface::default());
+    let rows = [
+        (serde_json::json!({"detail":"first","detailScale":[4,6]}), Some(1)),
+        (serde_json::json!({"detail":"second","detailScale":[8,4]}), Some(2)),
+        (serde_json::json!({"atlas":[64,7]}), None),
+        (serde_json::json!({"detail":"first","scroll":[0.25,0.5]}), Some(1)),
+    ].map(|(record, detail)| {
+        let mat = material_swbf2(serde_json::json!({"material":record}), MaterialKind::Dynamic, 1, Some(0), None)
+            .with_detail(detail);
+        let mut r = row(4);
+        r[draw::REC_TEXTURES] = 17.;
+        if mat.record["material"]["scroll"].is_array() {
+            r[draw::REC_EXTRA..draw::REC_EXTRA + 2].copy_from_slice(&[0.25, 0.5]);
+        }
+        crate::static_scene::model_uv_row(&mut r, &mat, &textures);
+        r
+    });
+    actors.pose(&input(&rows), &[], 0..rows.len());
+    assert_eq!(actors.draws.len(), 4);
+    for (draw, (detail, transform)) in actors.draws.iter().zip([
+        (Some(1), [4., 6., 0.]), (Some(2), [8., 4., 0.]), (None, [0., 8., 7.]), (Some(1), [1., 1., 0.]),
+    ]) {
+        assert_eq!(draw.texture, Some(0));
+        assert_eq!(draw.finish.detail, detail);
+        assert_eq!(draw.finish.model_uv.map(f32::from_bits), transform);
+    }
+    let mut data = [0.; 8];
+    actors.draws[3].finish.write(&mut data);
+    assert_eq!(data[4..6], [0.25, 0.5]);
+    assert!(actors.vertices.iter().all(|v| v.uv == [-1.25, 2.5]));
+}
+
+#[test]
 fn missing_actor_handles_resolve_to_empty_and_keep_their_original_cutout() {
     let mut actors = Actors::default();
     actors.enable(&[17]);

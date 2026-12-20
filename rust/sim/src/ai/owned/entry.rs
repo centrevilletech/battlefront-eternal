@@ -134,7 +134,9 @@ fn auto_balance_swbf2(w:&mut World) {
         let d=b.settings.difficulty.borrow();
         d.swbf2.then(||(d.is_player_team(1.0),d.is_player_team(2.0)))
     }) else {return};
-    let offsets=if p1==p2 {(0,0)} else {
+    let campaign = w.mission_view().map(|view| &view.host.campaign);
+    let difficulty = campaign.map(|c| c.difficulty);
+    let offsets=if p1==p2 || campaign.is_some_and(|c| c.disable_balance) {(0,0)} else {
         w.mission_view().map_or((0,0),|view|{
             let h=view.host;
             // -1 is unlimited (the game stores 2,147,483,647); an unset count is taken the same way.
@@ -155,7 +157,17 @@ fn auto_balance_swbf2(w:&mut World) {
             })
         })
     };
-    if let Some(b)=w.ai.battle() {b.settings.difficulty.borrow_mut().set_balance(f64::from(offsets.0),f64::from(offsets.1));}
+    if let Some(b) = w.ai.battle_mut() {
+        let mut d = b.settings.difficulty.borrow_mut();
+        let tier = [1., 2., 3.].iter().position(|&tier| tier == d.profile_tier);
+        if let Some((player, enemy)) = tier.and_then(|i| difficulty?[i]) {
+            // init applies tier offsets to the baseline. Repeated updates must
+            // never accumulate the same script adjustment.
+            d.init(player, enemy);
+            b.runtime.core.difficulty.init(player, enemy);
+        }
+        d.set_balance(f64::from(offsets.0), f64::from(offsets.1));
+    }
 }
 
 /// Immutable authored policies are prepared once. Weapon ids refer to F3's

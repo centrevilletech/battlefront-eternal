@@ -240,10 +240,11 @@ impl Palette {
         let dynamic = matches!(lighting, Lighting::Lit | Lighting::LitWithoutShadow);
         let slot = lamp_or_gain(lamps.append(row, lighting, brightness), brightness);
         let opacity = 1. - row[draw::REC_FADE].clamp(0., 1.) as f32;
-        let scroll = [
-            row[draw::REC_EXTRA] as f32 * time,
-            row[draw::REC_EXTRA + 1] as f32 * time,
-        ];
+        let scroll = if row[draw::REC_DETAIL] > 0. {
+            [0.; 2] // Preserve unscrolled detail UVs. See Finish::actor_uv.
+        } else {
+            [row[draw::REC_EXTRA] as f32 * time, row[draw::REC_EXTRA + 1] as f32 * time]
+        };
         vertices.reserve(source.vertices.len());
         for (i, mut vertex) in source.vertices.iter().copied().enumerate() {
             let ([x, y, z], [nx, ny, nz]) = if let Some(joints) = palette {

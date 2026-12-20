@@ -179,6 +179,9 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
             conquest_ai_units: s.get("conAiUnits").map(|_| value(s, "conAiUnits").max(0) as u32),
             conquest_timer: Some(value(s, "conTimer").max(0) as u32),
             conquest_reinforcements: Some(value(s, "conReinforcements").max(1) as u32),
+            ctf_ai_units: s.get("ctfAiUnits").map(|_| value(s, "ctfAiUnits").max(0) as u32),
+            ctf_score: s.get("ctfScore").map(|_| value(s, "ctfScore").max(1) as u32),
+            ctf_timer: s.get("ctfTimer").map(|_| value(s, "ctfTimer").max(0) as u32),
             assault_ai_units: s.get("assAiUnits").map(|_| value(s, "assAiUnits").max(0) as u32),
             assault_score: Some(value(s, "assScore").max(1) as u32),
             hunt_timer: Some(value(s, "huntTimer").max(0) as u32),
@@ -2592,6 +2595,8 @@ impl ShellHost {
             self.app.data.maps = fresh.maps;
             self.app.data.later_texts = fresh.later_texts;
             self.app.data.later_playable = fresh.later_playable;
+            self.app.data.later_online = fresh.later_online;
+            self.app.data.later_library = fresh.later_library;
             self.app.data.swbf2_pictures = fresh.swbf2_pictures;
             self.app.data.map_pictures = fresh.map_pictures;
         } else {
@@ -3756,6 +3761,11 @@ mod multiplayer_form_tests {
         assert_eq!((options.mode_rules.conquest_ai_units, options.mode_rules.assault_ai_units), (None, None));
         set(&mut cfg.settings, "assAiUnits", 4);
         assert_eq!(host_options_from_shell(&cfg).mode_rules.assault_ai_units, Some(4));
+        set(&mut cfg.settings, "ctfAiUnits", 9);
+        set(&mut cfg.settings, "ctfScore", 7);
+        set(&mut cfg.settings, "ctfTimer", 3);
+        let flags = host_options_from_shell(&cfg).mode_rules;
+        assert_eq!((flags.ctf_ai_units, flags.ctf_score, flags.ctf_timer), (Some(9), Some(7), Some(3)));
         assert_eq!(options.team_assignment, Some(bfe_desktop::host::TeamAssignment::PlayerSelect));
         assert_eq!(options.ai_difficulty, Some(AiDifficulty::Hard));
         set(&mut cfg.settings, "aiUnits", 0);

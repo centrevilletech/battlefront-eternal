@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use bfe_content::mods::{classify_impact, slugify_mod_id, ModKind, ModReplacement};
+use bfe_content::mods::{classify_impact, slugify_mod_id, ModKind, ModRecord, ModReplacement};
 use bfe_family::GameFamily;
 
 use crate::mods::archive_io::{
@@ -404,6 +404,71 @@ struct RootFiles {
     files: usize,
 }
 
+fn expanded_folder(lower: &str) -> &str {
+    lower.strip_suffix("/data/_lvl_pc").or_else(|| lower.strip_suffix("/_lvl_pc")).unwrap_or(lower)
+}
+
+fn named_part(folder: &str) -> Option<u32> {
+    match file_name(folder) {
+        "maps" => Some(1),
+        "sides" => Some(2),
+        "spacemaps" => Some(3),
+        _ => None,
+    }
+}
+
+/// Expanded installers can keep each numbered part in its own directory.
+fn expanded_part(root: &str) -> Option<u32> {
+    let lower = root.to_ascii_lowercase();
+    let folder = expanded_folder(&lower);
+    named_part(folder).or_else(|| crate::mods::installer::part_number(folder))
+}
+
+/// Before generation 21 a shared target made a named sibling part look like a
+/// duplicate. The files stayed in source, but the recorded roots excluded them.
+/// Only recover siblings the installer explicitly put aside. A chosen variant
+/// or a missing original must never be replaced with another copy.
+pub(super) fn recover_expanded_parts(source: &Path, record: &mut ModRecord) -> Result<bool, String> {
+    let aside = |note: &str| note.starts_with("Used the files in ") && note.contains(". Not used: ");
+    if record.game != GameFamily::Swbf2 || record.prepared_generation.is_some_and(|generation| generation >= 21)
+        || !record.problems.iter().any(|note| aside(note))
+    {
+        return Ok(false);
+    }
+    let sibling = |root: &str| {
+        let lower = root.to_ascii_lowercase();
+        let folder = expanded_folder(&lower);
+        let Some(part) = named_part(folder) else { return false };
+        !is_variant_folder(root) && record.data_roots.iter().any(|other| {
+            let lower = other.to_ascii_lowercase();
+            let other = expanded_folder(&lower);
+            parent_dir(other) == parent_dir(folder) && named_part(other).is_some_and(|n| n != part)
+        })
+    };
+    let (seen, _) = inspect_mod_source(source, [false, true])?;
+    if seen.addon_dirs != record.addon_dirs || seen.data_roots.len() <= record.data_roots.len()
+        || !record.data_roots.iter().all(|root| seen.data_roots.contains(root))
+        || !record.replaces.iter().all(|target| seen.replaces.contains(target))
+    {
+        return Ok(false);
+    }
+    for root in seen.data_roots.iter().filter(|root| !record.data_roots.contains(root)) {
+        let name = shown_root(root);
+        let set_aside = record.problems.iter().any(|note| {
+            aside(note) && note.split_once(". Not used: ").is_some_and(|(_, omitted)| omitted.contains(&name))
+        });
+        if !sibling(root) || !set_aside {
+            return Ok(false);
+        }
+    }
+    record.data_roots = seen.data_roots;
+    record.replaces = seen.replaces;
+    record.kinds = seen.kinds;
+    record.problems.retain(|note| !aside(note));
+    record.problems.extend(seen.warnings.into_iter().filter(|note| aside(note) || note.ends_with(" in package order.")));
+    Ok(true)
+}
+
 /// The folders whose files are used, in the order they take precedence, and the ones left
 /// aside. A folder named as an optional, alternative or backup set is left aside when a main
 /// one is there; a folder giving files a kept folder already gives is another copy of them and
@@ -415,15 +480,17 @@ fn choose_roots(groups: &BTreeMap<String, RootFiles>) -> (Vec<String>, Vec<Strin
     let mut order: Vec<&String> = groups.keys().collect();
     order.sort_by_key(|root| {
         let group = &groups[*root];
-        (is_variant_folder(root), !group.lvl_pc, depth(root), std::cmp::Reverse(group.files), (*root).clone())
+        (is_variant_folder(root), !group.lvl_pc, depth(root), std::cmp::Reverse(expanded_part(root)),
+         std::cmp::Reverse(group.files), (*root).clone())
     });
     let any_main = order.iter().any(|root| !is_variant_folder(root));
     let (mut kept, mut aside) = (Vec::new(), Vec::new());
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
     for root in order {
         let group = &groups[root];
-        let numbered = |r: &str| crate::mods::installer::part_number(r).is_some();
-        let competes = group.targets.keys().any(|t| given.get(t.as_str()).is_some_and(|by| !(numbered(by) && numbered(root))));
+        let competes = group.targets.keys().any(|t| given.get(t.as_str()).is_some_and(|by| {
+            !matches!((expanded_part(by), expanded_part(root)), (Some(first), Some(second)) if first != second)
+        }));
         if (any_main && is_variant_folder(root)) || competes {
             aside.push(root.clone());
         } else {
@@ -854,6 +921,9 @@ fn inspect_listing(
         if in_addon(&lower) {
             continue;
         }
+        if rel.starts_with("side/skinchanger/") && rel.ends_with(".texture") {
+            notes.insert("Battlefront Eternal keeps standalone Skinchanger .texture files with the mod source but cannot apply them to vehicles.".into());
+        }
         if let Some(rep) = classify_replacement(&rel) {
             let group = groups.entry(root).or_insert_with(|| RootFiles { lvl_pc: under_lvl_pc, targets: BTreeMap::new(), files: 0 });
             group.files += 1;
@@ -863,8 +933,13 @@ fn inspect_listing(
     // One set of the files is used, never a mix of copies.
     let (kept, aside) = choose_roots(&groups);
     let mut replaces: BTreeMap<String, ModReplacement> = BTreeMap::new();
+    let mut winners = BTreeMap::new();
     for root in &kept {
         for (target, rep) in &groups[root].targets {
+            let winner = winners.entry(target).or_insert(root);
+            if *winner != root && warnings.len() < 20 {
+                warnings.push(format!("Used {target} from {} over {} in package order.", shown_root(winner), shown_root(root)));
+            }
             replaces.entry(target.clone()).or_insert_with(|| rep.clone());
         }
     }

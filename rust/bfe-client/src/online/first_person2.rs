@@ -1,4 +1,4 @@
-//! Battlefront II (2005) first-person arms and held weapon presentation.
+//! Battlefront II (2005) first-person arms, weapons and vehicle cockpits.
 //!
 //! Keeps the released 2004 first-person path untouched. Cold admission reads
 //! the prepared `firstperson/` package (`manifest.json`, `anims.bin`, rig
@@ -164,6 +164,7 @@ struct PreparedWeapon {
 /// CPU-only prepared 2005 first-person package ready to cross to the GL thread.
 #[derive(Default)]
 pub struct Prepared {
+    cockpits: cockpits::Cockpits<PreparedPart>,
     anims: Vec<f32>,
     banks: Vec<Bank>,
     rigs: Vec<PreparedRig>,
@@ -178,6 +179,7 @@ pub struct Prepared {
 
 // ------------------------------------------------------------------- parsing
 
+mod cockpits;
 mod limits;
 use observations::release_delays;
 use limits::Budget;
@@ -552,6 +554,23 @@ fn parse_rig(
         .position(|b| b.name == "hp_weapons")
         .unwrap_or(0);
 
+    let parts = parse_parts(rig_doc, verts, indices, tex_map, &bones)?;
+    Ok(PreparedRig {
+        bones,
+        root,
+        hand,
+        parts,
+        offset: camera_offset_matrix(camera_offset, bank_name == "droidekafp"),
+    })
+}
+
+fn parse_parts(
+    rig_doc: &Value,
+    verts: &[u8],
+    indices: &[u8],
+    tex_map: &HashMap<String, usize>,
+    bones: &[Bone],
+) -> Result<Vec<PreparedPart>, String> {
     let parts_arr = rig_doc["parts"]
         .as_array()
         .ok_or("first-person: rig missing parts")?;
@@ -576,11 +595,18 @@ fn parse_rig(
             attach_skin(&mut geometry, joints, bones.len())?;
         }
         let bone_name = pval["bone"].as_str().unwrap_or("");
-        let bone = bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case(bone_name))
-            .ok_or_else(|| format!("first-person: unknown part attachment {bone_name}"))?;
+        let bone = if bones.is_empty() && pval["bone"].is_null() {
+            0 // Rigid cockpit, already in the view model's bind frame.
+        } else {
+            bones.iter()
+                .position(|b| b.name.eq_ignore_ascii_case(bone_name))
+                .ok_or_else(|| format!("first-person: unknown part attachment {bone_name}"))?
+        };
         let diffuse = pval["texture"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| tex_map.get(&s.to_ascii_lowercase()).copied());
+        let detail = pval["material"]["detail"]
             .as_str()
             .filter(|s| !s.is_empty())
             .and_then(|s| tex_map.get(&s.to_ascii_lowercase()).copied());
@@ -592,20 +618,14 @@ fn parse_rig(
             .as_f64()
             .or_else(|| pval["flags"].as_f64())
             .unwrap_or(1.0) as u32;
-        let material = material_swbf2(pval.clone(), MaterialKind::Dynamic, flags, diffuse, bump);
+        let material = material_swbf2(pval.clone(), MaterialKind::Dynamic, flags, diffuse, bump).with_detail(detail);
         parts.push(PreparedPart {
             bone,
             geometry,
             material,
         });
     }
-    Ok(PreparedRig {
-        bones,
-        root,
-        hand,
-        parts,
-        offset: camera_offset_matrix(camera_offset, bank_name == "droidekafp"),
-    })
+    Ok(parts)
 }
 
 fn class_property<'a>(record: &'a Source, key: &str) -> Option<&'a str> {
@@ -632,10 +652,8 @@ fn class_property<'a>(record: &'a Source, key: &str) -> Option<&'a str> {
         })
 }
 
-/// A class the preparation lists as seen from behind (a mod's soldier whose first-person arms
-/// neither the game nor its add-on holds), or one that is no soldier (a mod's walker naming a
-/// cockpit: first-person rigs are soldiers' arms), has no first-person binding rather than
-/// stopping the battle; every other failure to bind stays an error.
+/// A missing arm rig is allowed for explicitly third-person classes and
+/// non-soldiers. Vehicle seat views have their own bindings.
 fn seen_from_behind_unless_bound(
     found: Result<Option<ClassBinding>, String>,
     key: &str,
@@ -646,6 +664,27 @@ fn seen_from_behind_unless_bound(
         Err(_) if !soldier || third_person_only.get(key).is_some() => Ok(None),
         other => other,
     }
+}
+
+/// A look may select another loaded pair of arms. Compare the whole archive and
+/// model so a namesake from a different package cannot win. The class retains
+/// its own camera and timing, and a missing or incompatible rig keeps its arms.
+fn arm_look(
+    source: &str,
+    bank: &str,
+    rigs: &serde_json::Map<String, Value>,
+    loaded: &[String],
+) -> Option<usize> {
+    let source = source.trim().replace('\\', "/");
+    let (archive, model) = source.rsplit_once(';')?;
+    if archive.is_empty() || model.is_empty() { return None; }
+    // A shared model may have a separate rig ID for each bank.
+    loaded.iter().position(|id| {
+        let Some(rig) = rigs.get(id) else { return false };
+        rig["kind"].as_str() != Some("cockpit")
+            && rig["bank"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(bank))
+            && rig["source"].as_str().is_some_and(|s| s.replace('\\', "/").eq_ignore_ascii_case(&source))
+    })
 }
 
 fn resolve_class_binding(
@@ -822,6 +861,14 @@ fn load_weapon_parts(
             missing,
             library,
         )?;
+        let detail = resolve_weapon_texture(
+            owner_side,
+            all_sides,
+            texture_paths,
+            rec["material"]["detail"].as_str().unwrap_or(""),
+            "",
+            library,
+        )?;
         let bump = resolve_weapon_texture(
             owner_side,
             all_sides,
@@ -834,7 +881,8 @@ fn load_weapon_parts(
             .as_f64()
             .or_else(|| rec["flags"].as_f64())
             .unwrap_or(1.0) as u32;
-        let material = material_swbf2(rec, MaterialKind::Dynamic, flags, diffuse, bump);
+        let material = material_swbf2(rec, MaterialKind::Dynamic, flags, diffuse, bump).with_detail(detail)
+            .with_reflection(library, &|name| texture_in_side(owner_side, name));
         out.push((geometry, material));
     }
     Ok(out)
@@ -950,33 +998,49 @@ impl Prepared {
             std::rc::Rc::make_mut(common).set("cameraMotions".into(), curves);
         }
 
-        // Load all textures listed in manifest.textures before GL upload freezes.
+        // Only the selected seats need their namespaced cockpit textures.
+        let requested = cockpits::requests(&content.content.battle);
+        let mut cockpits = cockpits::Cockpits::default();
+        // All active cockpits together share one bounded allowance. Keep
+        // infantry geometry and textures within their existing budget.
+        let mut cockpit_budget = Budget::new();
         let mut tex_map = HashMap::new();
         if let Some(textures_obj) = manifest["textures"].as_object() {
-            if textures_obj.len() > 256 { return Err("first-person: too many textures".into()); }
             for (name, rel) in textures_obj {
+                if name.strip_prefix("cockpit-").and_then(|s| s.split_once('-'))
+                    .is_some_and(|(id, _)| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    continue;
+                }
                 let rel = rel
                     .as_str()
                     .ok_or_else(|| format!("first-person: invalid texture path for {name}"))?;
+                if rel.starts_with("reflections/") { continue; }
                 budget.texture(&content.textures, rel)?;
                 let id = content.textures.load(&format!("firstperson/{rel}"))?;
                 tex_map.insert(name.to_ascii_lowercase(), id);
             }
         }
 
-        // Load all rigs listed in manifest.rigs.
+        // Arm rigs are shared. Cockpits are needed only for this battle's seats.
         let rigs_obj = manifest["rigs"]
             .as_object()
             .ok_or("first-person: manifest missing rigs object")?;
-        if rigs_obj.len() > MAX_RIGS {
-            return Err(format!(
-                "first-person: rig count {} exceeds {MAX_RIGS}",
-                rigs_obj.len()
-            ));
+        let cockpit_count = rigs_obj.values().filter(|r| r["kind"].as_str() == Some("cockpit")).count();
+        if cockpit_count > MAX_RIGS || rigs_obj.len() - cockpit_count > MAX_RIGS {
+            return Err(format!("first-person: more than {MAX_RIGS} arm rigs or cockpits"));
         }
         let mut rig_names = Vec::with_capacity(rigs_obj.len());
         let mut rigs = Vec::with_capacity(rigs_obj.len());
         for (rig_id, rentry) in rigs_obj {
+            let seats = if rentry["kind"].as_str() == Some("cockpit") {
+                let source = rentry["source"].as_str().ok_or("first-person: cockpit missing source")?;
+                let Some(seats) = requested.get(&cockpits::canonical(source)) else { continue };
+                Some(seats)
+            } else {
+                None
+            };
+            let budget = if seats.is_some() { &mut cockpit_budget } else { &mut budget };
             let rel_json = rentry["file"]
                 .as_str()
                 .ok_or_else(|| format!("first-person: rig {rig_id} missing file"))?;
@@ -989,6 +1053,22 @@ impl Prepared {
             let vert_bytes = budget.read(&content.textures, &format!("{stem}.bin"), 16 << 20)?;
             let idx_bytes = budget.read(&content.textures, &format!("{stem}_index.bin"), 8 << 20)?;
             budget.rig(&rig_doc)?;
+            if let Some(seats) = seats {
+                let keys = rentry["textures"].as_object()
+                    .filter(|keys| keys.len() <= MAX_PARTS_PER_RIG * 3)
+                    .ok_or("first-person: invalid cockpit textures")?;
+                let mut textures = HashMap::new();
+                for (name, key) in keys {
+                    let rel = key.as_str().and_then(|k| manifest["textures"].get(k))
+                        .and_then(Value::as_str).ok_or("first-person: missing cockpit texture")?;
+                    let id = budget.cockpit_texture(&mut content.textures, rel)?;
+                    textures.insert(name.to_ascii_lowercase(), id);
+                }
+                let mut parts = parse_parts(&rig_doc, &vert_bytes, &idx_bytes, &textures, &[])?;
+                budget.bind_reflections(&mut content.textures, &manifest, &mut parts)?;
+                cockpits.bind(seats, parts);
+                continue;
+            }
             let bank_name = rentry["bank"].as_str().ok_or("first-person: rig missing bank")?.to_ascii_lowercase();
             let bank_index = bank_names
                 .iter()
@@ -1002,6 +1082,7 @@ impl Prepared {
                 banks[bank_index].camera_offset,
                 &bank_name,
             )?;
+            budget.bind_reflections(&mut content.textures, &manifest, &mut rig.parts)?;
             bind_tracks(&mut rig.bones, &banks[bank_index].clips);
             rig_names.push(rig_id.to_ascii_lowercase());
             rigs.push(rig);
@@ -1043,7 +1124,14 @@ impl Prepared {
                 &bank_names,
             );
             let soldier = matches!(class.record.get("base").and_then(Source::as_str), Some("soldier" | "walkerdroid"));
-            if let Some(binding) = seen_from_behind_unless_bound(found, &key, soldier, &manifest["thirdPersonOnly"])? {
+            if let Some(mut binding) = seen_from_behind_unless_bound(found, &key, soldier, &manifest["thirdPersonOnly"])? {
+                if let Some(source) = content.looks.class(&side, &cname)
+                    .and_then(|look| look.def.get("FirstPerson")).and_then(Source::as_str)
+                {
+                    if let Some(rig) = arm_look(source, &bank_names[binding.bank], rigs_obj, &rig_names) {
+                        binding.rig = rig;
+                    }
+                }
                 classes[reg_id as usize] = Some(binding);
             }
         }
@@ -1173,6 +1261,7 @@ impl Prepared {
         );
 
         Ok(Self {
+            cockpits,
             anims,
             banks,
             rigs,
@@ -1255,6 +1344,7 @@ impl Prepared {
         };
 
         Ok(Views {
+            cockpits: self.cockpits.admit(bridge, textures).await?,
             anims: self.anims,
             banks: self.banks,
             rigs,
@@ -1310,6 +1400,7 @@ fn resolve_view_program_key(material: &Material, skinned: bool) -> Result<(Strin
         far: material.far,
         texture: material.texture,
         bump: None,
+        detail: None,
         extended: material.extended.clone(),
         record: material.record.clone(),
     };
@@ -1365,6 +1456,7 @@ fn register_view_part(
     row[draw::REC_FLAGS] = (8
         | if material.double_sided { 2 } else { 0 }
         | if material.cutout { 4 } else { 0 }) as f64;
+    crate::static_scene::model_uv_row(&mut row, &material, textures);
     if use_bump {
         if let Some(id) = material.bump {
             row[draw::REC_BUMP] = (textures[id] + 1) as f64;
@@ -1997,6 +2089,7 @@ use observations::{Pose, Poses};
 
 /// Live 2005 first-person view manager (zero per-frame heap allocations once warm).
 pub struct Views {
+    cockpits: cockpits::Cockpits<(Row, bool)>,
     anims: Vec<f32>,
     banks: Vec<Bank>,
     rigs: Vec<RigGpu>,
@@ -2509,12 +2602,10 @@ impl Views {
         let _ = particles.flash_view(bridge, &mat.elements, &meta.flash_color[..3], opacity);
     }
 
-    /// Submit rigid arm parts and held weapon parts into the VIEW pass instance bank.
+    /// Submit the active cockpit or infantry arms and weapon to the view pass.
     pub fn append(&self, bridge: &mut Bridge) -> (usize, usize) {
-        let Some(binding) = self.active_class else {
-            return (0, 0);
-        };
-        if !self.is_visible() {
+        let cockpit = self.cockpits.current();
+        if cockpit.is_none() && !self.is_visible() {
             return (0, 0);
         }
         // Strip any trailing blended rigid entries from a prior draw of the same frame.
@@ -2529,11 +2620,11 @@ impl Views {
         }
         bridge.r.view.input[view::IN_DRAWS] = existing_draws as f64;
 
-        let rig = &self.rigs[binding.rig];
+        let rig = self.active_class.filter(|_| cockpit.is_none()).map(|b| &self.rigs[b.rig]);
         let mut records = 0usize;
         let mut blended_idx = 0usize;
 
-        let bones = if rig.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.) {
+        let bones = if let Some(rig) = rig.filter(|r| r.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.)) {
             for (i, m) in self.model_mat[..rig.bones.len()].iter().enumerate() {
                 bridge.r.core.bones[i * 16..(i + 1) * 16].copy_from_slice(&m.elements.map(|x| x as f32));
             }
@@ -2565,6 +2656,13 @@ impl Views {
             }
         };
 
+        if let Some(parts) = cockpit {
+            for (i, (row, blend)) in parts.iter().enumerate() {
+                push_part(row, *blend, &self.cockpits.world.elements, i);
+            }
+            return (records, 0);
+        }
+        let Some(rig) = rig else { return (0, 0) };
         for (pi, part) in rig.parts.iter().enumerate() {
             if part.bone < self.world_mat.len() {
                 let world = if part.row[draw::REC_BONES] != 0. { &self.root_world } else { &self.world_mat[part.bone] };
@@ -2691,6 +2789,58 @@ mod tests {
             r.clock.shown = 11.;
             view.frame(&r, None, &camera, 0., 1./hz);
             assert_eq!(view.poses.bracket(11.).unwrap().0.tick, 13.);
+        }
+    }
+
+    #[test]
+    fn takeoff_keeps_the_hand_and_firing_point_relative_to_the_drawn_eye() {
+        for hz in [30., 60., 120.] {
+            let mut view = fixture::admitted();
+            let mut receiver = Receiver::new(json!({}));
+            receiver.own = super::super::receiver::Own {
+                id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+            };
+            receiver.own_fact[r::WEAPON] = 5.;
+            view.observe(&receiver);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::COMBAT as f64;
+            row[r::SCHEMA] = 8.;
+            row[r::ID] = 17.;
+            row[r::GENERATION] = 1.;
+            row[r::TICK] = 40.;
+            receiver.publications.push(&row, br#"{"kind":"shot","ownerId":6,"ownerGeneration":3,"weaponId":5}"#);
+            receiver.own.tick = 41.;
+            receiver.clock.shown = 41.;
+            let mut camera = crate::scene::MapCamera::new([0.; 3], [960, 720]).unwrap();
+            let mut turn = Matrix4::default();
+            turn.make_rotation_x(0.3);
+            camera.place_observer([2., 3., 4.], &turn);
+            let mut reference = None;
+            // Recompose the same firing pose with different draw offsets. The
+            // camera, hand and muzzle move together, and the shot never restarts.
+            for lift in [0., -0.181, -0.5275, -0.00038, 0.] {
+                camera.draw_lifted(lift);
+                let mut eye = Matrix4::default();
+                eye.elements.copy_from_slice(&camera.snapshot().values[16..32]);
+                let mut world = eye;
+                world.invert();
+                view.frame(&receiver, None, &world.elements, 0., 1. / hz);
+                let mut hand = Matrix4 { elements: view.hand_world().unwrap() };
+                let mut muzzle = view.fire_point_matrix(5).unwrap();
+                hand.premultiply(&eye);
+                muzzle.premultiply(&eye);
+                let (h, m, flash) = *reference.get_or_insert((hand, muzzle, view.flash_left));
+                for (a, b) in [(hand, h), (muzzle, m)] {
+                    assert!(a.elements.iter().zip(b.elements).all(|(x, y)| (x - y).abs() < 1e-10));
+                }
+                assert!(flash > 0. && view.flash_left == flash);
+                assert_eq!(view.flash_tick, 40.);
+            }
+            for (enabled, zoomed) in [(false, false), (true, true)] {
+                view.enabled = enabled;
+                view.frame_zoomed(&receiver, None, &turn.elements, 0., 1. / hz, zoomed);
+                assert!(view.hand_world().is_none() && view.fire_point_world(5).is_none());
+            }
         }
     }
 
@@ -3297,6 +3447,23 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(weapon_fire_point(&all_sides[0], &all_sides, "proto_blaster", ""), Some([0.1, 0.2, 0.3]));
         assert_eq!(texture_in_side(&all_sides[1], "shared_tex").as_deref(), Some("sides/side_b/textures/shared_tex.png"));
+    }
+
+    #[test]
+    fn arm_looks_require_the_requested_package_and_compatible_loaded_rig() {
+        let manifest = serde_json::json!({
+            "winter-humanfp": {"source": "army\\snow;winter", "bank": "humanfp"},
+            "pilot": {"source": "army\\pod;pilot", "bank": "humanfp", "kind": "cockpit"}
+        });
+        let rigs = manifest.as_object().unwrap();
+        let loaded = ["summer".to_owned(), "winter-humanfp".to_owned(), "pilot".to_owned()];
+        let select = |s| arm_look(s, "humanfp", rigs, &loaded);
+        assert_eq!(select("ARMY/Snow;Winter"), Some(1));
+        assert_eq!(select("other/snow;winter"), None);
+        assert_eq!(select("army/pod;pilot"), None);
+        assert_eq!(select("winter"), None);
+        assert_eq!(arm_look("army/snow;winter", "sbdroidfp", rigs, &loaded), None);
+        assert_eq!(arm_look("army/snow;winter", "humanfp", rigs, &[]), None);
     }
 
     #[test]

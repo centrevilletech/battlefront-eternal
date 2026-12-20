@@ -41,6 +41,16 @@ pub(crate) use refraction::copy_size as refraction_size;
 mod trails;
 #[cfg(all(test, target_os = "linux"))]
 mod gl_tests;
+// Eight solid colors distinguish every cell of a 4 by 2 sheet in the
+// OpenGL and wgpu readbacks. Each cell contains four by four texels.
+#[cfg(test)]
+pub(crate) fn atlas_color(cell: usize) -> [u8; 4] {
+    [(cell & 1) as u8 * 255, ((cell >> 1) & 1) as u8 * 255, ((cell >> 2) & 1) as u8 * 255, 255]
+}
+#[cfg(test)]
+pub(crate) fn atlas_pixels() -> Vec<u8> {
+    (0..128).flat_map(|i| atlas_color(i % 16 / 4 + i / 64 * 4)).collect()
+}
 const CAPACITY: usize = 1024;
 // All particles in a Battlefront II mission may share one material.
 const MISSION_CAPACITY: usize = 4096;
@@ -129,13 +139,20 @@ impl Prepared {
         let mut prepared = Self { recipes: vec![], keys: BTreeMap::new(), effect_batches: vec![], effect_models: vec![], textures, drop_shadow: None };
         prepared.drop_shadow = prepared.textures.get(DROP_SHADOW_TEXTURE).copied().map(|image| prepared.batch(image, false, false, false));
         if let Some((_, effects)) = content.effects.iter().find(|(n, _)| n == "battle") {
-            for d in effects.descriptor["definitions"].as_array().into_iter().flatten() {
+            let mut missing = std::collections::BTreeSet::new();
+            for (index, d) in effects.descriptor["definitions"].as_array().into_iter().flatten().enumerate() {
                 let name = d["geometry"]["texture"].as_str().unwrap_or("");
                 let batch =
                     prepared.textures.get(name).copied().map(|image| {
                         prepared.batch(image, d["gpu"].as_bool().unwrap_or(false), false, d["geometry"]["blend"] == "additive")
                     });
                 prepared.effect_batches.push(batch);
+                if batch.is_none() && !name.is_empty()
+                    && matches!(d["geometry"]["type"].as_str(), Some("particle" | "animated" | "spark" | "billboard" | "trail"))
+                    && missing.insert(name)
+                {
+                    eprintln!("fx: definition {index} has no drawable texture {name:?} in this mission");
+                }
                 // a GEOMETRY particle draws its model, never a quad.
                 let model = (d["geometry"]["type"] == "geometry").then(|| d["geometry"]["model"].as_str()).flatten();
                 prepared.effect_models.push(model.map(str::to_string));
@@ -388,6 +405,7 @@ impl Prepared {
             owner,
             words,
             epochs: vec![0.; 1024],
+            dome_rows: Vec::with_capacity(MISSION_CAPACITY),
         })
     }
 }
@@ -476,7 +494,31 @@ impl Batch {
         self.count += 1;
     }
 }
+/// One position in the frame buffer, before sky translation. Replaying the
+/// same frame for another camera always starts from the local coordinates.
+struct DomeRow {
+    at: usize,
+    local: [f32; 3],
+    follow: [f64; 2],
+}
+
+impl DomeRow {
+    fn position(&self, eye: [f64; 3]) -> [f32; 3] {
+        let [scale, height] = self.follow;
+        let center = [eye[0], scale * eye[1] + (1. - scale) * height, eye[2]];
+        std::array::from_fn(|k| (center[k] + f64::from(self.local[k])) as f32)
+    }
+}
+
+#[test]
+fn a_dome_sprite_tracks_the_eye_at_the_layers_height() {
+    let row = DomeRow { at: 0, local: [3., 2., -7000.], follow: [0.25, 20.] };
+    assert_eq!(row.position([100., 40., 5.]), [103., 27., -6995.]);
+    assert_eq!(row.position([-100., 0., 50.]), [-97., 17., -6950.]);
+}
+
 pub struct Particles {
+    dome_rows: Vec<DomeRow>,
     pub(crate) modern: Option<Box<crate::graphics::particles::Frame>>,
     pub(in crate::online) refraction: Option<refraction::Refraction>,
     // The Enhanced exhaust's heat haze, when the battle's craft have it.
@@ -542,6 +584,7 @@ impl Particles {
             b.count = 0;
         }
         self.model_rows.clear();
+        self.dome_rows.clear();
         // The draws that follow the first person arms start again too.
         bridge.r.view.input[bfe_render::view::IN_DRAWS] = 0.;
         bridge.r.effects.input[render::IN_DRAWS] = 0.;
@@ -678,6 +721,23 @@ impl Particles {
                 x[9] = row[d::LENGTH] as f32;
                 x[10] = row[d::SHAPE] as f32;
             }
+            if let Some(def) = owner.content().definitions.get(definition) {
+                if let Some(follow) = def.geometry.sky_follow {
+                    // The fourth shape component is unused on analytic births.
+                    // The CPU quad's shape (0, 1 or 2) fits below the same flag.
+                    x[if b.analytic { 13 } else { 10 }] += 4.;
+                    // A NoRegisterStep birth is emitter-relative and is turned
+                    // by the GPU. Move its emitter, never the turned offset.
+                    let target = if b.analytic && !def.register_step {
+                        row[d::EFFECT] as usize * 12
+                    } else {
+                        at
+                    };
+                    let data = &bridge.r.effects.data;
+                    let local = [data[target], data[target + 1], data[target + 2]];
+                    self.dome_rows.push(DomeRow { at: target, local, follow });
+                }
+            }
             b.add(&mut self.sequence);
         }
     }
@@ -792,7 +852,10 @@ impl Particles {
     /// fade against the scene's depth, which they turn into metres with the
     /// lens's near and far planes.
     /// The scene's depth goes over whatever the setting: the steam needs it.
-    pub fn project(&self, bridge: &mut Bridge, camera: &[f64], soft: Option<(bool, [i32; 2], u32)>) {
+    pub fn project(&self, bridge: &mut Bridge, camera: &[f64], eye: [f64; 3], soft: Option<(bool, [i32; 2], u32)>) {
+        for row in &self.dome_rows {
+            bridge.r.effects.data[row.at..row.at + 3].copy_from_slice(&row.position(eye));
+        }
         if let Some((on, size, depth)) = soft {
             let (near, far) = (camera[14] / (camera[10] - 1.), camera[14] / (camera[10] + 1.));
             bridge.r.effects.input[render::IN_SOFT..render::IN_SOFT + 6]

@@ -2252,6 +2252,65 @@ fn synthetic_chunk(source: &[u8], constants: &[&[u8]], code: &[u32]) -> Vec<u8> 
 }
 
 #[test]
+fn recorder_uses_the_supplied_file_index_for_each_query() {
+    let entry = synthetic_chunk(
+        b"@probe.lua",
+        &[b"ScriptCB_IsFileExist", b"SIDE\\Skinchanger\\CW.lvl", b"FOUND", b"absent.lvl", b"MISSING",
+          b"ReadDataFile", b"side/army.lvl"],
+        &[
+            5, 1 | (1 << 24) | (1 << 6), 25 | (2 << 15) | (2 << 6), 7 | (2 << 6),
+            5, 1 | (1 << 24) | (3 << 6), 25 | (2 << 15) | (2 << 6), 7 | (4 << 6),
+            // ReadDataFile("side/army.lvl", FOUND, MISSING) makes both answers observable.
+            5 | (5 << 6), 1 | (1 << 24) | (6 << 6), 5 | (2 << 24) | (2 << 6),
+            5 | (3 << 24) | (4 << 6), 25 | (4 << 15) | (1 << 6),
+            27 | (1 << 15),
+        ],
+    );
+    let lvl = build_synthetic_lvl(&[("probe", &entry)]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+    let options = RecorderOptions {
+        present_files: Some(["side/skinchanger/cw.lvl".into()].into()),
+        ..RecorderOptions::default()
+    };
+    let globals = bfe_script::record_globals(&archive, "probe", &["FOUND".into(), "MISSING".into()], options.clone()).unwrap();
+    assert_eq!(globals[0].1, RecordedValue::Number(1.0));
+    assert_eq!(globals[1].1, RecordedValue::Number(0.0));
+    let manifest = record_manifest_with_config(&archive, "probe", options).unwrap();
+    assert_eq!(manifest.calls.len(), 3);
+    assert!(manifest.unresolved_queries.is_empty());
+
+    // The command line used by preparation shares game files across configurations
+    // while the markers in each choice apply to that replay only.
+    let dir = std::env::temp_dir().join(format!("bfe-query-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mission = dir.join("probe.lvl");
+    let index = dir.join("visible.json");
+    let spec = dir.join("replay.json");
+    std::fs::write(&mission, &lvl).unwrap();
+    std::fs::write(&index, r#"["side/skinchanger/cw.lvl"]"#).unwrap();
+    std::fs::write(&spec, serde_json::json!({
+        "missions": [{"id": "yard", "archive": mission, "script": "probe"}],
+        "userScripts": [], "present": ["side/skinchanger/cw.lvl"],
+        "configurations": [{"id":"base"}, {"id":"custom", "present":["absent.lvl"]}]
+    }).to_string()).unwrap();
+    let tool = env!("CARGO_BIN_EXE_bfe-script-tool");
+    let setup = std::process::Command::new(tool).args(["manifest", "--present-files"])
+        .arg(index).arg(mission).arg("probe").output().unwrap();
+    let replay = std::process::Command::new(tool).arg("userscripts").arg(spec).output().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let parse = |out: std::process::Output| {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let setup = parse(setup);
+    let replay = parse(replay);
+    let answers = |call: &serde_json::Value| [call["args"][1].as_f64().unwrap(), call["args"][2].as_f64().unwrap()];
+    assert_eq!(answers(&setup["calls"][2]), [1., 0.]);
+    assert_eq!(answers(&replay["runs"][0]["manifest"]["calls"][0]), [1., 0.]);
+    assert_eq!(answers(&replay["runs"][1]["manifest"]["calls"][0]), [1., 1.]);
+}
+
+#[test]
 fn recorder_preload_scripts_and_answered_queries_work_for_globals_and_manifests() {
     let enc_abx = |op: u32, a: u32, bx: u32| -> u32 { op | (bx << 6) | (a << 24) };
     let enc_abc = |op: u32, a: u32, b: u32, c: u32| -> u32 {

@@ -88,7 +88,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     images: [Option<usize>; TEXTURES],
-    scales: [u32; 8],
+    tiles: [[u32; 4]; 8],
     finish: Finish,
     baked: [u32; 3],
     painted: bool,
@@ -111,7 +111,7 @@ impl Key {
     ) -> Self {
         let mut key = Self {
             images: [None; TEXTURES],
-            scales: [0; 8],
+            tiles: [[0; 4]; 8],
             finish: Finish::default(),
             baked: [0; 3],
             painted: false,
@@ -133,11 +133,8 @@ impl Key {
             key.relight = terrain.relight;
             for (i, &(id, scale)) in terrain.layers.iter().take(8).enumerate() {
                 key.images[i] = Some(id);
-                key.scales[i] = if scale.is_finite() && scale != 0. {
-                    scale.recip().to_bits()
-                } else {
-                    1f32.to_bits()
-                };
+                let scale = if scale.is_finite() && scale > 0. { scale } else { 8. };
+                key.tiles[i] = terrain.projection.tile(i, scale).map(f32::to_bits);
                 key.layers += 1;
             }
         }
@@ -152,7 +149,15 @@ impl Key {
     }
 
     pub fn with_finish(mut self, finish: Finish) -> Self {
-        if self.layers == 0 && !self.sky {
+        if self.layers == 0 && !finish.terrain {
+            self.images[DETAIL] = finish.detail;
+        }
+        if self.sky {
+            // Sky scroll travels with the vertex. Only copy the atlas and detail.
+            self.finish.model_uv = finish.model_uv;
+        } else if self.layers == 0 {
+            // The actor program reuses layer1 for its six-face environment.
+            self.images[1] = finish.environment;
             self.finish = finish;
         }
         self
@@ -180,8 +185,8 @@ impl Key {
     }
 
     // Matches Surface in world.wgsl and the depth program in sun.wgsl.
-    fn parameters(self) -> [f32; 32] {
-        let mut data = [0f32; 32];
+    fn parameters(self) -> [f32; 64] {
+        let mut data = [0f32; 64];
         data[0] = if !self.sky {
             0.
         } else if matches!(self.blend, Blend::Alpha | Blend::Add) {
@@ -190,9 +195,14 @@ impl Key {
             1.
         };
         data[1] = f32::from(self.lighting as u8);
-        data[2] = if self.blend == Blend::Cutout { 0.5 } else { 0. };
+        data[2] = if self.blend == Blend::Cutout || self.finish.blended_cutout { 0.5 } else { 0. };
         data[3] = self.layers as f32;
-        data[4..12].copy_from_slice(&self.scales.map(f32::from_bits));
+        if self.layers == 0 {
+            data[4..7].copy_from_slice(&self.finish.model_uv.map(f32::from_bits));
+        }
+        for (slot, tile) in data[32..].as_chunks_mut::<4>().0.iter_mut().zip(self.tiles) {
+            slot.copy_from_slice(&tile.map(f32::from_bits));
+        }
         data[12..15].copy_from_slice(&self.baked.map(f32::from_bits));
         data[15] = f32::from(self.relight);
         data[16] = f32::from(self.images[DETAIL].is_some());
@@ -207,7 +217,7 @@ impl Key {
         } else {
             f32::from(matches!(self.blend, Blend::Alpha | Blend::Add))
         };
-        self.finish.write(&mut data[24..]);
+        self.finish.write(&mut data[24..32]);
         data
     }
 }
@@ -363,6 +373,23 @@ mod tests {
     }
 
     #[test]
+    fn blended_cutouts_keep_placed_props_distinct_from_plain_additive_props() {
+        use bfe_content_native::loader::{material_swbf2, MaterialKind};
+        let key = |flags, placed| {
+            let material = material_swbf2(serde_json::json!({}), MaterialKind::Unlit, flags, Some(3), None);
+            Key::new(material.texture, (&material).into(), Lighting::Unlit, false, None)
+                .with_finish(Finish::mesh(&material, placed))
+        };
+        let masked = key(0x82, true);
+        let plain = key(0x80, true);
+        assert!(masked != plain);
+        assert_eq!((masked.blend, plain.blend), (Blend::Add, Blend::Add));
+        assert_eq!((masked.parameters()[2], plain.parameters()[2]), (0.5, 0.));
+        assert!(!masked.casts_shadow());
+        assert_eq!(key(0x82, false).parameters()[2], 0.);
+    }
+
+    #[test]
     fn untextured_ground_still_receives_without_casting() {
         use bfe_content_native::loader::{self, MaterialKind};
         let mut surface = loader::Material {
@@ -375,6 +402,7 @@ mod tests {
             far: false,
             texture: None,
             bump: None,
+            detail: None,
             record: serde_json::Value::Null,
         };
         let key = Key::new(None, Blend::Opaque, Lighting::Lit, false, None);
@@ -389,6 +417,7 @@ mod tests {
         let mut terrain = Terrain {
             source: 0,
             reduced: Vec::new(),
+            projection: Default::default(),
             layers: (0..8).map(|i| (i, 8.)).collect(),
             detail: Some(11),
             overview: None,
@@ -403,7 +432,14 @@ mod tests {
         assert_eq!(full.images[DETAIL], Some(11));
         assert_eq!(full.parameters()[3], 8.);
         assert!(!full.casts_shadow());
-        assert_eq!(full.parameters()[11], 0.125);
+        assert_eq!(full.parameters()[60..64], [0., 2., 0.125, 0.]);
+        terrain.projection.axes = vec![3];
+        assert!(full != key(Some(&terrain)));
+        assert_eq!(key(Some(&terrain)).parameters()[32..36], [2., 0., 0.125, 0.]);
+        terrain.projection.axes.clear();
+        terrain.projection.rotations = vec![1.];
+        assert!(full != key(Some(&terrain)));
+        terrain.projection.rotations.clear();
         assert_eq!(full.parameters()[12..19], [0.4, 0.3, 0.2, 1., 1., 1., 0.]);
         terrain.overview = Some(23);
         let distant = key(Some(&terrain)).with_bump(None);

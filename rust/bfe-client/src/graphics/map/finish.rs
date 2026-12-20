@@ -32,7 +32,13 @@ enum Points {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(in crate::graphics) struct Finish {
     specular: [u32; 4],
+    pub(in crate::graphics) environment: Option<usize>,
+    constant_gloss: bool,
     scroll: [u32; 2],
+    pub(in crate::graphics) detail: Option<usize>,
+    pub(in crate::graphics) model_uv: [u32; 3],
+    // A hard edge can coexist with an authored alpha or additive blend.
+    pub(in crate::graphics) blended_cutout: bool,
     points: Points,
     // The loader can admit a height field without a base image or layers.
     pub(in crate::graphics) terrain: bool,
@@ -70,13 +76,32 @@ impl Finish {
 
     pub fn without_specular(&mut self) {
         self.specular = [0; 4];
+        self.environment = None;
+        self.constant_gloss = false;
+    }
+
+    pub fn reflection(mut self, environment: Option<usize>, constant_gloss: bool) -> Self {
+        if self.glossy() {
+            self.environment = environment;
+            self.constant_gloss = constant_gloss;
+        }
+        self
+    }
+
+    pub(super) fn model_images(&mut self, material: &Material, images: &mut super::Images<'_>) -> Result<(), String> {
+        self.detail = material.detail.map(|id| images.get(id)).transpose()?;
+        if let Some(surface) = &material.extended {
+            let environment = material.environment().map(|id| images.get(id)).transpose()?;
+            *self = self.reflection(environment, surface.reflection.constant_gloss());
+        }
+        Ok(())
     }
 
     pub fn actor(mut spec: [f64; 4]) -> Self {
         if !spec[1..].iter().any(|&v| v > 0.) || !spec.iter().all(|&v| (v as f32).is_finite()) {
             return Self::default();
         }
-        spec[0] = spec[0].clamp(10., 100.);
+        spec[0] = spec[0].max(10.);
         Self {
             specular: spec.map(|v| (v as f32).to_bits()),
             ..Self::default()
@@ -90,7 +115,9 @@ impl Finish {
                 Some(surface) => surface.specular,
                 None => authored(material, "specular"),
             };
-            if let Some(spec) = spec {
+            if let Some(mut spec) = spec {
+                // Static world and placed props have a separate GL binder.
+                spec[0] = spec[0].clamp(10., 100.);
                 finish = Self::actor(spec);
             }
         }
@@ -103,6 +130,9 @@ impl Finish {
                 }
             });
         }
+        finish.model_uv = material.model_uv().map(f32::to_bits);
+        // Placed props use the actor program's independent blend and mask flags.
+        finish.blended_cutout = placed && material.cutout && material.blend != Blend::Opaque;
         finish.terrain = material.kind == MaterialKind::Terrain;
         finish.points = if material.flags & 1 == 0 || material.far {
             Points::Disabled
@@ -118,6 +148,20 @@ impl Finish {
         finish
     }
 
+    /// Actors without detail keep scrolling in the CPU pose stream. With
+    /// detail the shader needs the original UV as well, so it does the scroll.
+    pub fn actor_uv(mut self, row: &[f64], detail: Option<usize>) -> Self {
+        use bfe_render::instances as draw;
+        self.detail = detail;
+        if row[draw::REC_DETAIL] != 0. {
+            self.model_uv = std::array::from_fn(|i| (row[draw::REC_MODEL_UV + i] as f32).to_bits());
+        }
+        if row[draw::REC_DETAIL] > 0. {
+            self.scroll = std::array::from_fn(|i| (row[draw::REC_EXTRA + i] as f32).to_bits());
+        }
+        self
+    }
+
     pub fn actor_points(mut self, enabled: bool, baked: bool) -> Self {
         self.points = match (enabled, baked) {
             (false, _) => Points::Disabled,
@@ -131,6 +175,7 @@ impl Finish {
         data[..4].copy_from_slice(&self.specular.map(f32::from_bits));
         data[4..6].copy_from_slice(&self.scroll.map(f32::from_bits));
         data[6] = f32::from(self.points as u8);
+        data[7] = f32::from(self.environment.is_some()) + 2. * f32::from(self.constant_gloss);
     }
 }
 
@@ -139,6 +184,20 @@ mod tests {
     use super::*;
     use bfe_content_native::loader::MaterialKind;
     use serde_json::json;
+
+    #[test]
+    fn actor_reflection_keeps_authored_power_and_gloss_source() {
+        let mut data = [0.; 8];
+        let mut finish = Finish::actor([232., 0.5, 1., 0.]).reflection(Some(17), true);
+        finish.write(&mut data);
+        assert_eq!(data, [232., 0.5, 1., 0., 0., 0., 0., 3.]);
+        assert_eq!(finish.environment, Some(17));
+        finish.without_specular();
+        assert!(finish == Finish::default());
+        Finish::actor([0., 1., 1., 1.]).write(&mut data);
+        assert_eq!(data[0], 10.);
+        assert_eq!(data[7], 0.);
+    }
 
     #[test]
     fn actor_fallback_does_not_apply_authored_highlights_to_glass() {
@@ -152,6 +211,7 @@ mod tests {
             far: false,
             texture: None,
             bump: None,
+            detail: None,
             record: json!({"material":{"specular":[303, 0.5, 0.25, 2]}}),
         };
         let parameters = |surface: &Material, placed| {

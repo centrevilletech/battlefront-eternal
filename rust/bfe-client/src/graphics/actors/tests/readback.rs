@@ -220,6 +220,59 @@ fn invalid_cutout_exposes_the_background_while_a_white_prop_stays_visible() {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn model_uv_samples_authored_cells_and_repeating_detail_in_the_world_pipeline() {
+    use crate::graphics::map::{Finish, Lighting};
+    use bfe_content_native::loader::{material_swbf2, MaterialKind};
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let image = |f: fn(u8) -> [u8; 4]| Image::rgba(4, 4, (0..16).flat_map(f).collect());
+    let panel = image(|i| [i * 16, 120, 0, 255]);
+    let paint = Image::rgba(1, 1, vec![100, 100, 100, 255]);
+    // Non-neutral detail with transparent alpha. Only RGB should modulate.
+    let detail = image(|i| if i == 5 { [255, 0, 0, 0] } else { [0, 0, 255, 0] });
+    let mesh = |texture, uv, record, detail| {
+        let mut mesh = actor_backdrop();
+        mesh.lighting = Lighting::Unlit;
+        mesh.texture = Some(texture);
+        for v in &mut mesh.vertices {
+            v.uv = uv;
+            v.color = [1.; 4];
+        }
+        let material = material_swbf2(record, MaterialKind::Unlit, 0, Some(texture), None).with_detail(detail);
+        mesh.finish = Finish::mesh(&material, false);
+        mesh.finish.detail = detail;
+        mesh
+    };
+    let mut left = mesh(0, [-0.875, 1.125], serde_json::json!({"material":{"atlas":[16,10]}}), None);
+    let mut right = mesh(1, [-0.90625, 1.0625], serde_json::json!({"material":{"detail":"overlay","detailScale":[4,6]}}), Some(2));
+    left.vertices[1].position[0] = 0.;
+    left.vertices[2].position[0] = 0.;
+    left.vertices[0].position = [-6., 0., 0.8];
+    right.vertices[0].position = [0., -6., 0.8];
+    right.vertices[1].position = [6., 0., 0.8];
+    right.vertices[2].position = [0., 6., 0.8];
+    let mut world = World::new(Map {
+        lamps: Default::default(), placements: Default::default(), plants: Default::default(),
+        ocean: Default::default(), traffic: Default::default(), seamed_skies: Vec::new(), water: None,
+        meshes: vec![left, right], textures: vec![panel, paint, detail],
+    });
+    let mut actors = Actors::default();
+    let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+    let mut view = View { values: input(&[])[..frame::LEN].try_into().unwrap() };
+    for (time, frame_id) in [(0., 0), (0.09, 0), (0.1, 1), (0.4, 4), (1.5, 15), (1.6, 0)] {
+        view.values[frame::TIME] = time;
+        pipeline.draw(&device, &queue, resident, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        for (x, expected) in [(16, [16 * frame_id, 120, 0, 255]), (48, [200, 0, 0, 255])] {
+            let at = (32 * SIZE as usize + x) * 4;
+            assert_eq!(&pixels[at..at + 4], &expected, "x={x}, time={time}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn a_textured_actor_moves_with_the_palette_and_can_be_viewed_from_either_side() {
     let (device, queue) = gpu();
     let pipeline = Pipeline::new(&device);
@@ -451,6 +504,64 @@ fn classic_bloom_keeps_smoke_over_stacked_flashes() {
         let [r, g, b, a] = pixels.as_chunks::<4>().0[32 * SIZE as usize + 32];
         assert!(r.abs_diff(expected) <= 1 && g.abs_diff(128) <= 1, "{hdr} {r} {g}");
         assert_eq!([b, a], [0, 255]);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn dome_particles_sample_the_same_rectangular_sheet_on_cpu_and_gpu() {
+    use crate::{graphics::particles::Frame, online::particles::{atlas_color, atlas_pixels, Recipe}};
+    use bfe_render::effects as fx;
+
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut actors = Actors::default();
+    let mut world = World::new(Map {
+        // The foreground covers the inner edge of both quads.
+        meshes: vec![effects::wall([-0.75, 0.75], -0.5, [[0., 1., 0., 1.]; 2])],
+        textures: vec![Image::rgba(16, 8, atlas_pixels())],
+        ..Default::default()
+    });
+    let mut view = View { values: input(&[])[..frame::LEN].try_into().unwrap() };
+    view.values[frame::FADE..frame::FADE + 2].copy_from_slice(&[1., 10.]);
+    let mut tracks = [0.; 64 * 4];
+    tracks[8..12].copy_from_slice(&[0.05, 4., 8., -2.]);
+    let mut sprites = Frame::new(false, &tracks);
+    let mut rows = [0.; fx::INPUT_LEN];
+    rows[fx::IN_OWNERS] = 1.;
+    rows[fx::OWNER_AT + 2] = 1.;
+    rows[fx::IN_DRAWS] = 2.;
+    for (id, offset) in [(0, 12.), (1, 33.)] {
+        sprites.register(id, Recipe { image: 0, analytic: id == 1, bolt: false, additive: false });
+        let at = fx::DRAW_AT + id as usize * fx::DRAW_STRIDE;
+        rows[at..at + 6].copy_from_slice(&[fx::KIND_BATCH as f64, id as f64, 1., 0., offset, 1.]);
+    }
+    world.particles = Some(Box::new(sprites));
+    let mut data = [0.; 12 + 21 + 18];
+    data[3] = 1.;
+    data[7] = 1.;
+    data[9] = 1.;
+    // A CPU quad on the left and an analytic birth on the right. Both
+    // positions lie well past the near scene's clip and fade distances.
+    data[12..23].copy_from_slice(&[-0.5, 0., -6000., 1., 1., 1., 1., 0.25, 0., 0., 4.]);
+    data[33..36].copy_from_slice(&[0.5, 0., -6000.]);
+    data[39..47].copy_from_slice(&[1., 1., 1., 1., 0.25, 0., 0., 4.]);
+    data[48] = 1.;
+    for i in 0..10 {
+        let cell = i % 8;
+        data[29..33].copy_from_slice(&[(cell % 4) as f32 * 0.25, (cell / 4) as f32 * 0.5, 0.25, 0.5]);
+        data[47] = -(i as f32 + 0.5) * 0.05;
+        world.particles.as_mut().unwrap().publish(&rows, &data);
+        let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+        pipeline.draw(&device, &queue, resident, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        for x in [16, 48] {
+            assert_eq!(pixels.as_chunks::<4>().0[32 * SIZE as usize + x], atlas_color(cell), "frame {i}, x {x}");
+        }
+        for x in [22, 42] {
+            assert_eq!(pixels.as_chunks::<4>().0[32 * SIZE as usize + x], [0, 255, 0, 255], "foreground at {x}");
+        }
     }
 }
 
@@ -992,6 +1103,7 @@ fn test_ground(overview: Option<usize>, weight: u8, scale: f32) -> Mesh {
         terrain: Some(Terrain {
             source: 0,
             reduced: Vec::new(),
+            projection: Default::default(),
             layers: vec![(0, scale)],
             detail: None,
             overview,
@@ -1005,6 +1117,51 @@ fn test_ground(overview: Option<usize>, weight: u8, scale: f32) -> Mesh {
         far: false,
         lighting: Lighting::Lit,
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn terrain_paint_uses_each_slots_projection_and_rotation() {
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut view = View { values: input(&[])[..frame::LEN].try_into().unwrap() };
+    view.values[frame::FADE..][..2].copy_from_slice(&[2., 3.]);
+    let sample = |axis, rotation, first, last| {
+        let mut ground = test_ground(None, first, 2.);
+        let terrain = ground.terrain.as_mut().unwrap();
+        terrain.layers = vec![(0, 2.); 8];
+        terrain.projection.axes = vec![0; 8];
+        terrain.projection.axes[7] = axis;
+        terrain.projection.rotations = vec![0.; 8];
+        terrain.projection.rotations[7] = rotation;
+        for v in &mut ground.vertices {
+            v.weights1[3] = last;
+        }
+        let mut world = World::new(Map {
+            meshes: vec![ground],
+            textures: vec![Image::rgba(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255])],
+            ..Default::default()
+        });
+        world.options.terrain_detail = false;
+        let mut actors = Actors::default();
+        let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+        assert!(pipeline.draw(&device, &queue, resident, &view, &target) > 0);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        pixels.as_chunks::<4>().0[32 * SIZE as usize + 48]
+    };
+    // X is near +0.5, Z is -0.5. At a 2 m repeat these are the
+    // centres of the red and green texels on opposite sides of a wrap.
+    let xz = sample(0, 0., 0, 255);
+    let zx = sample(3, 0., 0, 255);
+    let rotated = sample(0, -std::f32::consts::FRAC_PI_2, 0, 255);
+    let mixed = sample(3, 0., 64, 191);
+    let partial = sample(3, 0., 16, 48);
+    assert!(xz[0] > 245 && xz[1] < 10, "{xz:?}");
+    assert_eq!(zx, [0, 255, 0, 255]);
+    assert_eq!(rotated, zx);
+    assert!(mixed[0].abs_diff(64) < 3 && mixed[1].abs_diff(191) < 3, "{mixed:?}");
+    assert!(partial[0].abs_diff(64) < 3 && partial[1].abs_diff(191) < 3, "{partial:?}");
 }
 
 #[test]

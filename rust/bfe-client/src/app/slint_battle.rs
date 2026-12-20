@@ -714,7 +714,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
                 leader_y0: line[1] as f32,
                 leader_x1: line[2] as f32,
                 leader_y1: line[3] as f32,
-                eligible: p.owner == model.team && p.eligible,
+                eligible: p.eligible,
                 selected: model.post.as_deref() == Some(p.name.as_str()),
                 relation,
             }
@@ -986,6 +986,7 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
                 let players: Vec<ListEntry> = names
                     .iter()
                     .map(|name| ListEntry {
+                        label_color: Default::default(),
                         badge: SharedString::default(),
                         cells: ModelRc::new(VecModel::from(vec![SharedString::from(name.as_str())])),
                         disabled: false,

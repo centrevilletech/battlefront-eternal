@@ -392,25 +392,29 @@ fn texture_capabilities(has:impl Fn(&str)->bool,renderer:&str,embedded:bool)->u3
     if bfe_render::texture_format::unpacks_bc7(renderer){capabilities|=64;}
     capabilities
 }
-/// A 2005 near ground's mean colour (0 to 1): each layer picture's mean, by that layer's
-/// weight summed over the ground's vertices (eight weight bytes a vertex, one a layer).
-/// None when there are no weights or a weighted layer's pixels cannot be read.
-fn ground_mean(textures: &bfe_content_native::textures::Library, layers: &[usize], weights: &[u8]) -> Option<[f64; 3]> {
-    let (rows, rest) = weights.as_chunks::<8>();
-    if layers.is_empty() || rows.is_empty() || !rest.is_empty() {
-        return None;
-    }
-    let mut share = [0f64; 8];
-    for row in rows {
-        for (k, w) in row.iter().enumerate() {
-            share[k] += f64::from(*w);
+/// Combine all near palettes into one reference for the far picture.
+/// Identical pictures can share the mean even when their projections differ.
+fn ground_mean<'a>(
+    textures: &bfe_content_native::textures::Library,
+    palettes: impl Iterator<Item = (&'a [usize], &'a [u8])>,
+) -> Option<[f64; 3]> {
+    let mut shares = std::collections::BTreeMap::<usize, usize>::new();
+    for (layers, weights) in palettes {
+        let (rows, []) = weights.as_chunks::<8>() else { return None };
+        let mut share = [0usize; 8];
+        for row in rows {
+            for (k, w) in row.iter().enumerate() {
+                share[k] += usize::from(*w);
+            }
+        }
+        for (&id, weight) in layers.iter().zip(share) {
+            if weight > 0 {
+                *shares.entry(id).or_default() += weight;
+            }
         }
     }
     let (mut sum, mut total) = ([0.; 3], 0.);
-    for (k, &id) in layers.iter().take(8).enumerate() {
-        if share[k] <= 0. {
-            continue;
-        }
+    for (id, weight) in shares {
         let rgba = textures.cpu_pixels(id).ok()?;
         let texels = rgba.as_chunks::<4>().0;
         if texels.is_empty() {
@@ -423,9 +427,9 @@ fn ground_mean(textures: &bfe_content_native::textures::Library, layers: &[usize
             }
         }
         for (s, m) in sum.iter_mut().zip(mean) {
-            *s += share[k] * m / (texels.len() as f64 * 255.);
+            *s += weight as f64 * m / (texels.len() as f64 * 255.);
         }
-        total += share[k];
+        total += weight as f64;
     }
     (total > 0.).then(|| sum.map(|v| v / total))
 }
@@ -990,8 +994,10 @@ impl ModOwn {
         if changes.is_empty() || map.is_empty() {
             return Self::default();
         }
+        let extra_paint = format!("maps/{map}/terrain_weights_");
         Self {
-            ground: changes.file(&format!("maps/{map}/terrain_weights.bin")),
+            ground: changes.file(&format!("maps/{map}/terrain_weights.bin"))
+                || changes.files.range(extra_paint.clone()..).next().is_some_and(|name| name.starts_with(&extra_paint) && name.ends_with(".bin")),
             sky: changes.map_key(&map, "sky"),
             sun: changes.entry(crate::sun_host::FILE, "maps", &map),
             flyers: changes.under(&format!("maps/{map}/sky")),
@@ -1445,7 +1451,7 @@ impl Scene {
             }
             if recover_paint && mesh.material.kind == MaterialKind::Terrain {
                 if let Some(weights) = mesh.geometry.buffers.get_mut(1) {
-                    terrain::restore_aliased_paint(&ids, &mesh.material.record["scales"], weights);
+                    terrain::restore_aliased_paint(&ids, &mesh.material.record, weights);
                 }
             }
             layer_ids.push(ids);
@@ -1656,6 +1662,8 @@ impl Scene {
                 .texture
                 .into_iter()
                 .chain(mesh.material.bump)
+                .chain(mesh.material.detail)
+                .chain(mesh.material.environment())
                 .chain(details[i])
                 .chain(layer_ids[i].iter().copied())
             {
@@ -1674,12 +1682,12 @@ impl Scene {
             let Some(mesh) = crate::static_scene::placed_part(&content, &part.model, part.source) else {
                 continue;
             };
-            if let Some(id) = mesh.material.texture {
+            for id in mesh.material.texture.into_iter().chain(mesh.material.detail).chain(mesh.material.environment()) {
                 used[id] = true;
             }
         }
         for mesh in content.models.iter().filter(|m| m.name.starts_with("sky/")) {
-            if let Some(id) = mesh.material.texture { used[id] = true; }
+            for id in mesh.material.texture.into_iter().chain(mesh.material.detail) { used[id] = true; }
         }
         if live {
             used.fill(true);
@@ -1973,9 +1981,9 @@ impl Scene {
         // A 2005 far ground's target colour: its near ground's layers (Enhanced terrain brings
         // the far picture to it in ext-world.frag).
         let far_ground_mean = if is_swbf2 && content.world.iter().any(|m| m.material.far && m.material.kind == MaterialKind::Terrain) {
-            content.world.iter().zip(&layer_ids)
-                .find(|(m, ids)| m.material.kind == MaterialKind::Terrain && !m.material.far && !ids.is_empty())
-                .and_then(|(m, ids)| ground_mean(&content.textures, ids, m.geometry.buffers.get(1).map_or(&[][..], |w| w.as_slice())))
+            ground_mean(&content.textures, content.world.iter().zip(&layer_ids)
+                .filter(|(m, ids)| m.material.kind == MaterialKind::Terrain && !m.material.far && !ids.is_empty())
+                .map(|(m, ids)| (ids.as_slice(), m.geometry.buffers.get(1).map_or(&[][..], |w| w.as_slice()))))
         } else {
             None
         };
@@ -2005,6 +2013,7 @@ impl Scene {
                         (
                             mesh.material.texture.map_or(empty, |t| textures[t]),
                             mesh.material.texture.map(|t| mirrored[t]).filter(|&m| m != u32::MAX),
+                            mesh.material.detail.map(|id| textures[id]),
                         ),
                         sky_modes[mesh_index],
                         sky_scale,
@@ -2027,6 +2036,17 @@ impl Scene {
                 .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
                 .collect::<Vec<_>>();
             let mut authored = mesh.material.record.clone();
+            // The painted GL program has a spare second-layer sampler.
+            // Use it for the adjacent far material only on empty paint rows.
+            let overview = content.world.get(mesh_index + 1).filter(|far| {
+                mesh.material.kind == MaterialKind::Terrain && !mesh.material.far
+                    && far.material.far && far.name == "far-terrain" && far.material.texture.is_some()
+                    && mesh.geometry.buffers.get(1).is_some_and(|w| w.iter().any(|&v| v != 0))
+            });
+            if let Some(far) = overview {
+                let repeat = far.material.record["lowResScale"].as_f64().filter(|v| *v > 0.).unwrap_or(1.);
+                authored["overviewRepeat"] = serde_json::json!(repeat);
+            }
             if let Some(mean) = far_ground_mean.filter(|_| mesh.material.far && mesh.material.kind == MaterialKind::Terrain) {
                 authored["groundMean"] = serde_json::json!(mean);
             }
@@ -2083,8 +2103,16 @@ impl Scene {
             }
             let mut samplers = [-1; L::SAMPLERS_LENGTH];
             samplers[L::SAMPLERS_EMPTY] = empty as i32;
-            samplers[L::SAMPLERS_LAYER1] = neutral as i32;
-            samplers[L::SAMPLERS_DETAIL] = neutral as i32;
+            samplers[L::SAMPLERS_LAYER1] = if mesh.material.kind == MaterialKind::Terrain {
+                neutral as i32
+            } else {
+                mesh.material.environment().map_or(-1, |id| textures[id] as i32)
+            };
+            samplers[L::SAMPLERS_DETAIL] = if mesh.material.kind == MaterialKind::Terrain {
+                neutral as i32
+            } else {
+                mesh.material.detail.map_or(-1, |id| textures[id] as i32)
+            };
             if let Some(id) = canopy_texture {
                 samplers[L::SAMPLERS_TREE] = id as i32;
             }
@@ -2099,6 +2127,9 @@ impl Scene {
                 if let Some(id) = layer_ids.first() {
                     samplers[L::SAMPLERS_MAP] = textures[*id] as i32;
                     samplers[L::SAMPLERS_LAYER1] = textures[*layer_ids.get(1).unwrap_or(id)] as i32;
+                }
+                if let Some(id) = overview.and_then(|far| far.material.texture) {
+                    samplers[L::SAMPLERS_LAYER1] = textures[id] as i32;
                 }
                 if let Some(id) = details[mesh_index] {
                     samplers[L::SAMPLERS_DETAIL] = textures[id] as i32;
@@ -3421,7 +3452,7 @@ impl Scene {
                 // Online: the predicted own craft or chair stands in for the
                 // replicated one.
                 let own_override = replay.space.as_ref().and_then(|s| s.override_pose.as_ref());
-                fleet.sample(history, receiver.clock.shown, camera, dt.min(8. / 60.), own_override);
+                fleet.sample(history, receiver.clock.shown, camera, dt.min(8. / 60.), own_override, None);
                 if let Some((frame, alpha)) = history.sample(receiver.clock.shown) {
                     piloting = frame.mount.is_some()
                         || own_override.is_some()
@@ -3817,6 +3848,7 @@ impl Scene {
             if use_lamps {
                 self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
             }
+            bridge.actors.cockpit = self.infantry.cockpit_active();
             bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms_scale);
             bridge.actors.append_view_effects(&bridge.r.view.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
         }
@@ -4144,8 +4176,13 @@ impl Scene {
                 let arms = online.cameras.arms_scale;
                 let top = 0.3 / (view.values[5] * arms);
                 let right = 0.3 / (view.values[0] * arms);
-                projection.make_perspective(-right, right, top, -top, 0.3, 10., CoordinateSystem::WebGL);
-                projection.elements[8]=view.values[8];projection.elements[9]=view.values[9];
+                if self.infantry.cockpit_active() {
+                    // Hull windows and wings can extend well beyond the arms' far plane.
+                    projection.elements.copy_from_slice(&view.values[..16]);
+                } else {
+                    projection.make_perspective(-right, right, top, -top, 0.3, 10., CoordinateSystem::WebGL);
+                    projection.elements[8]=view.values[8];projection.elements[9]=view.values[9];
+                }
                 let source=&self.online;self.lamps.instances(&mut self.bridge.r.core,view_records,true,&mut |from,to|source.as_ref().is_none_or(|online|online.lamp_visible(from,to)));
                 if let Some(native)=&mut self.temporal_motion{use bfe_render::motion as M;self.bridge.r.motion.input[M::IN_VIEW_PROJECTION..M::IN_VIEW_PROJECTION+16].copy_from_slice(&projection.elements);let dropped_view_motion = native.view(&self.bridge.r.core,&mut self.bridge.r.motion,view_records);if dropped_view_motion > 0 { self.bridge.r.instances.overflow.note_motion_drop(dropped_view_motion); }}
                 self.bridge.r.core.input[..16].copy_from_slice(&projection.elements);self.bridge.r.frames.plan.facts[f::VIEW_SHOWN]=1.;
@@ -5717,8 +5754,10 @@ mod camera_tests {
         );
         assert_eq!(ModOwn::read(&water, "def3"), ModOwn::default());
         // Its painted ground and its sky entry, each on its own.
-        let ground = record(&["maps/def3/terrain_weights.bin"], &[]);
-        assert_eq!(ModOwn::read(&ground, "def3"), ModOwn { ground: true, ..Default::default() });
+        for path in ["maps/def3/terrain_weights.bin", "maps/def3/terrain_weights_1.bin"] {
+            let ground = record(&[path], &[]);
+            assert_eq!(ModOwn::read(&ground, "def3"), ModOwn { ground: true, ..Default::default() });
+        }
         let sky = record(&["maps/def3/map.json"], &[("maps/def3/map.json", "sky", None)]);
         assert_eq!(ModOwn::read(&sky, "def3"), ModOwn { sky: true, ..Default::default() });
     }

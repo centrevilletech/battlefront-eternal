@@ -127,6 +127,60 @@ class ZeroFp2Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing requested first-person side"):
                 zero_fp2._collect_classes_from_archives(root, {"lost": ["spindle"]})
 
+    # Read these small fixtures into memory so Windows can rewrite and remove them.
+    @mock.patch.object(zero_fp2, "read_archive", Path.read_bytes)
+    def test_vehicle_and_turret_first_person_requests_survive_archive_selection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "side").mkdir()
+            (root / "side/reed.lvl").write_bytes(_ucfb(
+                _make_entc("sled", "flyer", [("FirstPerson", "reed/front;panel"),
+                                             ("FlyerSection", "REAR"), ("FirstPerson", "reed/rear;glass")]),
+                _make_entc("emplacement", "armedbuilding", [("BuildingSection", "TURRET1"),
+                                                            ("FirstPerson", "reed/gun;scope")]),
+            ))
+            rows = zero_fp2._collect_classes_from_archives(root, {"reed": ["sled", "emplacement"]})
+            self.assertEqual(list(zero_fp2._vehicle_views(rows["reed/sled"])),
+                             [("body", "reed/front;panel"), ("rear", "reed/rear;glass")])
+            self.assertEqual(list(zero_fp2._vehicle_views(rows["reed/emplacement"])), [("turret1", "reed/gun;scope")])
+
+    def test_fpm_models_and_textures_can_follow_a_nested_package(self):
+        def pair(key):
+            return _chunk(b"modl", _cstr(key)) + _chunk(b"tex_", _cstr(key))
+
+        data = _ucfb(_chunk(b"lvl_", bytes(8) + pair("nested")), pair("panel"))
+        # Keep both real archive iterators, replacing only the leaf decoders.
+        def model(data, start, end, *args, **kwargs):
+            return zero_fp2.cstr_at(data, start, end), [{}]
+
+        def texture(data, start, end, **kwargs):
+            return zero_fp2.cstr_at(data, start, end), object(), ()
+
+        with mock.patch("zero_model.parse_model", model), mock.patch("zero_texture.decode_texture", texture):
+            models, _, images, _ = zero_fp2._fpm_resources(data)
+        self.assertEqual(set(models), {"nested", "panel"})
+        self.assertEqual(set(images), set(models))
+
+    @mock.patch.object(zero_fp2, "read_archive", Path.read_bytes)
+    def test_cockpit_lookup_keeps_root_models_and_uses_only_an_exact_side_fallback(self):
+        def model(name):
+            return _chunk(b"modl", _chunk(b"NAME", _cstr(name)))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "fpm/reed").mkdir(parents=True)
+            (root / "side").mkdir()
+            side = root / "side/reed.lvl"
+            named = root / "fpm/reed/front.lvl"
+            side.write_bytes(_ucfb(_chunk(b"lvl_", bytes(8) + model("sled")), model("panel")))
+            with mock.patch("zero_addon.side_archive", return_value=side):
+                for body in (_ucfb(), _ucfb(model("other"))):
+                    named.write_bytes(body)
+                    self.assertEqual(zero_fp2._cockpit_source(root, "reed", "reed/front;Panel"), (side, "panel"))
+                    self.assertEqual(zero_fp2._cockpit_source(root, "reed", "reed/front;lost"), (named, "lost"))
+                named.write_bytes(_ucfb(_chunk(b"lvl_", bytes(8) + model("other")), model("panel")))
+                self.assertEqual(zero_fp2._cockpit_source(root, "reed", "reed/front;Panel"), (named, "panel"))
+
     def test_explicit_class_bank_precedes_the_default_rig_policy(self):
         self.assertEqual(zero_fp2._bank_for_class("soldier", "plain", [("FirstPersonAnimationBank", "FlaxSpindle")]), "flaxspindle")
 

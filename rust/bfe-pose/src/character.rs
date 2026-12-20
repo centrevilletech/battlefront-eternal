@@ -15,7 +15,10 @@ pub fn check_joints(count: usize) -> Result<(), String> {
 pub mod stance;
 
 use bfe_content::{actor::Actor, bin_arrays, zero_hash, Value};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use three::{Matrix4, Quaternion, Vector3};
 
 pub fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -211,14 +214,29 @@ impl Rig {
             upper: Vec::new(),
         }
     }
-    fn extend(&mut self, records: &[&Value]) -> Result<(), String> {
+    fn chain(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(i), |&j| self.joints[j].parent)
+    }
+
+    fn extend(&mut self, actor: &Actor, records: &[&Value]) -> Result<(), String> {
+        if self.by_crc.len() != self.mesh_joints {
+            return Err("duplicate character joint CRC".into());
+        }
+        let mut declared = vec![None; self.mesh_joints];
         let mut extra = Vec::new();
         for rig in records {
             let joints = array(rig, "joints");
             check_joints(joints.len())?;
+            let mut seen = HashSet::with_capacity(joints.len());
             for desc in joints {
                 let id = crc(field(desc, "boneCrc"))?;
-                if self.by_crc.contains_key(&id) {
+                if !seen.insert(id) {
+                    return Err(format!("duplicate animation joint {id:08x}"));
+                }
+                if let Some(&i) = self.by_crc.get(&id) {
+                    if i < self.mesh_joints && declared[i].is_none() {
+                        declared[i] = Some(crc(field(desc, "parentCrc"))?);
+                    }
                     continue;
                 }
                 check_joints(self.joints.len() + 1)?;
@@ -251,6 +269,93 @@ impl Rig {
                 );
             }
         }
+        self.sort_joints()?;
+        self.connect_body(actor, &declared)
+    }
+
+    // Keep the original palette and its inverse binds. A named body joint
+    // can skip a bank pivot, or sit under extra mesh helpers. Only reconcile
+    // paths meeting at the same mesh ancestor, never unrelated branches or
+    // socket chains from other rigs in the package.
+    fn connect_body(&mut self, actor: &Actor, declared: &[Option<u32>]) -> Result<(), String> {
+        let mut repairs = Vec::new();
+        for (i, joint) in self.joints[..self.mesh_joints].iter().enumerate() {
+            if !joint.bind_length {
+                continue;
+            }
+            let Some(id) = declared[i].filter(|&p| p != 0 && p != joint.crc) else {
+                continue;
+            };
+            let Some(&parent) = self.by_crc.get(&id) else {
+                return Err(format!("missing animation parent {id:08x}"));
+            };
+            if joint.parent == Some(parent) {
+                continue;
+            }
+            let Some(anchor) = self.chain(parent).find(|&p| p < self.mesh_joints) else {
+                continue;
+            };
+            let ancestor = self.chain(i).skip(1).find(|&p| {
+                p == anchor
+                    || declared[p].is_some()
+                    || self.joints[p].bind_length
+                    || self.joints[p].scale_translation
+            });
+            if ancestor == Some(anchor) {
+                repairs.push((i, parent));
+            }
+        }
+        if repairs.is_empty() {
+            return Ok(());
+        }
+        let mut inserted = [false; MAX_JOINTS];
+        for (i, parent) in repairs {
+            for p in self.chain(parent).take_while(|&p| p >= self.mesh_joints) {
+                inserted[p] = true;
+            }
+            self.joints[i].parent = Some(parent);
+        }
+        self.sort_joints()?;
+        for &i in &self.order {
+            let Some(p) = self.joints[i].parent else { continue };
+            let mut inverse = self.joints[p].inverse;
+            let joint = &mut self.joints[i];
+            if inserted[i] {
+                // Inserted pivots follow the same length and stride rules
+                // as mesh joints. Leave unrelated virtual sockets alone.
+                joint.bind_length = bfe_content::actor::BIND_LENGTH
+                    .iter()
+                    .any(|name| zero_hash::crc(name) == joint.crc);
+                joint.scale_translation = joint.crc == zero_hash::crc("bone_root");
+                let length = joint.bind.rotation.length_sq();
+                if length == 0. || !length.is_finite() {
+                    return Err(format!("invalid bind rotation for joint {:08x}", joint.crc));
+                }
+                joint.bind.rotation.normalize();
+                let mut local = Matrix4::default();
+                local.compose(&joint.bind.position, &joint.bind.rotation, &joint.scale);
+                joint.inverse = *local.invert().multiply(&inverse);
+            } else if i < self.mesh_joints && actor.bones[i].parent != p as f64 {
+                let world = Matrix4 { elements: actor.bones[i].world.elements };
+                let mut local = Matrix4::default();
+                local.multiply_matrices(&inverse, &world);
+                local.decompose(&mut joint.bind.position, &mut joint.bind.rotation, &mut joint.scale);
+                // A sheared local cannot be represented by the pose sampler.
+                // Reject it instead of silently moving the mesh at rest.
+                local.compose(&joint.bind.position, &joint.bind.rotation, &joint.scale);
+                let restored = inverse.invert().multiply(&local);
+                if !restored.elements.iter().zip(world.elements)
+                    .all(|(a, b)| (a - b).abs() <= 1e-5)
+                {
+                    return Err(format!("cannot preserve bind of {}", actor.bones[i].name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sort_joints(&mut self) -> Result<(), String> {
+        self.order.clear();
         // Store one link per child. Visiting each edge once also handles a
         // skeleton whose parents are all listed after their children.
         let mut children = vec![Vec::new(); self.joints.len()];
@@ -273,6 +378,71 @@ impl Rig {
             return Err("cycle in character skeleton".into());
         }
         Ok(())
+    }
+
+    fn bind_layers(&mut self, actor: &Actor) {
+        self.root = self.joint("bone_root");
+        self.thighs = ["bone_l_thigh", "bone_r_thigh"].map(|n| self.joint(n));
+        let mesh = |name| self.joint(name).filter(|&i| i < self.mesh_joints);
+        let head = mesh("bone_head");
+        let socket = actor.attach.as_deref().and_then(|name| self.joint(name));
+        let arms = [
+            mesh("bone_l_hand").or_else(|| mesh("bone_l_upperarm")),
+            mesh("bone_r_hand").or_else(|| mesh("bone_r_upperarm")),
+        ];
+        let targets = [head, arms[0], arms[1], socket.filter(|&i| i < self.mesh_joints)];
+        let pelvis = self.joint("bone_pelvis");
+        let reaches = |i, child| self.chain(child).any(|j| i == j);
+        // Animation-only joints can carry a split, but only when they
+        // actually drive the arms and head. A partial mesh can also have
+        // just a real spine with no named hands or head.
+        let split = |&i: &usize| {
+            self.joints[i].parent.is_some()
+                && Some(i) != self.root
+                && Some(i) != pelvis
+                && (i < self.mesh_joints || targets.iter().any(Option::is_some))
+                && targets.iter().flatten().all(|&t| reaches(i, t))
+                && !self.thighs.iter().flatten().any(|&t| reaches(i, t))
+        };
+        let aim = head.zip(socket).and_then(|(h, s)| {
+            self.chain(h).find(|&i| split(&i) && reaches(i, s))
+        });
+        let torso = self.joint("bone_a_spine").filter(split)
+            .or_else(|| {
+                let upper = targets.into_iter().flatten().next()?;
+                self.chain(upper).find(|&i| {
+                    split(&i) && self.joints[i].parent.is_some_and(|p| {
+                        self.thighs.iter().flatten().any(|&t| reaches(p, t))
+                    })
+                })
+            })
+            .or(aim);
+        let neck = self.joint("bone_neck").filter(|&i| {
+            head.map_or(i < self.mesh_joints, |h| reaches(i, h))
+        });
+        if let Some(pivot) = aim {
+            let on_path = |name| self.joint(name).filter(|&i| split(&i) && reaches(i, pivot));
+            let spine_a = on_path("bone_a_spine");
+            let spine_b = on_path("bone_b_spine");
+            let ribcage = on_path("bone_ribcage");
+            self.spine = if spine_a.is_some() && spine_b.is_some() && ribcage.is_some() {
+                [spine_a, spine_b, ribcage]
+            } else if let (Some(mid), Some(rib)) = (
+                on_path("bone_abdomen").or_else(|| on_path("bone_spine")).or(spine_b), ribcage,
+            ) {
+                [None, Some(mid), Some(rib)]
+            } else {
+                [None, None, aim]
+            };
+        }
+        self.aim = aim;
+        self.head_chain = [neck, head];
+        self.torso = torso;
+        self.upper = vec![false; self.joints.len()];
+        for &i in &self.order {
+            self.upper[i] =
+                Some(i) == torso || self.joints[i].parent.is_some_and(|p| self.upper[p]);
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -528,11 +698,20 @@ impl Character {
             .unwrap_or(1.);
         check_joints(actor.bones.len())?;
         let mut rig = Rig::from_mesh(actor, root_scale);
-        let mut rigs: Vec<_> = array(package, "skeletons")
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|name| side.meta.get("skeletons")?.get(name))
-            .collect();
+        // A package can also contain a reduced skeleton which skips
+        // shoulders and spine joints. Prefer the declared full body rig.
+        let named = ["SkeletonName", "AnimationName"].into_iter().filter_map(prop)
+            .find_map(|name| {
+                [side, common].into_iter().find_map(|archive| {
+                    archive.meta.get("skeletons")?.swbf2_field(name)
+                })
+            });
+        let mut rigs: Vec<_> = named.into_iter().chain(
+            array(package, "skeletons")
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(|name| side.meta.get("skeletons")?.get(name)),
+        ).collect();
         let mut bank_sources = Vec::with_capacity(banks.len());
         // The content loader lists banks in overlay order. A pose chooses the
         // highest-priority matching layer first, including the unit's own sockets.
@@ -553,52 +732,8 @@ impl Character {
             rigs.extend(skeleton);
             bank_sources.push((archive, key.to_owned(), skeleton));
         }
-        rig.extend(&rigs)?;
-        // Aim around the torso shared by the head and the weapon attachment.
-        // A character without both branches simply uses its authored pose.
-        if let (Some(socket), Some(head)) = (
-            actor.attach.as_deref().and_then(|n| rig.joint(n)),
-            rig.joint("bone_head"),
-        ) {
-            let chain = |i: usize| std::iter::successors(Some(i), |&j| rig.joints[j].parent);
-            rig.aim = chain(head)
-                .find(|&i| rig.joints[i].parent.is_some() && chain(socket).any(|j| j == i));
-        }
-        if rig.aim.is_some() {
-            let spine_a = rig.joint("bone_a_spine");
-            let spine_b = rig.joint("bone_b_spine");
-            let ribcage = rig.joint("bone_ribcage");
-            rig.spine = if spine_a.is_some() && spine_b.is_some() && ribcage.is_some() {
-                [spine_a, spine_b, ribcage]
-            } else if let (Some(mid), Some(rib)) =
-                (rig.joint("bone_abdomen").or_else(|| rig.joint("bone_spine")), ribcage)
-            {
-                [None, Some(mid), Some(rib)]
-            } else {
-                [None, None, rig.aim]
-            };
-        }
-        rig.root = rig.joint("bone_root");
-        rig.head_chain = [rig.joint("bone_neck"), rig.joint("bone_head")];
-        rig.thighs = ["bone_l_thigh", "bone_r_thigh"].map(|n| rig.joint(n));
-        rig.torso = rig
-            .joint("bone_a_spine")
-            .or_else(|| {
-                let head = rig.joint("bone_head")?;
-                let thigh = rig.thighs[0]?;
-                let chain = |i| std::iter::successors(Some(i), |&j: &usize| rig.joints[j].parent);
-                chain(head).find(|&i| {
-                    rig.joints[i]
-                        .parent
-                        .is_some_and(|p| chain(thigh).any(|j| j == p))
-                })
-            })
-            .or(rig.aim);
-        rig.upper = vec![false; rig.joints.len()];
-        for &i in &rig.order {
-            rig.upper[i] =
-                Some(i) == rig.torso || rig.joints[i].parent.is_some_and(|p| rig.upper[p]);
-        }
+        rig.extend(actor, &rigs)?;
+        rig.bind_layers(actor);
         let mut result = Self {
             rig,
             clips: Vec::new(),

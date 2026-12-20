@@ -2525,6 +2525,176 @@
       }
     },
     {
+      "key": "effects/sky-flyer-additive-s2-fading",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {
+          "ADDITIVE": ""
+        }
+      },
+      "kind": "World",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define ADDITIVE\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded"
+    },
+    {
+      "key": "effects/sky-flyer-alpha-test-s2-fading",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {
+          "ALPHA_TEST": ""
+        }
+      },
+      "kind": "World",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define ALPHA_TEST\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded"
+    },
+    {
+      "key": "effects/sky-flyer-blended-s2-fading",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {
+          "BLENDED": ""
+        }
+      },
+      "kind": "World",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define BLENDED\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded"
+    },
+    {
+      "key": "effects/sky-flyer-lit-additive-s2-fading",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {
+          "LIT": "",
+          "ADDITIVE": ""
+        }
+      },
+      "kind": "World",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define ADDITIVE\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "normal": 5,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "sunDirection": 3,
+        "sunColor": 3,
+        "ambient": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded"
+    },
+    {
+      "key": "effects/sky-flyer-lit-alpha-test-s2-fading",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {
+          "LIT": "",
+          "ALPHA_TEST": ""
+        }
+      },
+      "kind": "World",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define ALPHA_TEST\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "normal": 5,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "sunDirection": 3,
+        "sunColor": 3,
+        "ambient": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded"
+    },
+    {
       "key": "effects/sky-flyer-lit-blended-s2-fading",
       "material": "effects/sky-flyer",
       "selector": {
@@ -2536,8 +2706,10 @@
         }
       },
       "kind": "World",
-      "vertex": "sky-flyer-lit-blended-s2-fading.vert",
-      "fragment": "sky-flyer-lit-blended-s2-fading.frag",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define BLENDED\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -2570,8 +2742,10 @@
         }
       },
       "kind": "World",
-      "vertex": "sky-flyer-lit-s0-fading.vert",
-      "fragment": "sky-flyer-lit-s0-fading.frag",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -2602,8 +2776,10 @@
         "defines": {}
       },
       "kind": "World",
-      "vertex": "sky-flyer-s0-fading.vert",
-      "fragment": "sky-flyer-s0-fading.frag",
+      "vertex": "sky-flyer.vert",
+      "fragment": "sky-flyer.frag",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -4518,6 +4694,191 @@
       }
     },
     {
+      "key": "effects/sky-flyer-additive-s2-fading-shadow",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": true,
+        "defines": {
+          "ADDITIVE": ""
+        }
+      },
+      "kind": "World",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define ADDITIVE\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded",
+      "shadowOf": {
+        "key": "effects/sky-flyer-additive-s2-fading",
+        "vertexLine": 0,
+        "fragmentLine": 0
+      }
+    },
+    {
+      "key": "effects/sky-flyer-alpha-test-s2-fading-shadow",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": true,
+        "defines": {
+          "ALPHA_TEST": ""
+        }
+      },
+      "kind": "World",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define ALPHA_TEST\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded",
+      "shadowOf": {
+        "key": "effects/sky-flyer-alpha-test-s2-fading",
+        "vertexLine": 0,
+        "fragmentLine": 0
+      }
+    },
+    {
+      "key": "effects/sky-flyer-blended-s2-fading-shadow",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": true,
+        "defines": {
+          "BLENDED": ""
+        }
+      },
+      "kind": "World",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n#define BLENDED\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded",
+      "shadowOf": {
+        "key": "effects/sky-flyer-blended-s2-fading",
+        "vertexLine": 0,
+        "fragmentLine": 0
+      }
+    },
+    {
+      "key": "effects/sky-flyer-lit-additive-s2-fading-shadow",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": true,
+        "defines": {
+          "LIT": "",
+          "ADDITIVE": ""
+        }
+      },
+      "kind": "World",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define ADDITIVE\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "normal": 5,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "sunDirection": 3,
+        "sunColor": 3,
+        "ambient": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded",
+      "shadowOf": {
+        "key": "effects/sky-flyer-lit-additive-s2-fading",
+        "vertexLine": 0,
+        "fragmentLine": 0
+      }
+    },
+    {
+      "key": "effects/sky-flyer-lit-alpha-test-s2-fading-shadow",
+      "material": "effects/sky-flyer",
+      "selector": {
+        "side": 2,
+        "shadows": true,
+        "defines": {
+          "LIT": "",
+          "ALPHA_TEST": ""
+        }
+      },
+      "kind": "World",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define ALPHA_TEST\n",
+      "attributes": {
+        "instanceMatrix": 0,
+        "position": 4,
+        "normal": 5,
+        "uv": 6,
+        "look": 7
+      },
+      "uniforms": {
+        "modelMatrix": 16,
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "cameraPosition": 3,
+        "sunDirection": 3,
+        "sunColor": 3,
+        "ambient": 3,
+        "reach": 1,
+        "map": 32,
+        "skyProbe": 35
+      },
+      "source": "expanded",
+      "shadowOf": {
+        "key": "effects/sky-flyer-lit-alpha-test-s2-fading",
+        "vertexLine": 0,
+        "fragmentLine": 0
+      }
+    },
+    {
       "key": "effects/sky-flyer-lit-blended-s2-fading-shadow",
       "material": "effects/sky-flyer",
       "selector": {
@@ -4529,6 +4890,8 @@
         }
       },
       "kind": "World",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n#define BLENDED\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -4551,8 +4914,8 @@
       "source": "expanded",
       "shadowOf": {
         "key": "effects/sky-flyer-lit-blended-s2-fading",
-        "vertexLine": 30,
-        "fragmentLine": 38
+        "vertexLine": 0,
+        "fragmentLine": 0
       }
     },
     {
@@ -4566,6 +4929,8 @@
         }
       },
       "kind": "World",
+      "vertexPrefix": "#version 300 es\n#define LIT\n",
+      "fragmentPrefix": "#version 300 es\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -4588,8 +4953,8 @@
       "source": "expanded",
       "shadowOf": {
         "key": "effects/sky-flyer-lit-s0-fading",
-        "vertexLine": 28,
-        "fragmentLine": 36
+        "vertexLine": 0,
+        "fragmentLine": 0
       }
     },
     {
@@ -4601,6 +4966,8 @@
         "defines": {}
       },
       "kind": "World",
+      "vertexPrefix": "#version 300 es\n",
+      "fragmentPrefix": "#version 300 es\n",
       "attributes": {
         "instanceMatrix": 0,
         "position": 4,
@@ -4619,8 +4986,8 @@
       "source": "expanded",
       "shadowOf": {
         "key": "effects/sky-flyer-s0-fading",
-        "vertexLine": 27,
-        "fragmentLine": 35
+        "vertexLine": 0,
+        "fragmentLine": 0
       }
     },
     {
@@ -5248,7 +5615,10 @@
       "uniforms": {
         "projectionMatrix": 16,
         "modelViewMatrix": 16,
-        "map": 32
+        "map": 32,
+        "time": 1,
+        "detailMap": 32,
+        "bfeModelUv": 3
       },
       "source": "expanded"
     },
@@ -5269,7 +5639,31 @@
         "modelViewMatrix": 16,
         "time": 1,
         "scroll": 2,
-        "map": 32
+        "map": 32,
+        "detailMap": 32,
+        "bfeModelUv": 3
+      },
+      "source": "expanded"
+    },
+    {
+      "key": "effects/sky-animated-s2",
+      "material": "effects/sky",
+      "kind": "Plain",
+      "vertex": "sky-ext.vert",
+      "fragment": "sky-ext.frag",
+      "vertexPrefix": "#version 300 es\nprecision highp float;\n",
+      "fragmentPrefix": "#version 300 es\nprecision highp float;\n",
+      "attributes": {
+        "position": 0,
+        "uv": 2
+      },
+      "uniforms": {
+        "projectionMatrix": 16,
+        "modelViewMatrix": 16,
+        "map": 32,
+        "time": 1,
+        "detailMap": 32,
+        "bfeModelUv": 3
       },
       "source": "expanded"
     }

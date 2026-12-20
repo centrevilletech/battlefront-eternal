@@ -214,6 +214,38 @@ each player's own choice even when playing online. Options that affect scripts,
 hero collision scale, vehicle flight rules or battle rules follow the server
 online so every player shares the exact same simulation.
 
+### Updating Harrisonfog's November Remaster
+
+Let Battlefront II refresh its game data first. Open **Mods → Installed**,
+select the Remaster, and choose **Prepare** if prompted. **Prepare Again**
+also rebuilds it from the saved files. Keep the original Battlefront II
+installation available while the game data refreshes.
+
+For a new installation, the main ZIP includes all three required parts.
+The installer also picks up the optional Umbara ZIP when it recognizes
+its name in the same folder. Keep only the main ZIP there if you want the
+base Remaster. To install both, put the matching downloads together and
+select the main ZIP.
+
+If the manager reports parts from different releases, use **Add a Mod** to
+select the complete main ZIP again. Preparation waits until the main parts
+match, keeping any previously prepared copy intact. The optional Umbara
+installer can have its own version.
+
+The new preparation rebuilds terrain, character equipment, cockpit views
+and sound choices. For multiplayer, update both the host and the players
+and prepare the same parts on each. Use the same downloads or the same
+expanded folder layout on both ends so the installed file lists match.
+On a dedicated server, refresh the
+Battlefront II library first, then run
+`bfeserver mods prepare swbf2-bf2-remaster-harrisonfog --game /path/to/BattlefrontII`.
+Use the folder containing `GameData`. You can omit `--game` if
+`BFE_GAME_DIR` already points there.
+
+The November packages lack the AT-XT cockpit model, so that vehicle
+keeps its existing view. The preparation log lists missing cockpit
+models. The mod's details also list missing skin textures.
+
 ## Supported archive formats
 
 | Format | Support | How it is handled |

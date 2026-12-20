@@ -36,7 +36,6 @@ struct IaModels {
     sp_rows: Rc<VecModel<MenuRowItem>>,
     games: Rc<VecModel<SharedString>>,
     maps: Rc<VecModel<ListEntry>>,
-    maps_shown: RefCell<Vec<Vec<String>>>,
     modes: Rc<VecModel<PickTick>>,
     eras: Rc<VecModel<PickTick>>,
     playlist: Rc<VecModel<ListEntry>>,
@@ -61,7 +60,6 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
         sp_rows: Rc::new(VecModel::default()),
         games: Rc::new(VecModel::default()),
         maps: Rc::new(VecModel::default()),
-        maps_shown: RefCell::new(Vec::new()),
         modes: Rc::new(VecModel::default()),
         eras: Rc::new(VecModel::default()),
         playlist: Rc::new(VecModel::default()),
@@ -335,17 +333,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     ia.set_setup_game_index(games.iter().position(|(family, _)| *family == picker.family).unwrap_or(0) as i32);
 
     let maps = app.ia_maps();
-    let rows: Vec<Vec<String>> = maps
-        .iter()
-        .map(|m| if m.any_playable() { vec![m.name.clone()] } else { vec![m.name.clone(), "NOT YET".to_string()] })
-        .collect();
-    // A mod's maps follow the game's own, together, each with a MOD badge (its mod is named below).
-    let badges: Vec<String> = maps.iter().map(|m| mod_badge(app, m.family, &m.id)).collect();
-    if badges.iter().all(String::is_empty) {
-        sync_cells(&models.maps, &models.maps_shown, rows);
-    } else {
-        sync_badged(&models.maps, &models.maps_shown, rows, &badges);
-    }
+    sync_map_rows(&models.maps, &maps, |m| mod_badge(app, m.family, &m.id));
     ia.set_setup_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
     ia.set_setup_all_maps(picker.all);
     let modes: Vec<PickTick> = picker
@@ -443,19 +431,30 @@ fn mod_badge(app: &ShellApp, family: bfe_family::GameFamily, id: &str) -> String
     if is_mod { "MOD".to_string() } else { String::new() }
 }
 
-/// `sync_cells` with a badge per row (the badge is kept with the cells it was shown with).
-fn sync_badged(model: &VecModel<ListEntry>, shown: &RefCell<Vec<Vec<String>>>, rows: Vec<Vec<String>>, badges: &[String]) {
+/// Both pickers show the same map labels. Preserve unchanged delegates across frames,
+/// including when only the map colour setting changed on another row.
+pub(super) fn sync_map_rows(
+    model: &VecModel<ListEntry>,
+    maps: &[picker::PickMap],
+    badge_for: impl Fn(&picker::PickMap) -> String,
+) {
     use slint::Model;
-    let mut shown = shown.borrow_mut();
-    for (row, (cells, badge)) in rows.iter().zip(badges).enumerate() {
-        let mut key = cells.clone();
-        key.push(format!("\u{1}{badge}"));
-        if shown.get(row) == Some(&key) {
+    for (row, map) in maps.iter().enumerate() {
+        let badge = badge_for(map);
+        let label_color = map.label_color.map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default();
+        let mut cells = vec![SharedString::from(map.name.as_str())];
+        if !map.any_playable() {
+            cells.push("NOT YET".into());
+        }
+        if model.row_data(row).is_some_and(|entry| {
+            entry.badge.as_str() == badge && entry.label_color == label_color && entry.cells.iter().eq(cells.iter().cloned())
+        }) {
             continue;
         }
         let entry = ListEntry {
-            cells: slint::ModelRc::new(VecModel::from(cells.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+            cells: slint::ModelRc::new(VecModel::from(cells)),
             badge: badge.as_str().into(),
+            label_color,
             disabled: false,
         };
         if row < model.row_count() {
@@ -463,16 +462,31 @@ fn sync_badged(model: &VecModel<ListEntry>, shown: &RefCell<Vec<Vec<String>>>, r
         } else {
             model.push(entry);
         }
-        if row < shown.len() {
-            shown[row] = key;
-        } else {
-            shown.push(key);
-        }
     }
-    for row in (rows.len()..model.row_count()).rev() {
+    for row in (maps.len()..model.row_count()).rev() {
         model.remove(row);
     }
-    shown.truncate(rows.len());
+}
+
+#[test]
+fn battle_options_recolour_the_map_model_without_changing_the_badge_or_status() {
+    use slint::Model;
+    let model = VecModel::default();
+    let mut maps = [picker::PickMap {
+        family: bfe_family::GameFamily::Swbf2, id: "zz1".into(), name: "VALLEY".into(),
+        label_color: None, title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(), picture: None,
+    }];
+    for rgb in [[255, 128, 0], [255, 0, 0]] {
+        maps[0].label_color = Some(rgb);
+        sync_map_rows(&model, &maps, |_| "MOD".into());
+        let row = model.row_data(0).unwrap();
+        assert_eq!(row.label_color, slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2]));
+        assert_eq!(row.badge.as_str(), "MOD");
+        assert_eq!(row.cells.row_data(1).unwrap().as_str(), "NOT YET");
+    }
+    maps[0].label_color = None;
+    sync_map_rows(&model, &maps, |_| String::new());
+    assert_eq!(model.row_data(0).unwrap().label_color, slint::Color::default());
 }
 
 /// The settings values as the page shows them (Map Playlist follows the playlist's order).

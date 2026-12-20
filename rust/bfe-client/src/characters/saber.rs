@@ -201,6 +201,7 @@ impl Edge {
             far: false,
             texture: Some(0),
             bump: None,
+            detail: None,
             record: serde_json::json!({}),
         };
         let surface = (&material).into();

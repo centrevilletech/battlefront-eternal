@@ -207,8 +207,9 @@ download), and optionally an `identify` block (below). The entry's own
 - A package's parts say their release (`Version` in a part's description).
   The record keeps each part's release and archive name, and as
   `package_version` the release the given parts say (the chosen download's
-  first, else the one the kept parts say); parts from different releases get
-  a note.
+  first, else the one the kept parts say). When main parts disagree, the
+  manager and server wait for matching parts before preparing the update.
+  Optional add-ons can carry their own versions.
 - Parts installed before stay unless a new part replaces them (an identity
   in common): their `parts/` folders are linked into the new install and the
   whole is laid out again, whatever order the parts arrived in. So a new
@@ -299,8 +300,9 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    with every class the mod's missions ask for is not prepared again;
 4. removes the files it wrote that the library holds byte for byte at the same
    place (the game's own voice-over streams, for example): a battle reads the
-   mod's folder over the library, so the same bytes are read either way. A
-   typical add-on map comes to 50 to 100 MB.
+   mod's folder over the library, so the same bytes are read either way.
+   A changed sound bank or stream keeps both its index and its data, even
+   when only one changed. A typical add-on map comes to 50 to 100 MB.
 
 Each step's products land in a working folder of its own and are moved into
 the mod's folder when the step ends; `.prepare-mod.json` records the finished
@@ -312,6 +314,13 @@ again. Progress is reported per step with the time left from the steps the run
 has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
+
+For Battlefront II, generation 21 rebuilds the stock maps, armies, first-person
+models, shared interface and mission effects. The migration keeps completed
+audio enhancement, movie and reticle steps. Keep the original game available
+during preparation and rebuild installed mods against the refreshed library.
+A server and its players need matching gameplay data, including the selected
+mission's navigation graph and changes to bot behavior.
 
 A 2004 add-on map is prepared the same way by `tools/zero_mod1.py` (the same
 `prepare.py --mod`, with the 2004 game's profile and its prepared library as
@@ -637,10 +646,13 @@ A composed root's record is measured once against the library, over every
 file the mods wrote into it, so a file a mod's root carries as the library
 has it is no change.
 
-The client asks three questions of it: whether a class's look changed (any of
-the properties that look is drawn from), whether a picture changed (a changed
-`<picture>.png`, or a changed texture of that name in an effects file), and
-whether an effect changed (a changed effect of that name in an effects file).
+The client checks the class properties, pictures and effect definitions each
+look uses. In 2005 battles it checks the selected mission's effects file and
+the picture that won the side, common, map and effects lookup. A new mission
+owns only its own entries. An unreadable comparison stays local to its file.
+A changed image also counts for the effects that draw it, including nested
+emitters. Bolts use the shared `lightglow` and blades use the selected
+`lightsabreglow` alongside their own pictures.
 A battle writes one line to its log for each look it left to the mod
 ("Enhanced leaves the mod's own ...").
 
@@ -667,7 +679,7 @@ the frame or the sound better from whatever content the battle has.
 | Sky seam join (`oceanEffects`) | tuned value | a seamed sky dome's picture, mirrored where it wraps | a map whose `sky` the mod changed keeps its dome's own seams |
 | Sun disc aim (`oceanEffects`) | tuned value | the sun's disc, set where the outdoor light comes from | a map whose sun the mod changed (its entry in `common/sky/suns.json`) keeps the disc where its flare settings put it |
 | 2004 sky flyers (`oceanEffects`) | tuned value | the Enhanced flights of the craft in the sky | a map whose sky folder (`maps/<map>/sky/`) the mod changed keeps the game's flights |
-| Terrain shade (`terrainDetail`) | tuned value | far ground layers softened into their own colour 60 to 220 m out, and slope light on ground baked flat | a map whose painted ground (`maps/<map>/terrain_weights.bin`) the mod changed keeps its layers sharp and its baked light |
+| Terrain shade (`terrainDetail`) | tuned value | far ground layers softened into their own colour 60 to 220 m out, and slope light on ground baked flat | a map whose painted ground (`maps/<map>/terrain_weights.bin` or a numbered `terrain_weights_<n>.bin`) the mod changed keeps its layers sharp and its baked light |
 | Steam vents and fountains (`environmentEffects`) | replacement | the steam volumes and fountains | an effect the mod changed plays as the mod has it |
 | 2005 reticles (`reticleEffects`) | replacement | outlines traced from the library's reticle pictures | a picture the mod changed is drawn as the mod has it |
 | Bloom (`bloom`, 2005 Light Bloom) | post effect | the glow around bright parts of the frame | steps aside when the battle's mod brings its own bloom (the one switch: `Scene::set_mod_post`) |
@@ -718,9 +730,9 @@ Mods for either game may ship an optional `bfe-mod-options.json` manifest in
 `rust/bfe-desktop/src/mods/options.rs` also detects standard option layouts
 automatically: sound-bank and voice-over toggles when the mod ships its own
 backup pairs (`sound/common_og.bnk`, `sound/{gal,global,myg}_ogvo.lvl`, or
-`*_remvo.lvl`) or a companion configurator layout alongside those archives
-(never inventing revert toggles for mods that only replace `common.bnk` or
-`global.lvl`), alternate HUD aspect archives (`hud_16x09.lvl`, `hud_16x10.lvl`,
+`*_remvo.lvl`), a companion configurator alongside those archives, or the
+full sound pack (`common.bnk` and `gal`, `global`, `hot`, `myg`, `pol` and
+`tat` level files), alternate HUD aspect archives (`hud_16x09.lvl`, `hud_16x10.lvl`,
 `hud_04x03.lvl`), Shader Patch preset data (`shader patch.yml`, `*.spfx` or
 `shaderpatch/` anywhere in the mod's tree), toggleable `user_script_9.lvl`,
 skin flags discovered statically from `side/skinchanger/*.txt` marker files and
@@ -736,17 +748,21 @@ replacement map so they never overwrite active mod files during preparation.
 During `prepare.py --mod`, `tools/zero_mod_options.py` prepares non-default HUD
 and audio combinations into `prepared/<generation>/<family>/.options/` and
 writes `.prepare-mod-options.json` with exact `preparedOverlay`,
-`omitPrepared`, `restoreStockBanks` and `conditionalOverlays` deltas. Reverting
-a sound bank or voice-over archive to stock leaves the base library file
-un-overlaid and restores its stock Enhanced audio, keeping extra disk usage
-small and making option switches instant.
+`omitPrepared`, `restoreStockBanks` and `conditionalOverlays` deltas.
+**Battle voice-over** keeps the saved key `clone-voice-over`. Its voice
+streams change independently of music and map ambience. Reverting an item
+exposes the previous active layer or the library. Enhanced samples follow
+the chosen bank and Enhanced streams follow their own Classic pair. The
+prepared `librarySegments` list identifies unchanged recordings by comparing
+the encoded bytes, channel layout, frames and rate. Only those lines in a
+replaced stream can reuse library translations or omitted Enhanced files.
 
 In `compose_root_held` (`rust/content/src/mods_overlay.rs`), each layer resolves its
 active options into the overlay cache key (with a digest of what they do, as
 the record defines them, the prepared folder played and the layer's Enhanced
 sound as it is now, none of which its prepared hash covers), omits reverted
-prepared files, restores reverted stock banks (the library's bank, sound
-settings and Enhanced sound, none of the layer's own files of them), layers any matching `preparedOverlay` or `conditionalOverlays`
+prepared files, restores reverted sound banks, layers any matching
+`preparedOverlay` or `conditionalOverlays`
 (whose sound banks and streams count as the layer's own when each bank's
 Enhanced sound is picked), writes active script flag files and emits
 `mod-options.json` at the composed family root: each mod's choices under
@@ -772,28 +788,43 @@ flag files, once for each other choice, once for each set of choices of groups t
 same classes, and once with the mission alone (its own settings are not the scripts'). The step
 writes `skins/<mod id>/rules.json` (per mission script: what the defaults set and what each
 choice changes) and, in `actors/` and `textures/` beside it, every body and picture a look
-names, read from the side archives the scripts read, those of an army's folder first, as the
-game reads them before the army.
+names. The writer resolves each replay in its own archive order, including the named packages
+and add-on sides it reads. Look rules use the side and class together. An optional fifth
+field identifies the exact body or sheet, so two choices can use different assets with the
+same authored name. A successful combination that restores the defaults keeps an empty
+set. The client and server then skip the individual changes for that combination.
+
+File queries during setup use the active game tree. The option flags belong to the
+selected configuration. Each prepared mission keeps its positive setup probes so the
+simulation can repeat those answers without reading the installation.
 
 Each rule says what Battlefront Eternal does with it. A look (`GeometryName`,
 `OverrideTexture`, `OverrideTexture2`, `SkeletonRootScale` of a soldier class) is drawn by the
 client only (`rust/bfe-content-native/src/looks.rs`): the class keeps its prepared body, gun
 tips and clearance in the battle, so the fingerprint and the digests never change. A look's
 `SkeletonRootScale` replaces the one the class was prepared with; a scale must be a finite
-positive number, and any other value is ignored. A play rule (`CollisionRootScale` so far) is
+positive number, and any other value is ignored. A class play rule such as `CollisionRootScale` is
 taken by the battle's admission on the server and every client alike
 (`rust/content/src/mod_rules.rs`), and the battle prints each one it applies. Play is composed
 apart from looks: only the mods a server shares (`serverScope` in `mod-options.json`), with
 their server choices as chosen and every player choice at its default, so a player's own choice
 never removes or blocks a play rule; an unsupported change or another skeleton steps aside the
 look only. Both compositions read the mods in `order` (the server's last), so the later mod wins a class and a player's own
-cosmetic layer never beats the server's mod. The 2005 fingerprint names a play rule only for a
-class the mission loads whose value it changes (`mod-play/<class>/<property>`), so a player
-whose copy composed other choices sits the battle out rather than playing another one, and a
+cosmetic layer never beats the server's mod. The 2005 fingerprint names changes to loaded classes under
+`mod-play/<class>/<property>`. The server also shares the mission-level
+`mod-play/@mission/aivehiclenotifyradius` entry when a user script sets
+`SetAIVehicleNotifyRadius` in `ScriptPostLoad`. The last active assignment
+takes precedence over the mission's initial value. Disabling that script
+restores the value from the remaining scripts or the mission itself. A
 mod with looks only plays the same battle. The admission's record of the files it read leaves
 the options file and the rules out, so a battle without mods, or with looks only, admits as
-before. Low detail models, first person arms and an addon's joint draw nothing different. A
-class with any other change, a skeleton other than its own, or animations that do not bind on
+before. A soldier's accessory can be replaced or cleared independently of its body.
+The body supplies a channel byte per part in its `.skin` file. Only channels 1 and 2
+take overrides. Zero keeps the material fixed. A corrupt file leaves all materials fixed.
+Only older sides missing both the channel file and `actors/skin.version` use sheet ranking.
+A first-person arm change uses an already prepared rig with the requested archive,
+model and animation bank. The original binding stays in place if the rig is missing
+or incompatible. Low detail models are skipped. A class with an unsupported change, a skeleton other than its own, or animations that do not bind on
 the look's body keeps everything as prepared, and the client says so.
 
 The `skins` step reads every mission the mod lists, campaign ones included, sizes the sets of

@@ -318,6 +318,31 @@ struct PilotRun {
     sensor_hull: f64,
 }
 
+/// Aim the V-wing's falling secondary round along the low arc to a fixed
+/// point. The projectile step subtracts gravity before each tick's motion.
+fn bombing_sight(from: [f64; 3], mut target: [f64; 3], speed: f64, gravity: f64) -> Option<[f64; 3]> {
+    let range = distance(from, target);
+    let energy = speed * speed - gravity * (target[1] - from[1]);
+    let drop_term = gravity * range;
+    let discriminant = energy * energy - drop_term * drop_term;
+    if energy <= 0. || discriminant < 0. { return None; }
+    let time = v8math::sqrt(2. * range * range / (energy + v8math::sqrt(discriminant)));
+    target[1] += 0.5 * gravity * time * (time + SPACE_FIXED_DT);
+    Some(target)
+}
+
+#[test]
+fn the_sortie_aims_above_the_sensor_to_account_for_the_falling_round() {
+    let from = [0., 450., 0.];
+    let target = [0., 0., 950.];
+    let sight = bombing_sight(from, target, 225., 49.).unwrap();
+    let time = distance(from, sight) / 225.;
+    let height = sight[1] - 0.5 * 49. * time * (time + SPACE_FIXED_DT);
+    assert!(height.abs() < 1.);
+    assert_eq!(bombing_sight(from, target, 225., 0.), Some(target));
+    assert!(bombing_sight(from, target, 35., 49.).is_none());
+}
+
 /// The pilot walks to the parked Republic V-wing in the lowest craft slot, takes off, attacks the
 /// CIS sensor from a flank, breaks off and returns until it falls, then flies
 /// home and lands on its own deck.
@@ -336,8 +361,14 @@ fn pilot(b: &mut Battle) -> PilotRun {
     let home = b.world.space().unwrap().fighters[id].position;
     let point = b.world.space().unwrap().buildings.iter().find(|a| a.building_index == target).unwrap().center;
     let seat = loop {
-        if let Some(s) = b.world.space_board_seat(&key, id, 0) {
-            break s;
+        // As with the player's use key, a bot that reached the V-wing
+        // first yields its seat while the craft is still on the deck.
+        let at = b.world.space_unit_position(key.reference()).unwrap();
+        if b.world.space_nearest_boardable(at, 1) == Some(id) {
+            if let Some(s) = b.world.space_board_person(&key, id) {
+                assert_eq!(s.seat, 0, "the human takes the V-wing's pilot seat");
+                break s;
+            }
         }
         assert!(b.tick < 1800, "pilot could not reach the parked fighter on foot");
         walk_input(&mut b.world, key.reference(), home);
@@ -355,12 +386,20 @@ fn pilot(b: &mut Battle) -> PilotRun {
     let flank = [point[0] - 290., point[1] + 800., home[2] + 280.];
     let stage = [point[0] - 190., point[1] + 450., point[2] + 950.];
     println!("BOARDED tick={} craft={id} seat={seat:?}", b.tick);
-    let abort = 330.0;
+    let trace = std::env::var_os("BFE_SORTIE_TRACE").is_some();
+    let mut phase_start = b.tick;
+    let mut absorbed = 0.;
+    let bomb = space.profiles[space.fighters[id].profile_index].weapons.iter()
+        .find(|w| w.seat == 0 && w.channel == 1).unwrap();
+    let (speed, gravity) = (bomb.round_speed(), bomb.gravity);
+    // Turn back while the flank still keeps the fighter clear of the
+    // cruiser's box turrets. The sensor is on the near side of the hull.
+    let abort = 750.;
     let (mut phase, mut took_off, mut round_flank, mut spot) = (0, 0, false, None);
-    let (mut life, mut pass_origin) = (starting.clone(), stage);
+    let mut life = starting.clone();
     let (mut own_hull, mut kill_tick, mut award, mut score_before) = (0., None, None, 0);
     while b.tick < 40_000 {
-        if phase == 4 && b.tick.is_multiple_of(12) {
+        if phase == 4 && (b.tick == phase_start || b.tick.is_multiple_of(12)) {
             spot = visible_spot(&mut b.world, id, target);
         }
         let f = &b.world.space().unwrap().fighters[id];
@@ -368,6 +407,7 @@ fn pilot(b: &mut Battle) -> PilotRun {
             return PilotRun { ending: Ending::CraftLost { tick: b.tick, phase }, kill_tick, award, own_hull, sensor_hull: starting.health };
         }
         let energy = b.world.space().unwrap().profiles[f.profile_index].energy_bar;
+        let before = phase;
         let input = match phase {
             0 => {
                 phase = 1;
@@ -398,27 +438,39 @@ fn pilot(b: &mut Battle) -> PilotRun {
                 v
             }
             4 => {
-                if distance(f.position, point) < abort || f.health < 0.65 * f.max_health {
-                    phase = 5;
-                    let d = distance(f.position, point);
-                    pass_origin = std::array::from_fn(|i| point[i] + (f.position[i] - point[i]) * (abort + 180.) / d);
-                }
                 if !life.alive {
                     phase = 6;
+                } else if distance(f.position, point) < abort || f.health < 0.65 * f.max_health {
+                    phase = 5;
                 }
-                aim(f, spot.unwrap_or(point), -1., true)
+                let sight = spot.and_then(|p| bombing_sight(f.position, p, speed, gravity));
+                let mut v = aim(f, sight.unwrap_or(point), -1., phase == 4 && sight.is_some());
+                // The drop changes rapidly as the fighter closes. Track the
+                // sight more tightly than a waypoint, and wait until the nose
+                // settles before committing a six-round clip.
+                v.fire_secondary &= v.stick_x.abs() < 0.04 && v.stick_y.abs() < 0.04;
+                v.stick_x = (4. * v.stick_x).clamp(-1., 1.);
+                v.stick_y = (4. * v.stick_y).clamp(-1., 1.);
+                v
             }
             5 => {
-                if (distance(f.position, point) > abort + 170. || distance(f.position, pass_origin) < 100.)
-                    && f.health > 0.72 * f.max_health
-                {
-                    phase = 4;
-                }
+                // Brake through the turn, then boost out to the staging point.
+                // A damaged ship can recover on the outbound leg to the flank.
                 if !life.alive {
                     phase = 6;
+                } else if distance(f.position, stage) < 110. {
+                    if f.health > 0.72 * f.max_health {
+                        phase = 4;
+                    } else {
+                        round_flank = false;
+                        phase = 3;
+                    }
                 }
-                let mut v = aim(f, pass_origin, 1., false);
-                v.boost = f.energy > 35.;
+                let mut v = aim(f, stage, -1., false);
+                if v.stick_x.abs() < 1. && v.stick_y.abs() < 1. {
+                    v.throttle = 1.;
+                    v.boost = f.energy > 0.2 * energy || f.boosting;
+                }
                 v
             }
             6 => {
@@ -461,6 +513,14 @@ fn pilot(b: &mut Battle) -> PilotRun {
                 input
             }
         };
+        if trace && (before != phase || ((4..=5).contains(&before) && b.tick.is_multiple_of(120))) {
+            let shots: u32 = f.weapons.iter().map(|w| w.shots_fired).sum();
+            let visible = if before == 4 { Some(spot.is_some()) } else { None };
+            println!("PASS tick={} phase={before}->{phase} phase_ticks={} range={:.1} visible={visible:?} speed={:.1} health={:.0} hits={} shots={shots} shield={:.0} absorbed={absorbed:.0} sensor={:.0}",
+                b.tick, b.tick - phase_start, distance(f.position, point), f.airspeed,
+                f.health, b.human_hits.len(), life.cur_shield, life.health);
+        }
+        if before != phase { phase_start = b.tick; }
         if life.alive {
             score_before = b.team_points(1);
         }
@@ -471,7 +531,8 @@ fn pilot(b: &mut Battle) -> PilotRun {
                 SpaceEvent::BuildingDestroyed { building, attacker_unit: Some(o), .. } if building == target && o == seat.owner => {
                     kill_tick = Some(b.tick);
                 }
-                SpaceEvent::BuildingDamaged { building, attacker_unit: Some(o), hull_loss, .. } if building == target && o == seat.owner => {
+                SpaceEvent::BuildingDamaged { building, attacker_unit: Some(o), hull_loss, shield_loss, .. } if building == target && o == seat.owner => {
+                    absorbed += shield_loss;
                     own_hull += hull_loss;
                 }
                 _ => {}
@@ -846,7 +907,7 @@ fn prepared_pilot_sortie_while_its_own_team_flies() {
 }
 
 /// Both teams fly: the scripted route ends either at home or when enemy fire
-/// destroys the craft. A bot never takes the craft the human is heading for.
+/// destroys the craft. The human gets the pilot seat even if a bot boarded first.
 #[test]
 #[ignore = "requires the prepared Space Assault mission"]
 fn prepared_pilot_sortie_while_both_teams_fly() {

@@ -1,5 +1,5 @@
 //! Cold mission names and qualified native object operations for rules.
-use super::events::ObjectHandle;
+use super::events::{FlyerCommand, FlyerTarget, ObjectHandle};
 use crate::gen::{F4ObjectKind, SpawnPost, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,22 @@ pub struct ObjectState {
 }
 
 pub trait ObjectServices {
+    fn set_unit_ai_damage_threshold(&mut self, _key: crate::gen::F3UnitKey, _fraction: f64) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4]) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    /// Space craft use fleet slots, separate from ground vehicle seats.
+    fn pilot_craft(&self, _s: &Store, _who: crate::store::Ref<crate::gen::Character>) -> Option<(u32, u32, bool)> { None }
+    fn craft_class(&self, _slot: u32, _generation: u32) -> Option<&str> { None }
+    fn command_flyer(&mut self, _target: FlyerTarget<'_>, _command: FlyerCommand) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn command_post(&self, _store: &Store, _object: &ObjectHandle) -> Option<crate::store::Ref<crate::gen::Post>> { None }
+    /// A command post outlives its building's individual lives.
+    fn post_building(&self, store: &Store, building: crate::store::Ref<crate::gen::Building>) -> RuleResult<ObjectHandle>;
     fn set_capture_region(&mut self, _store: &mut Store, _object: &ObjectHandle, _name: &str) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
@@ -54,6 +69,8 @@ pub trait ObjectServices {
         self.state(store, object).map(|state| state.alive)
     }
     fn change(&mut self, store: &mut Store, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()>;
+    /// Restore the authored building state without accepting a health value from a script.
+    fn restore_prop(&mut self, store: &mut Store, object: &ObjectHandle) -> RuleResult<()>;
     fn shields(&self, _store: &Store, _object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> { Err(RuleError::NotAvailable) }
     fn text(&self, id: crate::store::StrId) -> RuleResult<&[u16]>;
 }

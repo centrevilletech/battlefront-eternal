@@ -638,10 +638,22 @@ fn sync_detail(
             return;
         };
         let r = &m.record;
+        if let Some(generation) = r.prepared_generation {
+            let label = if r.prepared_stale {
+                "Previous install"
+            } else if !m.prepared_ready {
+                "Needs preparation"
+            } else if !m.missing_parts.is_empty() {
+                "Partial install"
+            } else {
+                "Prepared"
+            };
+            list.push(fact("FILES", format!("{label}, generation {generation}")));
+        }
         if !r.missions.is_empty() {
             list.push(fact("ADDS", super::mods_manager::missions_line(&r.missions)));
         } else if !r.addon_dirs.is_empty() {
-            list.push(fact("ADDS", format!("{} add-on map{}", r.addon_dirs.len(), if r.addon_dirs.len() == 1 { "" } else { "s" })));
+            list.push(fact("ADDS", format!("{} add-on folder{}", r.addon_dirs.len(), if r.addon_dirs.len() == 1 { "" } else { "s" })));
         }
         if !r.replaces.is_empty() {
             list.push(fact("REPLACES", super::mods_manager::replaces_line(&r.replaces)));
@@ -699,7 +711,7 @@ fn sync_detail(
         for p in failures {
             list.push(warn("PROBLEM", p.clone()));
         }
-        if m.needs_prepare() {
+        if m.needs_prepare() && m.release_conflict().is_none() {
             let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."
             } else {
@@ -719,6 +731,9 @@ fn sync_detail(
         }
         if !r.version.is_empty() {
             list.push(fact("VERSION", r.version.clone()));
+        }
+        for part in &r.parts {
+            list.push(fact("PART", super::mods_manager::part_line(part)));
         }
         if let Some(l) = &r.licence {
             list.push(fact("LICENCE OR PERMISSION", l.clone()));

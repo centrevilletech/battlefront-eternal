@@ -610,8 +610,9 @@ impl CombatWorld for JsWorld<'_, '_> {
         let tool = &combat.weapons[weapon as usize];
         let definition = &tool.level(defs.weapons.class(tool.def)).repair;
         let mut done = false;
+        let repairer = self.r;
         self.changing(unit, combat, |w, services| {
-            done = crate::units::f3_props::repair_in(w, target, definition, team, crate::units::f3::required_services!(&mut w.units; services, ()));
+            done = crate::units::f3_props::repair_in(w, target, definition, team, repairer, crate::units::f3::required_services!(&mut w.units; services, ()));
         });
         return done;
     }
@@ -754,6 +755,16 @@ impl CombatWorld for JsWorld<'_, '_> {
 
     fn damage_scale(&mut self, attacker: Attacker) -> Option<f64> {
         super::powers::world::damage_scale_in(self.w, attacker, super::powers::LifeKey::from(&self.key()))
+    }
+
+    fn ai_damage_threshold(&self, attacker: Attacker) -> f64 {
+        let Some((key, fraction)) = self.w.battle.unit_ai_damage_thresholds.get(&self.r.slot) else { return 0. };
+        if *key != self.key() { return 0.; }
+        let ai = match attacker {
+            Attacker::Unit(r) if r == self.r => !self.human,
+            _ => crate::space::attacker_is_ai(self.w, attacker),
+        };
+        if ai { *fraction } else { 0. }
     }
 
     fn battle_family(&self) -> bfe_family::GameFamily {

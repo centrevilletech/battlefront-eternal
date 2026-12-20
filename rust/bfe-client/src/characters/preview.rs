@@ -43,6 +43,7 @@ struct Mesh {
 #[derive(Default)]
 struct Staged {
     mesh: Option<Mesh>,
+    addon: Option<Mesh>,
     drapes: Vec<(usize, Appearance)>,
     held: Vec<(u32, Vec<Appearance>)>,
     /// Joint, emitter, blade, Classic white glow and Enhanced tinted glow.
@@ -163,6 +164,32 @@ fn skin(
 }
 
 impl Mesh {
+    fn admit(
+        bridge: &mut Bridge,
+        textures: &[u32],
+        geometry: &Geometry,
+        materials: &[(bfe_content_native::geometry::Group, Material, Option<usize>)],
+    ) -> Result<Option<Self>, String> {
+        if let Some(mut mesh) = Mesh::new(bridge, geometry)? {
+            for (group, material, _) in materials {
+                let Some(style) = style(material) else { continue };
+                let mut part = Appearance::new(
+                    bridge,
+                    mesh.geometry,
+                    geometry.indices.len(),
+                    style,
+                    false,
+                    &[map(material, textures)],
+                )?;
+                part.first = group.first;
+                part.count = group.count;
+                mesh.parts.push(part);
+            }
+            return Ok(Some(mesh));
+        }
+        Ok(None)
+    }
+
     fn new(bridge: &mut Bridge, geometry: &Geometry) -> Result<Option<Self>, String> {
         let (Some((p, rest)), Some((n, normals)), Some((_, joints)), Some((_, weights))) = (
             values(geometry, "position", Scalar::Float, 3, float),
@@ -225,23 +252,12 @@ impl Preview {
         glow_texture: u32,
         model: &assets::Model,
     ) -> Result<(), String> {
-        let mut staged = Staged::default();
-        if let Some(mut mesh) = Mesh::new(bridge, &model.geometry)? {
-            for (group, material) in &model.materials {
-                let Some(style) = style(material) else { continue };
-                let mut part = Appearance::new(
-                    bridge,
-                    mesh.geometry,
-                    model.geometry.indices.len(),
-                    style,
-                    false,
-                    &[map(material, textures)],
-                )?;
-                part.first = group.first;
-                part.count = group.count;
-                mesh.parts.push(part);
-            }
-            staged.mesh = Some(mesh);
+        let mut staged = Staged {
+            mesh: Mesh::admit(bridge, textures, &model.geometry, &model.materials)?,
+            ..Staged::default()
+        };
+        if let Some(addon) = &model.addon {
+            staged.addon = Mesh::admit(bridge, textures, &addon.geometry, &addon.materials)?;
         }
         for (index, part) in model.parts.iter().enumerate() {
             let Some(style) = style(&part.material) else { continue };
@@ -417,10 +433,18 @@ impl Preview {
         if let Some(mesh) = &mut staged.mesh {
             mesh.pose(bridge, &self.bones[..count]);
         }
+        if let (Some(mesh), Some(addon)) = (&mut staged.addon, &character.addon) {
+            let mut bones = [[0.; 16]; bfe_content_native::animation2::MAX_JOINTS];
+            let palette = &mut bones[..addon.count()];
+            let mut parent = inverse;
+            parent.multiply(&pose.world[addon.joint]);
+            addon.palette(parent, self.player.clip_at(class, shown), shown, palette);
+            mesh.pose(bridge, palette);
+        }
         if changed {
             // Fit the selected idle pose once; breathing and turning keep its size.
             let mut height = FIGURE_HEIGHT;
-            if let Some(mesh) = &staged.mesh {
+            for mesh in staged.mesh.iter().chain(&staged.addon) {
                 for vertex in mesh.posed.chunks_exact(3) {
                     height = height.max(f64::from(vertex[1]));
                 }
@@ -440,7 +464,7 @@ impl Preview {
         stage.elements.copy_from_slice(parent);
         stage.scale(&Vector3::new(self.scale, self.scale, self.scale));
         let mut records = 0;
-        if let Some(mesh) = &staged.mesh {
+        for mesh in staged.mesh.iter().chain(&staged.addon) {
             for part in &mesh.parts {
                 part.simple(
                     bridge,

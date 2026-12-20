@@ -71,7 +71,8 @@ def _segment_length(index, key):
 
 def same_segments(mod_index, base_index, mod_bin, base_bin):
     """The keys of a stream's segments whose bytes and layout the mod left as the library has them."""
-    if not mod_index or not base_index:
+    if not all(isinstance(index, dict) and isinstance(index.get("segments"), dict)
+               for index in (mod_index, base_index)):
         return set()
     layout = ("format", "channels", "substreams", "substreamInterleave")
     if any(mod_index.get(k) != base_index.get(k) for k in layout):
@@ -79,19 +80,66 @@ def same_segments(mod_index, base_index, mod_bin, base_bin):
     same = set()
     try:
         with mod_bin.open("rb") as mod, base_bin.open("rb") as base:
-            for key, entry in (mod_index.get("segments") or {}).items():
-                theirs = (base_index.get("segments") or {}).get(key)
+            for key, entry in mod_index["segments"].items():
+                theirs = base_index["segments"].get(key)
                 if theirs is None or list(entry)[1:] != list(theirs)[1:]:
                     continue
                 at, length = _segment_length(mod_index, key)
                 there, _ = _segment_length(base_index, key)
                 mod.seek(at)
                 base.seek(there)
-                if mod.read(length) == base.read(length):
+                if length <= 0:
+                    continue
+                while length:
+                    count = min(length, 1 << 20)
+                    raw = mod.read(count)
+                    if len(raw) != count or raw != base.read(count):
+                        break
+                    length -= count
+                else:
                     same.add(key)
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, OverflowError):
         return set()
     return same
+
+
+def keep_audio_pairs(root, base, same):
+    """Keep an implicit index/data pair together, including in option overlays.
+
+    Record which lines still match the library so a changed stream can safely
+    share translated or Enhanced recordings. Matching IDs alone are insufficient.
+    """
+    audio = root / "audio"
+    if not audio.is_dir():
+        return
+    for index in audio.glob("*/sound.json"):
+        data = index.with_name("bank.bin")
+        if data.is_file() and (index not in same or data not in same):
+            same.difference_update((index, data))
+    enhanced = (audio / "enhanced").is_dir()
+    for index in (audio / "streams").glob("*.json"):
+        data = index.with_suffix(".bin")
+        if not data.is_file() or (index in same and data in same):
+            continue
+        same.difference_update((index, data))
+        # Only voice packs need the comparison without an Enhanced encode.
+        name = index.stem.lower()
+        if not enhanced and not (name.endswith("_vo") or "_vo_" in name):
+            continue
+        original = base / index.relative_to(root)
+        if not original.is_file():
+            continue
+        source = _read_json(index)
+        shared = same_segments(source, _read_json(original), data, original.with_suffix(".bin"))
+        if shared or (isinstance(source, dict) and "librarySegments" in source):
+            source["librarySegments"] = sorted(shared)
+            temp = index.with_suffix(".json.tmp")
+            temp.write_text(json.dumps(source), encoding="utf-8")
+            replace(temp, index)
+    # File names and processing settings can remain identical after a new encode.
+    for manifest in (audio / "enhanced").glob("*/manifest.json"):
+        if manifest in same and any(p.is_file() and p not in same for p in manifest.parent.rglob("*")):
+            same.remove(manifest)
 
 
 def replaced_streams(public, base):

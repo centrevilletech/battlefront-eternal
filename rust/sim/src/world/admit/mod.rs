@@ -568,14 +568,20 @@ mod bot_settings {
         for (x, class) in [(-40, "unknown"), (-20, "rep_fighter"), (20, "rep_transport")] {
             props["instances"].as_array_mut().unwrap().push(json!({
                 "name":class,"class":"pad","base":"vehiclespawn","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,x,0,0,1],
-                "properties":[["Team","0"],["ControlZone","cp1"],[bfe_content::odf::fnv("ClassRepATK"),class],["SpawnCount","2"]]
+                "properties":[["Team","0"],["ControlZone","cp1"],["ClassRepATK","rep_fighter"],
+                    [bfe_content::odf::fnv("ClassAllATK"),class],["SpawnCount","2"]]
             }));
         }
         files.insert("maps/bay1/props.json", serde_json::to_vec(&props).unwrap());
         let options = Options { enhanced: true, ..bay_options() };
         let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
-        let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
+        let mut battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
             options.family, &options.map, &query).unwrap();
+        // Joined play uses script factions even when direct loading inferred
+        // another era from the package name. No ground pack is required.
+        bfe_content::vehicle_swbf2::attach(&mut battle, &bfe_content::vehicle_swbf2::TeamSetup {
+            factions: [Some("all".into()), Some("imp".into())],
+        }).unwrap();
         let content = bfe_content::content::Content::build(battle).unwrap();
         let client = bfe_content::registry::entity_registry(&content).unwrap();
         let mut w = World::new();

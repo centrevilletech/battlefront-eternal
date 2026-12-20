@@ -35,6 +35,7 @@ class ExtendedMissionListTests(unittest.TestCase):
                     "entries": [
                         [1, 1],
                         ["mapluafile", "qq1%s_%s"],
+                        ["isModLevel", 1], ["red", 255.0], ["green", 0], ["blue", 999],
                         ["era_c", 1],
                         ["era_k", 1],
                         ["mode_con_c", 1],
@@ -54,7 +55,7 @@ class ExtendedMissionListTests(unittest.TestCase):
                 }
             ],
             "mp_missionselect_listbox_contents": [
-                {"mapluafile": "qq1%s_%s", "era_k": 1, "mode_siege_k": 1},
+                {"mapluafile": "qq1%s_%s", "era_k": 1, "mode_siege_k": 1, "blue": 45},
             ],
         }
         rows = zero_mission2.list_missions(tables)
@@ -66,6 +67,11 @@ class ExtendedMissionListTests(unittest.TestCase):
         self.assertEqual(rows[2]["eraName"], "custom.era.k")
         self.assertEqual(rows[2]["modeName"], "custom.mode.siege")
         self.assertTrue(rows[2]["online"])
+        menu = zero_mod2.menu_missions(rows, {"map:qq1", "effects:qq1"}, {})
+        self.assertEqual(menu[2]["mapColor"], {
+            "instant": {"modLevel": True, "rgb": [255, 0, None]},
+            "hosted": {"modLevel": False, "rgb": [None, None, 45]},
+        })
 
     def test_with_extended_tables_adds_v13_modes_and_eras(self):
         base = {
@@ -172,6 +178,20 @@ class InterfaceAddonTests(unittest.TestCase):
                 self.assertEqual(zero_hud2.companion_hud_archive(lvl_pc).name, "hud_16x09.lvl")
             out = root / "out"
             cfg = zero_mod_replace.write_interface_scripts_config(ui, out)
+            self.assertEqual(cfg["defaults"], {})
+            spec = {"options": [
+                {"id": "ai-heroes", "default": "off"},
+                {"id": "hero-voice-over", "default": "off"},
+                {"id": "custom-map-color", "default": "on"},
+                {"id": "award-effects", "default": "on"},
+                {"id": "award-weapons", "default": "off"},
+                {"id": "hud-layout", "default": "16x9"},
+            ]}
+            cfg = zero_mod_replace.write_interface_scripts_config(ui, out, spec)
+            self.assertEqual(cfg["defaults"], {
+                "aiHero": False, "heroVo": False, "customColor": True,
+                "awardEffects": True, "awardWeapons": False,
+            })
             self.assertTrue(cfg["hasNoAwardWeapons"])
             self.assertTrue(cfg["hasTatMusicFix"])
             self.assertEqual(cfg["hudVariants"], ["hud_04x03", "hud_16x09"])

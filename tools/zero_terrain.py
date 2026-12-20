@@ -6,9 +6,8 @@ import struct
 from ucfb import child, children_of, chunks, cstrings, f32s, u32
 from zero_model import TRI_STRIP, triangles
 
-# Per-vertex layer weights are written for this many map layers, one byte
-# each (terrain_weights.bin, in terrain vertex order). No retail map paints
-# with more than six.
+# The eight samplers and eight normalized bytes are per draw. A map can
+# have sixteen LTEX slots, including several projections of the same image.
 WEIGHT_SLOTS = 8
 
 
@@ -28,14 +27,13 @@ def parse_terrain(data, body, end):
     texture, and LUMI a 256x256 brightness map the game uses to darken
     soldiers on the ground.
 
-    Each patch paints with its own one to three layers: its INFO is a count,
+    Each patch paints with its own one to four layers: its INFO is a count,
     then that many LTEX indices in drawing order (then the patch's height
     range). The weights are in the patch's compact VBUF (kind 20770, 16
     bytes): byte 15 is the first layer's weight, byte 11 the second's, and
-    the third gets what is left of 255. The kind-290 colour alpha is only
-    second / (first + second), for drawing two layers at a time. Weights
-    agree where patches meet even when the patches list their layers in a
-    different order, so they come out per vertex for every map layer.
+    the third gets the balance. On a four-layer patch the final kind-130
+    pass overlays the first three. The kind-290 colour alpha is only the
+    two-layer blend. Preserve global slot identity until batching for draw.
 
     FOLG is the editor's painted foliage: a u32 byte count, then one
     nibble per cell of a fixed 16 m grid, with rows running toward -Z,
@@ -60,7 +58,18 @@ def parse_terrain(data, body, end):
     scal = child(data, body, end, b"SCAL")
     if scal is not None:
         scales = list(struct.unpack_from("<%df" % ((scal[1] - scal[0]) // 4), data, scal[0]))
-    scales = [s if s > 0.01 else 8.0 for s in scales[:len(layers)]] or [8.0]
+    layers = layers or ["__terrain__"]
+    slots = max(WEIGHT_SLOTS, len(layers))
+    scales = [s if math.isfinite(s) and s > 0.01 else 8.0 for s in scales[:len(layers)]]
+    scales.extend([8.0] * (len(layers) - len(scales)))
+    axis = child(data, body, end, b"AXIS")
+    rotn = child(data, body, end, b"ROTN")
+    axes = list(data[axis[0]:min(axis[1], axis[0] + len(layers))]) if axis else []
+    rotations = [r for r, in struct.iter_unpack("<f", data[rotn[0]:min(rotn[1], rotn[0] + 4 * len(layers))])] if rotn else []
+    axes.extend([0] * (len(layers) - len(axes)))
+    rotations.extend([0.0] * (len(layers) - len(rotations)))
+    if any(a >= 12 for a in axes) or not all(map(math.isfinite, rotations)):
+        raise ValueError("invalid terrain layer projection")
     detail = None
     dtlx = child(data, body, end, b"DTLX")
     if dtlx is not None:
@@ -85,6 +94,8 @@ def parse_terrain(data, body, end):
     colors = []
     indices = []
     weights = bytearray()
+    spans = []
+    four_edges = {}
     for i, (pb, pe) in enumerate(patches):
         ox = (i % per_row) * span - extent
         oz = (i // per_row) * span - extent + unit
@@ -92,13 +103,20 @@ def parse_terrain(data, body, end):
         compact = None
         strip = common
         vertex_kind = None
-        painted = [0, 1]
+        painted = list(range(min(2, len(layers))))
+        overlays = []
         for t, b, e in chunks(data, pb, pe):
-            if t == b"INFO" and e > b and 1 <= data[b] <= 3 and e - b >= 1 + data[b]:
+            if t == b"INFO":
+                if e <= b or not 1 <= data[b] <= 4 or e - b < 1 + data[b]:
+                    raise ValueError(f"unsupported terrain patch {i} layer list")
                 painted = list(data[b + 1:b + 1 + data[b]])
+                if max(painted) >= len(layers):
+                    raise ValueError(f"terrain patch {i} layer outside LTEX")
             elif t == b"VBUF" and e - b >= 12:
                 count, stride, kind = struct.unpack_from("<III", data, b)
                 vertex_kind = kind
+                if count * stride > e - b - 12:
+                    raise ValueError(f"truncated terrain patch {i} vertex buffer")
                 if kind == 290 and stride >= 28:
                     verts = [
                         (f32s(data, b + 12 + n * stride, 6), data[b + 12 + n * stride + 24:b + 12 + n * stride + 28])
@@ -106,13 +124,24 @@ def parse_terrain(data, body, end):
                     ]
                 elif kind == 20770 and stride >= 16 and compact is None:
                     compact = (b + 12, stride, count)
+                elif kind == 130 and stride >= 16:
+                    overlays.append((b + 12, stride, count))
             elif t == b"IBUF" and vertex_kind == 290:
-                # A trailing kind-130 buffer and its indices are the low LOD.
-                # Indexing the detailed vertices with that strip opens holes.
+                # Extra passes can have their own strip. Only the high-detail
+                # position stream determines geometry and collision.
                 strip = read_ibuf(data, (b, e))
         if not verts:
             continue
         base = len(positions)
+        if slots > WEIGHT_SLOTS:
+            spans.append((base, len(verts), len(indices), sorted(set(painted))))
+        if len(painted) == 4:
+            if len(overlays) != 2 or not compact or compact[2] != len(verts):
+                raise ValueError(f"incomplete four-layer terrain patch {i}")
+            start, stride, count = overlays[-1]
+            # A sparse pass only contains the vertices its strip needs.
+            fourth = {struct.unpack_from("<3f", data, at): data[at + 15]
+                      for at in range(start, start + stride * count, stride)}
         for n, ((x, y, z, nx, ny, nz), (cb, cg, cr, ca)) in enumerate(verts):
             wx, wz = x + ox, z + oz
             positions.append((wx, y, wz))
@@ -125,29 +154,109 @@ def parse_terrain(data, body, end):
                 first, second = data[at + 15], data[at + 11]
             else:
                 first, second = 255 - ca, ca
-            local = [255] if len(painted) == 1 else [255 - second, second] if len(painted) == 2 else [first, second, max(0, 255 - first - second)]
-            vertex = [0] * WEIGHT_SLOTS
+            if len(painted) == 1:
+                local = [255]
+            elif len(painted) == 2:
+                local = [255 - second, second]
+            else:
+                # The compact bytes are absolute weights, including when
+                # there is a fourth layer. Only the last overlay alpha is
+                # absolute. The preceding pass blends into the first two.
+                last = fourth.get((x, y, z), 0) if len(painted) == 4 else 0
+                third = 255 - first - second - last
+                if third < 0:
+                    raise ValueError(f"invalid terrain paint in patch {i}")
+                local = [first, second, third, last]
+            vertex = [0] * slots
             for layer, weight in zip(painted, local):
-                if layer < WEIGHT_SLOTS:
-                    vertex[layer] = min(255, vertex[layer] + weight)
+                vertex[layer] += weight
+            if len(painted) == 4 and (x in (0, span) or z in (0, span)):
+                # Cutters can store the same boundary height a few f32
+                # steps apart. Keep XZ exact and match heights to 0.1 mm.
+                four_edges.setdefault((wx, round(y, 4), wz), []).append((i, len(weights), painted))
             weights.extend(vertex)
         indices.extend(base + v for v in triangles(TRI_STRIP, strip))
     if not positions:
         return None
+    reconcile_four_edges(four_edges, weights, slots)
     return {
         "positions": positions,
         "normals": normals,
         "uvs": uvs,
         "colors": colors,
         "indices": indices,
-        "layers": layers or ["__terrain__"],
+        "layers": layers,
         "scales": scales,
+        "axes": axes,
+        "rotations": rotations,
+        "patches": spans,
         "detail": detail,
         "weights": bytes(weights),
         "lumi": data[lumi[0]:lumi[1]] if lumi and lumi[1] - lumi[0] == grid_size * grid_size else None,
         "grid": {"size": grid_size, "unit": unit, "origin": [-extent, -extent + unit]},
         "foliage": foliage,
     }
+
+
+def reconcile_four_edges(edges, weights, slots):
+    """Changing pass order can shift the rounding of two byte weights.
+    Reuse a source row shared by the most patches, only for coincident
+    edges within that tolerance and only if all palettes can represent it.
+    """
+    for copies in edges.values():
+        if len({patch for patch, _, _ in copies}) < 2:
+            continue
+        rows = [bytes(weights[at:at + slots]) for _, at, _ in copies]
+        if len(set(rows)) == 1 or any(max(col) - min(col) > 2 for col in zip(*rows)):
+            continue
+        common = set.intersection(*(set(ids) for _, _, ids in copies))
+        valid = [row for row in rows if all(i in common or not w for i, w in enumerate(row))]
+        if valid:
+            row = max(valid, key=rows.count)
+            for _, at, _ in copies:
+                weights[at:at + slots] = row
+
+
+def terrain_batches(terrain):
+    """Group whole patches within the sampler budget. The original vertex
+    and index order stays intact for the collision and foliage consumers."""
+    slots = len(terrain["layers"])
+    if slots <= WEIGHT_SLOTS:
+        yield terrain
+        return
+    batches = []
+    spans = terrain["patches"]
+    for i, (first, count, start, ids) in enumerate(spans):
+        end = spans[i + 1][2] if i + 1 < len(spans) else len(terrain["indices"])
+        # First fit is deterministic and most patches reuse the first palette.
+        for palette, patches in batches:
+            if len(palette.union(ids)) <= WEIGHT_SLOTS:
+                break
+        else:
+            palette, patches = set(), []
+            batches.append((palette, patches))
+        palette.update(ids)
+        patches.append((first, count, start, end))
+    points = terrain["positions"]
+    bounds = [fn(p[k] for p in points) for fn in (min, max) for k in (0, 2)]
+    for palette, patches in batches:
+        ids = sorted(palette)
+        batch = {key: [terrain[key][i] for i in ids] for key in ("layers", "scales", "axes", "rotations")}
+        batch.update(detail=terrain["detail"], layerSlots=ids, terrainBounds=bounds, indices=[])
+        attributes = ("positions", "normals", "uvs", "colors")
+        batch.update({key: [] for key in attributes})
+        weights = bytearray()
+        for first, count, start, end in patches:
+            offset = len(batch["positions"]) - first
+            for key in attributes:
+                batch[key].extend(terrain[key][first:first + count])
+            batch["indices"].extend(v + offset for v in terrain["indices"][start:end])
+            packed = bytearray(count * WEIGHT_SLOTS)
+            for local, slot in enumerate(ids):
+                packed[local::WEIGHT_SLOTS] = terrain["weights"][first * slots + slot:(first + count) * slots:slots]
+            weights.extend(packed)
+        batch["weights"] = bytes(weights)
+        yield batch
 
 
 def painted_foliage(data, folg, grid_size, unit):
@@ -224,10 +333,13 @@ def refresh_weights(name):
         if at + 8 + size <= len(data):
             terrain = parse_terrain(data, at + 8, at + 8 + size)
         at = data.find(b"tern", at + 4)
+    if terrain and (terrain["patches"] or "layerSlots" in record):
+        raise SystemExit(f"{name}: re-extract the map to rebuild terrain palettes")
     if terrain is None or len(terrain["weights"]) != record["vertexCount"] * WEIGHT_SLOTS:
         raise SystemExit(f"{name}: terrain doesn't match map.json ({record['vertexCount']} vertices)")
     (out / "terrain_weights.bin").write_bytes(terrain["weights"])
     record["weights"] = "terrain_weights.bin"
+    record.update(axes=terrain["axes"], rotations=terrain["rotations"])
     write_text_lf(out / "map.json", json.dumps(world))
     used = sorted({i for i in range(WEIGHT_SLOTS) if any(terrain["weights"][i::WEIGHT_SLOTS])})
     print(f"{name}: {record['vertexCount']} vertices, layers painted {[terrain['layers'][i] for i in used if i < len(terrain['layers'])]}")

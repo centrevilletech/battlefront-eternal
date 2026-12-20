@@ -732,6 +732,12 @@ impl Sound {
     /// Plays the mission voice-overs of the view the battle's screens read that
     /// have not played yet, for a local world's mission and a server's alike.
     pub fn swbf2_mission_voices(&mut self, view: &crate::local::mission_view::Observation) {
+        if let Some(target) = view.score.target.filter(|n| *n > 0) {
+            let left = view.score.teams.map(|points| f64::from(target.saturating_sub(points)) / f64::from(target));
+            self.swbf2_set_mode_score_progress(left[0], left[1]);
+        } else if let Some(swbf2) = self.runtime.phase.swbf2_mut() {
+            swbf2.director.mode_score_progress = None;
+        }
         let mut heard = std::mem::take(&mut self.voices_heard);
         heard.take(view, |sound, team| {
             let filter = team.and_then(|team| u8::try_from(team).ok()).unwrap_or(0);
@@ -852,7 +858,7 @@ impl Sound {
     // client doesn't know, or one whose class has no sounds, says nothing.
     // Only the local player's own line may be 2D; everyone else's is always
     // placed where it was said.
-    fn chatter(&self, receiver: &Receiver, source: &EventInput) -> Option<[f64; event::STRIDE]> {
+    fn chatter(&mut self, receiver: &Receiver, source: &EventInput) -> Option<[f64; event::STRIDE]> {
         if source.owner_id == 0 || source.property.is_empty() {
             return None;
         }
@@ -878,6 +884,17 @@ impl Sound {
             row[r::CLASS_ID] as usize
         };
         let class = registered(&self.actors, class).filter(|c| *c != usize::MAX)?;
+        if self.runtime.phase.family() == bfe_family::GameFamily::Swbf2 {
+            // The AI journal carries the event in the property field. It
+            // supplies no target attributes, so only unconditional rules match.
+            let event = audio_control::swbf2::zero_hash(&source.property);
+            if self.runtime.phase.swbf2().and_then(|sw| sw.classes.get(class))
+                .is_some_and(|cls| cls.vo_rules.iter().any(|rule| rule.event_hash == event))
+            {
+                self.runtime.phase.play_class_vo_tag(class, event, &[], source.position, !own || source.positional);
+                return None;
+            }
+        }
         let key = super::sound_data::key_hash(&source.property);
         Some(super::sound_events::chatter(class, key, source.position, !own || source.positional))
     }
@@ -1383,6 +1400,15 @@ impl Sound {
             }
         }
         for field in receiver.publications.iter() {
+            if swbf2 && field.row[r::KIND] == k::COMBAT as f64 && matches!(field.row[r::SCHEMA], 3. | 4.)
+            {
+                if let Some((hit, _)) = super::hud_feed::decode_for(
+                    &field.bytes[..field.length], field.row[r::TICK], bfe_family::GameFamily::Swbf2,
+                ) {
+                    self.swbf2_combat_voice(receiver, hit, field.row[r::SCHEMA] == 4.);
+                }
+                continue;
+            }
             // applyWorldSummary publishes post ownership before the audio
             // phase. A newly received first sample is initialization, not a
             // capture; subsequent changes feed the ordinary post sound/VO.
@@ -2269,6 +2295,46 @@ impl Sound {
         self.batches += 1;
     }
 
+    // Both local and remote battles publish the same generation-qualified
+    // feedback. Predicted hits never establish who killed a hero.
+    fn swbf2_combat_voice(&mut self, receiver: &Receiver, hit: super::hud_feed::Feedback, death: bool) {
+        use audio_control::swbf2::{director::HeroVoKind, zero_hash};
+        if hit.attacker.0 == 0 || hit.target.0 == 0 || hit.attacker == hit.target || hit.team <= 0 || hit.attacker_team <= 0 {
+            return;
+        }
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let speaker = if hit.target == own {
+            receiver.own.class
+        } else {
+            let Some(row) = unit(receiver, hit.target.0, hit.target.1) else { return };
+            row[r::CLASS_ID] as usize
+        };
+        let Some(class) = registered(&self.actors, speaker) else { return };
+        if !death {
+            if hit.team == hit.attacker_team {
+                self.runtime.phase.play_class_vo_tag(class, zero_hash("FriendlyFire"), &[], Some(hit.position), true);
+            }
+            return;
+        }
+        if hit.attacker != own || hit.team == hit.attacker_team {
+            return;
+        }
+        let life = (f64::from(hit.target.0), f64::from(hit.target.1));
+        let Some(swbf2) = self.runtime.phase.swbf2_mut() else { return };
+        if swbf2.classes.get(class).is_none_or(|c| c.hero_killer == audio_control::engine::NONE)
+            || self.announced_hero_defeats.contains(&life)
+        {
+            return;
+        }
+        // The defeated hero owns both cues. The killer hears one of them,
+        // even if feedback and the dead-body snapshot arrive separately.
+        if self.announced_hero_defeats.len() == self.announced_hero_defeats.capacity() {
+            self.announced_hero_defeats.remove(0);
+        }
+        self.announced_hero_defeats.push(life);
+        swbf2.director.push_hero_vo(class, HeroVoKind::Killer);
+    }
+
     /// Tracks 2005 hero spawns, defeats, and local-player hero music across
     /// both local Instant Action and online replicated receivers.
     fn sync_swbf2_hero_presence(&mut self, receiver: &Receiver) {
@@ -2281,6 +2347,16 @@ impl Sound {
         let Some(swbf2) = self.runtime.phase.swbf2_mut() else {
             return;
         };
+        // Space uses the sampled flight frame and its first-person cockpit.
+        // Ground seats instead name the occupied hull by id and generation.
+        if receiver.space.is_none() {
+            swbf2.director.own_vehicle_class = receiver.own.mount
+                .filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)
+                .and_then(|(id, generation, _)| unit(receiver, id, generation))
+                .filter(|row| row[r::KIND] == k::VEHICLE as f64 && row[r::DEAD] == 0.)
+                .and_then(|row| registered(&self.actors, row[r::CLASS_ID] as usize))
+                .filter(|&class| class < swbf2.classes.len());
+        }
         let cap = self.hero_lives.len();
         let mut observe = |slot: usize, life: (f64, f64), raw_class: usize, alive: bool| {
             let class_id = self
@@ -4620,6 +4696,12 @@ mod batch_tests {
 
     #[test]
     fn swbf2_hero_presence_drives_spawn_defeat_vo_and_own_hero_music() {
+        for (local, mission) in [(false, true), (true, false), (true, true)] {
+            check_hero_announcements(local, mission);
+        }
+    }
+
+    fn hero_fixture(local: bool, mission: bool, name: &str) -> (Sound, Receiver, std::path::PathBuf) {
         use audio::output::Output;
         use audio_control::engine::Sound as EngineSound;
         use audio_control::runtime::Runtime;
@@ -4665,20 +4747,25 @@ mod batch_tests {
                 next: f64::NEG_INFINITY,
             }],
         };
-        // sound 0 = hero_spawned, sound 1 = hero_defeated
+        // Distinct sound IDs make the killer and ordinary defeat paths observable.
+        let options = serde_json::json!({"mods":{"mod":{"choices":{"hero-voice-over": if local { "on" } else { "off" }}}}});
+        let settings = bfe_content::mod_rules::battle::Presentation::from_json(Some(options.to_string().as_bytes()), None);
+        super::super::sound_data_swbf2::configure_hero_vo(&mut runtime, settings.hero_vo, Some(&bfe_content::Value::Bool(mission)));
         runtime.phase.engine.sounds.push(mk_stream(0));
         runtime.phase.engine.sounds.push(mk_stream(1));
+        runtime.phase.engine.sounds.push(mk_stream(0));
         runtime.phase.classes = vec![[-1.; class::STRIDE]; 2];
         let hero_cls = Swbf2Class {
             hero_spawned: 0,
             hero_defeated: 1,
+            hero_killer: 2,
             soldier_music: 0,
             ..Swbf2Class::default()
         };
         runtime.phase.swbf2_mut().unwrap().classes = vec![Swbf2Class::default(), hero_cls];
         runtime.phase.swbf2_mut().unwrap().finalize_lookups();
 
-        let adpcm_path = std::env::temp_dir().join(format!("bfe_hero_vo_test_{}.adpcm", std::process::id()));
+        let adpcm_path = std::env::temp_dir().join(format!("bfe_hero_vo_test_{name}_{}.adpcm", std::process::id()));
         std::fs::write(&adpcm_path, vec![0u8; 36 * 400]).unwrap();
         let mk_asset = || super::super::stream_assets::Segment {
             file: adpcm_path.clone(),
@@ -4714,7 +4801,7 @@ mod batch_tests {
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
-            sound_names: vec!["hero_spawn".into(), "hero_defeat".into()],
+            sound_names: vec!["hero_spawn".into(), "hero_defeat".into(), "hero_killer".into()],
         };
         let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(
             bfe_sim::collision::CollisionOwner::new(),
@@ -4730,38 +4817,152 @@ mod batch_tests {
         receiver.own.alive = true;
         receiver.own.class = 2; // 1-based -> actor_classes[1] = sound class 1 (hero)
 
+        (sound, receiver, adpcm_path)
+    }
+
+    fn step(sound: &mut Sound, receiver: &mut Receiver) {
         let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
-        let step = |sound: &mut Sound, receiver: &mut Receiver| {
-            sound.advance_test_clock(800);
-            sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100., 100., 100., 100.], false, 0));
-            sound.drain_test_mailbox();
-        };
+        sound.advance_test_clock(800);
+        sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100.; 4], false, 0));
+        receiver.publications.clear();
+        sound.drain_test_mailbox();
+    }
 
-        let vo_active_or_queued = |sound: &Sound, id: usize| -> bool {
-            sound.runtime.phase.streams.has_active_sound(id)
-                || sound
-                    .runtime
-                    .phase
-                    .swbf2()
-                    .unwrap()
-                    .director
-                    .logical_queues[0]
-                    .iter()
-                    .flatten()
-                    .any(|req| req.options.ask.sound == id)
-        };
+    fn vo_active_or_queued(sound: &Sound, id: usize) -> bool {
+        sound.runtime.phase.streams.has_active_sound(id)
+            || sound.runtime.phase.swbf2().unwrap().director.logical_queues[0]
+                .iter()
+                .flatten()
+                .any(|req| req.options.ask.sound == id)
+    }
 
+    #[test]
+    fn swbf2_music_follows_remaining_mission_score_and_clears_for_ticket_modes() {
+        use crate::local::mission_view::{Admission, Observation};
+        let (mut sound, _, path) = hero_fixture(true, true, "score");
+        let score = bfe_sim::battle::script::MissionScore {
+            script_tick: 1, teams: [25, 101], target: Some(100),
+            outcome: None, over: false, game_over: false, finished: false, faulted: false,
+        };
+        let admission = std::sync::Arc::new(Admission { teams: Default::default() });
+        let mut view = Observation::new(admission, score, 4);
+        sound.swbf2_mission_voices(&view);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().director.mode_score_progress, Some([0.75, 0.]));
+        view.score.target = None;
+        sound.swbf2_mission_voices(&view);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().director.mode_score_progress, None);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn swbf2_ground_mount_matches_the_live_vehicle_generation() {
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "mount");
+        receiver.own.class = 1;
+        receiver.own.mount_kind = k::VEHICLE;
+        receiver.own.mount = Some((20, 2, 0));
+        let mut hull = [0.; r::STRIDE];
+        hull[r::KIND] = k::VEHICLE as f64;
+        hull[r::ID] = 20.;
+        hull[r::GENERATION] = 2.;
+        hull[r::CLASS_ID] = 1.;
+        receiver.set_test_row(0, hull);
+        sound.sync_swbf2_hero_presence(&receiver);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_vehicle_class, Some(0));
+        hull[r::GENERATION] = 3.;
+        receiver.set_test_row(0, hull);
+        sound.sync_swbf2_hero_presence(&receiver);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_vehicle_class, None);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn swbf2_friendly_fire_requires_another_attacker_on_the_same_team() {
+        use audio_control::swbf2::{zero_hash, VoRule};
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "friendly");
+        receiver.own.class = 1;
+        sound.runtime.phase.swbf2_mut().unwrap().classes[0].vo_rules =
+            vec![VoRule::new(0, zero_hash("FriendlyFire"), &[])];
+        step(&mut sound, &mut receiver);
+        let mut hit = super::super::hud_feed::Feedback {
+            target: (10, 1), attacker: (10, 1), team: 1, attacker_team: 1, position: [0.; 3], source: None,
+        };
+        sound.swbf2_combat_voice(&receiver, hit, false);
+        hit.attacker = (20, 1);
+        hit.attacker_team = 2;
+        sound.swbf2_combat_voice(&receiver, hit, false);
+        assert!(!vo_active_or_queued(&sound, 0));
+        hit.attacker_team = 1;
+        sound.swbf2_combat_voice(&receiver, hit, false);
+        assert!(vo_active_or_queued(&sound, 0));
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn swbf2_published_chatter_and_credited_hero_kill_use_the_speakers_rules() {
+        use audio_control::swbf2::{zero_hash, VoRule};
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "combat");
+        receiver.own.class = 1;
+        let classes = &mut sound.runtime.phase.swbf2_mut().unwrap().classes;
+        classes[0].vo_rules = vec![VoRule::new(0, zero_hash("AcquiredTarget"), &[])];
+        classes[1].hero_spawned = audio_control::engine::NONE;
+        let mut victim = [0.; r::STRIDE];
+        victim[r::KIND] = k::SOLDIER as f64;
+        victim[r::ID] = 20.;
+        victim[r::GENERATION] = 2.;
+        victim[r::CLASS_ID] = 2.;
+        victim[r::POSITION] = 4.;
+        victim[r::HEALTH] = 100.;
+        receiver.set_test_row(0, victim);
+        step(&mut sound, &mut receiver);
+        assert!(!vo_active_or_queued(&sound, 0));
+
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::COMBAT as f64;
+        row[r::ID] = 1.;
+        row[r::SCHEMA] = 8.;
+        row[r::TICK] = 2.;
+        receiver.publications.push(&row, br#"{"kind":"vo","ownerId":10,"ownerGeneration":1,"position":[1,0,0],"property":"AcquiredTarget"}"#);
+        step(&mut sound, &mut receiver);
+        assert!(vo_active_or_queued(&sound, 0), "class chatter from the AI journal");
+
+        row[r::SCHEMA] = 4.;
+        row[r::ID] = 2.;
+        let mut death = [0u8; 78];
+        for (offset, value) in [(0, 20u32), (4, 20), (8, 2), (12, 10), (16, 1), (44, 2), (48, 1)] {
+            death[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        receiver.publications.push(&row, &death);
+        victim[r::DEAD] = 1.;
+        receiver.set_test_row(0, victim);
+        step(&mut sound, &mut receiver);
+        assert!(!vo_active_or_queued(&sound, 1), "the ordinary defeat cue must not also fire");
+        assert!(vo_active_or_queued(&sound, 2), "credited kill selects the defeated hero's killer cue");
+        receiver.publications.push(&row, &death);
+        step(&mut sound, &mut receiver);
+        let queued = sound.runtime.phase.swbf2().unwrap().director.logical_queues[0]
+            .iter().flatten().filter(|req| req.options.ask.sound == 2).count();
+        assert_eq!(queued + usize::from(sound.runtime.phase.streams.has_active_sound(2)), 1);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn check_hero_announcements(local: bool, mission: bool) {
+        let (mut sound, mut receiver, adpcm_path) = hero_fixture(local, mission, "settings");
+        let audible = local && mission;
         step(&mut sound, &mut receiver);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_hero_class, Some(1));
-        assert!(vo_active_or_queued(&sound, 0), "hero spawn VO must queue on hero spawn");
+        assert_eq!(vo_active_or_queued(&sound, 0), audible, "spawn announcement");
         assert!(!vo_active_or_queued(&sound, 1), "hero defeat VO must not fire while alive");
 
         // Dying clears own_hero_class and queues hero_defeated without cutting off active spawn VO.
         receiver.own.alive = false;
         step(&mut sound, &mut receiver);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_hero_class, None);
-        assert!(vo_active_or_queued(&sound, 0), "active spawn VO must not be cut off");
-        assert!(vo_active_or_queued(&sound, 1), "hero defeat VO must queue on death");
+        assert_eq!(vo_active_or_queued(&sound, 0), audible, "active spawn VO must not be cut off");
+        assert_eq!(vo_active_or_queued(&sound, 1), audible, "defeat announcement");
 
         // Epoch reset clears dedup tables and own hero state.
         receiver.epoch = 2.0;

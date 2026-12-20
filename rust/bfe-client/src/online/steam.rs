@@ -64,11 +64,11 @@ impl Steam {
 
     /// None on a map without steam vents. `at`: where its floats start.
     pub fn new(content: &mut BattleContent, bridge: &mut Bridge, textures: &[u32], gpu: &mut crate::resources::Resources, at: usize) -> Result<Option<Self>, String> {
-        let steam = content.environment_instances.iter().any(|i| is_steam(&i.effect));
+        let steam = content.environment_instances.iter().any(|i| vent(&i.effect).is_some());
         if !steam {
             return Ok(None);
         }
-        let fountains = content.environment_instances.iter().any(|i| i.effect.ends_with("/waterfountain"));
+        let fountains = content.environment_instances.iter().any(|i| is_fountain(&i.effect));
         let shadows = bridge.shadow_cascades() > 0;
         // EnvironmentVolume.noiseTexture: 32 cubed bytes, repeating, linear.
         let noise_source = gpu.source(
@@ -228,10 +228,35 @@ impl Steam {
     }
 }
 
-/// ENHANCED, less the fountains: the vents with an
-/// Enhanced form.
-pub fn is_steam(effect: &str) -> bool {
-    effect.ends_with("/prop_steamgrate") || effect.ends_with("/prop_steampipe")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Vent {
+    Pipe,
+    Grate,
+}
+
+// The 2004 environment library prefixes names, 2005 mission packs don't.
+// Keep the full key for the source and ownership lookups.
+pub(super) fn vent(effect: &str) -> Option<Vent> {
+    match effect.rsplit('/').next()? {
+        "prop_steamgrate" => Some(Vent::Grate),
+        "prop_steampipe" => Some(Vent::Pipe),
+        _ => None,
+    }
+}
+
+pub(super) fn is_fountain(effect: &str) -> bool {
+    effect.rsplit('/').next() == Some("waterfountain")
+}
+
+#[test]
+fn vent_names_accept_either_library_without_suffix_matches() {
+    for prefix in ["", "environment/"] {
+        assert_eq!(vent(&format!("{prefix}prop_steampipe")), Some(Vent::Pipe));
+        assert_eq!(vent(&format!("{prefix}prop_steamgrate")), Some(Vent::Grate));
+        assert!(is_fountain(&format!("{prefix}waterfountain")));
+    }
+    assert_eq!(vent("mod_prop_steamgrate"), None);
+    assert_eq!(vent("prop_steampipe/fire"), None);
 }
 
 fn target_desc(size: [i32; 2]) -> String {
