@@ -135,7 +135,7 @@ use bfe_battle_ui::{
         interface_height, root_anchor, to_interface, BattleUiAssets, GameFamily, HudBatchSurface,
     },
     spawn::{
-        CameraShot, HumanSpawnFacts, MapProjection, OpenReason, SpawnClassEntry, SpawnInputAction,
+        CameraShot, HumanSpawnFacts, MapProjection, OpenReason, SpawnClassEntry, SpawnHitTarget, SpawnInputAction,
         SpawnPort, SpawnPostEntry, SpawnRequest, SpawnScreenController, SpawnTeamFacts,
     },
 };
@@ -539,6 +539,8 @@ pub struct MissionLauncher {
     pub count: super::spawn_count::CountMotion,
     /// The mission places a player who names no post.
     pub places: bool,
+    /// Scripted and mobile pins follow these permanent map posts.
+    pub placed_posts: usize,
     /// A post without a display name shows none (the 2005 game names none of
     /// these posts on its spawn screen), never its mission label.
     pub unnamed_posts: bool,
@@ -941,6 +943,31 @@ impl MissionLauncher {
 }
 
 impl LiveSpawnPort {
+    /// The authority lists the player's eligible posts. A team preview
+    /// uses ownership until that team's own list arrives.
+    fn post_open(&self, team: u8, index: usize) -> bool {
+        let Some(post) = self.posts.get(index) else { return false };
+        post.eligible && if let Some(listed) = self.spawn_eligibility.listed_posts(team) {
+            self.post_ids.get(index).is_some_and(|&id| listed.contains(&(id as u16)))
+        } else {
+            post.owner == team
+        }
+    }
+
+    /// Input uses the hotspots of the frame the player saw. A mobile row can
+    /// move in the list before the click is handled, so retain its pad name.
+    pub(super) fn post_target(&self, team: u8, index: usize) -> Option<SpawnHitTarget> {
+        let post = self.posts.get(index)?;
+        if post.owner != team || !self.post_open(team, index) {
+            return None;
+        }
+        Some(if self.mission.places && index >= self.mission.placed_posts {
+            SpawnHitTarget::Post(post.name.clone())
+        } else {
+            SpawnHitTarget::PostIndex(index)
+        })
+    }
+
     /// Constructs a [`LiveSpawnPort`] from the mission's extracted HUD class metadata,
     /// command post metadata, localization strings, and era (`"cw"` or `"gcw"`).
     ///
@@ -1219,12 +1246,7 @@ impl SpawnPort for LiveSpawnPort {
             .enumerate()
             .map(|(i, p)| {
                 let mut e = p.clone();
-                e.eligible = p.eligible && if self.spawn_eligibility.valid && self.spawn_eligibility.team == team {
-                    self.spawn_eligibility.posts[..self.spawn_eligibility.post_count]
-                        .contains(&(self.post_ids[i] as u16))
-                } else {
-                    p.owner == team
-                };
+                e.eligible = self.post_open(team, i);
                 if let Some(vehicles)=self.post_vehicles.get(&p.name) {e.vehicles.clone_from(&vehicles[usize::from(team==2)]);}
                 e
             })
@@ -1253,15 +1275,12 @@ impl SpawnPort for LiveSpawnPort {
         // eligible for the team, else one the team holds, as a local battle's
         // authority picks one; never at the list's first post, which may be the
         // enemy's and is refused.
-        let eligibility = &self.spawn_eligibility;
-        let listed = |i: usize| eligibility.valid && eligibility.team == team
-            && eligibility.posts[..eligibility.post_count.min(eligibility.posts.len())]
-                .contains(&(self.post_ids.get(i).copied().unwrap_or(0) as u16));
+        let listed = self.spawn_eligibility.listed_posts(team);
         let post_idx = self
             .posts
             .iter()
             .position(|p| p.name == choice.post)
-            .or_else(|| (0..self.posts.len()).find(|&i| listed(i)))
+            .or_else(|| self.post_ids.iter().position(|&id| listed.is_some_and(|ids| ids.contains(&(id as u16)))))
             .or_else(|| (0..self.posts.len()).find(|&i| self.posts[i].owner == team))
             .unwrap_or(0);
         let post_reg_id = self.post_ids.get(post_idx).copied().unwrap_or(1) as u16;
@@ -2900,20 +2919,6 @@ impl BattleController {
         by_name.or(by_record).unwrap_or(0)
     }
 
-    /// Whether `team` may deploy at post row `index`, as the page lists the posts (the authority's eligible list
-    /// when it names the team, else the team's own posts).
-    fn post_open(&self, team: u8, index: usize) -> bool {
-        let port = &self.spawn_port;
-        let Some(post) = port.posts.get(index) else { return false };
-        let eligibility = &port.spawn_eligibility;
-        post.eligible && if eligibility.valid && eligibility.team == team {
-            let listed = &eligibility.posts[..eligibility.post_count.min(eligibility.posts.len())];
-            port.post_ids.get(index).is_some_and(|&id| listed.contains(&(id as u16)))
-        } else {
-            post.owner == team
-        }
-    }
-
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
     #[inline]
     pub fn wants_pointer_lock(&self) -> bool {
@@ -3590,8 +3595,8 @@ impl BattleController {
             if !o.posts_hidden && !self.spawn_port.posts.is_empty() {
                 // A different transport can occupy the old row after takeoff.
                 facts.post_ours = self.spawn_port.post_ids.iter().position(|&id| id == usize::from(pick.post_reg_id))
-                    .is_some_and(|index| self.post_open(pick.team, index));
-                facts.any_post = (0..self.spawn_port.posts.len()).any(|i| self.post_open(pick.team, i));
+                    .is_some_and(|index| self.spawn_port.post_open(pick.team, index));
+                facts.any_post = (0..self.spawn_port.posts.len()).any(|i| self.spawn_port.post_open(pick.team, i));
             }
         }
         let held = self.spawn_answer.pick().cloned();
@@ -3640,7 +3645,7 @@ impl BattleController {
                 let from = lost.post_position;
                 let distance = |p: [f64; 3]| (p[0] - from[0]).powi(2) + (p[2] - from[2]).powi(2);
                 let Some(index) = (0..self.spawn_port.posts.len())
-                    .filter(|&i| self.post_open(lost.team, i))
+                    .filter(|&i| self.spawn_port.post_open(lost.team, i))
                     .min_by(|&a, &b| distance(self.spawn_port.posts[a].position).total_cmp(&distance(self.spawn_port.posts[b].position)))
                 else {
                     return;

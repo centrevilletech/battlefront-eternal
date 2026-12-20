@@ -26,9 +26,7 @@ impl Panel for Plain {
 impl Plain {
     fn read(&mut self, receiver: &Receiver) {
         for field in receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == 3. && f.length >= 24) {
-            let bytes = &field.bytes[..field.length];
-            (self.0.valid, self.0.team, self.0.phase, self.0.ended) = (true, bytes[8], bytes[9], bytes[15] != 0);
-            self.0.dead_time = f64::from_le_bytes(bytes[16..24].try_into().unwrap());
+            self.0.read(&field.bytes[..field.length]);
         }
     }
 }
@@ -1631,6 +1629,71 @@ fn specialist_deployment_uses_the_server_rule_for_current_and_older_clients() {
     }
     assert_eq!(living, [true, true], "both players can still deploy the starting class");
     assert!(bot_specialist, "the server lets a bot take an available specialist place");
+}
+
+/// A network player chooses the walker's published pad, first on joining,
+/// then on Hoth again at the other AT-AT after a death and respawn wave.
+fn online_walker_deployment(entry: &str, walker: &str, count: usize) {
+    let folder = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    let root = folder.parent().unwrap().parent().unwrap();
+    let mut battle = SteppedBattle::start(root, entry, "off");
+    battle.join(root, entry, "off", "one", false, true, 40., false);
+    battle.clients[0].sender.auto_spawn = false;
+    let posts = battle.host.defs.registry.posts.clone();
+    let classes = battle.host.defs.registry.classes.clone();
+    let class_id = |name: &str| classes.iter().position(|n| n.eq_ignore_ascii_case(name)).unwrap() + 1;
+    let hull_class = class_id(walker);
+    let mut panel = Plain::default();
+    let mut picked: Option<(usize, f64, f64)> = None;
+    let mut deployed = 0;
+    for _ in 0..1800 {
+        battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
+        let SteppedClient { receiver, sender, replay, .. } = &mut battle.clients[0];
+        panel.read(receiver);
+        receiver.observe_mission(&panel, replay);
+        receiver.publications.clear();
+        let Some(view) = receiver.mission_view.as_deref() else { continue };
+        if receiver.own.alive {
+            let Some((id, x, z)) = picked.take() else { continue };
+            let me = receiver.own.position;
+            let distance = (me[0] - x).hypot(me[2] - z);
+            assert_eq!(receiver.own.team, 1);
+            assert!(receiver.own.mount.is_none());
+            assert!((6.0..=10.0).contains(&distance), "{entry} post {id} spawned {distance} m from {walker}");
+            deployed += 1;
+            if deployed == count { return; }
+            sender.request_suicide(receiver);
+            continue;
+        }
+        if picked.is_some() || !view.deploy_ready || !receiver.complete || receiver.corrections == 0 { continue; }
+        let Some(listed) = panel.0.listed_posts(1) else { continue };
+        let mut hulls = receiver.active().filter(|row| {
+            row[r::KIND] == f64::from(k::VEHICLE) && row[r::CLASS_ID] as usize == hull_class
+                && row[r::TEAM] == 1. && row[r::HEALTH] > 0. && row[r::STATE] != 6.
+        }).collect::<Vec<_>>();
+        if hulls.len() != count { continue; }
+        hulls.sort_by_key(|row| row[r::SLOT] as usize);
+        let row = hulls[deployed];
+        let pad = format!("transport-{}", row[r::SLOT] as usize);
+        let id = posts.iter().position(|name| *name == pad).unwrap() + 1;
+        if !listed.contains(&(id as u16)) { continue; }
+        let soldier = &view.admission.teams[0].classes[0];
+        picked = Some((id, row[r::POSITION], row[r::POSITION + 2]));
+        sender.request_spawn(receiver, 1, class_id(soldier), id);
+    }
+    panic!("{entry} deployed at {deployed}/{count} walkers, pending {picked:?}, summary {:?}", panel.0);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth content in BFE_SWBF2_PREPARED"]
+fn online_walker_deployment_hot1() {
+    online_walker_deployment("swbf2/hot1:gcw:con", "imp_walk_atat", 2);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Geonosis content in BFE_SWBF2_PREPARED"]
+fn online_walker_deployment_geo1() {
+    online_walker_deployment("swbf2/geo1:cw:con", "rep_walk_atte", 1);
 }
 
 #[test]

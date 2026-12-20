@@ -70,7 +70,7 @@ fn turn(error: f64) -> f64 {
 type Counts = BTreeMap<(usize, usize), (u32, f64, f64)>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Script { Survey, CameraCycle, SustainedTurns }
+enum Script { Survey, CameraCycle, SustainedTurns, DeployAtWalker(usize) }
 
 const ATTE: &str = "geo1:cw:xl|1|rep_inf_ep2_sniper|rep_walk_atte";
 
@@ -100,6 +100,26 @@ fn sustained_walker_steering_on_a_tauntaun() {
 fn sustained_walker_steering_in_an_atte() {
     let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
     play(root, ATTE.into(), Script::SustainedTurns);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth content (BFE_SWBF2_PREPARED)"]
+fn deploy_at_command_walkers_on_hot1() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    for mode in ["con", "xl"] {
+        for which in 0..2 {
+            play(root.clone(), format!("hot1:gcw:{mode}|1|imp_inf_rifleman_snow|imp_walk_atat"), Script::DeployAtWalker(which));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Geonosis content (BFE_SWBF2_PREPARED)"]
+fn deploy_at_command_walkers_on_geo1() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    for mode in ["con", "xl"] {
+        play(root.clone(), format!("geo1:cw:{mode}|1|rep_inf_ep2_sniper|rep_walk_atte"), Script::DeployAtWalker(0));
+    }
 }
 
 // The shared mount history feeds the walker camera when there is no private prediction.
@@ -191,8 +211,11 @@ fn play(root: std::ffi::OsString, case: String, script: Script) {
     let selection = MissionSelection { family: options.family, map: map.into(), era: era.into(), mode: mode.into(), seed };
     let preferences = MissionPreferences { bots_per_team: Some(bots), ..Default::default() };
     let context = Context::new();
-    let (prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
+    let (mut prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
         .unwrap_or_else(|e| panic!("admission: {e}"));
+    // Leave the player on the deployment screen while the pads activate. A
+    // developer battle otherwise requests a default post on its first input.
+    prepared.engine.use_mission_spawn_screen();
     let mut slot = PublicationSlot::new_preallocated();
     // BFE_PLAYER_RECEIVER: run as the window does, through the display receiver, which says by itself whether the player
     // is in flight controls (the seat he sits in) and what context his keys are in.
@@ -228,6 +251,45 @@ fn play(root: std::ffi::OsString, case: String, script: Script) {
                 runtime.step_into_slot(&mut slot).unwrap();
             }
         }};
+    }
+    if let Script::DeployAtWalker(which) = script {
+        // Select by the pad identity the spawn screen receives. Store order can differ.
+        for _ in 0..3 { tick!(0, 0, [0., 0.]); }
+        let mut hulls = context.owned(|w| {
+            let mut result = Vec::new();
+            w.vehicle_positions(|_, name, alive, at, _| {
+                if alive && name == &class_units[..] { result.push(at); }
+            });
+            result
+        }).unwrap();
+        assert_eq!(hulls.len(), if map == "hot1" { 2 } else { 1 }, "{case}");
+        hulls.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[2].total_cmp(&b[2])));
+        let at = hulls[which];
+        let distance = |x: f64, z: f64| (x - at[0]).hypot(z - at[2]);
+        let row = runtime.receiver().active().find(|row| {
+            row[r::KIND] == k::VEHICLE as f64 && row[r::TEAM] == f64::from(team)
+                && row[r::HEALTH] > 0. && row[r::STATE] != 6.
+                && distance(row[r::POSITION], row[r::POSITION + 2]) < 0.5
+        }).unwrap_or_else(|| panic!("missing {class} at {at:?} in {case}"));
+        let post = format!("transport-{}", row[r::SLOT] as usize);
+        assert!(context.owned(|w| w.human_body().is_none_or(|h| !h.alive)).unwrap());
+        runtime.spawn_human(team, soldier, &post).unwrap();
+        for _ in 0..1200 {
+            tick!(0, 0, [0., 0.]);
+            let Some(h) = context.owned(|w| w.human_body()).unwrap().filter(|h| h.alive) else { continue };
+            let gap = distance(h.position[0], h.position[2]);
+            println!("{case} {post} at {at:?}, soldier {h:?}, distance {gap:.2} m");
+            assert_eq!(h.team, u32::from(team));
+            assert!(h.seat.is_none());
+            // The six offsets are 7 to 9 metres from the hull. A fallback to a
+            // fixed command post or to the other walker must fail this check.
+            assert!((6.0..=10.0).contains(&gap), "{post} deployed {gap} m from the selected {class}");
+            assert_eq!(runtime.battle_faults().unwrap(), 0);
+            assert_eq!(runtime.publication_faults().0, 0);
+            runtime.close();
+            return;
+        }
+        panic!("no living soldier after requesting {post} in {case}");
     }
     let nearest = || -> Option<(Body, Option<(u32, [f64; 3], f64)>)> {
         context.owned(|w| {
