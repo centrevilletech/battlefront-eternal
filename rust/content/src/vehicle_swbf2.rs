@@ -907,9 +907,9 @@ fn command_walker_post(pairs: &[(String, String)]) -> Option<Value> {
         .take(count as usize)
         .filter_map(|(_, value)| {
             let point = numbers_of(value)?;
-            match point.as_slice() {
-                &[x, y, z] => Some(numbers([x, y, z, 0.])),
-                &[x, y, z, yaw] => Some(numbers([x, y, z, yaw])),
+            match *point.as_slice() {
+                [x, y, z] => Some(numbers([x, y, z, 0.])),
+                [x, y, z, yaw] => Some(numbers([x, y, z, yaw])),
                 _ => None,
             }
         }).collect();
