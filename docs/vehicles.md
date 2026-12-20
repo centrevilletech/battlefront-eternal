@@ -674,7 +674,10 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   its direct child, the barrel pivot. Both independent aimer limits are
   zero. The barrel takes the seat's pitch (10° down and 15° up in 2004,
   15° each way in 2005). The muzzle moves with the barrel while the
-  gunner stays level on the turret.
+  gunner stays level on the turret. At close range the shot can converge
+  on the gunner’s sight line when the point is ahead of the muzzle and
+  within the seat’s elevation limits. A camera with no defined pitch arc
+  does not by itself move a fixed gun.
 - Unchanged and confirmed: the aim point is the camera ray's first hit up to
   512 m (a bot's target's aim point); the reticle sits on the screen's
   centre line at the height of the point 1024 m along the view aim; bolts

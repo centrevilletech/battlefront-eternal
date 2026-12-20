@@ -77,6 +77,13 @@ pub struct SeatPose {
     pub aim: Vector3,
 }
 
+impl SeatPose {
+    pub(super) fn split_gun(&self, parent: NodeId, seat_pitch: [f64; 2], a: &Aimer) -> bool {
+        follows_seat_pitch(self.turret, parent, [self.yaw_factor, self.pitch_factor],
+            seat_pitch, a.owner, a.yaw_limits, a.pitch_limits)
+    }
+}
+
 /// A clip of the hull's (its frames for the sampler, its length in seconds
 /// and its stride).
 #[derive(Clone)]
@@ -405,6 +412,26 @@ impl Hull {
         aim_vector(seat.aim_yaw, seat.pitch)
     }
 
+    /// The gunner's sight sits above the AT-TE barrel. At short range a
+    /// point directly under the reticle can be more than one degree from
+    /// the pivot. Permit convergence only along the actual sight line,
+    /// ahead of the muzzle and inside the gunner's elevation limits.
+    pub(super) fn split_gun_converges(&self, i: usize, a: &Aimer, from: &Vector3, target: &Vector3) -> bool {
+        if i == 0 || !a.posed { return false; }
+        let p = self.pose.as_ref().unwrap();
+        let Some(parent) = a.bone.and_then(|node| p.rig.tree.node(node).parent) else { return false };
+        let limits = self.seats[i].pitch_limits;
+        if !p.seats[i].split_gun(parent, limits, a) { return false; }
+        let mut sight = *target;
+        sight.sub(&self.seat_eye(i));
+        if sight.dot(&a.facing) <= sight.length() * math::cos(AIMED) { return false; }
+        let mut shot = *target;
+        shot.sub(from);
+        if shot.dot(&a.facing) <= 0. { return false; }
+        let elevation = math::atan2(shot.y, hypot(shot.x, shot.z));
+        (limits[0]..=limits[1]).contains(&elevation)
+    }
+
     /// aimSeats: the point each manned seat's guns turn to, and
     /// how fast each seat's aim turns.
     fn aim_seats<W: VehicleWorld>(&mut self, w: &mut W, dt: f64) {
@@ -475,9 +502,10 @@ impl Hull {
                 p.rig.tree.update_world_matrix(parent, true, false);
                 let parent_world = p.rig.tree.node(parent).matrix_world;
                 let bone_position = p.rig.tree.node(bone).position;
-                let sp = &mut p.seats[i];
-                let a = &mut sp.weapons[wi].aimers[ai];
-                if follows_seat_pitch(turret, parent, sp.yaw_factor, sp.pitch_factor, a.owner, a.yaw_limits, a.pitch_limits) {
+                let sp = &p.seats[i];
+                let split = i > 0 && sp.split_gun(parent, seats[i].pitch_limits, &sp.weapons[wi].aimers[ai]);
+                let a = &mut p.seats[i].weapons[wi].aimers[ai];
+                if split {
                     a.yaw = 0.0;
                     a.pitch = pitch;
                     a.in_limits = Some(true);
@@ -843,6 +871,25 @@ mod gunner_tests {
                 let mut muzzle = Vector3::new(0., 4., 0.);
                 muzzle.add_scaled_vector(&expected, 8.5);
                 assert!(from.sub(&muzzle).length_sq() < 1e-10, "tip error {from:?}");
+            }
+            h.pose.as_mut().unwrap().seats[1].eye.set(0., 2., 5.);
+            h.seats[1].aim_yaw = 0.;
+            h.seats[1].pitch = 0.;
+            for (distance, converges) in [(25., true), (4., false), (1., false)] {
+                let mut target = h.seat_eye(1);
+                target.z += distance;
+                h.pose.as_mut().unwrap().seats[1].target = Some(target);
+                h.seed(0.);
+                let mut from = Vector3::default();
+                let m = h.muzzle_of_seat(1, 0, &keys, |_| 0., &mut from);
+                let fired = h.shot_direction(1, 0, m.aimer, &keys, &from, Some(&target), None);
+                assert!(fired.z > 0.);
+                if converges {
+                    target.sub(&from).normalize();
+                    assert!(target.dot(&fired) > 1. - 1e-10);
+                } else {
+                    assert!(fired.y.abs() < 1e-10, "point behind the muzzle or outside elevation limits");
+                }
             }
         }
     }

@@ -1305,7 +1305,8 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
         let bone_position = r.tree.node(bone).position;
         let (mut yaw_now, mut pitch_now) = (a.yaw, a.pitch);
         let sp = &r.seats[s];
-        if follows_seat_pitch(turret, parent, sp.yaw_factor, sp.pitch_factor, a.owner, a.yaw_limits, a.pitch_limits) {
+        if s > 0 && follows_seat_pitch(turret, parent, [sp.yaw_factor, sp.pitch_factor],
+            sp.rider.map_or([0.; 2], |seat| seat.pitch_limits), a.owner, a.yaw_limits, a.pitch_limits) {
             yaw_now = 0.0;
             pitch_now = pitch;
         } else if dt > 0.0 {

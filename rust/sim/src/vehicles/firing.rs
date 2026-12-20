@@ -172,8 +172,8 @@ impl Hull {
             .map(|k| &p.seats[seat].weapons[weapon].aimers[k])
             .filter(|a| a.bone.is_some())
         {
-            if a.on_target {
-                if let Some(target) = target {
+            if let Some(target) = target {
+                if a.on_target || self.split_gun_converges(seat, a, from, target) {
                     let mut out = Vector3::default();
                     out.sub_vectors(target, from).normalize();
                     return out;

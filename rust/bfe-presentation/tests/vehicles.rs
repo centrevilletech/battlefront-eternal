@@ -236,6 +236,21 @@ fn independent_and_single_axis_guns_keep_their_authored_pitch_limits() {
 }
 
 #[test]
+fn a_free_camera_or_geared_turret_does_not_elevate_a_fixed_barrel() {
+    for factor in [1., 0.5] {
+        let mut v = Vehicles::new();
+        let mut d = walker_gunner(&mut v, 10.);
+        if factor == 1. {
+            d.seats[1].rider.as_mut().unwrap().pitch_limits = [-1.5, 1.5];
+        }
+        d.seats[1].yaw_factor = factor;
+        let r = v.add_rig(d);
+        pose_gunner(&mut v, r, 0.8, 0.2, false);
+        assert_eq!(v.aimer_angles(r).next().unwrap()[4], 0.);
+    }
+}
+
+#[test]
 fn walker_ground_rays_preserve_seat_aim() {
     let mut v = Vehicles::new();
     let c = clip(&mut v);
