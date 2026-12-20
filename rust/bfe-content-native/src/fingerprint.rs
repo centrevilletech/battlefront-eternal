@@ -354,7 +354,13 @@ pub fn manifest_for_family(
     let play_rules = mission_name.as_deref().map(|name| bfe_content::mod_rules::PlayRules::read(files, name)).unwrap_or_default();
     // A mission-wide override also applies when no side contributes a unit.
     let mut play = bfe_content::mod_rules::play_entries(&play_rules, std::iter::empty());
+    let mut side_units = Vec::with_capacity(sides.len());
     for (side, pkgs) in &sides {
+        let file = files.read(&format!("/sides/{side}/units.json")).as_deref().map(parsed).transpose()?.unwrap_or(Value::Null);
+        side_units.push(bfe_content::battle::Swbf2SideUnits::select(file, pkgs, |_| {}));
+    }
+    bfe_content::battle::add_swbf2_spawn_classes(&mut side_units, &q);
+    for (side, selection) in sides.keys().zip(side_units) {
         for name in [
             "units.json",
             "weapons.json",
@@ -369,37 +375,35 @@ pub fn manifest_for_family(
         }
         raw_paths.insert(format!("/sides/{side}/anim_banks.bin"));
         let units_path = format!("/sides/{side}/units.json");
-        if let Some(ubytes) = files.read(&units_path) {
-            let uval = parsed(&ubytes)?;
-            if let Some(items) = uval.get("items").and_then(Value::as_object) {
-                for item in items.values() { geometry.item(item); }
-            }
-            if let Some(units_obj) = uval.get("units").and_then(Value::as_object) {
-                let classes = bfe_content::battle::swbf2_spawn_classes(units_obj, pkgs, &q, |_| {});
-                let mut units = Vec::with_capacity(classes.len());
-                for name in &classes {
-                    let def = bfe_content::battle::materialize_swbf2_unit(units_obj.get(name).unwrap());
-                    for weapon in def.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
-                        geometry.weapon(weapon);
-                    }
-                    if let Some(actor_rel) = def
-                        .get("actor")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        validate_rel_path(actor_rel, "actor")?;
-                        let stem = actor_rel.strip_suffix(".json").unwrap_or(actor_rel);
-                        paths.insert(format!("/sides/{side}/{stem}.json"));
-                        paths.insert(format!("/sides/{side}/{stem}.bin"));
-                    }
-                    units.push((name.clone(), def));
+        let uval = selection.file;
+        if let Some(items) = uval.get("items").and_then(Value::as_object) {
+            for item in items.values() { geometry.item(item); }
+        }
+        if let Some(units_obj) = uval.get("units").and_then(Value::as_object) {
+            let classes = selection.names;
+            let mut units = Vec::with_capacity(classes.len());
+            for name in &classes {
+                let def = bfe_content::battle::materialize_swbf2_unit(units_obj.get(name).unwrap());
+                for weapon in def.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
+                    geometry.weapon(weapon);
                 }
-                play.extend(bfe_content::mod_rules::play_entries(&play_rules, units.iter().map(|(name, def)| (name.as_str(), def))));
-                let bank_path = format!("/sides/{side}/anim_banks.json");
-                let banks = files.read(&bank_path).as_deref().map(parsed).transpose()?.unwrap_or(Value::Null);
-                selections.insert(units_path, order::units(side, uval.get("items"), &units, &common_banks, &banks)?);
-                geometry.units.insert(side.clone(), units);
+                if let Some(actor_rel) = def
+                    .get("actor")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    validate_rel_path(actor_rel, "actor")?;
+                    let stem = actor_rel.strip_suffix(".json").unwrap_or(actor_rel);
+                    paths.insert(format!("/sides/{side}/{stem}.json"));
+                    paths.insert(format!("/sides/{side}/{stem}.bin"));
+                }
+                units.push((name.clone(), def));
             }
+            play.extend(bfe_content::mod_rules::play_entries(&play_rules, units.iter().map(|(name, def)| (name.as_str(), def))));
+            let bank_path = format!("/sides/{side}/anim_banks.json");
+            let banks = files.read(&bank_path).as_deref().map(parsed).transpose()?.unwrap_or(Value::Null);
+            selections.insert(units_path, order::units(side, uval.get("items"), &units, &common_banks, &banks)?);
+            geometry.units.insert(side.clone(), units);
         }
     }
 
@@ -542,6 +546,23 @@ mod family_tests {
             manifest(&files, "?map=nab2&side=rep").unwrap(),
             manifest_for_family(&files, GameFamily::Swbf1, "?map=nab2&side=rep").unwrap()
         );
+    }
+
+    #[test]
+    fn swbf2_named_starter_and_joining_client_hash_the_same_mod_class() {
+        let mut files = MemFiles::default();
+        files.insert("maps/arena/map.json", br#"{"family":"swbf2","missions":{"xl":{
+            "sides":{"blue":["captain"],"mod__blue":["trooper"]}}}}"#.to_vec());
+        files.insert("sides/blue/units.json", br#"{"units":{"captain":{"base":"soldier"},
+            "trooper":{"base":"soldier","actor":"actors/stock.json"}}}"#.to_vec());
+        files.insert("sides/mod__blue/units.json", br#"{"units":{
+            "trooper":{"base":"soldier","actor":"actors/mod.json"}}}"#.to_vec());
+        let manifest = |suffix: &str| manifest_for_family(&files, GameFamily::Swbf2,
+            &format!("?map=arena&mission=xl{suffix}")).unwrap();
+        let join = manifest("");
+        assert_eq!(manifest("&unit=trooper"), join);
+        assert!(join.iter().any(|(path, _)| path == "/sides/mod__blue/actors/mod.json"));
+        assert!(!join.iter().any(|(path, _)| path == "/sides/blue/actors/stock.json"));
     }
 
     #[test]

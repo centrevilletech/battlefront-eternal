@@ -932,12 +932,57 @@ fn an_online_empire_player_starts_on_hoth_before_and_after_step_one() {
 // A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
 // the server's world has (its row and its place), of the seats its bots hold (the soldiers' seat fields) and of a
 // hull's life. One `ONLINE` line says how many of each the server had and the client saw, tick by tick at the end.
+// Read the two registries independently. The ordinary server query omits the
+// selected unit and script that a developer rotation can supply explicitly.
+fn assert_join_registry(host: &NativeWorldHost, bare: &str) {
+    let content_query = bfe_family::swbf2::content_query(&host.query, bare).unwrap();
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    let folder = GameFamily::Swbf2.content_dir(&prepared_root());
+    let content = crate::scene::Scene::online_content_swbf2(&folder, bare, &content_query, textures, None).unwrap();
+    let defs = content.defs().unwrap();
+    let client = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+    fn differences(server: &serde_json::Value, client: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+        use serde_json::Value::{Array, Object};
+        match (server, client) {
+            (Object(a), Object(b)) => {
+                for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
+                    match (a.get(key), b.get(key)) {
+                        (Some(x), Some(y)) => differences(x, y, &format!("{path}/{key}"), out),
+                        (Some(_), None) => out.push(format!("{path}/{key}: server only")),
+                        _ => out.push(format!("{path}/{key}: client only")),
+                    }
+                }
+            }
+            (Array(a), Array(b)) => {
+                if a.len() != b.len() { out.push(format!("{path}: {} entries on the server, {} on the client", a.len(), b.len())); }
+                for (i, (x, y)) in a.iter().zip(b).enumerate() { differences(x, y, &format!("{path}[{i}]"), out); }
+            }
+            (a, b) if a != b => out.push(format!("{path}: server {a} client {b}")),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    differences(&host.registry_descriptor, &client, "", &mut out);
+    out.truncate(24);
+    assert!(out.is_empty(), "{}: {}", host.query, out.join(" | "));
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn dedicated_mission_query_matches_the_joining_clients_registry() {
+    let bare = std::env::var("BFE_ONLINE_MAP").unwrap_or_else(|_| "kas2".into());
+    let mode = std::env::var("BFE_ONLINE_MODE").unwrap_or_else(|_| "con".into());
+    let era = std::env::var("BFE_ONLINE_ERA").unwrap_or_else(|_| "cw".into());
+    let side = if era == "cw" { "rep" } else { "all" };
+    let query = format!("?map=swbf2/{bare}&side={side}&ai=classic&seed=1&mode={mode}&heroes=1");
+    let host = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, &query, 1, OPEN).unwrap();
+    assert_join_registry(&host, &bare);
+}
+
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn an_online_client_is_shown_the_hulls_their_seats_and_a_boarded_bot() {
     use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
-    // The released server hosts only the hero assault and the space assault through a mission's own admission, and
-    // no mission with ground craft is one of them: the hull battle is hosted as a developer's rotation hosts it.
     let (bare, mode, era) = (std::env::var("BFE_ONLINE_MAP").unwrap_or_else(|_| "kas2".into()),
         std::env::var("BFE_ONLINE_MODE").unwrap_or_else(|_| "con".into()), std::env::var("BFE_ONLINE_ERA").unwrap_or_else(|_| "cw".into()));
     let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: mode.clone(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
@@ -946,43 +991,7 @@ fn an_online_client_is_shown_the_hulls_their_seats_and_a_boarded_bot() {
     let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
     let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(8), ..Default::default() }, 1).unwrap();
     let query = host.query.clone();
-    // The client makes its registry from the content it loads for the same battle: where it differs from the
-    // server's, the join is refused ("entity content/input registry mismatch"), and what differs is said.
-    {
-        let content_query = bfe_family::swbf2::content_query(&query, &bare).unwrap();
-        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
-        let folder = GameFamily::Swbf2.content_dir(&prepared_root());
-        let content = crate::scene::Scene::online_content_swbf2(&folder, &bare, &content_query, textures, None).unwrap();
-        let defs = content.defs().unwrap();
-        let client = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
-        fn differences(server: &serde_json::Value, client: &serde_json::Value, path: &str, out: &mut Vec<String>) {
-            use serde_json::Value::{Array, Object};
-            match (server, client) {
-                (Object(a), Object(b)) => {
-                    for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
-                        match (a.get(key), b.get(key)) {
-                            (Some(x), Some(y)) => differences(x, y, &format!("{path}/{key}"), out),
-                            (Some(_), None) => out.push(format!("{path}/{key}: server only")),
-                            _ => out.push(format!("{path}/{key}: client only")),
-                        }
-                    }
-                }
-                (Array(a), Array(b)) => {
-                    if a.len() != b.len() { out.push(format!("{path}: {} entries on the server, {} on the client", a.len(), b.len())); }
-                    for (i, (x, y)) in a.iter().zip(b).enumerate() { differences(x, y, &format!("{path}[{i}]"), out); }
-                }
-                (a, b) if a != b => out.push(format!("{path}: server {a} client {b}")),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        differences(&host.registry_descriptor, &client, "", &mut out);
-        out.truncate(24);
-        println!("REGISTRY differences: {}", out.join(" | "));
-        // The client puts the map's craft on their pads for the factions the mission's load scripts name, as the
-        // server's admission does: the two registries are one.
-        assert!(out.is_empty(), "the client's registry is the server's");
-    }
+    assert_join_registry(&host, &bare);
     let mut pair = Pair::join_as(host, &prepared_root(), &query, &bare, 1000., false);
     let (mut server_hulls, mut client_hulls, mut matched, mut server_seats, mut client_seats, mut seated_matched) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     let (mut most_server_seats, mut most_client_seats, mut worst_place) = (0u32, 0u32, 0.0_f64);
