@@ -147,6 +147,18 @@ Replacing or clearing goals and retrying installation preserve its cursor.
 A refused installation retains the prepared mission for the next attempt.
 2004 Conquest uses its released spawn clock.
 
+In a Battlefront II campaign, the local player starts on the scripted attacking
+team unless they choose a unit explicitly. `OnCharacterSpawn` fires once per
+deployed life. A player waiting at the class screen can therefore leave a
+human-triggered objective pending while bots deploy. A mission can use
+`GetPathPoint` and `SpawnCharacter` to deploy an admitted bot at an authored
+spawn point. The first Kamino objective uses both mechanisms.
+
+Polis Massa calls `ForceAIOutOfVehicles(team, true)` before deployment.
+The team's bots skip ground vehicles when choosing a seat and check again
+before boarding. Passing `false` lets them board again. This leaves existing
+occupants, human players, turrets and space pilots alone.
+
 `ScriptPostLoad` runs against admitted native objects before spawning
 begins. A landing region declared during setup is registered when the
 space map loads. Later calls to `AddLandingRegion` register the named

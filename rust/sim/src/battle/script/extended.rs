@@ -157,6 +157,7 @@ pub(super) fn dispatch(
 
         "SetSpawnDelayTeam" => super::campaign::spawn_delay(ctx),
         "AllowAISpawn" => super::campaign::allow_spawn(ctx),
+        "ForceAIOutOfVehicles" => super::campaign::force_ai_out_of_vehicles(ctx),
         "AICanCaptureCP" => super::campaign::capture(ctx),
         "SetAIDifficulty" => super::campaign::difficulty(ctx),
         "DisableAIAutoBalance" | "EnableAIAutoBalance" => charge(ctx).map(|()| {
@@ -176,7 +177,6 @@ pub(super) fn dispatch(
         | "DeleteEntity"
         | "EnableFlyerPath"
         | "ExitVehicle"
-        | "ForceAIOutOfVehicles"
         | "FillAsteroidPath"
         | "FillAsteroidRegion"
         | "ChangeSkin" => not_implemented_void(ctx, name),

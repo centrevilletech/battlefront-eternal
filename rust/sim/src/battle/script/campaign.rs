@@ -181,6 +181,17 @@ pub(super) fn allow_spawn(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), 
     Ok(())
 }
 
+pub(super) fn force_ai_out_of_vehicles(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let team = check_int(ctx, 0)?;
+    if let Some(t) = team_slot(team).filter(|_| !ctx.arg(1).is_nil()) {
+        ctx.host_mut().ai_vehicle_entry_disabled[t] = arg_flag(ctx, 1, true);
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "ForceAIOutOfVehicles");
+    }
+    Ok(())
+}
+
 pub(super) fn difficulty(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let player = ctx.check_number(0)?;

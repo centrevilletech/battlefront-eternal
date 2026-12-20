@@ -197,6 +197,78 @@ fn scripted_hero_unlock_uses_the_admitted_hero_and_normal_offer() {
 }
 
 #[test]
+fn campaign_vehicle_restrictions_reject_invalid_calls_and_hash_only_active_teams() {
+    let code = [
+        abx(5, 0, 0), abx(1, 1, 1), abc(2, 2, 1, 0), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 2), abc(2, 2, 1, 0), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 3), abc(25, 0, 2, 1), abc(27, 0, 1, 0),
+    ];
+    let script = chunk(&code, &["ForceAIOutOfVehicles"], &[0., 8., 2.], 0, &[]);
+    let mut rules = ScriptRules::new(probe_chain("vehicle_teams", &script), Default::default()).unwrap();
+    rules.run_load().unwrap();
+    assert_eq!(rules.host().diagnostics.refused_writes, 3);
+    assert!(!rules.host().ai_vehicle_entry_disabled.contains(&true));
+    let baseline = rules.authoritative_digest();
+    rules.host_mut().ai_vehicle_entry_disabled[2] = true;
+    let team_two = rules.authoritative_digest();
+    assert_ne!(team_two, baseline);
+    rules.host_mut().ai_vehicle_entry_disabled[2] = false;
+    rules.host_mut().ai_vehicle_entry_disabled[3] = true;
+    assert_ne!(rules.authoritative_digest(), team_two);
+    rules.host_mut().ai_vehicle_entry_disabled[3] = false;
+    assert_eq!(rules.authoritative_digest(), baseline);
+}
+
+#[test]
+fn campaign_vehicle_restrictions_follow_the_boarding_bot_and_unlock_per_team() {
+    use crate::ai::owned::{entities::Entity, live, physical::{eligible, seat_command, SeatAction}};
+    use crate::seats::hulls::HullSide;
+
+    for unlock in [None, Some(2), Some(3)] {
+        let mut w = synthetic_world();
+        let bots = [1., 2., 3.].map(|team| spawn_soldier(&mut w, team, false).0);
+        let remote = spawn_soldier(&mut w, 2., true).0;
+        w.sim.store.unit.get_mut(remote).unwrap().network_human = Some(true);
+        let local = spawn_soldier(&mut w, 3., true).0;
+        w.sim.store.unit.get_mut(local).unwrap().human = true;
+
+        // ScriptPostLoad holds two different teams on foot. Releasing one
+        // must leave the other team restricted, even on a neutral vehicle.
+        let ret = abc(27, 0, 1, 0);
+        let mut code = Vec::new();
+        for (team, blocked) in [(2, true), (3, true)].into_iter().chain(unlock.map(|t| (t, false))) {
+            code.extend([abx(5, 0, 0), abx(1, 1, team - 1), abc(2, 2, u32::from(blocked), 0), abc(25, 0, 3, 1)]);
+        }
+        code.push(ret);
+        let post = chunk(&code, &["ForceAIOutOfVehicles"], &[2., 3.], 0, &[]);
+        let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[post]);
+        admit_test_script(&mut w, probe_chain("boarding", &script), Default::default(), "c", None, vec![]);
+        let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+        assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+        assert_eq!(diagnostics.not_implemented_total, 0);
+        assert_eq!(diagnostics.unbound_total, 0);
+
+        let vehicle = w.sim.store.vehicle.insert(Vehicle {
+            alive: true, seats: vec![VehicleSeat::default()], ..Default::default()
+        });
+        w.fleet.seats_owner().hulls.hulls.push(HullSide { vehicle, ..Default::default() });
+        let mut ai = w.ai.take_battle().unwrap();
+        live::with_rows(&mut w, &mut ai.state, |rows| {
+            let hull = rows.state.entities.register(Entity::Hull(vehicle));
+            for (body, team) in bots.into_iter().zip(1..=3).chain([(remote, 2), (local, 3)]) {
+                let unit = rows.state.entities.register(Entity::Unit(body));
+                let allowed = body == remote || body == local || team == 1 || unlock == Some(team);
+                // The AI never plans a seat on behalf of a local human.
+                let seat = eligible(rows, unit, hull, &mut crate::seats::boarding::team_relation);
+                assert_eq!(seat, if allowed && body != local { 0. } else { -1. });
+                assert_eq!(seat_command(rows, SeatAction::Board { unit, hull }).is_some(), allowed);
+            }
+        });
+        w.ai.return_battle(ai);
+    }
+}
+
+#[test]
 fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
     use crate::ordnance::defs::{ExplosionDef, Field};
     let mut w = synthetic_world();

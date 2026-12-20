@@ -1149,6 +1149,8 @@ pub struct HostState {
     /// Command post state of the mission's Conquest.
     pub post_rules: super::conquest::PostRules,
     pub(crate) campaign: super::campaign::CampaignRules,
+    /// Kept separate so campaigns without a vehicle restriction retain their digest.
+    pub(crate) ai_vehicle_entry_disabled: [bool; TEAM_COUNT],
     /// The hero page's settings for the battle's hero award (`None`: the page as it opens). Admission data the
     /// award reads once, outside the digests, so a battle without heroes keeps its own.
     pub hero_settings: Option<crate::battle::rules::hero_award::HeroSettings>,
@@ -1279,6 +1281,7 @@ impl HostState {
             listener_families: BTreeMap::new(),
             post_rules: Default::default(),
             campaign: Default::default(),
+            ai_vehicle_entry_disabled: [false; TEAM_COUNT],
             hero_settings: None,
             characters: Vec::with_capacity(64),
             char_by_ref: BTreeMap::new(),
@@ -1839,6 +1842,9 @@ impl HostState {
         self.post_rules.digest_into(&mut h);
         if self.campaign != Default::default() {
             h.field(&self.campaign);
+        }
+        if self.ai_vehicle_entry_disabled.contains(&true) {
+            h.field(&("ForceAIOutOfVehicles", self.ai_vehicle_entry_disabled));
         }
         // Likewise the script's map markers.
         if !self.map_markers.is_empty() { h.field(&self.map_markers); }
