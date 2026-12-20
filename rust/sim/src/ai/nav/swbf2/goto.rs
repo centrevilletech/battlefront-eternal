@@ -644,6 +644,13 @@ fn smooth_path(
     }
 }
 
+/// On overlapping margins the first panel's only clear exit can be on the
+/// far side of its neighbour. A long ejection replaces the leg's start, so
+/// the search never tests the approach from the soldier to that first point.
+fn blocked_exit(barriers: &mut BarrierSet, from: Vec3, mut first: Vec3, mask: u32) -> bool {
+    first != from && barriers.obstruct_solid_body_outside_start(from, &mut first, mask)
+}
+
 /// Build one local leg `(from -> to)` using 2D planning barriers and
 /// `BarrierSearch`, smoothing detour corners with two passes of [`smooth_path`].
 #[allow(clippy::too_many_arguments)]
@@ -1791,7 +1798,9 @@ impl super::super::route::MapNavigation {
                         &mut flags,
                     )
                 };
-                if let Some(n) = built {
+                if let Some(n) = built.filter(|_| {
+                    !on_foot || !blocked_exit(&mut self.common.barriers, start, pts[0], mask)
+                }) {
                     h.cursor = Some(Swbf2Cursor::direct(dest, rev));
                     // No room left in the node pool: the walk fails now instead of holding a cursor with no path.
                     if !self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true) {
@@ -2000,6 +2009,55 @@ impl super::super::route::MapNavigation {
         true
     }
 
+    /// A broad corridor can cover a room behind the wall it passes. When local
+    /// search cannot get from the room to the chosen end of the corridor,
+    /// enter the graph at a nearby hub on the soldier's side of the wall.
+    /// Check its centre and walk to that exact point before following its arcs.
+    fn alternate_entry(
+        &mut self,
+        unit: &NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        destination: Vec3,
+    ) -> Option<(Swbf2Cursor, Vec3)> {
+        if unit.kind != kind::SOLDIER && unit.kind != kind::DROIDEKA {
+            return None;
+        }
+        let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
+        let (start, can_jet) = (unit.position, has_jetpack(unit));
+        let state = self.swbf2.as_mut()?;
+        let graph = state.graph.as_mut()?;
+        let arc = graph.arcs.get(graph.attach_2d(start, mask, can_jet).arc?)?;
+        if arc.jump() || arc.jet_jump() || arc.one_way() {
+            return None;
+        }
+        // Check a single short approach. At most fifteen floor samples and one
+        // wall ray, all charged against the same tick allowance as a corner step.
+        const MAX_SAMPLES: u32 = 15;
+        const REACH: f64 = MAX_SAMPLES as f64 * CORNER_SAMPLE;
+        let barriers = &mut self.common.barriers;
+        let clear = barriers.point_clear(start, radius, mask).0;
+        let hub = graph.nearest_hub(start, mask, None, |a, mut b| {
+            let distance_sq = h2(a.x, a.z, b.x, b.z);
+            distance_sq > 1. && distance_sq <= REACH * REACH
+                && barriers.point_clear(b, radius, mask).0
+                && if clear {
+                    !barriers.segment_blocked(a, b, radius, mask, None)
+                } else {
+                    !barriers.obstruct_solid_body_outside_start(a, &mut b, mask)
+                }
+        })?;
+        let centre = graph.hubs[hub].pos();
+        let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
+        let cursor = Swbf2Cursor::init_graph(
+            graph, None, centre, destination, mask, can_jet, clearance, state.revision, &mut |_, _| false,
+        )?;
+        if cursor.current != Some(hub) || cursor.need_entry || !world.corner_room(MAX_SAMPLES + 1) {
+            return None;
+        }
+        let entry = floor_run(world, start, centre, REACH, false)?;
+        (!world.corner_wall(start, entry, f64::INFINITY)).then_some((cursor, entry))
+    }
+
     /// Advance the graph cursor by one leg and install it into `PathExecutor`.
     fn install_next_leg(
         &mut self,
@@ -2012,6 +2070,7 @@ impl super::super::route::MapNavigation {
         let Some(cursor) = h.cursor.as_mut() else {
             return false;
         };
+        let entering = cursor.need_entry || cursor.finished;
         let (wp, arc, arc_flags, is_final) = if cursor.finished {
             (h.destination, None, 0, true)
         } else {
@@ -2032,9 +2091,9 @@ impl super::super::route::MapNavigation {
         };
         let mut pts = [Vec3::default(); 32];
         let mut flags = [0i32; 32];
-        let n = {
+        let built = {
             let state = self.swbf2.as_mut().unwrap();
-            match build_local_leg(
+            build_local_leg(
                 &mut self.common.barriers,
                 &mut state.barrier_search,
                 from,
@@ -2044,18 +2103,22 @@ impl super::super::route::MapNavigation {
                 arc_flags,
                 &mut pts,
                 &mut flags,
-            ) {
-                Some(n) => n,
-                None => {
-                    // Fallback direct to the authored waypoint if local search caps out.
-                    pts[0] = from;
-                    pts[1] = wp;
-                    flags[0] = 0;
-                    flags[1] = 0;
-                    2
-                }
-            }
+            )
         };
+        if entering && (built.is_none() || blocked_exit(&mut self.common.barriers, from, pts[0], mask)) {
+            if let Some((cursor, entry)) = self.alternate_entry(unit, world, h.destination) {
+                h.cursor = Some(cursor);
+                return self.install_leg_nodes(h, unit, &[from, entry], &[0, 0], None, 0, false, false);
+            }
+        }
+        let n = built.unwrap_or_else(|| {
+            // No alternate entry. Keep the authored waypoint as the last resort.
+            pts[0] = from;
+            pts[1] = wp;
+            flags[0] = 0;
+            flags[1] = 0;
+            2
+        });
         self.install_leg_nodes(
             h,
             unit,

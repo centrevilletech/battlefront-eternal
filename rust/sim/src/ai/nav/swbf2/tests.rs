@@ -1,7 +1,8 @@
 //! Unit tests for 2005 navigation loading, validation, dynamic `plnp` arc
 //! groups, barrier toggles, 2005 hint types, boundary polygons, collision-aware
 //! routing, jump/jet-jump arc execution, stuck recovery, and deterministic
-//! reachability/distance queries. All fixtures in this file are invented.
+//! reachability/distance queries. Fixtures are invented unless marked as
+//! requiring prepared content.
 
 use crate::ai::nav::route::MapNavigation;
 use super::super::goto::{GotoMode, GotoWorld, Resolved};
@@ -623,6 +624,128 @@ fn dynamic_barriers_2005_hints_and_boundary_paths() {
     let edges = boundary_edges_from_swbf2(parsed.get("boundaryPaths"), paths);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].len(), 4);
+}
+
+fn bunker_navigation() -> MapNavigation {
+    // An indoor hub and a door to the north. The broad corridor from the door to
+    // the yard also covers a spawn inside the room. The joined panels between
+    // the spawn and yard exceed the local search's allowance.
+    // The first panel overlaps the others at the window. Its inner edge lies
+    // inside their clearance margin and its far edge is across the wall.
+    let mut panels = vec![serde_json::json!({
+        "sourceIndex": 0, "enabled": true, "flags": 1,
+        "xfrm": [1,0,0,0,1,0,0,0,-1,9.4,0,-3], "size": [0.8,2,4]
+    })];
+    panels.extend((-12..4).map(|i| serde_json::json!({
+        "sourceIndex": i + 13, "enabled": true, "flags": 1,
+        "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,-(2*i + 1)], "size": [0.5,2,1.1]
+    })));
+    let data = serde_json::json!({"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":1}, {"position":[0,0,18],"radius":1},
+                {"position":[24,0,0],"radius":14}, {"position":[50,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}, {"start":1,"end":2,"filterFlags":1},
+                {"start":2,"end":3,"filterFlags":1}]
+    },"barriers":panels});
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap()
+}
+
+fn check_bunker_route(
+    nav: &mut MapNavigation,
+    start: Vec3,
+    goal: Vec3,
+    seed: u32,
+    outside: impl Fn(Vec3) -> bool,
+) {
+    let mut world = TestWorld::new(seed);
+    let mut unit = make_soldier(1, start, false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    let first = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    assert!(!nav.barriers.segment_blocked(start, first, 0., 1, None), "first waypoint crosses the wall, seed {seed}");
+    for tick in 1..900 {
+        let dt = 1. / 60.;
+        world.time += dt;
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, dt);
+        if nav.swbf2_ground_arrived(&h) || outside(unit.position) {
+            return;
+        }
+        assert!(!h.failed, "stalled inside the room, seed {seed}");
+        nav.swbf2_navigation_input(h.control, &mut unit, dt, None, true, &mut world);
+        let p = unit.position;
+        let target = nav.controls[h.control].request.steering_target;
+        let (dx, dz) = (target.x - p.x, target.z - p.z);
+        let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+        unit.position = Vec3::new(p.x + dx * scale, p.y, p.z + dz * scale);
+        assert!(nav.barriers.point_clear(unit.position, 0., 1).0, "entered the wall at tick {tick}, seed {seed}");
+    }
+    panic!("did not leave the room, seed {seed}");
+}
+
+#[test]
+fn a_bunker_spawn_in_an_outdoor_corridor_routes_through_the_door() {
+    for (start, kind, goal_x) in [
+        (Vec3::new(6., 0., 6.), 2, 24.),
+        (Vec3::new(6., 0., 6.), 2, 50.),
+        (Vec3::new(6., 0., 3.), 0, 50.),
+        (Vec3::new(8.25, 0., 3.), 2, 24.),
+        (Vec3::new(8.25, 0., 3.), 2, 50.),
+    ] {
+        let goal = Vec3::new(goal_x, 0., 0.);
+        let mut nav = bunker_navigation();
+        let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+        let plain = graph.best_hub_route_2d(start, goal, 1, false).unwrap();
+        assert_eq!((plain.0, plain.3.kind, plain.3.arc), (2, kind, Some(1)));
+        check_bunker_route(&mut nav, start, goal, 5, |_| false);
+    }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth content in BFE_SWBF2_PREPARED"]
+fn prepared_hoth_bunker_window_spawns_route_to_forward_camp() {
+    // HUD post 2 is cp3 in the map. Its two eastern spawns lie by the
+    // windows. Follow steering on the authored plan and barriers until
+    // clear of the bunker via the steps at either end.
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 family root");
+    let dir = std::path::PathBuf::from(root).join("maps/hot1");
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("map.json")).unwrap()).unwrap();
+    let binary = std::fs::read(dir.join("planning.bin")).unwrap();
+    let data = serde_json::json!({
+        "schema":2, "plan":map["plan"], "planningGroups":map["planningGroups"], "barriers":map["barriers"]
+    });
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let position = |p: &serde_json::Value| Vec3::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap());
+    let posts = map["layers"]["hoth_conquest"]["commandPosts"].as_array().unwrap();
+    let post = |name: &str| position(&posts.iter().find(|p| p["name"] == name).unwrap()["position"]);
+    let (room, goal) = (post("cp3"), post("cp6"));
+    let mut spawns: Vec<_> = map["spawns"]["CP3_SpawnPath"].as_array().unwrap().iter().map(position).collect();
+    spawns.sort_by(|a, b| b.x.total_cmp(&a.x));
+    for start in &spawns[..2] {
+        for seed in 0..8 {
+            let mut nav = MapNavigation::new_swbf2(&parsed, Some(&binary), None, Default::default()).unwrap();
+            check_bunker_route(&mut nav, Vec3::new(start.x, room.y, start.z), goal, seed,
+                |p| (p.z - room.z).abs() > 15.);
+        }
+    }
+}
+
+#[test]
+fn a_bunker_detour_cannot_cross_a_pit_or_an_unmarked_wall() {
+    let start = Vec3::new(6., 0., 3.);
+    let goal = Vec3::new(50., 0., 0.);
+    let mut pit = TestWorld::new(5);
+    pit.deck = Some([-30., -30., 80., 50.]);
+    pit.pits.push([2., 0., 4., 3.]);
+    for mut world in [pit, TestWorld::new(5).with_wall(3., 0., 3., 3.)] {
+        let mut nav = bunker_navigation();
+        let mut unit = make_soldier(1, start, false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        if let Some(first) = nav.controls[h.control].executor.as_ref().map(|e| e.waypoint) {
+            assert!(world.segment_clear(start, first) && !world.over_pit(start, first), "unsafe detour to {first:?}");
+        }
+    }
 }
 
 #[test]
