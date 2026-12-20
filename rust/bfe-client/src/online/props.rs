@@ -99,9 +99,10 @@ impl Props {
         let mut rows = Vec::new();
         for prop in &content.prop_bodies {
             let desc = instances.get(prop.instance).ok_or("a prop body names no instance")?;
-            let asteroid = content.battle.family == bfe_content::GameFamily::Swbf2
-                && desc.get("base").and_then(Value::as_str).is_some_and(|base| base.eq_ignore_ascii_case("asteroid"));
-            let collidable = !asteroid
+            let live_id = live.iter().position(|source| *source == prop.instance);
+            // Match configure_swbf2_props for every live building. Doors
+            // keep their separate proximity and animation rules.
+            let collidable = live_id.is_none() || content.battle.family != bfe_content::GameFamily::Swbf2
                 || bfe_sim::world::admit::sequence::swbf2_odf_collidable(desc);
             let first = if desc.get("unbuilt").is_some_and(Value::truthy) { 2 } else { 0 };
             let inst_matrix = if prop.world_animated { read_prop_matrix(desc) } else { Matrix4::default().elements };
@@ -145,7 +146,7 @@ impl Props {
             }
             rows.push(Building {
                 instance: prop.instance,
-                live: live.iter().position(|source| *source == prop.instance),
+                live: live_id,
                 world_animated: prop.world_animated,
                 collidable,
                 looks,
@@ -418,6 +419,15 @@ mod tests {
 
     #[test]
     fn client_props_share_bvh_tree_across_moving_asteroids_with_independent_bodies_and_bounds() {
+        check_asteroid_field("asteroid");
+    }
+
+    #[test]
+    fn an_ordinary_building_without_collision_stays_disabled_beside_a_scripted_field() {
+        check_asteroid_field("destructablebuilding");
+    }
+
+    fn check_asteroid_field(placed_base: &str) {
         use bfe_content::{
             battle::{Battle, FetchLog, SideFiles},
             content::Content,
@@ -458,7 +468,7 @@ mod tests {
             }
         }
         let mut instances_json = vec![
-            r#"{"name":"placed_rock","base":"asteroid","model":"rock0","settings":{"Collidable":"0"},"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,80,1],"collision":[0,12]}"#.to_string()
+            r#"{"name":"placed_rock","base":"BASE","model":"rock0","settings":{"Collidable":"0"},"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,80,1],"collision":[0,12]}"#.replace("BASE", placed_base)
         ];
         for i in 0..20usize {
             let mesh = i % 2;
@@ -577,7 +587,7 @@ mod tests {
         assert_eq!(coll.ray_hit(world, ray(100.0, 0.0), 30.0, -1).unwrap().0, 5);
 
         assert_eq!(props.scripted, 1..21);
-        assert!(!coll.body_enabled(0), "Collidable=0 on an authored asteroid without motion");
+        assert!(!coll.body_enabled(0), "Collidable=0 on a placed {placed_base} without motion");
         assert!(!coll.body_enabled(20), "Collidable=0 at placement");
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.space = Some(crate::local::space::History::new(Default::default()));
