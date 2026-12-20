@@ -39,6 +39,7 @@ const LOCK: &str = ".prepare.lock";
 pub(crate) struct RunProgress {
     weights: BTreeMap<String, f64>,
     finished: BTreeSet<String>,
+    partial: BTreeMap<String, f64>,
     /// Weight of the steps this run finished itself (not found finished already).
     ran: f64,
     first_start: Option<Instant>,
@@ -70,12 +71,27 @@ impl RunProgress {
                         self.first_start.get_or_insert(now);
                         self.label = text("label");
                     }
+                    Some("running") => {
+                        let Some(fraction) = event.get("progress").and_then(Value::as_f64) else {
+                            return false;
+                        };
+                        if !self.weights.contains_key(&key) || self.finished.contains(&key)
+                            || !(0.0..=1.0).contains(&fraction)
+                            || fraction <= self.partial.get(&key).copied().unwrap_or(0.0)
+                        {
+                            return false;
+                        }
+                        self.partial.insert(key, fraction);
+                        self.label = format!("{} ({:.0}%)", text("label"), (fraction * 100.).floor());
+                    }
                     Some("done") => {
+                        self.partial.remove(&key);
                         if self.finished.insert(key.clone()) && event.get("cached").and_then(Value::as_bool) != Some(true) {
                             self.ran += self.weights.get(&key).copied().unwrap_or(1.0);
                         }
                     }
                     Some("failed") => {
+                        self.partial.remove(&key);
                         self.finished.insert(key.clone());
                         self.failures.push(format!("{}: {}", text("label"), text("error")));
                     }
@@ -95,20 +111,30 @@ impl RunProgress {
         self.weights.values().fold(0.0, |sum, w| sum + w)
     }
 
+    fn partial_weight(&self) -> f64 {
+        self.partial.iter().map(|(key, part)| self.weights[key] * part).sum()
+    }
+
     fn done(&self) -> f64 {
         // A fold from +0.0: an empty f64 sum is -0.0, which reads as "-0%".
         self.finished.iter().map(|key| self.weights.get(key).copied().unwrap_or(0.0)).fold(0.0, |sum, w| sum + w)
+            + self.partial_weight()
     }
 
     pub(crate) fn fraction(&self) -> f32 {
         let total = self.total();
-        if total > 0.0 { (self.done() / total).clamp(0.0, 1.0) as f32 } else { 0.0 }
+        // The UI rounds to a whole percent. Reserve 100% for the tool's
+        // completion event, including while a long script batch is running.
+        let complete = self.weights.keys().all(|key| self.finished.contains(key));
+        let ceiling = if complete { 1.0 } else { 0.99 };
+        if total > 0.0 { (self.done() / total).clamp(0.0, ceiling) as f32 } else { 0.0 }
     }
 
-    /// Seconds left at the rate of the steps this run finished itself; none before the first.
+    /// Seconds left at this run's measured rate, excluding cached work.
     pub(crate) fn eta(&self, now: Instant) -> Option<f64> {
         let started = self.first_start?;
-        (self.ran > 0.0).then(|| now.duration_since(started).as_secs_f64() * (self.total() - self.done()).max(0.0) / self.ran)
+        let ran = self.ran + self.partial_weight();
+        (ran > 0.0).then(|| now.duration_since(started).as_secs_f64() * (self.total() - self.done()).max(0.0) / ran)
     }
 }
 
@@ -185,9 +211,11 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
 /// of how it plays online left out, and so are the Enhanced sound, which a player may leave out
 /// and whose encoded bytes differ from system to system, and the record of what the mod changed,
 /// made from the rest) and its bytes.
-pub(crate) fn prepared_digest(dir: &Path) -> Result<(String, f64), String> {
+fn prepared_digest(dir: &Path, progress: impl FnMut(usize, usize)) -> Result<(String, f64), String> {
     let skip = [RECEIPT, LOCK, crate::mods::options::OPTIONS_RECEIPT, bfe_content::mods::MOD_PLAY_FILE];
-    tree_digest(dir, &skip, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE)
+    let mut files = BTreeMap::new();
+    list_files(dir, dir, &skip, &mut files)?;
+    hash_files(files, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE, progress)
 }
 
 /// The SHA-256 of the files a mod plays with: each file under its add-on folders and data
@@ -198,7 +226,9 @@ pub(crate) fn prepared_digest(dir: &Path) -> Result<(String, f64), String> {
 /// another folder or not (an add-on folder added itself as well as one inside an archive),
 /// under any spelling of its folders and under any id. A mod with neither hashes every file of
 /// its `source/` folder the same way, by its path in lower case.
-pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[String]) -> Result<String, String> {
+pub(crate) fn source_digest_with_progress(
+    source: &Path, addon_dirs: &[String], data_roots: &[String], progress: impl FnMut(usize, usize),
+) -> Result<String, String> {
     fn ordered(dirs: &[String]) -> Vec<&String> {
         let mut dirs: Vec<&String> = dirs.iter().collect();
         dirs.sort_by_key(|dir| dir.to_lowercase());
@@ -229,7 +259,12 @@ pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[
         everything.into_iter().filter_map(|(rel, path)| Some((mod_setting(&rel)?, rel.to_lowercase(), path))).collect();
     settings.sort();
     files.extend(settings.into_iter().map(|(leaf, _, path)| (format!("setting/{leaf}"), path)));
-    hash_files(files, |_| false).map(|(hash, _)| hash)
+    hash_files(files, |_| false, progress).map(|(hash, _)| hash)
+}
+
+#[cfg(test)]
+pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[String]) -> Result<String, String> {
+    source_digest_with_progress(source, addon_dirs, data_roots, |_, _| {})
 }
 
 /// A file beside a mod's game files that says nothing of how it plays: a read-me, a document,
@@ -258,13 +293,6 @@ fn mod_setting(rel: &str) -> Option<String> {
         .then(|| leaf.to_string())
 }
 
-/// The digest of the files under `dir` but `skip`; those `unhashed` count in the size only.
-fn tree_digest(dir: &Path, skip: &[&str], unhashed: impl Fn(&str) -> bool) -> Result<(String, f64), String> {
-    let mut files = BTreeMap::new();
-    list_files(dir, dir, skip, &mut files)?;
-    hash_files(files, unhashed)
-}
-
 /// Every file under `at`, by its path from `base`, but `skip`.
 fn list_files(base: &Path, at: &Path, skip: &[&str], out: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
     for entry in fs::read_dir(at).map_err(|e| format!("Failed reading {}: {e}", at.display()))?.flatten() {
@@ -283,17 +311,28 @@ fn list_files(base: &Path, at: &Path, skip: &[&str], out: &mut BTreeMap<String, 
 }
 
 /// Each file's path, size and SHA-256, in path order, and their bytes.
-fn hash_files(files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool) -> Result<(String, f64), String> {
+fn hash_files(
+    files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool, mut progress: impl FnMut(usize, usize),
+) -> Result<(String, f64), String> {
     let mut whole = Sha256::new();
     let mut bytes = 0.0;
-    for (rel, path) in files {
+    let total = files.len();
+    let mut last = Instant::now();
+    progress(0, total);
+    for (index, (rel, path)) in files.into_iter().enumerate() {
         if unhashed(&rel) {
             bytes += fs::metadata(&path).map_or(0.0, |meta| meta.len() as f64);
-            continue;
+        } else {
+            let (size, sha) = crate::archive::hash_file(&path)?;
+            bytes += size;
+            whole.update(format!("{rel}\0{size}\0{sha}\n").as_bytes());
         }
-        let (size, sha) = crate::archive::hash_file(&path)?;
-        bytes += size;
-        whole.update(format!("{rel}\0{size}\0{sha}\n").as_bytes());
+        // A full overhaul can take minutes to verify. Keep the UI moving
+        // without sending an event for every small texture.
+        if index + 1 == total || last.elapsed() >= Duration::from_millis(500) {
+            progress(index + 1, total);
+            last = Instant::now();
+        }
     }
     Ok((hex_encode(&whole.finalize()), bytes))
 }
@@ -773,9 +812,11 @@ pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModI
 }
 
 /// The record of a mod after a complete preparation into `dir` for `generation`.
-pub(crate) fn prepared_record(mut record: ModRecord, dir: &Path, generation: u32) -> Result<ModRecord, String> {
+pub(crate) fn prepared_record(
+    mut record: ModRecord, dir: &Path, generation: u32, progress: impl FnMut(usize, usize),
+) -> Result<ModRecord, String> {
     let (_, missions, problems) = read_receipt(dir)?;
-    let (hash, bytes) = prepared_digest(dir)?;
+    let (hash, bytes) = prepared_digest(dir, progress)?;
     record.missions = missions;
     record.prepared_hash = Some(hash);
     record.prepared_generation = Some(generation);
@@ -934,6 +975,36 @@ mod tests {
     }
 
     #[test]
+    fn parallel_script_batches_advance_once_and_do_not_double_count_cached_steps() {
+        let start = Instant::now();
+        let mut p = RunProgress::default();
+        p.line(r#"@@{"event":"plan","steps":[{"key":"skins","weight":6},{"key":"arms","weight":2},{"key":"map","weight":2}]}"#, start);
+        p.line(r#"@@{"event":"step","key":"map","status":"done","cached":true}"#, start);
+        p.line(r#"@@{"event":"step","key":"skins","status":"start","label":"Class looks"}"#, start);
+        let now = start + Duration::from_secs(8);
+        let line = r#"@@{"event":"step","key":"skins","label":"Class looks","status":"running","progress":0.5}"#;
+        assert!(p.line(line, now));
+        assert_eq!(p.label, "Class looks (50%)");
+        assert_eq!(p.fraction(), 0.5);
+        assert!(!p.line(line, now));
+        assert!(!p.line(&line.replace("0.5", "0.25"), now));
+        assert!(!p.line(&line.replace("0.5", "1.5"), now));
+        assert!(!p.line(&line.replace("skins", "unknown"), now));
+        assert!(!p.line(&line.replace("skins", "map"), now));
+        assert!(p.line(&line.replace("skins", "arms"), now));
+        assert_eq!(p.fraction(), 0.6);
+        assert_eq!(p.eta(now), Some(8.));
+        p.line(r#"@@{"event":"step","key":"arms","status":"done"}"#, now);
+        assert_eq!(p.fraction(), 0.7);
+        assert!(p.line(&line.replace("0.5", "1.0"), now));
+        assert_eq!(p.fraction(), 0.99);
+        p.line(r#"@@{"event":"step","key":"skins","status":"done"}"#, now);
+        assert!(!p.line(line, now));
+        assert_eq!(p.fraction(), 1.);
+        assert_eq!(p.eta(now), Some(0.));
+    }
+
+    #[test]
     fn progress_follows_the_weights_of_finished_steps() {
         let start = Instant::now();
         let mut progress = RunProgress::default();
@@ -982,14 +1053,16 @@ mod tests {
             mod_level: true, rgb: [Some(255), Some(0), None],
         }));
         assert_eq!(problems.len(), 1);
-        let (hash, bytes) = prepared_digest(&dir).unwrap();
+        let mut checks = Vec::new();
+        let (hash, bytes) = prepared_digest(&dir, |done, total| checks.push((done, total))).unwrap();
+        assert_eq!(checks, [(0, 1), (1, 1)]);
         fs::write(dir.join(RECEIPT), b"{\"complete\":true,\"game\":\"elsewhere\"}").unwrap();
-        assert_eq!(prepared_digest(&dir).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
+        assert_eq!(prepared_digest(&dir, |_, _| {}).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
         assert_eq!(bytes, 2.0);
         fs::write(dir.join(bfe_content::mods::MOD_PLAY_FILE), b"{}").unwrap();
-        assert_eq!(prepared_digest(&dir).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
+        assert_eq!(prepared_digest(&dir, |_, _| {}).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
         fs::write(dir.join("maps/qq1/map.json"), b"{ }").unwrap();
-        assert_ne!(prepared_digest(&dir).unwrap().0, hash);
+        assert_ne!(prepared_digest(&dir, |_, _| {}).unwrap().0, hash);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1004,7 +1077,11 @@ mod tests {
         }
         fs::write(one.join("data/_lvl_pc/maps/qq1.lvl"), b"first").unwrap();
         fs::write(two.join("data/_lvl_pc/side/aaa.lvl"), b"first").unwrap();
-        assert_eq!(source_digest(&one, &[], &[]).unwrap(), source_digest(&two, &[], &[]).unwrap(), "written in another order");
+        let mut checks = Vec::new();
+        let hash = source_digest_with_progress(&one, &[], &[], |done, total| checks.push((done, total))).unwrap();
+        assert_eq!(checks.first(), Some(&(0, 2)));
+        assert_eq!(checks.last(), Some(&(2, 2)));
+        assert_eq!(hash, source_digest(&two, &[], &[]).unwrap(), "written in another order");
         fs::write(two.join("data/_lvl_pc/side/aaa.lvl"), b"other").unwrap();
         assert_ne!(source_digest(&one, &[], &[]).unwrap(), source_digest(&two, &[], &[]).unwrap());
 

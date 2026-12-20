@@ -315,9 +315,11 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
-Battlefront II generation 22 adds script-requested meshes, flyer route groups
-and ordered skin requests. Prepare the game library first, then prepare its
-mods again so they can use the new files.
+Battlefront II generation 22 adds meshes requested by mission scripts,
+flyer route groups and ordered skin requests. Upgrading from generation 21
+rebuilds the six stock space maps and their mission effects. It keeps ground
+maps, armies and enhanced audio. Prepare the game library first, then
+prepare its mods again so they can use the new files.
 
 Battlefront II generation 21 rebuilds the stock maps, armies, first-person
 models, shared interface and mission effects. The migration keeps completed
@@ -387,7 +389,18 @@ gives the steps what the game would have loaded:
   Facility borrows two of the game's Kamino and Hoth textures without loading
   those worlds) is drawn untextured by the game; the run gives it a plain white
   texture (`bfe_untextured`), which draws the same, since the renderer's surface
-  shaders are those the game's own maps need.
+  shaders are those the game's own maps need. On an unchanged library world,
+  the same bare surface keeps its original material. The importer also
+  preserves generated image names when the PNG matches, even if the new
+  mission reads fewer side archives. This keeps a change in the texture
+  count from displacing another mod's version of Hoth.
+- An added mission that shares a library world keeps that world's flight
+  limits, named layers, script-controlled objects and asteroid models.
+  Preparation assigns a separate map ID if the mission changes the sky,
+  loads another world or an add-on's shared core archive, expands the
+  flight area, adds an asteroid model or takes control of another static
+  prop. Each copy retains the original layer names, so the mission can
+  select its layers without changing the other battles on that map.
 - A soldier model rooted at another dummy than DummyRoot (an older export's
   GroundDummy, in the place the game's soldier skeletons keep DummyRoot) has
   that root named DummyRoot, so it is built and animated as the game's own.

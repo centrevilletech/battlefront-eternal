@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -103,6 +104,51 @@ def _extract_map(game, out, map_id, archive, *, manifests=None, env_extra=None):
 
 
 class Swbf2AsteroidImportTests(unittest.TestCase):
+    def test_space_script_props_keep_their_live_models_without_promoting_unrelated_props(self):
+        from zero_mod2 import library_world_entries
+
+        def literals(*names):
+            return b"\x1bLua\x50\x01\x04\x04" + b"".join(
+                b"\x04" + struct.pack("<I", len(name) + 1) + name.encode() + b"\0" for name in names)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "SWBF2/GameData/data/_lvl_pc"
+            out = Path(tmp) / "base"
+            write(game / "core.lvl", locl_archive(english={}))
+            for name in ("common", "ingame"):
+                write(game / f"{name}.lvl", ucfb())
+            mission = game / "mission.lvl"
+            write(mission, ucfb(
+                lua_script("spa1g_ass", literals("LinkedShields", "Link_2")),
+                lua_script("signs", literals("SetProperty", "IsVisible", "lamp")),
+                lua_script("unplayed", literals("SetProperty", "IsVisible", "fixed")),
+            ))
+            world = game / "spa/spa1.lvl"
+            write(world, ucfb(
+                _make_tex("t"), _make_modl_swbf2("indicator", "t"), _make_coll("indicator"),
+                _make_entc("indicator", "prop", [("GeometryName", "indicator")]),
+                chunk(b"wrld", chunk(b"NAME", b"spa1\0") + b"".join(
+                    _make_inst("indicator", n, (i * 5., 0., 0.))
+                    for i, n in enumerate(("link_2", "Lamp", "fixed", "link_20")))),
+            ))
+            setup = {"script": "spa1g_ass", "calls": [{"name": "ScriptCB_DoFile", "args": ["signs"]}]}
+            with mock.patch("extract_swbf2.mission_archive", return_value=mission):
+                _extract_map(game, out, "spa1", world, manifests=[setup])
+            folder = out / "maps/spa1"
+            props = json.loads((folder / "props.json").read_bytes())
+            self.assertEqual([x["name"] for x in props["instances"] if x.get("scriptProp")], ["link_2", "Lamp"])
+            self.assertIn("indicator", props["collision"])
+            self.assertEqual((folder / "index.bin").stat().st_size, 2 * 3 * 4)
+            entry = library_world_entries(out, ["spa1"])["spa1"]
+            self.assertEqual(entry["libraryScriptProps"], ["lamp", "link_2"])
+            # A second mission on the same world does not shift stock collision or model ranges.
+            entry["worlds"] = [{"read": "spa/spa1.lvl", "path": str(world)}]
+            with mock.patch("extract_swbf2.mission_archive", return_value=mission), \
+                 mock.patch("zero_addon.mod_world", return_value=entry):
+                _extract_map(game, out / "extra", "spa1", world)
+            for name in ("props.json", "props_collision.bin", "geom.bin", "index.bin", "collision.bin"):
+                self.assertEqual((folder / name).read_bytes(), (out / "extra/maps/spa1" / name).read_bytes(), name)
+
     def test_manifest_request_parser_extracts_region_and_path_classes(self):
         from extract_swbf2 import _asteroid_fill_classes, _manifest_asteroid_requests
 
@@ -374,6 +420,398 @@ class Swbf2AsteroidImportTests(unittest.TestCase):
             self.assertEqual(pj["models"], {})
             self.assertNotIn("decoy_tex", {k.lower() for k in mj["textures"]})
             self.assertNotIn("prop_tex", {k.lower() for k in mj["textures"]})
+
+    def test_stock_world_mission_additions_cannot_replace_the_live_mesh_pack(self):
+        from prepare import Ran
+        from test_addon_import import lua_string
+        import zero_addon
+        import zero_mod2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "SWBF2/GameData/data/_lvl_pc"
+            base = Path(tmp) / "base"
+            addon = Path(tmp) / "mods/pack/QQ9"
+            write(game / "core.lvl", locl_archive(english={}))
+            for name in ("common", "ingame", "shell"):
+                write(game / f"{name}.lvl", ucfb())
+            write(addon / "addme.script", b"listing")
+
+            def visibility(*names):
+                return b"\x1bLua\x50\x01\x04\x04" + b"".join(
+                    b"\x04" + lua_string(n) for n in ("SetProperty", "IsVisible", *names))
+
+            write(addon / "data/_LVL_PC/mission.lvl", ucfb(
+                lua_script("spa1c_ctf", lua_body("weft")),
+                lua_script("toggle_sign", visibility("sign")),
+                lua_script("toggle_layer", visibility("BEACON")),
+                lua_script("other", visibility("tower_1", "not_a_prop")),
+            ))
+            world = game / "spa/spa1.lvl"
+            parts = [_make_tex("rock"), _make_tex("rock_bump"),
+                     _make_entc("indicator", "prop", [("GeometryName", "indicator")]),
+                     _make_modl_swbf2("indicator", "missing_sign"), _make_coll("indicator")]
+            for name in ("stock_a", "stock_b", "child", "extra", "unused", "tower"):
+                kind = "armedbuilding" if name == "tower" else "asteroid"
+                properties = [("GeometryName", name)]
+                if name == "stock_b":
+                    properties.append(("ChildAsteroid", "child hp_1"))
+                # A missing image in the shared world must stay as the library
+                # packed it. A different world retains the mod's usual behavior.
+                image = "missing_surface" if name == "tower" else "rock"
+                parts.extend((_make_entc(name, kind, properties),
+                              _make_bumped_modl_swbf2(name, image, "rock_bump"), _make_coll(name)))
+            # The library mission alone knows the name of this hashed package.
+            write(world, ucfb(*parts, chunk(b"wrld", chunk(b"NAME", b"spa1\x00")
+                                           + _make_inst("tower", "tower_1", (10.0, 0.0, 0.0))
+                                           + _make_inst("indicator", "Sign", (1.0, 0.0, 0.0))),
+                              lvl("spa1_assault", chunk(b"wrld", chunk(b"NAME", b"spa1\x00")
+                                                        + _make_inst("indicator", "beacon", (5.0, 0.0, 0.0))))))
+            stock = {"map": "spa1", "era": "gcw", "mode": "ass", "script": "spa1g_ass", "online": True}
+            mission = {**stock, "era": "cw", "mode": "ctf", "script": "spa1c_ctf", "addOn": "qq9"}
+            world_read = {"name": "ReadDataFile", "args": ["SPA\\spa1.lvl"]}
+            a = {"name": "FillAsteroidPath", "args": ["path", 20, " STOCK_A.odf ", 3]}
+            b = {"name": "FillAsteroidRegion", "args": ["field", "stock_b", 10]}
+            extra = {"name": "FillAsteroidRegion", "args": ["field", "extra", 10]}
+            toggle = {"name": "ScriptCB_DoFile", "args": ["toggle_sign"]}
+            layer_toggle = {"name": "ScriptCB_DoFile", "args": ["toggle_layer"]}
+            other = {"name": "ScriptCB_DoFile", "args": ["other"]}
+            stock_read = {"name": "ReadDataFile", "args": ["SPA\\spa1.lvl", "spa1_assault"]}
+            # A stock flight ceiling and world extent can lie outside every
+            # placed object. An add-on that omits them must keep those bounds.
+            ceiling = {"name": "SetMaxFlyHeight", "args": [1800.]}
+            extent = {"name": "SetWorldExtents", "args": [2000.001]}
+            higher = {"name": "SetMaxPlayerFlyHeight", "args": [2300.]}
+            _extract_map(game, base, "spa1", world, manifests=[{"calls": [stock_read, a, b, ceiling, extent]}])
+            library = base / "maps/spa1"
+            original = {p.name: p.read_bytes() for p in library.glob("props*")}
+            self.assertEqual(set(json.loads(original["props.json"])["models"]), {"stock_a", "stock_b", "child", "tower"})
+            self.assertEqual(json.loads(original["props.json"])["models"]["tower"][0]["texture"], "")
+
+            def run(tool, *args, env):
+                if tool == "extract.py" and "--manifest" in args:
+                    records = [json.loads(Path(args[i + 1]).read_bytes())
+                               for i, flag in enumerate(args) if flag == "--manifest"]
+                    self.assertEqual([m["script"] for m in records], ["spa1c_ctf"])
+                    _extract_map(game, Path(env["BFE_CONTENT_DIR"]), args[0], world, manifests=records)
+                return Ran(True, [])
+
+            env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(base), zero_addon.MOD_ADDONS: str(addon)}
+            self.addCleanup(zero_addon._MOD_WORLDS.clear)
+            for case, calls, key in (("default", [], "spa1"), ("none", [world_read], "spa1"),
+                                     ("some", [world_read, a], "spa1"), ("all", [world_read, a, b], "spa1"),
+                                     ("new", [world_read, extra], "spa1c"), ("other", [world_read, other], "spa1"),
+                                     ("unloaded", [world_read, toggle], "spa1"),
+                                     ("base_prop", [world_read, toggle], "spa1c"),
+                                     ("layer", [stock_read, layer_toggle, a], "spa1c"),
+                                     ("higher", [world_read, higher], "spa1c")):
+                out = Path(tmp) / case
+                manifest = {"script": mission["script"], "calls": calls}
+                if case == "unloaded":
+                    manifest["loaded_scripts"] = [mission["script"]]
+                with self.subTest(case=case), mock.patch.dict(os.environ, env), \
+                        mock.patch.object(zero_mod2, "GAME", game), mock.patch.object(zero_mod2, "PUBLIC", out), \
+                        mock.patch("prepare.emit"), mock.patch("prepare.say"), \
+                        mock.patch("zero_addon.localization", return_value={}), \
+                        mock.patch("zero_mod2.read_mission_list_tables", return_value={}), \
+                        mock.patch("zero_mod2.listed_missions", return_value=[stock]), \
+                        mock.patch("zero_mod2.addon_missions", return_value=([mission], [])), \
+                        mock.patch("zero_mod2.read_mission_manifest", return_value=manifest), \
+                        mock.patch("prepare.run_tool", side_effect=run):
+                    status = zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
+                    receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+                    self.assertEqual(status, 0, receipt["failures"])
+                    self.assertEqual([m["id"] for m in receipt["missions"] if m["plays"]], [f"swbf2/{key}:cw:ctf"])
+                    overlay = receipt["overlayFiles"]
+                    self.assertFalse([p for p in overlay if p.startswith("maps/spa1/props")])
+                    self.assertEqual(original, {p.name: p.read_bytes() for p in library.glob("props*")})
+                    prepared = json.loads((out / "maps" / key / "map.json").read_bytes())
+                    self.assertEqual(list(prepared["missions"]), [mission["script"]])
+                    if key == "spa1":
+                        self.assertNotIn("bfe_untextured", prepared["textures"])
+                        self.assertIn("spa1_assault", prepared["layers"])
+                        self.assertEqual(prepared["meshes"][0]["texture"], "")
+                        self.assertEqual(prepared["layers"]["spa1_assault"]["meshes"][0]["texture"], "")
+                        self.assertEqual(prepared["missions"][mission["script"]]["layers"], [])
+                        # Only the shared pack needs inherited models. The add-on
+                        # does not start declaring classes for unrelated missions.
+                        expected = {"tower", "indicator"}
+                        if a in calls:
+                            expected.add("stock_a")
+                        if b in calls:
+                            expected.update(("stock_b", "child"))
+                        self.assertEqual(set(prepared["classes"]), expected)
+                        # The overlay may merge entries without selecting a new world layer.
+                        entries = {"missions", "layers", "layerIndex", "classes", "textures", "vehiclePackSha256"}
+                        baseline = json.loads((library / "map.json").read_bytes())
+                        self.assertEqual({k: v for k, v in prepared.items() if k not in entries},
+                                         {k: v for k, v in baseline.items() if k not in entries})
+                    else:
+                        self.assertFalse([p for p in overlay if p.startswith("maps/spa1/")])
+                        props = json.loads((out / "maps" / key / "props.json").read_bytes())
+                        self.assertEqual(props["models"]["tower"][0]["texture"], "bfe_untextured")
+                        if case == "higher":
+                            self.assertEqual(prepared["wireBounds"]["max"][1], 2300.)
+                        elif case == "new":
+                            self.assertEqual(set(props["models"]), {"extra", "tower"})
+                            self.assertIn("extra", props["collision"])
+                            self.assertEqual(set(prepared["classes"]), {"extra", "tower", "indicator"})
+                        else:
+                            sections = [prepared, *prepared["layers"].values()]
+                            promoted = [o["name"] for s in sections for o in s["placedObjects"] if o.get("scriptProp")]
+                            self.assertEqual(promoted, ["Sign" if case == "base_prop" else "beacon"])
+                            expected = {"indicator", "tower"} | ({"stock_a"} if a in calls else set())
+                            self.assertEqual(set(props["models"]), expected)
+                            self.assertIn("indicator", props["collision"])
+
+    def test_script_only_replacements_keep_the_unmodified_library_world(self):
+        from prepare import Ran
+        import zero_addon
+        import zero_mod2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "SWBF2/GameData/data/_lvl_pc"
+            base = Path(tmp) / "base"
+            write(game / "core.lvl", locl_archive(english={}))
+            for name in ("common", "ingame", "shell", "mission"):
+                write(game / f"{name}.lvl", ucfb())
+            world = game / "spa/spa1.lvl"
+            write(world, ucfb(
+                _make_entc("tower", "armedbuilding", [("GeometryName", "tower")]),
+                _make_modl_swbf2("tower", "missing_tower"),
+                _make_entc("sign", "prop", [("GeometryName", "sign")]),
+                _make_modl_swbf2("sign", "missing_sign"),
+                chunk(b"wrld", chunk(b"NAME", b"spa1\x00")
+                      + _make_inst("tower", "tower_1", (10., 0., 0.))
+                      + _make_inst("sign", "sign_1", (1., 0., 0.)))))
+            stock = {"map": "spa1", "era": "gcw", "mode": "ass", "script": "spa1g_ass", "online": True}
+            added = {**stock, "era": "cw", "mode": "ctf", "script": "spa1c_ctf"}
+            calls = [{"name": "ReadDataFile", "args": ["SPA\\spa1.lvl"]}]
+            scripts = ucfb(*(lua_script(row["script"], lua_body("weft")) for row in (stock, added)))
+            write(game / "mission.lvl", scripts)
+            _extract_map(game, base, "spa1", world, manifests=[{"calls": calls}])
+            baseline = json.loads((base / "maps/spa1/map.json").read_bytes())
+
+            def run(tool, *args, env):
+                if tool == "extract.py" and "--manifest" in args:
+                    records = [json.loads(Path(args[i + 1]).read_bytes())
+                               for i, flag in enumerate(args) if flag == "--manifest"]
+                    _extract_map(game, Path(env["BFE_CONTENT_DIR"]), args[0], world, manifests=records)
+                return Ran(True, [])
+
+            self.addCleanup(zero_addon._MOD_WORLDS.clear)
+            for target in ("shell.lvl", "mission.lvl"):
+                out = Path(tmp) / f"mod-{target}"
+                patch = Path(tmp) / "patch" / target
+                write(patch, scripts)
+                active = [stock, added] if target == "shell.lvl" else [stock]
+                env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(base), zero_addon.MOD_REPLACES: "patch"}
+                with self.subTest(target=target), mock.patch.dict(os.environ, env), \
+                        mock.patch.object(zero_mod2, "GAME", game), mock.patch.object(zero_mod2, "PUBLIC", out), \
+                        mock.patch("prepare.emit"), mock.patch("prepare.say"), \
+                        mock.patch("zero_mod2.load_replaces", return_value={target: patch}), \
+                        mock.patch("zero_mod2.read_mission_list_tables", return_value={}), \
+                        mock.patch("zero_mod2.listed_missions", side_effect=[[stock], active]), \
+                        mock.patch("zero_mod2.changed_stock_maps", return_value={"spa1"}), \
+                        mock.patch("zero_mod2.read_mission_manifest",
+                                   side_effect=lambda _, script, **kw: {"script": script, "calls": calls}), \
+                        mock.patch("prepare.run_tool", side_effect=run):
+                    status = zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
+                    receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+                    self.assertEqual(status, 0, receipt["failures"])
+                    self.assertFalse([p for p in receipt["overlayFiles"] if p.startswith("maps/spa1/props")])
+                    manifest = out / "maps/spa1/map.json"
+                    if manifest.is_file():
+                        self.assertEqual(json.loads(manifest.read_bytes())["meshes"], baseline["meshes"])
+
+    def test_shared_bare_parts_do_not_hide_same_named_mod_surface_changes(self):
+        from extract_swbf2 import UNTEXTURED, _keep_library_bare_surfaces
+
+        material = {"textureMode": "missing", "missingTexture": "floor", "flags": 1}
+        bare = {"texture": "", "material": material, "vertexOffset": 64}
+        fallback = {**bare, "texture": UNTEXTURED}
+        parts = [dict(fallback),
+                 {**fallback, "texture": "replacement", "material": {"textureMode": "image"}},
+                 {**fallback, "material": {**material, "flags": 2}},
+                 {**fallback, "material": {**material, "missingTexture": "different"}},
+                 {**fallback, "vertexOffset": 128},
+                 dict(fallback)]
+        library = [("panel", i, bare) for i in range(5)]
+        _keep_library_bare_surfaces({"panel": parts}, library)
+        self.assertEqual([p["texture"] for p in parts], ["", "replacement", *([UNTEXTURED] * 4)])
+
+    def test_shared_model_image_name_survives_different_numbers_of_side_textures(self):
+        from extract_swbf2 import _scope_model_images
+        from zero_mod2 import library_world_entries
+        from zero_texture import Image, write_png
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "maps/hot1"
+            stock = "bfe_model_image_5"
+            tex = f"textures/{stock}.png"
+            write(folder / "map.json", json.dumps({"classes": {}, "textures": {stock: tex}}).encode())
+            (folder / "textures").mkdir()
+            turret = Image(1, 1, bytes([10, 50, 90, 255]))
+            other = Image(1, 1, bytes([30, 50, 90, 255]))
+            replacement = Image(1, 1, bytes([40, 50, 90, 255]))
+            write_png(folder / tex, *turret)
+            library = library_world_entries(Path(tmp), ["hot1"])["hot1"]
+            for count, image, occupied in ((2, turret, False), (5, replacement, False), (2, turret, True)):
+                with self.subTest(count=count, occupied=occupied):
+                    textures = {"base": other, **{str(i): other for i in range(1, count)}}
+                    if occupied:
+                        textures[stock] = other
+                    part = {"bump": "base", "material": {"detail": "BASE.tga"}}
+                    _scope_model_images(textures, [([[part]], {"base": image})], library["libraryImageAliases"])
+                    self.assertEqual(part["bump"], part["material"]["detail"])
+                    self.assertEqual(part["bump"] == stock, image is turret and not occupied)
+                    self.assertIs(textures[part["bump"]], image)
+                    if occupied:
+                        self.assertIs(textures[stock], other)
+
+    def test_shared_model_alias_is_stable_when_two_sides_supply_the_same_pixels(self):
+        from extract_swbf2 import _scope_model_images
+        from zero_texture import Image, png_bytes
+        import hashlib
+
+        first = Image(1, 1, bytes([5, 6, 7, 255]))
+        second = Image(1, 1, bytes([5, 6, 7, 255]))
+        original = Image(1, 1, bytes([3, 4, 5, 255]))
+        stock = "bfe_model_image_5"
+        aliases = {stock: hashlib.sha256(png_bytes(*first)).hexdigest()}
+        textures = {"base": original}
+        parts = [{"texture": "base", "material": {}} for _ in range(2)]
+        sides = [([[part]], {"base": image}) for part, image in zip(parts, [first, second])]
+        _scope_model_images(textures, sides, aliases)
+        self.assertEqual([p["texture"] for p in parts], [stock, stock])
+        self.assertEqual(set(textures), {"base", stock})
+        self.assertIs(textures[stock], first)
+        self.assertIs(textures["base"], original)
+
+    def test_shared_world_splits_different_skies_extra_worlds_and_local_core(self):
+        from zero_mod2 import library_world_entries, world_plans
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base, game, own = (Path(tmp) / k for k in ("base", "game", "addon"))
+            world = {"classes": {}, "layerIndex": {"bb00ff00": "spa1_assault"},
+                     "skySource": "SPA/SPA_SKY.lvl;YAV"}
+            write(base / "maps/spa1/map.json", json.dumps(world).encode())
+            for name in ("spa/spa1.lvl", "spa/spa_sky.lvl", "core/common.lvl"):
+                write(game / name, ucfb())
+            for name in ("spa/extra.lvl", "core/ingame.lvl", "core/common.lvl", "spa/spa_sky.lvl"):
+                write(own / name, ucfb())
+
+            def mission(key, *reads):
+                row = {"script": key, "map": "spa1", "addOn": "qq9"}
+                calls = [{"name": "ReadDataFile", "args": [path]} for path in ("spa/spa1.lvl", *reads)]
+                return row, {"script": key, "calls": calls}, own, own / "mission.lvl"
+
+            library = library_world_entries(base, ["spa1"])
+            sky = "spa/spa_sky.lvl;yav"
+            standard = mission("spa1g_ctf", sky, "core/common.lvl")
+            for reads in ((), ("spa/spa_sky.lvl;myg",), ("dc:" + sky,),
+                          (sky, "dc:spa/extra.lvl"), (sky, "dc:core/ingame.lvl"), (sky, "dc:core/common.lvl")):
+                with self.subTest(reads=reads):
+                    custom = mission("spa1c_ctf", *reads)
+                    plans, moved, problems = world_plans([custom], game, library_entries=library)
+                    self.assertEqual(problems, [])
+                    self.assertEqual(moved, {"spa1c_ctf": "spa1c"})
+                    self.assertNotIn("spa1", plans)
+                    self.assertEqual(plans["spa1c"]["libraryLayerNames"], ["spa1_assault"])
+            custom = mission("spa1c_ctf", "spa/spa_sky.lvl;myg")
+            for entries in ([custom, standard], [standard, custom]):
+                plans, moved, problems = world_plans(entries, game, library_entries=library)
+                self.assertEqual(problems, [])
+                self.assertEqual(moved, {"spa1c_ctf": "spa1c"})
+                self.assertEqual(plans["spa1c"]["libraryLayerNames"], ["spa1_assault"])
+                self.assertEqual(plans["spa1"]["libraryLayerNames"], ["spa1_assault"])
+                self.assertNotIn("libraryAsteroids", plans["spa1c"])
+
+    def test_split_mission_archives_keep_stock_layer_names_even_with_the_same_sky(self):
+        from zero_mod2 import world_plans
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            for name in ("spa/spa1.lvl", "spa/spa_sky.lvl"):
+                write(game / name, ucfb())
+            library = {"spa1": {"librarySkySource": "spa/spa_sky.lvl;yav",
+                                "libraryLayerNames": ["spa1_assault"], "libraryScriptProps": ["gate"]}}
+            entries = []
+            for script, owner in (("spa1g_ass", None), ("spa1c_ctf", "qq9")):
+                root = Path(tmp) / owner if owner else None
+                row = {"map": "spa1", "script": script, "addOn": owner}
+                calls = [{"name": "ReadDataFile", "args": [name]}
+                         for name in ("spa/spa1.lvl", "spa/spa_sky.lvl;yav")]
+                entries.append((row, {"script": script, "calls": calls}, root, (root or game) / "mission.lvl"))
+            for ordered in (entries, entries[::-1]):
+                plans, moved, problems = world_plans(ordered, game, library_entries=library)
+                self.assertEqual(problems, [])
+                self.assertEqual(moved, {"spa1c_ctf": "spa1c"})
+                self.assertEqual(plans["spa1"]["libraryScriptProps"], ["gate"])
+                self.assertNotIn("libraryScriptProps", plans["spa1c"])
+                self.assertEqual(plans["spa1c"]["libraryLayerNames"], ["spa1_assault"])
+                self.assertEqual(plans["spa1c"]["mission"], entries[1][3].as_posix())
+
+    def test_malformed_shared_world_bounds_request_a_library_refresh(self):
+        from zero_mod2 import library_world_entries
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            path = base / "maps/spa1/map.json"
+            for bounds in ({}, {"max": [2, 3, 4]}, {"min": [1, 2], "max": [2, 3, 4]},
+                           {"min": [1, 2, 3], "max": [2, 0, 4]}, {"min": [1, 2, 3], "max": [2, 3, "4"]},
+                           {"min": [1, 2, 3], "max": [2, 3, float("inf")]}):
+                with self.subTest(bounds=bounds):
+                    write(path, json.dumps({"classes": {}, "wireBounds": bounds}).encode())
+                    with self.assertRaisesRegex(ValueError, "spa1.*Prepare"):
+                        library_world_entries(base, ["spa1"])
+
+    def test_only_a_new_space_prop_requires_a_separate_world(self):
+        from test_addon_import import lua_string
+        from zero_mod2 import library_world_entries, world_plans
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game, addon = Path(tmp) / "game", Path(tmp) / "addon"
+            write(game / "spa/spa1.lvl", ucfb())
+            body = b"\x1bLua\x50\x01\x04\x04" + b"".join(
+                b"\x04" + lua_string(n) for n in ("LinkedShields", "LINK_2"))
+            archive = write(addon / "mission.lvl", ucfb(lua_script("spa1c_ctf", body)))
+            row = {"script": "spa1c_ctf", "map": "spa1", "addOn": "qq9"}
+            manifest = {"script": row["script"], "calls": [{"name": "ReadDataFile", "args": ["spa/spa1.lvl"]}]}
+            world = {"classes": {"shield": {"base": "prop"}},
+                     "instances": [{"name": n, "class": "shield"} for n in ("Link_2", "Link_20")]}
+            for case in ("new", "inherited", "ground"):
+                with self.subTest(case=case):
+                    base = Path(tmp) / case
+                    placed = [{"name": "Link_2", "scriptProp": True}] if case == "inherited" else []
+                    write(base / "maps/spa1/map.json", json.dumps({**world, "placedObjects": placed}).encode())
+                    if case == "ground":
+                        write(base / "maps/spa1/terrain_collision.bin")
+                    plans, moved, problems = world_plans([(row, manifest, addon, archive)], game, {"spa1c"},
+                                                          library_entries=library_world_entries(base, ["spa1"]))
+                    self.assertEqual(problems, [])
+                    if case == "new":
+                        self.assertEqual(moved, {"spa1c_ctf": "spa1c2"})
+                        self.assertEqual(plans["spa1c2"]["nameOf"], "spa1")
+                    else:
+                        self.assertEqual(moved, {})
+                        self.assertEqual(list(plans), ["spa1"])
+
+    def test_same_named_addon_world_does_not_inherit_library_asteroids(self):
+        from zero_mod2 import world_plans
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            own = Path(tmp) / "own"
+            write(game / "spa/spa1.lvl", ucfb())
+            write(own / "spa/spa1.lvl", ucfb())
+            row = {"script": "spa1c_ctf", "map": "spa1", "addOn": "qq9"}
+            manifest = {"calls": [{"name": "ReadDataFile", "args": ["dc:SPA\\spa1.lvl"]},
+                                  {"name": "FillAsteroidRegion", "args": ["field", "extra", 1]}]}
+            plans, moved, problems = world_plans([(row, manifest, own, own / "mission.lvl")], game,
+                                                  library_entries={"spa1": {"libraryAsteroids": ["stock_a"]}})
+            self.assertEqual((moved, problems), ({}, []))
+            self.assertNotIn("libraryAsteroids", plans["spa1"])
+            self.assertEqual(plans["spa1"]["worlds"][0]["path"], (own / "spa/spa1.lvl").as_posix())
 
     def test_inherited_asteroid_and_extra_world_stay_within_permitted_scope(self):
         """Mirrors spa14: primary world + extra world supply asteroid classes, while

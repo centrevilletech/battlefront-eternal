@@ -206,6 +206,16 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(still_done(done, previous), keep)
         self.assertEqual(still_done(done, REMASTER_VERSION), done)
 
+    def test_scripted_fields_refresh_space_maps_and_their_effects_once(self):
+        from zero_mission2 import REMASTER_VERSION, SCRIPTED_FIELDS_VERSION, still_done
+        keep = ["map:geo1", "effects:geo1", "map:spa10", "side:all", "common",
+                "audio:spa1gcw", "water:spa1", "movies:shell", "reticles:hud"]
+        changed = [f"{step}:spa{n}" for n in (1, 3, 6, 7, 8, 9) for step in ("map", "effects")]
+        self.assertEqual(still_done(keep + changed, REMASTER_VERSION), keep)
+        self.assertEqual(still_done(keep + changed, SCRIPTED_FIELDS_VERSION), keep + changed)
+        self.assertEqual(still_done(keep + changed, REMASTER_VERSION - 1),
+                         ["audio:spa1gcw", "movies:shell", "reticles:hud"])
+
     @mock.patch("zero_mission2.PREPARED_VERSION", 20)
     def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
         from zero_mission2 import (COLLISION_LISTS_VERSION, CYLINDERS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION,

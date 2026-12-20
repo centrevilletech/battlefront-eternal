@@ -29,6 +29,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -163,7 +164,12 @@ def present_files(groups, chosen, physical=()):
     return sorted((set(physical) | {k for k, v in flags.items() if v}) - disabled)
 
 
-def replay(missions, scripts, configurations, work, label):
+def step_progress(fraction):
+    if os.environ.get("BFE_STEP_PROGRESS"):
+        print("@@" + json.dumps({"event": "progress", "progress": round(fraction, 3)}), flush=True)
+
+
+def replay(missions, scripts, configurations, work, label, span=(0., 1.)):
     """The script recorder's runs of each mission for each configuration, a few missions to a run
     so no run's record grows past what it is allowed to print."""
     exe = script_tool()
@@ -198,6 +204,8 @@ def replay(missions, scripts, configurations, work, label):
         if not isinstance(found, list):
             raise ValueError("bfe-script-tool userscripts printed no runs")
         runs.extend(found)
+        done = min(at + MISSION_BATCH, len(missions)) / len(missions)
+        step_progress(span[0] + (span[1] - span[0]) * done)
     return runs
 
 
@@ -543,11 +551,17 @@ def main():
     keys = [m["key"] for m in missions]
     work = Path(tempfile.mkdtemp(prefix="skins-", dir=PUBLIC))
     try:
-        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone"))
-        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first"))
+        # The combinations are only known after the individual choices have
+        # run. Reserve their own share and leave the final part for the assets.
+        first = 0.5 / (1 + len(configurations) + len(switches))
+        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone",
+                                            (0., first)))
+        stop = first * (1 + len(configurations))
+        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first", (first, stop)))
         errors += more
         for at, (cid, left, present) in enumerate(switches):
-            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}"))
+            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}",
+                                             (stop + first * at, stop + first * (at + 1))))
             runs.update(extra)
             errors += more
         singles_seen, _ = replays_of(keys, ["base"] + [cid for cid, _ in singles], alone, runs)
@@ -575,7 +589,7 @@ def main():
         combos = [(key, present_files(groups, chosen, physical))
                   for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
         if combos:
-            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos"))
+            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos", (0.5, 0.9)))
             runs.update(extra)
             errors += more
     finally:
@@ -593,14 +607,17 @@ def main():
         problems.append(f"the user scripts also call {', '.join(unread)}: not read here, the battle plays without them")
     problems.extend(errors)
 
+    step_progress(0.9)
     prepared = prepared_classes([args.prepared, args.base])
     sources = SkinSources(GAME, out, problems)
-    for mission in missions:
+    for number, mission in enumerate(missions, 1):
         key = mission["key"]
         found = per_mission.get(key, {})
         for cid, properties in found.items():
             reads = tuple(side_reads(mission, runs[key, cid].reads))
             found[cid] = resolve_look(sources, sources.scope(reads), prepared, properties)
+        if number % MISSION_BATCH == 0 or number == len(missions):
+            step_progress(0.9 + 0.09 * number / len(missions))
     written, texture_paths = sources.finish()
     # A choice taking scripts out of a group with flag files counts as any other of the group (it
     # does more than place flag files, so it is never hidden).

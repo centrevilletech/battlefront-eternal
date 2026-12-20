@@ -32,6 +32,7 @@ import json
 import mmap
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -365,11 +366,146 @@ def _world_groups(map_id, entries):
             yield from by_first.items()
 
 
-def world_plans(missions, game_lvl_pc, reserved=()):
+def _library_bare_parts(groups):
+    """Stock surfaces whose missing images a mod export would mark differently."""
+    return [(name, index, part) for name, parts in groups.items() for index, part in enumerate(parts)
+            if part.get("texture") == "" and part.get("material", {}).get("textureMode") == "missing"]
+
+
+def _library_bare_prop_parts(folder):
+    try:
+        return _library_bare_parts(json.loads((folder / "props.json").read_bytes())["models"])
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return []
+
+
+def _library_bounds(map_id, world):
+    """An invalid shared flight volume cannot safely be combined with another mission."""
+    bounds = world.get("wireBounds")
+    if bounds is None:
+        return None
+
+    def point(values):
+        return (isinstance(values, list) and len(values) == 3
+                and all(type(v) in (int, float) and abs(v) <= sys.float_info.max for v in values))
+
+    if (not isinstance(bounds, dict) or not point(bounds.get("min")) or not point(bounds.get("max"))
+            or any(lo > hi for lo, hi in zip(bounds["min"], bounds["max"]))):
+        raise ValueError(f"Invalid map bounds for {map_id}. Prepare the Battlefront II game data again.")
+    return bounds
+
+
+def _library_image_aliases(folder, world):
+    """Recognize the map's original scoped images even if a mod reads fewer sides."""
+    aliases = {}
+    for key, path in world.get("textures", {}).items():
+        if re.fullmatch(r"bfe_model_image_[0-9]+", key) and path == f"textures/{key}.png":
+            png = folder / path
+            if png.is_file():
+                aliases[key] = zero_mod_resume.digest(png)
+    return aliases
+
+
+def library_world_entries(base, maps):
+    """World resources needed by the library's missions even when an added mission never requests them."""
+    result = {}
+    for map_id in maps:
+        folder = base / "maps" / map_id
+        try:
+            world = json.loads((folder / "map.json").read_bytes())
+            classes = world["classes"]
+        except (KeyError, OSError, TypeError, ValueError):
+            continue
+        if isinstance(classes, dict):
+            sections = [world, *world.get("layers", {}).values()]
+            script_props = {obj["name"].lower() for section in sections
+                            for obj in section.get("placedObjects", []) if obj.get("scriptProp")}
+            # Only worlds without terrain promote ordinary props from script
+            # constants. An instance in a named layer can change the pack too.
+            props = set()
+            if not (folder / "terrain_collision.bin").is_file():
+                props = {obj["name"].lower() for section in sections for obj in section.get("instances", [])
+                         if classes.get(obj["class"].lower(), {}).get("base") == "prop"}
+            result[map_id] = {
+                "libraryScriptProps": sorted(script_props),
+                "libraryOtherProps": sorted(props - script_props),
+                "libraryBarePropParts": _library_bare_prop_parts(folder),
+                "libraryBareWorldParts": _library_bare_parts({
+                    "": world.get("meshes", []),
+                    **{key: layer.get("meshes", []) for key, layer in world.get("layers", {}).items()},
+                }),
+                "librarySkySource": (world.get("skySource") or "").lower().replace("\\", "/"),
+                "libraryBounds": _library_bounds(map_id, world),
+                "libraryImageAliases": _library_image_aliases(folder, world),
+                "libraryLayerNames": sorted(name for key, name in world.get("layerIndex", {}).items() if name != key),
+                "libraryAsteroids": sorted(name.lower() for name, cls in classes.items()
+                                           if isinstance(cls, dict) and str(cls.get("base")).lower() == "asteroid"),
+            }
+    return result
+
+
+def _shared_world_reads(members, game_lvl_pc):
+    """Resolved shared archives, keeping add-on scope even when names match the game."""
+    from zero_mission2 import plain_spelling, read_spelling
+
+    shared = {}
+    for (row, manifest, root, _), _ in members:
+        for call in manifest.get("calls", []):
+            if call.get("name", call.get("function")) != "ReadDataFile":
+                continue
+            args = call.get("args") or []
+            if not args or not isinstance(args[0], str):
+                continue
+            source = read_spelling(args[0], row.get("addOn"))
+            if plain_spelling(source) in ("core/ingame.lvl", "core/common.lvl") and source not in shared:
+                if path := read_path(source, root, game_lvl_pc):
+                    shared[source] = path.as_posix()
+    return shared
+
+
+def _needs_own_geometry(map_id, archive, members, library, primary, sky, shared):
+    """A new sky, archive, flight volume or live object can change the entire map."""
+    from extract_swbf2 import _manifest_asteroid_requests, _space_script_props, _update_manifest_flight_bounds
+    from zero_scripts2 import script_chain, script_index
+
+    # Only a requested sub-archive is drawn. Omitting the stock sky
+    # changes the geometry just as selecting a different planet does.
+    source = f"{sky[0]};{sky[1]}" if sky and sky[1] else ""
+    if source != library.get("librarySkySource", ""):
+        return True
+    if any(spelling != primary for _, worlds in members for spelling, _ in worlds):
+        return True
+    if any(key.startswith(("dc:", "addon:")) for key in shared):
+        return True
+    manifests = [entry[1] for entry, _ in members]
+    # A mission that expands the playable area needs its own map. Reusing
+    # the stock key would change the position encoding for other missions.
+    if bounds := library.get("libraryBounds"):
+        limits = [bounds["min"].copy(), bounds["max"].copy()]
+        for manifest in manifests:
+            _update_manifest_flight_bounds(limits, manifest)
+        if limits != [bounds["min"], bounds["max"]]:
+            return True
+    if set(_manifest_asteroid_requests(manifests)).difference(library.get("libraryAsteroids", ())):
+        return True
+    candidates = library.get("libraryOtherProps")
+    if not candidates:
+        return False
+    try:
+        # A world group shares one mission archive, including optional loads.
+        index = script_index(Path(archive).read_bytes())
+        chains = ((m, script_chain(map_id, m, index)) for m in manifests if m.get("script"))
+        return not _space_script_props(chains).isdisjoint(candidates)
+    except (OSError, ValueError):
+        # The map step reports missing archives and invalid recording traces.
+        return False
+
+
+def world_plans(missions, game_lvl_pc, reserved=(), *, library_entries=None):
     """Plan each (row, manifest, add-on root, mission.lvl) before assigning map steps.
     Split distinct worlds, skies and mission archives under unused map ids. Keep the
     authored script and display name via nameOf. Return plans, moves by script and problems."""
-    from zero_mission2 import plain_spelling as plain, read_spelling, sky_read
+    from zero_mission2 import plain_spelling as plain, sky_read
     plans, moved, problems = {}, {}, []
     by_map = {}
     for entry in missions:
@@ -380,7 +516,21 @@ def world_plans(missions, game_lvl_pc, reserved=()):
         for primary, members in _world_groups(map_id, entries):
             row, manifest, root, archive = members[0][0]
             key = map_id
-            if key in plans:
+            # An add-on sharing a library world normally adds just its missions.
+            # New live objects need a separate map like a distinct world,
+            # keeping the authored script archive and leaving stock intact.
+            library = (library_entries or {}).get(map_id)
+            canonical = f"{map_id[:3]}/{map_id}.lvl"
+            # With no explicit read, map_archive already prefers this game file.
+            if library is not None and primary is None and read_path(canonical, None, game_lvl_pc):
+                primary = canonical
+            uses_library = library is not None and primary == canonical
+            sky = sky_read(manifest, row.get("addOn"))
+            shared = _shared_world_reads(members, game_lvl_pc)
+            # A replacement script already covers the original missions. Only
+            # additional missions need a new key for extra live geometry.
+            if key in plans or (uses_library and row.get("addOn") and
+                                _needs_own_geometry(map_id, archive, members, library, primary, sky, shared)):
                 script = row["script"]
                 letter = script[len(map_id)] if script.startswith(map_id) and len(script) > len(map_id) else "x"
                 suffix, n = letter, 2
@@ -396,6 +546,10 @@ def world_plans(missions, game_lvl_pc, reserved=()):
             plan = plans[key] = {"worlds": [], "sky": None, "mission": Path(archive).as_posix()}
             if key != map_id:
                 plan["nameOf"] = map_id
+                if uses_library:
+                    plan["libraryLayerNames"] = library.get("libraryLayerNames", [])
+            elif uses_library:
+                plan.update(library)
             if primary is None:
                 continue
             worlds, keys = [], set()
@@ -418,28 +572,10 @@ def world_plans(missions, game_lvl_pc, reserved=()):
             plan["worlds"] = worlds
             if row.get("addOn"):
                 plan["addOn"] = row["addOn"]
-            found = sky_read(manifest, row.get("addOn"))
-            path = read_path(found[0], root, game_lvl_pc) if found else None
-            if path is not None:
-                plan["sky"] = {"read": found[0], "path": path.as_posix()}
-            # Nested add-ons load their own shared models and class definitions alongside
-            # the game archives. In particular, their starting command posts can live here.
-            shared = []
-            for (row, manifest, root, _), _ in members:
-                for call in manifest.get("calls", []):
-                    if call.get("name", call.get("function")) != "ReadDataFile":
-                        continue
-                    args = call.get("args") or []
-                    if not args or not isinstance(args[0], str):
-                        continue
-                    source = read_spelling(args[0], row.get("addOn"))
-                    if plain(source) not in ("core/ingame.lvl", "core/common.lvl"):
-                        continue
-                    path = read_path(source, root, game_lvl_pc)
-                    if path and path.as_posix() not in shared:
-                        shared.append(path.as_posix())
+            if sky and (path := read_path(sky[0], root, game_lvl_pc)):
+                plan["sky"] = {"read": sky[0], "path": path.as_posix()}
             if shared:
-                plan["shared"] = shared
+                plan["shared"] = list(dict.fromkeys(shared.values()))
     return plans, moved, problems
 
 
@@ -498,15 +634,10 @@ def game_sides(manifest):
 
 def _random_script_names(archive):
     """Identifier constants in compiled setup scripts that choose between alternatives at random."""
-    from zero_scripts2 import script_index
+    from zero_scripts2 import identifier_constants, script_index
     choices = {}
     for script, body in script_index(archive.read_bytes()).items():
-        if not body or not body.startswith(b"\x1bLua\x50\x01\x04\x04"):
-            continue
-        # PC Lua 5.0 string constants, as in zero_mission2.layer_name_parts.
-        names = dict.fromkeys(value.decode("ascii").lower() for size, value in
-                              re.findall(rb"\x04(.{4})([A-Za-z0-9_]+)\x00", body, re.DOTALL)
-                              if int.from_bytes(size, "little") == len(value) + 1)
+        names = dict.fromkeys(identifier_constants(body))
         if "random" in names:
             choices[script] = tuple(names)
     return choices
@@ -950,6 +1081,9 @@ def prepare_mod(args):
         if sky_maps:
             replace_worlds.discard(SKY_ARCHIVE[:-4])
             replace_worlds.update(sky_maps)
+        # A listing or script change can require re-extraction even when the
+        # world's archive and sky are still the ones in the game library.
+        replaced_archives = replace_worlds.copy()
         if plan and plan["mission_lvl"]:
             replace_worlds.update(changed_stock_maps(GAME, active_lvl_pc, active_listed))
         for row in added_stock_rows:
@@ -973,7 +1107,10 @@ def prepare_mod(args):
 
         # Every selection must have its world and script source before any map is built.
         # Reserve unchanged library maps too, so a split cannot shadow one of them.
-        plans, moved, plan_problems = world_plans(replacements + read, active_lvl_pc, stock_maps.union(active_by_map))
+        shared_worlds = ((by_map.keys() | replace_worlds) & stock_maps) - replaced_archives
+        entries = library_world_entries(base, shared_worlds)
+        plans, moved, plan_problems = world_plans(replacements + read, active_lvl_pc, stock_maps.union(active_by_map),
+                                                library_entries=entries)
         problems.extend(plan_problems)
         os.environ.pop(zero_addon.MOD_WORLDS, None)
         if plans:
@@ -1146,6 +1283,8 @@ def prepare_mod(args):
             sorted((key, [w["read"] for w in plan_["worlds"]], (plan_.get("sky") or {}).get("read"))
                    for key, plan_ in plans.items()),
         ]
+        if entries:
+            input_rows.append(entries)
 
         steps = []
 
@@ -1232,7 +1371,10 @@ def prepare_mod(args):
                     "localOnlySides": [side for side in scoped_by_addon.get(row.get("addOn"), {})
                                        if not child(active_lvl_pc, prof.side_dir, f"{side}.lvl")]}
                    for row in recorded]), encoding="utf-8")
-            steps.append(step("skins", "core", "Class looks", 3, True, in_work(
+            # Each batch runs the class scripts for all the player's choices.
+            batch = zero_mod_skins.MISSION_BATCH
+            batches = (len(active_listed) + len(recorded) + batch - 1) // batch
+            steps.append(step("skins", "core", "Class looks", 3 * max(1, batches), True, in_work(
                 lambda work: tool(work, "zero_mod_skins.py", "--prepared", PUBLIC, "--base", base,
                                   "--missions", skin_missions, "--mod-id", skins_mod)), after=("side:",)))
 

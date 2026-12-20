@@ -32,7 +32,7 @@ HULL_RIGS_VERSION = 14
 OWN_SOUND_VERSION = 15
 # The maps whose missions share a sound sub-level with another map's: the
 # Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
-SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
+STOCK_SPACE_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
 # The generation from which a map's collision masks follow each class's collision lists (SoldierCollision,
 # VehicleCollision, ..., VehicleCollisionOnly: extract_swbf2.collision_rules): every map prepared before it is
 # prepared again. Only the map step writes collision masks (the map's, its props' and its layers'), so nothing
@@ -48,6 +48,9 @@ MOD_MISSIONS_VERSION = 18
 HUD_ART_VERSION = 19
 BUFF_EFFECTS_VERSION = 20
 REMASTER_VERSION = 21
+# Each stock Space map gains path group metadata. A map and its mission
+# effects also need the meshes and explosions requested only by script.
+SCRIPTED_FIELDS_VERSION = 22
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -61,6 +64,7 @@ GENERATION_RULES = {
     MOD_MISSIONS_VERSION: "mod missions only (keep every stock step)",
     HUD_ART_VERSION: "shared HUD and map overrides with stale equipment art (checked by catalog)",
     REMASTER_VERSION: "maps, armies, mission effects, scenery and shared first-person and HUD data",
+    SCRIPTED_FIELDS_VERSION: "stock Space maps and mission effects (path groups and asteroid fields)",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -96,12 +100,8 @@ def run_order(item):
 
 
 def still_done(done, version):
-    """The finished steps a preparation of an older generation keeps, by a named
-    rule for each later generation: every map unless it predates
-    MAPS_CURRENT_VERSION, COLLISION_LISTS_VERSION or CYLINDERS_VERSION, every army
-    unless it predates HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
-    OWN_SOUND_VERSION. A tools generation with no rule (unruled_generations) is an
-    error, never a tree kept whole under a new number."""
+    """Keep finished steps that no later generation changed. Refuse an
+    upgrade if the tools have no rule for any generation in the chain."""
     missing = unruled_generations()
     if missing and version < PREPARED_VERSION:
         raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
@@ -115,7 +115,9 @@ def still_done(done, version):
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
-    again = {f"map:{map_id}" for map_id in SHARED_SOUND_MAPS} if version < OWN_SOUND_VERSION else set()
+    again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
+    if version < SCRIPTED_FIELDS_VERSION <= PREPARED_VERSION:
+        again.update(f"{step}:{m}" for m in STOCK_SPACE_MAPS for step in ("map", "effects"))
     return [key for key in done if not key.startswith(tuple(prefixes)) and key not in again]
 # The two battles proven first; they are prepared before the rest of the game's list.
 OPENING_MISSIONS = {"tat2": "tat2g_eli", "spa6": "spa6c_ass"}
@@ -405,15 +407,11 @@ def prepared_missions(listed=None):
 def layer_name_parts(mission_archive):
     """Read identifier constants used to name worlds and roles in installed PC scripts."""
     from zero_lua import mission_scripts
+    from zero_scripts2 import identifier_constants
     identifiers = set()
     if mission_archive.is_file():
         for body in mission_scripts(mission_archive.read_bytes()).values():
-            if not body.startswith(b"\x1bLua\x50\x01\x04\x04"):
-                continue
-            # Lua 5.0 string constants have type 4 and a size including the terminator.
-            for size, value in re.findall(rb"\x04(.{4})([A-Za-z0-9_]+)\x00", body, re.DOTALL):
-                if int.from_bytes(size, "little") == len(value) + 1:
-                    identifiers.add(value.decode("ascii").lower())
+            identifiers.update(identifier_constants(body))
     suffixes = {m[1] for name in identifiers if (m := re.fullmatch(r"[a-z]+[0-9]+_([a-z0-9]+)", name))}
     roles = {name.split("_")[1] for name in identifiers if name.count("_") >= 2}
     return suffixes, roles & identifiers

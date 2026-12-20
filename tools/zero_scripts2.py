@@ -35,6 +35,14 @@ def script_index(data):
     return found
 
 
+def identifier_constants(body):
+    """PC Lua 5.0 identifier strings in archive order, with their type and stored size checked."""
+    if body and body.startswith(b"\x1bLua\x50\x01\x04\x04"):
+        for size, value in re.findall(rb"\x04(.{4})([A-Za-z0-9_]+)\x00", body, re.DOTALL):
+            if int.from_bytes(size, "little") == len(value) + 1:
+                yield value.decode("ascii").lower()
+
+
 def _requests(manifest):
     entry = manifest["script"]
     includes = []

@@ -221,15 +221,16 @@ pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
+    let mut removed = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_passing(&name) {
             if !in_progress(&path, now) {
-                let _ = fs::remove_dir_all(&path);
+                removed |= fs::remove_dir_all(&path).is_ok();
             }
         } else if path.is_dir() {
-            remove_root(&path, &dir.join(format!(".stale-{name}-{}", unique_suffix())));
+            removed |= remove_root(&path, &dir.join(format!(".stale-{name}-{}", unique_suffix())));
         } else if name.starts_with(PUBLISHING) {
             // A builder's while it publishes; one a builder that stopped left goes once it is old.
             let locked = fs::File::open(&path).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
@@ -237,14 +238,18 @@ pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
                 .and_then(|m| m.modified())
                 .is_ok_and(|made| now.duration_since(made).unwrap_or_default() <= PASSING_GRACE);
             if !locked && !young {
-                let _ = fs::remove_file(&path);
+                removed |= fs::remove_file(&path).is_ok();
             }
         } else {
-            let _ = fs::remove_file(&path);
+            removed |= fs::remove_file(&path).is_ok();
         }
     }
-    // Gone when nothing is left in it.
-    let _ = fs::remove_dir(&dir);
+    // An already empty directory may be between the two mkdirs that start
+    // a composition. Repeated prunes must not keep removing it under the
+    // builder. Only the prune that cleared a cache tries to remove its shell.
+    if removed {
+        let _ = fs::remove_dir(&dir);
+    }
 }
 
 /// Locks the publishing file of the root `instance` of `cache_dir` ([`PUBLISHING`]) until
