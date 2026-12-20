@@ -361,8 +361,14 @@ fn pilot(b: &mut Battle) -> PilotRun {
     let home = b.world.space().unwrap().fighters[id].position;
     let point = b.world.space().unwrap().buildings.iter().find(|a| a.building_index == target).unwrap().center;
     let seat = loop {
-        if let Some(s) = b.world.space_board_seat(&key, id, 0) {
-            break s;
+        // As with the player's use key, a bot that reached the V-wing
+        // first yields its seat while the craft is still on the deck.
+        let at = b.world.space_unit_position(key.reference()).unwrap();
+        if b.world.space_nearest_boardable(at, 1) == Some(id) {
+            if let Some(s) = b.world.space_board_person(&key, id) {
+                assert_eq!(s.seat, 0, "the human takes the V-wing's pilot seat");
+                break s;
+            }
         }
         assert!(b.tick < 1800, "pilot could not reach the parked fighter on foot");
         walk_input(&mut b.world, key.reference(), home);
@@ -901,7 +907,7 @@ fn prepared_pilot_sortie_while_its_own_team_flies() {
 }
 
 /// Both teams fly: the scripted route ends either at home or when enemy fire
-/// destroys the craft. A bot never takes the craft the human is heading for.
+/// destroys the craft. The human gets the pilot seat even if a bot boarded first.
 #[test]
 #[ignore = "requires the prepared Space Assault mission"]
 fn prepared_pilot_sortie_while_both_teams_fly() {
