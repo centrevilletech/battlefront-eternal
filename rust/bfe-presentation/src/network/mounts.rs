@@ -225,6 +225,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seat_camera_crosses_the_signed_boundary_by_the_short_arc() {
+        use std::f64::consts::PI;
+        for direction in [-1., 1.] {
+            let mut phase = Phase::new();
+            let mut row = [0.; r::STRIDE];
+            row[r::ID] = 16.;
+            row[r::GENERATION] = 1.;
+            row[r::SEAT_COUNT] = 1.;
+            row[r::TICK] = 10.;
+            row[r::SEAT_ANGLES] = direction * (PI - 0.05);
+            phase.ingest(&row);
+            row[r::TICK] += 1.;
+            row[r::SEAT_ANGLES] = -row[r::SEAT_ANGLES];
+            phase.ingest(&row);
+            phase.frame[f::COUNT] = 1.;
+            phase.input[i::ID] = 16.;
+            phase.input[i::GENERATION] = 1.;
+            phase.input[i::ALIVE] = 1.;
+            phase.input[i::SEAT_COUNT] = 1.;
+            for (t, offset) in [(10.25, -0.025), (10.5, 0.), (10.75, 0.025)] {
+                phase.present(t);
+                assert_eq!(phase.output[o::SEAT_COUNT], 1.);
+                assert!((phase.output[o::SEAT_ANGLES] - direction * (PI + offset)).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
     fn dying_hull_retains_live_lean_until_its_next_life() {
         let mut phase = Phase::new();
         let mut row = [0.; r::STRIDE];

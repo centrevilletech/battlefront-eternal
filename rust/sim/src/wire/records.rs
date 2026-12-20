@@ -28,6 +28,16 @@ pub fn quantize_pitch(pitch: f64) -> f64 { clamp(js_round(pitch * ANGLE), -32768
 
 pub fn angle_code(value: f64) -> f64 { clamp(js_round(value * 32767.0 / PI), -32767.0, 32767.0) }
 
+// A driver can turn through any number of revolutions. Clamping that
+// accumulated heading pins the chase camera at a half turn until the
+// driver winds it back. Pitch and lean are still bounded angles.
+fn seat_yaw_code(yaw: f64) -> f64 {
+    if yaw.abs() <= PI || !yaw.is_finite() { return angle_code(yaw); }
+    let turn = 2.0 * PI;
+    let heading = yaw % turn;
+    angle_code(if heading > PI { heading - turn } else if heading < -PI { heading + turn } else { heading })
+}
+
 pub fn quantize_quaternion(q: [f64; 4]) -> WireQuaternion {
     let mut index = 0;
     for i in 1..4 { if q[i].abs() > q[index].abs() { index = i; } }
@@ -48,7 +58,7 @@ fn mount_entry_into(mount: Option<&WireRecord>, out: &mut WireMount) -> Result<(
         out.slot = m.slot; out.tilt = angle_code(m.tilt); out.roll = angle_code(m.roll);
         out.walk_phase = js_round(js_max(0.0, js_min(65.535, num_or(m.walk_phase, 0.0))) * 1000.0);
         out.walk_blend = js_round(js_max(0.0, js_min(1.0, num_or(m.walk_blend, 0.0))) * 255.0);
-        out.seats.extend(seats.iter().map(|s| [angle_code(s.yaw), angle_code(s.pitch)]));
+        out.seats.extend(seats.iter().map(|s| [seat_yaw_code(s.yaw), angle_code(s.pitch)]));
     } else { out.slot = None; out.tilt = 0.; out.roll = 0.; out.walk_phase = 0.; out.walk_blend = 0.; }
     Ok(())
 }
