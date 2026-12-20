@@ -586,25 +586,7 @@ impl ModContext {
         if record.replaces.iter().any(|r| r.target == "shell.lvl") {
             detect::refresh_shell_notes(&mut record.problems);
         }
-        // Earlier releases recorded every listed add-on as required. Update the display
-        // only for that exact list, leaving custom packages and their numbering alone.
-        let mut missing_parts = record.missing_parts();
-        if !missing_parts.is_empty() {
-            if let Some(entry) = bundled_catalogue().mods.iter().find(|entry| {
-                entry.id == record.id && entry.parts.iter().any(|p| p.optional)
-                    && entry.parts.iter().map(|p| &p.name).eq(&record.package_parts)
-            }) {
-                record.package_parts = entry.required_part_names();
-                missing_parts = record.missing_parts();
-                record.problems.retain(|note| !note.starts_with(PARTS_STILL_TO_ADD));
-                record.problems.extend(parts_note(&missing_parts));
-            }
-        }
-        // Older installers could leave a mixed set without recording a warning.
-        if let Some(conflict) = releases_note(&record.parts, &record.package_parts) {
-            record.problems.retain(|note| !note.starts_with(PARTS_STILL_TO_ADD) && !note.starts_with(PARTS_FROM_RELEASES));
-            record.problems.insert(0, conflict);
-        }
+        let missing_parts = refresh_package_notes(&mut record);
         let (missing_requires, waiting_requires) = self.requirements(&record, all, enabled);
         InstalledMod {
             // What plays decides: an earlier install's files while an update waits to be prepared.
@@ -1283,8 +1265,9 @@ impl ModContext {
         let mut record = read_mod_record(&mod_dir)?;
         // Manual retries and server preparation must enforce the same rule
         // as automatic preparation, even for records made before the warning.
-        if let Some(conflict) = releases_note(&record.parts, &record.package_parts) {
-            return Err(conflict);
+        refresh_package_notes(&mut record);
+        if let Some(conflict) = record.problems.iter().find(|p| p.starts_with(PARTS_FROM_RELEASES)) {
+            return Err(conflict.clone());
         }
         let family = record.game;
         let source_dir = mod_dir.join("source");
@@ -1769,16 +1752,16 @@ impl ModContext {
         if validate_mod_id(&found.entry_id).is_err() {
             return false;
         }
-        let Ok(record) = read_mod_record(&self.mods_dir.join(&found.entry_id)) else { return false };
+        let Ok(mut record) = read_mod_record(&self.mods_dir.join(&found.entry_id)) else { return false };
+        let missing = refresh_package_notes(&mut record);
         let came_after = |unknown: bool| match (download_arrived(&found.path).map(iso_timestamp), &record.installed_at) {
             (Some(arrived), Some(installed)) => arrived.as_str() >= installed.as_str(),
             _ => unknown,
         };
-        let missing = record.missing_parts();
         let offers_missing = found.part.iter().chain(&found.parts_inside).any(|number| {
             record.package_parts.get(number.saturating_sub(1) as usize).is_some_and(|name| missing.contains(name))
         });
-        if offers_missing || (releases_note(&record.parts, &record.package_parts).is_some() && !found.parts_inside.is_empty()) {
+        if offers_missing || (!found.parts_inside.is_empty() && record.problems.iter().any(|p| p.starts_with(PARTS_FROM_RELEASES))) {
             return came_after(true);
         }
         match (&found.version, &record.package_version) {
@@ -2292,6 +2275,25 @@ fn arrange_parts(entry: &CatalogueEntry, layers: &mut [package::Layer]) {
         layer.part.order = order;
         last = Some((key, number, order));
     }
+}
+
+/// Earlier installers could count an optional add-on as required or report its
+/// separate version as a mixed release. Only migrate an exact catalogue list.
+fn refresh_package_notes(record: &mut ModRecord) -> Vec<String> {
+    if !record.package_parts.is_empty() {
+        if let Some(entry) = bundled_catalogue().mods.iter().find(|entry| {
+            entry.id == record.id && entry.parts.iter().any(|p| p.optional)
+                && entry.parts.iter().map(|p| &p.name).eq(&record.package_parts)
+        }) {
+            record.package_parts = entry.required_part_names();
+        }
+    }
+    let missing = record.missing_parts();
+    record.problems.retain(|note| !note.starts_with(PARTS_STILL_TO_ADD) && !note.starts_with(PARTS_FROM_RELEASES));
+    if let Some(note) = releases_note(&record.parts, &record.package_parts).or_else(|| parts_note(&missing)) {
+        record.problems.insert(0, note);
+    }
+    missing
 }
 
 /// The note a mod published in several files carries while parts are missing.
@@ -3442,6 +3444,36 @@ mod tests {
         fs::File::options().write(true).open(&maps).unwrap().set_modified(later).unwrap();
         assert!(partial.is_update(&catalogue::match_download(&maps, &[entry]).unwrap()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_legacy_warning_for_an_independently_versioned_addon_does_not_block_preparation() {
+        let root = temp("legacy-addon-version");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let all: Vec<_> = entry.parts.iter().map(|part| part.name.clone()).collect();
+        let mut parts: Vec<_> = all.iter().enumerate().map(|(i, name)| serde_json::json!({
+            "part": i + 1, "order": 1, "fileName": format!("part-{}.bin", i + 1), "title": name,
+            "kind": "7z", "listedAs": name, "version": if entry.parts[i].optional { "100326" } else { "231126" }
+        })).collect();
+        let old_note = format!("{PARTS_FROM_RELEASES} (100326, 231126): add the other parts of the newest release from the mod's page.");
+        let prepare = || ctx.prepare_mod(&entry.id, &CancelToken::new(), |_| panic!("no toolchain")).unwrap_err();
+        for names in [entry.required_part_names(), all.clone()] {
+            put_record(&ctx, &entry.id, serde_json::json!({
+                "packageParts": names, "parts": parts, "problems": [old_note, "Other note"],
+                "replaces": [{"kind": "side", "target": "side/rep.lvl"}]
+            }));
+            let listed = ctx.list_installed().unwrap().remove(0);
+            assert_eq!(listed.record.problems, ["Other note"]);
+            assert!(listed.release_conflict().is_none() && listed.missing_parts.is_empty() && listed.needs_prepare());
+            assert_eq!(prepare(), "The preparation tools are not available.");
+        }
+        parts[1]["version"] = serde_json::json!("010526");
+        put_record(&ctx, &entry.id, serde_json::json!({"packageParts": all, "parts": parts, "problems": [old_note]}));
+        let blocked = prepare();
+        assert!(blocked.contains("010526") && !blocked.contains("100326"));
+        assert_eq!(ctx.list_installed().unwrap()[0].release_conflict(), Some(blocked.as_str()));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
