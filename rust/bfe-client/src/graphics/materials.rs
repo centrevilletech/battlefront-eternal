@@ -195,7 +195,7 @@ impl Key {
             1.
         };
         data[1] = f32::from(self.lighting as u8);
-        data[2] = if self.blend == Blend::Cutout { 0.5 } else { 0. };
+        data[2] = if self.blend == Blend::Cutout || self.finish.blended_cutout { 0.5 } else { 0. };
         data[3] = self.layers as f32;
         if self.layers == 0 {
             data[4..7].copy_from_slice(&self.finish.model_uv.map(f32::from_bits));
@@ -370,6 +370,23 @@ mod tests {
         assert_eq!(opaque.parameters()[0], 0.);
         assert_eq!(key(Blend::Cutout, true).parameters()[0], 1.);
         assert_eq!(key(Blend::Alpha, true).parameters()[0], 2.);
+    }
+
+    #[test]
+    fn blended_cutouts_keep_placed_props_distinct_from_plain_additive_props() {
+        use bfe_content_native::loader::{material_swbf2, MaterialKind};
+        let key = |flags, placed| {
+            let material = material_swbf2(serde_json::json!({}), MaterialKind::Unlit, flags, Some(3), None);
+            Key::new(material.texture, (&material).into(), Lighting::Unlit, false, None)
+                .with_finish(Finish::mesh(&material, placed))
+        };
+        let masked = key(0x82, true);
+        let plain = key(0x80, true);
+        assert!(masked != plain);
+        assert_eq!((masked.blend, plain.blend), (Blend::Add, Blend::Add));
+        assert_eq!((masked.parameters()[2], plain.parameters()[2]), (0.5, 0.));
+        assert!(!masked.casts_shadow());
+        assert_eq!(key(0x82, false).parameters()[2], 0.);
     }
 
     #[test]

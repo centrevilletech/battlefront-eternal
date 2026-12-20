@@ -37,6 +37,8 @@ pub(in crate::graphics) struct Finish {
     scroll: [u32; 2],
     pub(in crate::graphics) detail: Option<usize>,
     pub(in crate::graphics) model_uv: [u32; 3],
+    // A hard edge can coexist with an authored alpha or additive blend.
+    pub(in crate::graphics) blended_cutout: bool,
     points: Points,
     // The loader can admit a height field without a base image or layers.
     pub(in crate::graphics) terrain: bool,
@@ -129,6 +131,8 @@ impl Finish {
             });
         }
         finish.model_uv = material.model_uv().map(f32::to_bits);
+        // Placed props use the actor program's independent blend and mask flags.
+        finish.blended_cutout = placed && material.cutout && material.blend != Blend::Opaque;
         finish.terrain = material.kind == MaterialKind::Terrain;
         finish.points = if material.flags & 1 == 0 || material.far {
             Points::Disabled

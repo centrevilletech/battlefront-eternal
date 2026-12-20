@@ -398,7 +398,9 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
             let alpha = select(1., texel.a, surface.flags.x > 1.5);
             return Pixel(vec4f(texel.rgb, alpha), motion);
         }
-        if (!coverage_test && !fading && base.a < surface.flags.z) || coverage <= 0. { discard; }
+        // Authored blends test the original texture before applying actor fade or tint.
+        let mask_alpha = select(base.a, texel.a, surface.raster.w > .5);
+        if (!coverage_test && !fading && mask_alpha < surface.flags.z) || coverage <= 0. { discard; }
         if fading { coverage *= v.color.a; }
         if v.moving == 0u && !ground && v.weights0.x > .5 &&
            tree_detail(v.position.xy, distance(v.world, camera.eye_time.xyz)) { discard; }

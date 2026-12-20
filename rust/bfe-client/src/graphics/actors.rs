@@ -531,7 +531,7 @@ impl Actors {
                 .checked_sub(1)
                 .and_then(|id| catalog.images.get(&id).copied());
             let mut lighting = source.surface.lighting;
-            let finish = if source.surface.highlights {
+            let mut finish = if source.surface.highlights {
                 let environment = (row[draw::REC_ENVIRONMENT] as u32)
                     .checked_sub(2)
                     .and_then(|id| catalog.images.get(&id).copied());
@@ -541,6 +541,7 @@ impl Actors {
                 map::Finish::default()
             }.actor_points(!source.surface.no_points, lighting == map::Lighting::Baked)
                 .actor_uv(row, detail);
+            finish.blended_cutout = masked && matches!(blend, Blend::Alpha | Blend::Add);
             if lighting == map::Lighting::Lit && row[draw::REC_RECEIVE_SHADOW] <= 0.5 {
                 lighting = map::Lighting::LitWithoutShadow;
             }
