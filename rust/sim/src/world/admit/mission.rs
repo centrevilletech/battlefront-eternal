@@ -1101,6 +1101,19 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    // Bind the admitted local connection before ScriptPostLoad can look up
+    // character zero, even while the player is still choosing a spawn.
+    if mode == "c" && !network {
+        let players = &fresh.input.players;
+        let local = players.order.first().and_then(|&key| players.pool.get(key))
+            .and_then(|p| p.character.as_ref())
+            .and_then(|h| crate::battle::f4_connections::wire_character_in(&fresh.battle, &fresh.sim.store, h));
+        if let Some((who, team)) = local.and_then(|r| fresh.sim.store.character.get(r).filter(|c| c.human).map(|c| (r, c.team))) {
+            if let Some(script) = fresh.event_rules_mut().and_then(|mode| mode.mission_mut()) {
+                script.host_mut().ensure_character(who, team as i32, Some(true));
+            }
+        }
+    }
     if let Some(limit) = bot_limit {
         let waves = fresh.event_rules_mut().and_then(|rules| rules.waves.as_mut())
             .ok_or_else(|| error("missing mission spawn waves"))?;

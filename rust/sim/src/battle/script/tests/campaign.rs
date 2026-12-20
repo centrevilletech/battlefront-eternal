@@ -29,9 +29,10 @@ pub(super) fn fixture() -> Vec<u8> {
     ], &["AddMissionObjective", "bridge", "ActivateObjective", "RespawnObject",
         "OnTimerElapse", "finish", "StartTimer", "cp_north", "SetSpawnDelay",
         "SetProperty", "SpawnPath", "FIRST"], &[1., 4., 0.25], 1, &[finish]);
-    // if not IsCharacterHuman(who) then return end
+    // The campaign waits for character zero, then checks its human flag.
     // ReleaseCharacterSpawn(first); OnTimerElapse(start, opening); StartTimer(opening)
     let spawn = chunk(&[
+        load(1, 17), abc(21, 1, 0, 1), asbx(20, 0, 1), ret,
         get(1, 0), abc(0, 2, 0, 0), abc(25, 1, 2, 2),
         abc(24, 1, 1, 1), asbx(20, 0, 1), ret,
         get(1, 1), get(2, 2), call(1, 1),
@@ -120,6 +121,8 @@ fn deploy(w: &mut Root, player: u32) {
 fn waiting_at_deployment_does_not_start_the_human_objective() {
     let (files, options, selection) = flat_files(FlatMission { mode: "c", ..FlatMission::invented() }, 11, false);
     let (mut w, units, mut clock, _) = admit_campaign(&files, &options, &selection, Some(3));
+    let local = crate::battle::f4_connections::local_mission(&w.battle).unwrap();
+    assert_eq!(w.mission_view().unwrap().host.character(0).unwrap().sim_ref, local);
     for tick in 1..=220 { flat_step(&mut w, units, &mut clock, tick); }
     let host = w.mission_view().unwrap().host;
     assert!(host.diagnostics.errors.is_empty(), "{:?}", host.diagnostics);
@@ -182,6 +185,77 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
     assert_eq!(host.campaign.difficulty[2], Some((1., -3.)));
     let difficulty = w.ai.battle().unwrap().settings.difficulty.borrow();
     assert_eq!((difficulty.player_skill, difficulty.enemy_skill), (12., 14.));
+}
+
+#[test]
+fn character_zero_is_reserved_for_one_local_campaign_generation() {
+    for (is_campaign, network) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut host = HostState::new(probe_chain("players", &[]), ScriptRulesConfig {
+            is_campaign, network, ..Default::default()
+        });
+        let first = Ref::new(3, 1);
+        let replacement = Ref::new(3, 2);
+        assert_eq!(host.ensure_character(Ref::new(0, 1), 2, Some(false)), Some((1, false)));
+        assert!(host.character(0).is_none());
+        let local = is_campaign && !network;
+        let handle = if local { 0 } else { 2 };
+        assert_eq!(host.ensure_character(first, 1, Some(true)), Some((handle, true)));
+        assert_eq!(host.ensure_character(first, 2, None), Some((handle, true)));
+        assert_eq!(host.character(handle).unwrap().last_team, 2);
+        assert_eq!(host.ensure_character(replacement, 1, Some(true)), Some((if local { 2 } else { 3 }, true)));
+        assert_eq!(host.character(handle).unwrap().sim_ref, first);
+        assert_eq!(host.character(0).is_some(), local);
+        assert_eq!(host.character(1).unwrap().sim_ref.slot, 0);
+    }
+    assert_eq!(adapter::lua_to_exact_handle(0.), None);
+}
+
+#[test]
+fn campaign_player_round_trips_through_unit_lookup_and_death_credit() {
+    let get = |r, k| abx(5, r, k);
+    let load = |r, k| abx(1, r, k);
+    let ret = abc(27, 0, 1, 0);
+    // A nil killer awards the victim team one point. A human killer earns ten.
+    let death = chunk(&[
+        abc(3, 2, 2, 0), abc(21, 0, 1, 2), asbx(20, 0, 5),
+        get(2, 0), load(3, 3), load(4, 4), abc(25, 2, 3, 1), ret,
+        get(2, 1), abc(0, 3, 1, 0), abc(25, 2, 2, 2),
+        abc(24, 2, 2, 1), asbx(20, 0, 1), ret,
+        get(2, 0), get(3, 2), abc(0, 4, 1, 0), abc(25, 3, 2, 2),
+        load(4, 5), abc(25, 2, 3, 1), ret,
+    ], &["AddTeamPoints", "IsCharacterHuman", "GetCharacterTeam"], &[2., 1., 10.], 2, &[]);
+    // GetTeamMember(1, 0) must yield zero, which GetCharacterUnit accepts.
+    let setup = chunk(&[
+        get(0, 0), abx(34, 1, 0), abc(25, 0, 2, 1),
+        get(0, 1), load(1, 5), load(2, 6), abc(25, 0, 3, 2),
+        load(1, 6), abc(21, 1, 0, 1), asbx(20, 0, 1), ret,
+        get(1, 2), get(2, 3), abc(0, 3, 0, 0), abc(25, 2, 2, 2),
+        load(3, 4), load(4, 6), abc(25, 1, 4, 1), ret,
+    ], &["OnCharacterDeath", "GetTeamMember", "SetProperty", "GetCharacterUnit", "CapturePosts"],
+        &[1., 0.], 0, &[death]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    let (enemy, victim) = spawn_soldier(&mut w, 2., false);
+    let (body, human) = spawn_soldier(&mut w, 1., true);
+    let config = ScriptRulesConfig { is_campaign: true, ..Default::default() };
+    admit_test_script(&mut w, probe_chain("players", &script), config, "c", None, vec![]);
+    let host = w.mission_view().unwrap().host;
+    let (unit, captures) = &host.campaign.unit_capture[&human.slot];
+    assert!(!captures && unit.reference() == body);
+    for (killer, killer_team, scores) in [
+        (None, None, [0, 1]),
+        (None, Some(1.), [0, 1]),
+        (Some(human), Some(1.), [10, 1]),
+    ] {
+        w.battle.rule_events.as_mut().unwrap().push(rules::events::Event::UnitKilled {
+            unit: F3UnitKey::of(enemy, w.sim.store.unit.get(enemy).unwrap()),
+            victim: Some(victim), victim_team: 2., killer, killer_team, relation: -1.,
+        });
+        tick_world(&mut w, 1. / 60.);
+        let host = w.mission_view().unwrap().host;
+        assert!(host.diagnostics.errors.is_empty(), "{:?}", host.diagnostics);
+        assert_eq!(&host.scores()[1..=2], &scores);
+    }
 }
 
 #[test]
@@ -584,20 +658,52 @@ fn flyer_commands_move_the_named_transport_and_reject_ambiguous_or_stale_targets
     assert_eq!(fleet.fighters[1].state, TakingOff);
 }
 
-#[test]
-#[ignore = "requires the prepared 2005 Tantive IV campaign in BFE_SWBF2_PREPARED"]
-fn prepared_tantive_campaign_opens_the_second_spawn_path() {
+fn prepared_campaign(map: &str, era: &str, side: &str, seed: u32) -> (Box<Root>, u32, WorldClockState, u32) {
     use crate::world::admit::{mission::MissionSelection, Bots, Options};
     let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
     let options = Options {
-        family: GameFamily::Swbf2, mode: "c".into(), map: "tan1".into(), side: "imp".into(),
-        practice_target: None, enhanced: false, seed: 777, heroes: false, unit: None, name: None,
+        family: GameFamily::Swbf2, mode: "c".into(), map: map.into(), side: side.into(),
+        practice_target: None, enhanced: false, seed, heroes: false, unit: None, name: None,
         bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
     };
     let selection = MissionSelection {
-        family: options.family, map: options.map.clone(), era: "gcw".into(), mode: options.mode.clone(), seed: options.seed,
+        family: options.family, map: options.map.clone(), era: era.into(), mode: options.mode.clone(), seed: options.seed,
     };
-    let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, None);
+    admit_campaign(&files, &options, &selection, None)
+}
+
+fn check_training(map: &str) {
+    let (mut w, units, mut clock, player) = prepared_campaign(map, "cw", "rep", 777);
+    deploy(&mut w, player);
+    let mut started = false;
+    for tick in 1..=1200 {
+        flat_step(&mut w, units, &mut clock, tick);
+        let host = w.mission_view().unwrap().host;
+        let d = &host.diagnostics;
+        assert!(!d.faulted && d.callback_errors == 0 && d.errors.is_empty() && d.refused_writes == 0, "tick {tick}: {d:?}");
+        // The human-only spawn listener starts a twelve-second countdown.
+        if tick < 720 { assert!(host.objectives.is_empty()); }
+        started |= host.objectives.iter().any(|o| o.team == 1 && o.active && !o.completed);
+    }
+    assert!(started, "training never offered its first objective on {map}");
+}
+
+#[test]
+#[ignore = "requires the prepared 2005 Geonosis campaign in BFE_SWBF2_PREPARED"]
+fn prepared_geonosis_training() {
+    check_training("geo1");
+}
+
+#[test]
+#[ignore = "requires the prepared RE1 campaign in BFE_SWBF2_PREPARED"]
+fn prepared_re1_training() {
+    check_training("re1");
+}
+
+#[test]
+#[ignore = "requires the prepared 2005 Tantive IV campaign in BFE_SWBF2_PREPARED"]
+fn prepared_tantive_campaign_opens_the_second_spawn_path() {
+    let (mut w, units, mut clock, player) = prepared_campaign("tan1", "gcw", "imp", 777);
     let paths = &w.mission_view().unwrap().host.spawn_paths;
     let expected = paths.iter().find(|(n, _)| n == "cp3_obj_spawn").unwrap().1.clone();
     let open = |w: &Root| w.sim.store.post.iter().any(|(_, post)| {
@@ -616,17 +722,7 @@ fn prepared_tantive_campaign_opens_the_second_spawn_path() {
 #[test]
 #[ignore = "requires the prepared 2005 Felucia campaign in BFE_SWBF2_PREPARED"]
 fn prepared_felucia_campaign_ambush() {
-    use crate::world::admit::{mission::MissionSelection, Bots, Options};
-    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
-    let options = Options {
-        family: GameFamily::Swbf2, mode: "c".into(), map: "fel1".into(), side: "rep".into(),
-        practice_target: None, enhanced: false, seed: 777, heroes: false, unit: None, name: None,
-        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
-    };
-    let selection = MissionSelection {
-        family: options.family, map: options.map.clone(), era: "cw".into(), mode: options.mode.clone(), seed: options.seed,
-    };
-    let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, None);
+    let (mut w, units, mut clock, player) = prepared_campaign("fel1", "cw", "rep", 777);
     deploy(&mut w, player);
     let mut ambushed = false;
     for tick in 1..=1200 {
@@ -651,17 +747,7 @@ fn prepared_felucia_campaign_ambush() {
 #[test]
 #[ignore = "requires the prepared 2005 Kamino campaign in BFE_SWBF2_PREPARED"]
 fn prepared_kamino_campaign() {
-    use crate::world::admit::{mission::MissionSelection, Bots, Options};
-    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
-    let options = Options {
-        family: GameFamily::Swbf2, mode: "c".into(), map: "kam1".into(), side: "rep".into(),
-        practice_target: None, enhanced: false, seed: 1, heroes: false, unit: None, name: None,
-        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
-    };
-    let selection = MissionSelection {
-        family: options.family, map: options.map.clone(), era: "cw".into(), mode: options.mode.clone(), seed: options.seed,
-    };
-    let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, None);
+    let (mut w, units, mut clock, player) = prepared_campaign("kam1", "cw", "rep", 1);
     let fleet = w.space().expect("Kamino fleet");
     let transport = |name: &str| {
         let mut slots = fleet.fighters.iter().filter(|f| fleet.pads[f.pad_index].name.eq_ignore_ascii_case(name));

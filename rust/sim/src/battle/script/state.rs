@@ -1156,6 +1156,9 @@ pub struct HostState {
     pub hero_settings: Option<crate::battle::rules::hero_award::HeroSettings>,
 
     // Generation-aware character handles & generation/life-aware object bindings.
+    // The single-player campaign calls its local human character zero. Keep
+    // that binding separate so bots can be discovered in any order.
+    campaign_player: Option<CharacterEntry>,
     pub(crate) characters: Vec<CharacterEntry>,
     pub(crate) char_by_ref: BTreeMap<(u32, u32), u32>,
     pub(crate) object_bindings: Vec<ObjectBinding>,
@@ -1283,6 +1286,7 @@ impl HostState {
             campaign: Default::default(),
             ai_vehicle_entry_disabled: [false; TEAM_COUNT],
             hero_settings: None,
+            campaign_player: None,
             characters: Vec::with_capacity(64),
             char_by_ref: BTreeMap::new(),
             object_bindings: Vec::with_capacity(64),
@@ -1446,38 +1450,37 @@ impl HostState {
     ) -> Option<(u32, bool)> {
         let key = (sim_ref.slot, sim_ref.gen);
         if let Some(&handle) = self.char_by_ref.get(&key) {
-            let resolved_human = if let Some(entry) = self.characters.get_mut((handle - 1) as usize)
-            {
-                entry.last_team = team;
-                if let Some(h) = human {
-                    entry.last_human = h;
-                }
-                entry.last_human
-            } else {
-                human.unwrap_or(false)
+            let entry = match handle {
+                0 => self.campaign_player.as_mut()?,
+                _ => self.characters.get_mut((handle - 1) as usize)?,
             };
-            return Some((handle, resolved_human));
+            entry.last_team = team;
+            if let Some(h) = human { entry.last_human = h; }
+            return Some((handle, entry.last_human));
         }
-        if self.characters.len() >= 1024 || self.next_char_handle >= TRANSIENT_ATTRIBUTED_KILLER_HANDLE {
+        if self.char_by_ref.len() >= 1024 || self.next_char_handle >= TRANSIENT_ATTRIBUTED_KILLER_HANDLE {
             return None;
         }
-        let handle = self.next_char_handle;
-        self.next_char_handle += 1;
         let resolved_human = human.unwrap_or(false);
-        self.characters.push(CharacterEntry {
-            handle,
-            sim_ref,
-            last_team: team,
-            last_human: resolved_human,
-        });
+        // Never reassign zero when a departed player's slot is recycled.
+        let local = self.config.is_campaign && !self.config.network && resolved_human && self.campaign_player.is_none();
+        let handle = if local { 0 } else { self.next_char_handle };
+        let entry = CharacterEntry { handle, sim_ref, last_team: team, last_human: resolved_human };
+        if local {
+            self.campaign_player = Some(entry);
+        } else {
+            self.characters.push(entry);
+            self.next_char_handle += 1;
+        }
         self.char_by_ref.insert(key, handle);
         Some((handle, resolved_human))
     }
 
     pub(crate) fn character(&self, handle: u32) -> Option<&CharacterEntry> {
-        handle
-            .checked_sub(1)
-            .and_then(|idx| self.characters.get(idx as usize))
+        match handle {
+            0 => self.campaign_player.as_ref(),
+            _ => self.characters.get((handle - 1) as usize),
+        }
     }
 
     /// Look up or allocate a generation- and life-aware binding for an
@@ -1801,6 +1804,7 @@ impl HostState {
             active_voices, setup_cost, goal_revision, next_timer_id, next_listener_id, next_audio_stream_id,
             next_char_handle, next_object_binding_id, native_ops_this_tick, callbacks_this_tick,
             pending_fault_result, pending_events, shield_debits, in_flight, active_death);
+        if let Some(player) = &self.campaign_player { h.field(player); }
         if self.target_deadline.is_some() || self.degraded_deadline.is_some() {
             h.field(&(self.target_deadline, self.degraded_deadline));
         }

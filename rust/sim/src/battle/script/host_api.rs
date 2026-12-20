@@ -693,11 +693,17 @@ fn host_set_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     Ok(())
 }
 
+// Zero is a character only after the local campaign player has been bound.
+// Timers, listeners, goals and regions keep their positive handle ranges.
+fn character_handle(host: &HostState, value: f32) -> Option<u32> {
+    if value == 0.0 { host.character(0).map(|_| 0) } else { lua_to_exact_handle(value) }
+}
+
 fn host_get_character_team(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let team = match ctx.arg(0) {
         ScriptValue::Number(n) => {
-            if let Some(handle) = lua_to_exact_handle(n) {
+            if let Some(handle) = character_handle(ctx.host(), n) {
                 resolve_character_team(ctx.host(), handle)
             } else {
                 0
@@ -807,7 +813,7 @@ fn host_is_character_human(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
     charge(ctx)?;
     let human = match ctx.arg(0) {
         ScriptValue::Number(n) => {
-            if let Some(handle) = lua_to_exact_handle(n) {
+            if let Some(handle) = character_handle(ctx.host(), n) {
                 if let Some(active) = ctx.host().active_death {
                     if handle == active.victim_handle {
                         active.victim_human
@@ -856,7 +862,7 @@ fn parse_ai_goal_target(
             ctx.vm().string_bytes(sid).ok_or(ScriptError::InvalidHandle("string"))?.to_vec(),
         ))),
         ScriptValue::Number(n) => {
-            let Some(handle) = lua_to_exact_handle(n) else {
+            let Some(handle) = character_handle(ctx.host(), n) else {
                 return Err(ScriptError::runtime(
                     "AddAIGoal target character handle out of exact range",
                 ));
@@ -2495,7 +2501,7 @@ fn host_add_space_assault_destroy_points(
     let ScriptValue::Number(killer_num) = ctx.arg(0) else {
         return Ok(());
     };
-    let Some(killer_handle) = lua_to_exact_handle(killer_num) else {
+    let Some(killer_handle) = character_handle(ctx.host(), killer_num) else {
         return Ok(());
     };
     let active = ctx.host().active_object.clone();
@@ -2552,7 +2558,7 @@ pub(super) fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usiz
 /// A character handle argument as the battle's character.
 pub(super) fn arg_character(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<crate::store::Ref<crate::gen::Character>> {
     let ScriptValue::Number(n) = ctx.arg(idx) else { return None };
-    ctx.host().character(lua_to_exact_handle(n)?).map(|entry| entry.sim_ref)
+    ctx.host().character(character_handle(ctx.host(), n)?).map(|entry| entry.sim_ref)
 }
 
 /// A flag argument: its name, or what `GetObjectPtr` returned for it.
