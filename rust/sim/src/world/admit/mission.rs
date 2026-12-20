@@ -1051,9 +1051,32 @@ pub(super) fn prepare<T>(
     let composed = battle.world.get("mission").and_then(ContentValue::as_object)
         .ok_or_else(|| error("missing composed mission"))?;
     let mut mission = Object::from_written(composed.entries()
-        .filter(|(key, _)| !matches!(*key, "synthesized" | "standIn"))
+        .filter(|(key, _)| !matches!(*key, "synthesized" | "standIn" | "scriptedClasses"))
         .map(|(key, value)| (key.into(), value.clone())).collect());
     mission.set("teams".into(), teams);
+    // Some missions name their AI heroes in ScriptPostLoad. By that point
+    // the body and weapon factories have been sealed. Reserve cold stock
+    // only for additional soldiers in this mission's loaded side packages.
+    // The declaration itself must still name one of them at deployment.
+    let scripted_classes = (options.heroes && options.bots.fielded && bots > 0 && scale > 0.
+        && battle_rules.ai_heroes && rules.host().selects_classes).then(|| {
+        let mut names = Vec::new();
+        for class in &roster.classes {
+            if class.has_actor && matches!(class.base.as_str(), "soldier" | "walkerdroid")
+                && !setup.teams.values().any(|t| t.classes.iter().any(|c| c.class_name == class.class))
+                && !rules.host().post_rules.heroes.iter().any(|(_, name)| name.eq_ignore_ascii_case(&class.class))
+                && !names.contains(&class.class)
+            {
+                names.push(class.class.clone());
+                if names.len() == crate::battle::spawning::CLASS_CAPACITY { break; }
+            }
+        }
+        names
+    });
+    if let Some(names) = scripted_classes.as_ref().filter(|names| !names.is_empty()) {
+        let values = names.iter().map(|name| ContentValue::str(name)).collect();
+        mission.set("scriptedClasses".into(), ContentValue::Array(Rc::new(values)));
+    }
     // How one team regards another as the script declared it ([team, other, 1 friend / -1 enemy / 0 neutral]).
     if !setup.team_relations.is_empty() {
         let relations = setup.team_relations.iter().map(|&(team, other, value)| {
@@ -1173,6 +1196,17 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    if let Some(names) = scripted_classes {
+        let classes = names.into_iter().filter_map(|name| {
+            let id = fresh.sim.strings.intern_str(&name);
+            // A model alone cannot spawn. Its clips and factory body must
+            // have been admitted as well, just like an ordinary soldier's.
+            crate::units::f3::class_body_in(&fresh, id).map(|_| (name, id))
+        }).collect();
+        if let Some(script) = fresh.event_rules_mut().and_then(|mode| mode.mission_mut()) {
+            script.host_mut().scripted_heroes = Some(classes);
+        }
+    }
     // Bind the admitted local connection before ScriptPostLoad can look up
     // character zero, even while the player is still choosing a spawn.
     if mode == "c" && !network {
@@ -1875,7 +1909,7 @@ mod tests {
                 Producer {
                     schema: crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA,
                     count: bodies,
-                    largest: 11,
+                    largest: crate::movement::soldier::swbf2::body::MAX_DISPLAY_BYTES,
                 },
                 Producer {
                     schema: 7,

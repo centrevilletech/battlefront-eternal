@@ -102,7 +102,7 @@ fn name_ids(values: &[crate::gen::WireStoreName], strings: &Strings) -> Result<V
     }
     Ok(classes)
 }
-fn health(value: f64) -> Result<f64> {
+pub(super) fn health(value: f64) -> Result<f64> {
     // captureEntitySoldier/Vehicle saturate heroes' full-precision health to
     // the wire's sixteen bits. Nonfinite health is a capture fault, not a
     // reason to unwind through the simulation or stop the next world tick.

@@ -122,6 +122,28 @@ fn a_join_preserves_a_fielded_hero_when_an_ordinary_place_is_available() {
     assert!(s.character.get(hero).unwrap().unit.is_some());
 }
 
+#[test]
+fn joining_a_scripted_hero_slot_selects_an_ordinary_class_even_during_the_death_delay() {
+    use bfe_sim::store::Nullable;
+    for alive in [true, false] {
+        let (mut s, mut w) = setup();
+        w.swbf2_mission = true;
+        let slot = character(&mut s, 1, alive.then_some(true));
+        let team = &mut s.spawning.teams[1];
+        team.classes.push(SpawnClass { name: StrId(4), target: 1., hero: false });
+        let c = s.character.get_mut(slot).unwrap();
+        c.hero = Some(alive);
+        c.class_name = Some(StrId(5));
+        c.class_index = Nullable::Null;
+
+        assert_eq!(roster::reserve_with(&mut s, 1., PlayerId::F64(7.), &[], &mut w), Ok(slot));
+        let joined = s.character.get(slot).unwrap();
+        assert!(joined.human && joined.unit.is_none() && joined.hero == Some(false));
+        assert_eq!(joined.class_name, Some(StrId(4)));
+        assert!(matches!(joined.class_index, Nullable::Value(0.)));
+    }
+}
+
 impl roster::PlayersWorld for World {
     fn recycle_record(&mut self, s: &mut Store, c: Ref<Character>) { if let Some(records) = &mut self.records { records.reset(s, c); } }
     fn reassigned(&mut self, s: &Store, c: Ref<Character>) {

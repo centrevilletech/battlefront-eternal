@@ -40,7 +40,10 @@ pub trait ObjectServices {
     fn set_unit_ai_damage_threshold(&mut self, _key: crate::gen::F3UnitKey, _fraction: f64) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
-    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4]) -> RuleResult<()> {
+    fn set_unit_health(&mut self, _s: &mut Store, _key: crate::gen::F3UnitKey, _property: ObjectProperty) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4], _pick: Option<super::events::ScriptClass>) -> RuleResult<bool> {
         Err(RuleError::NotAvailable)
     }
     /// Space craft use fleet slots, separate from ground vehicle seats.

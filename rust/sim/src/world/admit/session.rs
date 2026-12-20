@@ -285,7 +285,8 @@ impl FieldCounts {
         let Self { weapons, props, animations, traps, .. } = *self;
         let mut producers = vec![
             Producer { schema: 6, count: bodies, largest: unit_field_largest(weapons) },
-            Producer { schema: crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA, count: bodies, largest: 11 },
+            Producer { schema: crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA, count: bodies,
+                largest: crate::movement::soldier::swbf2::body::MAX_DISPLAY_BYTES },
             // A prop's state and its station's mode.
             Producer { schema: 7, count: props.saturating_sub(self.asteroids),
                 largest: json_field_largest(6, 1, &["destroyed".len(), "waiting".len()], 2) },

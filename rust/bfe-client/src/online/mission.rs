@@ -61,6 +61,10 @@ pub trait Panel {
         if attacker == 0 || target == 0 { 0. } else if attacker == target { 1. } else { -1. }
     }
     fn health(&self, class: usize) -> f64;
+    /// Mission scripts can change a soldier's maximum for one life only.
+    fn unit_max_health(&self, receiver: &Receiver, life: (u32, u32), class: usize) -> f64 {
+        receiver.swbf2_max_health(life.0, life.1).unwrap_or_else(|| self.health(class))
+    }
     fn shield(&self, _class: usize) -> f64 { 0. }
     fn loadout(&self, definition: u32) -> Option<(Loadout, usize)>;
     /// The roster slot of a unit life's character, as the unit summaries say it.
@@ -626,7 +630,7 @@ impl Mission {
             // Dying (2), his body lies where he fell.
             if own && !receiver.own.alive && hud.summary().valid && matches!(hud.summary().phase, 0 | 3) { continue; }
             let class = row[r::CLASS_ID] as usize;
-            let max_health = hud.health(class) as f32;
+            let max_health = hud.unit_max_health(receiver, (slot, generation), class) as f32;
             let display = receiver.swbf2_display(slot, generation);
             let walker = row[r::KIND] == f64::from(k::DROIDEKA);
             let shown = if walker {
@@ -756,9 +760,8 @@ impl Mission {
     }
 
     // A hero's power lock, as his own correction names its target, drawn on
-    // that soldier's replicated row as a local view draws it on the soldier:
-    // the blast sphere of his posture above his feet, his health and his
-    // class's most.
+    // that soldier's replicated row with his posture's blast sphere, current
+    // health and the maximum for this life.
     fn lock(&mut self, receiver: &Receiver, hud: &impl Panel, tick: u32, out: &mut Observation) {
         use crate::local::mission_view::{next_lock_before, Locked, LockedPose};
         out.locked = receiver.own.power_lock.filter(|_| receiver.own.alive).and_then(|(slot, life)| {
@@ -781,7 +784,7 @@ impl Mission {
                 class: u16::try_from(class).ok().filter(|id| *id != 0),
                 before,
                 now,
-                max_health: hud.health(class) as f32,
+                max_health: hud.unit_max_health(receiver, (life.slot, life.generation), class) as f32,
             })
         });
         if out.locked.is_none() {

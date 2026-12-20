@@ -2369,6 +2369,16 @@ impl<H> Vm<H> {
         bytes: &[u8],
         visit: &mut impl FnMut((u32, u32), u32),
     ) -> Result<ClosureId, ScriptError> {
+        self.load_chunk_with_prototypes(bytes, &mut |key, ordinal, _| visit(key, ordinal))
+    }
+
+    /// Visit each verified function's metadata with its key. The host can
+    /// plan resources for later callbacks without decoding a second time.
+    pub fn load_chunk_with_prototypes(
+        &mut self,
+        bytes: &[u8],
+        visit: &mut impl FnMut((u32, u32), u32, &Proto),
+    ) -> Result<ClosureId, ScriptError> {
         let (proto, size) = self.decode_chunk(bytes)?;
         self.charge_work(proto.tree_nodes)?;
         let closure = self.instantiate_reserved(proto, size)?;
@@ -2376,9 +2386,9 @@ impl<H> Vm<H> {
             heap: &GcHeap<H>,
             id: LoadedProtoId,
             ordinal: &mut u32,
-            visit: &mut impl FnMut((u32, u32), u32),
+            visit: &mut impl FnMut((u32, u32), u32, &Proto),
         ) {
-            visit(heap.proto_key(id), *ordinal);
+            visit(heap.proto_key(id), *ordinal, &heap.loaded_proto(id).proto);
             *ordinal += 1;
             for &child in &heap.loaded_proto(id).children {
                 walk(heap, child, ordinal, visit);

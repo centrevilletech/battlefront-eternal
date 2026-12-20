@@ -3,7 +3,7 @@
 //! and the remaining foreign AI operations need the lifecycle interface.
 use crate::world::owner::World as Root;
 use super::{f4_live::with_store_in, mobile::MobileEvent, observation::{Mount,Mounts},
-    owned_world::Services, registry::Targets, rules::events::EventQueue, world::Member as BattleMember};
+    owned_world::Services, registry::Targets, rules::events::{EventQueue, ScriptClass}, world::Member as BattleMember};
 use crate::{ gen::*, store::{Ref, StrId}, units::f3::{self,WorldServices}};
 use three::Vector3;
 
@@ -12,7 +12,7 @@ use three::Vector3;
 /// readiness commands qualify their Character life. Unit spawning itself is a
 /// native factory operation and finishes before returning its reference.
 pub trait Lifecycle {
-    fn spawn_scripted(&mut self, w: &mut Root, who: Ref<Character>, point: [f64; 4], services: WorldServices<'_>) -> Option<Ref<Unit>>;
+    fn spawn_scripted(&mut self, w: &mut Root, who: Ref<Character>, point: [f64; 4], pick: Option<ScriptClass>, services: WorldServices<'_>) -> Option<Ref<Unit>>;
     fn spawn(&mut self, w:&mut Root, character:Ref<Character>, class:Option<StrId>, post:SpawnPost, at:[f64;3], yaw:Option<f64>, services:WorldServices<'_>) -> Option<Ref<Unit>>;
     fn request_objective(&mut self, w:&mut Root, character:Ref<Character>, services:WorldServices<'_>);
     fn republish(&mut self, w:&mut Root, character:Ref<Character>, services:WorldServices<'_>);
@@ -210,9 +210,44 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
         }
         Ok(())
     }
-    fn spawn_scripted(&mut self, s: &mut Store, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
-        with_store_in(self.w, s, |w| self.lifecycle.spawn_scripted(w, who, point, self.services.reborrow()))
-            .map(|_| ()).ok_or(RuleError::NotAvailable)
+    fn set_unit_health(&mut self, s: &mut Store, key: F3UnitKey, property: ObjectProperty) -> RuleResult<()> {
+        let value = match property {
+            ObjectProperty::Health(v) | ObjectProperty::MaxHealth(v) => v,
+            _ => return Err(RuleError::NotAvailable),
+        };
+        if !value.is_finite() || value <= 0. { return Err(RuleError::InvalidValue); }
+        // The soldier record rounds current health to sixteen bits. A script
+        // may adjust a living body, never kill it or revive it past death.
+        let value = value.clamp(1., f64::from(u16::MAX));
+        let r = key.reference();
+        with_store_in(self.w, s, |w| {
+            let unit = key.validate_mut(&mut w.sim.store).map_err(|_| RuleError::StaleHandle)?;
+            let combat = &mut unit.combat;
+            if !unit.alive || unit.dead || unit.removed || combat.dead ||
+                !combat.health.is_finite() || combat.health <= 0. ||
+                !combat.max_health.is_finite() || combat.max_health <= 0. {
+                return Err(RuleError::StaleHandle);
+            }
+            if matches!(property, ObjectProperty::MaxHealth(_)) {
+                crate::units::module::remember_max_health_in(&mut w.units, r, combat.max_health);
+                combat.max_health = value;
+                combat.health = v8math::min(combat.health, value);
+            } else {
+                combat.health = v8math::min(value, combat.max_health);
+            }
+            f3::changed_in(w, r);
+            Ok(())
+        })
+    }
+    fn spawn_scripted(&mut self, s: &mut Store, who: Ref<Character>, point: [f64; 4], pick: Option<ScriptClass>) -> RuleResult<bool> {
+        let result = with_store_in(self.w, s, |w| self.lifecycle.spawn_scripted(w, who, point, pick, self.services.reborrow()));
+        // A freshly killed hero may still occupy the last factory body.
+        // Report an unsuccessful deployment and leave the bot in its queue.
+        match (result, pick) {
+            (Some(_), _) => Ok(true),
+            (None, Some(_)) => Ok(false),
+            (None, None) => Err(RuleError::NotAvailable),
+        }
     }
     fn pilot_craft(&self, s: &Store, who: Ref<Character>) -> Option<(u32, u32, bool)> {
         let (slot, f) = self.w.space()?.fighters.iter().enumerate().find(|(_, f)| {

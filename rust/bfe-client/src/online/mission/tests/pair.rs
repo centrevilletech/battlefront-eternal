@@ -684,6 +684,54 @@ fn the_local_view_shows_a_new_soldier_on_the_tick_he_spawns() {
 }
 
 #[test]
+fn scripted_max_health_follows_own_body_and_power_lock_until_respawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = common::minimal_content_dir(dir.path());
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut pair = Pair::start(&root, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", "yard");
+    for _ in 0..12 { pair.turn(&[], vec![]); }
+
+    // The own correction is newer than the shared soldier record. Both
+    // soldiers have a script-assigned maximum on their current lives.
+    let receiver = &mut pair.receiver;
+    receiver.own.alive = true;
+    receiver.own.id = 45.;
+    receiver.own.generation = 7.;
+    receiver.own.health = 2000.;
+    receiver.own.power_lock = Some((44, 2));
+    let soldier = |slot, life, health| {
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = f64::from(k::SOLDIER);
+        row[r::ID] = f64::from(slot);
+        row[r::GENERATION] = f64::from(life);
+        row[r::CLASS_ID] = 1.;
+        row[r::HEALTH] = health;
+        row
+    };
+    for (slot, life, health) in [(44, 2, 2000.), (45, 7, 1900.)] {
+        receiver.set_test_row(slot as usize, soldier(slot, life, health));
+        receiver.insert_swbf2_max_health(slot, life, 4000);
+    }
+    receiver.observe_mission(&pair.panel, &pair.replay);
+    let view = receiver.mission_view.as_deref().unwrap();
+    for slot in [44, 45] {
+        let body = view.bodies.iter().find(|b| b.life.slot == slot).unwrap();
+        assert_eq!((body.now.health, body.max_health), (2000., 4000.));
+    }
+    let locked = view.locked.unwrap();
+    assert_eq!((locked.now.health, locked.max_health), (2000., 4000.));
+
+    // Reuse the target's slot without a fresh override. The test panel
+    // supplies a class maximum of one for every class.
+    receiver.set_test_row(44, soldier(44, 3, 1.));
+    receiver.own.power_lock = Some((44, 3));
+    receiver.observe_mission(&pair.panel, &pair.replay);
+    let view = receiver.mission_view.as_deref().unwrap();
+    assert_eq!(view.bodies.iter().find(|b| b.life.slot == 44).unwrap().max_health, 1.);
+    assert_eq!(view.locked.unwrap().max_health, 1.);
+}
+
+#[test]
 fn a_zero_health_snapshot_keeps_a_living_soldier_and_his_name_until_death() {
     let dir = tempfile::tempdir().unwrap();
     let root = common::minimal_content_dir(dir.path());

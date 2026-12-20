@@ -19,15 +19,35 @@ use crate::vehicles::module as vm;
 use three::Vector3;
 
 /// What the phase knows between its calls.
+#[derive(Default)]
 pub(super) struct Phase {
     world: usize,
     scratch: cb::Scratch,
     droideka_classes: Vec<DroidekaClass>,
     droidekas: Vec<Option<DroidekaBody>>,
+    // Save the original maximum on the first scripted change of a life.
+    // The slab generation guards a slot reused by an unrelated body.
+    original_max_health: Vec<Option<(u32, f64)>>,
 }
 
 fn phase_in(units: &mut super::owner::Units) -> &mut Phase {
-units.phase.get_or_insert_with(|| Phase { world: 0, scratch: cb::Scratch::default(), droideka_classes: Vec::new(), droidekas: Vec::new() })
+    units.phase.get_or_insert_with(Phase::default)
+}
+
+pub(crate) fn remember_max_health_in(units: &mut super::owner::Units, r: Ref<Unit>, max: f64) {
+    let saved = &mut phase_in(units).original_max_health;
+    let slot = r.slot as usize;
+    if saved.len() <= slot { saved.resize(slot + 1, None); }
+    if saved[slot].is_none_or(|(generation, _)| generation != r.gen) {
+        saved[slot] = Some((r.gen, max));
+    }
+}
+
+/// Scripts may have restored the class maximum mid-life. Keep the original
+/// until this body leaves so a joining client can also see that reset.
+pub(crate) fn original_max_health_in(units: &super::owner::Units, r: Ref<Unit>) -> Option<f64> {
+    let (generation, original) = (*units.phase.as_ref()?.original_max_health.get(r.slot as usize)?)?;
+    (generation == r.gen).then_some(original)
 }
 
 /// A 2005 droideka's current energy and its capacity, when one stands in `slot`.
@@ -593,6 +613,12 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
     }
 
     fn combat_reset(&mut self, id: u32, unit: &mut Unit) {
+        // Unit.spawn has advanced the life counter. Restore this body's
+        // maximum before combat fills the new life to its full health.
+        let r = unit_ref_in(&self.w.sim.store, id);
+        if let Some((generation, max)) = phase_in(&mut self.w.units).take_max_health(id) {
+            if generation == r.gen { unit.combat.max_health = max; }
+        }
         let defs = cm::defs_in(&mut self.w.combat);
         let mut combat = std::mem::take(&mut unit.combat);
         cb::reset(&mut combat, unit, &defs);
@@ -600,7 +626,7 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         super::f3::arsenal_reset_in(&mut self.w.units, id);
         // A new life: the host's spawn protection counts from this world tick (awarded hero takes
         // get no fresh window: protection is for a spawn at a post).
-        let slot = unit_ref_in(&self.w.sim.store, id).slot;
+        let slot = r.slot;
         let awarded_hero = match unit.character.and_then(|c| self.w.sim.store.character.get(c)) {
             Some(c) => c.hero == Some(true),
             None => unit.hero,
@@ -764,12 +790,14 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
 /// Moving these buffers at birth preserves their capacities and rig identity.
 pub(crate) struct PreparedBody {
     droideka: Option<DroidekaBody>,
+    original_max_health: Option<f64>,
     muzzle: Option<muzzles::Muzzles>,
     pose: Option<super::live_pose::Body>,
 }
 pub(crate) fn take_body_in(units: &mut super::owner::Units, slot: u32) -> PreparedBody {
     PreparedBody {
         droideka: phase_in(units).take_droideka(slot),
+        original_max_health: phase_in(units).take_max_health(slot).map(|(_, max)| max),
         muzzle: muzzles::take_in(units, slot),
         pose: super::live_pose::take_in(units, slot),
     }
@@ -777,6 +805,7 @@ pub(crate) fn take_body_in(units: &mut super::owner::Units, slot: u32) -> Prepar
 pub(crate) fn install_body_in(units: &mut super::owner::Units, reference: Ref<Unit>, body: PreparedBody) {
     let p = phase_in(units);
     p.install_droideka(reference.slot, body.droideka);
+    p.original_max_health[reference.slot as usize] = body.original_max_health.map(|max| (reference.gen, max));
     muzzles::install_in(units, reference.slot, body.muzzle);
     super::live_pose::install_in(units, reference, body.pose);
 }
@@ -788,6 +817,9 @@ pub(crate) fn reserve_bodies_in(units: &mut super::owner::Units, count: usize) {
 }
 
 impl Phase {
+    fn take_max_health(&mut self, slot: u32) -> Option<(u32, f64)> {
+        self.original_max_health.get_mut(slot as usize).and_then(Option::take)
+    }
     fn take_droideka(&mut self, slot: u32) -> Option<DroidekaBody> {
         self.droidekas.get_mut(slot as usize).and_then(Option::take)
     }
@@ -796,6 +828,7 @@ impl Phase {
     }
     fn reserve_bodies(&mut self, count: usize) {
         self.droidekas.resize_with(count.max(self.droidekas.len()), || None);
+        self.original_max_health.resize(count.max(self.original_max_health.len()), None);
     }
 }
 

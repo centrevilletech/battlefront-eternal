@@ -34,6 +34,7 @@
 //! player's own body cannot be skipped. A later change to a
 //! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
+use crate::movement::soldier::swbf2::body::DISPLAY_REVISION;
 
 /// A record kind's number on the wire.
 pub type Kind = u8;
@@ -159,7 +160,7 @@ pub struct Support {
 pub const WRITES: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
     Entry { kind: SOLDIER, revision: 1, required: true },
-    Entry { kind: SOLDIER_DISPLAY, revision: 1, required: false },
+    Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
     Entry { kind: SYSTEM, revision: 1, required: false },
@@ -185,7 +186,7 @@ pub const WRITES: &[Entry] = &[
 pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
     Entry { kind: SOLDIER, revision: 1, required: true },
-    Entry { kind: SOLDIER_DISPLAY, revision: 1, required: false },
+    Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
     Entry { kind: PILOT, revision: 1, required: true },
@@ -224,7 +225,7 @@ pub fn written(kind: Kind) -> Option<Entry> {
 pub const SUPPORTS: &[Support] = &[
     Support { kind: INPUT, min: 1, max: 1 },
     Support { kind: SOLDIER, min: 1, max: 1 },
-    Support { kind: SOLDIER_DISPLAY, min: 1, max: 1 },
+    Support { kind: SOLDIER_DISPLAY, min: 1, max: DISPLAY_REVISION },
     Support { kind: COMBAT_DISPLAY, min: super::melee::REVISION, max: super::melee::REVISION },
     Support { kind: THROWN, min: super::thrown::REVISION, max: super::thrown::REVISION },
     Support { kind: PILOT, min: 1, max: 1 },
@@ -749,11 +750,11 @@ impl bfe_presentation::network::RecordChecks for Checks {
         let (revision, body) = split_revision(payload)?;
         if revision != self.plan.revision(kind)? { return Err(RECORD); }
         match (kind, revision) {
-            (SOLDIER_DISPLAY, 1) => {
+            (SOLDIER_DISPLAY, 1 | DISPLAY_REVISION) => {
                 if !id.checked_sub(100_000).is_some_and(|slot| (slot as usize) < super::records::SLOT_COUNT) {
                     return Err(RECORD);
                 }
-                crate::movement::soldier::swbf2::body::read_display(body).map(drop)
+                crate::movement::soldier::swbf2::body::read_display_revision(revision, body).map(drop)
             }
             // A hero's display and thrown saber, keyed like his soldier's display;
             // their readers take the whole payload, revision first.
@@ -972,9 +973,9 @@ mod tests {
         // A newer client still implementing revision 1 joins this server; one
         // that dropped it is the newer side.
         let newer = Supports::of(&[Support { kind: INPUT, min: 1, max: 2 }, Support { kind: SOLDIER, min: 1, max: 2 },
-            Support { kind: SOLDIER_DISPLAY, min: 2, max: 2 }]);
+            Support { kind: SOLDIER_DISPLAY, min: 3, max: 3 }]);
         let joined = plan(&Table::of(&WRITES[..3]), &newer).unwrap();
-        assert_eq!((joined.of(INPUT), joined.of(SOLDIER_DISPLAY), joined.of(BOARD)), (Use::Revision(1), Use::Skip(1), Use::Unnamed));
+        assert_eq!((joined.of(INPUT), joined.of(SOLDIER_DISPLAY), joined.of(BOARD)), (Use::Revision(1), Use::Skip(DISPLAY_REVISION), Use::Unnamed));
         let dropped = Supports::of(&[Support { kind: INPUT, min: 2, max: 2 }, Support { kind: SOLDIER, min: 2, max: 2 }]);
         assert_eq!(check(&Table::of(WRITES), &dropped), Err(Unreadable { kind: INPUT, revision: 1, client_older: false }));
     }

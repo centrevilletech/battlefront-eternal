@@ -312,6 +312,125 @@ fn ambush_unit_ai_damage_threshold_tracks_only_the_bound_life() {
     assert_eq!(hurt(&mut w, 90., Attacker::Unit(bot), Hit), 10.);
 }
 
+// SetProperty(GetCharacterUnit(GetTeamMember(5, 0)), name, value). The
+// timer deliberately reuses the saved userdata after death or respawn.
+fn unit_health_script(writes: &[(&str, f32)]) -> Vec<u8> {
+    let get = |r, k| abx(5, r, k);
+    let load = |r, k| abx(1, r, k);
+    let ret = abc(27, 0, 1, 0);
+    let retry = chunk(&[
+        get(0, 0), get(1, 1), load(2, 2), load(3, 4), abc(25, 0, 4, 1),
+        get(0, 0), get(1, 1), load(2, 3), load(3, 4), abc(25, 0, 4, 1), ret,
+    ], &["SetProperty", "body", "MaxHealth", "CurHealth"], &[10.], 0, &[]);
+    let mut strings = vec!["GetCharacterUnit", "GetTeamMember", "body", "SetProperty",
+        "CreateTimer", "retry", "SetTimerValue", "OnTimerElapse", "StartTimer"];
+    let first = strings.len() as u32;
+    strings.extend(writes.iter().map(|&(key, _)| key));
+    let n = strings.len() as u32;
+    let mut numbers = vec![5., 0., 1.];
+    let mut code = vec![
+        get(0, 0), get(1, 1), load(2, n), load(3, n + 1), abc(25, 1, 3, 2),
+        abc(25, 0, 2, 2), abx(7, 0, 2),
+    ];
+    for (i, &(_, value)) in writes.iter().enumerate() {
+        code.extend([get(0, 3), get(1, 2), load(2, first + i as u32),
+            load(3, n + numbers.len() as u32), abc(25, 0, 4, 1)]);
+        numbers.push(value);
+    }
+    code.extend([
+        get(0, 4), load(1, 5), abc(25, 0, 2, 2),
+        get(1, 6), abc(0, 2, 0, 0), load(3, n + 2), abc(25, 1, 3, 1),
+        get(1, 7), abx(34, 2, 0), abc(0, 3, 0, 0), abc(25, 1, 3, 1),
+        get(1, 8), abc(0, 2, 0, 0), abc(25, 1, 2, 1), ret,
+    ]);
+    let setup = chunk(&code, &strings, &numbers, 0, &[retry]);
+    chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup])
+}
+
+#[test]
+fn scripted_unit_health_replicates_and_restores_the_original_maximum_on_respawn() {
+    use crate::wire::store_capture;
+    struct Infantry;
+    impl store_capture::World for Infantry {
+        fn walk(&self, _: Ref<Vehicle>) -> (f64, f64) { unreachable!() }
+        fn remote_count(&self) -> usize { 0 }
+        fn remote(&self, _: usize) -> Option<(u32, Ref<ReconDroid>)> { None }
+        fn turret_count(&self) -> usize { 0 }
+        fn turret(&self, _: usize) -> Option<store_capture::Turret> { None }
+    }
+    let script = unit_health_script(&[("MaxHealth", 200.), ("MaxHealth", 4000.), ("CurHealth", 4000.)]);
+    let mut w = synthetic_world();
+    w.movement.select_family(GameFamily::Swbf2).unwrap();
+    let (target, who) = spawn_soldier(&mut w, 5., false);
+    let class = w.sim.strings.intern_str("scripted_hero");
+    w.sim.store.character.get_mut(who).unwrap().hero = Some(true);
+    let u = w.sim.store.unit.get_mut(target).unwrap();
+    u.class_name = class;
+    u.hero = true;
+    u.shapes = vec![HitShape::default(); 8];
+    admit_test_script(&mut w, probe_chain("health", &script), Default::default(), "xl", None, vec![]);
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+    let mut capture = store_capture::Capture::new(&WireStoreSetup {
+        classes: vec![WireStoreName { name: class, id: 1 }],
+        entity_capacity: 2, record_capacity: 4, ..Default::default()
+    }, &w.sim.strings).unwrap();
+    let mut check = |w: &Root, expected| {
+        let u = w.sim.store.unit.get(target).unwrap();
+        assert!(u.hero);
+        assert_eq!((u.combat.max_health, u.combat.health), (expected, expected));
+        assert_eq!(crate::units::module::original_max_health_in(&w.units, target).is_some(), expected == 4000.);
+        let recycled = Ref::new(target.slot, target.gen.wrapping_add(1));
+        assert!(crate::units::module::original_max_health_in(&w.units, recycled).is_none());
+        capture.capture(&w.sim.store, &Default::default(), &Infantry, &Default::default()).unwrap();
+        let row = capture.records().iter().find(|r| r.kind == WireRecordKind::Soldier && r.generation == u.generation).unwrap();
+        assert_eq!((row.id, row.health), (f64::from(target.slot), Some(expected)));
+    };
+    check(&w, 4000.);
+    f3::with_services_in(&mut w, |w, services| {
+        let mut services = services.unwrap();
+        f3::remove_native_in(w, target, services.reborrow());
+        assert_eq!(f3::acquire_native_in(w, class), Some(target));
+        f3::spawn_native_in(w, target, who, [0.; 3], 0., services);
+        w.sim.store.character.get_mut(who).unwrap().unit = Some(target);
+    });
+    check(&w, 100.);
+    for _ in 0..2 { tick_world(&mut w, 1.); }
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert_eq!(diagnostics.refused_writes, 2, "{diagnostics:?}");
+    assert!(diagnostics.errors.iter().all(|e| e.message.contains("StaleHandle")));
+    check(&w, 100.);
+}
+
+#[test]
+fn scripted_unit_health_clamps_without_killing_or_reviving_a_body() {
+    for (writes, expected, refused) in [
+        (&[("MaxHealth", 4000.)][..], (4000., 100.), 0),
+        (&[("CurHealth", 120.), ("mAxHeAlTh", 50.)], (50., 50.), 0),
+        (&[("CurHealth", 4000.)], (100., 100.), 0),
+        (&[("MaxHealth", 1e9), ("CurHealth", 1e9)], (65535., 65535.), 0),
+        (&[("curhealth", 0.1)], (100., 1.), 0),
+        (&[("MaxHealth", 0.), ("CurHealth", 0.), ("MaxHealth", -1.), ("CurHealth", -1.)], (100., 100.), 4),
+        (&[("MaxHealth", f32::INFINITY), ("CurHealth", f32::NAN)], (100., 100.), 2),
+    ] {
+        let mut w = synthetic_world();
+        w.movement.select_family(GameFamily::Swbf2).unwrap();
+        let (target, _) = spawn_soldier(&mut w, 5., false);
+        let script = unit_health_script(writes);
+        admit_test_script(&mut w, probe_chain("health", &script), Default::default(), "xl", None, vec![]);
+        let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+        assert_eq!(diagnostics.refused_writes, refused, "{writes:?}: {diagnostics:?}");
+        let u = w.sim.store.unit.get_mut(target).unwrap();
+        assert_eq!((u.combat.max_health, u.combat.health), expected, "{writes:?}");
+        assert!(u.alive && !u.dead && !u.combat.dead);
+        u.combat.health = 0.;
+        for _ in 0..2 { tick_world(&mut w, 1.); }
+        let u = w.sim.store.unit.get(target).unwrap();
+        assert_eq!((u.combat.max_health, u.combat.health), (expected.0, 0.));
+        assert_eq!(w.mission_view().unwrap().host.diagnostics.refused_writes, refused + 2);
+    }
+}
+
 #[test]
 fn scripted_hero_unlock_uses_the_admitted_hero_and_normal_offer() {
     use crate::battle::rules::hero_award;

@@ -24,6 +24,7 @@ mod bot_blade;
 mod campaign;
 mod flight_approaches;
 mod flight_sorties;
+mod selection;
 
 const FIXTURE_ARENA_ROSTER: &[u8] = include_bytes!("../../../tests/lua/01_arena_roster.luac");
 const FIXTURE_ARENA_MATCH: &[u8] = include_bytes!("../../../tests/lua/01_arena_match.luac");
@@ -1833,9 +1834,14 @@ fn prepared_world_at(root: PathBuf, mission: FlatMission, seed: u32, bots: u32)
 
 fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32)
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
+    prepared_world_with_heroes(files, mission, seed, bots, false)
+}
+
+fn prepared_world_with_heroes(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32, heroes: bool)
+    -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
+        enhanced:false,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();

@@ -2344,10 +2344,13 @@ impl SpaceBattlefield {
                 if self.lock_candidates.len() >= self.lock_candidates.capacity() {
                     break;
                 }
+                if !att.lock_on_enabled {
+                    continue;
+                }
                 let Some(facts) = building_core(world, att.building_index) else {
                     continue;
                 };
-                if !facts.alive || !att.lock_on_enabled || facts.team == 0 {
+                if !facts.alive || facts.team == 0 {
                     continue;
                 }
                 self.lock_candidates.push(LockCandidate {
@@ -2566,6 +2569,10 @@ impl SpaceBattlefield {
                 self.guns_on_craft.fill(0);
             }
             for att_idx in 0..self.buildings.len() {
+                let Some(pilot_type) = self.buildings[att_idx].turret.as_ref().map(|t| t.pilot_type)
+                else {
+                    continue;
+                };
                 let bidx = self.buildings[att_idx].building_index;
                 let Some(facts) = building_core(world, bidx) else {
                     continue;
@@ -2574,10 +2581,6 @@ impl SpaceBattlefield {
                     continue;
                 }
                 let emitter = Some(combat::EmittingBody::Building { index:bidx, life:f3_props::owner_in(world,bidx).life });
-                let Some(pilot_type) = self.buildings[att_idx].turret.as_ref().map(|t| t.pilot_type)
-                else {
-                    continue;
-                };
                 let t_pos = self.buildings[att_idx].center;
                 let t_matrix = self.buildings[att_idx].matrix;
                 let t_team = facts.team;
@@ -2668,13 +2671,13 @@ impl SpaceBattlefield {
                         }
                         if filter.target_building {
                             for other in &self.buildings {
-                                if other.building_index == bidx {
+                                if other.building_index == bidx || !other.lock_on_enabled {
                                     continue;
                                 }
                                 let Some(of) = building_core(world, other.building_index) else {
                                     continue;
                                 };
-                                if !of.alive || !other.lock_on_enabled || of.team == 0 || of.team == t_team {
+                                if !of.alive || of.team == 0 || of.team == t_team {
                                     continue;
                                 }
                                 let dsq = dist_sq(t_pos, other.center);
@@ -3211,19 +3214,22 @@ impl SpaceBattlefield {
         }
         if f3::active_in(&world.units) {
             for att in &self.buildings {
+                // Only a live (built) object can take a fallback hit. The mesh
+                // cast already covered every built object with its own body.
+                if att.bodies[props::State::Built.index()].is_some() {
+                    continue;
+                }
+                let Some(d) = ray_sphere_hit(from, dir, best_dist, att.center, att.radius) else {
+                    continue;
+                };
                 let Some(facts) = building_core(world, att.building_index) else {
                     continue;
                 };
-                if !facts.alive || !facts.collidable
-                    || att.active_body(&facts).is_some()
-                    || facts.max_health <= 0.0
-                {
+                if !facts.alive || !facts.collidable || facts.max_health <= 0.0 {
                     continue;
                 }
-                if let Some(d) = ray_sphere_hit(from, dir, best_dist, att.center, att.radius) {
-                    best_dist = d;
-                    struck = Some(Struck { hit: plain_hit(d, at(d), dir), body: None, thing: StruckThing::Building(att.building_index) });
-                }
+                best_dist = d;
+                struck = Some(Struck { hit: plain_hit(d, at(d), dir), body: None, thing: StruckThing::Building(att.building_index) });
             }
         }
         let shooter = proj.owner_unit.and_then(|owner| crate::combat::owners::resolve(&world.sim.store, owner));
@@ -5871,6 +5877,27 @@ pub(crate) mod tests {
     const TEST_BLAST: SpaceExplosionSpec = SpaceExplosionSpec {
         damage: 80.0, inner_radius: 4.0, outer_radius: 20.0, scales: [1.0, 1.0, 1.0, 1.0, 0.5], shield_scale: 1.0,
     };
+
+    #[test]
+    fn only_the_built_mesh_replaces_a_live_objects_hit_sphere() {
+        for look in [props::State::Built, props::State::Destroyed, props::State::Unbuilt] {
+            let mut w = round_scene(SpaceFlightProfile::default(), &[], false, |w| {
+                let scene = w.fleet.collision.as_ref().unwrap().world;
+                // The shot passes inside the sphere but misses the offset mesh.
+                let (_, kernel) = add_synthetic_box(w, scene, [2., -1., 35.], [3., 1., 37.], true);
+                let mut front = round_object(w, 0, 2., [0., 0., 36.], 4.);
+                front.bodies[look.index()] = Some(kernel);
+                vec![front, round_object(w, 1, 2., [0., 0., 70.], 4.)]
+            });
+            let hits = let_fly(&mut w, SpaceProjectile {
+                velocity: [0., 0., 610.], life_span: 2., base_damage: 23., ..Default::default()
+            });
+            assert_eq!(hits, ["object"]);
+            let hurt = [0, 1].map(|i| w.space_building_snapshot(i).unwrap().health < 2300.);
+            let through = look == props::State::Built;
+            assert_eq!(hurt, [!through, through], "mesh on {look:?}");
+        }
+    }
 
     #[test]
     fn a_round_strikes_the_first_thing_on_its_way_and_sets_off_its_blast_there() {

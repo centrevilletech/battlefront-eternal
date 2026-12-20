@@ -702,7 +702,7 @@ impl Source {
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
             source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
-            super::store_world::take_swbf2(tick, store, &w.movement.swbf2, &mut source.stage)?;
+            super::store_world::take_swbf2(tick, store, w.units, &w.movement.swbf2, &mut source.stage)?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.melee.take(tick, w.units, store, w.combat.powers.as_deref(), &w.combat.power_effects, &mut source.stage)?;
             source.thrown.take(tick, w.units, store, &mut source.stage)?;

@@ -1162,6 +1162,11 @@ pub struct HostState {
     /// Command post state of the mission's Conquest.
     pub post_rules: super::conquest::PostRules,
     pub(crate) campaign: super::campaign::CampaignRules,
+    /// Loaded callbacks may request a class after ScriptInit has finished.
+    pub(crate) selects_classes: bool,
+    /// Extra prepared soldier classes that a later SetHeroClass may name.
+    /// None when the battle or mod disables AI heroes.
+    pub(crate) scripted_heroes: Option<Vec<(String, StrId)>>,
     /// Kept separate so campaigns without a vehicle restriction retain their digest.
     pub(crate) ai_vehicle_entry_disabled: [bool; TEAM_COUNT],
     /// The hero page's settings for the battle's hero award (`None`: the page as it opens). Admission data the
@@ -1300,6 +1305,8 @@ impl HostState {
             listener_families: BTreeMap::new(),
             post_rules: Default::default(),
             campaign: Default::default(),
+            selects_classes: false,
+            scripted_heroes: None,
             ai_vehicle_entry_disabled: [false; TEAM_COUNT],
             hero_settings: None,
             campaign_player: None,
@@ -1346,7 +1353,14 @@ impl HostState {
 
     pub(super) fn load_chunk(&mut self, vm: &mut ScriptVm<Self>, chunk: usize) -> Result<ScriptClosureId, ScriptError> {
         let sites = &mut self.function_sites;
-        vm.load_chunk_with_functions(&self.chunks[chunk].bytes, &mut |(slot, generation), ordinal| {
+        vm.load_chunk_with_prototypes(&self.chunks[chunk].bytes, &mut |(slot, generation), ordinal, proto| {
+            // Only an actual global read in a loaded function reserves bodies.
+            // A string literal in an unrelated script is not a class request.
+            self.selects_classes |= proto.code().iter().any(|instruction| {
+                instruction.op() == Some(bfe_script::opcode::OpCode::GetGlobal)
+                    && matches!(proto.constants().get(instruction.bx()),
+                        Some(bfe_script::Constant::String(key)) if key.as_ref() == b"SelectCharacterClass")
+            });
             let index = slot as usize;
             if sites.len() <= index {
                 sites.resize(index + 1, (0, 0, 0));

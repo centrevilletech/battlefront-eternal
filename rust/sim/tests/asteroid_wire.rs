@@ -5,7 +5,7 @@ use bfe_presentation::network::Session;
 use bfe_sim::{
     abi::{context::Context, context_step::Publication},
     gen::{Store, WirePublicationOutput, WireWorldFacts, WorldClockState, WorldTickInput},
-    world::admit::Admitted,
+    world::admit::{mission::{MissionPreferences, MissionSelection}, Admitted, Options},
     store::Strings,
     wire::{
         bounds::Capacity,
@@ -151,14 +151,17 @@ fn two_hundred_asteroids_take_one_field_and_publish_without_allocating() {
 }
 
 fn stock_assault(map: &str, era: &str, side: &str) -> (Context, Admitted) {
-    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Options};
+    let options = Options { map: map.into(), mode: "ass".into(), side: side.into(), ..Default::default() };
+    scripted_mission(options, era, MissionPreferences { bots_per_team: Some(0), ..Default::default() })
+}
+
+fn scripted_mission(mut options: Options, era: &str, prefs: MissionPreferences) -> (Context, Admitted) {
     let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
     let family = bfe_family::GameFamily::Swbf2;
     let files = bfe_content::files::DirFiles::from_resolved_root(root, family);
-    let options = Options { family, map: map.into(), mode: "ass".into(), side: side.into(), ..Default::default() };
+    options.family = family;
     let selected = MissionSelection { family, map: options.map.clone(), mode: options.mode.clone(),
         era: era.into(), seed: options.seed };
-    let prefs = MissionPreferences { bots_per_team: Some(0), ..Default::default() };
     let authority = Context::new();
     let admitted = authority.world_admit_mission(&files, &options, &selected, prefs).unwrap();
     let handles = admitted.handles;
@@ -332,4 +335,82 @@ fn prepared_asteroid_field_reaches_a_joiner_after_an_early_loss() {
     println!("200 rocks, {frames} frames, 108 warm ticks: {step_allocs} full host allocations, \
         {space_allocs} isolated Space allocations, {publication_allocs} publication allocations");
     assert_eq!((space_allocs, publication_allocs), (0, 0), "warm Space ticks and publications");
+}
+
+/// Both teams have a waiting bot when this seed reaches the XL hero timer.
+/// A new peer and a replay must see both maxima after missing the change.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED with the Battlefront II TJW XL missions"]
+fn joining_xl_and_replaying_it_see_the_hero_maximum_on_the_correct_life() {
+    use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+    use bfe_sim::movement::soldier::swbf2::body;
+    let options = Options {
+        map: "tjw".into(), mode: "xl".into(), seed: 480, heroes: true,
+        bots: bfe_sim::world::admit::Bots::read("classic", "medium", "full"),
+        ..Default::default()
+    };
+    let prefs = MissionPreferences { bots_per_team: Some(32), direct_spawn: true, ..Default::default() };
+    let (authority, admitted) = scripted_mission(options, "cw", prefs);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY,
+        ..Default::default() };
+    let mut publication = Publication::default();
+    let mut joined = [false; 2];
+    let session = admitted.handles.publication;
+    for i in 1..=2000 {
+        let tick = f64::from(i);
+        let at = tick * 1000. / 60.;
+        let input = WorldTickInput { dt: 1. / 60., tick, clock, units: authority.world_prepare_units().unwrap(),
+            ai: true, live: true, at, mouse_scale: 1., ..Default::default() };
+        let output = authority.world_tick(input).unwrap();
+        assert!(output.accepted);
+        clock = output.clock;
+        let mut facts = [0.; WireWorldFacts::WORDS];
+        facts[WireWorldFacts::TICK] = tick;
+        facts[WireWorldFacts::AT] = at;
+        facts[WireWorldFacts::UNIX_MS] = at.floor();
+        authority.world_publish_into(session, &facts, &mut publication).unwrap();
+        let output = publication.output();
+        assert!(output.faults.is_empty(), "{:?}", output.faults);
+        if i == 1921 {
+            let teams = authority.owned(|w| w.team_census()).unwrap();
+            assert_eq!([teams[1].heroes, teams[2].heroes], [1; 2], "both heroes must deploy on the host");
+        }
+        if i < 1960 || output.shared.is_empty() { continue; }
+        let receiver = keyframe(&output, &publication.bytes, &admitted.wire_bounds);
+        let frame = receiver.recorded_snapshot().unwrap();
+        let mut replay = Session::new();
+        replay.reserve_receive();
+        replay.admit_swbf2();
+        authority.owned(|w| {
+            w.record_shared_snapshot(session, i as u32, None, |parts| {
+                for part in parts { replay.receive_with_bounds(part, &admitted.wire_bounds).unwrap(); }
+            }).unwrap().expect("recorded the live tick");
+        }).unwrap();
+        let recorded = replay.recorded_snapshot().unwrap();
+        assert_eq!((frame.tick(), recorded.tick()), (i as u32, i as u32));
+        let soldiers = authority.owned(|w| w.probe_victims()).unwrap();
+        for row @ (id, schema, life, payload) in frame.fields() {
+            if schema != body::DISPLAY_SCHEMA { continue; }
+            let revision = u16::from_le_bytes(payload[..2].try_into().unwrap());
+            let display = body::read_display_revision(revision, &payload[2..]).unwrap();
+            let Some(maximum) = display.max_health else { continue };
+            assert_eq!(maximum, 4000);
+            assert!(recorded.fields().any(|copy| copy == row));
+            let slot @ (_, _, soldier) = frame.slots().find(|(_, _, data)| {
+                data[r::KIND] == f64::from(k::SOLDIER) && data[r::ID] + 100000. == f64::from(id)
+                    && data[r::GENERATION] == f64::from(life)
+            }).expect("maximum belongs to an active soldier life");
+            assert!(recorded.slots().any(|copy| copy == slot));
+            assert!(soldier[r::HEALTH] > 0. && soldier[r::HEALTH] <= f64::from(maximum));
+            let team = soldier[r::TEAM] as usize;
+            let hero = soldiers.iter().find(|u| u.alive && u.slot + 100000 == id).expect("live hero on the host");
+            assert_eq!(hero.class, ["rep_hero_obiwan", "cis_hero_jangofett"][team - 1]);
+            assert_eq!(hero.team, soldier[r::TEAM]);
+            assert_eq!(hero.health.round(), soldier[r::HEALTH]);
+            assert_eq!(hero.max_health, f64::from(maximum));
+            assert!(!std::mem::replace(&mut joined[team - 1], true), "duplicate hero for {team}");
+        }
+        break;
+    }
+    assert_eq!(joined, [true; 2]);
 }

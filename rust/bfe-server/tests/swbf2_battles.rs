@@ -262,8 +262,8 @@ fn a_2005_battle_sprints_and_rolls_through_the_server() {
                     unit_fields += usize::from(id == 100_000 + welcome.unit_id && schema == 6);
                     if id == 100_000 + welcome.unit_id && schema == body::DISPLAY_SCHEMA {
                         let (revision, display) = bfe_sim::wire::revisions::split_revision(&payload).unwrap();
-                        assert_eq!(revision, body::REVISION);
-                        displays.push((step, body::read_display(display).unwrap()));
+                        assert_eq!(revision, body::DISPLAY_REVISION);
+                        displays.push((step, body::read_display_revision(revision, display).unwrap()));
                     }
                 }
             }

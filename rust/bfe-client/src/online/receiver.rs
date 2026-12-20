@@ -293,9 +293,8 @@ struct Early {
 }
 fn swbf2_display_schema() -> u16 { bfe_sim::movement::soldier::swbf2::body::DISPLAY_SCHEMA }
 type Displays = std::collections::HashMap<u32, (u32, bfe_sim::movement::soldier::swbf2::body::Display)>;
-// A 2005 soldier's display field, read at the match's revision (or the built-in
-// 2005 revision in local Instant Action) and kept for the unit's life: id 100,000
-// plus the unit's slot.
+// Match the negotiated display revision online. Local playback can also
+// read the original revision. The field follows one life at id 100,000 + slot.
 fn install_display(
     displays: &mut Displays,
     plan: Option<&bfe_sim::wire::revisions::Plan>,
@@ -307,20 +306,18 @@ fn install_display(
     use bfe_sim::wire::revisions::{split_revision, Use, SOLDIER_DISPLAY};
     let revision = match plan {
         Some(plan) => match plan.of(SOLDIER_DISPLAY) {
-            Use::Revision(revision) => revision,
+            Use::Revision(revision) => Some(revision),
             _ => return Ok(()),
         },
-        None if family == bfe_family::GameFamily::Swbf2 => {
-            bfe_sim::movement::soldier::swbf2::body::REVISION
-        }
+        None if family == bfe_family::GameFamily::Swbf2 => None,
         None => return Ok(()),
     };
     let slot = id.checked_sub(100_000).filter(|slot| (*slot as usize) < l::SLOTS).ok_or("invalid Battlefront II soldier field")?;
     // An empty field is its removal: the soldier has departed.
     if bytes.is_empty() { displays.remove(&slot); return Ok(()); }
     let (written, body) = split_revision(bytes)?;
-    if written != revision { return Err("invalid Battlefront II soldier field"); }
-    let display = bfe_sim::movement::soldier::swbf2::body::read_display(body)?;
+    if revision.is_some_and(|v| v != written) { return Err("invalid Battlefront II soldier field"); }
+    let display = bfe_sim::movement::soldier::swbf2::body::read_display_revision(written, body)?;
     if displays.get(&slot).is_none_or(|&(known, _)| life >= known) {
         displays.insert(slot, (life, display));
     }
@@ -2009,6 +2006,17 @@ impl Receiver {
     pub fn swbf2_display(&self, slot: u32, life: u32) -> Option<&bfe_sim::movement::soldier::swbf2::body::Display> {
         self.swbf2_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| display)
     }
+    pub(crate) fn swbf2_max_health(&self, slot: u32, life: u32) -> Option<f64> {
+        self.swbf2_display(slot, life)?.max_health.map(f64::from)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_swbf2_max_health(&mut self, slot: u32, life: u32, maximum: u16) {
+        let [lo, hi] = maximum.to_le_bytes();
+        install_display(&mut self.swbf2_displays, None, bfe_family::GameFamily::Swbf2, 100_000 + slot,
+            life, &[2, 0, 0, 0, 16, lo, hi]).unwrap();
+    }
+
     /// None before any status field, zero for every life without a buff.
     pub(crate) fn swbf2_buff_mask(&self, (slot, life): (u32, u32)) -> Option<u8> {
         let &(known, mask) = self.swbf2_buffs.get(slot as usize)?;
@@ -2603,6 +2611,24 @@ mod tests {
 
     // A 2005 soldier's shared display reaches the life it belongs to, never
     // an older life's in place of a newer one.
+    #[test]
+    fn a_scripted_maximum_is_kept_only_for_its_negotiated_life() {
+        use bfe_sim::wire::revisions::{Plan, Use, SOLDIER_DISPLAY};
+        use bfe_family::GameFamily::Swbf2;
+        let mut r = Receiver::new(serde_json::Value::Null);
+        let plan = Plan { kinds: vec![(SOLDIER_DISPLAY, Use::Revision(2))] };
+        let health = [2, 0, 0, 128, 16, 160, 15];
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &health).unwrap();
+        assert_eq!(r.swbf2_max_health(7, 9), Some(4000.));
+        assert_eq!(r.swbf2_max_health(7, 10), None);
+        assert!(install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &[1, 0, 0, 128, 0]).is_err());
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 10, &[2, 0, 0, 128, 0]).unwrap();
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &health).unwrap();
+        assert!(r.swbf2_display(7, 10).is_some());
+        assert_eq!(r.swbf2_max_health(7, 10), None);
+        assert_eq!(r.swbf2_max_health(7, 9), None);
+    }
+
     #[test]
     fn a_soldier_display_is_kept_for_its_life() {
         use bfe_sim::gen::{WireField, WireSnapshot};

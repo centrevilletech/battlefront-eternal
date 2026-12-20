@@ -66,7 +66,8 @@ impl Units {
 /// sweeps with the bodies that leave: a class change takes another body, so
 /// a match's keyframe would else carry one for every body it ever fielded.
 /// A 2004 battle never calls this.
-pub fn take_swbf2(tick: f64, store: &Store, lives: &crate::movement::Swbf2Lives, stagger: &mut Stagger) -> Result<()> {
+pub(super) fn take_swbf2(tick: f64, store: &Store, units: &crate::units::owner::Units,
+    lives: &crate::movement::Swbf2Lives, stagger: &mut Stagger) -> Result<()> {
     use crate::movement::soldier::swbf2::body;
     let schema = f64::from(body::DISPLAY_SCHEMA);
     for member in &store.units.list {
@@ -74,22 +75,65 @@ pub fn take_swbf2(tick: f64, store: &Store, lives: &crate::movement::Swbf2Lives,
         let Some(unit) = store.unit.get(reference).filter(|u| !u.removed) else { continue };
         let id = 100000. + reference.slot as f64;
         stagger.keep(6., id);
-        let UnitBody::Soldier(soldier) = &unit.soldier else { continue };
-        // Admission gave every 2005 soldier class its numbers: a soldier
-        // without them is an authority fault, never a silently missing field.
-        let (tuning, state) = lives.state(reference.slot, unit.generation, unit.class_name)
-            .ok_or("Battlefront II class tuning prerequisite missing")?;
-        let tick_code = if tick.is_finite() && (0.0..=u32::MAX as f64).contains(&tick) { tick as u32 } else { return Err("invalid canonical world facts") };
-        let (display, length) = body::display(&state, &tuning, tick_code, soldier.aim_yaw);
-        // Every living soldier is offered on every pass, so the stage keeps
-        // him and sweeps the departed; his flags and roll start change at once.
-        let shown = u64::from(display[2]) | u64::from_le_bytes([display[3], display[4], display[5], display[6], 0, 0, 0, 0]) << 8;
-        let mut payload = [0u8; 11];
-        payload[..2].copy_from_slice(&body::REVISION.to_le_bytes());
-        payload[2..2 + length].copy_from_slice(&display[..length]);
-        stagger.offer_display(tick, schema, id, unit.generation, &payload[..2 + length], shown)?;
+        let original = crate::units::module::original_max_health_in(units, reference);
+        let maximum = if original.is_some_and(|value| value != unit.combat.max_health) {
+            Some(super::store_capture::health(unit.combat.max_health)? as u16)
+        } else { None };
+        let pose = match &unit.soldier {
+            UnitBody::Soldier(soldier) => {
+                // Every admitted soldier must have a matching movement life.
+                let (tuning, state) = lives.state(reference.slot, unit.generation, unit.class_name)
+                    .ok_or("Battlefront II class tuning prerequisite missing")?;
+                if !tick.is_finite() || !(0.0..=u32::MAX as f64).contains(&tick) { return Err("invalid canonical world facts"); }
+                body::display(&state, &tuning, tick as u32, soldier.aim_yaw)
+            }
+            // Keep sending an idle record for the rest of a scripted
+            // droideka's life. A keyframe after a lost reset delta must
+            // explicitly clear the old maximum even without a pose.
+            UnitBody::Droideka(_) if original.is_some() => ([0; 9], 3),
+            UnitBody::Droideka(_) => continue,
+        };
+        let (payload, length, shown) = body::display_record(pose, maximum);
+        stagger.offer_display(tick, schema, id, unit.generation, &payload[..length], shown)?;
     }
     Ok(())
+}
+
+#[test]
+fn a_droideka_reset_survives_a_lost_delta_until_the_life_ends() {
+    use crate::gen::{Combat, Unit};
+    use crate::movement::soldier::swbf2::body;
+    use crate::units::module::remember_max_health_in;
+    let mut store = Store::default();
+    let r = store.unit.insert_at(2, 3, Unit {
+        generation: 7., soldier: UnitBody::Droideka(Default::default()),
+        combat: Combat { max_health: 250., ..Default::default() }, ..Default::default()
+    });
+    store.units.list.push(Member::Unit(r));
+    let mut units = crate::units::owner::Units::new();
+    let lives = crate::movement::Swbf2Lives::new();
+    let mut stagger = Stagger::with_capacity(1);
+    let mut snapshot = |tick, store: &Store, units: &crate::units::owner::Units| {
+        stagger.begin();
+        take_swbf2(tick, store, units, &lives, &mut stagger).unwrap();
+        stagger.finish(&[f64::from(body::DISPLAY_SCHEMA)]);
+        stagger.world()
+    };
+    assert!(snapshot(1., &store, &units).is_empty());
+    remember_max_health_in(&mut units, r, 250.);
+    store.unit.get_mut(r).unwrap().combat.max_health = 4000.;
+    let read = |rows: Vec<crate::gen::WireField>| {
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].generation), (100_002., 7.));
+        let (rev, bytes) = super::revisions::split_revision(&rows[0].payload).unwrap();
+        body::read_display_revision(rev, bytes).unwrap().max_health
+    };
+    assert_eq!(read(snapshot(2., &store, &units)), Some(4000));
+    store.unit.get_mut(r).unwrap().combat.max_health = 250.;
+    let _lost = snapshot(3., &store, &units);
+    assert_eq!(read(snapshot(4., &store, &units)), None);
+    store.unit.get_mut(r).unwrap().removed = true;
+    assert!(snapshot(5., &store, &units).is_empty());
 }
 
 /// The buffs a viewer can see, including on joining a battle in progress.

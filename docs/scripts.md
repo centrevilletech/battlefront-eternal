@@ -161,6 +161,27 @@ capitalization. A saved path handle stays valid across setup and deployment.
 `SetProperty(post, "SpawnPath", name)` can select a path that no post used
 at startup. These additional paths do not change the default spawn order.
 
+A script can call `SelectCharacterClass(character, index)` before
+`SpawnCharacter` in the same simulation tick. Indices start at zero.
+`GetCharacterClass` reflects the pending choice. The host rechecks the
+bot's team, availability and spawn limits at deployment. A failed selection
+also prevents a following spawn in that tick from using a different class.
+Players, living bots and places reserved for a native hero stay under their
+existing controls.
+
+An XL script can name a hero in `ScriptPostLoad`. When that class is
+absent from the regular roster, it occupies the last script index returned
+by `GetTeamClassCount(team) - 1`. The class needs an available prepared
+body and both heroes and AI heroes enabled. It stays off the player's
+class selection screen. A dead hero keeps its identity for death callbacks
+and the kill feed. The next ordinary wave selects a regular class.
+
+`SetProperty` accepts positive, finite `MaxHealth` and `CurHealth` values
+on a living unit handle. The host limits both to the range 1–65,535 and
+caps current health at the maximum. A script that intends to raise both
+should set the maximum first. The change lasts for that unit life. The
+HUD uses the same maximum in local and network battles.
+
 Polis Massa calls `ForceAIOutOfVehicles(team, true)` before deployment.
 The team's bots skip ground vehicles when choosing a seat and check again
 before boarding. Passing `false` lets them board again. This leaves existing

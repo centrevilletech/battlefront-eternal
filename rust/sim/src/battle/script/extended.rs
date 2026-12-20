@@ -81,6 +81,7 @@ pub(super) fn dispatch(
         "GetTeamSize" => get_team_size(ctx),
         "GetTeamMember" => get_team_member(ctx),
         "GetTeamClassCount" => get_team_class_count(ctx),
+        "SelectCharacterClass" => select_character_class(ctx),
         "GetUnitCount" => get_unit_count(ctx),
         "GetCharacterClass" => get_character_class(ctx),
 
@@ -174,7 +175,6 @@ pub(super) fn dispatch(
         "AcceptHero"
         | "SetHeroUnlockRule"
         | "SetHeroRespawnRule"
-        | "SelectCharacterClass"
         | "BatchChangeTeams"
         | "CreateEntity"
         | "DeleteEntity"
@@ -478,13 +478,63 @@ fn get_team_member(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptE
     push_character(ctx, member)
 }
 
+/// A late SetHeroClass creates one additional script index. It must
+/// never alias the last regular soldier, even when heroes are disabled.
+fn extra_hero(host: &HostState, team: i32) -> Option<&str> {
+    let roster = host.team_setup(team)?;
+    let (_, hero) = host.post_rules.heroes.iter().find(|(t, _)| *t == team)?;
+    (!roster.classes.iter().any(|class| class.class_name.eq_ignore_ascii_case(hero))).then_some(hero)
+}
+
+fn select_character_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    use crate::battle::rules::events::ScriptClass;
+    charge(ctx)?;
+    let Some(who) = arg_character(ctx, 0) else {
+        record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SelectCharacterClass");
+        return ctx.push_return(ScriptValue::Bool(false));
+    };
+    let Some(team) = with_actions(|a| a.character_team(who).ok()).flatten() else {
+        record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SelectCharacterClass");
+        return ctx.push_return(ScriptValue::Bool(false));
+    };
+    let team = team as i32;
+    let choice = match (ctx.arg(1), ctx.host().team_setup(team)) {
+        (ScriptValue::Number(n), Some(roster)) if n >= 0. && n.fract() == 0. => {
+            let i = n as usize;
+            if i < roster.classes.len() {
+                Ok(Some(ScriptClass::Ordinary(i)))
+            } else if let Some(hero) = extra_hero(ctx.host(), team).filter(|_| i == roster.classes.len()) {
+                match &ctx.host().scripted_heroes {
+                    None => Ok(None),
+                    Some(available) => available.iter().find(|(name, _)| name.eq_ignore_ascii_case(hero))
+                        .map(|(_, id)| Some(ScriptClass::Hero(*id))).ok_or(RuleError::UnknownName),
+                }
+            } else {
+                Err(RuleError::InvalidValue)
+            }
+        }
+        _ => Err(RuleError::InvalidValue),
+    };
+    // The caller can ignore a failed selection, so also remember the
+    // refusal for the matching SpawnCharacter within this callback tick.
+    let selected = with_actions(|a| a.select_character_class(who, choice.unwrap_or(None)))
+        .unwrap_or(Err(RuleError::NotAvailable));
+    match choice.and(selected) {
+        Ok(accepted) => ctx.push_return(ScriptValue::Bool(accepted)),
+        Err(e) => {
+            record_rule_error(ctx.host_mut(), e, "SelectCharacterClass");
+            ctx.push_return(ScriptValue::Bool(false))
+        }
+    }
+}
+
 fn get_team_class_count(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let team = check_int(ctx, 0)?;
     let count = ctx
         .host()
         .team_setup(team)
-        .map_or(0, |t| t.classes.len());
+        .map_or(0, |t| t.classes.len() + usize::from(extra_hero(ctx.host(), team).is_some()));
     ctx.push_return(ScriptValue::Number(count as f32))
 }
 
@@ -521,6 +571,8 @@ fn get_character_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
             t.classes
                 .iter()
                 .position(|c| c.class_name.eq_ignore_ascii_case(&class_name))
+                .or_else(|| extra_hero(ctx.host(), team).filter(|hero| hero.eq_ignore_ascii_case(&class_name))
+                    .map(|_| t.classes.len()))
         });
     match index {
         Some(i) => ctx.push_return(ScriptValue::Number(i as f32)),

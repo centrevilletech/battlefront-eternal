@@ -674,7 +674,7 @@ pub(super) fn observed<R>(
             } else {
                 u16::try_from(h.source).ok().and_then(|id| names.class(id))
             }.unwrap_or("");
-            let health = hud.target_max_health(h.kind, h.source)
+            let health = hud.target_max_health(receiver, h)
                 .map(|max| gauge(h.health as f32, h.health as f32, max as f32));
             Some(Target {
                 subject: Subject {

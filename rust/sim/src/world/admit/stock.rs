@@ -62,7 +62,7 @@ pub fn build(world: &mut World, cx: &mut Cx) -> Result<Calls, AdmitError> {
             }
         }
     }
-    let mut locals: Vec<String> = Vec::new();
+    let mut locals: Vec<String> = scripted_classes(cx).map(str::to_owned).collect();
     for team in &fielded {
         for (name, _) in classes_for(*team) { if !armies.contains(&name) && !locals.contains(&name) { locals.push(name); } }
     }
@@ -84,7 +84,9 @@ pub fn build(world: &mut World, cx: &mut Cx) -> Result<Calls, AdmitError> {
         if let Some(table) = side.units.as_object() {
             for (name, def) in table.entries() {
                 let model = def.get("model").and_then(Value::as_str).unwrap_or("undefined");
-                if loaded.iter().any(|(s, m)| s == &side.name && m == model) { ready.push(name.to_string()); }
+                if loaded.iter().any(|(s, m)| s == &side.name && m == model) && prepared(cx, name) {
+                    ready.push(name.to_string());
+                }
             }
         }
     }
@@ -119,6 +121,17 @@ pub fn build(world: &mut World, cx: &mut Cx) -> Result<Calls, AdmitError> {
         }
     }
     Ok(calls)
+}
+
+/// Additional scripted soldiers have no ordinary wave quota. As with the
+/// other prepared-only classes, the cold factory reserves a live body and a corpse.
+pub(super) fn scripted_classes<'a>(cx: &'a Cx<'_>) -> impl Iterator<Item = &'a str> {
+    // The native award flag in cx.options tracks only the heroes already
+    // declared in ScriptInit. Late declarations have their own admission check.
+    let enabled = cx.options.family == bfe_family::GameFamily::Swbf2;
+    cx.battle.world.get("mission").filter(|_| enabled).and_then(|m| m.get("scriptedClasses"))
+        .and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(Value::as_str)
+        .take(crate::battle::spawning::CLASS_CAPACITY)
 }
 
 /// One warm body: UnitFactory.build, then F3's adoption, game.js
