@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-52`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-53`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,20 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Scripted space traffic.** Revision `bfe-sim-53` adds moving asteroid fields
+and mission-controlled flyer routes. Clients and servers reproduce each
+field from the same mission setup, seed and tick. Prepare the Battlefront II
+library and its mods with generation 22 to include the models and path groups.
+
+Scripted asteroids share one `WORLD_ANIM` field (kind 35, schema `0x0223`,
+ID 1). ID 0 still carries animation clocks. The first six bytes are the
+revision, first building index and count, each a little-endian 16-bit
+integer. Each following byte holds four two-bit states, lowest index first.
+States 0, 1 and 2 mean built, destroyed and unbuilt. State 3 is invalid.
+Unused bits must be zero. A 200-object field takes 56 bytes before delta
+compression. A late join gets the current state even if every destruction
+event has expired. Other buildings keep their usual records and IDs.
 
 **Modded missions.** Revision `bfe-sim-52` changes mission admission, active
 navigation layers, campaign events, vehicle selection and bot behavior.

@@ -1,10 +1,11 @@
 //! Placed building looks follow the shared world's published life and supply state.
 use super::receiver::Receiver;
+use crate::graphics::actors::{Actors, ShipSight};
 use crate::render_bridge::Bridge;
 use bfe_content_native::BattleContent;
 use bfe_pose::rig::hull::HullRig;
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
-use bfe_render::instances as draw;
+use bfe_render::{cameras::layout::shader_frame as frame, instances as draw, math};
 use three::{Matrix4, Quaternion, Vector3};
 use super::hull_effects::{Body, ClassFx, Frame, HullEffects};
 
@@ -153,8 +154,88 @@ pub struct StationFrame {
     pub bounds: [[f64; 3]; 2],
     pub center: [f64; 3],
 }
+/// One shared rigid model recipe reused across every asteroid placement with
+/// the same geometry. Avoids per-instance HullRig trees and duplicated records.
+struct SharedLook {
+    rows: Vec<[f64; draw::REC_STRIDE]>,
+    moving_locals: Vec<Matrix4>,
+    bone_count: usize,
+    /// Model-space bounding sphere enclosing every part (`[cx, cy, cz, radius]`).
+    sphere: [f64; 4],
+}
+
+struct Asteroid {
+    id: usize,
+    source: usize,
+    model: usize,
+    motion: Motion,
+    state: usize,
+    health: f64,
+    placement: Matrix4,
+}
+
+impl Asteroid {
+    fn state(&mut self, state: usize) {
+        if state != self.state {
+            self.motion.reset();
+            self.state = state;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Building(usize),
+    Asteroid(usize),
+}
+
+fn has_model_ci(models: Option<&bfe_content::Value>, name: &str) -> bool {
+    let Some(models) = models else {
+        return false;
+    };
+    if models.get(name).is_some() {
+        return true;
+    }
+    models
+        .as_object()
+        .is_some_and(|o| o.entries().any(|(k, _)| k.eq_ignore_ascii_case(name)))
+}
+
+fn merge_spheres(parts: impl Iterator<Item = ([f64; 3], f64)>) -> [f64; 4] {
+    let mut merged: Option<([f64; 3], f64)> = None;
+    for (c2, r2) in parts {
+        let r2 = r2.max(0.);
+        merged = Some(match merged {
+            None => (c2, r2),
+            Some((c1, r1)) => {
+                let dx = c2[0] - c1[0];
+                let dy = c2[1] - c1[1];
+                let dz = c2[2] - c1[2];
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                if d + r2 <= r1 {
+                    (c1, r1)
+                } else if d + r1 <= r2 {
+                    (c2, r2)
+                } else {
+                    let r = 0.5 * (r1 + d + r2);
+                    let t = if d > 0. { (r - r1) / d } else { 0. };
+                    ([c1[0] + dx * t, c1[1] + dy * t, c1[2] + dz * t], r)
+                }
+            }
+        });
+    }
+    match merged {
+        Some((c, r)) => [c[0], c[1], c[2], r],
+        None => [0.; 4],
+    }
+}
+
 pub struct Buildings {
     rows: Vec<Building>,
+    asteroids: Vec<Asteroid>,
+    scripted: std::ops::Range<usize>,
+    shared: Vec<SharedLook>,
+    by_id: Vec<Option<Slot>>,
     epoch: f64,
     last_shown: f64,
     // Whether each row was destroyed when last watched (newly_wrecked).
@@ -165,7 +246,40 @@ fn number(s: &bfe_content::Value, key: &str, default: f64) -> f64 {
 }
 impl Buildings {
     fn from_rows(rows: Vec<Building>) -> Self {
-        Self { rows, epoch: 0., last_shown: 0., wrecked: Vec::new() }
+        Self::from_parts(rows, Vec::new(), Vec::new())
+    }
+
+    fn from_parts(rows: Vec<Building>, asteroids: Vec<Asteroid>, shared: Vec<SharedLook>) -> Self {
+        let max_id = rows
+            .iter()
+            .map(|b| b.id)
+            .chain(asteroids.iter().map(|a| a.id))
+            .max();
+        let mut by_id = match max_id {
+            Some(max) if max < 65_536 => vec![None; max + 1],
+            _ => Vec::new(),
+        };
+        for (i, b) in rows.iter().enumerate() {
+            if let Some(slot) = by_id.get_mut(b.id) {
+                *slot = Some(Slot::Building(i));
+            }
+        }
+        for (i, a) in asteroids.iter().enumerate() {
+            if let Some(slot) = by_id.get_mut(a.id) {
+                *slot = Some(Slot::Asteroid(i));
+            }
+        }
+        Self { rows, asteroids, scripted: 0..0, shared, by_id, epoch: 0., last_shown: 0., wrecked: Vec::new() }
+    }
+
+    fn lookup(&self, id: usize) -> Option<Slot> {
+        if let Some(slot) = self.by_id.get(id) {
+            return *slot;
+        }
+        if let Some(i) = self.rows.iter().position(|b| b.id == id) {
+            return Some(Slot::Building(i));
+        }
+        self.asteroids.iter().position(|a| a.id == id).map(Slot::Asteroid)
     }
 
     pub async fn new(
@@ -177,15 +291,16 @@ impl Buildings {
     ) -> Result<Self, String> {
         let cascades = bridge.shadow_cascades();
         let mut rows = Vec::new();
+        let mut asteroids = Vec::new();
+        let mut shared = Vec::new();
+        let mut asteroid_models = std::collections::HashMap::<String, usize>::new();
         let mut budget = crate::loading_work::Budget::new();
         let Some(data) = content.content.battle.props.as_ref() else {
             return Ok(Self::from_rows(rows));
         };
-        for (id, source) in
-            bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)
-                .into_iter()
-                .enumerate()
-        {
+        let live = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle);
+        let scripted = bfe_sim::wire::world_anim::asteroids::ids(&content.content.battle, live.len())?;
+        for (id, source) in live.into_iter().enumerate() {
             if budget.tick().await {
                 bridge.r.core.state.reset();
             }
@@ -201,13 +316,8 @@ impl Buildings {
             if !destructible && !matches!(base, "powerupstation" | "commandpost" | "armedbuilding") {
                 continue;
             }
-            let turret =
-                desc.get("base").and_then(bfe_content::Value::as_str) == Some("armedbuilding");
-            let moving_instance = space_map.and_then(|map| {
-                let name = desc.get("name")?.as_str()?;
-                map.world_animations.animates_object(name).then_some(source)
-            });
-            let mut looks = [None, None, None];
+            let is_asteroid = base == "asteroid";
+            let has_asteroid_motion = desc.get("asteroidMotion").is_some_and(bfe_content::Value::truthy);
             let mut placement = Matrix4::default();
             for (i, n) in desc
                 .get("matrix")
@@ -219,6 +329,109 @@ impl Buildings {
             {
                 placement.elements[i] = n.as_f64().unwrap_or(0.);
             }
+            if is_asteroid {
+                let Some(model) = desc.get("model").and_then(bfe_content::Value::as_str) else {
+                    continue;
+                };
+                if !has_model_ci(data.get("models"), model) {
+                    continue;
+                }
+                let model_key = model.to_ascii_lowercase();
+                let model_idx = if let Some(&existing) = asteroid_models.get(&model_key) {
+                    existing
+                } else {
+                    let admitted = if content.family == bfe_content_native::GameFamily::Swbf2 {
+                        let empty_bumps = std::collections::HashMap::new();
+                        crate::static_scene::props_swbf2(
+                            bridge,
+                            content,
+                            textures,
+                            bfe_content_native::placed::admit_look(content, source, 0)?,
+                            cascades,
+                            false,
+                            &empty_bumps,
+                        )?
+                    } else {
+                        crate::static_scene::props(
+                            bridge,
+                            content,
+                            textures,
+                            bfe_content_native::placed::admit_look(content, source, 0)?,
+                            cascades,
+                            false,
+                        )?
+                    };
+                    let mut inverse = placement;
+                    inverse.invert();
+                    let moving_locals: Vec<Matrix4> = admitted
+                        .records
+                        .iter()
+                        .map(|row| {
+                            let mut original = Matrix4::default();
+                            original
+                                .elements
+                                .copy_from_slice(&row[draw::REC_WORLD..draw::REC_WORLD + 16]);
+                            if original.elements == placement.elements {
+                                Matrix4::default()
+                            } else {
+                                let mut local = inverse;
+                                local.multiply(&original);
+                                local
+                            }
+                        })
+                        .collect();
+                    let bone_count = admitted
+                        .records
+                        .iter()
+                        .map(|row| row[draw::REC_BONES] as usize)
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
+                    let sphere = merge_spheres(admitted.records.iter().zip(&moving_locals).map(
+                        |(row, local)| {
+                            math::sphere_to_world(
+                                &local.elements,
+                                &[
+                                    row[draw::REC_SPHERE],
+                                    row[draw::REC_SPHERE + 1],
+                                    row[draw::REC_SPHERE + 2],
+                                ],
+                                row[draw::REC_SPHERE + 3],
+                            )
+                        },
+                    ));
+                    let idx = shared.len();
+                    shared.push(SharedLook {
+                        rows: admitted.records,
+                        moving_locals,
+                        bone_count,
+                        sphere,
+                    });
+                    asteroid_models.insert(model_key, idx);
+                    idx
+                };
+                let source_settings = desc.get("settings").unwrap_or(&bfe_content::Value::Null);
+                asteroids.push(Asteroid {
+                    id,
+                    source,
+                    model: model_idx,
+                    motion: Motion::default(),
+                    state: 0,
+                    health: number(source_settings, "MaxHealth", f64::INFINITY),
+                    placement,
+                });
+                continue;
+            }
+            let turret =
+                desc.get("base").and_then(bfe_content::Value::as_str) == Some("armedbuilding");
+            let moving_instance = space_map.and_then(|map| {
+                let animated = desc
+                    .get("name")
+                    .and_then(bfe_content::Value::as_str)
+                    .is_some_and(|name| map.world_animations.animates_object(name));
+                (animated || has_asteroid_motion).then_some(source)
+            });
+            let mut looks = [None, None, None];
             for (index, slot) in looks.iter_mut().enumerate() {
                 if turret && index == 0 {
                     continue;
@@ -393,12 +606,17 @@ impl Buildings {
                 objective,
             });
         }
-        Ok(Self::from_rows(rows))
+        let mut buildings = Self::from_parts(rows, asteroids, shared);
+        buildings.scripted = scripted;
+        Ok(buildings)
     }
     pub fn frame(&mut self, receiver: &Receiver, dt: f64, effects: &mut HullEffects) {
         if self.epoch != receiver.epoch || self.last_shown > receiver.clock.shown {
             for b in &mut self.rows {
                 b.motion.reset();
+            }
+            for a in &mut self.asteroids {
+                a.motion.reset();
             }
         }
         self.epoch = receiver.epoch;
@@ -423,26 +641,41 @@ impl Buildings {
             let Ok(s) = serde_json::from_slice::<State>(&field.bytes[..field.length]) else {
                 continue;
             };
-            if let Some(b) = self.rows.iter_mut().find(|b| b.id == s.0) {
-                b.state(match s.1 {
-                    "built" => 0,
-                    "destroyed" => 1,
-                    _ => 2,
-                });
-                b.health = s.2.unwrap_or(f64::INFINITY);
-                b.mode = s.4 == Some("active");
-                b.active = s.5;
+            let state = match s.1 {
+                "built" => 0,
+                "destroyed" => 1,
+                _ => 2,
+            };
+            match self.lookup(s.0) {
+                Some(Slot::Building(i)) => {
+                    let b = &mut self.rows[i];
+                    b.state(state);
+                    b.health = s.2.unwrap_or(f64::INFINITY);
+                    b.mode = s.4 == Some("active");
+                    b.active = s.5;
+                }
+                Some(Slot::Asteroid(i)) => {
+                    let a = &mut self.asteroids[i];
+                    a.state(state);
+                    a.health = s.2.unwrap_or(f64::INFINITY);
+                }
+                None => {}
+            }
+        }
+        for asteroid in &mut self.asteroids {
+            if let Some(look) = receiver.asteroid_look(&self.scripted, asteroid.id) {
+                asteroid.state(usize::from(look));
             }
         }
         for row in receiver
             .active()
             .filter(|row| row[r::KIND] == k::TURRET as f64)
         {
-            if let Some(b) = self
-                .rows
-                .iter_mut()
-                .find(|b| b.turret && b.id == row[r::BUILDING] as usize)
-            {
+            if let Some(Slot::Building(i)) = self.lookup(row[r::BUILDING] as usize) {
+                let b = &mut self.rows[i];
+                if !b.turret {
+                    continue;
+                }
                 b.health = row[r::HEALTH];
                 let life = (row[r::ID] as u32, row[r::GENERATION] as u32);
                 if b.motion.turret_life != life {
@@ -481,6 +714,19 @@ impl Buildings {
                 }
                 if let Some(matrix) = building.moving_instance.and_then(|i| frame.placement(i, alpha)) {
                     building.place_moving(Matrix4 { elements: matrix });
+                }
+            }
+            for asteroid in &mut self.asteroids {
+                if let Some(system) = frame.system(asteroid.id) {
+                    if asteroid.motion.system_life != system.generation {
+                        asteroid.motion.system_life = system.generation;
+                        asteroid.motion.reset();
+                    }
+                    asteroid.state(if system.alive { 0 } else { 1 });
+                    asteroid.health = system.health;
+                }
+                if let Some(matrix) = frame.placement(asteroid.source, alpha) {
+                    asteroid.placement.elements = matrix;
                 }
             }
         }
@@ -604,6 +850,16 @@ impl Buildings {
             look.refresh();
         }
     }
+    /// Terrain battles have no Space pose history. Share the ground view's
+    /// shown-tick transforms, even for hidden rocks awaiting a new look.
+    pub(crate) fn place_ground_asteroids(&mut self, ground: &bfe_sim::battle::ground_anims::GroundAnims) {
+        for (id, matrix) in ground.asteroid_poses() {
+            if let Some(Slot::Asteroid(index)) = self.lookup(id) {
+                self.asteroids[index].placement.elements = *matrix;
+            }
+        }
+    }
+
     /// Where each building (not a power-up droid) destroyed since the last
     /// call stands; one already destroyed when first watched is not new.
     pub fn newly_wrecked(&mut self) -> Vec<[f64; 3]> {
@@ -625,11 +881,21 @@ impl Buildings {
         out
     }
     pub fn position(&self, id: usize) -> Option<[f64; 3]> {
-        let p = &self.rows.iter().find(|b| b.id == id)?.placement.elements;
+        let p = match self.lookup(id)? {
+            Slot::Building(i) => &self.rows[i].placement.elements,
+            Slot::Asteroid(i) => &self.asteroids[i].placement.elements,
+        };
         Some([p[12], p[13], p[14]])
     }
     pub fn states(&self) -> impl Iterator<Item=(usize, &'static str, f64, bool, f64)> + '_ {
-        self.rows.iter().map(|b|(b.id,["built","destroyed","unbuilt"][b.state],b.health,b.mode,b.active))
+        self.rows
+            .iter()
+            .map(|b| (b.id, ["built", "destroyed", "unbuilt"][b.state], b.health, b.mode, b.active))
+            .chain(
+                self.asteroids
+                    .iter()
+                    .map(|a| (a.id, ["built", "destroyed", "unbuilt"][a.state], a.health, false, 0.)),
+            )
     }
     pub fn station_frames(&self) -> impl Iterator<Item = StationFrame> + '_ {
         self.rows.iter().filter(|b| b.station).map(|b| StationFrame {
@@ -646,9 +912,16 @@ impl Buildings {
             .iter()
             .flat_map(|b| b.looks.iter().flatten())
             .map(|l| l.inverses.len())
+            .chain(self.shared.iter().map(|s| s.bone_count))
             .max()
             .unwrap_or(1)
     }
+    pub fn has_asteroids(&self) -> bool {
+        !self.asteroids.is_empty()
+    }
+    /// Unculled record budget for ordinary live buildings. Asteroids are
+    /// frustum-culled before claiming draw budget so 200 asteroid placements
+    /// never starve static ship scenery when called without a camera.
     pub fn record_budget(&self) -> usize {
         self.rows
             .iter()
@@ -656,12 +929,44 @@ impl Buildings {
             .map(|l| l.rows.len())
             .sum()
     }
-    pub fn append(
-        &self,
-        bridge: &mut Bridge,
-        records: usize,
-        bones: usize,
-    ) -> (usize, usize) {
+    /// Culled record budget including frustum-visible asteroids for the active
+    /// view in `bridge`, capped so asteroids cannot starve static ships.
+    pub fn visible_record_budget(&self, bridge: &Bridge, available: usize) -> usize {
+        self.visible_record_budget_for(&bridge.r.core.input, &bridge.actors, available)
+    }
+
+    fn visible_record_budget_for(&self, input: &[f64], actors: &Actors, available: usize) -> usize {
+        let base = self.record_budget();
+        // Split remaining capacity with static ship scenery under pressure.
+        // After the ordinary draws, asteroids can use every unused slot.
+        let limit = available.saturating_sub(base) / 2;
+        if self.asteroids.is_empty() || limit == 0 {
+            return base;
+        }
+        let sight = actors.ship_sight(input);
+        let mut required = 0;
+        for (idx, _) in self.visible_asteroids(&sight) {
+            required += self.shared[self.asteroids[idx].model].rows.len();
+            if required >= limit {
+                return base + limit;
+            }
+        }
+        base + required
+    }
+
+    fn visible_asteroids<'a>(&'a self, sight: &'a ShipSight) -> impl Iterator<Item = (usize, [f64; 3])> + 'a {
+        self.asteroids.iter().enumerate().filter_map(move |(idx, a)| {
+            let shared = &self.shared[a.model];
+            if a.state != 0 || shared.rows.is_empty() {
+                return None;
+            }
+            let [x, y, z, r] = shared.sphere;
+            let (center, radius) = math::sphere_to_world(&a.placement.elements, &[x, y, z], r);
+            sight.visible(center, radius).then_some((idx, center))
+        })
+    }
+
+    pub fn append(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         self.append_into(
             &mut bridge.r.core.input,
             &mut bridge.r.core.bones,
@@ -670,6 +975,7 @@ impl Buildings {
             bones,
         )
     }
+
     fn append_into(
         &self,
         input: &mut [f64],
@@ -706,6 +1012,107 @@ impl Buildings {
                 records += 1;
                 bones += count;
             }
+        }
+        (records, bones)
+    }
+
+    /// Append complete asteroid models after the ordinary visible records.
+    /// Only hidden shadow casters can still need part of these banks.
+    pub fn append_asteroids(
+        &self,
+        bridge: &mut Bridge,
+        records: usize,
+        bones: usize,
+        reserved: (usize, usize),
+    ) -> (usize, usize) {
+        self.append_asteroids_into(
+            &mut bridge.r.core.input,
+            &mut bridge.r.core.bones,
+            &bridge.actors,
+            records,
+            bones,
+            reserved,
+        )
+    }
+
+    fn append_asteroids_into(
+        &self,
+        input: &mut [f64],
+        palette: &mut [f32],
+        actors: &Actors,
+        mut records: usize,
+        mut bones: usize,
+        reserved: (usize, usize),
+    ) -> (usize, usize) {
+        if self.asteroids.is_empty() {
+            return (records, bones);
+        }
+        let record_limit = (input.len().saturating_sub(draw::IN_RECORDS) / draw::REC_STRIDE)
+            .min(draw::MAX_RECORDS).saturating_sub(reserved.0);
+        let bone_limit = (palette.len() / 16).min(draw::MAX_BONES).saturating_sub(reserved.1);
+        if records >= record_limit || bones >= bone_limit {
+            return (records, bones);
+        }
+        let sight = actors.ship_sight(input);
+        let eye = &input[frame::EYE..frame::EYE + 3];
+        let mut visible = [(0.0f32, 0u32); draw::MAX_RECORDS];
+        let mut visible_count = 0usize;
+        let mut needed_records = 0usize;
+        let mut needed_bones = 0usize;
+        for (idx, center) in self.visible_asteroids(&sight).take(visible.len()) {
+            let shared = &self.shared[self.asteroids[idx].model];
+            let [dx, dy, dz] = std::array::from_fn(|i| center[i] - eye[i]);
+            visible[visible_count] = ((dx * dx + dy * dy + dz * dz) as f32, idx as u32);
+            visible_count += 1;
+            needed_records += shared.rows.len();
+            needed_bones += shared.bone_count;
+        }
+        if records + needed_records > record_limit || bones + needed_bones > bone_limit {
+            visible[..visible_count].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let identity = Matrix4::default().elements;
+        for &(_, idx) in &visible[..visible_count] {
+            let a = &self.asteroids[idx as usize];
+            let shared = &self.shared[a.model];
+            let part_count = shared.rows.len();
+            let count = shared.bone_count;
+            if records + part_count > record_limit || bones + count > bone_limit {
+                continue;
+            }
+            let bone_f32 = a.placement.elements.map(|v| v as f32);
+            for slot in 0..count {
+                let dst = (bones + slot) * 16;
+                palette[dst..dst + 16].copy_from_slice(&bone_f32);
+            }
+            let mut placement_inverse = None;
+            for (part, (recipe, local)) in shared.rows.iter().zip(&shared.moving_locals).enumerate() {
+                let mut row = *recipe;
+                let (world_elems, inv_elems) = if local.elements == identity {
+                    let inv = *placement_inverse.get_or_insert_with(|| {
+                        let mut m = a.placement;
+                        m.invert();
+                        m.elements
+                    });
+                    (a.placement.elements, inv)
+                } else {
+                    let mut world = a.placement;
+                    world.multiply(local);
+                    let mut inv = world;
+                    inv.invert();
+                    (world.elements, inv.elements)
+                };
+                row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&world_elems);
+                row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inv_elems);
+                row[draw::REC_MOTION_ID] = BUILDING_MOTION_BASE + a.id as f64;
+                row[draw::REC_MOTION_GENERATION] = f64::from(a.motion.generation);
+                row[draw::REC_MOTION_PART] = part as f64;
+                row[draw::REC_BONE_AT] = bones as f64;
+                row[draw::REC_BONES] = count as f64;
+                let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
+                input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+                records += 1;
+            }
+            bones += count;
         }
         (records, bones)
     }
@@ -778,5 +1185,376 @@ mod tests {
         let mut fx = HullEffects::new();
         buildings.frame(&receiver, 1.0 / 60.0, &mut fx);
         assert_eq!(buildings.rows[0].state, 2, "dead turret with no destroyed look must use unbuilt state (2), not hide its pad (1)");
+    }
+
+    fn test_shared_look(geometry: f64, parts: usize, bone_count: usize, radius: f64) -> SharedLook {
+        let mut row = [0.; draw::REC_STRIDE];
+        row[draw::REC_KIND] = 1.;
+        row[draw::REC_GEOMETRY] = geometry;
+        row[draw::REC_BONES] = bone_count as f64;
+        row[draw::REC_SPHERE + 3] = radius;
+        for at in [draw::REC_WORLD, draw::REC_BIND, draw::REC_BIND_INVERSE] {
+            row[at..at + 16].copy_from_slice(&Matrix4::default().elements);
+        }
+        SharedLook {
+            rows: vec![row; parts],
+            moving_locals: vec![Matrix4::default(); parts],
+            bone_count,
+            sphere: [0., 0., 0., radius],
+        }
+    }
+
+    fn translation_matrix(at: [f64; 3]) -> Matrix4 {
+        let mut m = Matrix4::default();
+        m.elements[12..15].copy_from_slice(&at);
+        m
+    }
+
+    fn perspective_camera(input: &mut [f64], near: f64, far: f64) {
+        let mut proj = Matrix4::default();
+        let top = near * (60.0f64.to_radians() * 0.5).tan();
+        proj.make_perspective(-top, top, top, -top, near, far, three::CoordinateSystem::WebGL);
+        input[frame::PROJECTION..frame::PROJECTION + 16].copy_from_slice(&proj.elements);
+        input[frame::VIEW..frame::VIEW + 16].copy_from_slice(&Matrix4::default().elements);
+        input[frame::EYE..frame::EYE + 3].copy_from_slice(&[0., 0., 0.]);
+    }
+
+    #[test]
+    fn asteroids_use_dynamic_pose_respect_destroyed_state_and_emit_no_wreck() {
+        let shared = vec![test_shared_look(42., 1, 2, 4.0)];
+        let asteroid = Asteroid {
+            id: 12,
+            source: 88,
+            model: 0,
+            motion: Motion::default(),
+            state: 0,
+            health: 100.,
+            placement: translation_matrix([0., 0., -50.]),
+        };
+        let mut scene = Buildings::from_parts(Vec::new(), vec![asteroid], shared);
+
+        let counts = crate::local::space::Counts { props: 1, ..Default::default() };
+        let mut history = crate::local::space::History::new(counts);
+        let mut frame = crate::local::space::Frame::reserved(counts);
+        frame.tick = 10;
+        frame.props.push(crate::local::space::Moving {
+            instance: 88,
+            previous: translation_matrix([0., 0., -50.]).elements,
+            current: translation_matrix([4., 8., -50.]).elements,
+        });
+        history.publish(&mut frame);
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.space = Some(history);
+        receiver.clock.shown = 9.5;
+        let mut fx = HullEffects::new();
+        assert!(scene.newly_wrecked().is_empty());
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.position(12), Some([2., 4., -50.]));
+
+        let mut input = vec![0.; draw::IN_RECORDS + 8 * draw::REC_STRIDE];
+        perspective_camera(&mut input, 0.3, 500.);
+        let mut palette = vec![0.0f32; 16 * 16];
+        let actors = Actors::default();
+        let (recs, bones) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+        assert_eq!((recs, bones), (1, 2));
+        let row = &input[draw::IN_RECORDS..draw::IN_RECORDS + draw::REC_STRIDE];
+        assert_eq!(row[draw::REC_GEOMETRY], 42.);
+        assert_eq!(row[draw::REC_WORLD + 12], 2.);
+        assert_eq!(row[draw::REC_WORLD + 13], 4.);
+        assert_eq!(row[draw::REC_BIND_INVERSE + 12], -2.);
+        assert_eq!(row[draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 12.);
+        let gen0 = row[draw::REC_MOTION_GENERATION];
+        assert_eq!(palette[12], 2.);
+        assert_eq!(palette[16 + 12], 2.);
+
+        // Destroy via standard F3 schema-7 summary: draws nothing and emits no wreck smoke.
+        let mut summary = [0.; r::STRIDE];
+        summary[r::KIND] = k::SUMMARY as f64;
+        summary[r::SCHEMA] = 7.;
+        receiver.publications.push(&summary, br#"[12,"destroyed",0,0,null,0,0,0,0,false,false]"#);
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert!(scene.newly_wrecked().is_empty(), "destroyed asteroids must not emit ground wreck effects");
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 0);
+        let (recs, bones) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+        assert_eq!((recs, bones), (0, 0), "destroyed asteroid must draw neither intact mesh nor wreck");
+
+        // Rebuild/respawn restores rendering with a new temporal motion generation.
+        receiver.publications.clear();
+        receiver.publications.push(&summary, br#"[12,"built",100,0,null,0,0,0,0,false,false]"#);
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        let (recs, _) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+        assert_eq!(recs, 1);
+        assert_ne!(input[draw::IN_RECORDS + draw::REC_MOTION_GENERATION], gen0);
+
+        // A generated rock follows its complete compact image in local Space
+        // too, independently of a transient building summary or death effect.
+        scene.scripted = 12..13;
+        receiver.publications.clear();
+        receiver.asteroid_looks = Some(bfe_sim::wire::world_anim::asteroids::Looks::capture(12..13, |_| Some(1)).unwrap());
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 0);
+        assert!(scene.newly_wrecked().is_empty());
+        receiver.asteroid_looks = None;
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 1);
+    }
+
+    #[test]
+    fn ground_asteroid_without_static_parts_follows_shown_tick_visibility_and_seeks() {
+        use bfe_sim::battle::ground_anims::GroundAnims;
+        use bfe_sim::space::world_anim::{AnimatedObject, SpaceWorldAnims};
+        let base = translation_matrix([-50., 0., -50.]);
+        let mut inverse = base;
+        inverse.invert();
+        let object = AnimatedObject {
+            name: "__asteroid_0_0".into(), prop_instance: 88, base_matrix: base.elements,
+            base_inverse: inverse.elements, prev_matrix: base.elements, live_matrix: base.elements,
+            live_inverse: inverse.elements, bodies: [None; 3],
+        };
+        let anims = SpaceWorldAnims::build_with_asteroids(
+            &Default::default(), vec![object], &[(0, [60., 0., 0., 0., std::f64::consts::FRAC_PI_2, 0.])],
+        );
+        let ground = GroundAnims::bind(anims, &[7, 88]);
+        let mut view = crate::world_anim::GroundAnimView::bind(Box::new(ground), &[], &[]).unwrap();
+        let asteroid = Asteroid {
+            id: 1, source: 88, model: 0, motion: Motion::default(), state: 0, health: 100., placement: base,
+        };
+        let mut scene = Buildings::from_parts(Vec::new(), vec![asteroid], vec![test_shared_look(42., 1, 1, 2.)]);
+        scene.scripted = 1..2;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut fx = HullEffects::new();
+        let mut input = vec![0.; draw::IN_RECORDS + draw::REC_STRIDE];
+        perspective_camera(&mut input, 0.3, 500.);
+        let mut palette = [0.; 16];
+        let actors = Actors::default();
+        let mut present = |receiver: &Receiver| {
+            view.apply(receiver.world_anim_clocks.as_deref(), receiver.clock.shown, &mut []);
+            scene.place_ground_asteroids(&view.ground);
+            scene.frame(receiver, 1. / 60., &mut fx);
+            let (records, _) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+            (scene.position(1).unwrap(), records, input[draw::IN_RECORDS + draw::REC_WORLD], palette[12])
+        };
+        // Motion is analytical even with no world group or Space record.
+        assert_eq!(present(&receiver).1, 0);
+        receiver.clock.shown = 30.5;
+        let ((at, records, turn, x), allocations) = bfe_test_alloc::measure_thread(|| present(&receiver));
+        assert_eq!((at, records, x, allocations), ([-19.5, 0., -50.], 1, -19.5, 0));
+        assert!(turn > 0.6 && turn < 0.8);
+        receiver.asteroid_looks = Some(bfe_sim::wire::world_anim::asteroids::Looks::capture(1..2, |_| Some(1)).unwrap());
+        receiver.clock.shown = 60.;
+        let (at, records, ..) = present(&receiver);
+        assert_eq!((at, records), ([10., 0., -50.], 0));
+        receiver.asteroid_looks = None;
+        let (_, records, turn, x) = present(&receiver);
+        assert_eq!((records, x), (1, 10.));
+        assert!(turn.abs() < 1e-12);
+        receiver.clock.shown = 0.;
+        let (at, records, ..) = present(&receiver);
+        assert_eq!((at, records), ([-50., 0., -50.], 0));
+    }
+
+    #[test]
+    fn asteroid_culling_respects_near_and_wgpu_far_ship_projection() {
+        let shared = vec![test_shared_look(9., 1, 1, 3.0)];
+        let asteroids = vec![
+            // Near, in front of camera (-Z)
+            Asteroid { id: 1, source: 1, model: 0, motion: Motion::default(), state: 0, health: 50., placement: translation_matrix([0., 0., -80.]) },
+            // Far, in front of camera (beyond near far-plane 500, within space far-plane 5000)
+            Asteroid { id: 2, source: 2, model: 0, motion: Motion::default(), state: 0, health: 50., placement: translation_matrix([0., 0., -1500.]) },
+            // Behind camera (+Z)
+            Asteroid { id: 3, source: 3, model: 0, motion: Motion::default(), state: 0, health: 50., placement: translation_matrix([0., 0., 100.]) },
+            // Off to the side outside frustum
+            Asteroid { id: 4, source: 4, model: 0, motion: Motion::default(), state: 0, health: 50., placement: translation_matrix([900., 0., -100.]) },
+        ];
+        let scene = Buildings::from_parts(Vec::new(), asteroids, shared);
+        let mut input = vec![0.; draw::IN_RECORDS + 16 * draw::REC_STRIDE];
+        perspective_camera(&mut input, 0.3, 500.);
+        let mut palette = vec![0.0f32; 16 * 16];
+        let mut actors = Actors::default();
+
+        // Near-only GL pass: only id=1 is visible.
+        assert_eq!(scene.record_budget(), 0, "unculled asteroids must not claim unculled static budget");
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 1);
+        let (recs, _) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+        assert_eq!(recs, 1);
+        assert_eq!(input[draw::IN_RECORDS + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 1.);
+
+        // GL replaces the projection before selecting and filling the far bank.
+        perspective_camera(&mut input, 25., 5000.);
+        input[frame::FADE + 1] = 500.;
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 2);
+        assert_eq!(scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0)), (2, 2));
+        // wgpu uses one bank for both bands.
+        perspective_camera(&mut input, 0.3, 500.);
+        let (far_near, far_reach) = (25.0f64, 5000.0f64);
+        actors.ship_projection = Some([-(far_reach + far_near) / (far_reach - far_near), -2. * far_near * far_reach / (far_reach - far_near)]);
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 2);
+        let (recs, _) = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+        assert_eq!(recs, 2);
+        let ids = [
+            input[draw::IN_RECORDS + draw::REC_MOTION_ID],
+            input[draw::IN_RECORDS + draw::REC_STRIDE + draw::REC_MOTION_ID],
+        ];
+        assert_eq!(ids, [BUILDING_MOTION_BASE + 1., BUILDING_MOTION_BASE + 2.]);
+
+        // One asteroid reaches only the right near lens, the other only
+        // the left distant lens. Neither is in the center camera.
+        let mut scene = scene;
+        scene.asteroids[0].placement.elements[12] = 60.;
+        scene.asteroids[1].placement.elements[12] = -1200.;
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 0);
+        let mut eyes = [crate::scene::View { values: input[..frame::LEN].try_into().unwrap() }; 2];
+        eyes[0].values[frame::PROJECTION + 8] = -0.7;
+        eyes[1].values[frame::PROJECTION + 8] = 0.7;
+        actors.set_views(Some(&eyes));
+        let ((budget, end), allocated) = bfe_test_alloc::measure_thread(|| {
+            let budget = scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS);
+            let end = scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0));
+            (budget, end)
+        });
+        assert_eq!((budget, end, allocated), (2, (2, 2), 0));
+        actors.ship_projection = None;
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 1);
+        actors.set_views(None);
+        let projection = input[frame::PROJECTION..].first_chunk::<16>().unwrap();
+        let mut back = Matrix4::default();
+        back.make_rotation_y(std::f64::consts::PI);
+        actors.reflected = Some([math::Frustum::from_matrix(&math::mul(projection, &back.elements)); 2]);
+        assert_eq!(scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS), 1);
+        assert_eq!(scene.append_asteroids_into(&mut input, &mut palette, &actors, 0, 0, (0, 0)), (1, 1));
+        assert_eq!(input[draw::IN_RECORDS + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 3.);
+    }
+
+    #[test]
+    fn two_hundred_asteroids_share_templates_protect_ships_and_allocate_zero_per_frame() {
+        let mut ship_row = [0.; draw::REC_STRIDE];
+        ship_row[draw::REC_KIND] = 1.;
+        ship_row[draw::REC_GEOMETRY] = 77.;
+        for at in [draw::REC_WORLD, draw::REC_BIND, draw::REC_BIND_INVERSE] {
+            ship_row[at..at + 16].copy_from_slice(&Matrix4::default().elements);
+        }
+        let mut ship_rig = HullRig::new(&Default::default());
+        ship_rig.tree.node_mut(ship_rig.root).matrix_auto_update = false;
+        let ship = Building {
+            turret: false,
+            looks: [Some(Look {
+                rig: ship_rig,
+                bind: vec![],
+                inverses: vec![Matrix4::default()],
+                skin: vec![0.; 16],
+                rows: vec![ship_row; 3],
+                moving_locals: vec![Matrix4::default(); 3],
+                names: vec![],
+                nodes: vec![0.; 16],
+                wobble: None,
+                rotate: vec![],
+                spin: vec![],
+                stale: false,
+            }), None, None],
+            ..test_turret(0, 0, [0., 0., -200.])
+        };
+
+        // Two shared asteroid models (1-part and 2-part) across 200 asteroid placements.
+        let shared = vec![
+            test_shared_look(101., 1, 2, 5.0),
+            test_shared_look(102., 2, 2, 6.0),
+        ];
+        let mut asteroids = Vec::with_capacity(200);
+        let counts = crate::local::space::Counts { props: 200, ..Default::default() };
+        let mut history = crate::local::space::History::new(counts);
+        let mut frame = crate::local::space::Frame::reserved(counts);
+        frame.tick = 20;
+        for i in 0..200usize {
+            let z = -(30.0 + (i as f64) * 2.0);
+            let prev = translation_matrix([0., 0., z]);
+            let cur = translation_matrix([0., 0., z - 1.0]);
+            frame.props.push(crate::local::space::Moving {
+                instance: 100 + i,
+                previous: prev.elements,
+                current: cur.elements,
+            });
+            asteroids.push(Asteroid {
+                id: 1 + i,
+                source: 100 + i,
+                model: i % 2,
+                motion: Motion::default(),
+                state: 0,
+                health: 80.,
+                placement: prev,
+            });
+        }
+        history.publish(&mut frame);
+
+        let mut scene = Buildings::from_parts(vec![ship], asteroids, shared);
+        assert_eq!(scene.record_budget(), 3, "only the 3 ordinary ship parts claim unculled budget");
+        assert_eq!(scene.max_bones(), 2);
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.space = Some(history);
+        receiver.clock.shown = 19.5;
+        let mut fx = HullEffects::new();
+
+        let mut input = vec![0.; draw::INPUT_LEN];
+        perspective_camera(&mut input, 0.3, 1000.);
+        let mut palette = vec![0.0f32; draw::BONES_LEN];
+        let mut overflow = draw::InstanceOverflow::default();
+
+        let actors = Actors::default();
+        // A full GL bank must fit the 721 static parts, three live ship
+        // parts and all 300 parts of the visible field without truncation.
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        let ((budget, end), allocations) = bfe_test_alloc::measure_thread(|| {
+            scene.frame(&receiver, 1. / 60., &mut fx);
+            let budget = scene.visible_record_budget_for(&input, &actors, draw::MAX_RECORDS);
+            let prefix = draw::MAX_RECORDS.saturating_sub(budget);
+            let (records, bones) = scene.append_into(&mut input, &mut palette, &mut overflow, prefix, 0);
+            (budget, scene.append_asteroids_into(&mut input, &mut palette, &actors, records, bones, (0, 0)))
+        });
+        assert_eq!(budget, 303);
+        assert_eq!(end, (draw::MAX_RECORDS, 403));
+        let last = draw::IN_RECORDS + (draw::MAX_RECORDS - 1) * draw::REC_STRIDE;
+        assert_eq!(input[last + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 200.);
+        assert_eq!(input[last + draw::REC_MOTION_PART], 1.);
+        assert_eq!(allocations, 0, "200 moving asteroids must allocate 0 bytes per frame");
+
+        // Other live actors and a hidden caster leave 23 slots. The ship
+        // keeps three and static scenery and the field each get ten.
+        // Submit the farthest first to require distance-based selection.
+        scene.asteroids.reverse();
+        let budget = scene.visible_record_budget_for(&input, &actors, 23);
+        assert_eq!(budget, 13);
+        let prefix = draw::MAX_RECORDS - 1 - budget;
+        let (end, allocations) = bfe_test_alloc::measure_thread(|| {
+            let (records, bones) = scene.append_into(&mut input, &mut palette, &mut overflow, prefix, 0);
+            scene.append_asteroids_into(&mut input, &mut palette, &actors, records, bones, (1, 1))
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(overflow.frame_drops, 0, "budgeted asteroid culling must not spam overflow drops");
+        assert_eq!(end, (draw::MAX_RECORDS - 1, 17));
+        assert_eq!(input[last + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 200.);
+        // First 3 emitted records belong to the ordinary capital ship (id=0), never overtaken by asteroids.
+        for k in 0..3 {
+            let at = draw::IN_RECORDS + (prefix + k) * draw::REC_STRIDE;
+            assert_eq!(input[at + draw::REC_MOTION_ID], BUILDING_MOTION_BASE);
+            assert_eq!(input[at + draw::REC_GEOMETRY], 77.);
+        }
+        // First asteroid after the ship must be the nearest one (id=1, at z=-30.5).
+        let first_ast = draw::IN_RECORDS + (prefix + 3) * draw::REC_STRIDE;
+        assert_eq!(input[first_ast + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 1.);
+        assert_eq!(input[first_ast + draw::REC_WORLD + 14], -30.5);
+        // The two nearest single-part rocks fit. Skip the two-part
+        // model between them instead of cutting it in half.
+        let end = scene.append_asteroids_into(
+            &mut input, &mut palette, &actors, draw::MAX_RECORDS - 2, 0, (0, 0),
+        );
+        assert_eq!(end, (draw::MAX_RECORDS, 4));
+        assert_eq!(input[last + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 3.);
+        // Bone space can run out before records. A hidden two-bone
+        // caster must still fit after the final whole asteroid.
+        let end = scene.append_asteroids_into(
+            &mut input, &mut palette, &actors, 0, draw::MAX_BONES - 4, (1, 2),
+        );
+        assert_eq!(end, (1, draw::MAX_BONES - 2));
     }
 }

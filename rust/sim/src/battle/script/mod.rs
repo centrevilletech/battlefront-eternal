@@ -329,6 +329,12 @@ impl ScriptRules {
         );
         match res {
             Ok(()) => {
+                // A type table without a height remains a presentation hint.
+                // Keep those missions' diagnostic counts and rule digests.
+                if self.host.birds.min_height.is_none() {
+                    let hints = &mut self.host.diagnostics.ignored_platform_hints;
+                    *hints = hints.saturating_add(self.host.birds.calls);
+                }
                 self.host.lifecycle = LifecycleState::Loaded;
                 self.sync_outputs();
                 Ok(&self.host.setup)

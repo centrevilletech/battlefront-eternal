@@ -137,7 +137,8 @@ fn a_class_reskins_only_the_marked_parts_of_its_body_in_both_loaders() {
     fs::copy(side.join("face.png"), pack.join("coat.png")).unwrap();
     fs::copy(side.join("coat.png"), pack.join("fixed.png")).unwrap();
     fs::write(pack.join("rules.json"), json!({
-        "schema": 1, "groups": {}, "sets": [[0,1,2]], "missions": {"yard_duel": {"base": 0}},
+        "schema": 1, "groups": {}, "sets": [[0,1,2]],
+        "missions": {"yard_duel": {"base": 0, "skinRequests": ["Winter", "Scout"]}},
         "rules": [["alpha/alpha_soldier", "geometryname", "alpha_body", "look", "outfit"],
                   ["alpha/alpha_soldier", "overridetexture", "coat", "look", "fabric"],
                   ["alpha/alpha_soldier", "overridetexture2", "missing", "look", "bad"]],
@@ -147,11 +148,122 @@ fn a_class_reskins_only_the_marked_parts_of_its_body_in_both_loaders() {
     let content = loader.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
     let look = content.looks.class("alpha", "alpha_soldier").unwrap();
     let key = look.body.as_deref().unwrap();
-    let mesh = content.actors.iter().find(|m| m.name == key).unwrap();
-    let skin = &content.skins.iter().find(|(u, _)| u == "alpha/alpha_soldier").unwrap().1;
-    let colors: Vec<_> = mesh.geometry.groups.iter()
-        .map(|g| content.textures.images[skin[g.material].unwrap()].data[0]).collect();
-    assert_eq!(colors, [2, 3, 2, 3]);
+    let check_colors = |content: &bfe_content_native::BattleContent| {
+        let mesh = content.actors.iter().find(|m| m.name == key).unwrap();
+        let skin = &content.skins.iter().find(|(u, _)| u == "alpha/alpha_soldier").unwrap().1;
+        let colors: Vec<_> = mesh.geometry.groups.iter()
+            .map(|g| content.textures.images[skin[g.material].unwrap()].data[0]).collect();
+        assert_eq!(colors, [2, 3, 2, 3]);
+    };
+    check_colors(&content);
+
+    // The local authority supplies its display JSON. A joined scene replays the
+    // setup from the verified mission and forwards just the ordered requests.
+    let mut joined = Loader::from_resolved_root(&yard.0, GameFamily::Swbf2);
+    for (names, expected) in [(vec!["Winter", "Scout"], true), (vec!["Scout"], false), (vec![], false)] {
+        let mut local = mission.clone();
+        local["skinRequests"] = json!(names);
+        joined.skin_requests = Some(names.iter().map(|name| name.to_string()).collect());
+        let online = joined.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
+        let offline = loader.load_scripted_mission("yard", query, &local.to_string()).unwrap();
+        for scene in [online, offline] {
+            let body = scene.looks.class("alpha", "alpha_soldier").and_then(|look| look.body.as_deref());
+            assert_eq!(body, expected.then_some(key));
+            assert_eq!(scene.actors.iter().any(|actor| actor.name == key), expected);
+            if expected {
+                check_colors(&scene);
+            }
+        }
+    }
+    joined.skin_requests = Some(vec!["Winter".into(), "Scout".into()]);
+    let unrequested = joined.load_scripted_mission("yard", query, &mission.to_string()).unwrap();
+    assert!(unrequested.looks.classes.is_empty());
+    let mut malformed = mission.clone();
+    malformed["skinRequests"] = json!(["Winter", 0, "Scout"]);
+    assert!(loader.load_scripted_mission("yard", query, &malformed.to_string()).is_err());
+}
+
+/// BFE_SKIN_MISSION is a query with map, era, mode and side. BFE_SKIN_REQUESTS
+/// and BFE_SKIN_CLASSES are comma-separated names and side/class pairs. An empty
+/// class list expects no active looks, e.g. for the same mod with its script off.
+#[test]
+#[ignore = "requires a prepared 2005 mod with a skin helper guarded by an archive probe"]
+fn prepared_change_skin_matches_the_authority_and_joined_scene() {
+    use bfe_content::files::{DirFiles, Files, MemFiles, PinnedFiles, Recorder};
+    use bfe_sim::world::{admit::{mission::*, Options}, owner::World};
+    let root = std::env::var_os("BFE_SWBF2_CONTENT").unwrap();
+    let query = std::env::var("BFE_SKIN_MISSION").unwrap();
+    let fields = bfe_content::mission::Query::parse(&query);
+    let requests = std::env::var("BFE_SKIN_REQUESTS").unwrap();
+    let classes = std::env::var("BFE_SKIN_CLASSES").unwrap();
+    let selection = MissionSelection {
+        family: GameFamily::Swbf2, map: fields.get("map").into(), era: fields.get("era").into(),
+        mode: fields.get("mode").into(), seed: 7,
+    };
+    let options = Options {
+        family: selection.family, map: selection.map.clone(), mode: selection.mode.clone(),
+        side: fields.get("side").into(), seed: selection.seed, ..Default::default()
+    };
+    let files = DirFiles::from_resolved_root(&root, selection.family);
+    let mut world = World::new();
+    let (_, journal, _) = admit_developer_mission(
+        &mut world, &files, &options, &selection, MissionPreferences::default(),
+    ).unwrap();
+    let rules = world.mission_state().unwrap().0;
+    let host = rules.host();
+    assert_eq!(host.diagnostics.not_implemented_total, 0);
+    assert_eq!(host.diagnostics.refused_writes, 0);
+    println!("skin check {} {:016x}", journal.resources.admission_digest, rules.authoritative_digest());
+    let joined = scene_setup(&files, &selection).unwrap();
+    let display: serde_json::Value = serde_json::from_str(&journal.resources.mission_json).unwrap();
+    assert_eq!(joined.skin_requests, requests.split(',').collect::<Vec<_>>());
+    assert_eq!(display["skinRequests"], json!(joined.skin_requests));
+
+    // Re-run the same mission with the positive file probes absent, in memory.
+    let path = format!("maps/{}/scripts/{}-{}.json", selection.map, selection.era, selection.mode);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&files.read(&path).unwrap()).unwrap();
+    manifest["presentFiles"] = json!([]);
+    let mut absent = MemFiles::default();
+    absent.insert(&path, serde_json::to_vec(&manifest).unwrap());
+    let probe = Recorder::new(&absent);
+    probe.read(&path).unwrap();
+    let pinned = probe.pinned();
+    let absent = PinnedFiles::new(Some(&pinned), &files);
+    assert!(scene_setup(&absent, &selection).unwrap().skin_requests.is_empty());
+
+    let mut loader = Loader::from_resolved_root(&root, selection.family);
+    loader.compressed = false;
+    let local = loader.load_scripted_mission(
+        &selection.map, &journal.resources.query, &journal.resources.mission_json,
+    ).unwrap();
+    loader.skin_requests = Some(joined.skin_requests);
+    loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: joined.factions });
+    let online = loader.load_for_family(selection.family, &selection.map, &journal.resources.query).unwrap();
+    if classes.is_empty() {
+        assert!(local.looks.classes.is_empty() && online.looks.classes.is_empty());
+        return;
+    }
+    for unit in classes.split(',') {
+        let (side, class) = unit.split_once('/').unwrap();
+        let look = local.looks.class(side, class).unwrap_or_else(|| panic!("missing local look for {unit}"));
+        let remote = online.looks.class(side, class).unwrap_or_else(|| panic!("missing joined look for {unit}"));
+        assert_eq!(remote.body, look.body);
+        let texture = look.def.get("OverrideTexture").and_then(bfe_content::Value::as_str);
+        assert_eq!(remote.def.get("OverrideTexture").and_then(bfe_content::Value::as_str), texture);
+        for scene in [&local, &online] {
+            let sheet = texture.and_then(|name| scene.looks.texture(&look.dir, name));
+            assert!(look.body.is_some() || sheet.is_some());
+            if let Some(body) = &look.body {
+                assert!(scene.actors.iter().any(|actor| &actor.name == body));
+            }
+            if let Some(path) = sheet {
+                let skin = &scene.skins.iter().find(|(name, _)| name == unit)
+                    .unwrap_or_else(|| panic!("missing texture override for {unit}")).1;
+                assert!(skin.iter().flatten().any(|&id| &scene.textures.images[id].path == path));
+            }
+        }
+        eprintln!("{unit} body {:?}, texture {texture:?}", look.body);
+    }
 }
 
 #[test]
@@ -177,4 +289,65 @@ fn a_scripted_mission_keeps_the_placed_colours_of_the_ordinary_load() {
     let other = json!({"sides": ["alpha", "beta"], "teams": {"1": {"name": "alpha", "classes": [["beta_soldier", 1]]}}});
     let refused = loader.load_scripted_mission("yard", "?mission=yard_duel&side=alpha", &other.to_string());
     assert!(refused.is_err());
+}
+
+#[test]
+fn bird_flock_only_moves_its_own_parts_and_keeps_even_the_wing_tips_above_the_floor() {
+    use bfe_content_native::placed::birds::Flock;
+    use bfe_render::instances as draw;
+    let yard = yard("flock");
+    let loader = Loader::from_resolved_root(&yard.0, GameFamily::Swbf2);
+    let query = "?mission=yard_duel&side=alpha&unit=alpha_soldier";
+    let mut mission = json!({"sides": ["alpha", "beta"], "teams": {"1": {"name": "alpha", "classes": [["alpha_soldier", 1]]}}});
+    let mut plain = loader.load_scripted_mission("yard", query, &mission.to_string()).unwrap();
+    let mut placed = placed::admit(&plain).unwrap();
+    let first = placed.parts.len();
+    assert!(Flock::admit(&mut plain, &mut placed).unwrap().is_none());
+    assert_eq!(placed.parts.len(), first);
+    for (floor, roof) in [(-28., None), (55., None), (-28., Some(72.))] {
+        mission["birdFlock"] = json!({"minHeight":floor,"types":[{"name":"bird","scale":1},{"name":"bird2","scale":4}]});
+        let mut content = loader.load_scripted_mission("yard", query, &mission.to_string()).unwrap();
+        let mut placed = placed::admit(&content).unwrap();
+        let before = content.models.len();
+        content.family = GameFamily::Swbf1;
+        assert!(Flock::admit(&mut content, &mut placed).unwrap().is_none());
+        content.family = GameFamily::Swbf2;
+        if let Some(roof) = roof {
+            // A tower crossing the orbit and a much taller one well outside it.
+            content.content.collision.tri_bounds = vec![16., 0., 0., 20., roof, 3., 100., 0., 0., 103., 200., 3.];
+        }
+        let clearance = roof.map_or(floor, f64::from);
+        let flock = Flock::admit(&mut content, &mut placed).unwrap().unwrap();
+        assert_eq!(placed.parts.len(), first + 24);
+        assert_eq!(content.models.len(), before + 2);
+        for part in &placed.parts[first..] {
+            // The modern renderer uses the first bone as its rigid bind pose.
+            assert_eq!(part.bones, part.matrix.map(|v| v as f32));
+        }
+        for mesh in &content.models[before..] {
+            mesh.geometry.validate().unwrap();
+            assert!(mesh.material.double_sided && mesh.material.extended.is_some());
+        }
+        let mut rows = vec![[0.; draw::REC_STRIDE]; placed.parts.len()];
+        for row in &mut rows { row[draw::REC_FLAGS] = 10.; }
+        let start = draw::REC_WORLD;
+        flock.apply(&mut rows, 0.);
+        assert!(rows[..first].iter().all(|r| r[draw::REC_FLAGS] == 10.));
+        assert!(rows[first..].iter().all(|r| r[draw::REC_FLAGS] == f64::from(10 | draw::NO_SHADOW)));
+        let original = rows.clone();
+        for frame in 1..=120 {
+            flock.apply(&mut rows, f64::from(frame) * 0.25);
+            assert_eq!(rows[..first], original[..first]);
+            assert_ne!(rows[first], original[first]);
+            for (part, row) in placed.parts[first..].iter().zip(&rows[first..]) {
+                let m = &row[start..start+16];
+                for p in part.positions.as_chunks::<3>().0 {
+                    let y = m[1]*f64::from(p[0]) + m[5]*f64::from(p[1]) + m[9]*f64::from(p[2]) + m[13];
+                    assert!(y >= clearance && y < clearance + 15.);
+                }
+            }
+        }
+        flock.apply(&mut rows, 0.);
+        assert_eq!(rows, original);
+    }
 }

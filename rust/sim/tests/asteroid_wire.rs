@@ -1,0 +1,225 @@
+//! Exercise the authority's actual stagger, retained snapshots and encoder.
+//! A large script field still has only one wire identity beside the building.
+
+use bfe_sim::{
+    gen::Store,
+    store::Strings,
+    wire::{
+        bounds::Capacity,
+        buffered::Encoder,
+        records::SnapshotSlotTable,
+        retained::Ring,
+        stagger::Stagger,
+        store_world::{Building, Props, WorldFields},
+        world_anim::{self, asteroids},
+        PositionBounds,
+    },
+};
+
+#[global_allocator]
+static GLOBAL: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
+
+struct Map {
+    building_state: u8,
+    rocks: [u8; 200],
+}
+
+impl Props for Map {
+    fn building_count(&self) -> usize { 1 + self.rocks.len() }
+    fn building(&self, index: usize) -> Option<Building> {
+        assert_eq!(index, 0, "a scripted rock requested a full building summary");
+        Some(Building { turret: false, state: self.building_state, health: 100., team: 1.,
+            facing: 0., yaw: 0., station: None })
+    }
+    fn building_look(&self, index: usize) -> Option<u8> { self.rocks.get(index - 1).copied() }
+    fn animation_count(&self) -> usize { 0 }
+    fn animation(&self, _: usize) -> Option<[f64; 7]> { None }
+    fn trap_count(&self) -> usize { 0 }
+    fn trap(&self, _: usize) -> Option<[f64; 3]> { None }
+}
+
+#[test]
+fn two_hundred_asteroids_take_one_field_and_publish_without_allocating() {
+    let store = Store::default();
+    let mut strings = Strings::new();
+    let names = ["unbuilt", "built", "destroyed", "waiting", "active"].map(|s| strings.intern_str(s));
+    let mut map = Map { building_state: 1, rocks: [0; 200] };
+    map.rocks[199] = 1; // destroyed before the very first stagger pass
+    let mut fields = WorldFields::default();
+    assert!(fields.set_asteroids(200, 199).is_err());
+    assert!(fields.set_asteroids(513, 513).is_err());
+    assert!(fields.set_asteroids(200, 65537).is_err());
+    fields.set_asteroids(200, map.building_count()).unwrap();
+    let mut stage = Stagger::with_capacity(2);
+    let mut committed = Stagger::with_capacity(2);
+    // Other producers bring the retained payload above its usual initial
+    // 8 KiB. Each new ring slot must already have room when it is first used.
+    let others = (0..10).map(|n| bfe_sim::gen::WireField {
+        schema: 6., id: 100000. + n as f64, generation: 1., payload: vec![0; 850],
+    }).collect::<Vec<_>>();
+    let mut ring = Ring::with_payload_capacity(0, 12, 8, Capacity::FULL, 9000).unwrap();
+    let mut slots = SnapshotSlotTable::default();
+    let bounds = PositionBounds::LEGACY;
+    let mut encoder = Encoder::with_capacity(12, Capacity::FULL);
+    let schema = f64::from(world_anim::SCHEMA);
+    let mut unchanged = 0;
+    for round in 1..=32 {
+        match round {
+            3 => map.rocks[0] = 1,
+            4 => map.rocks[109] = 2,
+            20 => map.building_state = 2,
+            21 => map.rocks.fill(1),
+            22 => map.rocks[80] = 0,
+            _ => {}
+        }
+        let tick = f64::from(round) * 3.;
+        let (delta, allocations) = bfe_test_alloc::measure_thread(|| {
+            stage.copy_native_from(&committed).unwrap();
+            stage.begin();
+            fields.take(tick, 1., &store, &strings, &map, names, &mut stage).unwrap();
+            stage.finish(&[7., schema]);
+            std::mem::swap(&mut committed, &mut stage);
+            assert_eq!(committed.entries.len(), 2);
+            let world = committed.entries.iter().filter_map(|e| e.field.as_ref()).chain(others.iter());
+            ring.capture(tick, 1., &[], world, &mut slots, &bounds, &strings).unwrap();
+            let (now, previous) = ring.pair(tick, 1., (round > 1).then_some(tick - 3.)).unwrap();
+            let field = now.world.iter().find(|f| f.schema == schema).unwrap();
+            assert_eq!((field.id, field.payload.len()), (f64::from(asteroids::ID), 56));
+            let image = asteroids::Looks::read(&field.payload[2..]).unwrap();
+            for (i, &look) in map.rocks.iter().enumerate() {
+                assert_eq!(image.get(i + 1), Some(look));
+            }
+            if round >= 19 {
+                let building = now.world.iter().find(|f| f.schema == 7.).unwrap();
+                assert_eq!(building.id, 200000.);
+                let state = if round >= 20 { b"[0,\"destroyed\"," as &[u8] } else { b"[0,\"built\"," };
+                assert!(building.payload.starts_with(state));
+            }
+            // A fresh peer sees the complete state even after a quiet period.
+            assert!(encoder.encode(now, None, 3., bounds.width()).unwrap().len() > 1);
+            encoder.encode(now, previous, 3., bounds.width()).unwrap().iter().map(Vec::len).sum::<usize>()
+        });
+        assert_eq!(allocations, 0, "publication {round} allocated");
+        if round == 2 { unchanged = delta; }
+        // A one-rock change can use the codec's changed-word patch. Even a
+        // field-wide loss takes at most one field header and complete image.
+        if matches!(round, 3 | 4 | 21 | 22) {
+            assert!(delta > unchanged && delta <= unchanged + 13 + 56, "publication {round}: {delta} bytes");
+        }
+        if matches!(round, 23..=32) { assert_eq!(delta, unchanged); }
+    }
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED with the stock spa1 GCW Space Assault mission"]
+fn prepared_asteroid_field_reaches_a_joiner_after_an_early_loss() {
+    use bfe_presentation::network::Session;
+    use bfe_sim::{
+        abi::{context::Context, context_step::Publication},
+        gen::{WirePublicationOutput, WireWorldFacts, WorldClockState, WorldTickInput},
+        world::admit::{mission::{MissionPreferences, MissionSelection}, Options},
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    let family = bfe_family::GameFamily::Swbf2;
+    let files = bfe_content::files::DirFiles::from_resolved_root(root, family);
+    let options = Options { family, map: "spa1".into(), mode: "ass".into(), side: "all".into(), ..Default::default() };
+    let selected = MissionSelection { family, map: options.map.clone(), mode: options.mode.clone(),
+        era: "gcw".into(), seed: options.seed };
+    let prefs = MissionPreferences { bots_per_team: Some(0), ..Default::default() };
+    let authority = Context::new();
+    let admitted = authority.world_admit_mission(&files, &options, &selected, prefs).unwrap();
+    let handles = admitted.handles;
+    authority.world_step_init(admitted.setup).unwrap();
+    authority.world_host_start(None, Default::default()).unwrap();
+    authority.world_host_client(handles.player, handles.edges).unwrap();
+    let ids = authority.owned(|w| {
+        let buildings = &w.space().unwrap().buildings;
+        let rocks: Vec<_> = buildings.iter().filter(|b| b.name.starts_with("__asteroid_"))
+            .map(|b| b.building_index).collect();
+        assert_eq!(rocks.len(), 200);
+        let ids = rocks[0]..rocks[0] + rocks.len();
+        assert!(ids.clone().eq(rocks));
+        ids
+    }).unwrap();
+    let target = ids.start + 103;
+    let check = |output: &WirePublicationOutput, bytes: &[u8], lost: bool| {
+        assert!(output.faults.is_empty(), "{:?}", output.faults);
+        // The authority receives no acknowledgement in this test. Decode
+        // each complete keyframe from scratch, as a new peer would.
+        let mut receiver = Session::new();
+        receiver.reserve_receive();
+        receiver.admit_swbf2();
+        for group in &output.shared {
+            for span in &group.parts {
+                let part = &bytes[span.offset as usize..(span.offset + span.length) as usize];
+                receiver.receive_with_bounds(part, &admitted.wire_bounds).unwrap();
+            }
+        }
+        let snapshot = receiver.recorded_snapshot().expect("a complete keyframe");
+        let mut found = 0;
+        for (id, schema, _, payload) in snapshot.fields() {
+            if schema == 7 {
+                assert!(!ids.contains(&(id as usize - 200000)), "rock kept a building field");
+            } else if schema == world_anim::SCHEMA && id == asteroids::ID {
+                found += 1;
+                assert_eq!(payload.len(), 56);
+                let image = asteroids::Looks::read(&payload[2..]).unwrap();
+                assert_eq!(image.ids(), ids);
+                assert_eq!(image.get(target), Some(u8::from(lost)));
+                assert_eq!(image.get(target - 1), Some(0));
+                assert_eq!(image.get(target + 1), Some(0));
+            }
+        }
+        assert_eq!(found, 1);
+    };
+    check(&admitted.publication_output, &admitted.publication, false);
+    authority.owned(|w| {
+        assert!(w.space_kill_building(target, None));
+        assert!(!w.space_building_snapshot(target).unwrap().alive);
+    }).unwrap();
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY,
+        ..Default::default() };
+    let mut publication = Publication::default();
+    publication.block.words.reserve(8192);
+    publication.bytes.reserve(Capacity::FULL.parts * bfe_sim::wire::codec::MAX_DATAGRAM);
+    let mut facts = [0.; WireWorldFacts::WORDS];
+    let mut frames = 0;
+    let mut step_allocs = 0;
+    let mut publication_allocs = 0;
+    for i in 1..=120 {
+        let tick = f64::from(i);
+        let at = tick * 1000. / 60.;
+        let input = WorldTickInput { dt: 1. / 60., tick, clock, units: authority.world_prepare_units().unwrap(),
+            ai: true, live: true, at, mouse_scale: 1., ..Default::default() };
+        let (output, stepped) = bfe_test_alloc::measure_thread(|| authority.world_tick(input).unwrap());
+        assert!(output.accepted);
+        clock = output.clock;
+        facts[WireWorldFacts::TICK] = tick;
+        facts[WireWorldFacts::AT] = at;
+        facts[WireWorldFacts::UNIX_MS] = at.floor();
+        let (_, published) = bfe_test_alloc::measure_thread(|| {
+            authority.world_publish_into(handles.publication, &facts, &mut publication).unwrap();
+        });
+        if i > 12 {
+            step_allocs += stepped;
+            publication_allocs += published;
+        }
+        let output = publication.output();
+        assert!(output.faults.is_empty(), "{:?}", output.faults);
+        if output.shared.is_empty() { continue; }
+        frames += 1;
+        if frames == 1 || frames == 10 { check(&output, &publication.bytes, true); }
+    }
+    assert!(frames >= 10, "only {frames} keyframes");
+    // The enclosing host tick also mirrors players, advances the script
+    // and drains notices. Measure the admitted Space simulation on its own
+    // as in space_battles, then verify both it and the live publisher.
+    let (_, space_allocs) = bfe_test_alloc::measure_thread(|| {
+        authority.owned(|w| {
+            for _ in 0..108 { assert!(w.space_step_tick(bfe_sim::space::SPACE_FIXED_DT)); }
+        }).unwrap();
+    });
+    println!("200 rocks, {frames} frames, 108 warm ticks: {step_allocs} full host allocations, \
+        {space_allocs} isolated Space allocations, {publication_allocs} publication allocations");
+    assert_eq!((space_allocs, publication_allocs), (0, 0), "warm Space ticks and publications");
+}

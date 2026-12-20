@@ -32,12 +32,10 @@ fn header(w: &NativeWorldHost, show_names: bool) -> Option<Header> {
         mode => mode,
     }
     .to_string();
-    let table = (w.family == bfe_family::GameFamily::Swbf2).then(|| {
-        use bfe_sim::wire::revisions::*;
-        // The table the battle is written with: a map without terrain's
-        // Space one in every mode (local_server does the same).
-        Table::of(if w.has_space() { WRITES_SPACE } else { WRITES }).text()
-    });
+    // A replay requires the same records as the server's signed hello.
+    let table = if w.family == bfe_family::GameFamily::Swbf2 {
+        Some(w.record_table()?.text())
+    } else { None };
     let header = Header {
         source: Source::Server,
         family: w.family.as_str().into(),
@@ -128,24 +126,31 @@ mod tests {
     #[global_allocator]
     static ALLOC: bfe_test_alloc::Allocator<false> = bfe_test_alloc::Allocator::new();
 
-    // A 2005 battle on a map without terrain (the Death Star's Conquest, not a
-    // Space Assault) is written with the Space record table, so a recording
-    // of it names the Space record that carries its world animations; one on
-    // a map with terrain is written with the other.
+    // A recording of Death Star Conquest uses the Space table. A terrain
+    // map uses the ground table. Only the scripted asteroid field makes
+    // the world animation record required.
     #[test]
     #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
     fn a_recording_names_the_table_its_battle_is_written_with() {
-        use bfe_sim::wire::revisions::{Table, WRITES, WRITES_SPACE};
+        use bfe_sim::wire::revisions::{plan, Supports, Table, SUPPORTS, WORLD_ANIM, WRITES, WRITES_SPACE};
         use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
         let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
-        for (map, space) in [("dea1", true), ("kas2", false)] {
-            let options = Options { family: bfe_family::GameFamily::Swbf2, map: map.into(), mode: "con".into(), side: "rep".into(), seed: 1,
+        for (map, space, rocks) in [("dea1", true, false), ("kas2", false, false), ("spa1", true, true)] {
+            let (mode, side, era) = if rocks { ("ass", "all", "gcw") } else { ("con", "rep", "cw") };
+            let options = Options { family: bfe_family::GameFamily::Swbf2, map: map.into(), mode: mode.into(), side: side.into(), seed: 1,
                 bots: Bots::read("classic", "medium", "full"), ..Default::default() };
-            let selection = MissionSelection { family: bfe_family::GameFamily::Swbf2, map: map.into(), era: "cw".into(), mode: "con".into(), seed: 1 };
+            let selection = MissionSelection { family: bfe_family::GameFamily::Swbf2, map: map.into(), era: era.into(), mode: mode.into(), seed: 1 };
             let world = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences::default(), 1).unwrap();
             assert_eq!(world.has_space(), space, "{map}");
             let setup: Setup = serde_json::from_value(header(&world, false).unwrap().setup).unwrap();
-            assert_eq!(setup.table, Some(Table::of(if space { WRITES_SPACE } else { WRITES }).text()), "{map}");
+            let table = Table::read(&setup.table.unwrap()).unwrap();
+            assert_eq!(Some(&table), world.record_table().as_ref());
+            let mut expected = Table::of(if space { WRITES_SPACE } else { WRITES });
+            expected.entries.iter_mut().find(|entry| entry.kind == WORLD_ANIM).unwrap().required = rocks;
+            assert_eq!(table, expected, "{map}");
+            let mut without = Supports::of(SUPPORTS);
+            without.kinds.retain(|s| s.kind != WORLD_ANIM);
+            assert_eq!(plan(&table, &without).is_err(), rocks, "{map}");
         }
     }
 

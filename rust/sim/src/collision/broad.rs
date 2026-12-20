@@ -131,6 +131,13 @@ pub fn prepare(s: &mut State, world: usize) {
     }
 }
 
+#[inline]
+fn clear_of_segment(b: &[f64; 6], seg: &[f64; 6]) -> bool {
+    b[3] + MARGIN < seg[0] || b[0] - MARGIN > seg[3]
+        || b[4] + MARGIN < seg[1] || b[1] - MARGIN > seg[4]
+        || b[5] + MARGIN < seg[2] || b[2] - MARGIN > seg[5]
+}
+
 /// The same broad phase with caller-owned candidate storage.
 pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f64, ignore: i64, static_only: bool, moving_only: bool, out: &mut [u32]) -> usize {
     let length = (ray.dx * ray.dx + ray.dy * ray.dy + ray.dz * ray.dz).sqrt();
@@ -176,8 +183,7 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
                 let c = z * g.nx + x;
                 for &place in &g.cells[g.start[c] as usize..g.start[c + 1] as usize] {
                     let b = &bodies[w.order[place as usize] as usize].bounds;
-                    if b[3] + MARGIN < seg[0] || b[0] - MARGIN > seg[3] || b[4] + MARGIN < seg[1] || b[1] - MARGIN > seg[4]
-                        || b[5] + MARGIN < seg[2] || b[2] - MARGIN > seg[5] { continue; }
+                    if clear_of_segment(b, &seg) { continue; }
                     bits[place as usize / 64] |= 1 << (place % 64);
                 }
             }
@@ -197,7 +203,11 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
             word &= word - 1;
             let slot = w.order[place];
             let body = &bodies[slot as usize];
-            if slot as i64 == ignore || (static_only && body.moving) || !intersects_box(ray, &inv, &body.bounds) { continue; }
+            if slot as i64 == ignore || (static_only && body.moving) { continue; }
+            // Animated props do not occupy fixed grid cells. Check their current bounds
+            // before casting an infinite ray through the rest of an asteroid field.
+            if body.moving && body.prop && clear_of_segment(&body.bounds, &seg) { continue; }
+            if !intersects_box(ray, &inv, &body.bounds) { continue; }
             out[count] = place as u32;
             count += 1;
         }

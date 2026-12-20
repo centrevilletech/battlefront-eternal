@@ -178,6 +178,7 @@ pub(crate) struct Actors {
     pub(crate) fade: Option<[f64; 2]>,
     pub(crate) ship_projection: Option<[f64; 2]>,
     pub(crate) ship_parts: Range<usize>,
+    pub(crate) asteroid_parts: Range<usize>,
     pub(crate) reflected: Option<[math::Frustum; 2]>,
     pub(crate) shadow_region: Option<bfe_render::static_depth::Region>,
     eyes: Option<[pose::Lens; 2]>,
@@ -185,7 +186,34 @@ pub(crate) struct Actors {
     avatar: avatar::Scratch,
 }
 
+/// The ship lenses used before filling the shared instance bank. GL sets
+/// one projection per pass. The modern renderer shares one list between
+/// the near and distant passes, including both headset views.
+pub(crate) struct ShipSight {
+    near: pose::Culling,
+    far: Option<pose::Culling>,
+    reflected: Option<[math::Frustum; 2]>,
+}
+
+impl ShipSight {
+    pub(crate) fn visible(&self, center: [f64; 3], radius: f64) -> bool {
+        self.near.depth_with_mirror(center, radius, self.reflected.as_ref()).is_some()
+            || self.far.as_ref().is_some_and(|far| far.depth(center, radius).is_some())
+    }
+}
+
 impl Actors {
+    pub(crate) fn ship_sight(&self, input: &[f64]) -> ShipSight {
+        // GL's far bank retains the near pass's fade uniforms. Use the
+        // actual far clipping plane for that bank, as for distant ships.
+        let fade = if self.ship_projection.is_some() { self.fade } else { Some([0.; 2]) };
+        ShipSight {
+            near: pose::Culling::new(input, None, self.eyes.as_ref(), fade),
+            far: self.ship_projection.map(|zw| pose::Culling::distant(input, zw, self.eyes.as_ref())),
+            reflected: self.reflected,
+        }
+    }
+
     pub(crate) fn set_views(&mut self, eyes: Option<&[crate::scene::View; 2]>) {
         self.eyes = eyes.map(|pair| pair.each_ref().map(|v| pose::Lens::read(&v.values)));
     }
@@ -428,7 +456,8 @@ impl Actors {
             self.eyes.as_ref(),
             self.fade,
         );
-        let far = self.ship_projection.filter(|_| !first_person && body.is_none() && !self.ship_parts.is_empty())
+        let far = self.ship_projection.filter(|_| !first_person && body.is_none()
+            && (!self.ship_parts.is_empty() || !self.asteroid_parts.is_empty()))
             .map(|zw| pose::Culling::distant(input, zw, self.eyes.as_ref()));
         for (index, row) in rows.iter().enumerate() {
             if first_person {
@@ -458,7 +487,7 @@ impl Actors {
             let reflected = self.reflected.as_ref().filter(|_| !first_person);
             let near_depth = culling.depth_with_mirror(center, radius, reflected).filter(|_| !hidden);
             let far_depth = far.as_ref()
-                .filter(|_| !hidden && self.ship_parts.contains(&index))
+                .filter(|_| !hidden && (self.ship_parts.contains(&index) || self.asteroid_parts.contains(&index)))
                 .and_then(|camera| camera.depth(center, radius));
             let flags = row[draw::REC_FLAGS] as u32;
             let mirrored = math::mirrors(&world);

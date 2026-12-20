@@ -1514,8 +1514,13 @@ tick's flight step consumes them. Nothing else of a craft is written.
   (Aiming at the opening's middle, a few metres ahead and well above a craft
   off a low deck, pointed the avoidance at the hangar roof, which turned craft
   into the deck: Space Kashyyyk's CIS lost about a quarter of their take-offs.)
-  Outside it follows the map's launch path: the flyer path whose first node
-  lies nearest outside that opening; a node not reached in 12 s is skipped.
+  Outside it chooses the least exposed destination among the four nearest
+  launch paths that start beyond the opening. The mission can call
+  `EnableFlyerPath(name, 1)` to give a named route or group priority, including
+  on open pads. Pilots join within 450 m of the start, prefer a matching
+  aircraft class, and visit nodes in authored order. A call with `0` also
+  releases pilots already following the route. A pilot skips a node it
+  cannot reach in 12 s.
   For 4 s after the path's end a fighter flies level or climbing, below boost
   (a rule of ours: Mygeeto's CIS paths end a few tens of metres over their own
   ship, and a first fight turn diving at boost speed struck its hull).

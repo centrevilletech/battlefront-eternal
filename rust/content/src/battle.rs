@@ -577,17 +577,20 @@ impl Battle {
         if family == GameFamily::Swbf1 {
             return Self::load(loader, map, query_text);
         }
-        Self::load_swbf2(loader, map, query_text)
+        Self::load_swbf2(loader, map, query_text, &[])
     }
 
-    fn load_swbf2(loader: &Loader, map: &str, query_text: &str) -> Result<Battle, String> {
+    /// Active SWBF2 script declarations are shared by the server and both scene loaders.
+    pub fn load_swbf2(
+        loader: &Loader,
+        map: &str,
+        query_text: &str,
+        fills: &[crate::asteroids::Fill],
+    ) -> Result<Battle, String> {
         let mut f = Fetch { loader, log: FetchLog::default() };
         let query = Query::parse(query_text);
-        let map_admission = Rc::new(MapAdmission::load_for_query(
-            loader.files,
-            GameFamily::Swbf2,
-            map,
-            &query,
+        let map_admission = Rc::new(MapAdmission::load_inner(
+            loader.files, GameFamily::Swbf2, map, None, Some(&query), &[], fills,
         )?);
         let mission_name = map_admission
             .mission_name

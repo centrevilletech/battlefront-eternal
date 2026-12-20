@@ -46,6 +46,7 @@ LIGHT_KEYS = {fnv1a(name): name for name in (
 PATH_KEYS = {fnv1a(name): name for name in (
     "Version", "PathCount", "Path", "Data", "PathType", "PathSpeedType",
     "PathTime", "OffsetPath", "SplineType", "Properties", "Property",
+    "Name", "Class", "Direction",
     "Nodes", "Node", "Position", "Rotation", "Knot", "Time", "PauseTime",
 )}
 
@@ -200,11 +201,18 @@ def parse_paths(data, body, end):
         nodes_out = []
         spline = None
         path_type = 0
+        path_properties = {}
         for k, v, sub in kids:
             if k == "SplineType" and v:
                 spline = str(v[0])
             elif k == "PathType" and v:
                 path_type = int(v[0])
+            elif k == "Properties":
+                # Path-level properties are keyed DATA records. Their Name
+                # can be shared by several paths addressed by one Lua call.
+                for prop, args, _ in sub:
+                    if prop in ("Name", "Class", "Direction") and args:
+                        path_properties[prop] = args[0]
             elif k == "Nodes":
                 for nk, _, nkids in sub:
                     if nk != "Node":
@@ -234,6 +242,7 @@ def parse_paths(data, body, end):
             "name": pname,
             "pathType": path_type,
             "spline": spline,
+            **({"properties": path_properties} if path_properties else {}),
             "nodes": nodes_out,
         })
     return by_name, detailed

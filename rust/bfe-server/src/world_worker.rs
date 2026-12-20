@@ -2209,6 +2209,14 @@ impl NativeWorldHost {
         welcome
     }
 
+    /// The records of this 2005 admission, shared by the signed hello and
+    /// recordings. An unavailable source has no usable record table.
+    pub(crate) fn record_table(&self) -> Option<bfe_sim::wire::revisions::Table> {
+        if !self.world_admitted || self.family != GameFamily::Swbf2 { return None; }
+        self.context.owned(|w| bfe_sim::wire::revisions::Table::for_admitted(w, self.admitted_handles.store_source))
+            .ok().flatten()
+    }
+
     /// Whether the admitted battle carries a 2005 Space Assault battlefield.
     pub fn has_space(&self) -> bool {
         self.world_admitted

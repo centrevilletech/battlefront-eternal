@@ -188,12 +188,12 @@ pub(crate) fn wire_create_for_battle_in(w: &mut crate::world::owner::World, boun
 /// reserve the loaded content's maximum crew size at this cold boundary.
 /// # Safety
 /// Both allocations belong to this simulation instance and remain live.
-pub(crate) fn wire_bind_store_in(w: &mut crate::world::owner::World, runtime: usize, capacity: Option<usize>) -> u32 {
+pub(crate) fn wire_bind_store_in(w: &mut crate::world::owner::World, runtime: usize, capacity: Option<usize>, retained_bytes: usize) -> u32 {
     let owner = w.wire.as_deref_mut().expect("admitted wire owner");
     let Some(runtime) = owner.runtimes.get_mut(runtime) else { return 0 };
     let Some(capacity) = capacity else { return 0 };
     if runtime.retained.is_some() { return 1; }
-    let Ok(ring) = super::retained::Ring::with_capacity(capacity, 1024, 128, runtime.capacity) else { return 0 };
+    let Ok(ring) = super::retained::Ring::with_payload_capacity(capacity, 1024, 128, runtime.capacity, retained_bytes) else { return 0 };
     runtime.retained = Some(ring); 1
 }
 /// # Safety

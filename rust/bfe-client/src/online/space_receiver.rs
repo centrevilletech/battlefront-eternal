@@ -753,11 +753,11 @@ impl OnlineSpace {
     }
 
     pub fn world_anim_matrix(&self, instance: usize) -> Option<([f64; 16], [f64; 16])> {
-        self.world_anims
-            .objects
-            .iter()
-            .find(|o| o.prop_instance == instance)
-            .map(|o| (o.live_matrix, o.live_inverse))
+        // build_space_world_anims visits the placed rows in instance order.
+        let objects = &self.world_anims.objects;
+        let index = objects.binary_search_by_key(&instance, |o| o.prop_instance).ok()?;
+        let object = &objects[index];
+        Some((object.live_matrix, object.live_inverse))
     }
 
     fn build_own_fields(
@@ -1007,9 +1007,9 @@ impl OnlineSpace {
         } else {
             tick.saturating_sub(1)
         };
-        if self.anim_heard {
-            self.world_anims.sync_from_applied(&self.anim_clocks, tick, None);
-        }
+        // Even before the first authored clock arrives, the snapshot tick
+        // places the asteroid field and sets the time to restore after prediction.
+        self.world_anims.sync_from_applied(&self.anim_clocks, tick, None);
 
         let (mount, chair, cockpit, fighter_lock, gunner_aim) =
             self.build_own_fields(own_team, mission);
@@ -1065,10 +1065,12 @@ impl OnlineSpace {
             // moves from the tick before as the clocks place it, never sliding
             // from base_matrix even if an earlier snapshot published before
             // the clocks arrived.
-            let prev = if !self.anim_published {
-                obj.prev_matrix
+            let continuous = self.last_pub_tick > 0 && self.last_pub_tick < tick
+                && (self.anim_published || self.world_anims.has_asteroid_motion(i));
+            let prev = if continuous {
+                self.prev_prop_matrices[i]
             } else {
-                self.prev_prop_matrices.get(i).copied().unwrap_or(obj.live_matrix)
+                obj.prev_matrix
             };
             if let Some(slot) = self.prev_prop_matrices.get_mut(i) {
                 *slot = obj.live_matrix;
@@ -1079,9 +1081,7 @@ impl OnlineSpace {
                 current: obj.live_matrix,
             });
         }
-        if self.anim_heard {
-            self.anim_published = true;
-        }
+        self.anim_published = self.anim_heard || self.world_anims.group_count() == 0;
         frame.props.sort_unstable_by_key(|p| p.instance);
 
         // 3. Ship turret aims (`0x0215` tag 0).
@@ -1460,6 +1460,10 @@ impl SpacePredictor {
         self.anim_bodies.clear();
         for (instance, looks) in bodies {
             let Some(object) = self.anims.objects.iter().position(|o| o.prop_instance == *instance) else { continue };
+            // Replay uses local collision slots, which can differ from the server's.
+            self.anims.objects[object].bodies = looks.map(|look| look.map(|(body, lo, hi)| {
+                (body, [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]])
+            }));
             self.anim_bodies.extend(looks.iter().flatten().map(|&(body, lo, hi)| (object, body, lo, hi)));
         }
     }
@@ -1490,7 +1494,11 @@ impl SpacePredictor {
         };
         self.anim_clocks.clear();
         self.anim_clocks.extend_from_slice(&space.anim_clocks);
-        self.anim_shown = space.world_anims.sim_tick;
+        self.anim_shown = match space.world_anims.sim_tick {
+            // An own correction can arrive ahead of the first complete snapshot.
+            0 => space.own_ack_tick,
+            shown => shown,
+        };
         let Some(own_body) = &space.own_body else {
             self.active_pilot = None;
             self.active_chair = None;
@@ -1664,7 +1672,7 @@ impl SpacePredictor {
                 place_animated(&mut self.anims, &self.anim_bodies, &self.anim_clocks, tick, &mut collision.state);
                 prev_pose = pose_of_fighter(&fighter);
                 fighter.pending_input = fl;
-                fighter.step_tick(
+                fighter.step_tick_with_motion(
                     STEP_DT,
                     profile,
                     pad,
@@ -1672,6 +1680,7 @@ impl SpacePredictor {
                     &mut collision,
                     self.world,
                     &mut self.flags,
+                    &self.anims,
                 );
             } else {
                 fighter.extrapolate_attitude(STEP_DT);
@@ -2881,6 +2890,33 @@ mod tests {
         assert_eq!((t2.building, t2.alive, t2.health), (7, true, Some(120.0)));
     }
 
+    #[test]
+    fn a_join_and_a_reset_place_debris_without_animation_records() {
+        use bfe_sim::space::world_anim::AnimatedObject;
+        let id = Matrix4::default().elements;
+        let debris = AnimatedObject {
+            name: "debris".into(), prop_instance: 10,
+            base_matrix: id, base_inverse: id, prev_matrix: id,
+            live_matrix: id, live_inverse: id, bodies: [None; 3],
+        };
+        let (mut meta, _) = test_meta();
+        let owned = Arc::get_mut(&mut meta).unwrap();
+        owned.data.world_anims = SpaceWorldAnims::build_with_asteroids(
+            &Default::default(), vec![debris], &[(0, [1., 0., 0., 0., 0., 0.])],
+        );
+        owned.counts.props = 1;
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        for tick in [180, 60] {
+            let mut history = History::new(meta.counts);
+            space.publish_snapshot(tick, 1, None, &mut history);
+            let p = &history.latest().unwrap().props[0];
+            assert_eq!(p.current[12], f64::from(tick) / 60.);
+            assert!((p.previous[12] - f64::from(tick - 1) / 60.).abs() < 1e-12);
+            assert_eq!(space.world_anim_matrix(10).unwrap().0, p.current);
+            space.reset();
+        }
+    }
+
     // On a non-terrain map with partly overlapping
     // groups (`open` binds [left, right], `lamp` binds [lamp, left]), when the
     // server omits `lamp` from the filtered Space record (`FRIGATES`), a client
@@ -2933,14 +2969,22 @@ mod tests {
         };
         let (mut meta, _) = test_meta();
         let meta_owned = Arc::get_mut(&mut meta).unwrap();
-        meta_owned.data.world_anims = SpaceWorldAnims::build(&anims, vec![obj("left", 10), obj("right", 11), obj("lamp", 12)]);
-        meta_owned.counts.props = 3;
+        meta_owned.data.world_anims = SpaceWorldAnims::build_with_asteroids(
+            &anims, vec![obj("left", 10), obj("right", 11), obj("lamp", 12), obj("rock", 13)],
+            &[(3, [6., 0., 0., 0., 0., 0.])],
+        );
+        meta_owned.counts.props = 4;
         let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
         let mut history = History::new(meta.counts);
 
         // An early snapshot arrives at tick 10 before any animation clocks.
         space.publish_snapshot(10, 1, None, &mut history);
         assert_eq!(space.last_pub_tick, 10);
+        assert_eq!(space.world_anims.sim_tick, 10);
+        assert_eq!(space.world_anim_matrix(13).unwrap().0[12], 1.);
+        space.publish_snapshot(40, 1, None, &mut history);
+        let before = history.latest().unwrap().props.iter().find(|p| p.instance == 13).unwrap();
+        assert_eq!((before.previous[12], before.current[12]), (1., 4.));
 
         // At tick 100: group 1 (`lamp`) paused at 60 ticks (y = +1.0 m), group 0
         // (`open`) playing from origin 40 (60 ticks in -> x = -2.0 m).
@@ -2959,6 +3003,9 @@ mod tests {
         let left = frame.props.iter().find(|p| p.instance == 10).unwrap();
         let right = frame.props.iter().find(|p| p.instance == 11).unwrap();
         let lamp = frame.props.iter().find(|p| p.instance == 12).unwrap();
+        let rock = frame.props.iter().find(|p| p.instance == 13).unwrap();
+        assert_eq!((frame.prev_tick, rock.previous[12], rock.current[12]), (Some(40), 4., 10.));
+        assert_eq!(space.world_anim_matrix(13).unwrap().0, rock.current);
         assert!((left.current[12] - -2.0).abs() < 1e-9, "left posed by open: {}", left.current[12]);
         assert!((right.current[12] - -2.0).abs() < 1e-9, "right posed by open: {}", right.current[12]);
         assert!((lamp.current[13] - 1.0).abs() < 1e-9, "lamp posed by WORLD_ANIM despite omitted from FRIGATES: {}", lamp.current[13]);

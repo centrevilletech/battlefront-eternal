@@ -886,6 +886,32 @@ fn completed_pilot_sortie(run: &PilotRun, alone: bool) {
 }
 
 #[test]
+#[ignore = "requires a prepared 2005 Conquest map with scripted flyer paths"]
+fn prepared_scripted_flyer_paths() {
+    if !prepared() { return }
+    let map = std::env::var("BFE_SWBF2_FLYER_MAP").unwrap_or_else(|_| "bs1".into());
+    for (era, side, class) in [("cw", "rep", "rep_inf_ep3_rifleman"), ("gcw", "all", "all_inf_rifleman")] {
+        let mut b = Battle::start_seeded((&map, era, side), "con", class, POPULATION, Flying::Both, 479).unwrap();
+        b.advance();
+        let paths = &b.world.ai.flyer_paths;
+        let count = paths.iter().filter(|(_, p)| p.enabled == Some(true)).count();
+        let diag = &b.world.mission_view().unwrap().host.diagnostics;
+        assert_eq!(count, 19, "{map} {era} {diag:?}");
+        assert_eq!(diag.not_implemented_total + diag.refused_writes, 0, "{diag:?}");
+        let space = b.world.space().unwrap();
+        println!("{map} {era} enabled={count} pads={} exits={}", space.pads.len(), space.pilots.routes.exits.len());
+        while b.tick < 3600 && b.world.space_pilot_census().unwrap().scripted_nodes_reached == 0 {
+            b.advance();
+        }
+        let census = b.world.space_pilot_census().unwrap();
+        println!("{map} {era} tick={} boarded={} scripted_launches={} nodes_reached={}",
+            b.tick, census.boardings, census.scripted_launches, census.scripted_nodes_reached);
+        assert!(census.scripted_launches > 0 && census.scripted_nodes_reached > 0, "{census:?}");
+        assert_eq!(b.world.battle_faults(), 0);
+    }
+}
+
+#[test]
 #[ignore = "requires the prepared Space Assault mission"]
 fn prepared_pilot_sortie_alone() {
     if !prepared() { return }

@@ -710,7 +710,7 @@ impl Content {
                     }
                     let base = desc.get("base").and_then(Value::as_str).unwrap_or("");
                     let inst_name = desc.get("name").and_then(Value::as_str).unwrap_or(model);
-                    let world_animated = b.swbf2.as_ref().is_some_and(|s| {
+                    let world_animated = desc.get("asteroidMotion").is_some() || b.swbf2.as_ref().is_some_and(|s| {
                         s.map_admission.world_animations.animates_object(inst_name)
                     });
                     let matrix_arr = desc
@@ -755,7 +755,7 @@ impl Content {
                             clips_for(model)?;
                         }
                         "powerupstation" | "armedbuilding" | "commandpost" | "destructablebuilding"
-                        | "remoteterminal" | "prop" => {
+                        | "remoteterminal" | "prop" | "asteroid" => {
                             if base == "commandpost" {
                                 clips_for(model)?;
                             }

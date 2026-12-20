@@ -6608,6 +6608,65 @@ mod local_own_shot_tests {
     use bfe_family::GameFamily;
 
     #[test]
+    fn a_broken_mission_chain_cannot_join_as_an_empty_field() {
+        let dir = std::env::temp_dir().join(format!("bfe-client-field-setup-{}", std::process::id()));
+        let folder = GameFamily::Swbf2.content_dir(&dir);
+        super::invented::invented_mission(&folder, &["cw"]);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let load = || crate::scene::Scene::online_content_swbf2(
+            &folder, "yard", "?map=yard&mode=eli&era=cw", textures, None,
+        );
+        load().unwrap();
+        std::fs::write(folder.join("maps/yard/scripts/cw-eli.json"), b"{}").unwrap();
+        let err = load().err().expect("invalid mission must reject the join");
+        assert!(err.contains("mission setup for yard/cw-eli failed"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_space_aim_follows_the_field_even_without_infantry_prediction_or_group_clocks() {
+        use crate::local::space::{Counts, History};
+        use crate::online::{input::Sender, receiver::Receiver, replay::Replay};
+        use bfe_content::{collision::BodyTriangles, content::PropBodies};
+        let dir = std::env::temp_dir().join(format!("bfe-client-local-field-{}", std::process::id()));
+        let folder = GameFamily::Swbf2.content_dir(&dir);
+        super::invented::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut content = crate::scene::Scene::online_content_swbf2(
+            &folder, "yard", "?map=yard&mode=duel&era=cw", textures, None,
+        ).unwrap();
+        content.content.battle.props = Some(bfe_content::json::parse(r#"{
+            "models":{"rock":{}},"instances":[{
+              "class":"rock","base":"asteroid","name":"__asteroid_0_0","model":"rock",
+              "matrix":[1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1],
+              "collision":[0,1],"asteroidMotion":[2,0,0,0,0,0]
+            }]
+        }"#).unwrap());
+        content.content.prop_bodies = vec![PropBodies {
+            instance: 0, world_animated: true, destroyed: None, unbuilt: None,
+            built: Some(BodyTriangles {
+                positions: vec![0.,0.,0., 0.,1.,0., 0.,0.,1.].into(),
+                indices: vec![0,1,2], polygons: vec![0], masks: vec![0],
+            }),
+        }];
+        let mut replay = Replay::new(&content).unwrap();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.enable_local_infantry_view();
+        receiver.space = Some(History::new(Counts { props: 1, buildings: 1, ..Default::default() }));
+        let sender = Sender::new(&[]);
+        for (tick, x) in [(60., 12.), (120., 14.)] {
+            receiver.clock.arrive(tick, tick / 60., 3.).unwrap();
+            replay.present_local(&receiver, &sender);
+            let collision = replay.collision.borrow();
+            let rock = collision.state.bodies.iter().find(|body| body.prop).unwrap();
+            assert_eq!(rock.matrix[12], x);
+            assert_eq!(rock.inverse[12], -x);
+            assert_eq!(rock.bounds[0], x);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn recon_aim_survives_the_parked_soldier_and_applied_corrections_on_both_inputs() {
         use crate::generated_input::{ClientCommand, ClientLook};
         use crate::input_family::WireInputs;

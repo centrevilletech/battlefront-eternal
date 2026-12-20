@@ -12,6 +12,8 @@ use crate::{ai::{combat::{binding::CombatAi,enhanced::EnhancedCombat,weapons_ai:
 pub struct Owner {
     process:Process,
     battle:Option<Box<Battle>>,
+    /// Shared by space pilots and vehicle agents, including during AI callbacks.
+    pub(crate) flyer_paths: crate::ai::nav::swbf2::flyer::FlyerPaths,
     pub(super) ground_probe: Option<Box<super::walk::GroundProbe>>,
     /// The ground probe's rays cast this tick by the work that can wait (`walk::cast`; the movement's own floor and
     /// wall rays are not counted, `walk::unbudgeted`), and the tick they count for: one budget the probe's checks and
@@ -171,7 +173,7 @@ impl Owner {
             self.hold_drop_rays(tick, hold);
         }
     }
-    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, rays: 0, ray_tick: None, drop_held: 0, hold_tick: None, spawn_hubs: Vec::new(), shut_in: Vec::new(), edge_walks: false, pending_barriers: Vec::new() } }
+    pub const fn new() -> Self { Self { process: Process::new(), battle: None, flyer_paths: crate::ai::nav::swbf2::flyer::FlyerPaths::new(), ground_probe: None, rays: 0, ray_tick: None, drop_held: 0, hold_tick: None, spawn_hubs: Vec::new(), shut_in: Vec::new(), edge_walks: false, pending_barriers: Vec::new() } }
 
     /// At a tick's start (once a tick): hold `walk::DROP_HOLD` rays of the tick's room and drop allowance for the
     /// oldest walk waiting for its drop check, if one does (`hold`). Every other ray user sees the room less what is
@@ -320,6 +322,7 @@ impl Owner {
     /// agents first releases their shared weapon and vehicle references.
     pub fn finish(&mut self) {
         self.pending_barriers.clear();
+        self.flyer_paths = Default::default();
         // The next battle's ticks count from zero again: its ray room starts empty.
         self.rays = 0;
         self.ray_tick = None;

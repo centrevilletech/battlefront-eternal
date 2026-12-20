@@ -14,6 +14,8 @@
 //! `ReadDataFile` and `SetHeroClass` as the host receives them, and, once a user script
 //! has run, the mission's own calls of those two before any wrapper changed them (named
 //! `mission:ReadDataFile` and `mission:SetHeroClass`).
+//! A user script can also supply a Lua `ChangeSkin` helper. Its outer setup calls are
+//! recorded in order as `mission:ChangeSkin`, alongside the properties the helper sets.
 //!
 //! The patch's `utility_functions2` names the map from the world the mission reads
 //! (`__thisMapsCode__`, `__thisMapsMode__`), keeps an index of the classes the mission adds
@@ -55,6 +57,7 @@ pub struct ReplayOptions {
 
 const READ_DATA_FILE: &str = "ReadDataFile";
 const SET_HERO_CLASS: &str = "SetHeroClass";
+const CHANGE_SKIN: &str = "ChangeSkin";
 
 struct ReplayHost<'a> {
     mission: &'a ScriptArchive<'a>,
@@ -70,6 +73,10 @@ struct ReplayHost<'a> {
     /// The classes the patch's `uf_classes` index would hold: each one added with
     /// `AddUnitClass`, `SetHeroClass` or `uf_updateClassIndex`.
     known_classes: BTreeSet<String>,
+    /// A mission may call the skin helper after reading the sides but before adding
+    /// the classes to its teams. Keep those packages local to this lookup.
+    side_packages: BTreeSet<String>,
+    in_skin: bool,
 }
 
 /// The host functions the scripts of `archives` call (see [`scan_archive`]), for
@@ -110,6 +117,8 @@ pub fn replay_with_user_scripts(
         total_nodes: 0,
         total_string_bytes: 0,
         known_classes: BTreeSet::new(),
+        side_packages: BTreeSet::new(),
+        in_skin: false,
     };
 
     let mut vm: Vm<ReplayHost<'_>> = Vm::with_limits(recorder.vm_limits)?;
@@ -289,7 +298,11 @@ fn replay_is_known_class(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), Sc
     if ctx.host().options.record.contains("uf_isKnownClass") {
         push_call(ctx, "uf_isKnownClass".to_string())?;
     }
-    let known = string_arg(ctx, 0).is_some_and(|class| ctx.host().known_classes.contains(&class));
+    let known = string_arg(ctx, 0).is_some_and(|class| {
+        let host = ctx.host();
+        host.known_classes.contains(&class)
+            || (host.in_skin && host.side_packages.contains(&class.to_ascii_lowercase()))
+    });
     ctx.push_return(Value::Bool(known))
 }
 
@@ -345,6 +358,21 @@ fn replay_dofile(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptErro
 fn replay_read_data_file(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptError> {
     push_call(ctx, READ_DATA_FILE.to_string())?;
     let first = string_arg(ctx, 0);
+    if let Some(path) = first.as_deref() {
+        let (path, package) = path.split_once(';').unwrap_or((path, ""));
+        let path = normalize_game_path(path);
+        let side = path.strip_prefix("dc:").unwrap_or(&path);
+        if side.strip_prefix("side/").is_some_and(|file| file.ends_with(".lvl") && !file.contains('/')) {
+            if !package.is_empty() {
+                ctx.host_mut().side_packages.insert(package.to_ascii_lowercase());
+            }
+            for i in 1..ctx.arg_count() {
+                if let Some(name) = string_arg(ctx, i) {
+                    ctx.host_mut().side_packages.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
     if let (Some(path), Some(mode)) = (first.as_deref(), string_arg(ctx, 1)) {
         if let Some(code) = world_code(path) {
             let code = Value::String(ctx.vm_mut().intern_str(&code)?);
@@ -374,6 +402,7 @@ fn world_code(path: &str) -> Option<String> {
 }
 
 fn run_user_scripts(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptError> {
+    let mission_skin = ctx.vm_mut().get_global(CHANGE_SKIN)?;
     let users: Vec<(String, &[u8])> = {
         let host = ctx.host();
         host.users
@@ -388,8 +417,13 @@ fn run_user_scripts(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptE
         ctx.call_into(Value::Closure(chunk), &[], &mut out)?;
     }
     // The mission's own calls, before a user script's wrapper changes them.
-    for name in [READ_DATA_FILE, SET_HERO_CLASS] {
+    for name in [READ_DATA_FILE, SET_HERO_CLASS, CHANGE_SKIN] {
         let inner = ctx.vm_mut().get_global(name)?;
+        // Only intercept a helper supplied by a user script. A native placeholder
+        // or a mission's own unchanged Lua function is not a mod skin request.
+        if name == CHANGE_SKIN && (!matches!(inner, Value::Closure(_)) || inner.rawequal(mission_skin)) {
+            continue;
+        }
         if !inner.is_function() {
             continue;
         }
@@ -405,11 +439,24 @@ fn run_user_scripts(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptE
 
 fn replay_mission_call(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptError> {
     let name = upvalue_name(ctx);
-    push_call(ctx, name)?;
+    // Nested calls implement a single request. A script's later choices in
+    // ScriptPostLoad may override it, but are not requests from the mission.
+    let skin = name == "mission:ChangeSkin";
+    let outer = skin && !ctx.host().in_skin && ctx.host().phase == "ScriptInit";
+    if !skin || outer {
+        push_call(ctx, name)?;
+    }
     let inner = ctx.upvalue(1);
     let args = ctx.args().to_vec();
     let mut out = Vec::new();
-    ctx.call_into(inner, &args, &mut out)?;
+    if outer {
+        ctx.host_mut().in_skin = true;
+    }
+    let result = ctx.call_into(inner, &args, &mut out);
+    if outer {
+        ctx.host_mut().in_skin = false;
+    }
+    result?;
     for value in out {
         ctx.push_return(value)?;
     }
@@ -439,6 +486,8 @@ mod tests {
             total_nodes: 0,
             total_string_bytes: 0,
             known_classes: BTreeSet::new(),
+            side_packages: BTreeSet::new(),
+            in_skin: false,
         };
         let mut vm: Vm<ReplayHost<'_>> = Vm::with_limits(crate::VmLimits::default()).unwrap();
         let change = vm.register_fn("uf_changeClassProperties", replay_change_class_properties).unwrap();

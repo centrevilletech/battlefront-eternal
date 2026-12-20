@@ -500,6 +500,30 @@ fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
 }
 
 #[test]
+fn enable_flyer_path_applies_the_group_and_rejects_invalid_writes() {
+    let ret = abc(27, 0, 1, 0);
+    let setup = chunk(&[
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 4), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 5), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 6), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 3), abc(2, 2, 1, 0), abc(25, 0, 3, 1), ret,
+    ], &["EnableFlyerPath", "OUTBOUND", "entitypath alternate", "unknown"], &[1., 0., 2.], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    w.ai.flyer_paths = crate::ai::nav::swbf2::flyer::FlyerPaths::read(&bfe_content::json::parse(r#"{"paths":[
+        {"name":"entitypath main","properties":{"Name":"outbound"},"nodes":[{"position":[1,2,3]},{"position":[4,5,6]}]},
+        {"name":"entitypath alternate","properties":{"Name":"outbound"},"nodes":[{"position":[1,2,3]},{"position":[7,8,9]}]}
+    ]}"#).unwrap());
+    admit_test_script(&mut w, probe_chain("flight", &script), ScriptRulesConfig::strict(12), "con", None, vec![]);
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert_eq!(diagnostics.refused_writes, 1, "{diagnostics:?}");
+    assert_eq!(diagnostics.missing_objects, 1);
+    assert_eq!(diagnostics.not_implemented_total + diagnostics.unbound_total + diagnostics.not_available_ops, 0);
+    assert_eq!(w.ai.flyer_paths.get(0).unwrap().enabled, Some(true));
+    assert_eq!(w.ai.flyer_paths.get(1).unwrap().enabled, Some(false));
+}
+
+#[test]
 fn life_changes_and_flyer_transitions_dispatch_once_with_the_live_craft() {
     use crate::battle::rules::events::{EventQueue, EventRules, FlyerCommand, FlyerTarget, RuleActions, RuleResult};
     use crate::store::StrId;

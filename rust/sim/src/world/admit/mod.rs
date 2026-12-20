@@ -550,6 +550,376 @@ mod bot_settings {
     }
 
     #[test]
+    fn scripted_field_uses_active_sources_and_independent_moving_damage_targets() {
+        use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
+        use serde_json::json;
+        let mut files = bay_files();
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["classes"] = json!({"rock": {"base": "asteroid", "properties": [
+            ["GeometryName", "STATIC_CRATE"], ["MaxHealth", "7000"], ["MaxOmega", "0.5"],
+            ["DestroyedGeometryName", "STATIC_CRATE"], ["UnbuiltGeometryName", "STATIC_CRATE"]
+        ]}});
+        map["paths"] = json!([{"name":"trail","spline":"Linear",
+            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]);
+        map["layers"]["other"] = json!({"regions":[{"name":"hidden","type":"box","size":[1,1,1],"center":[0,0,0]}]});
+        map["layers"]["belt"] = json!({"regions":[{"name":"field","type":"box","size":[9,8,7],"center":[40,0,30]}]});
+        map["missions"]["bay1c_ass"]["layers"] = json!(["belt"]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        let options = bay_options();
+        let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+        let load = |fills: &[Fill]| Battle::load_swbf2(&Loader::new(&files), "bay1", &query, fills);
+        let field = Fill {
+            source: " FIELD ".into(), class: " Rock.ODF ".into(), count: 198, offset: None,
+            min: [1., 0., 0.], max: [1., 0., 0.],
+        };
+        let calls = [
+            Fill { source: "trail".into(), count: 2, offset: Some(0.), ..field.clone() },
+            field.clone(),
+            Fill { source: "hidden".into(), count: 1, ..field.clone() },
+            Fill { class: "unavailable".into(), count: 1, ..field.clone() },
+        ];
+        assert_eq!(load(&[]).unwrap().swbf2.unwrap().map_admission.placed.len(), 2);
+        assert!(load(&[Fill { count: 512, ..field }]).is_err(), "existing animation also uses a slot");
+        let battle = load(&calls).unwrap();
+        let data = &battle.swbf2.as_ref().unwrap().map_admission;
+        assert_eq!(data.placed.len(), 202);
+        assert_eq!(data.placed[1].name, "deck_crate");
+        assert!(data.placed[2..].iter().all(|p| p.destroyed_model.is_none() && p.unbuilt_model.is_none()
+            && p.destroyed_collision.is_none() && p.unbuilt_collision.is_none()));
+        assert_eq!(data.placed[2].position, [10., 10., 0.]);
+        assert_eq!(data.placed[3].position, [30., 10., 0.]);
+        assert!(data.placed[4..].iter().all(|p| p.visible && p.collision.is_some()
+            && (31.0..=49.0).contains(&p.position[0]) && (23.0..=37.0).contains(&p.position[2])));
+        assert_eq!(data.asteroid_notes.len(), 2);
+        assert!(data.asteroid_notes[0].contains("hidden") && data.asteroid_notes[1].contains("unavailable"));
+        let second = load(&calls).unwrap();
+        let same = &second.swbf2.as_ref().unwrap().map_admission.placed;
+        assert!(same.iter().zip(&data.placed).all(|(a, b)| a.matrix == b.matrix));
+        let (mut joined, binding) = crate::space::build_space_world_anims(&second, &[], &[]);
+        assert_eq!(joined.group_count(), 1);
+        assert_eq!(binding.len(), 201);
+        let content = Content::build(battle).unwrap();
+        assert_eq!(content.prop_bodies.iter().filter(|b| b.world_animated).count(), 201);
+        let mut world = World::new();
+        sequence::run_into(&mut world, &content, &files, &options, &mut Rows::default()).unwrap();
+        let first = world.space_building_by_name("__asteroid_0_0").unwrap();
+        let other = world.space_building_by_name("__asteroid_0_1").unwrap();
+        let start = world.space_building_snapshot(first).unwrap();
+        assert_eq!(start.health, 7000.);
+        assert!(start.alive && start.collidable && start.visible);
+        for _ in 0..60 {
+            assert!(world.space_step_tick(crate::space::SPACE_FIXED_DT));
+        }
+        joined.pose_from_clocks(&[], 60.);
+        let live = world.space_building_snapshot(first).unwrap();
+        let matrix = joined.live_matrix_of("__asteroid_0_0").unwrap();
+        assert_eq!(live.position, [11., 10., 0.]);
+        assert_eq!(&matrix[12..15], &live.position);
+        let body = |n: &str| world.space_animated_objects().iter()
+            .find(|obj| obj.name == n).unwrap().bodies[0].unwrap().0;
+        let (a, b) = (body("__asteroid_0_0"), body("__asteroid_0_1"));
+        assert_ne!(a, b);
+        assert_eq!(world.space_body_enabled(a), Some(true));
+        assert!(world.space_kill_building(first, None));
+        assert!(world.space_step_tick(crate::space::SPACE_FIXED_DT));
+        let dead = world.space_building_snapshot(first).unwrap();
+        assert!(!dead.alive && dead.health == 0.);
+        // The destroyed look has no collision. Check the kernel, since
+        // script visibility and collision switches persist across looks.
+        assert_eq!(world.space_body_enabled(a), Some(false));
+        assert_eq!(world.space_body_enabled(b), Some(true));
+        assert!(world.space_building_snapshot(other).unwrap().alive);
+    }
+
+    #[test]
+    fn scripted_field_on_terrain_matches_ground_view_collision_and_damage_without_groups() {
+        use crate::{battle::ground_anims::{self, GroundAnims}, units::f3_props};
+        use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
+        use serde_json::json;
+        let mut files = bay_files();
+        let terrain = [-40., 0., -40., 40., 0., -40., -40., 0., 40., 40., 0., 40.];
+        files.insert("maps/bay1/terrain_collision.bin", terrain.into_iter().flat_map(f32::to_le_bytes).collect());
+        files.insert("maps/bay1/terrain_collision_index.bin", [0, 1, 2, 1, 3, 2].into_iter().flat_map(u32::to_le_bytes).collect());
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["worldAnimations"] = json!({});
+        map["classes"] = json!({"rock": {"base":"asteroid","properties":[
+            ["GeometryName","static_crate"],["MaxHealth","500"],["MaxOmega","0.5"]
+        ]}});
+        map["paths"] = json!([{"name":"trail","spline":"Linear",
+            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        let options = bay_options();
+        let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+        let fill = Fill { source: "trail".into(), class: "rock".into(), count: 2, offset: Some(0.),
+            min: [1., 0., 0.], max: [1., 0., 0.] };
+        let battle = Battle::load_swbf2(&Loader::new(&files), "bay1", &query, &[fill]).unwrap();
+        let mut view = GroundAnims::admit(&battle, &[], &[]).unwrap();
+        assert_eq!(view.animations().group_count(), 0);
+        let content = Content::build(battle).unwrap();
+        let mut world = World::new();
+        sequence::run_into(&mut world, &content, &files, &options, &mut Rows::default()).unwrap();
+        assert!(world.space.is_none());
+        for _ in 0..60 {
+            ground_anims::step_in(&mut world, crate::space::SPACE_FIXED_DT);
+        }
+        // A late view receives no group clocks. The shown tick alone
+        // recovers both the position and the orientation of each rock.
+        view.pose_from_clocks(&[], 60.);
+        assert_eq!(view.asteroid_poses().len(), 2);
+        for ((id, matrix), x) in view.asteroid_poses().zip([11., 31.]) {
+            assert_eq!(&matrix[12..15], &[x, 10., 0.]);
+            let body = f3_props::building_kernel_bodies_in(&world, id)[0].unwrap();
+            assert_eq!(&world.collision.state.bodies[body as usize].matrix, matrix);
+            assert_eq!(f3_props::melee_facts_in(&mut world, id).position.x, x);
+        }
+    }
+
+    #[test]
+    fn scripted_asteroids_exclude_repair_rebuild_and_ai_service_while_preserving_buildings() {
+        use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
+        use crate::{
+            ai::owned::entities::Entity,
+            battle::live::Definition as RepairDef,
+            gen::{RepairTarget, Unit},
+            ordnance::defs::{ExplosionDef, Field},
+            space::{combat::SpaceDamagePacket, SpaceEvent, SPACE_FIXED_DT},
+            store::Ref,
+            units::{f3, f3_props},
+        };
+        use serde_json::json;
+
+        let mut files = bay_files();
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["classes"] = json!({"rock": {"base": "asteroid", "properties": [
+            ["GeometryName", "STATIC_CRATE"], ["MaxHealth", "7000"], ["MaxOmega", "0.5"]
+        ]}});
+        map["paths"] = json!([{"name":"trail","spline":"Linear",
+            "nodes":[{"position":[20,0,0]},{"position":[40,0,0]}]}]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        let options = bay_options();
+        let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+        let fills = [Fill {
+            source: "trail".into(), class: "rock".into(), count: 1, offset: Some(0.),
+            min: [0., 0., 0.], max: [0., 0., 0.],
+        }];
+        let battle = Battle::load_swbf2(&Loader::new(&files), "bay1", &query, &fills).unwrap();
+        let content = Content::build(battle).unwrap();
+        let mut world = World::new();
+        sequence::run_into(&mut world, &content, &files, &options, &mut Rows::default()).unwrap();
+
+        let crate_idx = world.space_building_by_name("deck_crate").unwrap();
+        let rock_idx = world.space_building_by_name("__asteroid_0_0").unwrap();
+        let crate_ref = Ref::<crate::gen::Building>::new(crate_idx as u32, 1);
+        let rock_ref = Ref::<crate::gen::Building>::new(rock_idx as u32, 1);
+        let crate_target = RepairTarget::Building(crate_ref);
+        let rock_target = RepairTarget::Building(rock_ref);
+
+        // AI engineer service candidates include ordinary buildings and exclude scripted asteroids.
+        {
+            let ai = world.ai.battle().expect("admitted AI");
+            let crate_wrapper = ai.state.entities.find(Entity::BuildingService(crate_ref)).unwrap();
+            let rock_wrapper = ai.state.entities.find(Entity::BuildingService(rock_ref)).unwrap();
+            assert!(ai.state.candidates.matches(crate_wrapper, crate_target));
+            assert!(!ai.state.candidates.matches(rock_wrapper, rock_target));
+            let snap = ai.state.candidates.snapshot(&world.sim.store, &ai.state.entities);
+            assert!(snap.contains(&crate_wrapper));
+            assert!(!snap.contains(&rock_wrapper));
+        }
+
+        // Damage both the ordinary crate and the asteroid.
+        let hit = |dmg| SpaceDamagePacket {
+            raw_damage: dmg, scales: [1.0; 5], shield_scale: 1.0,
+            attacker_unit: None, attacker_team: 1, attacker_is_ai: false,
+        };
+        assert_eq!(world.space_damage_building(crate_idx, &hit(300.0)).hull_loss, 300.0);
+        assert_eq!(world.space_damage_building(rock_idx, &hit(2000.0)).hull_loss, 2000.0);
+        assert_eq!(world.space_building_snapshot(crate_idx).unwrap().health, 200.0);
+        assert_eq!(world.space_building_snapshot(rock_idx).unwrap().health, 5000.0);
+
+        let cutter = RepairDef {
+            repair: [Field::Num(250.0), Field::Num(250.0), Field::Num(250.0), Field::Num(250.0)],
+            target_vehicle: Field::Num(1.0),
+            target_neutral: Field::Num(1.0),
+            target_enemy: Field::Num(0.0),
+            target_friendly: Field::Num(1.0),
+            range: Field::Num(15.0),
+            angle: Field::Num(25.0),
+            shield_scale: Field::Num(1.0),
+            explosion: ExplosionDef::read(|_| Field::Undefined),
+        };
+        let repairer = world.sim.store.unit.insert(Unit { alive: true, team: 1.0, ..Default::default() });
+
+        // Damaged asteroid: fusion-cutter lock-on, repair_in, and space_repair_building all reject it.
+        let rock_pos = world.space_building_snapshot(rock_idx).unwrap().position;
+        let crate_pos = world.space_building_snapshot(crate_idx).unwrap().position;
+        let mut rock_lock = None;
+        let mut crate_lock = None;
+        let mut rock_repaired = true;
+        let mut crate_repaired = false;
+        f3::with_services_in(&mut world, |w, s| {
+            let mut s = s.unwrap();
+            rock_lock = f3_props::lock_on_in(
+                w, three::Vector3::new(rock_pos[0], rock_pos[1], rock_pos[2] - 5.0),
+                three::Vector3::new(0.0, 0.0, 1.0), &cutter, None, false, 1.0, s.reborrow(),
+            );
+            crate_lock = f3_props::lock_on_in(
+                w, three::Vector3::new(crate_pos[0], crate_pos[1], crate_pos[2] - 5.0),
+                three::Vector3::new(0.0, 0.0, 1.0), &cutter, None, false, 1.0, s.reborrow(),
+            );
+            rock_repaired = f3_props::repair_in(w, Some(rock_target), &cutter, 1.0, repairer, s.reborrow());
+            crate_repaired = f3_props::repair_in(w, Some(crate_target), &cutter, 1.0, repairer, s.reborrow());
+        });
+        assert_eq!(rock_lock, None);
+        assert_eq!(crate_lock, Some(crate_target));
+        assert!(!rock_repaired);
+        assert!(crate_repaired);
+        assert_eq!(world.space_building_snapshot(rock_idx).unwrap().health, 5000.0);
+        assert_eq!(world.space_building_snapshot(crate_idx).unwrap().health, 450.0);
+        assert_eq!(world.space_repair_building(rock_idx, 500.0, 1), 0.0);
+        assert!(world.space_repair_building(crate_idx, 100.0, 1) > 0.0);
+        assert_eq!(world.space_building_snapshot(crate_idx).unwrap().health, 500.0);
+
+        // Kill both and step; dead asteroid must stay permanently dead and unrepairable,
+        // while ordinary buildings remain rebuildable.
+        let rock_body = world.space_animated_objects().iter()
+            .find(|obj| obj.name == "__asteroid_0_0").unwrap().bodies[0].unwrap().0;
+        assert!(world.space_kill_building(rock_idx, None));
+        assert!(world.space_kill_building(crate_idx, None));
+        assert!(world.space_step_tick(SPACE_FIXED_DT));
+        assert!(!world.space_building_snapshot(rock_idx).unwrap().alive);
+        assert_eq!(world.space_body_enabled(rock_body), Some(false));
+
+        let mut dead_rock_lock = None;
+        let mut dead_rock_repaired = true;
+        f3::with_services_in(&mut world, |w, s| {
+            let mut s = s.unwrap();
+            dead_rock_lock = f3_props::lock_on_in(
+                w, three::Vector3::new(rock_pos[0], rock_pos[1], rock_pos[2] - 5.0),
+                three::Vector3::new(0.0, 0.0, 1.0), &cutter, None, false, 1.0, s.reborrow(),
+            );
+            dead_rock_repaired = f3_props::repair_in(w, Some(rock_target), &cutter, 1.0, repairer, s.reborrow());
+        });
+        assert_eq!(dead_rock_lock, None);
+        assert!(!dead_rock_repaired);
+        assert_eq!(world.space_repair_building(rock_idx, 10000.0, 1), 0.0);
+        assert!(!world.space_building_snapshot(rock_idx).unwrap().alive);
+        assert_eq!(world.space_building_snapshot(rock_idx).unwrap().health, 0.0);
+        assert_eq!(world.space_body_enabled(rock_body), Some(false));
+        assert!(!world.space().unwrap().events().iter().any(|e| matches!(
+            e, SpaceEvent::BuildingRespawned { building, .. } if *building == rock_idx
+        )));
+
+        // Unrelated building can still be rebuilt normally.
+        assert!(world.space_repair_building(crate_idx, 1000.0, 1) > 0.0);
+        assert!(world.space_building_snapshot(crate_idx).unwrap().alive);
+    }
+
+    #[test]
+    fn scripted_asteroids_honor_collidable_zero_and_model_sphere_fallback() {
+        use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
+        use crate::{
+            combat::impacts::{BlastPacket, HitPacket},
+            gen::OrdnanceOwner,
+            space::SPACE_FIXED_DT,
+            units::{f3, f3_props},
+        };
+        use serde_json::json;
+
+        let mut files = bay_files();
+        let mut props: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/props.json").unwrap()).unwrap();
+        props["models"]["ghost_rock"] = json!({"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 12.0]});
+        props["models"]["big_rock"] = json!({"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 24.0]});
+        files.insert("maps/bay1/props.json", serde_json::to_vec(&props).unwrap());
+
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["classes"] = json!({
+            "deco_nomesh": {"base": "asteroid", "properties": [
+                ["GeometryName", "ghost_rock"], ["MaxHealth", "7000"], ["Collidable", "0"]
+            ]},
+            "deco_mesh": {"base": "asteroid", "properties": [
+                ["GeometryName", "STATIC_CRATE"], ["MaxHealth", "7000"], ["Collidable", "0"]
+            ]},
+            "nomesh_big": {"base": "asteroid", "properties": [
+                ["GeometryName", "big_rock"], ["MaxHealth", "7000"]
+            ]}
+        });
+        map["paths"] = json!([
+            {"name":"p_deco_nomesh","spline":"Linear","nodes":[{"position":[0,30,40]},{"position":[0,30,40]}]},
+            {"name":"p_deco_mesh","spline":"Linear","nodes":[{"position":[0,30,60]},{"position":[0,30,60]}]},
+            {"name":"p_nomesh_big","spline":"Linear","nodes":[{"position":[40,30,0]},{"position":[40,30,0]}]}
+        ]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+
+        let options = bay_options();
+        let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+        let fills = [
+            Fill { source: "p_deco_nomesh".into(), class: "deco_nomesh".into(), count: 1, offset: Some(0.), min: [0.; 3], max: [0.; 3] },
+            Fill { source: "p_deco_mesh".into(), class: "deco_mesh".into(), count: 1, offset: Some(0.), min: [0.; 3], max: [0.; 3] },
+            Fill { source: "p_nomesh_big".into(), class: "nomesh_big".into(), count: 1, offset: Some(0.), min: [0.; 3], max: [0.; 3] },
+        ];
+        let battle = Battle::load_swbf2(&Loader::new(&files), "bay1", &query, &fills).unwrap();
+        let content = Content::build(battle).unwrap();
+        let mut world = World::new();
+        sequence::run_into(&mut world, &content, &files, &options, &mut Rows::default()).unwrap();
+
+        let deco_nomesh = world.space_building_by_name("__asteroid_0_0").unwrap();
+        let deco_mesh = world.space_building_by_name("__asteroid_1_0").unwrap();
+        let nomesh_big = world.space_building_by_name("__asteroid_2_0").unwrap();
+
+        // Collidable=0 honored for both no-mesh and mesh-backed asteroids, disabling mesh collision body.
+        assert!(!world.space_building_snapshot(deco_nomesh).unwrap().collidable);
+        assert!(!world.space_building_snapshot(deco_mesh).unwrap().collidable);
+        let deco_mesh_body = world.space_animated_objects().iter()
+            .find(|obj| obj.name == "__asteroid_1_0").unwrap().bodies[0].unwrap().0;
+        assert_eq!(world.space_body_enabled(deco_mesh_body), Some(false));
+
+        // Collidable no-mesh asteroid uses model_sphere_in radius (24 m) instead of 4.0 m fallback.
+        let big_snap = world.space_building_snapshot(nomesh_big).unwrap();
+        assert!(big_snap.collidable);
+        let big_att = world.space().unwrap().buildings.iter().find(|b| b.building_index == nomesh_big).unwrap();
+        assert_eq!(big_att.bodies[0], None);
+        assert_eq!(big_att.radius, 24.0);
+
+        // Direct space shots through both Collidable=0 asteroids and space blasts at their origins deal zero damage.
+        world.space_mut().unwrap().fire_infantry_shot(
+            [0.0, 30.0, 30.0], [0.0, 0.0, 1.0], 200.0, 500.0, 1.0, 1.0, 0.0, 0.0, None, 1, false,
+        );
+        world.space_mut().unwrap().plant_timebomb([0.0, 30.0, 40.0], None, 1, false, SPACE_FIXED_DT, 500.0, 5.0, 10.0);
+        world.space_mut().unwrap().plant_timebomb([0.0, 30.0, 60.0], None, 1, false, SPACE_FIXED_DT, 500.0, 5.0, 10.0);
+
+        // Direct shot 15 m off-center from nomesh_big (outside 4 m, inside 24 m) strikes it.
+        world.space_mut().unwrap().fire_infantry_shot(
+            [40.0, 45.0, -30.0], [0.0, 0.0, 1.0], 200.0, 500.0, 1.0, 1.0, 0.0, 0.0, None, 1, false,
+        );
+        for _ in 0..15 {
+            assert!(world.space_step_tick(SPACE_FIXED_DT));
+        }
+
+        assert_eq!(world.space_building_snapshot(deco_nomesh).unwrap().health, 7000.0);
+        assert_eq!(world.space_building_snapshot(deco_mesh).unwrap().health, 7000.0);
+        assert_eq!(world.space_building_snapshot(nomesh_big).unwrap().health, 6500.0);
+
+        // Infantry f3_props::blast_in also ignores Collidable=0 asteroids.
+        let packet = BlastPacket {
+            hit: HitPacket { damage: 500.0, shield: 1.0, scales: [1.0; 5] },
+            inner: 10.0, outer: 20.0,
+            push: 0.0, push_inner: 0.0, push_outer: 0.0,
+            hurt_owner: true,
+        };
+        f3::with_services_in(&mut world, |w, s| {
+            f3_props::blast_in(w, packet, three::Vector3::new(0.0, 30.0, 40.0), OrdnanceOwner::Null, s.unwrap());
+        });
+        assert_eq!(world.space_building_snapshot(deco_nomesh).unwrap().health, 7000.0);
+
+        // Neither live nor dead asteroids ever enter space lock_candidates.
+        let asteroid_indices = [deco_nomesh, deco_mesh, nomesh_big];
+        assert!(!world.space().unwrap().lock_candidates.iter().any(|c| asteroid_indices.contains(&c.index)));
+        assert!(world.space_kill_building(nomesh_big, None));
+        assert!(world.space_step_tick(SPACE_FIXED_DT));
+        assert!(!world.space().unwrap().lock_candidates.iter().any(|c| asteroid_indices.contains(&c.index)));
+    }
+
+    #[test]
     fn space_transport_admission_and_landing_follow_the_fighter_slot() {
         use crate::{battle::{f4_tail::space_posts, spawning::may_spawn_at}, gen::SpawnPost,
             space::{bounds::OrientedRegion, flight::SpaceFlightState, SPACE_FIXED_DT}};

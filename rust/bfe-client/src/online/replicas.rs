@@ -2625,17 +2625,26 @@ impl Replicas {
             out.push((id, std::array::from_fn(|k| row[o::POSITION + k]), std::array::from_fn(|k| row[o::VELOCITY + k])));
         }
     }
-    pub fn record_budget(&self) -> usize {
+    pub fn ship_record_budget(&self, bridge: &Bridge, available: usize) -> usize {
+        let guns = self.turrets.record_budget();
+        guns + self.buildings.visible_record_budget(bridge, available.saturating_sub(guns))
+    }
+    pub fn record_budget(&self, bridge: &Bridge, available: usize) -> usize {
         let actors: usize = self
             .slots
             .iter()
             .filter(|s| s.active)
             .map(|s| 1 + s.held.and_then(|id| self.held.get(id)).and_then(Option::as_ref).map_or(0, |m| m.rows.len()))
             .sum();
-        actors + self.space_fleet.as_ref().map_or(0, |f| f.budget()) + self.animated.record_budget() + self.buildings.record_budget() + self.hulls.record_budget() + self.turrets.record_budget() + self.items.record_budget() + self.combat.record_budget()
+        let ordinary = actors + self.space_fleet.as_ref().map_or(0, |f| f.budget())
+            + self.animated.record_budget() + self.hulls.record_budget()
+            + self.items.record_budget() + self.combat.record_budget();
+        ordinary + self.ship_record_budget(bridge, available.saturating_sub(ordinary))
     }
-    pub fn hidden_shadow_budget(&self) -> usize {
-        self.hulls.hidden_shadow_budget() + self.turrets.hidden_shadow_budget()
+    pub fn hidden_shadow_budget(&self) -> (usize, usize) {
+        let hulls = self.hulls.hidden_shadow_budget();
+        let guns = self.turrets.hidden_shadow_budget();
+        (hulls.0 + guns.0, hulls.1 + guns.1)
     }
     // Enclosed eye views hide their hull's color while keeping its sun shadow.
     // These records follow the visible prefix and never enter the color pass.
@@ -2654,7 +2663,22 @@ impl Replicas {
     /// ship sections and frigates are) after `records`, for the far scene.
     pub fn append_ship_parts(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         let (records, bones) = self.turrets.append(bridge, records, bones);
-        self.buildings.append(bridge, records, bones)
+        let (records, bones) = self.buildings.append(bridge, records, bones);
+        self.buildings.append_asteroids(bridge, records, bones, (0, 0))
+    }
+    /// Publish the field after all other visible actors. Only enclosed
+    /// hulls and turrets may still need slots for their hidden shadows.
+    pub fn append_asteroids(&self, bridge: &mut Bridge, records: usize, bones: usize, shadows: bool) -> (usize, usize) {
+        if !self.buildings.has_asteroids() {
+            return (records, bones);
+        }
+        let reserve = if shadows { self.hidden_shadow_budget() } else { (0, 0) };
+        let end = self.buildings.append_asteroids(bridge, records, bones, reserve);
+        if bridge.actors.ship_projection.is_some() {
+            bridge.actors.asteroid_parts = records..end.0;
+        }
+        crate::shadows::limit_distance(&mut bridge.r.core.input, records, end.0, 70.);
+        end
     }
     pub fn append(&mut self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         self.append_visible(bridge, records, bones, None)

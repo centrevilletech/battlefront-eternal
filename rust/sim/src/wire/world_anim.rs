@@ -1,4 +1,4 @@
-//! A 2005 battle on a map with terrain: its world animation clocks (kind
+//! A 2005 battle's world animation clocks (kind
 //! `WORLD_ANIM` = 35, shared world field `0x0223`, id 0, revision 1,
 //! little-endian): which of the map's animation groups place objects, in
 //! the order they apply (the paused ones, the earliest to have placed their
@@ -13,10 +13,15 @@
 //!
 //! The groups that place nothing (never played, or paused before they
 //! did) are left out. A client places every animated prop from these alone
-//! (`SpaceWorldAnims::pose_from_clocks`), the same at any tick it joins. The kind is optional: a client that does not implement
-//! it skips the field, and a server that does not name it sends none (its
-//! clients run the groups on from the start).
+//! (`SpaceWorldAnims::pose_from_clocks`), the same at any tick it joins.
+//! Clocks alone are optional.
+//!
+//! The separate id 1 holds the looks of script-created asteroids. A map
+//! with no authored animation groups can publish this field alone. When
+//! this field exists, receiving this kind is required to join the battle.
 use super::revisions::{field_schema, WORLD_ANIM};
+
+pub mod asteroids;
 
 pub const REVISION: u16 = 1;
 pub const SCHEMA: u16 = field_schema(WORLD_ANIM);
@@ -69,6 +74,9 @@ fn parse(id: u32, body: &[u8], mut emit: impl FnMut((u16, u8, u32))) -> Result<(
 
 /// Checks a field's id and body whole.
 pub fn validate(id: u32, body: &[u8]) -> Result<(), &'static str> {
+    if id == asteroids::ID {
+        return asteroids::Looks::read(body).map(drop);
+    }
     parse(id, body, |_| {})
 }
 

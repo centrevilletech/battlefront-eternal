@@ -386,7 +386,7 @@ impl WorldAnimations {
 /// the mission played, paused or rewound, in the order they apply); a server
 /// that sends none runs only the groups on from the start, as before.
 pub struct GroundAnimView {
-    anims: bfe_sim::space::world_anim::SpaceWorldAnims,
+    pub(crate) ground: Box<bfe_sim::battle::ground_anims::GroundAnims>,
     /// Per drawn part: its animated object, its record and the record's
     /// placed world matrix.
     parts: Vec<(usize, usize, [f64; 16])>,
@@ -401,10 +401,17 @@ impl GroundAnimView {
         record_instances: &[Option<usize>],
         records: &[[f64; I::REC_STRIDE]],
     ) -> Option<Self> {
-        battle.swbf2.as_ref()?;
-        let (anims, _) = bfe_sim::space::build_space_world_anims(battle, &[], &[]);
+        let ground = bfe_sim::battle::ground_anims::GroundAnims::admit(battle, &[], &[])?;
+        Self::bind(ground, record_instances, records)
+    }
+
+    pub(crate) fn bind(
+        ground: Box<bfe_sim::battle::ground_anims::GroundAnims>,
+        record_instances: &[Option<usize>],
+        records: &[[f64; I::REC_STRIDE]],
+    ) -> Option<Self> {
         let mut parts = Vec::new();
-        for (object, animated) in anims.objects.iter().enumerate() {
+        for (object, animated) in ground.animations().objects.iter().enumerate() {
             for (record, instance) in record_instances.iter().enumerate() {
                 if *instance == Some(animated.prop_instance) {
                     let mut base = [0.0; 16];
@@ -413,21 +420,23 @@ impl GroundAnimView {
                 }
             }
         }
-        if parts.is_empty() {
+        // Scripted asteroids use live building records. A field can be
+        // the map's only animation, with no static parts or group clocks.
+        if parts.is_empty() && ground.asteroid_poses().len() == 0 {
             return None;
         }
         let mut defaults = Vec::new();
-        anims.default_clocks(&mut defaults);
-        Some(Self { anims, parts, defaults })
+        ground.animations().default_clocks(&mut defaults);
+        Some(Self { ground, parts, defaults })
     }
 
     /// Places the parts as `clocks` put the props at `tick` (fractional
     /// between ticks), or by the groups on from the start without clocks.
     /// Allocates nothing.
     pub fn apply(&mut self, clocks: Option<&[(u16, u8, u32)]>, tick: f64, records: &mut [[f64; I::REC_STRIDE]]) {
-        self.anims.pose_from_clocks(clocks.unwrap_or(&self.defaults), tick);
+        self.ground.pose_from_clocks(clocks.unwrap_or(&self.defaults), tick);
         for &(object, record, ref base) in &self.parts {
-            let object = &self.anims.objects[object];
+            let object = &self.ground.animations().objects[object];
             let delta = mul_mat4(&object.live_matrix, &object.base_inverse);
             let world = mul_mat4(&delta, base);
             records[record][I::REC_WORLD..I::REC_WORLD + 16].copy_from_slice(&world);

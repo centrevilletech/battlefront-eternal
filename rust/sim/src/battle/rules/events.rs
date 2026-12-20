@@ -247,6 +247,7 @@ pub trait RuleActions {
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn set_flyer_path(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A mission's call on a world animation group by name.
     fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
@@ -1055,6 +1056,12 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         if !self.world.rule_objects().is_some_and(|port| port.planning_arcs(name, blocked)) {
             return Err(RuleError::NotAvailable);
         }
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn set_flyer_path(&mut self, name: &str, enabled: bool) -> RuleResult<()> {
+        self.check_command()?;
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.flyer_path(name, enabled)?;
         self.commands_used += 1;
         Ok(())
     }

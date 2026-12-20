@@ -189,8 +189,10 @@ impl<C:super::weapons::Changes+?Sized,M:super::arsenals::Mounted> super::rows::R
             }else {self.state.buildings.register(row_buildings!(self),&mut self.state.entities,row.target,row.owner.clone(),definition)};
             // createServiceCandidates includes wrecks and unbuilt stations,
             // which the living target registry deliberately omits. Keep the
-            // authored building order and the command-post repair exclusion.
-            self.state.candidates.building(row.target,wrapper,row.command_post);
+            // authored building order, excluding command posts and
+            // unrepairable props (such as scripted asteroids) from bot repairs.
+            let unrepairable = crate::units::f3_props::is_target_unrepairable_in(&self.w.units, &self.w.sim.store, row.target);
+            self.state.candidates.building(row.target, wrapper, row.command_post || unrepairable);
             match row.target {
                 RepairTarget::Turret(turret)=>{
                     self.state.turrets.register(row_seats!(self),row_buildings!(self),&mut self.state.entities,turret,row.owner.clone(),

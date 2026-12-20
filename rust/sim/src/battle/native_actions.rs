@@ -299,6 +299,9 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn planning_arcs(&mut self, name: &str, blocked: bool) -> bool {
         self.w.nav_block_planning_arcs(name, blocked)
     }
+    fn flyer_path(&mut self, name: &str, enabled: bool) -> RuleResult<()> {
+        self.w.ai.flyer_paths.set(name, enabled).then_some(()).ok_or(RuleError::UnknownName)
+    }
     fn animation(&mut self, name: &str, call: crate::battle::ground_anims::AnimationCall) -> bool {
         // A map without terrain's Space battlefield's groups, else the map's own.
         self.w.world_animation_call(name, call)

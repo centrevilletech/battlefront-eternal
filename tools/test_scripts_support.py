@@ -15,6 +15,36 @@ import zero_hud2
 import zero_mission2
 import zero_mod2
 import zero_mod_replace
+import zero_swbf2
+
+
+class FlyerPathTests(unittest.TestCase):
+    def test_path_group_and_class_are_separate_from_node_properties(self):
+        def chunk(tag, body):
+            return tag + struct.pack("<I", len(body)) + body + bytes(-len(body) % 4)
+
+        def data(key, *values):
+            body = struct.pack("<IB", zero_swbf2.fnv1a(key), len(values))
+            text = b""
+            for value in values:
+                if isinstance(value, str):
+                    body += struct.pack("<I", 4 * len(values) + len(text))
+                    text += value.encode() + b"\0"
+                else:
+                    body += struct.pack("<f", value)
+            return chunk(b"DATA", body + struct.pack("<I", len(text)) + text)
+
+        props = data("Name", "entitypath patrol") + data("Class", "transport") + data("Direction", 1)
+        node = data("Position", 3, 4, 5) + data("Properties", 1) + chunk(b"SCOP", data("Property", "Name", "turn"))
+        nodes = data("Nodes", 1) + chunk(b"SCOP", data("Node", 0) + chunk(b"SCOP", node))
+        record = data("Path", "entitypath leg") + chunk(b"SCOP", data("Properties", 3) + chunk(b"SCOP", props) + nodes)
+        record += data("Path", "spawn")
+        spawns, paths = zero_swbf2.parse_paths(record, 0, len(record))
+        self.assertEqual(list(spawns), ["entitypath leg", "spawn"])
+        self.assertEqual(paths[0]["properties"], {"Name": "entitypath patrol", "Class": "transport", "Direction": 1})
+        self.assertEqual(paths[0]["nodes"][0]["properties"], {"Name": "turn"})
+        self.assertEqual(spawns["entitypath leg"], [[3, 4, -5, 0]])
+        self.assertNotIn("properties", paths[1])
 
 
 class ExtendedMissionListTests(unittest.TestCase):

@@ -172,6 +172,10 @@ pub struct CollisionOwner {
     pub(crate) candidates: [u32; MAX_BODIES],
     pub(crate) enabled: [u8; MAX_BODIES],
     pub(crate) gathers: spheres::Gathers,
+    /// Sorted scripted asteroid kernels. Space is detached during blast queries.
+    pub(crate) blast_asteroids: Vec<u32>,
+    /// Exclude the struck rock only for rays from this queued detonation.
+    pub(crate) blast_source: Option<([f64; 3], u32)>,
     native_cache_worlds: Vec<Option<u32>>,
 }
 impl CollisionOwner {
@@ -181,7 +185,7 @@ impl CollisionOwner {
     pub const fn new() -> Self {
         Self { state: State { positions: Vec::new(), trees: Vec::new(), grids: Vec::new(), bodies: Vec::new(), worlds: Vec::new(), sets: Vec::new(), fixed_version: 0 },
             io: [0.; IO_LEN], candidates: [0; MAX_BODIES], enabled: [0; MAX_BODIES], gathers: spheres::Gathers::new(),
-            native_cache_worlds: Vec::new() }
+            blast_asteroids: Vec::new(), blast_source: None, native_cache_worlds: Vec::new() }
     }
 }
 impl Default for CollisionOwner { fn default() -> Self { Self::new() } }
@@ -1094,7 +1098,12 @@ impl CollisionOwner {
     pub fn ray_hit_masked(&mut self,id:u32,ray:Ray,far:f64,ignore:i32,category:u8)->Option<(i32,Hit)>{
         if id as usize>=self.state.worlds.len(){return None;}
         let n=broad::world_candidates_near_into(&mut self.state,id as usize,&ray,far,ignore as i64,false,false,&mut self.candidates).min(MAX_BODIES);
-        for c in 0..n{self.enabled[c]=self.gathers.places[self.candidates[c]as usize];}
+        // Candidate indices are places in the live order. Enabled flags are
+        // indexed by kernel, including bodies parked outside that order.
+        let order = &self.state.worlds[id as usize].order;
+        for c in 0..n {
+            self.enabled[c] = self.gathers.places[order[self.candidates[c] as usize] as usize];
+        }
         let(code,hit)=world_cast_ray_masked(&mut self.state,id as usize,&ray,far,v8math::hypot(ray.dx,ray.dz),&self.candidates[..n],&self.enabled[..n],category);
         (code!=MISS).then_some((code,hit))
     }
@@ -1107,7 +1116,7 @@ impl CollisionOwner {
         for c in 0..n {
             let place = self.candidates[c] as usize;
             let slot = order[place];
-            self.enabled[c] = if ignore.contains(&slot) { 0 } else { self.gathers.places[place] };
+            self.enabled[c] = if ignore.contains(&slot) { 0 } else { self.gathers.places[slot as usize] };
         }
         let (code, hit) = world_cast_ray_in(&mut self.state, id as usize, &ray, far, v8math::hypot(ray.dx, ray.dz), &self.candidates[..n], &self.enabled[..n]);
         (code != MISS).then_some((code, hit))
@@ -1129,7 +1138,8 @@ impl CollisionOwner {
             let ignore = if ignore >= 0.0 && ignore < MAX_BODIES as f64 { ignore as i64 } else { -1 };
             let n = broad::world_candidates_near_into(&mut self.state, world, &ray, far, ignore, false, false, &mut self.candidates).min(MAX_BODIES);
             for c in 0..n {
-                self.enabled[c] = self.gathers.places[self.candidates[c] as usize];
+                let slot = self.state.worlds[world].order[self.candidates[c] as usize];
+                self.enabled[c] = self.gathers.places[slot as usize];
             }
             let (code, hit) = world_cast_ray_in(&mut self.state, world, &ray, far, hypot, &self.candidates[..n], &self.enabled[..n]);
             let x = &mut rows[r * cr::STRIDE..(r + 1) * cr::STRIDE];

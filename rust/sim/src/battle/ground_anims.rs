@@ -17,8 +17,11 @@ use crate::world::owner::World;
 
 /// A map with terrain's world animations (a map without terrain keeps them in
 /// its Space battlefield).
-pub(crate) struct GroundAnims {
+pub struct GroundAnims {
     pub(crate) anims: SpaceWorldAnims,
+    /// A generated asteroid's live building id and its animation object.
+    /// Neither index is necessarily the placement's source index.
+    asteroids: Vec<(usize, usize)>,
 }
 
 /// A mission script's call on an animation group.
@@ -32,13 +35,47 @@ pub enum AnimationCall {
 impl GroundAnims {
     /// The world animations of a battle, bound to its props' collision
     /// bodies; None when the map animates nothing that is placed.
-    pub(crate) fn admit(
+    pub fn admit(
         battle: &bfe_content::battle::Battle,
         prop_kernels: &[(usize, u8, u32)],
         prop_local_bounds: &[(u32, crate::collision::spheres::Bounds)],
     ) -> Option<Box<Self>> {
         let (anims, _) = crate::space::build_space_world_anims(battle, prop_kernels, prop_local_bounds);
-        (!anims.is_empty()).then(|| Box::new(Self { anims }))
+        if anims.is_empty() {
+            return None;
+        }
+        let live = if crate::wire::world_anim::asteroids::count(battle) == 0 {
+            Vec::new()
+        } else {
+            crate::world::admit::rows::props::live_sources(battle)
+        };
+        Some(Box::new(Self::bind(anims, &live)))
+    }
+
+    /// Bind by source placement once, including rocks with no collision mesh.
+    /// Live building sources are in increasing placement order.
+    pub fn bind(anims: SpaceWorldAnims, live: &[usize]) -> Self {
+        let asteroids = anims.objects.iter().enumerate().filter_map(|(index, object)| {
+            if !anims.has_asteroid_motion(index) {
+                return None;
+            }
+            Some((live.binary_search(&object.prop_instance).ok()?, index))
+        }).collect();
+        Self { anims, asteroids }
+    }
+
+    pub fn animations(&self) -> &SpaceWorldAnims {
+        &self.anims
+    }
+
+    /// Pose the ground view at the displayed tick, including replay seeks.
+    pub fn pose_from_clocks(&mut self, clocks: &[(u16, u8, u32)], tick: f64) {
+        self.anims.pose_from_clocks(clocks, tick);
+    }
+
+    /// Both damage queries and live models follow these same moving props.
+    pub fn asteroid_poses(&self) -> impl ExactSizeIterator<Item = (usize, &[f64; 16])> {
+        self.asteroids.iter().map(|&(id, index)| (id, &self.anims.objects[index].live_matrix))
     }
 }
 
@@ -836,8 +873,16 @@ pub(crate) fn put_out_in(world: &mut World) {
 /// nothing for any other (a map without terrain steps its own in its Space
 /// battlefield).
 pub(crate) fn step_in(world: &mut World, dt: f64) {
-    let Some(ground) = world.battle.ground_anims.as_mut() else { return };
+    let Some(mut ground) = world.battle.ground_anims.take() else { return };
     ground.anims.step(dt, &mut world.collision.state);
+    // Collision is already at this tick. Blasts and melee consult the live
+    // building matrix independently, including for rocks without bodies.
+    if crate::units::f3::active_in(&world.units) {
+        for (id, matrix) in ground.asteroid_poses() {
+            crate::units::f3_props::set_building_matrix_in(world, id, *matrix);
+        }
+    }
+    world.battle.ground_anims = Some(ground);
 }
 
 #[cfg(test)]
@@ -877,6 +922,54 @@ mod tests {
     }
 
     fn height(anims: &SpaceWorldAnims) -> f64 { anims.live_matrix_of("lavatrap").unwrap()[13] }
+
+    #[test]
+    fn ground_asteroids_move_collision_and_blast_targets_together() {
+        use crate::combat::impacts::{BlastPacket, HitPacket};
+        use crate::space::tests::{add_synthetic_box, add_synthetic_building, make_synthetic_f3_world};
+        use crate::units::{f3, f3_props};
+        let (mut world, scene) = make_synthetic_f3_world();
+        let (body, kernel) = add_synthetic_box(&mut world, scene, [-2.; 3], [2.; 3], true);
+        world.collision.state.bodies[kernel as usize].moving = true;
+        add_synthetic_building(&mut world, 0, 2., 100., [-100., 0., 0.], [None; 3], false);
+        add_synthetic_building(&mut world, 1, 2., 100., [0.; 3], [Some(body), None, None], false);
+        add_synthetic_building(&mut world, 2, 2., 100., [0.; 3], [None; 3], false);
+        let id = Matrix4::default().elements;
+        let object = |source| AnimatedObject {
+            name: format!("prop{source}"), prop_instance: source, base_matrix: id, base_inverse: id,
+            prev_matrix: id, live_matrix: id, live_inverse: id, bodies: [None; 3],
+        };
+        let mut rock = object(25);
+        rock.bodies[0] = Some((kernel, [-2., -2., -2., 2., 2., 2.]));
+        // An ordinary building, an unbound prop and two rocks. The second
+        // rock has a damage volume but no triangle body.
+        let anims = SpaceWorldAnims::build_with_asteroids(
+            &WorldAnimations::default(), vec![object(4), object(7), rock, object(26)],
+            &[(2, [90., 0., 0., 0., 1., 0.]), (3, [-30., 0., 0., 0., 0., 0.])],
+        );
+        world.battle.ground_anims = Some(Box::new(GroundAnims::bind(anims, &[4, 25, 26])));
+        for _ in 0..60 {
+            step_in(&mut world, 1. / 60.);
+        }
+        assert_eq!(world.collision.state.bodies[kernel as usize].matrix[12], 90.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 0).position.x, -100.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 1).position.x, 90.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 2).position.x, -30.);
+        let packet = BlastPacket {
+            hit: HitPacket { damage: 25., shield: 1., scales: [1.; 5] },
+            inner: 3., outer: 5., push: 0., push_inner: 0., push_outer: 0., hurt_owner: true,
+        };
+        let blast = |world: &mut World, x| f3::with_services_in(world, |w, s| {
+            f3_props::blast_in(w, packet, three::Vector3::new(x, 0., 0.), crate::gen::OrdnanceOwner::Null, s.unwrap());
+        });
+        let health = |world: &World, id| f3_props::building_core_in(world, id).unwrap().2;
+        blast(&mut world, 0.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (100., 100.));
+        blast(&mut world, 90.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (75., 100.));
+        blast(&mut world, -30.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (75., 75.));
+    }
 
     #[test]
     fn the_mission_raises_and_drops_the_platform_and_the_playing_group_places_it() {
@@ -1060,7 +1153,7 @@ mod call_tests {
         let mut clocks = vec![(1, 1, 1)];
         assert!(!world.world_animation_clocks(&mut clocks));
         assert!(clocks.is_empty() && world.world_animation_groups().is_empty());
-        world.battle.ground_anims = Some(Box::new(GroundAnims { anims: platform() }));
+        world.battle.ground_anims = Some(Box::new(GroundAnims::bind(platform(), &[])));
         assert!(world.world_animation_call("LAVA_BRIDGE_RAISE", AnimationCall::Play));
         assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
         // Played, not yet stepped: nothing placed, nothing published yet.
@@ -1151,7 +1244,7 @@ mod call_tests {
                 live_inverse: id,
                 bodies: [Some((body, local_bounds)), None, None],
             };
-            world.battle.ground_anims = Some(Box::new(GroundAnims { anims: SpaceWorldAnims::build(&anims, vec![obj]) }));
+            world.battle.ground_anims = Some(Box::new(GroundAnims::bind(SpaceWorldAnims::build(&anims, vec![obj]), &[])));
             world
         };
         let add_soldier = |world: &mut World, pos: [f64; 3]| {

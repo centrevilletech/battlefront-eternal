@@ -398,6 +398,61 @@ def _update_manifest_flight_bounds(bounds, manifest):
             _update_bounds(bounds, (cx, y, cz))
 
 
+def _manifest_asteroid_requests(manifests):
+    """Asteroid class names requested by FillAsteroidRegion / FillAsteroidPath
+    calls in recorded mission manifests, in first-seen order (case-folded)."""
+    requested = []
+    seen = set()
+    for manifest in manifests or ():
+        if not isinstance(manifest, dict):
+            continue
+        for call in manifest.get("calls") or ():
+            fn = call.get("function") or call.get("name") or ""
+            args = call.get("args") or ()
+            if fn == "FillAsteroidRegion" and len(args) >= 2 and isinstance(args[1], str):
+                raw = args[1]
+            elif fn == "FillAsteroidPath" and len(args) >= 3 and isinstance(args[2], str):
+                raw = args[2]
+            else:
+                continue
+            key = raw.strip().lower().removesuffix(".odf")
+            if key and key not in seen:
+                seen.add(key)
+                requested.append(key)
+    return requested
+
+
+def _asteroid_fill_classes(manifests, classes_by_lower):
+    """Resolve script-only asteroid classes (and genuinely available ChildAsteroid
+    classes) requested by FillAsteroidRegion / FillAsteroidPath within the map's
+    loaded class catalog. Missing classes are skipped without guessing aliases."""
+    queue = _manifest_asteroid_requests(manifests)
+    seen = set()
+    resolved = []
+    index = 0
+    while index < len(queue):
+        key = queue[index]
+        index += 1
+        if key in seen:
+            continue
+        seen.add(key)
+        cls = classes_by_lower.get(key)
+        if not cls or (cls.get("base") or "").lower() != "asteroid":
+            continue
+        resolved.append(key)
+        for prop_key, reference in cls.get("props", ()):
+            spelled = zero_swbf2.ODF_SPELLINGS.get(prop_key.lower(), prop_key)
+            if spelled != "ChildAsteroid" or not isinstance(reference, str):
+                continue
+            tokens = reference.split()
+            if not tokens:
+                continue
+            child_key = tokens[0].strip().lower().removesuffix(".odf")
+            if child_key and child_key not in seen:
+                queue.append(child_key)
+    return resolved
+
+
 def _extra_worlds(map_id, manifests, read, taken=()):
     """The worlds a mod's missions of `map_id` read beside the map's own (tools/zero_addon.py mod_worlds), as
     the game loads each world a mission reads: for each, its plan key and spelling, its archive, its own part
@@ -802,6 +857,24 @@ def cylinder_segments(kind, size):
     c = max(-1.0, 1.0 - 0.03 / r)
     n = math.ceil(math.pi / atan2(math.sqrt(max(0.0, 1.0 - c * c)), c))
     return max(16, min(128, n))
+
+
+def _asteroid_faces(cls, parts):
+    """Use the visible triangles of damageable rocks without a collision asset.
+
+    Some asteroid models have neither coll nor prim. Keep their real silhouette
+    as a shared, model-space surface. Never replace an authored collision mesh
+    (including an explicitly empty one) or make a decorative rock solid.
+    """
+    if (cls or {}).get("base") != "asteroid":
+        return []
+    try:
+        if not (float(_prop(cls, "MaxHealth", 0)) > 0 and float(_prop(cls, "Collidable", 1)) > 0):
+            return []
+    except (TypeError, ValueError):
+        return []
+    return [(part["positions"], zip(*[iter(part["indices"])] * 3, strict=True), 0)
+            for part in parts if part["indices"]]
 
 
 def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
@@ -1645,6 +1718,21 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                     for part in folded_models[variant]:
                         for point in part["positions"]:
                             _update_bounds(bounds, transform_point(obj["matrix"], point))
+    asteroid_class_names = _asteroid_fill_classes(manifests, classes_by_lower)
+    for cl in asteroid_class_names:
+        cls = classes_by_lower[cl]
+        geom = _prop(cls, "GeometryName")
+        model = (geom.split()[0] if isinstance(geom, str) and geom.split() else cl).lower()
+        if model in folded_models:
+            live_model_names.add(model)
+            live_model_class.setdefault(model, cls)
+        for key, reference in cls.get("props", ()):
+            key = zero_swbf2.ODF_SPELLINGS.get(key.lower(), key)
+            if key not in variant_keys or not isinstance(reference, str) or not reference.split():
+                continue
+            variant = reference.split()[0].lower()
+            if variant in folded_models:
+                live_model_names.add(variant)
     live_model_names = sorted(live_model_names)
     for mname in live_model_names:
         parts = folded_models[mname]
@@ -1660,13 +1748,18 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     from extract import new_polys
     prop_polys = new_polys()
     for mname in live_model_names:
-        if mname in c_meshes or mname in p_shapes:
-            start_tri = len(prop_polys["idx"]) // 3
-            _place_collision(mname, IDENTITY, c_meshes, p_shapes, skeletons_by_lower.get(mname), prop_polys,
-                             live_model_class.get(mname))
-            end_tri = len(prop_polys["idx"]) // 3
-            if end_tri > start_tri:
-                prop_coll[mname] = {"firstTriangle": start_tri, "triangleCount": end_tri - start_tri}
+        cls = live_model_class.get(mname)
+        meshes_for_model = c_meshes
+        if mname not in c_meshes and mname not in p_shapes:
+            fallback = _asteroid_faces(cls, live_models[mname])
+            if not fallback:
+                continue
+            meshes_for_model = {mname: fallback}
+        start_tri = len(prop_polys["idx"]) // 3
+        _place_collision(mname, IDENTITY, meshes_for_model, p_shapes, skeletons_by_lower.get(mname), prop_polys, cls)
+        end_tri = len(prop_polys["idx"]) // 3
+        if end_tri > start_tri:
+            prop_coll[mname] = {"firstTriangle": start_tri, "triangleCount": end_tri - start_tri}
     for obj in all_placed:
         model = (obj.get("model") or obj["class"]).lower()
         info = prop_coll.get(model)
@@ -1682,9 +1775,10 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         (out / "props_collision_mask.bin").write_bytes(prop_polys.get("masks", b""))
 
     # Full ODF class definitions for every class placed on the map (base + all layers)
+    # plus resolved script-only asteroid fill classes and genuinely available children.
     map_classes_out = {}
-    placed_class_names = sorted(all_class_names)
-    for cl in placed_class_names:
+    exported_class_names = sorted(all_class_names | set(asteroid_class_names))
+    for cl in exported_class_names:
         cls = classes_by_lower.get(cl)
         if cls:
             map_classes_out[cl] = {

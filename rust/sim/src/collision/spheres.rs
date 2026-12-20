@@ -14,6 +14,14 @@ pub const BLOCKER_POLYGONS: f64 = 1879048192.0;
 /// GROUP_SCAN: past this many polygons a gather files them in
 /// an index instead of searching its list.
 const GROUP_SCAN: usize = 16;
+/// Default per-slot triangle reservation for pooled gather buffers.
+/// Polygons with at most this many triangles reuse each query slot's
+/// pooled buffer; denser polygons receive dedicated retained spares.
+const POOLED_TRIANGLES: usize = 16;
+/// Upper bound on preallocated query polygon slots for vehicle gathers.
+/// Bounds retained scratch independently of total instanced body count
+/// on maps with many moving props (e.g. scripted asteroid fields).
+const VEHICLE_POOLED_POLYGONS: usize = 512;
 /// The set of a triangle that belongs to none (a body's).
 pub const NO_SET: u32 = u32::MAX;
 
@@ -91,6 +99,32 @@ fn body_polygon_key(body: usize, polygon: u32) -> u64 {
     (1 << 63) | ((body as u64) << 32) | polygon as u64
 }
 
+// Count distinct keys and return `(unique_count, dense_runs)` where each
+// `(key, count)` in `dense_runs` has `count > minimum`.
+fn count_runs<T: Copy + Ord>(mut keys: Vec<T>, minimum: usize) -> (usize, Vec<(T, usize)>) {
+    if keys.is_empty() {
+        return (0, Vec::new());
+    }
+    keys.sort_unstable();
+    let mut unique = 0usize;
+    let mut dense = Vec::new();
+    let mut i = 0;
+    while i < keys.len() {
+        let key = keys[i];
+        let start = i;
+        i += 1;
+        while i < keys.len() && keys[i] == key {
+            i += 1;
+        }
+        let n = i - start;
+        unique += 1;
+        if n > minimum {
+            dense.push((key, n));
+        }
+    }
+    (unique, dense)
+}
+
 impl Gathered {
     pub fn new() -> Self { Self::default() }
     /// A new prediction body discards gathered contacts but keeps geometry
@@ -106,19 +140,23 @@ impl Gathered {
         for polygon in &mut self.polygons {
             polygon.tris.reserve(triangles.saturating_sub(polygon.tris.len()));
         }
-        while 2 * polygons > self.index.mask + 1 { self.index.grow(); }
+        let slots = self.polygons.len();
+        if !self.grouped {
+            self.index.reserve(slots);
+        } else {
+            while 2 * slots > self.index.mask + 1 { self.index.grow(); }
+        }
     }
     pub fn list(&self) -> &[Polygon] { &self.polygons[..self.count] }
     pub fn list_mut(&mut self) -> &mut [Polygon] { &mut self.polygons[..self.count] }
 
-    /// CollisionWorld's fixed and body geometry bounds the persistent storage.
-    /// Keep buffers per polygon id; their total capacity is linear in triangles,
-    /// rather than reserving the largest polygon for every possible query slot.
+    /// Vehicle wall/spring gathers use a bounded pooled query footprint.
+    /// Ordinary polygons (<= POOLED_TRIANGLES) reuse each slot's pooled
+    /// buffer; only dense polygons retain dedicated spares.
     pub fn prepare(&mut self, s: &State, world: usize, blockers: Option<usize>) {
-        self.prepare_geometry(s,world,blockers,0);
-        self.polygons.resize_with(self.spares.len(),Polygon::default);
-        self.spare_indices.resize(self.polygons.len(),None);
-        self.index.reserve(self.spares.len());
+        let total = self.prepare_geometry(s, world, blockers, POOLED_TRIANGLES);
+        let slots = total.min(VEHICLE_POOLED_POLYGONS);
+        self.reserve(slots, POOLED_TRIANGLES);
     }
 
     /// Soldier.touchPolygons uses a small pooled query footprint. Only dense
@@ -128,29 +166,69 @@ impl Gathered {
         self.prepare_geometry(s,world,None,minimum);
     }
 
-    fn prepare_geometry(&mut self, s: &State, world: usize, blockers: Option<usize>, minimum: usize) {
+    fn prepare_geometry(&mut self, s: &State, world: usize, blockers: Option<usize>, minimum: usize) -> usize {
         self.clear();
-        let mut counts = std::collections::BTreeMap::<u64, usize>::new();
-        let mut add = |ids: &[u32], offset: f64, body: Option<usize>| {
-            for &id in ids {
-                let key = body.map_or_else(|| (id as f64 + offset).to_bits(), |body| body_polygon_key(body,id));
-                *counts.entry(key).or_default() += 1;
-            }
-        };
-        if let Some(set) = s.worlds[world].statics { let set = &s.sets[set]; add(&set.polygons,set.offset,None); }
-        if let Some(set) = blockers { let set = &s.sets[set]; add(&set.polygons,set.offset,None); }
+        let fixed_len = s.worlds[world].statics.map_or(0, |set| s.sets[set].polygons.len())
+            + blockers.map_or(0, |set| s.sets[set].polygons.len());
+        let mut fixed_keys = Vec::with_capacity(fixed_len);
+        if let Some(set) = s.worlds[world].statics {
+            let set = &s.sets[set];
+            fixed_keys.extend(set.polygons.iter().map(|&id| (id as f64 + set.offset).to_bits()));
+        }
+        if let Some(set) = blockers {
+            let set = &s.sets[set];
+            fixed_keys.extend(set.polygons.iter().map(|&id| (id as f64 + set.offset).to_bits()));
+        }
+        let (mut total, fixed_dense) = count_runs(fixed_keys, minimum);
+
+        // Pre-scan each unique body tree once instead of expanding shared
+        // moving meshes per body instance.
+        let mut tree_stats = std::collections::BTreeMap::<usize, (usize, Vec<(u32, usize)>)>::new();
+        let mut body_dense = Vec::<(u64, usize)>::new();
         for &slot in s.worlds[world].order.iter().chain(&s.worlds[world].prepared) {
-            let body = &s.bodies[slot as usize]; add(&s.trees[body.tree].polygons,body.offset,Some(slot as usize));
-        }
-        for (id,n) in counts {
-            if n <= minimum { continue; }
-            match self.spares.binary_search_by_key(&id, |row| row.0) {
-                Ok(i) => { let v = &mut self.spares[i].1; v.reserve(n.saturating_sub(v.len())); }
-                Err(i) => self.spares.insert(i,(id,Vec::with_capacity(n))),
+            let body = &s.bodies[slot as usize];
+            let (unique, dense) = tree_stats.entry(body.tree).or_insert_with(|| {
+                count_runs(s.trees[body.tree].polygons.clone(), minimum)
+            });
+            total = total.saturating_add(*unique);
+            for &(poly_id, n) in dense.iter() {
+                body_dense.push((body_polygon_key(slot as usize, poly_id), n));
             }
         }
+
+        let existing = self.spares.len();
+        let mut extra = Vec::new();
+        for (key, n) in fixed_dense.into_iter().chain(body_dense) {
+            match self.spares[..existing].binary_search_by_key(&key, |row| row.0) {
+                Ok(i) => {
+                    let v = &mut self.spares[i].1;
+                    v.reserve(n.saturating_sub(v.len()));
+                }
+                Err(_) => extra.push((key, n)),
+            }
+        }
+        if !extra.is_empty() {
+            extra.sort_unstable_by_key(|&(key, _)| key);
+            let mut i = 0;
+            while i < extra.len() {
+                let key = extra[i].0;
+                let mut n = extra[i].1;
+                i += 1;
+                while i < extra.len() && extra[i].0 == key {
+                    n = n.max(extra[i].1);
+                    i += 1;
+                }
+                self.spares.push((key, Vec::with_capacity(n)));
+            }
+            self.spares.sort_unstable_by_key(|row| row.0);
+        }
+        total
     }
     pub fn capacity(&self) -> usize { self.polygons.len() }
+    #[cfg(test)]
+    pub(crate) fn spare_count(&self) -> usize { self.spares.len() }
+    #[cfg(test)]
+    pub(crate) fn index_capacity(&self) -> usize { self.index.mask + 1 }
     fn clear(&mut self) {
         if !self.spares.is_empty() {
             for (at,p) in self.polygons[..self.count].iter_mut().enumerate() {
@@ -1259,6 +1337,222 @@ mod tests {
         owner.state.trees[installed.buildings as usize].masks.clear();
         let (_, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::SOLDIER);
         assert!((hit.distance - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shared_moving_bodies_200_prepare_and_gather_stay_bounded_and_zero_alloc() {
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::collision::{mask, triangle_bounds, MapCollision};
+        use bfe_content::install::{install, BvhTree, CollisionKernel};
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+
+        // Helper to count thread-local heap allocations for a closure.
+        let count_allocs = |f: &mut dyn FnMut()| -> usize {
+            ALLOCATIONS.with(|n| n.set(0));
+            COUNTING.with(|on| on.set(true));
+            f();
+            COUNTING.with(|on| on.set(false));
+            ALLOCATIONS.with(std::cell::Cell::get)
+        };
+
+        // Static world: one dense 20-triangle wall polygon (poly_id = 100) at z = -10.
+        let dense_tris = 20usize;
+        let mut static_pos = Vec::with_capacity(dense_tris * 9);
+        let mut static_idx = Vec::with_capacity(dense_tris * 3);
+        let mut static_polys = Vec::with_capacity(dense_tris);
+        for t in 0..dense_tris {
+            let x0 = -1.0 + (t as f32) * 0.1;
+            let x1 = x0 + 0.1;
+            let base = (t * 3) as u32;
+            static_pos.extend_from_slice(&[x0, -2.0, -10.0, x1, -2.0, -10.0, x0, 2.0, -10.0]);
+            static_idx.extend_from_slice(&[base, base + 1, base + 2]);
+            static_polys.push(100u32);
+        }
+        let tri_bounds = triangle_bounds(&static_pos, &static_idx);
+        let static_bvh = build_bvh(Positions::F32(&static_pos), &static_idx);
+        let col = MapCollision {
+            positions: static_pos.into(),
+            indices: static_idx.into(),
+            polygons: static_polys.into(),
+            masks: Vec::new().into(),
+            terrain_positions: Vec::new().into(),
+            terrain_indices: Vec::new().into(),
+            has_terrain: false,
+            tri_bounds,
+            grid: None,
+            kill_y: bfe_content::collision::KILL_Y,
+        };
+        let mut owner = CollisionOwner::new();
+        let installed = install(&mut owner, &col, &BvhTree { roots: static_bvh.roots, indirect: static_bvh.indirect }, None).unwrap();
+        let world_id = installed.world as usize;
+
+        // Shared asteroid mesh: 2,500 distinct 1-triangle polygons (mimicking _asteroid_faces).
+        // First 24 triangles form a vertical wall strip at local z = 0; remaining triangles sit
+        // around local x in [2, 12] so one probe touches a realistic subset while the tree has 2,500 polys.
+        let rock_tris = 2500usize;
+        let mut rock_pos = Vec::with_capacity(rock_tris * 9);
+        let mut rock_idx = Vec::with_capacity(rock_tris * 3);
+        let mut rock_polys = Vec::with_capacity(rock_tris);
+        for t in 0..rock_tris {
+            let (x0, x1) = if t < 24 {
+                let x = -1.2 + (t as f32) * 0.1;
+                (x, x + 0.1)
+            } else {
+                let x = 2.0 + ((t - 24) as f32) * 0.004;
+                (x, x + 0.004)
+            };
+            let base = (t * 3) as u32;
+            rock_pos.extend_from_slice(&[x0, -2.0, 0.0, x1, -2.0, 0.0, x0, 2.0, 0.0]);
+            rock_idx.extend_from_slice(&[base, base + 1, base + 2]);
+            rock_polys.push(t as u32);
+        }
+        let rock_pos_id = owner.positions(&rock_pos);
+        let rock_bvh = build_bvh(Positions::F32(&rock_pos), &rock_idx);
+        let rock_tree = owner.tree(rock_pos_id, &rock_idx, &rock_bvh);
+        owner.tree_polygon_ids(rock_tree, rock_tris as u32).copy_from_slice(&rock_polys);
+
+        // 200 moving asteroid bodies sharing that single 2,500-tri Tree.
+        let asteroid_count = 200usize;
+        for i in 0..asteroid_count {
+            let tx = (i as f64) * 40.0;
+            let mut m = [0.0f64; 16];
+            m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0; m[12] = tx;
+            let mut inv = m;
+            inv[12] = -tx;
+            let slot = owner.state.bodies.len();
+            owner.state.bodies.push(crate::collision::Body {
+                tree: rock_tree as usize,
+                moving: true,
+                prop: true,
+                prop_closed: false,
+                offset: ((i + 1) as f64) * 16_777_216.0,
+                bounds: [tx - 1.2, -2.0, -0.1, tx + 12.1, 2.0, 0.1],
+                matrix: m,
+                inverse: inv,
+            });
+            owner.state.worlds[world_id].order.push(slot as u32);
+        }
+
+        // Two additional moving bodies sharing a dense 20-tri polygon (poly_id = 7) placed close
+        // together at z = 20 so one gather hits both dense polygons simultaneously.
+        let mut dense_body_pos = Vec::with_capacity(dense_tris * 9);
+        let mut dense_body_idx = Vec::with_capacity(dense_tris * 3);
+        for t in 0..dense_tris {
+            let x0 = -1.0 + (t as f32) * 0.1;
+            let x1 = x0 + 0.1;
+            let base = (t * 3) as u32;
+            dense_body_pos.extend_from_slice(&[x0, -2.0, 0.0, x1, -2.0, 0.0, x0, 2.0, 0.0]);
+            dense_body_idx.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        let dense_pos_id = owner.positions(&dense_body_pos);
+        let dense_bvh = build_bvh(Positions::F32(&dense_body_pos), &dense_body_idx);
+        let dense_tree = owner.tree(dense_pos_id, &dense_body_idx, &dense_bvh);
+        owner.tree_polygon_ids(dense_tree, dense_tris as u32).fill(7u32);
+        for (k, tz) in [(0usize, 20.0f64), (1usize, 20.2f64)] {
+            let mut m = [0.0f64; 16];
+            m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0; m[14] = tz;
+            let mut inv = m;
+            inv[14] = -tz;
+            let slot = owner.state.bodies.len();
+            owner.state.bodies.push(crate::collision::Body {
+                tree: dense_tree as usize,
+                moving: true,
+                prop: true,
+                prop_closed: false,
+                offset: ((asteroid_count + k + 1) as f64) * 16_777_216.0,
+                bounds: [-1.1, -2.0, tz - 0.1, 1.1, 2.0, tz + 0.1],
+                matrix: m,
+                inverse: inv,
+            });
+            owner.state.worlds[world_id].order.push(slot as u32);
+        }
+        owner.state.worlds[world_id].version += 1;
+        let enabled = vec![1u8; owner.state.worlds[world_id].order.len()];
+
+        // 1. Vehicle Gathered::prepare stays bounded (<= VEHICLE_POOLED_POLYGONS) and keeps spares
+        //    ONLY for the 3 dense (>16-tri) polygons — zero spares for the 500,000 asteroid polys.
+        let mut veh_gathered = Gathered::new();
+        let prepare_allocs = count_allocs(&mut || {
+            veh_gathered.prepare(&owner.state, world_id, None);
+        });
+        assert_eq!(veh_gathered.capacity(), VEHICLE_POOLED_POLYGONS);
+        assert_eq!(veh_gathered.index_capacity(), VEHICLE_POOLED_POLYGONS * 2);
+        assert_eq!(veh_gathered.spare_count(), 3, "only the 3 dense polygons should allocate spares");
+        assert!(prepare_allocs < 2000, "prepare must not expand 200x2500 polygons (allocs={prepare_allocs})");
+
+        // 2. Soldier prepare_dense also skips shared asteroid expansion and keeps only the 3 dense spares.
+        let mut soldier_gathered = Gathered::new();
+        soldier_gathered.reserve(256, POOLED_TRIANGLES);
+        let dense_allocs = count_allocs(&mut || {
+            soldier_gathered.prepare_dense(&owner.state, world_id, POOLED_TRIANGLES);
+        });
+        assert_eq!(soldier_gathered.capacity(), 256);
+        assert_eq!(soldier_gathered.spare_count(), 3);
+        assert!(dense_allocs < 200, "prepare_dense must scan shared asteroid tree once (allocs={dense_allocs})");
+
+        // 3. Hot gather queries against asteroid #150, the dense static wall, and both overlapping
+        //    dense moving bodies simultaneously perform ZERO allocations and match fresh Gathered bit-for-bit.
+        let queries = [
+            ([150.0 * 40.0, 0.0, 0.4], 1.0), // asteroid #150 (ordinary 1-tri polygons)
+            ([0.0, 0.0, -9.6], 1.0),         // dense 20-tri static wall
+            ([0.0, 0.0, 20.1], 1.0),         // both overlapping 20-tri moving bodies at once
+        ];
+        for (center, radius) in queries {
+            let mut baseline = Gathered::new();
+            let base_count = gather_masked(&owner.state, world_id, center, radius, None, None, None, &enabled, mask::ALL, &mut baseline);
+            assert!(base_count > 0);
+
+            let hot_veh_allocs = count_allocs(&mut || {
+                let count = gather_masked(&owner.state, world_id, center, radius, None, None, None, &enabled, mask::ALL, &mut veh_gathered);
+                assert_eq!(count, base_count);
+            });
+            assert_eq!(hot_veh_allocs, 0, "vehicle gather allocated at {center:?}");
+            assert_eq!(veh_gathered.list().len(), baseline.list().len());
+            for (got, exp) in veh_gathered.list().iter().zip(baseline.list().iter()) {
+                assert_eq!(got.id, exp.id);
+                assert_eq!(got.moving, exp.moving);
+                assert_eq!(got.prop, exp.prop);
+                assert_eq!(got.tris, exp.tris);
+            }
+
+            let hot_soldier_allocs = count_allocs(&mut || {
+                let count = gather_masked(&owner.state, world_id, center, radius, None, None, None, &enabled, mask::ALL, &mut soldier_gathered);
+                assert_eq!(count, base_count);
+            });
+            assert_eq!(hot_soldier_allocs, 0, "soldier gather allocated at {center:?}");
+            assert_eq!(soldier_gathered.list().len(), baseline.list().len());
+            for (got, exp) in soldier_gathered.list().iter().zip(baseline.list().iter()) {
+                assert_eq!(got.id, exp.id);
+                assert_eq!(got.tris, exp.tris);
+            }
+        }
+
+        // 4. Vehicle push_walls_masked against asteroid #150 runs with ZERO allocations and stable push.
+        let probes = Probes {
+            points: &[[0.0, 0.0, 0.0]],
+            radius: 1.0,
+            q: [0.0, 0.0, 0.0, 1.0],
+            own: None,
+            previous: [150.0 * 40.0, 0.0, 0.4],
+            terrain: false,
+        };
+        let mut expected_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false };
+        let mut base_out = Gathered::new();
+        let mut base_near = Vec::new();
+        let mut no_cache = [None];
+        push_walls_masked(&mut owner.state, world_id, &probes, &mut no_cache[..], None, &enabled, mask::VEHICLE, &mut expected_push, &mut base_out, &mut base_near);
+        assert!(expected_push.position[2] >= 1.0, "expected asteroid wall push: {:?}", expected_push.position);
+
+        let mut got_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false };
+        let mut near = Vec::new();
+        let push_allocs = count_allocs(&mut || {
+            let mut no_cache = [None];
+            push_walls_masked(&mut owner.state, world_id, &probes, &mut no_cache[..], None, &enabled, mask::VEHICLE, &mut got_push, &mut veh_gathered, &mut near);
+        });
+        assert_eq!(push_allocs, 0, "push_walls_masked allocated on prepared vehicle gather");
+        assert_eq!(got_push.position, expected_push.position);
+        assert_eq!(got_push.velocity, expected_push.velocity);
+        assert_eq!(got_push.undo_turn, expected_push.undo_turn);
     }
 }
 

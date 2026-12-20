@@ -866,6 +866,11 @@ impl Replay {
     /// Space battle keeps the world's records.
     pub(crate) fn present_local(&mut self, r: &Receiver, sender: &Sender) {
         let on_foot = r.own.alive && r.own.vehicle == 0. && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
+        // Local space presents authoritative records without running predict().
+        // Move its aim and camera collision bodies to the same tick as the field.
+        if r.space.is_some() {
+            self.props.frame(r, &mut collision_mut(&self.collision));
+        }
         let mut shots = Vec::new();
         let replayed = on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none();
         let predicted_zoom = if replayed { self.predicted_zoom } else { None };

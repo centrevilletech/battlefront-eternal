@@ -92,8 +92,8 @@ fn set_addon(object: &mut Object, mods: &[ModRules], rule: &Rule) {
 }
 
 impl Looks {
-    pub fn read(files: &dyn Files, battle: &Battle, mission: &str) -> Looks {
-        let mods = mod_rules::read(files, mission);
+    pub fn read(files: &dyn Files, battle: &Battle, mission: &str, skin_requests: Option<&[String]>) -> Looks {
+        let mods = mod_rules::read_for_setup(files, mission, skin_requests);
         let mut looks = Looks::default();
         for m in &mods {
             for (name, path) in &m.textures {

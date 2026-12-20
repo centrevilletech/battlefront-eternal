@@ -118,7 +118,9 @@ impl Frame {
 // any held baseline. Words are copied as they are, so IEEE bits are kept.
 struct Packed { tick: f64, epoch: f64, version: u64, words: Vec<f64>, bytes: Vec<u8> }
 impl Packed {
-    fn new() -> Self { Self { tick: 0., epoch: 0., version: 0, words: Vec::with_capacity(16 * 1024), bytes: Vec::with_capacity(8 * 1024) } }
+    fn new(bytes: usize) -> Self {
+        Self { tick: 0., epoch: 0., version: 0, words: Vec::with_capacity(16 * 1024), bytes: Vec::with_capacity(bytes.max(8 * 1024)) }
+    }
     // Layout: slot count, field count; per slot its heap length, its row and
     // its heap; per field its id, schema, generation and payload length.
     fn write(&mut self, snapshot: &WireSnapshot, heap: &mut Vec<f64>) -> Result<()> {
@@ -245,13 +247,19 @@ impl Ring {
     }
     /// A ring whose frames hold `capacity`'s working entries and fields.
     pub fn with_capacity(seats: usize, fields: usize, depth: usize, capacity: super::bounds::Capacity) -> Result<Self> {
-        if seats > 255 || fields > 1024 || depth == 0 || depth > 128 || capacity.slots > records::SLOT_COUNT || capacity.fields > 1024 {
+        Self::with_payload_capacity(seats, fields, depth, capacity, 0)
+    }
+    /// Reserve a scripted map's admitted payload budget for each frame at
+    /// attachment. Replaying an admission cannot exceed the wire's part cap.
+    pub fn with_payload_capacity(seats: usize, fields: usize, depth: usize, capacity: super::bounds::Capacity, bytes: usize) -> Result<Self> {
+        if seats > 255 || fields > 1024 || depth == 0 || depth > 128 || capacity.slots > records::SLOT_COUNT || capacity.fields > 1024
+            || bytes > capacity.parts.min(super::bounds::Capacity::FULL.parts) * super::codec::MAX_DATAGRAM {
             return Err("invalid retained snapshot capacity");
         }
         // The measured 32-client envelope fits a 32 KiB packed frame. Only
         // three full working snapshots retain per-slot and per-field banks.
         // The extra packed row makes failed capture transactional at eviction.
-        Ok(Self { ring: SnapshotRing::new(depth)?, frames: (0..=depth).map(|_| Packed::new()).collect(), free: (0..=depth).rev().collect(),
+        Ok(Self { ring: SnapshotRing::new(depth)?, frames: (0..=depth).map(|_| Packed::new(bytes)).collect(), free: (0..=depth).rev().collect(),
             current: Frame::with_capacity(seats, fields, capacity), stage: Frame::with_capacity(seats, fields, capacity),
             baseline: Frame::with_capacity(seats, fields, capacity), heap: Vec::with_capacity(5 + seats * 2), present: false })
     }

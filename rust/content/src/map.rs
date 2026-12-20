@@ -102,6 +102,8 @@ pub struct MapAdmission {
     pub map: String,
     pub mission_name: Option<String>,
     pub active_layers: Vec<String>,
+    /// Unresolved script-only classes or fill locations, in call order.
+    pub asteroid_notes: Vec<String>,
     pub has_terrain: bool,
     /// Authored world bounds (`map.json.bounds`, `wireBounds`, `renderBounds`).
     pub bounds: Option<WorldBounds>,
@@ -640,8 +642,8 @@ fn validate_part_bind_and_streams(
 /// The 2005 placed objects the battle keeps as buildings (destructible,
 /// each with its own explosion): the same bases the simulation's live
 /// objects take.
-pub const SWBF2_BUILDING_BASES: [&str; 7] =
-    ["trap", "powerupstation", "armedbuilding", "commandpost", "destructablebuilding", "prop", "remoteterminal"];
+pub const SWBF2_BUILDING_BASES: [&str; 8] =
+    ["trap", "powerupstation", "armedbuilding", "commandpost", "destructablebuilding", "prop", "remoteterminal", "asteroid"];
 
 /// True for non-gameplay auxiliary regions (sound streams/spaces/triggers,
 /// lighting shadow volumes, and map bounds boxes).
@@ -949,7 +951,7 @@ impl MapAdmission {
         mission: Option<&str>,
         explicit_layers: &[&str],
     ) -> Result<MapAdmission, String> {
-        Self::load_inner(files, family, map, mission, None, explicit_layers)
+        Self::load_inner(files, family, map, mission, None, explicit_layers, &[])
     }
 
     /// Admits a 2005 map using a query string (`?mission=...&mode=...&era=...`).
@@ -959,16 +961,17 @@ impl MapAdmission {
         map: &str,
         query: &Query,
     ) -> Result<MapAdmission, String> {
-        Self::load_inner(files, family, map, None, Some(query), &[])
+        Self::load_inner(files, family, map, None, Some(query), &[], &[])
     }
 
-    fn load_inner(
+    pub(crate) fn load_inner(
         files: &dyn Files,
         family: GameFamily,
         map: &str,
         mission: Option<&str>,
         query: Option<&Query>,
         explicit_layers: &[&str],
+        fills: &[crate::asteroids::Fill],
     ) -> Result<MapAdmission, String> {
         if family != GameFamily::Swbf2 {
             return Err("MapAdmission is 2005-only; use Battle::load for 2004 content".into());
@@ -1557,6 +1560,58 @@ impl MapAdmission {
             }
         }
 
+        // Compose lights, regions, deathRegions, paths, spawns, commandPosts,
+        //    and worldAnimations in base-then-active-layer order.
+        let mut lights: Vec<Value> = optional_array_strict(map_obj, "lights", &map_json_path)?.to_vec();
+        let global_lights = match map_obj.get("globalLights") {
+            None | Some(Value::Null) => Value::Object(Rc::new(Object::new())),
+            Some(v) if v.as_object().is_some() => v.clone(),
+            Some(_) => return Err(format!("{map_json_path}.globalLights: expected JSON object")),
+        };
+        let mut regions: Vec<Value> = optional_array_strict(map_obj, "regions", &map_json_path)?.to_vec();
+        let mut death_regions: Vec<Value> =
+            optional_array_strict(map_obj, "deathRegions", &map_json_path)?.to_vec();
+        let mut paths: Vec<Value> = optional_array_strict(map_obj, "paths", &map_json_path)?.to_vec();
+        let mut spawns_obj = optional_object_strict(map_obj, "spawns", &map_json_path)?
+            .cloned()
+            .unwrap_or_default();
+        validate_spawns_strict(&spawns_obj, &format!("{map_json_path}.spawns"))?;
+        let mut raw_cps: Vec<Value> =
+            optional_array_strict(map_obj, "commandPosts", &map_json_path)?.to_vec();
+        let mut world_animations = WorldAnimations::from_value_strict(
+            map_obj.get("worldAnimations"),
+            &format!("{map_json_path}.worldAnimations"),
+        )?;
+
+        for lname in &active_layers {
+            let Some(lobj) = layers_obj.and_then(|o| o.get(lname)).and_then(Value::as_object) else {
+                continue;
+            };
+            let layer_label = format!("{map_json_path}.layers.{lname}");
+            lights.extend(optional_array_strict(lobj, "lights", &layer_label)?.iter().cloned());
+            regions.extend(optional_array_strict(lobj, "regions", &layer_label)?.iter().cloned());
+            paths.extend(optional_array_strict(lobj, "paths", &layer_label)?.iter().cloned());
+            if let Some(sp) = optional_object_strict(lobj, "spawns", &layer_label)? {
+                validate_spawns_strict(sp, &format!("{layer_label}.spawns"))?;
+                for (k, v) in sp.entries() {
+                    spawns_obj.set(Rc::from(k), v.clone());
+                }
+            }
+            raw_cps.extend(
+                optional_array_strict(lobj, "commandPosts", &layer_label)?
+                    .iter()
+                    .cloned(),
+            );
+            world_animations.merge(WorldAnimations::from_value_strict(
+                lobj.get("worldAnimations"),
+                &format!("{map_json_path}: layer '{lname}'.worldAnimations"),
+            )?);
+        }
+        world_animations.validate_hierarchies(&format!("{map_json_path}.worldAnimations"))?;
+        // One rule for the server and every client: a map past a limit is
+        // refused here, never cut short later.
+        world_animations.check_limits(&format!("{map_json_path}.worldAnimations"))?;
+
         // Compose placed objects in deterministic order: base first, then active layers.
         let mut raw_placed: Vec<(Option<String>, Value)> = Vec::new();
         let base_placed = if let Some(pobj) = raw_props_obj {
@@ -1586,6 +1641,18 @@ impl MapAdmission {
         }
 
         let class_defs = map_data.get("classes").and_then(Value::as_object);
+        // Scripted objects follow all permanent placements, preserving existing
+        // instance IDs. Only the mission's executed calls can provide motion.
+        if raw_placed.iter().any(|(_, row)| row.get("asteroidMotion").is_some()) {
+            return Err(format!("{map_json_path}: unexpected scripted motion in placed object"));
+        }
+        let seed = query.and_then(|q| q.get("seed").parse().ok()).unwrap_or(1);
+        let asteroid_notes = crate::asteroids::Sources {
+            regions: &regions,
+            paths: &paths,
+            classes: class_defs,
+            models: &normalized_models_obj,
+        }.append(seed, fills, &mut raw_placed)?;
         let mut placed = Vec::with_capacity(raw_placed.len());
         let mut normalized_instances: Vec<Value> = Vec::with_capacity(raw_placed.len());
         // Each explosion a placed building names, made once per map and
@@ -1677,6 +1744,11 @@ impl MapAdmission {
             let resolve_look = |prop_key: &str,
                                 log: &mut Vec<(String, String)>|
              -> (Option<String>, Option<(u32, u32)>) {
+                // A destroyed asteroid disappears. An invisible alternate
+                // body would still block flight, shots and client prediction.
+                if base == "asteroid" {
+                    return (None, None);
+                }
                 let Some(authored) = prop_ci(prop_key).filter(|s| !s.is_empty()) else {
                     return (None, None);
                 };
@@ -1837,58 +1909,9 @@ impl MapAdmission {
             Value::Object(Rc::new(obj))
         });
 
-        // 4. Compose lights, regions, deathRegions, paths, spawns, commandPosts,
-        //    and worldAnimations in base-then-active-layer order.
-        let mut lights: Vec<Value> = optional_array_strict(map_obj, "lights", &map_json_path)?.to_vec();
-        let global_lights = match map_obj.get("globalLights") {
-            None | Some(Value::Null) => Value::Object(Rc::new(Object::new())),
-            Some(v) if v.as_object().is_some() => v.clone(),
-            Some(_) => return Err(format!("{map_json_path}.globalLights: expected JSON object")),
-        };
-        let mut regions: Vec<Value> = optional_array_strict(map_obj, "regions", &map_json_path)?.to_vec();
-        let mut death_regions: Vec<Value> =
-            optional_array_strict(map_obj, "deathRegions", &map_json_path)?.to_vec();
-        let mut paths: Vec<Value> = optional_array_strict(map_obj, "paths", &map_json_path)?.to_vec();
-        let mut spawns_obj = optional_object_strict(map_obj, "spawns", &map_json_path)?
-            .cloned()
-            .unwrap_or_default();
-        validate_spawns_strict(&spawns_obj, &format!("{map_json_path}.spawns"))?;
-        let mut raw_cps: Vec<Value> =
-            optional_array_strict(map_obj, "commandPosts", &map_json_path)?.to_vec();
-        let mut world_animations = WorldAnimations::from_value_strict(
-            map_obj.get("worldAnimations"),
-            &format!("{map_json_path}.worldAnimations"),
-        )?;
-
-        for lname in &active_layers {
-            let Some(lobj) = layers_obj.and_then(|o| o.get(lname)).and_then(Value::as_object) else {
-                continue;
-            };
-            let layer_label = format!("{map_json_path}.layers.{lname}");
-            lights.extend(optional_array_strict(lobj, "lights", &layer_label)?.iter().cloned());
-            regions.extend(optional_array_strict(lobj, "regions", &layer_label)?.iter().cloned());
-            paths.extend(optional_array_strict(lobj, "paths", &layer_label)?.iter().cloned());
-            if let Some(sp) = optional_object_strict(lobj, "spawns", &layer_label)? {
-                validate_spawns_strict(sp, &format!("{layer_label}.spawns"))?;
-                for (k, v) in sp.entries() {
-                    spawns_obj.set(Rc::from(k), v.clone());
-                }
-            }
-            raw_cps.extend(
-                optional_array_strict(lobj, "commandPosts", &layer_label)?
-                    .iter()
-                    .cloned(),
-            );
-            world_animations.merge(WorldAnimations::from_value_strict(
-                lobj.get("worldAnimations"),
-                &format!("{map_json_path}: layer '{lname}'.worldAnimations"),
-            )?);
-        }
-        world_animations.validate_hierarchies(&format!("{map_json_path}.worldAnimations"))?;
-        // One rule for the server and every client: a map past a limit is
-        // refused here, never cut short later.
-        world_animations.check_limits(&format!("{map_json_path}.worldAnimations"))?;
-        let animated = placed.iter().filter(|p| world_animations.animates_object(&p.name)).count();
+        let animated = placed.iter().filter(|p| {
+            p.raw.get("asteroidMotion").is_some() || world_animations.animates_object(&p.name)
+        }).count();
         if animated > crate::world_anim::MAX_ANIMATED_OBJECTS {
             return Err(format!("{map_json_path}: {animated} placed objects animated, more than the {} a map may have",
                 crate::world_anim::MAX_ANIMATED_OBJECTS));
@@ -2072,6 +2095,7 @@ impl MapAdmission {
             map: map.to_string(),
             mission_name,
             active_layers,
+            asteroid_notes,
             has_terrain,
             bounds,
             wire_bounds,

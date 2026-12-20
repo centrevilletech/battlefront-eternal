@@ -1,5 +1,7 @@
 """Selected mission FX, using small synthetic world, side and sky packages."""
 
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import struct
@@ -37,6 +39,10 @@ def dome(name):
                   cfg_data("FrameSize", 32), cfg_data("TotalFrames", 16),
                   cfg_data("TimePerFrame", 0.05), cfg_data("Looping", 0))
     return sky + mesh + rig + sheet
+
+
+def expc(name, *props):
+    return _make_wpnc(name, "explosion", props).replace(b"wpnc", b"expc", 1)
 
 
 def read(path, *names):
@@ -166,3 +172,144 @@ class MissionEffects(unittest.TestCase):
             changed = zero_mod2.changed_effect_missions(
                 root, rows, {"sides": ["west"], "common": False}, {"extra"}, record, None, [])
             self.assertEqual(changed, {"bay": [west]})
+
+    def test_fill_asteroid_region_and_path_seed_explosion_destruct_and_break_effects(self):
+        world = ucfb(
+            _make_entc("ast_region", "asteroid", [
+                ("ExplosionDestruct", "ast_destroy_exp"),
+                ("ExplosionBreak", "ast_break_exp"),
+                ("ChildAsteroid", "ast_missing_child hp_1"),
+            ]),
+            _make_entc("ast_path", "asteroid", [
+                ("ExplosionDestruct", "debris_exp"),
+            ]),
+            _make_entc("ast_unused", "asteroid", [
+                ("ExplosionDestruct", "unused_exp"),
+            ]),
+            expc("ast_destroy_exp", ("Effect", "shatter_fx")),
+            expc("ast_break_exp", ("Effect", "shatter_fx")),
+            expc("debris_exp", ("Effect", "debris_fx")),
+            expc("unused_exp", ("Effect", "unused_fx")),
+            group("shatter_fx"),
+            group("debris_fx"),
+            group("unused_fx"),
+        )
+        calls = [
+            {"name": "FillAsteroidRegion", "args": ["r1", "Ast_Region", 30, 3, 1, 1, 0, -1, -1]},
+            {"name": "FillAsteroidPath", "args": ["p1", 60, "AST_PATH.odf", 20, 2, 1, 1, 0, -1, -1]},
+        ]
+        errors = StringIO()
+        with redirect_stderr(errors):
+            data = pack(world, calls=calls)
+        self.assertEqual(sorted(data["effects"]), ["debris_fx", "shatter_fx"])
+        self.assertEqual(
+            data["links"]["entc/ast_region"],
+            {"ExplosionDestruct": ["expc/ast_destroy_exp"], "ExplosionBreak": ["expc/ast_break_exp"]},
+        )
+        self.assertEqual(data["links"]["entc/ast_path"], {"ExplosionDestruct": ["expc/debris_exp"]})
+        self.assertNotIn("entc/ast_unused", data["links"])
+        self.assertEqual(data["bindings"]["expc/ast_destroy_exp"], {"Effect": ["shatter_fx"]})
+        self.assertEqual(data["bindings"]["expc/ast_break_exp"], {"Effect": ["shatter_fx"]})
+        self.assertEqual(data["bindings"]["expc/debris_exp"], {"Effect": ["debris_fx"]})
+        self.assertEqual(
+            data["missing"]["asteroids"],
+            [{"class": "ast_missing_child", "parent": "ast_region",
+              "reason": "ChildAsteroid missing from mission class catalog"}],
+        )
+        self.assertIn("ast_missing_child", errors.getvalue())
+
+    def test_missing_asteroid_classes_and_explosions_emit_diagnostics_without_aliasing(self):
+        world = ucfb(
+            _make_entc("spa1_prop_asteroid_03", "asteroid", [("ExplosionDestruct", "exp_03")]),
+            _make_entc("not_an_asteroid", "prop", [("ExplosionDestruct", "exp_prop")]),
+            _make_entc("ast_bad_exp", "asteroid", [("ExplosionDestruct", "missing_expc")]),
+            _make_entc("ast_missing_fx", "asteroid", [("ExplosionDestruct", "exp_no_fx")]),
+            expc("exp_03", ("Effect", "fx_03")),
+            expc("exp_prop", ("Effect", "fx_prop")),
+            expc("exp_no_fx", ("Effect", "absent_fx")),
+            group("fx_03"),
+            group("fx_prop"),
+        )
+        calls = [
+            {"name": "FillAsteroidRegion", "args": ["r1", "spa1_prop_asteroid_02", 30, 1, 0, 0, -1, 0, 0]},
+            {"name": "FillAsteroidPath", "args": ["p1", 10, "spa1_prop_asteroid_01", 75, 1, 0, 0, -1, 0, 0]},
+            {"name": "FillAsteroidRegion", "args": ["r2", "not_an_asteroid", 10, 1, 0, 0, -1, 0, 0]},
+            {"name": "FillAsteroidRegion", "args": ["r3", "ast_bad_exp", 10, 1, 0, 0, -1, 0, 0]},
+            {"name": "FillAsteroidRegion", "args": ["r4", "ast_missing_fx", 10, 1, 0, 0, -1, 0, 0]},
+        ]
+        errors = StringIO()
+        with redirect_stderr(errors):
+            data = pack(world, calls=calls)
+        self.assertEqual(data["effects"], {})
+        self.assertNotIn("entc/spa1_prop_asteroid_03", data["links"])
+        self.assertNotIn("entc/not_an_asteroid", data["links"])
+        self.assertEqual(data["links"]["entc/ast_missing_fx"], {"ExplosionDestruct": ["expc/exp_no_fx"]})
+        self.assertEqual(data["missing"]["effects"], ["absent_fx"])
+        self.assertEqual(
+            data["missing"]["asteroids"],
+            [
+                {"class": "spa1_prop_asteroid_02", "reason": "missing from mission class catalog"},
+                {"class": "spa1_prop_asteroid_01", "reason": "missing from mission class catalog"},
+                {"class": "not_an_asteroid", "reason": "class base is 'prop', not 'asteroid'"},
+                {"class": "ast_bad_exp", "property": "ExplosionDestruct", "target": "expc/missing_expc",
+                 "reason": "explosion class missing from mission class catalog"},
+            ],
+        )
+        log = errors.getvalue()
+        for token in ("spa1_prop_asteroid_02", "spa1_prop_asteroid_01", "not_an_asteroid",
+                      "expc/missing_expc", "absent_fx"):
+            self.assertIn(token, log)
+
+    def test_asteroid_children_and_extra_world_stay_within_mission_scope(self):
+        primary = ucfb(
+            _make_entc("spa_prop_debris1", "asteroid", [("ExplosionDestruct", "debris_exp")]),
+            expc("debris_exp", ("Effect", "debris_fx")),
+            group("debris_fx"),
+            lvl(
+                "unused_layer",
+                _make_entc("ast_unloaded", "asteroid", [("ExplosionDestruct", "unloaded_exp")]),
+                expc("unloaded_exp", ("Effect", "unloaded_fx")),
+                group("unloaded_fx"),
+            ),
+        )
+        extra = ucfb(
+            _make_entc("ast_base", "asteroid", [
+                ("ExplosionDestruct", "shatter_exp"),
+                ("ChildAsteroid", "ast_child hp_1"),
+                ("ChildAsteroid", "prop_child hp_2"),
+            ]),
+            _make_entc("ast_derived", "ast_base", []),
+            _make_entc("ast_child", "asteroid", [
+                ("ExplosionDestruct", "child_exp"),
+                ("ChildAsteroid", "ast_derived hp_1"),
+            ]),
+            _make_entc("prop_child", "prop", [("ExplosionDestruct", "prop_exp")]),
+            expc("shatter_exp", ("Effect", "shatter_fx")),
+            expc("child_exp", ("Effect", "child_fx")),
+            expc("prop_exp", ("Effect", "prop_fx")),
+            group("shatter_fx"),
+            group("child_fx"),
+            group("prop_fx"),
+        )
+        calls = [
+            {"name": "FillAsteroidRegion", "args": ["Ast_02", "ast_derived", 32, 3, 1, 1, 0, -1, -1]},
+            {"name": "FillAsteroidRegion", "args": ["wreckField", "spa_prop_debris1", 80, 3, 1, 1, 0, -1, -1]},
+            {"name": "FillAsteroidRegion", "args": ["r", "ast_unloaded", 10, 3, 1, 1, 0, -1, -1]},
+        ]
+        errors = StringIO()
+        with redirect_stderr(errors):
+            data = pack(primary, (extra, fx.package_sections(extra, [])[:1]), calls=calls)
+        self.assertEqual(sorted(data["effects"]), ["child_fx", "debris_fx", "shatter_fx"])
+        self.assertEqual(data["links"]["entc/ast_derived"], {"ExplosionDestruct": ["expc/shatter_exp"]})
+        self.assertEqual(data["links"]["entc/ast_child"], {"ExplosionDestruct": ["expc/child_exp"]})
+        self.assertEqual(data["links"]["entc/spa_prop_debris1"], {"ExplosionDestruct": ["expc/debris_exp"]})
+        self.assertNotIn("entc/prop_child", data["links"])
+        self.assertNotIn("entc/ast_unloaded", data["links"])
+        self.assertEqual(
+            data["missing"]["asteroids"],
+            [
+                {"class": "ast_unloaded", "reason": "missing from mission class catalog"},
+                {"class": "prop_child", "parent": "ast_derived",
+                 "reason": "ChildAsteroid base is 'prop', not 'asteroid'"},
+            ],
+        )

@@ -9,6 +9,8 @@
 //! definitions from here.
 
 pub mod actor;
+pub mod asteroid_positions;
+pub mod asteroids;
 pub mod battle;
 pub mod bin_arrays;
 pub mod catalog;

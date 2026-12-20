@@ -1077,6 +1077,14 @@ pub(crate) struct ActiveDeathContext {
 /// attributed `killer_team` with no surviving `Ref<Character>`.
 pub(crate) const TRANSIENT_ATTRIBUTED_KILLER_HANDLE: u32 = MAX_EXACT_LUA_HANDLE;
 
+/// Display-only declarations stay outside the authoritative load setup.
+#[derive(Default)]
+pub(crate) struct BirdSetup {
+    pub types: Vec<Option<(String, f32)>>,
+    pub min_height: Option<f32>,
+    pub calls: u32,
+}
+
 /// Complete `'static` host state passed by `&mut HostState` into every VM call.
 pub struct HostState {
     /// The native deaths delivered to the script on this rules tick, in callback
@@ -1088,7 +1096,12 @@ pub struct HostState {
     pub lifecycle: LifecycleState,
     pub tick: u32,
     pub setup: LoadSetup,
+    /// ScriptInit order matters for per-field random streams and instance IDs.
+    pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
     pub match_flags: MatchFlags,
+    pub(crate) birds: BirdSetup,
+    /// Ordered ChangeSkin requests used to select the prepared class looks for this scene.
+    pub(crate) skin_requests: Vec<String>,
     /// SetUberMode can be set during setup or by an objective in ScriptPostLoad.
     pub(crate) uber_mode: Option<bool>,
     pub ai_goals: Vec<AiGoalRecord>,
@@ -1228,7 +1241,10 @@ impl HostState {
             tick: 0,
             deaths: Vec::with_capacity(MAX_PENDING_EVENTS),
             setup,
+            asteroid_fills: Vec::new(),
             match_flags: MatchFlags::default(),
+            birds: BirdSetup::default(),
+            skin_requests: Vec::new(),
             uber_mode: None,
             ai_goals: Vec::with_capacity(GOAL_SLOTS),
             timers: Vec::with_capacity(MAX_TIMERS),
@@ -1804,6 +1820,7 @@ impl HostState {
             active_voices, setup_cost, goal_revision, next_timer_id, next_listener_id, next_audio_stream_id,
             next_char_handle, next_object_binding_id, native_ops_this_tick, callbacks_this_tick,
             pending_fault_result, pending_events, shield_debits, in_flight, active_death);
+        if !self.asteroid_fills.is_empty() { h.field(&self.asteroid_fills); }
         if let Some(player) = &self.campaign_player { h.field(player); }
         if self.target_deadline.is_some() || self.degraded_deadline.is_some() {
             h.field(&(self.target_deadline, self.degraded_deadline));
@@ -1814,6 +1831,10 @@ impl HostState {
         }
         if let Some(enabled) = self.uber_mode {
             h.field(&("SetUberMode", enabled));
+        }
+        // Hash the mission's requests only. A player's resolved looks stay local.
+        if !self.skin_requests.is_empty() {
+            h.field(&("ChangeSkin", &self.skin_requests));
         }
         if let Some(limit) = self.ctf_capture_limit {
             h.field(&limit);

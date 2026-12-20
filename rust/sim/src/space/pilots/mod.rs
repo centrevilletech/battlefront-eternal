@@ -32,6 +32,7 @@ pub use targets::PilotTarget;
 use super::flight::{HullMeets, SpaceFighter, SpaceFlightState, SpaceLandingPermission, SpaceLockTargetKind, SpaceOrdnanceKind, SpacePilotInput, SpaceVehiclePad};
 use super::bounds::SpaceBounds;
 use super::SpaceSeat;
+use crate::ai::nav::swbf2::flyer::FlyerPaths;
 use crate::gen::{F3UnitKey, Unit, UnitBody};
 use crate::store::Ref;
 use crate::world::owner::World;
@@ -335,8 +336,8 @@ struct Bot {
     run_surface: bool,
     run_for: PilotTarget,
     run_reach: f64,
-    /// The launch path being flown ends before this node.
-    path_end: u32,
+    /// Index in the mission's shared path list. A route can be disabled mid-flight.
+    flyer_path: Option<usize>,
     /// Track across the exit in use, and where a craft coming in sets down.
     track: f64,
     /// The height above the exit's centre a craft leaving holds: the height it
@@ -485,6 +486,10 @@ pub struct PilotCensus {
     pub walk_failures: u32,
     pub takeoff_presses: u32,
     pub exits: u32,
+    /// Takeoffs that joined an enabled authored path.
+    pub scripted_launches: u32,
+    /// Authored nodes reached or passed in flight, excluding timeouts.
+    pub scripted_nodes_reached: u32,
     pub hangar_aborts: u32,
     pub returns: u32,
     pub land_presses: u32,
@@ -694,7 +699,7 @@ impl PilotBots {
         pads: &[SpaceVehiclePad],
         fighters: &[SpaceFighter],
         profiles: &[super::flight::SpaceFlightProfile],
-        map: &bfe_content::Value,
+        paths: &FlyerPaths,
         unit_slots: usize,
         buildings: usize,
     ) -> Self {
@@ -711,7 +716,7 @@ impl PilotBots {
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
             pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             held: vec![None; unit_slots],
-            routes: Routes::build(bounds, pads, map),
+            routes: Routes::from_paths(bounds, pads, paths),
             tick: 0,
             routed_starts_this_tick: 0,
             census: PilotCensus::default(),
@@ -1633,16 +1638,50 @@ impl PilotBots {
         world.space_control_terminal_scaled(seat, sight, fire, spread_scale);
     }
 
+    /// A launch from an open pad can enter any nearby enabled path. At a
+    /// hangar the entry must be beyond the opening, on the way out.
+    fn launch(&mut self, paths: &FlyerPaths, bot: &mut Bot, f: &CraftView, class: &str) {
+        let exit = self.routes.exits.get(bot.exit);
+        let origin = exit.map_or(f.position, |e| e.outside);
+        let route = paths.choose(class, |points| {
+            let d = dist(points[0], origin);
+            (d <= routes::PROVISIONAL_LAUNCH_PATH_REACH && exit.is_none_or(|e| e.depth(points[0]) < 0.0)).then_some(d)
+        });
+        bot.since = self.tick;
+        bot.check_tick = self.tick;
+        bot.node = 0;
+        bot.phase = PilotPhase::Launch;
+        bot.flyer_path = if let Some((id, _)) = route {
+            bump(&mut self.census.scripted_launches, 1);
+            Some(id)
+        } else if let Some(exit) = exit {
+            // Of the ordinary launch paths, take the one whose end the
+            // enemy's guns cover least (the nearest on a tie).
+            exit.path_ids[..usize::from(exit.path_count)].iter()
+                .filter_map(|&id| {
+                    let path = paths.get(id)?;
+                    if path.enabled.is_some() || !path.permits(class) { return None; }
+                    Some((len(self.away_from_guns(f.team, *path.points.last()?)), id))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id)
+        } else {
+            bot.phase = PilotPhase::Fight;
+            None
+        };
+    }
+
     /// One tick of a bot in its craft's pilot seat.
     fn pilot(&mut self, world: &mut World, slot: usize, bot: &mut Bot, dt: f64) {
         let Some(seat) = bot.receipt else { return };
-        let (f, pv, in_zone, center, repairs) = {
+        let (f, pv, in_zone, center, repairs, flyer_class) = {
             let Some(space) = world.space.as_deref() else { return };
             let fighter = &space.fighters[seat.fighter];
             let profile = &space.profiles[fighter.profile_index];
             // The pilot's class repairs the craft in flight.
             let repairs = fighter.pilot.is_some_and(|p| p.repair_capable) && profile.pilot_skill_repair_scale > 0.0;
-            (fighter.clone_view(), ProfileView::of(profile), space.bounds.landing_zone_at(fighter.position).is_some(), space.bounds.center, repairs)
+            let class = if profile.transport || profile.is_command_flyer { "transport" } else { "fighter" };
+            (fighter.clone_view(), ProfileView::of(profile), space.bounds.landing_zone_at(fighter.position).is_some(), space.bounds.center, repairs, class)
         };
         let loadout = self.loadouts[f.profile_index];
         let mut input = SpacePilotInput::default();
@@ -1782,31 +1821,14 @@ impl PilotBots {
                             }
                             if bot.step >= 3 {
                                 bump(&mut self.census.exits, 1);
-                                bot.phase = PilotPhase::Launch;
-                                // Of the launch paths from this opening, the one whose end
-                                // the enemy's guns cover least (the nearest on a tie).
-                                let (start, end) = exit.paths[..usize::from(exit.path_count)]
-                                    .iter()
-                                    .map(|&(a, b)| (len(self.away_from_guns(f.team, self.routes.nodes[b as usize - 1])), a, b))
-                                    .fold(None, |best: Option<(f64, u32, u32)>, c| match best {
-                                        Some(b) if b.0 <= c.0 => Some(b),
-                                        _ => Some(c),
-                                    })
-                                    .map_or(exit.path, |(_, a, b)| (a, b));
-                                bot.node = start;
-                                bot.path_end = end;
-                                bot.since = tick;
-                                bot.check_tick = tick;
+                                self.launch(&world.ai.flyer_paths, bot, &f, flyer_class);
                             } else {
                                 let dir = unit(sub(waypoints[bot.step as usize], f.position));
                                 want = Some(dir);
                                 throttle = hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick, LEAVING_TURN_THROTTLE);
                             }
                         }
-                        None => {
-                            bot.phase = PilotPhase::Fight;
-                            bot.since = tick;
-                        }
+                        None => self.launch(&world.ai.flyer_paths, bot, &f, flyer_class),
                     }
                     if bot.phase == PilotPhase::Hangar && tick.saturating_sub(bot.since) as f64 * super::SPACE_FIXED_DT > PROVISIONAL_HANGAR_LIMIT_S {
                         // Nobody waits forever: set down where it is and get out.
@@ -1844,24 +1866,32 @@ impl PilotBots {
                 SpaceFlightState::TakingOff | SpaceFlightState::Landing => {}
             },
             PilotPhase::Launch => {
-                let end = bot.path_end;
                 let hit = f.health < bot.hull_check * f.max_health - 1.0;
-                if bot.node >= end || hit {
+                let path = bot.flyer_path.and_then(|id| world.ai.flyer_paths.get(id))
+                    .filter(|p| p.enabled != Some(false));
+                let node = path.and_then(|p| p.points.get(bot.node as usize));
+                if hit || node.is_none() {
+                    bot.flyer_path = None;
                     bot.phase = if pv.transport { PilotPhase::Raid } else { PilotPhase::Fight };
                     bot.step = 0;
                     bot.since = tick;
                     if !pv.transport {
                         bot.clear_until = tick.saturating_add((PROVISIONAL_CLEAR_S / super::SPACE_FIXED_DT) as u32);
                     }
-                } else {
-                    let node = self.routes.nodes[bot.node as usize];
+                } else if let Some(&node) = node {
                     let to = sub(node, f.position);
                     let stuck = tick.saturating_sub(bot.check_tick) as f64 * super::SPACE_FIXED_DT > PROVISIONAL_NODE_LIMIT_S;
-                    if len(to) < 70.0 || (dot(to, f.heading) < 0.0 && len(to) < 250.0) || stuck {
+                    // Close turns on scripted flight paths can be only a few
+                    // hull lengths apart. The hangar's 70 m test skips them.
+                    let scripted = path.is_some_and(|p| p.enabled == Some(true));
+                    let (near, past) = if scripted { (12.0, 40.0) } else { (70.0, 250.0) };
+                    if len(to) < near || (dot(to, f.heading) < 0.0 && len(to) < past) || stuck {
                         bot.node += 1;
                         bot.check_tick = tick;
                         if stuck {
                             bump(&mut self.census.nodes_skipped, 1);
+                        } else if scripted {
+                            bump(&mut self.census.scripted_nodes_reached, 1);
                         }
                     }
                     want = Some(unit(to));
@@ -2159,7 +2189,9 @@ impl PilotBots {
             let obstacle = super::hulls_meet(world, HullMeets::Craft, |world| {
                 let space = world.space.as_deref()?;
                 let fighter = &space.fighters[seat.fighter];
-                steer::look_along(fighter, &space.profiles[fighter.profile_index], &space.bounds, &mut world.collision, space.collision_world, probe, along, reach_m)
+                let profile = &space.profiles[fighter.profile_index];
+                let ray = steer::look_along(fighter, profile, &space.bounds, &mut world.collision, space.collision_world, probe, along, reach_m);
+                steer::watch_drift(fighter, profile, &space.world_anims, &world.collision, ray)
             });
             // A dive's own target ahead is the run's to break off from, while
             // it lies farther than the craft needs to turn away.

@@ -173,6 +173,8 @@ pub struct Station { pub active_mode: bool, pub active: f64, pub pulse: f64, pub
 pub trait Props {
     fn building_count(&self) -> usize;
     fn building(&self, index: usize) -> Option<Building>;
+    /// The canonical collision look in built, destroyed, unbuilt order.
+    fn building_look(&self, index: usize) -> Option<u8>;
     fn animation_count(&self) -> usize;
     fn animation(&self, index: usize) -> Option<[f64; 7]>;
     fn trap_count(&self) -> usize;
@@ -195,15 +197,27 @@ impl Json {
         presentation::world_payload_into(&self.words[..self.count], strings, out).map_err(|_| "World presentation record too large")
     }
 }
-pub struct WorldFields { payload: Vec<u8> }
-impl Default for WorldFields { fn default() -> Self { Self { payload: Vec::with_capacity(900) } } }
+pub struct WorldFields { payload: Vec<u8>, asteroids: Option<std::ops::Range<usize>> }
+impl Default for WorldFields { fn default() -> Self { Self { payload: Vec::with_capacity(900), asteroids: None } } }
 impl WorldFields {
+    pub(super) fn has_asteroids(&self) -> bool { self.asteroids.is_some() }
+
+    /// The map appends scripted rocks after all other live buildings. Preserve
+    /// these IDs even if the first snapshot already finds some destroyed.
+    pub fn set_asteroids(&mut self, count: usize, buildings: usize) -> Result<()> {
+        let ids = super::world_anim::asteroids::suffix(count, buildings)?;
+        self.asteroids = (!ids.is_empty()).then_some(ids);
+        Ok(())
+    }
+
     /// captureWorldPresentation's JSON record order and held checks. The
     /// native rows include cold affiliation and headings alongside health,
     /// station clocks, grabs, traps and tethers. No prop value is imported.
     pub fn take(&mut self, tick: f64, epoch: f64, store: &Store, strings: &Strings,
         props: &impl Props, names: [crate::store::StrId; 5], stagger: &mut Stagger) -> Result<()> {
-        for index in 0..props.building_count() {
+        let buildings = props.building_count();
+        let ordinary = self.asteroids.as_ref().map_or(buildings, |ids| ids.start);
+        for index in 0..ordinary {
             let Some(building) = props.building(index).filter(|b| !b.turret) else { continue };
             let name = names.get(building.state as usize).copied().ok_or("invalid canonical building state")?;
             let team = jsrt::num_or(building.team, 0.);
@@ -220,6 +234,15 @@ impl WorldFields {
             json.number(jsrt::num_or(building.facing, 0.)); json.number(jsrt::num_or(building.yaw, 0.));
             json.boolean(building.station.is_some_and(|s| s.served_health)); json.boolean(building.station.is_some_and(|s| s.served_ammo));
             json.bytes(strings, &mut self.payload)?; stagger.offer_native(tick, 7., id, epoch, &self.payload, Some(key))?;
+        }
+        if let Some(ids) = &self.asteroids {
+            use super::world_anim::{asteroids, SCHEMA};
+            if ids.end != buildings { return Err("scripted asteroid range changed"); }
+            let looks = asteroids::Looks::capture(ids.clone(), |index| props.building_look(index))?;
+            looks.write(&mut self.payload);
+            // Offer the full image each capture. The delta writer compares
+            // exact bytes, so even simultaneous deaths need only one change.
+            stagger.offer_record(tick, f64::from(SCHEMA), f64::from(asteroids::ID), epoch, &self.payload, 0, 1.)?;
         }
         // captureWorldPresentation rounds creature time with toFixed(4), then
         // converts it back to a JSON number. Binary rounding followed by a decimal

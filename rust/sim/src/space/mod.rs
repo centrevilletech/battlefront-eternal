@@ -109,6 +109,7 @@ pub const PROVISIONAL_PAD_DECAY_SECONDS: f64 = 10.0;
 #[derive(Clone, Copy, Debug)]
 struct PendingBlast {
     position: [f64; 3],
+    struck_body: Option<u32>,
     blast: SpaceExplosionSpec,
     attacker_unit: Option<SpaceOwner>,
     attacker_team: i32,
@@ -339,7 +340,7 @@ pub struct SpaceBattlefield {
     planning_toggle: Option<passages::NavigationToggle>,
     body_to_building: Vec<i32>,
     body_to_fighter: Vec<i32>,
-    lock_candidates: Vec<LockCandidate>,
+    pub(crate) lock_candidates: Vec<LockCandidate>,
     repair_classes: Vec<crate::store::StrId>,
     soldier_cache: Vec<SpaceSoldierTarget>,
     /// A live on-foot target exceeded the reserved unit registry this tick.
@@ -409,6 +410,22 @@ pub(crate) fn attacker_is_ai(world: &World, attacker: Attacker) -> bool {
 #[inline]
 pub(crate) fn is_building_unrepairable(max_health: f64) -> bool {
     max_health >= UNREPAIRABLE_MAX_HEALTH_THRESHOLD
+}
+
+/// Returns true when a 2005 building is permanently excluded from repair/rebuild
+/// (for example scripted asteroids, even when their `MaxHealth` is finite).
+pub(crate) fn is_space_building_unrepairable(world: &World, building_index: usize) -> bool {
+    if f3_props::is_unrepairable_in(&world.units, building_index) {
+        return true;
+    }
+    world.space.as_deref().is_some_and(|space| {
+        space
+            .building_slot_by_index
+            .get(building_index)
+            .copied()
+            .flatten()
+            .is_some_and(|slot| space.buildings[slot].base.eq_ignore_ascii_case("asteroid"))
+    })
 }
 
 /// Suppresses automatic post-death regeneration on 2005 buildings whose
@@ -761,6 +778,7 @@ pub fn build_space_world_anims(
 ) -> (SpaceWorldAnims, Vec<(usize, usize)>) {
     let mut animated_objects = Vec::new();
     let mut animated_by_instance = Vec::new();
+    let mut asteroid_motions = Vec::new();
     let Some(swbf2) = battle.swbf2.as_ref() else {
         return (SpaceWorldAnims::default(), animated_by_instance);
     };
@@ -773,7 +791,22 @@ pub fn build_space_world_anims(
         .unwrap_or(&[]);
     for (inst_idx, desc) in instances.iter().enumerate() {
         let name = desc.get("name").and_then(Value::as_str).unwrap_or("");
-        if !is_animated_name(anims, name) {
+        let asteroid_motion = desc
+            .get("asteroidMotion")
+            .and_then(Value::as_array)
+            .filter(|arr| arr.len() == 6)
+            .and_then(|arr| {
+                let mut m = [0.0; 6];
+                for (i, slot) in m.iter_mut().enumerate() {
+                    let v = arr[i].as_f64()?;
+                    if !v.is_finite() {
+                        return None;
+                    }
+                    *slot = v;
+                }
+                SpaceWorldAnims::is_valid_asteroid_motion(m).then_some(m)
+            });
+        if !is_animated_name(anims, name) && asteroid_motion.is_none() {
             continue;
         }
         let base_matrix = read_matrix(desc);
@@ -795,6 +828,9 @@ pub fn build_space_world_anims(
         }
         let anim_idx = animated_objects.len();
         animated_by_instance.push((inst_idx, anim_idx));
+        if let Some(motion) = asteroid_motion {
+            asteroid_motions.push((anim_idx, motion));
+        }
         animated_objects.push(AnimatedObject {
             name: name.to_string(),
             prop_instance: inst_idx,
@@ -807,7 +843,7 @@ pub fn build_space_world_anims(
         });
     }
     (
-        SpaceWorldAnims::build(anims, animated_objects),
+        SpaceWorldAnims::build_with_asteroids(anims, animated_objects, &asteroid_motions),
         animated_by_instance,
     )
 }
@@ -1021,6 +1057,14 @@ fn guided_out_of_bounds_step(timer: &mut f64, outside: bool, dt: f64) -> bool {
     *timer < 0.0
 }
 
+fn bind_blast_asteroids(collision: &mut CollisionOwner, anims: &SpaceWorldAnims) {
+    let rocks = &mut collision.blast_asteroids;
+    rocks.clear();
+    // Scripted rocks disappear on destruction. Only their built look shields.
+    rocks.extend(anims.asteroids().filter_map(|rock| rock.bodies[0].map(|(kernel, _)| kernel)));
+    rocks.sort_unstable();
+}
+
 impl SpaceBattlefield {
     /// Returns true ONLY for 2005 (`GameFamily::Swbf2`) void-terrain space
     /// maps (`!content.collision.has_terrain`). Always false for 2004 battles
@@ -1047,6 +1091,7 @@ impl SpaceBattlefield {
             &cx.ids.prop_kernels,
             &cx.ids.prop_local_bounds,
         );
+        bind_blast_asteroids(&mut world.collision, &world_anims);
 
         // Map every canonical `f3_props` building index (0..N) to its source
         // instance, canonical F4Handle, and collision kernel bodies.
@@ -1094,6 +1139,28 @@ impl SpaceBattlefield {
             building.last_life = Some(f3_props::owner_in(world, building.building_index).life);
             building.last_alive = building_core(world, building.building_index).is_some_and(|f| f.alive);
             building.sphere = f3_props::model_sphere_in(&world.units, building.building_index);
+            if building.bodies[0].is_none()
+                && content
+                    .battle
+                    .swbf2
+                    .as_ref()
+                    .and_then(|s| s.map_admission.placed.get(building.instance))
+                    .and_then(|p| p.radius)
+                    .is_none()
+            {
+                if let Some([sx, sy, sz, sr]) = building.sphere {
+                    if sx.is_finite() && sy.is_finite() && sz.is_finite() && sr.is_finite() && sr > 0.0 {
+                        let m = &building.matrix;
+                        building.local_center_offset = [sx, sy, sz];
+                        building.center = [
+                            m[0] * sx + m[4] * sy + m[8] * sz + m[12],
+                            m[1] * sx + m[5] * sy + m[9] * sz + m[13],
+                            m[2] * sx + m[6] * sy + m[10] * sz + m[14],
+                        ];
+                        building.radius = v8math::max(1.0, sr);
+                    }
+                }
+            }
         }
         door_animation::attach(&mut doors, door_setup.bindings);
         let passage_barriers = content.battle.swbf2.as_ref().map_or_else(Vec::new,
@@ -1216,7 +1283,7 @@ impl SpaceBattlefield {
         let lock_cap = fighters.len() + buildings.len() + 16;
         let rng_seed = Wide::from_u32(cx.options.seed).xor(Wide::new(0x51a6_c0de, 0xf00d_cafe));
         let construction = cx.ids.battle.as_ref().and_then(|b| b.construction_limit).unwrap_or(0) as usize;
-        let pilots = pilots::PilotBots::build(&bounds, &pads, &fighters, &profiles, &content.battle.world,
+        let pilots = pilots::PilotBots::build(&bounds, &pads, &fighters, &profiles, &world.ai.flyer_paths,
             pilots::PROVISIONAL_UNIT_SLOTS.max(construction * 2), buildings.len());
         let (craft_spheres, gun_spheres) = (vec![Default::default(); fighters.len()], vec![Default::default(); buildings.len()]);
         let guns_on_craft = vec![0; fighters.len()];
@@ -1770,6 +1837,7 @@ impl SpaceBattlefield {
                     if exp.hurts() {
                         self.blast_queue.push(PendingBlast {
                             position: self.buildings[att_idx].center,
+                            struck_body: None,
                             blast: exp,
                             attacker_unit: packet.attacker_unit,
                             attacker_team: packet.attacker_team,
@@ -1785,10 +1853,11 @@ impl SpaceBattlefield {
         outcome
     }
 
-    fn enqueue_projectile_blast(&mut self, proj: &SpaceProjectile, blast: SpaceExplosionSpec, pos: [f64; 3]) {
+    fn enqueue_projectile_blast(&mut self, proj: &SpaceProjectile, blast: SpaceExplosionSpec, pos: [f64; 3], struck_body: Option<u32>) {
         if blast.hurts() {
             self.blast_queue.push(PendingBlast {
                 position: pos,
+                struck_body,
                 blast,
                 attacker_unit: proj.owner_unit,
                 attacker_team: proj.owner_team,
@@ -1801,9 +1870,8 @@ impl SpaceBattlefield {
     }
 
     /// The packet a blast hands a thing of `category` with a bounding sphere,
-    /// if it reaches it and nothing fixed but `body`, its own, shields it: the
-    /// 2005 game sees terrain and buildings between the blast and the sphere's
-    /// centre, and neither craft nor soldiers.
+    /// if it reaches it and nothing but `body`, its own, shields it. Cover
+    /// includes terrain, buildings and scripted rocks, excluding craft and soldiers.
     fn blast_packet(&self, world: &mut World, pending: &PendingBlast, category: SpaceDamageCategory, (center, radius): ([f64; 3], f64), body: Option<u32>) -> Option<SpaceDamagePacket> {
         let blast = &pending.blast;
         let share = blast.share(pending.position, center, radius);
@@ -1871,7 +1939,7 @@ impl SpaceBattlefield {
             let Some(facts) = building_core(world, bidx) else {
                 continue;
             };
-            if !facts.alive || facts.max_health <= 0.0 {
+            if !facts.alive || !facts.collidable || facts.max_health <= 0.0 {
                 continue;
             }
             let att = &self.buildings[att_idx];
@@ -2173,6 +2241,7 @@ impl SpaceBattlefield {
                         if exp.hurts() {
                             self.blast_queue.push(PendingBlast {
                                 position: self.buildings[att_idx].center,
+                                struck_body: None,
                                 blast: exp,
                                 attacker_unit: None,
                                 attacker_team: 0,
@@ -2298,7 +2367,7 @@ impl SpaceBattlefield {
             if sweeps {
                 self.show_hulls(&mut world.collision, HullMeets::Craft);
             }
-            let notice = self.fighters[idx].step_tick(
+            let notice = self.fighters[idx].step_tick_with_motion(
                 dt,
                 &self.profiles[profile_idx],
                 &self.pads[pad_idx],
@@ -2306,6 +2375,7 @@ impl SpaceBattlefield {
                 &mut world.collision,
                 self.collision_world,
                 world.movement.flags_mut(),
+                &self.world_anims,
             );
             if sweeps {
                 self.show_hulls(&mut world.collision, HullMeets::Shots);
@@ -2893,7 +2963,7 @@ impl SpaceBattlefield {
                 if proj.age >= proj.life_span {
                     proj.active = false;
                     self.ordnance.slots[slot_idx] = proj;
-                    self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position);
+                    self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position, None);
                 } else {
                     self.ordnance.slots[slot_idx] = proj;
                 }
@@ -2908,7 +2978,7 @@ impl SpaceBattlefield {
                     if pilot.is_none() {
                         proj.active = false;
                         self.ordnance.slots[slot_idx] = proj;
-                        self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position);
+                        self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position, None);
                         continue;
                     }
                     if let Some(f) = pilot {
@@ -3049,7 +3119,7 @@ impl SpaceBattlefield {
                         proj.active = false;
                     }
                 } else {
-                    self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec));
+                    self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec), struck.body);
                     proj.active = false;
                 }
             } else if proj.kind == SpaceOrdnanceKind::Beam {
@@ -3067,7 +3137,7 @@ impl SpaceBattlefield {
                     && guided_out_of_bounds_step(&mut proj.guided_out_of_bounds, self.bounds.check_boundary(proj.position).outside, dt);
                 if proj.age >= proj.life_span || lost {
                     proj.active = false;
-                    self.enqueue_projectile_blast(&proj, proj.end_blast(true), proj.position);
+                    self.enqueue_projectile_blast(&proj, proj.end_blast(true), proj.position, None);
                 }
             }
             if let Some(obs) = &mut self.ordnance.observations { obs.sample(slot_idx, &proj, hit_pos, contact); }
@@ -3193,13 +3263,18 @@ impl SpaceBattlefield {
         while cursor < self.blast_queue.len() {
             let blast = self.blast_queue[cursor];
             cursor += 1;
+            // The soldier and craft queries share one source. Restore it before
+            // resolving any chained explosion, which has its own origin.
+            let source = blast.struck_body.map(|body| (blast.position, body));
+            let previous = std::mem::replace(&mut world.collision.blast_source, source);
             self.apply_blast_world(world, blast);
+            world.collision.blast_source = previous;
         }
         self.blast_queue.clear();
     }
 
     /// Computes a deterministic 64-bit FNV-1a digest of space battlefield state
-    /// (tick, RNG, overflow flags, world animations, pads, fighters, buildings
+    /// (tick, RNG, overflow flags, flyer path switches, world animations, pads, fighters, buildings
     /// including canonical `f3_props` health/shields, doors, and ordnance).
     pub fn state_digest(&self, world: Option<&World>) -> Wide {
         let mut m = Fnv::start();
@@ -3209,6 +3284,14 @@ impl SpaceBattlefield {
         m.small(self.dropped_events);
         m.count(self.bounds.landing_zones.len());
         m.bits(self.bounds.world_extents);
+        if let Some(w) = world {
+            for (id, path) in w.ai.flyer_paths.iter() {
+                if let Some(enabled) = path.enabled {
+                    m.count(id);
+                    m.small(enabled);
+                }
+            }
+        }
         let mut hash = self.world_anims.mix_digest(m.finish());
         for p in &self.pads {
             let mut m = Fnv::new(hash);
@@ -3959,6 +4042,7 @@ impl World {
         if !before.max_health.is_finite()
             || before.max_health <= 0.0
             || is_building_unrepairable(before.max_health)
+            || is_space_building_unrepairable(self, building_index)
         {
             return 0.0;
         }
@@ -4612,6 +4696,7 @@ impl World {
         build: impl FnOnce(&mut CollisionOwner, &mut [u8]) -> SpaceBattlefield,
     ) {
         let bf = build(&mut self.collision, self.movement.flags_mut());
+        bind_blast_asteroids(&mut self.collision, &bf.world_anims);
         self.space = Some(Box::new(bf));
     }
 }
@@ -5377,6 +5462,99 @@ pub(crate) mod tests {
     fn burst_at_the_wall(w: &mut World) {
         let round = SpaceProjectile { position: [0.0, 0.0, 92.0], velocity: [0.0, 0.0, 610.0], life_span: 2.0, blast: TEST_BLAST, ..Default::default() };
         assert_eq!(let_fly(w, round), ["surface"]);
+    }
+
+    fn blast_rocks(w: &mut World, centers: &[[f64; 3]], motion: [f64; 6]) -> Vec<(Ref<Body>, u32)> {
+        let id = w.space().unwrap().collision_world;
+        let mut objects = Vec::new();
+        let mut motions = Vec::new();
+        let mut rocks = Vec::new();
+        for (i, center) in centers.iter().enumerate() {
+            let (handle, kernel) = add_synthetic_box(w, id, [-1.; 3], [1.; 3], true);
+            let body = &mut w.collision.state.bodies[kernel as usize];
+            (body.moving, body.prop, body.prop_closed) = (true, true, true);
+            let mut base = Matrix4::default();
+            base.elements[12..15].copy_from_slice(center);
+            let mut inv = base;
+            inv.invert();
+            objects.push(AnimatedObject {
+                name: String::new(), prop_instance: i, base_matrix: base.elements, base_inverse: inv.elements,
+                prev_matrix: base.elements, live_matrix: base.elements, live_inverse: inv.elements,
+                bodies: [Some((kernel, [-1., -1., -1., 1., 1., 1.])), None, None],
+            });
+            motions.push((i, motion));
+            rocks.push((handle, kernel));
+        }
+        let mut anims = SpaceWorldAnims::build_with_asteroids(&Default::default(), objects, &motions);
+        anims.step(SPACE_FIXED_DT, &mut w.collision.state);
+        bind_blast_asteroids(&mut w.collision, &anims);
+        w.space_mut().unwrap().world_anims = anims;
+        rocks
+    }
+
+    #[test]
+    fn an_asteroid_impact_exempts_only_the_struck_rock_for_that_blast() {
+        let target = [0., 0., 96.];
+        for blocked in [false, true] {
+            let mut w = round_scene(SpaceFlightProfile::default(), &[(2, target)], false, |w| {
+                vec![round_object(w, 0, 2., target, 1.)]
+            });
+            let soldier = add_synthetic_soldier(&mut w, 2., target);
+            let health = w.space().unwrap().fighters[0].health;
+            let centers = [[0., 0., 85.], [0., 0., 90.]];
+            blast_rocks(&mut w, &centers[..if blocked { 2 } else { 1 }], [0.; 6]);
+            let round = SpaceProjectile { position: [0., 0., 80.], velocity: [0., 0., 610.], life_span: 2., blast: TEST_BLAST, ..Default::default() };
+            assert_eq!(let_fly(&mut w, round), ["surface"]);
+            assert_eq!(w.space().unwrap().fighters[0].health < health, !blocked);
+            assert_eq!(w.sim.store.unit.get(soldier).unwrap().combat.health < 117., !blocked);
+            assert_eq!(w.space_building_snapshot(0).unwrap().health < 2300., !blocked);
+            let id = w.space().unwrap().collision_world;
+            assert!(crate::units::native::blast_sight_blocked_in(&mut w, id, [0., 0., 83.8], target, None));
+        }
+    }
+
+    #[test]
+    fn asteroid_blast_cover_uses_live_mesh_mask_body_and_segment_endpoints() {
+        use crate::units::native::blast_sight_blocked_in as blocked;
+        let mut w = round_scene(SpaceFlightProfile::default(), &[], false, |_| vec![]);
+        let id = w.space().unwrap().collision_world;
+        // Leave a kernel parked outside the order so the rock's place differs from its kernel.
+        w.collision.body_new(0, 1);
+        let (handle, kernel) = blast_rocks(&mut w, &[[-3., 0., 5.]], [180., 0., 0., 0., 0., 0.])[0];
+        let from = [0.; 3];
+        let to = [0., 0., 10.];
+        assert!(blocked(&mut w, id, from, to, None));
+        assert!(!blocked(&mut w, id, from, to, Some(handle)));
+        assert!(blocked(&mut w, id, from, to, Some(Ref::new(handle.slot, 2))));
+        assert!(!blocked(&mut w, id, [0., 0., 4.], to, None));
+        assert!(!blocked(&mut w, id, [0., 0., 5.], to, None));
+        assert!(!blocked(&mut w, id, from, [0., 0., 4.04], None));
+        assert!(blocked(&mut w, id, from, [0., 0., 4.06], None));
+        w.collision.enable_body(kernel, false);
+        assert!(!blocked(&mut w, id, from, to, None));
+        w.collision.enable_body(kernel, true);
+        let place = w.collision.state.worlds[id].order.len() - 1;
+        w.movement.flags_mut()[place] = 0;
+        assert!(!blocked(&mut w, id, from, to, None));
+        w.movement.flags_mut()[place] = 1;
+        let tree = w.collision.state.bodies[kernel as usize].tree as u32;
+        w.collision.set_tree_masks(tree, &[bfe_content::collision::mask::SOLDIER; 12]);
+        assert!(!blocked(&mut w, id, from, to, None));
+        w.collision.set_tree_masks(tree, &[]);
+        let mut space = w.space.take().unwrap();
+        space.world_anims.step(SPACE_FIXED_DT, &mut w.collision.state);
+        assert!(!blocked(&mut w, id, from, to, None));
+        assert!(blocked(&mut w, id, [3., 0., 0.], [3., 0., 10.], None));
+        // Neither a moving ship nor another animated prop is an asteroid.
+        let (_, ship) = add_synthetic_box(&mut w, id, [-1., -1., 2.], [1., 1., 3.], true);
+        let body = &mut w.collision.state.bodies[ship as usize];
+        body.moving = true;
+        body.matrix = Matrix4::default().elements;
+        body.inverse = body.matrix;
+        assert!(!blocked(&mut w, id, from, to, None));
+        w.collision.state.bodies[ship as usize].prop = true;
+        assert!(!blocked(&mut w, id, from, to, None));
+        assert!(blocked(&mut w, id, from, [0., 0., 105.], None));
     }
 
     #[test]

@@ -1163,7 +1163,7 @@ impl LocalDedicatedServer {
         // loads first and computes the battle's one content digest, and until
         // it is admitted nothing is bound, signed, listed or welcomed. Its
         // admission's refusal is this start's error.
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(bool, String, bool), String>>(1);
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, bfe_sim::wire::revisions::Table), String>>(1);
         let (go_tx, go_rx) = mpsc::channel::<WorldLoop>();
         let root_for_tick = checked.root.clone();
         let query_for_tick = active_query.clone();
@@ -1181,7 +1181,11 @@ impl LocalDedicatedServer {
                     Ok(mut host) => {
                         host.enforce_view_limits = enforce_view_limits;
                         host.set_state_budget(state_bytes_per_second as f64);
-                        let _ = init_tx.send(Ok((host.world_admitted, host.fingerprint.clone(), host.has_space())));
+                        let Some(records) = host.record_table() else {
+                            let _ = init_tx.send(Err("the Battlefront II battle's record table was not admitted".into()));
+                            return;
+                        };
+                        let _ = init_tx.send(Ok((host.fingerprint.clone(), records)));
                         host
                     }
                     Err(e) => {
@@ -1196,12 +1200,11 @@ impl LocalDedicatedServer {
                 swbf2_world_loop(&mut w, state);
             })
             .map_err(|e| format!("world thread failed to start: {e}"))?;
-        let (admitted, fp, has_space) = init_rx
+        let (fp, records) = init_rx
             .recv()
             .map_err(|e| format!("world thread failed to initialize: {e}"))??;
-        if !admitted {
-            return Err("the Battlefront II battle's world was not admitted".into());
-        }
+        let descriptor = match_descriptor_with_table(&checked, &match_token, records)
+            .ok_or("the Battlefront II battle's descriptor was not admitted")?;
 
         let browser = browser_info(config, &active_query, 0, &map_names_for(&config.data, checked.family), 0);
         let content_id = config.content.clone().unwrap_or_else(|| fp.clone());
@@ -1252,7 +1255,7 @@ impl LocalDedicatedServer {
             (udp, InfoStart::Bind(listener))
         };
         // A 2005 battle names its game, mode, map, match and record table in the signed hello.
-        udp.lock().map_err(|_| "game port unavailable")?.set_match(match_descriptor_for(&checked, &match_token, has_space));
+        udp.lock().map_err(|_| "game port unavailable")?.set_match(Some(descriptor));
         let actual_port = udp.lock().map_err(|_| "game port unavailable")?.port;
 
         let initial_info = build_info_json(
@@ -1580,18 +1583,26 @@ pub fn match_descriptor(checked: &crate::config::CheckedContent, token: &str) ->
     match_descriptor_for(checked, token, false)
 }
 
-/// Same as [`match_descriptor`], selecting [`WRITES_SPACE`] when the admitted
-/// world carries a 2005 Space Assault battlefield.
+/// The default descriptor for a given kind of map. Live battles use their
+/// admitted record table, which can also require scripted asteroid state.
 pub fn match_descriptor_for(
     checked: &crate::config::CheckedContent,
     token: &str,
     has_space: bool,
 ) -> Option<bfe_sim::wire::revisions::Descriptor> {
-    use bfe_sim::wire::revisions::{Descriptor, Table, WRITES, WRITES_SPACE};
+    use bfe_sim::wire::revisions::{Table, WRITES, WRITES_SPACE};
+    match_descriptor_with_table(checked, token, Table::of(if has_space { WRITES_SPACE } else { WRITES }))
+}
+
+fn match_descriptor_with_table(
+    checked: &crate::config::CheckedContent,
+    token: &str,
+    records: bfe_sim::wire::revisions::Table,
+) -> Option<bfe_sim::wire::revisions::Descriptor> {
+    use bfe_sim::wire::revisions::Descriptor;
     if checked.family != bfe_family::GameFamily::Swbf2 { return None; }
     let entry = bfe_family::swbf2::Entry::parse_complete(checked.rotation.first()?)?;
-    let writes = if has_space { WRITES_SPACE } else { WRITES };
-    Some(Descriptor { mode: entry.mode.clone(), map: entry.qualified_map(), token: token.to_string(), records: Table::of(writes) })
+    Some(Descriptor { mode: entry.mode.clone(), map: entry.qualified_map(), token: token.to_string(), records })
 }
 
 /// Spawns the non-blocking HTTP server serving `GET /info` on the TCP game port

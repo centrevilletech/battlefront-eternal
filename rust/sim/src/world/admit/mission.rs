@@ -478,6 +478,7 @@ fn roster_limit(
     let counts = super::session::FieldCounts {
         weapons,
         props: buildings.len(),
+        asteroids: crate::wire::world_anim::asteroids::count(battle),
         animations: instances.iter().filter(|v| matches!(v.get("base").and_then(ContentValue::as_str),
             Some("animatedprop" | "door"))).count(),
         traps: buildings.iter().filter(|&&i| instances[i].get("base").and_then(ContentValue::as_str) == Some("trap")).count(),
@@ -688,8 +689,28 @@ fn admit_player_heroes(spawning: &mut crate::gen::Spawning) {
 
 /// Display facts resolved from the mission's load scripts during admission.
 pub struct SceneSetup {
+    pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
+    pub skin_requests: Vec<String>,
     pub factions: [Option<String>; 2],
     pub camera_shots: ContentValue,
+    pub bird_flock: Option<ContentValue>,
+}
+
+/// A type table alone does not ask for a flock. The signed height stays
+/// separate from vehicle limits and is passed only to the scene.
+fn bird_flock(setup: &crate::battle::script::state::BirdSetup) -> Option<ContentValue> {
+    let height = setup.min_height?;
+    let types: Vec<_> = setup.types.iter().flatten().map(|(kind, scale)| {
+        ContentValue::Object(Rc::new(Object::from_written(vec![
+            ("name".into(), ContentValue::str(kind)),
+            ("scale".into(), ContentValue::Number((*scale).into())),
+        ])))
+    }).collect();
+    if types.is_empty() { return None; }
+    Some(ContentValue::Object(Rc::new(Object::from_written(vec![
+        ("minHeight".into(), ContentValue::Number(height.into())),
+        ("types".into(), ContentValue::Array(Rc::new(types))),
+    ]))))
 }
 
 fn camera_shots(shots: &[[f64; 7]]) -> ContentValue {
@@ -732,8 +753,11 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
         return Err(error("executed mission setup differs from prepared chain"));
     }
     Ok(SceneSetup {
+        asteroid_fills: rules.host().asteroid_fills.clone(),
+        skin_requests: rules.host().skin_requests.clone(),
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
         camera_shots: camera_shots(&setup.camera_shots),
+        bird_flock: bird_flock(&rules.host().birds),
     })
 }
 
@@ -934,8 +958,8 @@ pub(super) fn prepare<T>(
     if !network && !preferences.direct_spawn {
         query.push_str("&spawnscreen=1");
     }
-    let mut battle = Battle::load_for_family(
-        &Loader::new(&tracked), selection.family, &selection.map, &query,
+    let mut battle = Battle::load_swbf2(
+        &Loader::new(&tracked), &selection.map, &query, &rules.host().asteroid_fills,
     ).map_err(error)?;
     // The pads' craft for the two teams' factions and roles (a ground map only: space craft fly
     // in the space battlefield).
@@ -1028,7 +1052,21 @@ pub(super) fn prepare<T>(
     mission.set("liveAudio".into(), live_audio_value(setup, &rules.host().match_flags));
     let max_fly_height = mission.get("maxFlyHeight").and_then(ContentValue::as_f64).unwrap_or(200.0);
     let mut display = mission.clone();
+    if !rules.host().asteroid_fills.is_empty() {
+        let bytes = serde_json::to_vec(&rules.host().asteroid_fills).map_err(|e| error(e.to_string()))?;
+        display.set("asteroidFills".into(), bfe_content::json::parse_bytes(&bytes).map_err(|e| error(e.to_string()))?);
+        if let Some(data) = &battle.swbf2 {
+            notes.extend(data.map_admission.asteroid_notes.iter().cloned());
+        }
+    }
+    if !rules.host().skin_requests.is_empty() {
+        let names = rules.host().skin_requests.iter().map(|name| ContentValue::str(name)).collect();
+        display.set("skinRequests".into(), ContentValue::Array(Rc::new(names)));
+    }
     display.set("cameraShots".into(), camera_shots(&setup.camera_shots));
+    if let Some(flock) = bird_flock(&rules.host().birds) {
+        display.set("birdFlock".into(), flock);
+    }
     let resolved = ContentValue::Object(Rc::new(mission));
     battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&resolved));
     if battle.unit != battle.policy.class_name {
@@ -1365,6 +1403,49 @@ mod tests {
         assert_eq!(team.classes[1].name, envoy);
         assert_eq!((team.unit_count, team.classes[0].target, team.classes[1].target), (0., 0., 0.));
         assert!(spawning.teams[2].classes.is_empty());
+    }
+
+    #[test]
+    fn bird_flock_requires_an_explicit_floor_and_a_populated_type() {
+        let mut setup = crate::battle::script::state::BirdSetup::default();
+        setup.types.push(Some(("bird".into(), 1.)));
+        assert!(bird_flock(&setup).is_none());
+        setup.min_height = Some(-28.);
+        let flock = bird_flock(&setup).unwrap();
+        assert_eq!(flock.get("minHeight").unwrap().as_f64(), Some(-28.));
+        setup.types[0] = None;
+        assert!(bird_flock(&setup).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the prepared 2005 Naboo library"]
+    fn prepared_bird_flock_matches_the_joined_scene_and_stays_out_of_conquest() {
+        use bfe_content::files::DirFiles;
+        let root = std::env::var_os("BFE_SWBF2_PREPARED").unwrap();
+        for mode in ["ctf", "con"] {
+            let files = DirFiles::from_resolved_root(&root, GameFamily::Swbf2);
+            let selection = MissionSelection {
+                family: GameFamily::Swbf2, map: "nab2".into(), era: "gcw".into(), mode: mode.into(), seed: 7,
+            };
+            let options = Options {
+                family: selection.family, map: selection.map.clone(), mode: selection.mode.clone(),
+                side: "all".into(), seed: 7, ..Default::default()
+            };
+            let mut world = World::new();
+            let (_, journal, _) = admit_developer_mission(
+                &mut world, &files, &options, &selection, MissionPreferences::default(),
+            ).unwrap();
+            let display: Value = serde_json::from_str(&journal.resources.mission_json).unwrap();
+            let joined = scene_setup(&files, &selection).unwrap();
+            let joined_json = bfe_content::js::json_stringify(joined.bird_flock.as_ref());
+            if mode == "ctf" {
+                assert_eq!(display["birdFlock"]["minHeight"].as_f64(), Some(-28.));
+                assert_eq!(display["birdFlock"]["types"][0]["name"], "bird");
+                assert_eq!(display["birdFlock"], serde_json::from_str::<Value>(&joined_json).unwrap());
+            } else {
+                assert!(display.get("birdFlock").is_none() && joined.bird_flock.is_none());
+            }
+        }
     }
 
     #[test]

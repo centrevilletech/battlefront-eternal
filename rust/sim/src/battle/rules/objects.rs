@@ -59,6 +59,7 @@ pub trait ObjectServices {
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn passage_barrier(&mut self, _name: &str, _enabled: bool) -> bool { false }
     fn planning_arcs(&mut self, _name: &str, _blocked: bool) -> bool { false }
+    fn flyer_path(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A world animation group's play, pause or rewind; false where the
     /// battle has no group of the name.
     fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> bool { false }

@@ -310,7 +310,7 @@ pub(crate) fn call(world: &mut World, stage: Stage, name: &str, call: &Call) -> 
         // it into veh_input's loan).
         "veh_pull" => { if !c.scratch.is_empty() { fill_f64(crate::vehicles::module::veh_input_in(w, (c.scratch.len() / 8) as u32), c); } S(crate::vehicles::module::veh_pull_in(w, u(c,0), a(c,1), u(c,2), u(c,3)) as f64) },
         "wire_baselines" => row(crate::wire::host::wire_baselines_in(w)),
-        "wire_bind_store" => { let capacity = w.wire.as_deref().and_then(|o| o.sources.get(u(c,1) as usize)).map(|s| s.capture.seat_capacity()); S(crate::wire::module::wire_bind_store_in(w, u(c,0) as usize, capacity) as f64) },
+        "wire_bind_store" => { let capacity = w.wire.as_deref().and_then(|o| o.sources.get(u(c,1) as usize)).map(|s| s.capture.seat_capacity()); S(crate::wire::module::wire_bind_store_in(w, u(c,0) as usize, capacity, u(c,2) as usize) as f64) },
         "wire_budget_create" => S(crate::wire::host::wire_budget_create_in(w, a(c,0), a(c,1), a(c,2)) as f64),
         "wire_budget_drop" => { crate::wire::host::wire_budget_drop_in(w, u(c,0) as usize); N },
         "wire_budget_get" => S(crate::wire::host::wire_budget_get_in(w, u(c,0) as usize, u(c,1)) as f64),
@@ -396,7 +396,7 @@ pub(crate) fn call(world: &mut World, stage: Stage, name: &str, call: &Call) -> 
         "wire_stagger_words" => S(crate::wire::stagger::wire_stagger_words(u(c,0)) as f64),
         "wire_store_source_configure" => S(crate::wire::store_source::wire_store_source_configure_in(w, u(c,0) as usize) as f64),
         "wire_store_source_create" => S(crate::wire::store_source::wire_store_source_create_in(w) as f64),
-        "wire_store_source_fields" => S(crate::wire::store_source::wire_store_source_fields_in(w, u(c,0) as usize, (u(c,1) as usize).min(4096)) as f64),
+        "wire_store_source_fields" => S(crate::wire::store_source::wire_store_source_fields_in(w, u(c,0) as usize, (u(c,1) as usize).min(4096), u(c,2) as usize) as f64),
         "wire_store_source_drop" => { crate::wire::store_source::wire_store_source_drop_in(w, u(c,0) as usize); N },
         "wire_store_source_probe" => row(crate::wire::store_source::wire_store_source_probe_in(w, u(c,0) as usize, u(c,1) as usize)),
         "wire_store_source_words" => S(crate::wire::store_source::wire_store_source_words() as f64),

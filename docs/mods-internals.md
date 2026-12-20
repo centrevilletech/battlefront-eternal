@@ -315,7 +315,11 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
-For Battlefront II, generation 21 rebuilds the stock maps, armies, first-person
+Battlefront II generation 22 adds script-requested meshes, flyer route groups
+and ordered skin requests. Prepare the game library first, then prepare its
+mods again so they can use the new files.
+
+Battlefront II generation 21 rebuilds the stock maps, armies, first-person
 models, shared interface and mission effects. The migration keeps completed
 audio enhancement, movie and reticle steps. Keep the original game available
 during preparation and rebuild installed mods against the refreshed library.
@@ -808,6 +812,16 @@ set. The client and server then skip the individual changes for that combination
 File queries during setup use the active game tree. The option flags belong to the
 selected configuration. Each prepared mission keeps its positive setup probes so the
 simulation can repeat those answers without reading the installation.
+
+When a mission calls a user script's `ChangeSkin(name)` helper in `ScriptInit`,
+the recorder lets the helper see soldier classes already requested from side
+archives, even before the mission adds them to teams. It saves the ordered
+requests in `skinRequests` alongside the resulting class rules. Nested helper
+calls and later option overrides contribute to those rules without adding
+mission requests. The local scene and joined clients use the recorded looks
+when the live setup makes the same requests in order. Disabling the helper
+script restores the looks from the remaining scripts. This handles setup
+only. A callback cannot change a soldier's appearance during play.
 
 Each rule says what Battlefront Eternal does with it. A look (`GeometryName`,
 `OverrideTexture`, `OverrideTexture2`, `SkeletonRootScale` of a soldier class) is drawn by the
