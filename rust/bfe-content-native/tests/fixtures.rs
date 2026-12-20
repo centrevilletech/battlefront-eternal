@@ -131,6 +131,22 @@ fn inspect_void_world_composes_layer_and_rigid_placement_without_a_roster() {
     }
 }
 #[test]
+fn swbf2_actor_index_error_names_the_relative_asset() {
+    let dir = Directory::new();
+    let mut library = Library::new(&dir.0, true, 4096, 0).unwrap();
+    let body = bfe_content::battle::BodyFiles {
+        def: bfe_content::json::parse(r#"{"parts":[{"vertexOffset":0,"vertexCount":1,
+            "indexOffset":0,"indexCount":3}]}"#).unwrap(),
+        buf: vec![0; 36].into(),
+        index_buf: [0u32, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>().into(),
+    };
+    let error = bfe_content_native::loader::actor_mesh(
+        "a/test", "sides/a/actors/test", &body, bfe_content_native::GameFamily::Swbf2, &|_| None, &mut library,
+    ).err().expect("out-of-range actor indices were admitted");
+    assert_eq!(error, "actor sides/a/actors/test: geometry index exceeds vertex storage (index 1 at element 2, vertex count 1)");
+}
+
+#[test]
 fn model_indices_rebase_once_and_malformed_extents_fail_before_upload() {
     let data = vertices(8, 6);
     let index = [3u32, 4, 5]
@@ -616,6 +632,12 @@ fn swbf2_admit_map_and_battle_compose_layers_materials_void_terrain_and_world_an
     assert_eq!(explicit_rig.get("bones").unwrap().as_array().unwrap().len(), 1);
     assert!(explicit_rig.get("box").is_some());
     assert!(explicit_rig.get("sphere").is_some());
+
+    // A mismatched prepared stream should identify its layer without the install path.
+    write("maps/arena/layers/obj/index.bin", &u32s(&[0, 3, 9]));
+    let error = loader.admit_map(GameFamily::Swbf2, "arena", Some("arena_m1"), &[])
+        .err().expect("out-of-range layer indices were admitted");
+    assert_eq!(error, "world maps/arena/layers/obj/index.bin mesh 0: geometry index exceeds vertex storage (index 3 at element 1, vertex count 3)");
 }
 
 /// Regression corpus verifying that odd-but-accepted 2004 records retain the

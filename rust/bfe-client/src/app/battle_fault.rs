@@ -20,6 +20,8 @@ pub enum Fault {
     /// The graphics driver refused a shader or a program. Every battle drawn with it fails the
     /// same way on this computer, whatever the game files hold.
     Graphics,
+    /// A mesh references vertices outside the prepared buffer that was loaded with it.
+    PreparedGeometry,
     /// Anything else: a file that could not be read, memory, a fault of the program.
     Other,
 }
@@ -33,10 +35,14 @@ pub fn fault(error: &str) -> Fault {
         || error.contains(": link: ");
     if graphics {
         Fault::Graphics
+    } else if error.contains("geometry index exceeds vertex storage") {
+        Fault::PreparedGeometry
     } else {
         Fault::Other
     }
 }
+
+const PREPARED_GEOMETRY: &str = "Some prepared files do not match. If you use mods, try Classic Only in Mods, then prepare your mods again. If Classic also fails, prepare the game again in Game Content. Details are in battle-errors.log.";
 
 const GRAPHICS: &str = "the graphics driver of this computer refused part of the game's drawing code. Your game files are fine: this is a fault in Battlefront Eternal. Please report it with the file battle-errors.log from the game's log folder. A newer graphics driver may also help.";
 
@@ -46,6 +52,7 @@ const GRAPHICS: &str = "the graphics driver of this computer refused part of the
 pub fn battle_message(fault: Fault, name: &str) -> String {
     match fault {
         Fault::Graphics => format!("{name} could not start: {GRAPHICS}"),
+        Fault::PreparedGeometry => format!("{name} could not start. {PREPARED_GEOMETRY}"),
         Fault::Other => format!(
             "{name} could not start. The reason is saved in battle-errors.log in the game's log folder. Try again, or choose another battle."
         ),
@@ -57,6 +64,7 @@ pub fn battle_message(fault: Fault, name: &str) -> String {
 pub fn join_message(fault: Fault, error: &str) -> String {
     match fault {
         Fault::Graphics => format!("The battle could not start: {GRAPHICS}"),
+        Fault::PreparedGeometry => format!("Could not join the battle. {PREPARED_GEOMETRY}"),
         Fault::Other => format!("Could not join the battle: {error}"),
     }
 }
@@ -66,6 +74,7 @@ pub fn join_message(fault: Fault, error: &str) -> String {
 pub fn stopped_message(fault: Fault) -> String {
     match fault {
         Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
+        Fault::PreparedGeometry => format!("The battle stopped. {PREPARED_GEOMETRY}"),
         Fault::Other => "The battle stopped because of a fault in Battlefront Eternal. The reason is saved in battle-errors.log in the game's log folder. Please report it with that file.".to_string(),
     }
 }
@@ -131,6 +140,17 @@ mod tests {
         assert!(graphics.starts_with("The battle stopped: the graphics driver") && !graphics.contains("0:193"), "{graphics}");
         let other = stopped_message(fault("index out of bounds: the len is 3 but the index is 7"));
         assert!(other.contains("battle-errors.log") && !other.contains("index out of bounds"), "{other}");
+    }
+
+    #[test]
+    fn mismatched_mesh_data_explains_how_to_recover_with_or_without_mods() {
+        let error = "world maps/geo1/index.bin mesh 1: geometry index exceeds vertex storage (index 3 at element 0, vertex count 3)";
+        let kind = fault(error);
+        assert_eq!(kind, Fault::PreparedGeometry);
+        for message in [battle_message(kind, "GEONOSIS"), join_message(kind, error), stopped_message(kind)] {
+            assert!(message.contains("Classic Only") && message.contains("Game Content"));
+            assert!(message.contains("battle-errors.log") && !message.contains("index.bin"));
+        }
     }
 
     #[test]

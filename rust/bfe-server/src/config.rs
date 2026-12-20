@@ -1595,9 +1595,16 @@ impl ServerConfig {
         check_content_held(&self.data, &self.mods_path(), &self.rotation, &self.ai, self.gate)
     }
 
-    /// The first of the rotation's mods that was updated and is not prepared again yet
-    /// (`prepared_stale`): a server does not start a battle with it.
+    /// A dedicated server must not silently host the stock game in place of the
+    /// configured mods. Check for an incompatible stack before rotation_mods
+    /// filters it out, then check for pending updates to individual mods.
     pub fn unprepared_update(&self) -> Option<bfe_content::mods::ModRecord> {
+        if names_swbf2(&self.rotation) {
+            let enabled = bfe_content::mods::enabled_records(&self.mods_path(), GameFamily::Swbf2, None);
+            if let Some(old) = enabled.into_iter().find(bfe_content::mods::ModRecord::needs_swbf2_refresh) {
+                return Some(old);
+            }
+        }
         self.rotation_mods().into_iter().find(|record| record.prepared_stale)
     }
 }
@@ -2701,6 +2708,14 @@ mod tests {
         assert_eq!(declared.iter().map(|info| info.id.as_str()).collect::<Vec<_>>(), ["side-pack"]);
         let refused = cfg.check().unwrap_err();
         assert!(refused.contains("'Invented tat-pack' was updated") && refused.contains("mods prepare tat-pack"), "{refused}");
+
+        install("tat-pack", json!({"installedAt": "2026-12-19", "replaces": side}));
+        assert!(cfg.rotation_mods().is_empty());
+        let refused = cfg.check().unwrap_err();
+        assert!(refused.contains("bfeserver mods prepare tat-pack"), "{refused}");
+        state.default.classic_only = true;
+        fs::write(mods.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(cfg.unprepared_update().is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

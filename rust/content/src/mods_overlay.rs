@@ -94,6 +94,8 @@ struct ResolvedLayerOptions {
 #[serde(rename_all = "camelCase")]
 struct OverlayReceipt {
     #[serde(default)]
+    swbf2_version: Option<u32>,
+    #[serde(default)]
     overlay_files: Option<Vec<String>>,
     #[serde(default)]
     complete: Option<bool>,
@@ -111,6 +113,9 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
     let dir = family_dir(root, record.game);
     let path = dir.join(MOD_RECEIPT);
     let managed = record.installed_at.is_some();
+    if record.needs_swbf2_refresh() {
+        return Err(format!("{} was prepared for a different version of the Battlefront II game data.", record.name));
+    }
     if !managed && !path.exists() {
         return Ok(());
     }
@@ -119,6 +124,13 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
     }
     let bytes = read_file(&path, MAX_MANIFEST_BYTES).map_err(|e| format!("Cannot read {} for {} ({e}).", path.display(), record.name))?;
     let receipt: OverlayReceipt = serde_json::from_slice(&bytes).map_err(|e| format!("Damaged {} for {} ({e}).", path.display(), record.name))?;
+    if record.game == GameFamily::Swbf2
+        && receipt.swbf2_version.is_some_and(|version| {
+            version != crate::mods::swbf2_prepared_generation() || Some(version) != record.prepared_generation
+        })
+    {
+        return Err(format!("The prepared Battlefront II files for {} need updating.", record.name));
+    }
     if receipt.complete == Some(false)
         || (managed && (receipt.complete != Some(true) || receipt.family.is_none()))
         || receipt.family.as_deref().is_some_and(|game| game != record.game.as_str())
@@ -560,6 +572,26 @@ fn build_ready(
     key: &str,
     instance: &str,
 ) -> Result<(), String> {
+    // Older libraries can still play on their own. A current mod cannot safely
+    // borrow their buffers. The base receipt stamp is part of the cache key.
+    if family == GameFamily::Swbf2 && layers.iter().any(|layer| layer.record.installed_at.is_some()) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BaseReceipt {
+            swbf2_version: Option<u32>,
+            complete: Option<bool>,
+        }
+        let path = base_family.join(crate::layout::SWBF2_PREPARE_STATE_FILE);
+        if path.try_exists().map_err(|error| error.to_string())? {
+            let bytes = read_file(&path, MAX_MANIFEST_BYTES).map_err(|error| error.to_string())?;
+            let receipt: BaseReceipt = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            if receipt.swbf2_version.is_some_and(|v| v != crate::mods::swbf2_prepared_generation())
+                || receipt.complete == Some(false)
+            {
+                return Err("Prepare the Battlefront II game data with this version before playing with mods.".into());
+            }
+        }
+    }
     // A prune may take the emptied cache folder away meanwhile: it is made again.
     let mut made = fs::create_dir_all(work);
     for _ in 0..2 {
@@ -1977,7 +2009,7 @@ fn cache_key(
         }
     }
     format!(
-        "v7|family={}|map={}|base={}|stamp={}|layers={}",
+        "v8|family={}|map={}|base={}|stamp={}|layers={}",
         family.as_str(),
         map,
         base_canon.display(),

@@ -182,6 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn bad_rig_indices_identify_the_authored_part_without_private_paths() {
+        let mut doc = serde_json::json!({"parts":[
+            {"vertexCount":0,"indexCount":0},
+            {"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}
+        ]});
+        let index: Vec<_> = [0_u32, 1, 5].into_iter().flat_map(u32::to_le_bytes).collect();
+        for (name, label) in [("test_cockpit", "test_cockpit"), (r"C:\user\file", "<unknown>")] {
+            doc["model"] = name.into();
+            let error = parse_parts(&doc, &[0; 96], &index, &HashMap::new(), &[])
+                .err().expect("out-of-range rig indices were admitted");
+            assert_eq!(error, format!("first-person rig {label} part 1: geometry index exceeds vertex storage (index 5 at element 2, vertex count 3)"));
+        }
+    }
+
+    #[test]
     fn turret_uses_its_control_view_and_a_walker_uses_its_body() {
         let unit = bfe_content::json::parse(r#"{"base":"armedbuilding","vehicleSections":[
             {"name":"BODY","properties":[]},{"name":"TURRET1","properties":[["FirstPerson","F/s;scope"]]}]}"#).unwrap();

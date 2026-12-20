@@ -4,10 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II supports more of HarrisonFog's November Remaster and Umbara. After the game data refreshes, open Mods → Installed and prepare the Remaster again.
-New: See reflections on armor and ships, animated displays, more cockpit views and explosions in the skies over Geonosis.
-New: Choose original voices with remastered sound effects. Translated prompts keep your key bindings.
-Fixed: Walker cameras keep turning. You can deploy at AT-ATs and AT-TEs. Bots use the stairs out of Hoth’s CP2 bunker. Thanks to Sheogorath for all three reports and the videos.
-Fixed: Riflemen keep running when they fire or reload. Soldiers wear the right packs, skirts and capes for their selected skins.
-Fixed: The green strip on Geonosis is gone. Ground textures meet correctly across the repaired terrain patches on Umbara.
-Fixed: The Space Coruscant campaign and Assault missions now load their own maps. Deploying on Kamino starts the campaign objectives.
+New: Battlefront II tells you which mods need an update and plays in Classic mode until you prepare them again or turn them off. Your settings and load order are saved.
+New: Open Mods → Installed and choose Prepare Again for each mod marked Out of Date. You can use the files you already installed.
+Fixed: Older mod files could stop Battlefront II maps from loading after an update. Thanks to Sheogorath for reporting the problem on Geonosis, Hoth and Kashyyyk and sending the log.

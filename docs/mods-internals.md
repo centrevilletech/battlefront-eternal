@@ -322,6 +322,17 @@ during preparation and rebuild installed mods against the refreshed library.
 A server and its players need matching gameplay data, including the selected
 mission's navigation graph and changes to bot behavior.
 
+A Battlefront II mod can keep a map description while borrowing the game's
+vertex and index files. These files must come from the same preparation
+generation. If an enabled mod was prepared for another generation, the client
+names it at the main menu and plays Battlefront II in Classic mode. In
+**Mods > Installed**, choose **Prepare Again** for each mod marked **Out of
+Date**, or turn those mods off. Once all enabled mods are compatible, the
+saved load order and options take effect again. This leaves the Classic only
+switch and Battlefront (2004) alone. A dedicated server with Battlefront II
+in its rotation asks the operator to run `bfeserver mods prepare <id>`
+before hosting. Joining a modded server still requires compatible files.
+
 A 2004 add-on map is prepared the same way by `tools/zero_mod1.py` (the same
 `prepare.py --mod`, with the 2004 game's profile and its prepared library as
 `BFE_BASE_CONTENT`). The run sees the game and the mod's add-ons only: add-ons

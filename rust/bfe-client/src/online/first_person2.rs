@@ -15,7 +15,7 @@ use super::{checkpoint::Arsenal, receiver::Receiver};
 use crate::render_bridge::Bridge;
 use bfe_content::{battle::SideFiles, Value as Source};
 use bfe_content_native::{
-    geometry::Geometry,
+    geometry::{asset_label, Geometry},
     loader::{authored_json, material_swbf2, Blend, Material, MaterialKind},
     BattleContent,
 };
@@ -581,13 +581,16 @@ fn parse_parts(
         ));
     }
     let mut parts = Vec::with_capacity(parts_arr.len());
-    for pval in parts_arr {
+    for (part, pval) in parts_arr.iter().enumerate() {
         let vc = parse_usize_bound(&pval["vertexCount"], MAX_VERTICES_PER_PART, "part vertexCount")?;
         let ic = parse_usize_bound(&pval["indexCount"], MAX_INDICES_PER_PART, "part indexCount")?;
         if vc == 0 || ic == 0 {
             continue;
         }
-        let mut geometry = Geometry::model(pval, verts, indices)?;
+        let mut geometry = Geometry::model(pval, verts, indices).map_err(|e| {
+            let model = asset_label(rig_doc["model"].as_str().unwrap_or_default());
+            format!("first-person rig {model} part {part}: {e}")
+        })?;
         if geometry.buffers[0].chunks_exact(4).any(|b| !f32::from_le_bytes(b.try_into().unwrap()).is_finite()) {
             return Err("first-person: non-finite rig vertex".into());
         }
@@ -835,7 +838,7 @@ fn load_weapon_parts(
         return Err(format!("first-person: too many parts in weapon {model_name}"));
     }
     let mut out = Vec::with_capacity(records.len());
-    for source in records {
+    for (part, source) in records.iter().enumerate() {
         let mut rec = authored_json(source);
         for key in ["vertexOffset", "vertexCount", "indexOffset", "indexCount"] {
             let n = rec[key]
@@ -851,7 +854,7 @@ fn load_weapon_parts(
         }
         budget.spend(vc * 32 + ic * 4)?;
         let geometry = Geometry::model(&rec, &owner_side.weapon_buf, &owner_side.weapon_index_buf)
-            .map_err(|e| format!("first-person weapon {model_name}: {e}"))?;
+            .map_err(|e| format!("first-person weapon {} part {part}: {e}", asset_label(model_name)))?;
         let missing = rec["material"]["missingTexture"].as_str().unwrap_or("");
         let diffuse = resolve_weapon_texture(
             owner_side,

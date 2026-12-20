@@ -11,6 +11,19 @@ pub(crate) use world_files::WorldFiles;
 
 pub const MODEL_STRIDE: usize = 8;
 pub const ACTOR_STRIDE: usize = 9;
+
+/// Show only short content-relative identifiers in geometry diagnostics.
+pub fn asset_label(path: &str) -> &str {
+    if path.len() <= 240 && path.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+    }) {
+        path
+    } else {
+        "<unknown>"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar {
     Float,
@@ -216,8 +229,11 @@ impl Geometry {
         Ok(geometry)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.indices.iter().any(|&i| i as usize >= self.vertices) {
-            return Err("geometry index exceeds vertex storage".into());
+        if let Some(element) = self.indices.iter().position(|&i| i as usize >= self.vertices) {
+            return Err(format!(
+                "geometry index exceeds vertex storage (index {} at element {element}, vertex count {})",
+                self.indices[element], self.vertices
+            ));
         }
         for a in &self.attributes {
             let buffer = self
