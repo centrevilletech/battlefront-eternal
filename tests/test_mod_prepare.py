@@ -47,6 +47,24 @@ def export_script_products(tool, *args, env):
     return Ran(True, [])
 
 
+class BaseLibrary(unittest.TestCase):
+    def test_mod_preparation_requires_the_current_complete_game_data_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, output = root / "base", root / "mod"
+            receipt = base / ".prepare-swbf2.json"
+            current = zero_mod2.PREPARED_VERSION
+            with mock.patch.dict(os.environ, {"BFE_BASE_CONTENT": str(base)}), mock.patch.object(zero_mod2, "PUBLIC", output):
+                for bad in (b"{", b"{}", b"[]", json.dumps({"swbf2Version": current - 1, "complete": True}).encode(),
+                            json.dumps({"swbf2Version": current, "complete": False}).encode()):
+                    touch(receipt, bad)
+                    with self.assertRaisesRegex(ValueError, "Prepare the Battlefront II game data"):
+                        zero_mod2.prepare_mod(None)
+                    self.assertFalse(output.exists())
+                touch(receipt, json.dumps({"swbf2Version": current, "complete": True}).encode())
+                zero_mod2.check_base_version(base)
+
+
 class ModAddOns(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

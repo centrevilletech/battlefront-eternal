@@ -90,6 +90,20 @@ def base_library():
     return Path(raw)
 
 
+def check_base_version(base):
+    """A sparse mod must be prepared against the library that will supply its omitted files."""
+    receipt = base / ".prepare-swbf2.json"
+    if not receipt.exists():
+        return  # A loose folder, without a managed library record.
+    problem = "Prepare the Battlefront II game data with this version before preparing mods."
+    try:
+        data = json.loads(receipt.read_bytes())
+    except (OSError, ValueError) as error:
+        raise ValueError(problem) from error
+    if not isinstance(data, dict) or data.get("swbf2Version") != PREPARED_VERSION or data.get("complete") is not True:
+        raise ValueError(problem)
+
+
 def library_units(base, side):
     """The classes the library's prepared army holds (lower case); empty when it has none."""
     try:
@@ -796,6 +810,7 @@ def prepare_mod(args):
     from zero_load2 import write_loading_screen
 
     base = base_library()
+    check_base_version(base)
     if PUBLIC.resolve() == base.resolve() or PUBLIC.resolve() in base.resolve().parents:
         raise ValueError("A mod needs its own output folder outside the game library.")
     PUBLIC.mkdir(parents=True, exist_ok=True)

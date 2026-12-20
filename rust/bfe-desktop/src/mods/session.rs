@@ -102,6 +102,13 @@ pub(crate) fn plan_for_battle(
 ) -> SessionModPlan {
     let mission = battle_query.and_then(bfe_content::mods::query_mission_id);
     let map = battle_query.map(|q| bfe_content::mission::Query::parse(q).get("map").to_string()).unwrap_or_default();
+    // Keep optional local overlays in sync with the single-player Classic fallback.
+    // Required server mods still need their own compatible copy.
+    let enabled = if records.iter().any(|r| r.game == family && r.needs_swbf2_refresh() && enabled.contains(&r.id)) {
+        &[][..]
+    } else {
+        enabled
+    };
     let mut out = SessionModPlan::default();
     let server_mods: Vec<&ServerModInfo> = server_mods.iter().filter(|m| m.is_for(family)).collect();
     // The player's copy of each server mod: the same files, under the server's id or another.
@@ -242,6 +249,31 @@ mod tests {
         assert_eq!(strict.auto_disabled_names, ["Invented mine", "Invented voices"], "no client mods at all on this server");
         let classic = super::plan(&mods, &records, &[], &catalogue, GameFamily::Swbf1, &[], true);
         assert_eq!(classic, SessionModPlan::default(), "an unmodded server and no enabled mods: nothing");
+        let _ = fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn an_old_battlefront_ii_mod_pauses_client_overlays_without_satisfying_a_server_requirement() {
+        let mods = std::env::temp_dir().join(format!("bfe-session-classic-{}", crate::archive::random_hex_suffix()));
+        let generation = bfe_content::mods::swbf2_prepared_generation();
+        let hash = "a".repeat(64);
+        let mut old = record("old", "swbf2", &["map"], &hash, generation - 1);
+        old.installed_at = Some("2026-12-19".into());
+        let voices = record("voices", "swbf2", &["sound"], &"b".repeat(64), generation);
+        let ready = voices.prepared_dir(&mods, generation);
+        fs::create_dir_all(&ready).unwrap();
+        let records = [old, voices];
+        let catalogue: Catalogue = serde_json::from_value(json!({"mods": []})).unwrap();
+        let enabled = vec!["voices".into(), "old".into()];
+        let family = GameFamily::Swbf2;
+        let local = |ids: &[String]| plan(&mods, &records, ids, &catalogue, family, &[], true);
+        assert_eq!(local(&enabled), SessionModPlan::default());
+        assert_eq!(local(&enabled[..1]).active_overlays, [ready]);
+        let mut required = server("old", &hash, 1000.);
+        required.game = Some(family);
+        let remote = plan(&mods, &records, &enabled, &catalogue, family, &[required], true);
+        assert_eq!(remote.missing.len(), 1);
+        assert!(remote.active_overlays.is_empty());
         let _ = fs::remove_dir_all(&mods);
     }
 

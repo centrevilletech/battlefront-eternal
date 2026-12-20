@@ -2,7 +2,7 @@
 //! once; every frame copies into the existing renderer's bounded banks.
 use crate::render_bridge::Bridge;
 use bfe_content_native::{
-    geometry::{Attribute, Geometry, Scalar},
+    geometry::{asset_label, Attribute, Geometry, Scalar},
     loader::Blend,
     BattleContent,
 };
@@ -681,7 +681,9 @@ pub fn props_swbf2(
             if let Some(light) = colours.map(|c| &c.light).filter(|s| !s.is_empty()) {
                 attribute("bakedLight", Scalar::Float, false, light.clone());
             }
-            let g = geometry.register(&mut bridge.r, &key)?;
+            let g = geometry.register(&mut bridge.r, &key).map_err(|e| {
+                format!("placed model {} part {}: {e}", asset_label(&part.model), part.source)
+            })?;
             if !bake {
                 bridge.actors.admit(g, &geometry, material.into());
             }

@@ -4,7 +4,7 @@
 //! placed props, lights, regions, paths, spawns, command posts, world
 //! animations, and collision BVHs without requiring a side/unit roster.
 use crate::{
-    geometry::Geometry,
+    geometry::{asset_label, Geometry},
     loader::{
         append_pack_swbf2, authored_json, build_collision_bvhs, far_terrain, image,
         material, material_swbf2_extended, table, truth, CheckedFiles, Loader, MaterialKind, Mesh,
@@ -61,9 +61,10 @@ pub(crate) fn build_world_meshes(
             .geom_path
             .rsplit_once('/')
             .map_or("", |(dir, _)| dir);
-        for authored in &source.meshes {
+        for (part, authored) in source.meshes.iter().enumerate() {
             let record = crate::placed::json_integers(authored_json(authored));
-            let geometry = Geometry::world(&record, &vertices, &indices)?;
+            let geometry = Geometry::world(&record, &vertices, &indices)
+                .map_err(|e| format!("world {} mesh {part}: {e}", asset_label(&source.index_path)))?;
             let texture = image(textures, map_table, record["texture"].as_str())?;
             let bump_name = if admission.family == GameFamily::Swbf2 {
                 record["bump"]

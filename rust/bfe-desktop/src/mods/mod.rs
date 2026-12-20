@@ -566,7 +566,9 @@ impl ModContext {
         let prep_dir = record.prepared_dir(&self.mods_dir, generation);
         // An earlier install's prepared files still play, but this install is not prepared.
         let mut prepared_ready = record.prepared_generation == Some(generation) && prep_dir.is_dir() && !record.prepared_stale;
-        if let Some(active) = record.prepared_generation {
+        // An incompatible generation has its own OUT OF DATE status. Avoid
+        // reporting the same thing as an additional failed preparation.
+        if let Some(active) = record.prepared_generation.filter(|_| !record.needs_swbf2_refresh()) {
             let root = record.prepared_dir(&self.mods_dir, active);
             let check = if root.is_dir() {
                 validate_prepared(&record.clone().as_prepared(), &root)
@@ -1415,6 +1417,8 @@ impl ModContext {
                 return Err(reported_error().unwrap_or_else(|| "The preparation record is incomplete.".into()));
             }
             options::apply_prepared_options(&mut candidate.options, &output)?;
+            // Validate the new preparation, even if the previous install is still on disk.
+            candidate.prepared_generation = Some(generation);
             validate_prepared(&candidate, &work)
         });
         if let Err(err) = outcome {
@@ -4254,7 +4258,9 @@ echo '@@{"event":"finished"}'
         assert!(prepare().is_err());
         let kept = read_mod_record(&dir).unwrap();
         assert_eq!(kept.data_roots, [sides]);
-        assert_eq!(kept.active_prepared_dir(&ctx.mods_dir), Some(dir.join("prepared/20")));
+        assert!(previous.join(".prepare-mod.json").is_file(), "the previous files are kept for recovery");
+        assert_eq!(kept.prepared_generation, Some(20));
+        assert!(kept.active_prepared_dir(&ctx.mods_dir).is_none(), "old layouts cannot overlay the updated game");
         let inputs = dir.join(format!("prepared/{generation}.work/.replaces.json"));
         let resolved: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(inputs).unwrap()).unwrap();
         assert_eq!(resolved[shared], source.join(space).join(shared));

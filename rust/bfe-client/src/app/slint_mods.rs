@@ -331,6 +331,8 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
             let game_ready = mgr.prepared[usize::from(r.game == GameFamily::Swbf2)];
             let (status, warn) = if !game_ready {
                 ("GAME NOT PREPARED", true)
+            } else if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
+                ("OUT OF DATE", true)
             } else if r.problems.iter().any(|p| is_failure(p)) {
                 ("PROBLEM", true)
             } else if needs_prep {
@@ -711,7 +713,9 @@ fn sync_detail(
         for p in failures {
             list.push(warn("PROBLEM", p.clone()));
         }
-        if m.needs_prepare() && m.release_conflict().is_none() {
+        if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
+            list.push(warn("OUT OF DATE", "Choose PREPARE AGAIN to update this mod. Battlefront II plays in Classic mode while any enabled mod is out of date.".into()));
+        } else if m.needs_prepare() && m.release_conflict().is_none() {
             let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."
             } else {
@@ -741,7 +745,15 @@ fn sync_detail(
         if !notes.is_empty() {
             list.push(fact("NOTES", notes.iter().map(|n| format!("\u{2022} {n}")).collect::<Vec<_>>().join("\n")));
         }
-        let (badge, kind) = if m.enabled && !mgr.classic_only { ("ON", 1) } else if mgr.classic_only { ("CLASSIC ONLY", 0) } else { ("OFF", 0) };
+        let (badge, kind) = if mgr.classic_only {
+            ("CLASSIC ONLY", 0)
+        } else if !m.enabled {
+            ("OFF", 0)
+        } else if r.game == GameFamily::Swbf2 && mgr.installed.iter().any(|row| row.enabled && row.record.needs_swbf2_refresh()) {
+            ("PAUSED", 0)
+        } else {
+            ("ON", 1)
+        };
         // A mod bringing no picture of its own shows its featured card's.
         let picture = m.picture_path.clone().or_else(|| {
             cards.iter().find(|(e, _)| e.id == r.id && e.game == r.game).and_then(|(_, pic)| pic.clone())

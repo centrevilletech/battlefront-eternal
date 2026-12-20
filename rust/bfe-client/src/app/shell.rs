@@ -691,6 +691,37 @@ enum LoadingTexture {
     Native(u32),
 }
 
+/// Queue the warning behind the updater or any other open dialog. Returning
+/// from Mods without changing anything should not prompt the player again.
+#[derive(Default)]
+struct ModRefreshNotice {
+    affected: Vec<String>,
+    pending: Option<String>,
+}
+
+impl ModRefreshNotice {
+    fn update(&mut self, affected: Vec<String>) {
+        if affected == self.affected {
+            return;
+        }
+        self.affected = affected;
+        self.pending = self.affected.first().map(|first| {
+            // Mod names are supplied by the package. Keep the notice short enough for a small window.
+            let mut name = first.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some((end, _)) = name.char_indices().nth(44) {
+                name.truncate(end);
+                name.push_str("...");
+            }
+            let what = match self.affected.len() {
+                1 => name,
+                2 => format!("{name} and one other mod"),
+                n => format!("{name} and {} other mods", n - 1),
+            };
+            format!("Battlefront II will play in Classic mode until you prepare or turn off {what}. In MODS > INSTALLED, choose PREPARE AGAIN for each mod marked OUT OF DATE. Your settings are saved.")
+        });
+    }
+}
+
 pub struct ShellHost {
     /// The shared wgpu device and canvas when the window uses the native renderer.
     pub(super) native_menu: Option<std::rc::Rc<crate::graphics::Context>>,
@@ -701,6 +732,7 @@ pub struct ShellHost {
     /// Installed mods at a glance (how many, Classic only), read when content loads and when
     /// the manager closes, so no screen reads the disk per frame.
     pub(super) mod_status: (usize, bool),
+    mod_refresh: ModRefreshNotice,
     /// The map a battle is loading, for its mod's credit on the loading screen.
     pub(super) loading_map: Option<String>,
     /// Said once per server on its loading screen: the player's mods turned off for the session.
@@ -982,6 +1014,7 @@ impl ShellHost {
             replay_browser: None,
             mods: None,
             mod_status: (0, false),
+            mod_refresh: ModRefreshNotice::default(),
             loading_map: None,
             session_note: None,
             sit_out: None,
@@ -2610,9 +2643,13 @@ impl ShellHost {
     /// How many mods are installed, whether Classic only is on, and the credits line of each.
     pub(super) fn read_mod_status(&mut self, mods_dir: &Path, profile: Option<&str>) {
         let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
-        let classic = !records.is_empty()
-            && bfe_desktop::mods::read_mod_state(mods_dir).is_ok_and(|s| s.for_profile(profile).classic_only);
-        self.mod_status = (records.len(), classic);
+        let state = bfe_desktop::mods::read_mod_state(mods_dir).unwrap_or_default();
+        let active = state.for_profile(profile);
+        self.mod_status = (records.len(), !records.is_empty() && active.classic_only);
+        self.mod_refresh.update(records.iter()
+            .filter(|r| !active.classic_only && r.needs_swbf2_refresh() && active.enabled.contains(&r.id))
+            .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
+            .collect());
         self.app.mod_credits = records
             .iter()
             .map(|r| {
@@ -2620,6 +2657,16 @@ impl ShellHost {
                 if by.is_empty() { r.name.clone() } else { format!("{}, {by}", r.name) }
             })
             .collect();
+    }
+
+    pub(super) fn show_mod_refresh_notice(&mut self) {
+        if self.app.popup.is_none() && !self.app.profile.editing && !self.is_interface_options_active()
+            && matches!(self.app.current_screen(), ScreenId::Main | ScreenId::InstantAction)
+        {
+            if let Some(message) = self.mod_refresh.pending.take() {
+                self.app.popup = Some(PopupState::Notice { message });
+            }
+        }
     }
 
     /// "<mod> by <authors>" while a mod's map loads; nothing for the game's own maps.
@@ -3884,6 +3931,22 @@ fn loading_planet_name(map: &ShellMap, strings: &BTreeMap<String, String>) -> St
 mod loading_overlay_tests {
     use super::*;
     use bfe_shell::data::MapLoad;
+
+    #[test]
+    fn mod_refresh_notice_names_the_mod_once_and_clears_when_the_player_fixes_it() {
+        let mut notice = ModRefreshNotice::default();
+        let mods = vec!["Example\nPatch".to_owned(), "Example Map".to_owned()];
+        notice.update(mods.clone());
+        let message = notice.pending.take().unwrap();
+        assert!(message.contains("Example Patch and one other mod"));
+        assert!(message.contains("Classic mode") && message.contains("PREPARE AGAIN"));
+        notice.update(mods);
+        assert!(notice.pending.is_none());
+        notice.update(vec!["雪".repeat(500)]);
+        assert!(notice.pending.as_ref().unwrap().chars().count() < 250);
+        notice.update(vec![]);
+        assert!(notice.pending.is_none());
+    }
 
     fn shell_map(id: &str, name: &str, mod_id: Option<&str>, planet: Option<&str>) -> ShellMap {
         ShellMap {

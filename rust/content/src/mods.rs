@@ -21,6 +21,20 @@ pub use crate::mods_overlay::{prune_overlay_cache, COMPOSED_OPTIONS_FILE};
 use crate::mods_overlay::{compose_root_held, fnv1a_32, OverlayLayer};
 pub use crate::mods_overlay::{hold_overlay, mod_footprint, HeldRoot, MeasureOverlays, ModFootprint, OverlayHold};
 
+/// The release's 2005 tools and runtime must agree about the layout of packed assets.
+pub fn swbf2_prepared_generation() -> u32 {
+    #[derive(Deserialize)]
+    struct Versions {
+        swbf2: u32,
+    }
+    static VERSION: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        serde_json::from_str::<Versions>(crate::prepare::CHECKOUT_CONTENT_VERSION_JSON)
+            .expect("embedded 2005 content generation")
+            .swbf2
+    })
+}
+
 /// Schema version of `bfe-mod.json`.
 pub const MOD_RECORD_SCHEMA: u32 = 1;
 
@@ -544,6 +558,15 @@ impl ModRecord {
             .join(generation.to_string())
     }
 
+    /// Installed 2005 mods are deltas against the game data they were prepared with.
+    /// An older map manifest can address the wrong vertices in the refreshed index file.
+    /// A pending update to the mod itself can still use its last *compatible* preparation.
+    pub fn needs_swbf2_refresh(&self) -> bool {
+        self.game == GameFamily::Swbf2
+            && self.installed_at.is_some()
+            && self.prepared_generation.is_some_and(|generation| generation != swbf2_prepared_generation())
+    }
+
     /// Directory holding this mod's currently recorded prepared generation, if any.
     pub fn active_prepared_dir(&self, mods_dir: &Path) -> Option<PathBuf> {
         let gen = self.prepared_generation?;
@@ -905,11 +928,8 @@ pub fn prepared_dirs_for_ids(
     Ok(dirs)
 }
 
-/// The enabled mods of `family` that are prepared, in load order (later wins), each as its
-/// prepared files play ([`ModRecord::as_prepared`]), for
-/// `profile`; none while "Classic only" is on or no mod is installed (nothing is read
-/// but the absence of `mods/state.json`).
-pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<ModRecord> {
+/// The enabled mods as installed, before testing whether they can play together.
+pub fn enabled_records(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<ModRecord> {
     if !mods_dir.join(MOD_STATE_FILE).is_file() {
         return Vec::new();
     }
@@ -924,8 +944,24 @@ pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&st
         .enabled
         .iter()
         .filter(|id| validate_mod_id(id).is_ok())
-        .filter_map(|id| read_mod_record(&mods_dir.join(id)).ok().map(ModRecord::as_prepared))
-        .filter(|record| record.game == family && record.active_prepared_dir(mods_dir).is_some())
+        .filter_map(|id| read_mod_record(&mods_dir.join(id)).ok())
+        .filter(|record| record.game == family)
+        .collect()
+}
+
+/// The enabled mods of this game in load order. Keep an incompatible 2005 stack
+/// together and out of both the menus and the battle until it can be used as a whole.
+/// Skipping only a patch could leave its dependent maps or options half enabled.
+/// This does not change the saved Classic only switch, load order or mod choices.
+pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<ModRecord> {
+    let records = enabled_records(mods_dir, family, profile);
+    if records.iter().any(ModRecord::needs_swbf2_refresh) {
+        return Vec::new();
+    }
+    records
+        .into_iter()
+        .map(ModRecord::as_prepared)
+        .filter(|record| record.active_prepared_dir(mods_dir).is_some())
         .collect()
 }
 
@@ -977,7 +1013,9 @@ impl<'a> ServerMod<'a> {
 /// prepared again ([`ModRecord::prepared_stale`]) is none: its prepared files are an earlier
 /// install's, not the ones its hashes describe.
 pub fn server_copy<'r>(records: &'r [ModRecord], family: GameFamily, server: &ServerMod<'_>) -> Option<&'r ModRecord> {
-    let same = |record: &&ModRecord| record.game == family && !record.prepared_stale && server.same_files(record);
+    let same = |record: &&ModRecord| {
+        record.game == family && !record.prepared_stale && !record.needs_swbf2_refresh() && server.same_files(record)
+    };
     records.iter().filter(same).find(|record| record.id == server.id).or_else(|| records.iter().find(same))
 }
 
@@ -1822,10 +1860,10 @@ mod tests {
 
     /// Installs `record` with its prepared files as they are: a replacement mod's own files only.
     fn add_delta_mod(mods_dir: &Path, record: &ModRecord, own: &[(&str, &str)]) -> PathBuf {
-        let dir = mods_dir.join(&record.id).join("prepared/14/swbf2/.content");
-        put(&dir, own);
+        let prepared = record.prepared_dir(mods_dir, record.prepared_generation.unwrap());
+        put(&family(prepared.clone()), own);
         fs::write(mods_dir.join(&record.id).join(MOD_RECORD_FILE), serde_json::to_vec(record).unwrap()).unwrap();
-        mods_dir.join(&record.id).join("prepared/14")
+        prepared
     }
 
     /// Installs `record` with a prepared root of its own, as the desktop prepares a mod that adds maps
@@ -2072,6 +2110,82 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_update_map_delta_never_reads_the_new_index_buffer() {
+        let root = temp_dir("map-generation");
+        let mods = root.join("mods");
+        let library = root.join("library");
+        let base = family(library.clone());
+        invented_library(&base);
+        let map = "maps/qq1/map.json";
+        let index = "maps/qq1/index.bin";
+        put(&base, &[(map, r#"{"meshes":[{"vertexCount":6}]}"#), (index, "new indices")]);
+        let game = GameFamily::Swbf2;
+        let generation = swbf2_prepared_generation();
+        let mut layer = invented_record("update", game, vec![ModKind::Map]);
+        layer.installed_at = Some("2026-12-19".into());
+        layer.replaces.push(ModReplacement { kind: ModKind::Other, target: "mission.lvl".into() });
+        layer.prepared_generation = Some(generation - 1);
+        let receipt = |v| serde_json::json!({
+            "family":"swbf2", "complete":true, "swbf2Version":v, "overlayFiles":[map]
+        }).to_string();
+        let previous = add_delta_mod(&mods, &layer, &[
+            (map, r#"{"meshes":[{"vertexCount":3}]}"#),
+            (".prepare-mod.json", &receipt(generation - 1)),
+        ]);
+        let mut now = invented_record("compatible", game, vec![ModKind::Side]);
+        now.installed_at = layer.installed_at.clone();
+        now.prepared_hash = Some("b".repeat(64));
+        now.prepared_generation = Some(generation);
+        now.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
+        add_delta_mod(&mods, &now, &[
+            ("sides/aaa/marker.bin", "custom"),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf2","overlayFiles":["sides/aaa/marker.bin"]}"#),
+        ]);
+        enable(&mods, &["compatible", "update"], &[("update", "sound", "off")]);
+        let mut state = read_mod_state(&mods).unwrap();
+        state.for_profile_mut(Some("solo")).enabled.pop();
+        fs::write(mods.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+        let battle = || battle_content_root(&mods, &library, game, "qq1", None);
+        assert_eq!(battle(), library);
+        assert_eq!(shell_content_root(&mods, &library, game, None), library);
+        assert!(enabled_prepared(&mods, game, None).is_empty());
+        assert!(layer.active_prepared_dir(&mods).is_none());
+        let remote = ServerMod::new(&layer.id, layer.declared_hash().unwrap());
+        assert!(held_server_mod(&mods, game, &remote).is_none());
+        // A compatible copy of the same files under another ID is still usable.
+        let mut same = now.clone();
+        same.prepared_hash = layer.prepared_hash.clone();
+        let copies = [layer.clone(), same];
+        assert_eq!(server_copy(&copies, game, &remote).unwrap().id, "compatible");
+        let solo = battle_content_root(&mods, &library, game, "qq1", Some("solo"));
+        assert_eq!(text_of(&family(solo), "sides/aaa/marker.bin"), "custom");
+        assert_eq!(read_mod_state(&mods).unwrap(), state);
+        assert!(family(previous).join(map).is_file());
+
+        // Merely renaming a folder does not make the old receipt current.
+        layer.prepared_generation = Some(generation);
+        let prepared = add_delta_mod(&mods, &layer, &[
+            (map, r#"{"meshes":[{"vertexCount":6}],"world":"updated"}"#),
+            (".prepare-mod.json", &receipt(generation - 1)),
+        ]);
+        assert!(layer.active_prepared_dir(&mods).is_none());
+        fs::write(family(prepared).join(".prepare-mod.json"), receipt(generation)).unwrap();
+        let played = family(battle());
+        assert_eq!(json(&played.join(map))["world"], "updated");
+        assert_eq!(text_of(&played, index), "new indices");
+        assert_eq!(text_of(&played, "sides/aaa/marker.bin"), "custom");
+        assert_eq!(read_mod_state(&mods).unwrap(), state);
+        assert_eq!(enabled_prepared(&mods, game, None).len(), 2);
+
+        // A portable library from the previous release still works on its own.
+        fs::write(base.join(crate::layout::SWBF2_PREPARE_STATE_FILE),
+            serde_json::json!({"swbf2Version":generation - 1,"complete":true}).to_string()).unwrap();
+        assert_eq!(battle(), library);
+        assert_eq!(read_mod_state(&mods).unwrap(), state);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_missing_promised_file_rejects_the_whole_layer_even_when_cached() {
         let root = temp_dir("missing-overlay");
         let mods = root.join("mods");
@@ -2083,6 +2197,7 @@ mod tests {
         put(&base, &[(actor, "stock"), (other, "old")]);
         let mut record = invented_record("missing", GameFamily::Swbf2, vec![ModKind::Side]);
         record.installed_at = Some("2026-01-01".into());
+        record.prepared_generation = Some(swbf2_prepared_generation());
         record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
         let prepared = add_delta_mod(&mods, &record, &[
             ("sides/aaa/units.json", r#"{"units":{"trooper":{"hp":123}}}"#),

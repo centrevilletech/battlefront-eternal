@@ -2240,7 +2240,7 @@ impl ModsManager {
         } else if self.tab == Tab::Installed && self.shown_rows().get(self.row).is_some_and(|m| m.release_conflict().is_some()) {
             ""
         } else if self.selected_needs_prepare() {
-            "PREPARE"
+            if self.shown_rows()[self.row].record.needs_swbf2_refresh() { "PREPARE AGAIN" } else { "PREPARE" }
         } else if self.tab == Tab::Installed && self.shown_rows().get(self.row)
             .is_some_and(|m| m.prepared_ready && m.dir.join("source").is_dir()) {
             "PREPARE AGAIN"
@@ -3218,11 +3218,19 @@ mod tests {
         let generation = ctx.current_generation(GameFamily::Swbf2);
         ready.prepared_generation = Some(generation);
         install_record(&ctx, &ready);
+        let mut old = record("old-sides", "Old Sides", GameFamily::Swbf2, &["side/all.lvl"]);
+        old.installed_at = Some("2026-12-19".into());
+        old.prepared_generation = Some(generation - 1);
+        install_record(&ctx, &old);
         std::fs::create_dir_all(ctx.mods_dir.join("ready-sides").join("prepared").join(generation.to_string())).unwrap();
 
         let mut manager = ModsManager::new(ctx, [true, true]);
         assert_eq!(manager.tab, Tab::Installed);
         let row_of = |m: &ModsManager, id: &str| m.shown_rows().iter().position(|r| r.record.id == id).unwrap();
+
+        manager.row = row_of(&manager, "old-sides");
+        assert!(manager.selected_needs_prepare());
+        assert_eq!(manager.footer_labels().1, "PREPARE AGAIN");
 
         manager.row = row_of(&manager, "cobalt-sides");
         assert!(manager.selected_needs_prepare());

@@ -2,7 +2,7 @@
 //! definitions and derived collision data; this module adds the visible mesh
 //! streams and texture resources the headless content loader never needed.
 use crate::{
-    geometry::{Attribute, Geometry, Group, Scalar, WorldFiles},
+    geometry::{asset_label, Attribute, Geometry, Group, Scalar, WorldFiles},
     textures::Library,
 };
 use bfe_content::{
@@ -318,7 +318,8 @@ impl Loader {
             .as_array()
             .ok_or("map has no mesh table")?
         {
-            let geometry = geometry_for(record)?;
+            let geometry = geometry_for(record)
+                .map_err(|e| format!("world {} mesh {}: {e}", asset_label(&map_path), world.len()))?;
             let texture = image(&mut textures, &map_table, record["texture"].as_str())?;
             let bump = image(&mut textures, &map_table, record["bump"].as_str())?;
             if let Some(layers) = record["layers"].as_array() {
@@ -1964,7 +1965,7 @@ pub fn actor_mesh(
     if family == GameFamily::Swbf2 {
         actor_draw::read(&mut geometry, body, library, stem)?;
     }
-    geometry.validate()?;
+    geometry.validate().map_err(|e| format!("actor {}: {e}", asset_label(stem)))?;
     Ok(ActorMesh {
         name: name.into(),
         geometry,
@@ -2115,7 +2116,8 @@ pub(crate) fn append_pack_swbf2(
                     material: 0,
                 }],
             };
-            geometry.validate()?;
+            geometry.validate()
+                .map_err(|e| format!("model {} part {part}: {e}", asset_label(name)))?;
             out.push(Mesh {
                 name: format!("{prefix}{name}/{part}"),
                 geometry,

@@ -3907,6 +3907,7 @@ impl StandaloneWindowApp {
                             if let Some(popup) = self.updates.dialog_due(free) {
                                 shell.app.popup = Some(popup);
                             }
+                            shell.show_mod_refresh_notice();
                             if let Some(request) = shell.update_request.take() {
                                 match request.as_str() {
                                     "update-check" => self.updates.service.check_now(),
