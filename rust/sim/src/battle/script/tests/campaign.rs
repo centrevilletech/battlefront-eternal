@@ -500,24 +500,35 @@ fn prepared_kamino_campaign() {
     let mut took_off = false;
     deploy(&mut w, player);
     let mut spawned = None;
+    let mut hacking = None;
+    let mut hit_panel = false;
+    let mut ambushed = false;
     for tick in 1..=1200 {
         flat_step(&mut w, units, &mut clock, tick);
         let craft = &w.space().unwrap().fighters[departing];
         took_off |= craft.alive && craft.state == crate::space::flight::SpaceFlightState::TakingOff;
+        ambushed |= w.team_census()[3].alive > 0;
         let host = w.mission_view().unwrap().host;
         assert!(!host.diagnostics.faulted && host.diagnostics.callback_errors == 0, "{:?}", host.diagnostics);
+        assert!(host.diagnostics.errors.is_empty() && host.diagnostics.refused_writes == 0, "{:?}", host.diagnostics);
         if let Some(body) = w.local_mission_connection().unwrap().unit.and_then(|r| w.sim.store.unit.get(r)).filter(|u| u.alive) {
             assert_eq!(body.team, 1.);
             spawned.get_or_insert(tick);
         }
-        if let Some(o) = host.objectives.iter().find(|o| o.active && o.team == 1) {
+        let Some(o) = host.objectives.iter().find(|o| o.active && !o.completed && o.team == 1) else { continue };
+        let completed = |key: &str| host.objectives.iter().any(|o| o.completed && o.text_key == key);
+        if hacking.is_none() {
             assert!(tick >= spawned.unwrap() + 180);
             assert_eq!(o.text_key, "level.kamino1.objectives.campaign.1");
             assert!(took_off, "the mission must launch transport4");
             assert_eq!(host.diagnostics.not_implemented_total, 0, "{:?}", host.diagnostics);
             println!("spawn {spawned:?}, objective {} tick {tick}, diagnostics {:?}", o.text_key, host.diagnostics);
-            // Exercise the actual map region and script handlers. Stand at
-            // its centre and advance the battle tail without locomotion.
+            hacking = Some(tick);
+        }
+        // Keep advancing the full battle clock while holding the player inside
+        // the authored region. The following stage requires destroying a panel.
+        if o.text_key == "level.kamino1.objectives.campaign.1" {
+            assert!(tick - hacking.unwrap() < 360, "first objective failed to complete");
             let ctf = w.event_rules().unwrap().ctf().expect("campaign regions");
             let index = ctf.region(b"hack1").expect("first stage region");
             assert!(ctf.region_active(index));
@@ -525,17 +536,25 @@ fn prepared_kamino_campaign() {
             let unit = w.local_mission_connection().unwrap().unit.unwrap();
             let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier else { panic!("expected infantry") };
             body.position = at;
-            for elapsed in 1..=360 {
-                tick_world(&mut w, 1. / 60.);
-                let host = w.mission_view().unwrap().host;
-                assert!(!host.diagnostics.faulted && host.diagnostics.callback_errors == 0, "{:?}", host.diagnostics);
-                if host.objectives.iter().any(|o| o.completed && o.text_key == "level.kamino1.objectives.campaign.1") {
-                    assert_eq!(host.diagnostics.refused_writes, 0, "{:?}", host.diagnostics);
-                    println!("stage completed after {elapsed} ticks, diagnostics {:?}", host.diagnostics);
-                    return;
-                }
+        } else if o.text_key == "level.kamino1.objectives.campaign.1b" {
+            assert!(completed("level.kamino1.objectives.campaign.1"));
+            if !hit_panel {
+                let panel = w.mission_view().unwrap().rules.named_objects().find("hackhere1").unwrap();
+                let ObjectHandle::Prop(handle) = panel else { panic!("expected a destructible panel") };
+                let slot = crate::units::f3_props::building_of_in(&w.units, handle).unwrap();
+                let player = w.local_mission_connection().unwrap().unit.unwrap();
+                damage_building(&mut w, slot, 1.0e6, Some(Attacker::Unit(player)));
+                hit_panel = true;
             }
-            break;
+        } else {
+            assert_eq!(o.text_key, "level.kamino1.objectives.campaign.2");
+            assert!(hit_panel && completed("level.kamino1.objectives.campaign.1b"));
+            assert!(ambushed, "the scripted ambush must deploy");
+            assert_eq!(host.diagnostics.not_implemented_total, 0, "{:?}", host.diagnostics);
+            let defenders = w.team_census()[2].alive;
+            if defenders == 0 { continue; }
+            println!("objective {} tick {tick}, defenders {defenders}, diagnostics {:?}", o.text_key, host.diagnostics);
+            return;
         }
     }
     let host = w.mission_view().unwrap().host;

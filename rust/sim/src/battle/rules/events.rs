@@ -1066,19 +1066,12 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
                 *post
             }
             ObjectHandle::Prop(_) => {
-                let state = self.object_state(object)?;
-                let (health, max) = state.health.ok_or(RuleError::NotAvailable)?;
+                self.check_command()?;
                 let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
                 let post = port.command_post(self.s, object);
-                // A disabled post can have a live, indestructible building (Kamino).
-                // Reactivate the post without sending infinity through SetProperty.
-                if state.alive && health == max && max == f64::INFINITY {
-                    self.command()?;
-                } else {
-                    self.set_health(object, max)?;
-                }
+                port.restore_prop(self.s, object)?;
+                self.commands_used += 1;
                 let Some(post) = post else { return Ok(()) };
-                let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
                 let life = port.current(self.s, object)?;
                 if !port.state(self.s, &life)?.alive { return Err(RuleError::NotAvailable); }
                 post

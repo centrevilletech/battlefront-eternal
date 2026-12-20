@@ -311,6 +311,24 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn current(&self,s:&Store,object:&ObjectHandle)->RuleResult<ObjectHandle> { current(self.w,s,object) }
     fn state(&self,s:&Store,object:&ObjectHandle)->RuleResult<ObjectState> { object_state(self.w,s,object) }
 
+    fn restore_prop(&mut self, s: &mut Store, object: &ObjectHandle) -> RuleResult<()> {
+        let ObjectHandle::Prop(h) = object else { return Err(RuleError::NotAvailable) };
+        let state = self.state(s, object)?;
+        let (health, max) = state.health.ok_or(RuleError::NotAvailable)?;
+        if max != f64::INFINITY {
+            return self.change(s, object, ObjectProperty::Health(max));
+        }
+        // Kamino reopens both disabled posts and posts explicitly destroyed by
+        // KillObject. Infinity denotes an indestructible building in the map.
+        if state.alive && health == max { return Ok(()); }
+        if h.kind != F4ObjectKind::Building { return Err(RuleError::NotAvailable); }
+        let index = crate::units::f3_props::building_of_in(&self.w.units, h).ok_or(RuleError::NotAvailable)?;
+        with_store_in(self.w, s, |w| {
+            crate::units::f3_props::restore_building(w, index, self.services.reborrow());
+        });
+        Ok(())
+    }
+
     fn change(&mut self, s: &mut Store, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()> {
         if self.current(s, object)? != *object { return Err(RuleError::StaleHandle); }
         match property {

@@ -50,6 +50,15 @@ fn maximum_health_must_be_positive_before_repairing_a_destroyed_object() {
 
 #[test]
 fn respawning_an_indestructible_posts_building_reactivates_the_post_without_a_health_write() {
+    check_post_restore(false);
+}
+
+#[test]
+fn a_script_killed_indestructible_post_returns_with_exactly_one_new_life() {
+    check_post_restore(true);
+}
+
+fn check_post_restore(killed: bool) {
     let mut w = world();
     let (building, handle) = configured_prop(&mut w, false, |b| {
         b.settings.max_health = f64::INFINITY;
@@ -62,15 +71,25 @@ fn respawning_an_indestructible_posts_building_reactivates_the_post_without_a_he
     });
     w.sim.store.command_posts.posts.push(post);
     prepare_tail(&mut w);
-    let object = ObjectHandle::Prop(handle);
-    callback(&mut w, 1, move |_, a| {
+    let object = ObjectHandle::Prop(handle.clone());
+    callback(&mut w, 1 + usize::from(killed), move |_, a| {
+        if killed {
+            a.kill_object(&object).unwrap();
+            assert_eq!(a.object_alive(&object), Ok(false));
+        }
         assert_eq!(a.set_health(&object, f64::INFINITY), Err(InvalidValue));
         assert_eq!(a.respawn_object(&object), Ok(()));
         assert_eq!(a.respawn_object(&object), Err(LimitReached));
-        assert_eq!(a.object_health(&object), Ok((f64::INFINITY, f64::INFINITY)));
+        if killed { assert_eq!(a.object_alive(&object), Err(StaleHandle)); }
     });
     tick(&mut w, 1. / 60.);
     assert!(w.sim.store.post.get(post).unwrap().active);
+    let buildings = &crate::battle::f4::live_ref(&w.battle).buildings;
+    let current = buildings.current(&handle).unwrap();
+    assert_eq!(current.life, handle.life + if killed { 1. } else { 0. });
+    let building = buildings.get(&current).unwrap();
+    assert!(building.state.building.alive());
+    assert_eq!((building.state.building.health, building.settings.max_health), (f64::INFINITY, f64::INFINITY));
 }
 
 #[test]

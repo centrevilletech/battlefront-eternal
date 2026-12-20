@@ -561,6 +561,23 @@ pub(crate) fn regenerate_swbf2(world_ctx: &mut crate::world::owner::World, index
     commit_in(world_ctx, index, &frame);
 }
 
+/// A script can kill and respawn a building that cannot be repaired by damage
+/// arithmetic. Use its own settings and publish the normal rebuild transition.
+pub(crate) fn restore_building(w: &mut crate::world::owner::World, index: usize, services: WorldServices<'_>) {
+    let entry = &f3::props_read(&w.units).entries[index];
+    let mut frame = entry.frame(&w.battle);
+    let settings = entry.settings;
+    let mut world = BuildingWorld { w, index, services, hit: None };
+    // Show publishes immediately. Give it the new health so the final publish
+    // cannot advance the life a second time for the same rebuild.
+    let alive = frame.alive() && frame.health > 0.;
+    frame.health = settings.max_health;
+    if !alive {
+        frame.built(&settings, &mut world);
+    }
+    world.leaf(&frame, F3PropEffectKind::Publish);
+}
+
 /// Explicit Turret.damage commands retain the same heading and scale sample as
 /// native ordnance. Journal delivery follows the completed destruction chain.
 pub(crate) fn command_hit_in(world_ctx: &mut crate::world::owner::World, index:usize,value:f64,attacker:Option<Attacker>,hit:Option<F4HitInfo>,services:WorldServices<'_>){

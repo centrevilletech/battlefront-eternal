@@ -64,6 +64,8 @@ pub trait ObjectServices {
         self.state(store, object).map(|state| state.alive)
     }
     fn change(&mut self, store: &mut Store, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()>;
+    /// Restore the authored building state without accepting a health value from a script.
+    fn restore_prop(&mut self, store: &mut Store, object: &ObjectHandle) -> RuleResult<()>;
     fn shields(&self, _store: &Store, _object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> { Err(RuleError::NotAvailable) }
     fn text(&self, id: crate::store::StrId) -> RuleResult<&[u16]>;
 }
