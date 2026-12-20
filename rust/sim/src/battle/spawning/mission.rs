@@ -20,10 +20,12 @@ pub(crate) fn opening_handover(s: &mut Store, before: &Scratch) {
     let mut gained = [false; TEAM_COUNT];
     for (&post, old) in before.ids.iter().zip(&before.views) {
         let now = posts::standing_facts(s, post);
-        if old.owner == now.owner { continue; }
         for (t, gained) in gained.iter_mut().enumerate().skip(1) {
             *gained |= friendly_spawn(&s.spawning, &now, t as f64) && !friendly_spawn(&s.spawning, old, t as f64);
         }
+        // Restoring a disabled post or adding a path can open a new spawn
+        // without changing which reservations are friendly.
+        if old.owner == now.owner { continue; }
         // A later release consults the new owner. Recount any reservations
         // still held after scripted deployments, preserving player ordinals.
         let Some(queue) = s.spawning.queues.get_mut(&post) else { continue };

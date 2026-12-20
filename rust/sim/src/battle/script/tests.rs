@@ -1849,7 +1849,10 @@ fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
     use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
     use crate::battle::{posts::post_ref, spawning};
 
-    for (team, path, redraw) in [(1., true, true), (2., true, false), (1., false, false)] {
+    for (team, path, restore, redraw) in [
+        (1., true, false, true), (2., true, false, false), (1., false, false, false),
+        (1., true, true, true), (1., false, true, false),
+    ] {
         let mut w = synthetic_world();
         let s = &mut w.sim.store;
         s.spawning.teams = spawning::make_teams(8.);
@@ -1857,7 +1860,7 @@ fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
             team: 1., active: true, ai: MobileAi { class_spawn_points: 6., ..Default::default() }, ..Default::default()
         }));
         let fixed = s.post.insert(Post {
-            team: 2., active: true,
+            team: if restore { 1. } else { 2. }, active: !restore,
             ai: Some(PostAi { spawn_path: path.then(|| SpawnPath { present: true, points: vec![[0.; 4]] }), ..Default::default() }),
             ..Default::default()
         });
@@ -1879,15 +1882,20 @@ fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
         let incoming = queued(1., true, gate, true);
         let second = queued(1., true, gate, true);
 
-        // ScriptPostLoad calls SetProperty("gate", "Team", team).
+        // The script can transfer the post or reopen it for the existing owner.
         let ret = abc(27, 0, 1, 0);
-        let set = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abx(1, 3, 3), abc(25, 0, 4, 1), ret],
-            &["SetProperty", "gate", "Team"], &[team], 0, &[]);
+        let set = if restore {
+            chunk(&[abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 1), ret], &["RespawnObject", "gate"], &[], 0, &[])
+        } else {
+            chunk(&[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abx(1, 3, 3), abc(25, 0, 4, 1), ret],
+                &["SetProperty", "gate", "Team"], &[team], 0, &[])
+        };
         let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[set]);
         let gate_object = NamedObject { name: Some("gate".into()), object: ObjectHandle::Post(gate), class: None };
         admit_test_script(&mut w, probe_chain("opening", &script), Default::default(), "con", None, vec![gate_object]);
         let s = &mut w.sim.store;
         assert_eq!(s.post.get(fixed).unwrap().team, f64::from(team));
+        assert!(s.post.get(fixed).unwrap().active);
         let choice = |r| {
             let q = s.character.get(r).unwrap().spawn.as_ref().unwrap();
             (q.post, q.ordinal.unwrap())
