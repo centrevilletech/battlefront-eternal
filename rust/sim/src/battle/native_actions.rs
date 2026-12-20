@@ -94,6 +94,10 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn piloted(&mut self,s:&Store,r:Ref<Unit>)->Option<[f64;3]> {
         s.recon_droid.get(crate::recon::module::piloted_in(&self.w.units,s,r)?).map(|d|d.position)
     }
+    fn space_crew_timer(&self, s: &Store, r: Ref<Unit>) -> Option<f64> {
+        let (craft, _) = self.w.space()?.carrier_seat(s, r, s.unit.get(r)?.generation)?;
+        Some(craft.oob_timer)
+    }
     fn relation(&mut self,a:f64,b:f64)->f64 {f3::relation_in(&self.w.units, a,b)}
     fn prepare_record(&mut self,s:&mut Store,r:Ref<Character>) {super::f4_core::prepare_record(&mut self.w.battle, s,r);}
     fn point(&mut self,s:&mut Store,r:Option<Ref<Character>>) {super::f4_core::point(&mut self.w.battle, s,r);}

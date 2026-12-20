@@ -338,6 +338,9 @@ the same. Update clients and dedicated servers together.
 navigation layers, campaign events, vehicle selection and bot behavior.
 Team death callbacks now also run outside campaigns, including Death Star
 Conquest. Endor bots honor the mission’s turret assignment rule.
+In space, the hull, pilot and gunners share a single out-of-bounds timer.
+Passengers can cross a boundary ahead of the hull during a turn.
+The hull's position determines when the countdown starts and ends.
 Server and client must use the same revision. Prepare the Battlefront II
 library and its mods with generation 21 before comparing gameplay fingerprints.
 

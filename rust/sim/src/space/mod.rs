@@ -614,29 +614,24 @@ fn place_rider(body: &mut crate::gen::Soldier, position: [f64; 3], velocity: [f6
     body.velocity = velocity;
 }
 
-fn carrier_seat(world: &World, slot: u32, life: f64) -> Option<(&SpaceFighter, u8)> {
-    let space = world.space()?;
-    let r = world.sim.store.unit.reference(slot)?;
-    for f in space.fighters.iter().filter(|f| f.alive && f.occupied()) {
-        for (seat, crew) in std::iter::once(f.pilot).chain(f.gunners).enumerate() {
-            if let Some(p) = crew {
-                if world
-                    .sim
-                    .store
-                    .owner_snapshot
-                    .get(p.owner)
-                    .is_some_and(|o| o.source_unit == r && o.generation == life)
-                {
+impl SpaceBattlefield {
+    /// The seat a particular life holds. The battle tail lends its own store during its update.
+    pub(crate) fn carrier_seat(&self, store: &crate::gen::Store, unit: crate::store::Ref<crate::gen::Unit>, life: f64) -> Option<(&SpaceFighter, u8)> {
+        for f in self.fighters.iter().filter(|f| f.alive && f.occupied()) {
+            for (seat, crew) in std::iter::once(f.pilot).chain(f.gunners).enumerate() {
+                if crew.and_then(|p| store.owner_snapshot.get(p.owner))
+                    .is_some_and(|o| o.source_unit == unit && o.generation == life) {
                     return Some((f, seat as u8));
                 }
             }
         }
+        None
     }
-    None
 }
 
 fn carrier(world: &World, slot: u32, life: f64) -> Option<&SpaceFighter> {
-    carrier_seat(world, slot, life).map(|(f, _)| f)
+    let store = &world.sim.store;
+    world.space()?.carrier_seat(store, store.unit.reference(slot)?, life).map(|(f, _)| f)
 }
 
 pub(crate) fn carried(world: &World, slot: u32, life: f64) -> bool {
@@ -665,7 +660,9 @@ fn operator_chair(world: &World, slot: u32, life: f64) -> Option<([f64; 3], f64)
 
 pub(crate) fn move_mounted(world: &World, slot: u32, unit: &mut crate::gen::Unit) -> bool {
     let Some(space) = world.space() else { return false };
-    let Some((f, seat)) = carrier_seat(world, slot, unit.generation) else {
+    let store = &world.sim.store;
+    let Some(r) = store.unit.reference(slot) else { return false };
+    let Some((f, seat)) = space.carrier_seat(store, r, unit.generation) else {
         // A chair's operator stays in its seat.
         let Some((at, yaw)) = operator_chair(world, slot, unit.generation) else { return false };
         let UnitBody::Soldier(body) = &mut unit.soldier else { return false };

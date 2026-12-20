@@ -28,6 +28,12 @@ impl Battlefield {
             if body.removed || !body.alive || body.combat_dead {
                 continue;
             }
+            // A seat can cross the boundary ahead of its hull. Flight runs the
+            // hull's countdown and destroys it with its crew when time is up.
+            if let Some(timer) = world.space_crew_timer(s, unit) {
+                s.character.get_mut(r).unwrap().out_of_bounds = timer;
+                continue;
+            }
             let body_out = self.outside(&body.place);
             let droid_out = body.droid.is_some_and(|d| self.outside(&d));
             let character = s.character.get_mut(r).unwrap();

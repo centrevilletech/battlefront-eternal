@@ -19,6 +19,8 @@ pub const LEAVING_TIME: f64 = 10.0;
 pub trait BattlefieldWorld {
     fn character_at(&mut self, s: &Store, index: usize) -> Option<Ref<Character>> { s.battle.characters.get(index).copied() }
     fn body(&mut self, s: &Store, unit: Ref<Unit>) -> Body;
+    /// For a pilot or gunner, the craft's leaving timer, including -1 while inside.
+    fn space_crew_timer(&self, _s: &Store, _unit: Ref<Unit>) -> Option<f64> { None }
     fn vehicle(&mut self, s: &Store, unit: Ref<Unit>) -> Option<Ref<Vehicle>>;
     fn combat_dead(&mut self, s: &Store, unit: Ref<Unit>) -> bool;
     fn kill(&mut self, s: &mut Store, unit: Ref<Unit>);
