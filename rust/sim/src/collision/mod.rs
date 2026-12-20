@@ -172,6 +172,8 @@ pub struct CollisionOwner {
     pub(crate) candidates: [u32; MAX_BODIES],
     pub(crate) enabled: [u8; MAX_BODIES],
     pub(crate) gathers: spheres::Gathers,
+    /// Sorted scripted asteroid kernels. Space is detached during blast queries.
+    pub(crate) blast_asteroids: Vec<u32>,
     native_cache_worlds: Vec<Option<u32>>,
 }
 impl CollisionOwner {
@@ -181,7 +183,7 @@ impl CollisionOwner {
     pub const fn new() -> Self {
         Self { state: State { positions: Vec::new(), trees: Vec::new(), grids: Vec::new(), bodies: Vec::new(), worlds: Vec::new(), sets: Vec::new(), fixed_version: 0 },
             io: [0.; IO_LEN], candidates: [0; MAX_BODIES], enabled: [0; MAX_BODIES], gathers: spheres::Gathers::new(),
-            native_cache_worlds: Vec::new() }
+            blast_asteroids: Vec::new(), native_cache_worlds: Vec::new() }
     }
 }
 impl Default for CollisionOwner { fn default() -> Self { Self::new() } }
@@ -676,12 +678,24 @@ pub fn body_raycast(s: &State, slot: usize, ray: &Ray, far: f64) -> Option<Hit> 
 /// passes gives the same bodies in the same order.
 /// The same ordered candidates in caller-owned storage.
 pub fn world_candidates_into(s: &State, world: usize, ray: &Ray, ignore: i64, static_only: bool, moving_only: bool, out: &mut [u32]) -> usize {
+    walk_candidates(s, world, ray, u32::try_from(ignore).ok(), static_only, moving_only, None, out)
+}
+
+// A long segment or a moving-only cast bypasses the fixed grid. Keep the same
+// moving-prop distance test as the grid walk even when we do a linear scan.
+#[allow(clippy::too_many_arguments)]
+fn walk_candidates(
+    s: &State, world: usize, ray: &Ray, ignore: Option<u32>,
+    static_only: bool, moving_only: bool, segment: Option<&[f64; 6]>, out: &mut [u32],
+) -> usize {
     let w = &s.worlds[world];
     let inv = inverse(ray);
     let mut count = 0;
     for (i, &slot) in w.order.iter().enumerate() {
         let body = &s.bodies[slot as usize];
-        if (moving_only && !body.moving) || slot as i64 == ignore || (static_only && body.moving) || !intersects_box(ray, &inv, &body.bounds) { continue; }
+        if (moving_only && !body.moving) || Some(slot) == ignore || (static_only && body.moving) { continue; }
+        if body.moving && body.prop && segment.is_some_and(|seg| broad::clear_of_segment(&body.bounds, seg)) { continue; }
+        if !intersects_box(ray, &inv, &body.bounds) { continue; }
         out[count] = i as u32;
         count += 1;
     }
@@ -1094,12 +1108,20 @@ impl CollisionOwner {
     pub fn ray_hit_masked(&mut self,id:u32,ray:Ray,far:f64,ignore:i32,category:u8)->Option<(i32,Hit)>{
         if id as usize>=self.state.worlds.len(){return None;}
         let n=broad::world_candidates_near_into(&mut self.state,id as usize,&ray,far,ignore as i64,false,false,&mut self.candidates).min(MAX_BODIES);
-        for c in 0..n{self.enabled[c]=self.gathers.places[self.candidates[c]as usize];}
+        // Candidate indices are places in the live order. Enabled flags are
+        // indexed by kernel, including bodies parked outside that order.
+        let order = &self.state.worlds[id as usize].order;
+        for c in 0..n {
+            self.enabled[c] = self.gathers.places[order[self.candidates[c] as usize] as usize];
+        }
         let(code,hit)=world_cast_ray_masked(&mut self.state,id as usize,&ray,far,v8math::hypot(ray.dx,ray.dz),&self.candidates[..n],&self.enabled[..n],category);
         (code!=MISS).then_some((code,hit))
     }
-    /// Nearest hit along `ray`, skipping every body slot in `ignore`.
-    pub fn ray_hit_ignoring(&mut self, id: u32, ray: Ray, far: f64, ignore: &[u32]) -> Option<(i32, Hit)> {
+    /// Nearest hit for this category, skipping every body slot in `ignore`.
+    pub fn ray_hit_ignoring(&mut self, id: u32, ray: Ray, far: f64, ignore: &[u32], category: u8) -> Option<(i32, Hit)> {
+        if let [own] = ignore {
+            return self.ray_hit_masked(id, ray, far, *own as i32, category);
+        }
         if id as usize >= self.state.worlds.len() { return None; }
         let first = ignore.first().map_or(-1, |&b| b as i64);
         let n = broad::world_candidates_near_into(&mut self.state, id as usize, &ray, far, first, false, false, &mut self.candidates).min(MAX_BODIES);
@@ -1107,9 +1129,10 @@ impl CollisionOwner {
         for c in 0..n {
             let place = self.candidates[c] as usize;
             let slot = order[place];
-            self.enabled[c] = if ignore.contains(&slot) { 0 } else { self.gathers.places[place] };
+            self.enabled[c] = if ignore.contains(&slot) { 0 } else { self.gathers.places[slot as usize] };
         }
-        let (code, hit) = world_cast_ray_in(&mut self.state, id as usize, &ray, far, v8math::hypot(ray.dx, ray.dz), &self.candidates[..n], &self.enabled[..n]);
+        let (code, hit) = world_cast_ray_masked(&mut self.state, id as usize, &ray, far,
+            v8math::hypot(ray.dx, ray.dz), &self.candidates[..n], &self.enabled[..n], category);
         (code != MISS).then_some((code, hit))
     }
     /// Native phases lend their existing ray bank to the same collision loop.
@@ -1129,7 +1152,8 @@ impl CollisionOwner {
             let ignore = if ignore >= 0.0 && ignore < MAX_BODIES as f64 { ignore as i64 } else { -1 };
             let n = broad::world_candidates_near_into(&mut self.state, world, &ray, far, ignore, false, false, &mut self.candidates).min(MAX_BODIES);
             for c in 0..n {
-                self.enabled[c] = self.gathers.places[self.candidates[c] as usize];
+                let slot = self.state.worlds[world].order[self.candidates[c] as usize];
+                self.enabled[c] = self.gathers.places[slot as usize];
             }
             let (code, hit) = world_cast_ray_in(&mut self.state, world, &ray, far, hypot, &self.candidates[..n], &self.enabled[..n]);
             let x = &mut rows[r * cr::STRIDE..(r + 1) * cr::STRIDE];

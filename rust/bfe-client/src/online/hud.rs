@@ -1,6 +1,6 @@
 //! Battle HUD admission and raw network facts. HudModel retains all display
 //! clocks, panel fills, colours, text layout, radar and interface geometry.
-use super::{receiver::Receiver, replay::Replay};
+use super::{hud_target::Hovered, mission::Panel, receiver::Receiver, replay::Replay};
 use crate::render_bridge::Bridge;
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
@@ -1870,7 +1870,7 @@ impl Hud {
             }
         }
         // Wire health is in authored damage units. HudModel's fill and blink
-        // rules consume fractions, so retain class maximum health at admission.
+        // rules consume fractions of the current life's maximum.
         // A mounted hull has its own class and damage scale, independent of
         // the occupant's infantry maximum and its separately displayed bar.
         // A piloted recon droid shows its own health on the top bar.
@@ -1889,7 +1889,7 @@ impl Hud {
         let health = if let Some(rem) = remote_hud {
             receiver.own.remote_health / rem.health
         } else {
-            receiver.own.health / self.max_health.get(receiver.own.class).copied().unwrap_or(300.)
+            receiver.own.health / self.unit_max_health(receiver, subject.soldier, receiver.own.class)
         };
         // presentBattle gives the HUD the local Character's
         // score every frame, and BattleHud.stats does nothing with numbers
@@ -2279,19 +2279,10 @@ impl Hud {
         x[H::TARGET_RELATION] = found.as_ref().map_or(4., |found| found.relations[0]);
         x[H::SECOND_RELATION] = found.as_ref().map_or(4., |found| found.relations[1]);
         self.reticle_relation = x[H::TARGET_RELATION];
-        self.hover_target = found.as_ref().and_then(|found| found.hover);
-        if let Some((kind, source, health)) = found.and_then(|found| found.enemy) {
-            // enemyHealth: his health over his class's maximum,
-            // by the class's HealthTexture, or hud_health without one.
-            let (max, icon) = if kind == k::TURRET {
-                let mount = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == source);
-                (mount.map_or(1000., |m| m.health), mount.map_or(0, |m| m.target_icon))
-            } else {
-                (self.max_health.get(source).copied().unwrap_or(300.), self.target_icons.get(source).copied().unwrap_or(0))
-            };
-            let max = if max == 0. || max.is_nan() { 1. } else { max };
-            let icon = if icon == 0 { A::HUD_HEALTH } else { icon };
-            self.feed.raise(&mut bridge.hud_model, "enemy", C::ENEMY, [(health / max.max(1.)).clamp(0., 1.), icon as f64, 0., 0.]);
+        self.hover_target = found.and_then(|found| found.hover);
+        if let Some(target) = self.hover_target.filter(|h| h.relation == 2.) {
+            let (fill, icon) = self.enemy_bar(receiver, target);
+            self.feed.raise(&mut bridge.hud_model, "enemy", C::ENEMY, [fill, icon as f64, 0., 0.]);
         }
     }
 
@@ -2404,11 +2395,33 @@ impl Hud {
         Some(BuildingTarget { id, team, value: value as f32, maximum: maximum as f32, shielded: shield.is_some() })
     }
 
-    pub fn target_max_health(&self, kind: u32, source: usize) -> Option<f64> {
-        let max = if kind == k::TURRET {
-            self.buildings.get(source)?.0
+    // The enemy bar and the hover panel follow the same target life.
+    fn target_body_max_health(&self, receiver: &Receiver, target: Hovered) -> f64 {
+        if matches!(target.kind, k::SOLDIER | k::DROIDEKA) {
+            self.unit_max_health(receiver, target.key, target.source)
         } else {
-            self.class_health(source)
+            self.class_health(target.source)
+        }
+    }
+
+    fn enemy_bar(&self, receiver: &Receiver, target: Hovered) -> (f64, u32) {
+        let source = target.source;
+        let (max, icon) = if target.kind == k::TURRET {
+            let mount = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == source);
+            (mount.map_or(1000., |m| m.health), mount.map_or(0, |m| m.target_icon))
+        } else {
+            (self.target_body_max_health(receiver, target), self.target_icons.get(source).copied().unwrap_or(0))
+        };
+        let max = if max == 0. || max.is_nan() { 1. } else { max };
+        let icon = if icon == 0 { A::HUD_HEALTH } else { icon };
+        ((target.health / max.max(1.)).clamp(0., 1.), icon)
+    }
+
+    pub fn target_max_health(&self, receiver: &Receiver, target: Hovered) -> Option<f64> {
+        let max = if target.kind == k::TURRET {
+            self.buildings.get(target.source)?.0
+        } else {
+            self.target_body_max_health(receiver, target)
         };
         (max.is_finite() && max > 0.).then_some(max)
     }
@@ -3291,13 +3304,36 @@ mod heading_tests {
 
     #[test]
     fn hover_health_uses_the_placed_guns_damage_scale() {
+        use super::{k, Hovered, Receiver};
         let mut hud = empty_hud();
         hud.max_health = vec![63., 320.];
         hud.buildings = vec![(f64::INFINITY, 0), (18., 0)];
-        assert_eq!(hud.target_max_health(super::k::TURRET, 1), Some(18.));
-        assert_eq!(hud.target_max_health(super::k::VEHICLE, 1), Some(320.));
-        assert_eq!(hud.target_max_health(super::k::TURRET, 0), None);
-        assert_eq!(hud.target_max_health(super::k::TURRET, 2), None);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.insert_swbf2_max_health(7, 2, 4000);
+        let target = |kind, source| Hovered { key: (7, 2), kind, source, team: 2, health: 9., relation: 2. };
+        assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 1)), Some(18.));
+        assert_eq!(hud.target_max_health(&receiver, target(k::VEHICLE, 1)), Some(320.));
+        assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 0)), None);
+        assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 2)), None);
+    }
+
+    #[test]
+    fn reticle_and_hover_follow_the_scripted_maximum_for_one_unit_life() {
+        use super::{k, Hovered, Receiver};
+        let mut hud = empty_hud();
+        hud.max_health = vec![0., 150.];
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.insert_swbf2_max_health(7, 2, 4000);
+        for kind in [k::SOLDIER, k::DROIDEKA] {
+            let target = Hovered { key: (7, 2), kind, source: 1, team: 2, health: 2000., relation: 2. };
+            assert_eq!(hud.enemy_bar(&receiver, target).0, 0.5);
+            assert_eq!(hud.target_max_health(&receiver, target), Some(4000.));
+            for key in [(7, 3), (8, 2)] {
+                let other = Hovered { key, health: 75., ..target };
+                assert_eq!(hud.enemy_bar(&receiver, other).0, 0.5);
+                assert_eq!(hud.target_max_health(&receiver, other), Some(150.));
+            }
+        }
     }
 
     #[test]

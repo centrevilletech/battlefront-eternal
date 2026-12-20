@@ -70,6 +70,7 @@ pub(super) fn dispatch(
         "GetEntityPtr" => host_get_object_ptr(ctx),
         "GetCharacterUnit" => super::campaign::character_unit(ctx),
         "GetPathPoint" => super::campaign::path_point(ctx),
+        "EnableFlyerPath" => enable_flyer_path(ctx),
         "SpawnCharacter" => super::campaign::spawn_character(ctx),
         "EntityFlyerLand" => command_flyer(ctx, name, FlyerCommand::Land),
         "EntityFlyerTakeOff" => command_flyer(ctx, name, FlyerCommand::TakeOff),
@@ -80,6 +81,7 @@ pub(super) fn dispatch(
         "GetTeamSize" => get_team_size(ctx),
         "GetTeamMember" => get_team_member(ctx),
         "GetTeamClassCount" => get_team_class_count(ctx),
+        "SelectCharacterClass" => select_character_class(ctx),
         "GetUnitCount" => get_unit_count(ctx),
         "GetCharacterClass" => get_character_class(ctx),
 
@@ -121,14 +123,16 @@ pub(super) fn dispatch(
         "ScriptCB_SetGameRules" => set_game_rules(ctx),
         "ScriptCB_InNetGame" | "ScriptCB_InMultiplayer" => in_net_game(ctx),
         "ScriptCB_IsFileExist" => file_exists(ctx),
+        "ChangeSkin" => change_skin(ctx),
+        "FillAsteroidPath" | "FillAsteroidRegion" => fill_asteroids(ctx, name),
         "ScriptCB_GetControlMode" | "ScriptCB_GetYAxisFlip" => return_zero(ctx),
         "PlayAnimationFromTo" => host_play_animation(ctx),
         "SetAnimationStartPoint" => host_rewind_animation(ctx),
 
+        "SetNumBirdTypes" | "SetBirdType" | "SetBirdFlockMinHeight" => bird_setup(ctx, name),
+
         // Presentation, platform, cosmetic & AI-tuning hints accepted quietly
-        "SetBirdType"
-        | "SetNumBirdTypes"
-        | "SetFishType"
+        "SetFishType"
         | "SetNumFishTypes"
         | "SetMapNorthAngle"
         | "SetMaxCollisionDistance"
@@ -171,18 +175,61 @@ pub(super) fn dispatch(
         "AcceptHero"
         | "SetHeroUnlockRule"
         | "SetHeroRespawnRule"
-        | "SelectCharacterClass"
         | "BatchChangeTeams"
         | "CreateEntity"
         | "DeleteEntity"
-        | "EnableFlyerPath"
-        | "ExitVehicle"
-        | "FillAsteroidPath"
-        | "FillAsteroidRegion"
-        | "ChangeSkin" => not_implemented_void(ctx, name),
+        | "ExitVehicle" => not_implemented_void(ctx, name),
 
         _ => return None,
     })
+}
+
+/// The path form inserts its maximum positional offset before the class.
+/// Both forms take the maximum velocity vector first, then the minimum.
+fn fill_asteroids(ctx: &mut ScriptCallCtx<'_, HostState>, name: &str) -> Result<(), ScriptError> {
+    use bfe_content::{asteroids::{Fill, MAX_FILLS}, world_anim::MAX_ANIMATED_OBJECTS};
+    if matches!(ctx.host().phase, ScriptPhase::PostLoad | ScriptPhase::Tick) {
+        return not_implemented_void(ctx, name);
+    }
+    charge(ctx)?;
+    let path = name == "FillAsteroidPath";
+    let class_arg = if path { 2 } else { 1 };
+    let read = || {
+        let text = |i| match ctx.arg(i) {
+            ScriptValue::String(id) => ctx.vm().string_str(id)
+                .filter(|s| s.len() <= 256).map(str::to_owned),
+            _ => None,
+        };
+        let scalar = |i| match ctx.arg(i) {
+            ScriptValue::Number(n) if n.is_finite() => Some(f64::from(n)),
+            ScriptValue::Nil => Some(0.),
+            _ => None,
+        };
+        let velocity = |i: usize| Some([scalar(i)?, scalar(i + 1)?, scalar(i + 2)?]);
+        let ScriptValue::Number(n) = ctx.arg(class_arg + 1) else { return None };
+        if n.fract() != 0. || n < 0. || ctx.arg_count() > class_arg + 8 {
+            return None;
+        }
+        Some(Fill {
+            source: text(0)?,
+            class: text(class_arg)?,
+            count: n as usize,
+            offset: if path { Some(scalar(1)?) } else { None },
+            max: velocity(class_arg + 2)?,
+            min: velocity(class_arg + 5)?,
+        })
+    };
+    let Some(fill) = read().filter(Fill::valid) else {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, name);
+        return Ok(());
+    };
+    let calls = &mut ctx.host_mut().asteroid_fills;
+    if calls.len() >= MAX_FILLS || calls.iter().map(|c| c.count).sum::<usize>() + fill.count > MAX_ANIMATED_OBJECTS {
+        record_rule_error(ctx.host_mut(), RuleError::LimitReached, name);
+    } else {
+        calls.push(fill);
+    }
+    Ok(())
 }
 
 fn set_uber_mode(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
@@ -191,6 +238,43 @@ fn set_uber_mode(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptErr
         ScriptValue::Number(n) if n == 0.0 || n == 1.0 => ctx.host_mut().uber_mode = Some(n == 1.0),
         _ => record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetUberMode"),
     }
+    Ok(())
+}
+
+fn bird_setup(ctx: &mut ScriptCallCtx<'_, HostState>, name: &str) -> Result<(), ScriptError> {
+    if matches!(ctx.host().phase, ScriptPhase::PostLoad | ScriptPhase::Tick) {
+        return not_implemented_void(ctx, name);
+    }
+    charge(ctx)?;
+    match (name, ctx.arg(0)) {
+        ("SetNumBirdTypes", ScriptValue::Number(n)) if ctx.arg_count() == 1
+            && n.fract() == 0. && (0.0..=8.0).contains(&n) => {
+            ctx.host_mut().birds.types = vec![None; n as usize];
+        }
+        ("SetBirdType", ScriptValue::Number(i)) if ctx.arg_count() == 3 && i.fract() == 0. && i >= 0.
+            && (i as usize) < ctx.host().birds.types.len() => {
+            let entry = match (ctx.arg(1), ctx.arg(2)) {
+                (ScriptValue::Number(scale), ScriptValue::String(id)) if scale > 0. && scale <= 4. =>
+                    ctx.vm().string_str(id).filter(|s| !s.is_empty() && s.len() <= 64)
+                        .map(|kind| (kind.to_ascii_lowercase(), scale)),
+                _ => None,
+            };
+            let Some(entry) = entry else {
+                record_rule_error(ctx.host_mut(), RuleError::InvalidValue, name);
+                return Ok(());
+            };
+            ctx.host_mut().birds.types[i as usize] = Some(entry);
+        }
+        ("SetBirdFlockMinHeight", ScriptValue::Number(y)) if ctx.arg_count() == 1 && y.is_finite() => {
+            ctx.host_mut().birds.min_height = Some(y);
+        }
+        _ => {
+            record_rule_error(ctx.host_mut(), RuleError::InvalidValue, name);
+            return Ok(());
+        }
+    }
+    let birds = &mut ctx.host_mut().birds;
+    birds.calls = birds.calls.saturating_add(1);
     Ok(())
 }
 
@@ -219,6 +303,31 @@ fn not_implemented_nil(
     ctx.push_return(ScriptValue::Nil)
 }
 
+/// The mod's Lua helper runs during preparation. Retain the same ordered arguments
+/// for the scene, without changing the authoritative soldier definitions.
+fn change_skin(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    const MAX_REQUESTS: usize = 64;
+    if matches!(ctx.host().phase, ScriptPhase::PostLoad | ScriptPhase::Tick) {
+        return not_implemented_void(ctx, "ChangeSkin");
+    }
+    charge(ctx)?;
+    let name = match ctx.arg(0) {
+        ScriptValue::String(id) if ctx.arg_count() == 1 => ctx.vm().string_str(id),
+        _ => None,
+    };
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "ChangeSkin");
+        return Ok(());
+    };
+    if ctx.host().skin_requests.len() >= MAX_REQUESTS {
+        record_rule_error(ctx.host_mut(), RuleError::LimitReached, "ChangeSkin");
+    } else {
+        let name = name.to_owned();
+        ctx.host_mut().skin_requests.push(name);
+    }
+    Ok(())
+}
+
 fn file_exists(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let path = opt_string(ctx, 0)?.unwrap_or_default();
@@ -241,6 +350,25 @@ fn find_entity_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
         return ctx.push_return(ScriptValue::Nil);
     }
     ctx.push_return(ScriptValue::Number(entity_class_id(&name) as f32))
+}
+
+fn enable_flyer_path(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let name = match ctx.arg(0) {
+        ScriptValue::String(id) => ctx.vm().string_str(id).filter(|s| !s.is_empty()),
+        _ => None,
+    };
+    let enabled = match ctx.arg(1) {
+        ScriptValue::Number(n) if n == 0. || n == 1. => Some(n == 1.),
+        ScriptValue::Bool(on) => Some(on),
+        _ => None,
+    };
+    let result = match (name, enabled) {
+        (Some(name), Some(on)) => with_actions(|a| a.set_flyer_path(name, on)).unwrap_or(Err(RuleError::NotAvailable)),
+        _ => Err(RuleError::InvalidValue),
+    };
+    if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "EnableFlyerPath"); }
+    Ok(())
 }
 
 fn command_flyer(ctx: &mut ScriptCallCtx<'_, HostState>, op: &str, command: FlyerCommand) -> Result<(), ScriptError> {
@@ -350,13 +478,63 @@ fn get_team_member(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptE
     push_character(ctx, member)
 }
 
+/// A late SetHeroClass creates one additional script index. It must
+/// never alias the last regular soldier, even when heroes are disabled.
+fn extra_hero(host: &HostState, team: i32) -> Option<&str> {
+    let roster = host.team_setup(team)?;
+    let (_, hero) = host.post_rules.heroes.iter().find(|(t, _)| *t == team)?;
+    (!roster.classes.iter().any(|class| class.class_name.eq_ignore_ascii_case(hero))).then_some(hero)
+}
+
+fn select_character_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    use crate::battle::rules::events::ScriptClass;
+    charge(ctx)?;
+    let Some(who) = arg_character(ctx, 0) else {
+        record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SelectCharacterClass");
+        return ctx.push_return(ScriptValue::Bool(false));
+    };
+    let Some(team) = with_actions(|a| a.character_team(who).ok()).flatten() else {
+        record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SelectCharacterClass");
+        return ctx.push_return(ScriptValue::Bool(false));
+    };
+    let team = team as i32;
+    let choice = match (ctx.arg(1), ctx.host().team_setup(team)) {
+        (ScriptValue::Number(n), Some(roster)) if n >= 0. && n.fract() == 0. => {
+            let i = n as usize;
+            if i < roster.classes.len() {
+                Ok(Some(ScriptClass::Ordinary(i)))
+            } else if let Some(hero) = extra_hero(ctx.host(), team).filter(|_| i == roster.classes.len()) {
+                match &ctx.host().scripted_heroes {
+                    None => Ok(None),
+                    Some(available) => available.iter().find(|(name, _)| name.eq_ignore_ascii_case(hero))
+                        .map(|(_, id)| Some(ScriptClass::Hero(*id))).ok_or(RuleError::UnknownName),
+                }
+            } else {
+                Err(RuleError::InvalidValue)
+            }
+        }
+        _ => Err(RuleError::InvalidValue),
+    };
+    // The caller can ignore a failed selection, so also remember the
+    // refusal for the matching SpawnCharacter within this callback tick.
+    let selected = with_actions(|a| a.select_character_class(who, choice.unwrap_or(None)))
+        .unwrap_or(Err(RuleError::NotAvailable));
+    match choice.and(selected) {
+        Ok(accepted) => ctx.push_return(ScriptValue::Bool(accepted)),
+        Err(e) => {
+            record_rule_error(ctx.host_mut(), e, "SelectCharacterClass");
+            ctx.push_return(ScriptValue::Bool(false))
+        }
+    }
+}
+
 fn get_team_class_count(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let team = check_int(ctx, 0)?;
     let count = ctx
         .host()
         .team_setup(team)
-        .map_or(0, |t| t.classes.len());
+        .map_or(0, |t| t.classes.len() + usize::from(extra_hero(ctx.host(), team).is_some()));
     ctx.push_return(ScriptValue::Number(count as f32))
 }
 
@@ -393,6 +571,8 @@ fn get_character_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
             t.classes
                 .iter()
                 .position(|c| c.class_name.eq_ignore_ascii_case(&class_name))
+                .or_else(|| extra_hero(ctx.host(), team).filter(|hero| hero.eq_ignore_ascii_case(&class_name))
+                    .map(|_| t.classes.len()))
         });
     match index {
         Some(i) => ctx.push_return(ScriptValue::Number(i as f32)),
@@ -661,6 +841,51 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn asteroid_calls_preserve_arguments_order_and_defaults_without_silent_truncation() {
+        // FillAsteroidRegion("box","rock",count, 3,1,1, 0,-1,-1)
+        // FillAsteroidPath("line",60,"rock",20)
+        let code = [
+            abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abx(1, 3, 5),
+            abx(1, 4, 6), abx(1, 5, 7), abx(1, 6, 7),
+            abx(1, 7, 8), abx(1, 8, 9), abx(1, 9, 9), abc(25, 0, 10, 1),
+            abx(5, 0, 3), abx(1, 1, 4), abx(1, 2, 10), abx(1, 3, 2), abx(1, 4, 11),
+            abc(25, 0, 5, 1), abc(27, 0, 1, 0),
+        ];
+        let strings = ["FillAsteroidRegion", "box", "rock", "FillAsteroidPath", "line"];
+        for network in [false, true] {
+            for count in [150., 500., 513., -1., 1.5] {
+                let init = synthetic_chunk(&code, &strings, &[count, 3., 1., 0., -1., 60., 20.]);
+                let entry = chunk_with_functions(&[abx(34, 0, 0), abx(7, 0, 0), abc(27, 0, 1, 0)],
+                    &["ScriptInit"], &[], 0, &[init]);
+                let chain = ScriptChain::new("space", vec![ScriptChunk { name: "space".into(), bytes: entry.into() }]);
+                let config = ScriptRulesConfig { network, ..ScriptRulesConfig::strict(7) };
+                let mut rules = ScriptRules::new(chain, config).unwrap();
+                rules.run_load().unwrap();
+                let calls = &rules.host().asteroid_fills;
+                let diag = &rules.host().diagnostics;
+                assert_eq!(diag.unbound_total + diag.not_implemented_total, 0);
+                assert_eq!(diag.refused_writes, u32::from(count != 150.));
+                assert_eq!(calls.len(), if count == 150. { 2 } else { 1 });
+                if count == 150. || count == 500. {
+                    assert_eq!(calls[0].source, "box");
+                    assert_eq!(calls[0].offset, None);
+                    assert_eq!(calls[0].min, [0., -1., -1.]);
+                    assert_eq!(calls[0].max, [3., 1., 1.]);
+                    assert_eq!(calls[0].count, count as usize);
+                }
+                if count != 500. {
+                    let path = calls.last().unwrap();
+                    assert_eq!(path.source, "line");
+                    assert_eq!(path.class, "rock");
+                    assert_eq!(path.count, 20);
+                    assert_eq!(path.offset, Some(60.));
+                    assert_eq!((path.min, path.max), ([0.; 3], [0.; 3]));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn uber_mode_respects_scripted_counts_and_rejects_invalid_switches() {
         // ScriptCB_SetNumBots(count), SetUberMode(enabled)
         let code = [
@@ -677,6 +902,56 @@ pub(super) mod tests {
             assert_eq!(host.diagnostics.refused_writes, u32::from(switch == 2.));
             assert_eq!(host.diagnostics.not_implemented_total, 0);
         }
+    }
+
+    #[test]
+    fn change_skin_keeps_the_guarded_setup_order_for_local_and_joined_scenes() {
+        // Only apply the two looks if the side archive is present.
+        let init = synthetic_chunk(&[
+            abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 2),
+            abc(21, 0, 0, 128 + 5), asbx(20, 0, 6),
+            abx(5, 0, 2), abx(1, 1, 3), abc(25, 0, 2, 1),
+            abx(5, 0, 2), abx(1, 1, 4), abc(25, 0, 2, 1),
+            abc(27, 0, 1, 0),
+        ], &["ScriptCB_IsFileExist", "SIDE\\kit.lvl", "ChangeSkin", "Winter", "Scout"], &[1.]);
+        let entry = chunk_with_functions(&[abx(34, 0, 0), abx(7, 0, 0), abc(27, 0, 1, 0)],
+            &["ScriptInit"], &[], 0, &[init]);
+        let mut chain = ScriptChain::new("yard", vec![ScriptChunk { name: "yard".into(), bytes: entry.into() }]);
+        for network in [false, true] {
+            for present in [false, true] {
+                chain.present_files = if present { Rc::from(["side/kit.lvl".to_owned()]) } else { Rc::from([]) };
+                let config = ScriptRulesConfig { network, ..ScriptRulesConfig::strict(7) };
+                let mut rules = ScriptRules::new(chain.clone(), config).unwrap();
+                rules.run_load().unwrap();
+                if present {
+                    assert_eq!(rules.host().skin_requests, ["Winter", "Scout"]);
+                    let digest = rules.authoritative_digest();
+                    rules.host_mut().skin_requests.swap(0, 1);
+                    assert_ne!(rules.authoritative_digest(), digest);
+                } else {
+                    assert!(rules.host().skin_requests.is_empty());
+                }
+                assert_eq!(rules.host().diagnostics.not_implemented_total, 0);
+                assert_eq!(rules.host().diagnostics.refused_writes, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn change_skin_refuses_invalid_and_excess_requests() {
+        let request = |key| [abx(5, 0, 0), abx(1, 1, key), abc(25, 0, 2, 1)];
+        let mut code = request(1).to_vec();
+        code.extend(request(3));
+        for _ in 0..65 {
+            code.extend(request(2));
+        }
+        code.push(abc(27, 0, 1, 0));
+        let entry = synthetic_chunk(&code, &["ChangeSkin", "", "Scout"], &[2.]);
+        let chain = ScriptChain::new("yard", vec![ScriptChunk { name: "yard".into(), bytes: entry.into() }]);
+        let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
+        rules.run_load().unwrap();
+        assert_eq!(rules.host().skin_requests, vec!["Scout"; 64]);
+        assert_eq!(rules.host().diagnostics.refused_writes, 3);
     }
 
     #[test]
@@ -785,9 +1060,47 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn bird_flock_setup_retains_signed_heights_and_bounds_type_slots() {
+        let strings = ["SetNumBirdTypes", "SetBirdType", "bird", "SetBirdFlockMinHeight"];
+        let code = [
+            abx(5, 0, 0), abx(1, 1, 4), abc(25, 0, 2, 1),
+            abx(5, 0, 1), abx(1, 1, 5), abx(1, 2, 6), abx(1, 3, 2), abc(25, 0, 4, 1),
+            abx(5, 0, 3), abx(1, 1, 7), abc(25, 0, 2, 1),
+            abc(27, 0, 1, 0),
+        ];
+        for (count, slot, size, refused) in [
+            (1., 0., 1., 0), (1., 1., 1., 1), (2., 0.5, 1., 1), (2., 0., -1., 1),
+            (0., 0., 1., 1), (1e20, 0., 1., 2),
+        ] {
+            let bytes = synthetic_chunk(&code, &strings, &[count, slot, size, -28.]);
+            let chain = ScriptChain::new("birds", vec![ScriptChunk { name: "birds".into(), bytes: bytes.into() }]);
+            let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
+            rules.run_load().unwrap();
+            let host = rules.host();
+            assert_eq!(host.birds.min_height, Some(-28.));
+            assert_eq!(host.setup.min_fly_height, None);
+            if refused == 0 {
+                assert_eq!(host.birds.types, [Some(("bird".into(), 1.))]);
+            } else {
+                assert!(host.birds.types.iter().all(Option::is_none));
+            }
+            let diag = &rules.host().diagnostics;
+            assert_eq!(diag.refused_writes, refused);
+            assert_eq!(diag.unbound_total + diag.not_implemented_total + diag.ignored_platform_hints, 0);
+        }
+        let no_floor = [&code[..8], &code[11..]].concat();
+        let bytes = synthetic_chunk(&no_floor, &strings, &[1., 0., 1., -28.]);
+        let chain = ScriptChain::new("types", vec![ScriptChunk { name: "types".into(), bytes: bytes.into() }]);
+        let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
+        rules.run_load().unwrap();
+        assert_eq!(rules.host().diagnostics.ignored_platform_hints, 2);
+        assert_eq!(rules.host().birds.min_height, None);
+    }
+
+    #[test]
     fn not_implemented_calls_record_once_per_name_and_allow_nil_named_cb() {
         // Script:
-        //   SetBirdType(1)
+        //   SetFishType(1)
         //   DeleteEntity(1)
         //   DeleteEntity(2)
         //   GetEntityMatrix(1)
@@ -796,7 +1109,7 @@ pub(super) mod tests {
         //   return
         // Opcodes (Lua 5.0): LOADK=1, LOADNIL=3, GETGLOBAL=5, CALL=25, RETURN=27
         let strings = [
-            "SetBirdType",         // K(0)
+            "SetFishType",         // K(0)
             "DeleteEntity",      // K(1)
             "GetEntityMatrix",     // K(2)
             "OnObjectInitName",    // K(3)
@@ -806,9 +1119,9 @@ pub(super) mod tests {
         ];
         let nums = [1.0, 2.0]; // K(7)=1, K(8)=2
         let code = [
-            abx(5, 0, 0),    // R0 = SetBirdType
+            abx(5, 0, 0),    // R0 = SetFishType
             abx(1, 1, 7),    // R1 = 1
-            abc(25, 0, 2, 1),// SetBirdType(1)
+            abc(25, 0, 2, 1),// SetFishType(1)
             abx(5, 0, 1),    // R0 = DeleteEntity
             abx(1, 1, 7),    // R1 = 1
             abc(25, 0, 2, 1),// DeleteEntity(1)

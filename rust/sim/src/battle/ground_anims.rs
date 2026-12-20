@@ -17,8 +17,11 @@ use crate::world::owner::World;
 
 /// A map with terrain's world animations (a map without terrain keeps them in
 /// its Space battlefield).
-pub(crate) struct GroundAnims {
+pub struct GroundAnims {
     pub(crate) anims: SpaceWorldAnims,
+    /// A generated asteroid's live building id and its animation object.
+    /// Neither index is necessarily the placement's source index.
+    asteroids: Vec<(usize, usize)>,
 }
 
 /// A mission script's call on an animation group.
@@ -32,13 +35,47 @@ pub enum AnimationCall {
 impl GroundAnims {
     /// The world animations of a battle, bound to its props' collision
     /// bodies; None when the map animates nothing that is placed.
-    pub(crate) fn admit(
+    pub fn admit(
         battle: &bfe_content::battle::Battle,
         prop_kernels: &[(usize, u8, u32)],
         prop_local_bounds: &[(u32, crate::collision::spheres::Bounds)],
     ) -> Option<Box<Self>> {
         let (anims, _) = crate::space::build_space_world_anims(battle, prop_kernels, prop_local_bounds);
-        (!anims.is_empty()).then(|| Box::new(Self { anims }))
+        if anims.is_empty() {
+            return None;
+        }
+        let live = if crate::wire::world_anim::asteroids::count(battle) == 0 {
+            Vec::new()
+        } else {
+            crate::world::admit::rows::props::live_sources(battle)
+        };
+        Some(Box::new(Self::bind(anims, &live)))
+    }
+
+    /// Bind by source placement once, including rocks with no collision mesh.
+    /// Live building sources are in increasing placement order.
+    pub fn bind(anims: SpaceWorldAnims, live: &[usize]) -> Self {
+        let asteroids = anims.objects.iter().enumerate().filter_map(|(index, object)| {
+            if !anims.has_asteroid_motion(index) {
+                return None;
+            }
+            Some((live.binary_search(&object.prop_instance).ok()?, index))
+        }).collect();
+        Self { anims, asteroids }
+    }
+
+    pub fn animations(&self) -> &SpaceWorldAnims {
+        &self.anims
+    }
+
+    /// Pose the ground view at the displayed tick, including replay seeks.
+    pub fn pose_from_clocks(&mut self, clocks: &[(u16, u8, u32)], tick: f64) {
+        self.anims.pose_from_clocks(clocks, tick);
+    }
+
+    /// Both damage queries and live models follow these same moving props.
+    pub fn asteroid_poses(&self) -> impl ExactSizeIterator<Item = (usize, &[f64; 16])> {
+        self.asteroids.iter().map(|&(id, index)| (id, &self.anims.objects[index].live_matrix))
     }
 }
 
@@ -422,14 +459,40 @@ fn item_turn(up: [f64; 3], yaw: f64) -> [f64; 4] {
     [q.x, q.y, q.z, q.w]
 }
 
-fn body_active(world: &mut World, kernel: u32) -> bool {
+fn body_active(world: &World, kernel: u32) -> bool {
     let w_idx = crate::units::f3::try_collision_world_in(&world.units).unwrap_or(0);
     if let Some(scene) = world.collision.state.worlds.get(w_idx) {
+        // Admission normally installs these in kernel order. Reserved
+        // bodies can shift the position, so verify it before indexing.
+        let index = kernel as usize;
+        if scene.order.get(index) == Some(&kernel) {
+            return world.movement.flags()[index] != 0;
+        }
         if let Some(order) = scene.order.iter().position(|&slot| slot == kernel) {
-            return world.movement.flags_mut()[order] != 0;
+            return world.movement.flags()[order] != 0;
         }
     }
     world.collision.body_enabled(kernel)
+}
+
+/// Both ends must miss the padded local X interval to skip a point. For an
+/// affine inverse the homogeneous divisor is constant. Keep apply_matrix4's
+/// operation order, including its final scale, even for a reflected or very
+/// unevenly scaled prop. A projective or invalid inverse takes the full path.
+fn outside_local_x<'a>(was: &'a [f64; 16], now: &'a [f64; 16]) -> impl Fn([f64; 3], f64, f64) -> bool + 'a {
+    let scale = |m: &[f64; 16]| {
+        (m[3] == 0. && m[7] == 0. && m[11] == 0. && m[15] != 0. && m.iter().all(|v| v.is_finite()))
+            .then(|| 1. / m[15])
+    };
+    let scales = scale(was).zip(scale(now));
+    move |[x, y, z]: [f64; 3], lo, hi| {
+        let Some((prev_w, live_w)) = scales else { return false };
+        let outside = |m: &[f64; 16], w: f64| {
+            let local = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
+            local <= lo || local >= hi
+        };
+        outside(now, live_w) && outside(was, prev_w)
+    }
 }
 
 /// After the tick's world animation step:
@@ -443,52 +506,17 @@ fn body_active(world: &mut World, kernel: u32) -> bool {
 ///
 /// Nothing runs in a battle without world animations.
 pub(crate) fn put_out_in(world: &mut World) {
-    struct MovedProp {
-        kernel: u32,
-        bounds: crate::collision::spheres::Bounds,
-        prev_matrix: [f64; 16],
-        live_matrix: [f64; 16],
-        live_inverse: [f64; 16],
-    }
-    let moved_props: Vec<MovedProp> = {
-        let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
-            (Some(space), _) => &space.world_anims,
-            (None, Some(ground)) => &ground.anims,
-            (None, None) => return,
-        };
-        let mut list = Vec::new();
-        for object in &anims.objects {
-            if object.prev_matrix == object.live_matrix {
-                continue;
-            }
-            for &(kernel, bounds) in object.bodies.iter().flatten() {
-                list.push(MovedProp {
-                    kernel,
-                    bounds,
-                    prev_matrix: object.prev_matrix,
-                    live_matrix: object.live_matrix,
-                    live_inverse: object.live_inverse,
-                });
-            }
-        }
-        list
+    let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
+        (Some(space), _) => &space.world_anims,
+        (None, Some(ground)) => &ground.anims,
+        (None, None) => return,
     };
-    if moved_props.is_empty() {
-        return;
-    }
-    let space_seated: Vec<crate::store::Ref<crate::gen::Unit>> = match world.space.as_deref() {
-        Some(space) => space
-            .fighters
-            .iter()
-            .filter(|f| f.alive)
-            .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners))
-            .flatten()
-            .filter_map(|crew| world.sim.store.owner_snapshot.get(crew.owner).map(|s| s.source_unit))
-            .collect(),
-        None => Vec::new(),
-    };
-    let mut moved_hulls = Vec::new();
-    for MovedProp { kernel, bounds, prev_matrix, live_matrix, live_inverse } in moved_props {
+    // Visit the existing bodies in placement order. A mission can move
+    // hundreds of rocks at once, each with three large pose matrices.
+    let moved = anims.objects.iter()
+        .filter(|o| o.prev_matrix != o.live_matrix)
+        .flat_map(|o| o.bodies.iter().flatten().map(move |&(kernel, bounds)| (o, kernel, bounds)));
+    for (object, kernel, bounds) in moved {
         if !body_active(world, kernel) {
             continue;
         }
@@ -501,14 +529,15 @@ pub(crate) fn put_out_in(world: &mut World) {
         else {
             continue;
         };
-        let prev_mat = three::Matrix4 { elements: prev_matrix };
-        let live_mat = three::Matrix4 { elements: live_matrix };
+        let prev_mat = three::Matrix4 { elements: object.prev_matrix };
+        let live_mat = three::Matrix4 { elements: object.live_matrix };
         if prev_mat.determinant() == 0.0 || live_mat.determinant() == 0.0 {
             continue;
         }
         let mut prev_inverse = prev_mat;
         prev_inverse.invert();
-        let (was, now, now_inverse) = (prev_inverse.elements, live_matrix, live_inverse);
+        let (was, now, now_inverse) = (prev_inverse.elements, object.live_matrix, object.live_inverse);
+        let outside_x = outside_local_x(&was, &now_inverse);
         let local = |m: &[f64; 16], p: [f64; 3]| crate::collision::apply_matrix4(m, p);
         let [min_x, min_y, min_z, max_x, max_y, max_z] = bounds;
         let wx = max_x - min_x;
@@ -523,6 +552,8 @@ pub(crate) fn put_out_in(world: &mut World) {
                 continue;
             }
             let reach = 0.5 * v8math::max(1.0, v8math::max(vehicle.size[0], vehicle.size[2]));
+            let (lo_x, hi_x) = (min_x - reach - 1.5, max_x + reach + 1.5);
+            if outside_x(vehicle.position, lo_x, hi_x) { continue; }
             let (v_min_y, v_max_y) = if vehicle.bounds_min[1].is_finite()
                 && vehicle.bounds_max[1].is_finite()
                 && vehicle.bounds_max[1] > vehicle.bounds_min[1]
@@ -536,8 +567,8 @@ pub(crate) fn put_out_in(world: &mut World) {
             let now_local = local(&now_inverse, vehicle.position);
             let near_pad_y = (v_max_y - v_min_y) + hover_pad + 1.5;
             let near = |p: [f64; 3]| {
-                p[0] > min_x - reach - 1.5
-                    && p[0] < max_x + reach + 1.5
+                p[0] > lo_x
+                    && p[0] < hi_x
                     && p[2] > min_z - reach - 1.5
                     && p[2] < max_z + reach + 1.5
                     && p[1] > min_y - near_pad_y
@@ -546,7 +577,7 @@ pub(crate) fn put_out_in(world: &mut World) {
             if near(now_local) || near(was_local) {
                 if vehicle.sleeping == Some(true) {
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             } else {
                 continue;
@@ -571,7 +602,7 @@ pub(crate) fn put_out_in(world: &mut World) {
                     vehicle.previous = out;
                     vehicle.velocity = [0.0; 3];
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             } else {
                 let mut placed: Option<[f64; 3]> = None;
@@ -621,7 +652,7 @@ pub(crate) fn put_out_in(world: &mut World) {
                     vehicle.previous = out;
                     vehicle.velocity = [0.0; 3];
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             }
         }
@@ -634,13 +665,11 @@ pub(crate) fn put_out_in(world: &mut World) {
             if unit.removed || !unit.alive || unit.combat.dead || unit.seat.is_some() {
                 continue;
             }
-            if !space_seated.is_empty() && space_seated.contains(&r) {
-                continue;
-            }
             let feet = match &unit.soldier {
                 crate::gen::UnitBody::Soldier(s) => s.position,
                 crate::gen::UnitBody::Droideka(d) => d.position,
             };
+            if outside_x(feet, min_x - 1.5, max_x + 1.5) { continue; }
             let was_local = local(&was, feet);
             let now_local = local(&now_inverse, feet);
             let near = |p: [f64; 3]| {
@@ -652,6 +681,15 @@ pub(crate) fn put_out_in(world: &mut World) {
                     && p[1] < max_y + 2.5
             };
             if !near(now_local) && !near(was_local) {
+                continue;
+            }
+            // A pilot or gunner meets the prop through the ship instead.
+            // Only check seats for soldiers actually near this body.
+            if world.space.as_ref().is_some_and(|space| {
+                space.fighters.iter().filter(|f| f.alive)
+                    .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners)).flatten()
+                    .any(|crew| world.sim.store.owner_snapshot.get(crew.owner).is_some_and(|s| s.source_unit == r))
+            }) {
                 continue;
             }
             let mut placed: Option<([f64; 3], bool)> = None;
@@ -735,6 +773,7 @@ pub(crate) fn put_out_in(world: &mut World) {
                 continue;
             }
             let pad = item.radius + 1.0;
+            if outside_x(item.position, min_x - pad, max_x + pad) { continue; }
             let was_local = local(&was, item.position);
             let now_local = local(&now_inverse, item.position);
             let near = |p: [f64; 3]| {
@@ -827,17 +866,22 @@ pub(crate) fn put_out_in(world: &mut World) {
             }
         }
     }
-    for r in moved_hulls {
-        crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
-    }
 }
 
 /// The tick's world animation step of a 2005 battle on a map with terrain;
 /// nothing for any other (a map without terrain steps its own in its Space
 /// battlefield).
 pub(crate) fn step_in(world: &mut World, dt: f64) {
-    let Some(ground) = world.battle.ground_anims.as_mut() else { return };
+    let Some(mut ground) = world.battle.ground_anims.take() else { return };
     ground.anims.step(dt, &mut world.collision.state);
+    // Collision is already at this tick. Blasts and melee consult the live
+    // building matrix independently, including for rocks without bodies.
+    if crate::units::f3::active_in(&world.units) {
+        for (id, matrix) in ground.asteroid_poses() {
+            crate::units::f3_props::set_building_matrix_in(world, id, *matrix);
+        }
+    }
+    world.battle.ground_anims = Some(ground);
 }
 
 #[cfg(test)]
@@ -877,6 +921,97 @@ mod tests {
     }
 
     fn height(anims: &SpaceWorldAnims) -> f64 { anims.live_matrix_of("lavatrap").unwrap()[13] }
+
+    #[test]
+    fn local_x_rejection_matches_both_full_transforms_at_strict_edges() {
+        let id = Matrix4::default().elements;
+        let mut reflected = Matrix4::default();
+        reflected.make_scale(-0.125, 8., 3.);
+        reflected.elements[4] = 0.35;
+        reflected.elements[8] = -0.71;
+        reflected.elements[12] = 64.;
+        reflected.invert();
+        let mut scaled = id;
+        scaled[15] = 1.0_f64.next_up();
+        for (a, b) in [(id, reflected.elements), (reflected.elements, id), (scaled, scaled)] {
+            let outside = outside_local_x(&a, &b);
+            for p in [[1., 0., 0.], [-1., 0., 0.], [64., 0., 0.], [-33., 7.5, 2.], [3e12, 2e11, -0.75]] {
+                let x = crate::collision::apply_matrix4(&a, p)[0];
+                let y = crate::collision::apply_matrix4(&b, p)[0];
+                for (lo, hi) in [(x.next_down(), x.next_up()), (x, x + 1.), (x - 1., x), (-1., 1.)] {
+                    assert_eq!(outside(p, lo, hi), !(lo < x && x < hi || lo < y && y < hi));
+                }
+            }
+        }
+        for (i, value) in [(3, 1.), (7, -0.5), (11, 1.), (15, 0.), (12, f64::NAN), (0, f64::INFINITY)] {
+            let mut invalid = id;
+            invalid[i] = value;
+            assert!(!outside_local_x(&id, &invalid)([100.; 3], -1., 1.));
+            assert!(!outside_local_x(&invalid, &id)([100.; 3], -1., 1.));
+        }
+    }
+
+    #[test]
+    fn ground_asteroids_move_collision_and_blast_targets_together() {
+        use crate::combat::impacts::{BlastPacket, HitPacket};
+        use crate::space::tests::{add_synthetic_box, add_synthetic_building, make_synthetic_f3_world};
+        use crate::units::{f3, f3_props};
+        let (mut world, scene) = make_synthetic_f3_world();
+        let (body, kernel) = add_synthetic_box(&mut world, scene, [-2.; 3], [2.; 3], true);
+        world.collision.state.bodies[kernel as usize].moving = true;
+        add_synthetic_building(&mut world, 0, 2., 100., [-100., 0., 0.], [None; 3], false);
+        add_synthetic_building(&mut world, 1, 2., 100., [0.; 3], [Some(body), None, None], false);
+        add_synthetic_building(&mut world, 2, 2., 100., [0.; 3], [None; 3], false);
+        let id = Matrix4::default().elements;
+        let object = |source| AnimatedObject {
+            name: format!("prop{source}"), prop_instance: source, base_matrix: id, base_inverse: id,
+            prev_matrix: id, live_matrix: id, live_inverse: id, bodies: [None; 3],
+        };
+        let mut rock = object(25);
+        rock.bodies[0] = Some((kernel, [-2., -2., -2., 2., 2., 2.]));
+        // An ordinary building, an unbound prop and two rocks. The second
+        // rock has a damage volume but no triangle body.
+        let anims = SpaceWorldAnims::build_with_asteroids(
+            &WorldAnimations::default(), vec![object(4), object(7), rock, object(26)],
+            &[(2, [90., 0., 0., 0., 1., 0.]), (3, [-30., 0., 0., 0., 0., 0.])],
+        );
+        world.battle.ground_anims = Some(Box::new(GroundAnims::bind(anims, &[4, 25, 26])));
+        for _ in 0..60 {
+            step_in(&mut world, 1. / 60.);
+        }
+        // Ground movement also runs in space for soldiers outside a ship.
+        // Visiting moving rocks must not build another copy of the field.
+        use crate::gen::{Soldier, Unit, UnitBody, Vehicle};
+        let far = [1000.; 3];
+        let soldier = Soldier { position: far, ..Default::default() };
+        world.sim.store.unit.insert(Unit { alive: true, soldier: UnitBody::Soldier(soldier), ..Default::default() });
+        world.sim.store.vehicle.insert(Vehicle { alive: true, position: far, ..Default::default() });
+        world.place_test_item(far).unwrap();
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+        ALLOCATIONS.set(0);
+        COUNTING.set(true);
+        put_out_in(&mut world);
+        COUNTING.set(false);
+        assert_eq!(ALLOCATIONS.get(), 0);
+        assert_eq!(world.collision.state.bodies[kernel as usize].matrix[12], 90.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 0).position.x, -100.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 1).position.x, 90.);
+        assert_eq!(f3_props::melee_facts_in(&mut world, 2).position.x, -30.);
+        let packet = BlastPacket {
+            hit: HitPacket { damage: 25., shield: 1., scales: [1.; 5] },
+            inner: 3., outer: 5., push: 0., push_inner: 0., push_outer: 0., hurt_owner: true,
+        };
+        let blast = |world: &mut World, x| f3::with_services_in(world, |w, s| {
+            f3_props::blast_in(w, packet, three::Vector3::new(x, 0., 0.), crate::gen::OrdnanceOwner::Null, s.unwrap());
+        });
+        let health = |world: &World, id| f3_props::building_core_in(world, id).unwrap().2;
+        blast(&mut world, 0.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (100., 100.));
+        blast(&mut world, 90.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (75., 100.));
+        blast(&mut world, -30.);
+        assert_eq!((health(&world, 1), health(&world, 2)), (75., 75.));
+    }
 
     #[test]
     fn the_mission_raises_and_drops_the_platform_and_the_playing_group_places_it() {
@@ -1060,7 +1195,7 @@ mod call_tests {
         let mut clocks = vec![(1, 1, 1)];
         assert!(!world.world_animation_clocks(&mut clocks));
         assert!(clocks.is_empty() && world.world_animation_groups().is_empty());
-        world.battle.ground_anims = Some(Box::new(GroundAnims { anims: platform() }));
+        world.battle.ground_anims = Some(Box::new(GroundAnims::bind(platform(), &[])));
         assert!(world.world_animation_call("LAVA_BRIDGE_RAISE", AnimationCall::Play));
         assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
         // Played, not yet stepped: nothing placed, nothing published yet.
@@ -1151,7 +1286,7 @@ mod call_tests {
                 live_inverse: id,
                 bodies: [Some((body, local_bounds)), None, None],
             };
-            world.battle.ground_anims = Some(Box::new(GroundAnims { anims: SpaceWorldAnims::build(&anims, vec![obj]) }));
+            world.battle.ground_anims = Some(Box::new(GroundAnims::bind(SpaceWorldAnims::build(&anims, vec![obj]), &[])));
             world
         };
         let add_soldier = |world: &mut World, pos: [f64; 3]| {
@@ -1200,8 +1335,18 @@ mod call_tests {
         v.bounds_max = [1.0, 1.0, 1.0];
         v.hover = 0.5;
         let v_ref = w1.sim.store.vehicle.insert(v);
+        // A sleeping hull wakes within its half-width plus 1.5 on either
+        // side of the jump, but stays asleep exactly at the outer limit.
+        let sleeper = |x| Vehicle { alive: true, sleeping: Some(true), size: [4.; 3],
+            position: [x, 0., 0.], ..Default::default() };
+        let near_start = w1.sim.store.vehicle.insert(sleeper((-16.5_f64).next_up()));
+        let near_end = w1.sim.store.vehicle.insert(sleeper(6.5_f64.next_down()));
+        let far = w1.sim.store.vehicle.insert(sleeper(6.5));
         let i_slot = w1.place_test_item([0.0, -0.15, 1.0]).unwrap();
         jump_prop(&mut w1, [0.0, 0.0, 0.0]);
+        assert_eq!(w1.sim.store.vehicle.get(near_start).unwrap().sleeping, Some(false));
+        assert_eq!(w1.sim.store.vehicle.get(near_end).unwrap().sleeping, Some(false));
+        assert_eq!(w1.sim.store.vehicle.get(far).unwrap().sleeping, Some(true));
         let UnitBody::Soldier(s_after) = &w1.sim.store.unit.get(s_ref).unwrap().soldier else { unreachable!() };
         let UnitBody::Droideka(d_after) = &w1.sim.store.unit.get(d_ref).unwrap().soldier else { unreachable!() };
         let v_after = w1.sim.store.vehicle.get(v_ref).unwrap();
@@ -1241,5 +1386,7 @@ mod call_tests {
         jump_prop(&mut w3, [0.0, -2.0, 0.0]);
         let m3_down = w3.item_position(m3).unwrap();
         assert!((m3_down[1] - -2.95).abs() < 1e-6, "mine carried down with catwalk: {m3_down:?}");
+        jump_prop(&mut w3, [18., -2., 0.]);
+        assert_eq!(w3.item_position(m3).unwrap(), [19., m3_down[1], m3_down[2]], "mine rides from the previous pose alone");
     }
 }

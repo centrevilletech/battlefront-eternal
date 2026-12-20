@@ -886,6 +886,62 @@ fn completed_pilot_sortie(run: &PilotRun, alone: bool) {
 }
 
 #[test]
+#[ignore = "requires prepared Space Yavin with the scripted Imperial hangar shield"]
+fn prepared_yavin_imperial_pilots_fly_through_the_live_shield() {
+    if !prepared() { return }
+    let mut battle = Battle::start_seeded(
+        ("spa1", "gcw", "all"), "ass", "all_inf_pilot", POPULATION, Flying::Both, 479,
+    ).unwrap();
+    let shield = battle.world.space().unwrap().buildings.iter()
+        .find(|b| b.name.eq_ignore_ascii_case("imp_cap_stardestroyer_shield1"))
+        .expect("the mission script controls this shield");
+    let body = shield.bodies[0].expect("shield must still have collision for soldiers and weapons");
+    assert!(battle.world.collision.body_enabled(body));
+    let mut exited = false;
+    // The first bomber and transport were both caught on this face. At
+    // tick 2102 the transport's crew could drop items at over 3,000 m/s.
+    while battle.tick < 2400 {
+        battle.advance();
+        let space = battle.world.space().unwrap();
+        for f in &space.fighters {
+            if !f.alive || f.pilot.is_none() || !space.profiles[f.profile_index].class_name.starts_with("imp_") {
+                continue;
+            }
+            assert_ne!(f.contact_body, body as i32, "fighter {} at tick {}", f.id, battle.tick);
+            exited |= f.state == SpaceFlightState::Flying && space.bounds.landing_zone_at(f.position).is_none();
+        }
+    }
+    assert!(exited, "an Imperial pilot should clear the hangar");
+    assert_eq!(battle.world.battle_faults(), 0);
+}
+
+#[test]
+#[ignore = "requires a prepared 2005 Conquest map with scripted flyer paths"]
+fn prepared_scripted_flyer_paths() {
+    if !prepared() { return }
+    let map = std::env::var("BFE_SWBF2_FLYER_MAP").unwrap_or_else(|_| "bs1".into());
+    for (era, side, class) in [("cw", "rep", "rep_inf_ep3_rifleman"), ("gcw", "all", "all_inf_rifleman")] {
+        let mut b = Battle::start_seeded((&map, era, side), "con", class, POPULATION, Flying::Both, 479).unwrap();
+        b.advance();
+        let paths = &b.world.ai.flyer_paths;
+        let count = paths.iter().filter(|(_, p)| p.enabled == Some(true)).count();
+        let diag = &b.world.mission_view().unwrap().host.diagnostics;
+        assert_eq!(count, 19, "{map} {era} {diag:?}");
+        assert_eq!(diag.not_implemented_total + diag.refused_writes, 0, "{diag:?}");
+        let space = b.world.space().unwrap();
+        println!("{map} {era} enabled={count} pads={} exits={}", space.pads.len(), space.pilots.routes.exits.len());
+        while b.tick < 3600 && b.world.space_pilot_census().unwrap().scripted_nodes_reached == 0 {
+            b.advance();
+        }
+        let census = b.world.space_pilot_census().unwrap();
+        println!("{map} {era} tick={} boarded={} scripted_launches={} nodes_reached={}",
+            b.tick, census.boardings, census.scripted_launches, census.scripted_nodes_reached);
+        assert!(census.scripted_launches > 0 && census.scripted_nodes_reached > 0, "{census:?}");
+        assert_eq!(b.world.battle_faults(), 0);
+    }
+}
+
+#[test]
 #[ignore = "requires the prepared Space Assault mission"]
 fn prepared_pilot_sortie_alone() {
     if !prepared() { return }

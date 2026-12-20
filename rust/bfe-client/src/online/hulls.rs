@@ -1200,12 +1200,16 @@ impl Hulls {
     pub fn record_budget(&self) -> usize {
         self.slots.iter().filter(|s| s.active && self.hidden != Some(s.rig)).map(|s| self.models[s.model].rows.len()).sum()
     }
-    pub fn hidden_shadow_budget(&self) -> usize {
+    /// Instance records and bone matrices used by the hidden hull.
+    pub fn hidden_shadow_budget(&self) -> (usize, usize) {
         self.slots
             .iter()
             .filter(|s| s.active && self.hidden == Some(s.rig))
-            .map(|s| self.models[s.model].rows.len())
-            .sum()
+            .fold((0, 0), |(records, bones), slot| {
+                let model = &self.models[slot.model];
+                let parts = model.rows.len();
+                (records + parts, bones + parts * model.inverses.len())
+            })
     }
     pub fn append(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         self.append_visibility(bridge, records, bones, false)

@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::rc::Rc;
 
 mod colours;
+pub mod birds;
 pub use colours::VertexColours;
 
 /// One immutable batch recipe per look, with each batch's vertex colours.
@@ -262,9 +263,10 @@ fn admit_swbf1_from_sources(
     Ok(result)
 }
 /// A destructible placed mesh is drawn by its live building, including the
-/// wreck supplied by the class. Other static props keep their admitted batch.
+/// wreck supplied by the class. Asteroids are always live moving buildings
+/// with no static scenery copy. Other static props keep their admitted batch.
 pub fn swbf2_destructible_look(base: &str, has_wreck: bool) -> bool {
-    base == "destructablebuilding" || (base == "prop" && has_wreck)
+    matches!(base, "destructablebuilding" | "asteroid") || (base == "prop" && has_wreck)
 }
 
 fn has_swbf2_anim_bank(desc: &Value, map_anim_banks: Option<&Authored>) -> bool {
@@ -359,6 +361,7 @@ fn admit_swbf2_from_sources(
                 let matrix=crate::pad::placement(array(&desc["matrix"])?,array(&desc["trap"]["pad"]["at"])?,collision)?;
                 desc=json!({"base":"staticpad","model":model,"matrix":matrix});
             } else if look!=0 {
+                if desc["base"].as_str() == Some("asteroid") { continue; }
                 let variant=if look==1 {"destroyed"} else {"unbuilt"};
                 if desc[variant]["model"].as_str().is_none(){continue;}
                 desc["model"]=desc[variant]["model"].clone();
@@ -388,6 +391,7 @@ fn admit_swbf2_from_sources(
     for (instance,desc) in &placements {
         let base = desc["base"].as_str().unwrap_or("");
         if mode == 1 && (matches!(base, "armedbuilding" | "powerupstation" | "commandpost" | "trap" | "flag")
+            || (base == "prop" && desc["scriptProp"].as_bool() == Some(true))
             || swbf2_destructible_look(base, desc["destroyed"]["model"].is_string()))
             || mode == 2 && base != "armedbuilding" {
             continue;
@@ -1153,6 +1157,13 @@ mod tests {
                         "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 12,2,-4,1]
                     },
                     {
+                        "name": "script_sign",
+                        "base": "prop",
+                        "scriptProp": true,
+                        "model": "invented_pole",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 5,2,-4,1]
+                    },
+                    {
                         "name": "crate_01",
                         "base": "prop",
                         "model": "invented_crate",
@@ -1190,7 +1201,7 @@ mod tests {
                 }]),
             );
         }
-        // Live battle admission (mode 1) keeps static crates but leaves flags to live flag rendering.
+        // Mode 1 keeps the crate. The flag and script-controlled sign have live owners.
         let live = admit_swbf2_from_sources(
             Some(&props),
             Some(&pack),
@@ -1248,5 +1259,107 @@ mod tests {
         assert_eq!(deferred.deferred, 1);
         let look = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, Some(&banks), None, 3, Some((0, 0))).unwrap();
         assert_eq!(look.parts.len(), 1);
+    }
+
+    #[test]
+    fn swbf2_live_mode_excludes_asteroids_and_omits_asteroid_wrecks() {
+        assert!(swbf2_destructible_look("asteroid", false));
+        assert!(swbf2_destructible_look("asteroid", true));
+        let collision = MapCollision::load(&[], &[], &[], &[], &[]).unwrap();
+        let props = bfe_content::json::parse(
+            r#"{
+                "models": {
+                    "rock_intact": {
+                        "parts": [{"texture": "t", "flags": 1}],
+                        "bones": [{"name": "root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[-2,-2,-2],[2,2,2]],
+                        "sphere": [0,0,0,3.0]
+                    },
+                    "rock_wreck": {
+                        "parts": [{"texture": "t", "flags": 1}],
+                        "bones": [{"name": "root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[-1,-1,-1],[1,1,1]],
+                        "sphere": [0,0,0,2.0]
+                    },
+                    "crate_static": {
+                        "parts": [{"texture": "t", "flags": 1}],
+                        "bones": [{"name": "root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[0,0,0],[1,1,1]],
+                        "sphere": [0.5,0.5,0.5,1.0]
+                    }
+                },
+                "instances": [
+                    {
+                        "name": "ast_0",
+                        "base": "asteroid",
+                        "model": "rock_intact",
+                        "destroyed": {"model": "rock_wreck"},
+                        "asteroidMotion": {"kind": "region"},
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,-30,1]
+                    },
+                    {
+                        "name": "ast_1",
+                        "base": "asteroid",
+                        "model": "rock_intact",
+                        "asteroidMotion": {"kind": "path"},
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, -5,0,15,1]
+                    },
+                    {
+                        "name": "crate_01",
+                        "base": "prop",
+                        "model": "crate_static",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 3,0,5,1]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let data = vec![
+            0.0f32, 0., 0., 0., 1., 0., 0., 0.,
+            1.0,    0., 0., 0., 1., 0., 1., 0.,
+            0.0,    1., 0., 0., 1., 0., 0., 1.,
+        ];
+        let mut pack = ModelMap::default();
+        for model in ["rock_intact", "rock_wreck", "crate_static"] {
+            let rec = props
+                .get("models")
+                .unwrap()
+                .get(model)
+                .unwrap()
+                .get("parts")
+                .unwrap()
+                .at(0)
+                .unwrap()
+                .clone();
+            pack.set(
+                model,
+                std::rc::Rc::new(vec![ModelPart {
+                    record: rec,
+                    data: data.clone(),
+                    index: vec![0, 1, 2],
+                    sphere_center: bfe_content::three::Vector3::new(0.0, 0.0, 0.0),
+                    sphere_radius: 2.0,
+                }]),
+            );
+        }
+        // Live mode excludes both asteroids (with or without destroyed model) while keeping static crates.
+        let live = admit_swbf2_from_sources(
+            Some(&props), Some(&pack), None, &collision, None, None, None, 1, None,
+        ).unwrap();
+        assert_eq!(live.parts.len(), 1);
+        assert_eq!(live.parts[0].model, "crate_static");
+
+        // Intact asteroid look (0) admits normally; destroyed (1) and unbuilt (2) omit wrecks.
+        let intact = admit_swbf2_from_sources(
+            Some(&props), Some(&pack), None, &collision, None, None, None, 3, Some((0, 0)),
+        ).unwrap();
+        assert_eq!(intact.parts.len(), 1);
+        assert_eq!(intact.parts[0].model, "rock_intact");
+        for look in [1, 2] {
+            let omitted = admit_swbf2_from_sources(
+                Some(&props), Some(&pack), None, &collision, None, None, None, 3, Some((0, look)),
+            ).unwrap();
+            assert!(omitted.parts.is_empty(), "asteroid look {look} must not admit a wreck");
+        }
     }
 }

@@ -2224,6 +2224,10 @@ fn function_keys_identify_failed_instructions() {
 }
 
 fn synthetic_chunk(source: &[u8], constants: &[&[u8]], code: &[u32]) -> Vec<u8> {
+    synthetic_function(source, constants, code, 0, &[])
+}
+
+fn synthetic_function(source: &[u8], constants: &[&[u8]], code: &[u32], params: u8, children: &[Vec<u8>]) -> Vec<u8> {
     let mut chunk = Vec::new();
     chunk.extend_from_slice(&bfe_script::chunk::LUA_SIGNATURE);
     chunk.extend_from_slice(&[0x50, 1, 4, 4, 4, 6, 8, 9, 9, 4]);
@@ -2232,7 +2236,7 @@ fn synthetic_chunk(source: &[u8], constants: &[&[u8]], code: &[u32]) -> Vec<u8> 
     chunk.extend_from_slice(source);
     chunk.push(0);
     chunk.extend_from_slice(&0u32.to_le_bytes()); // lineDefined
-    chunk.extend_from_slice(&[0, 0, 0, 4]); // nups, numparams, is_vararg, maxstacksize
+    chunk.extend_from_slice(&[0, params, 0, 4]); // nups, numparams, is_vararg, maxstacksize
     chunk.extend_from_slice(&0u32.to_le_bytes()); // lineinfo
     chunk.extend_from_slice(&0u32.to_le_bytes()); // locvars
     chunk.extend_from_slice(&0u32.to_le_bytes()); // upvalues
@@ -2243,12 +2247,72 @@ fn synthetic_chunk(source: &[u8], constants: &[&[u8]], code: &[u32]) -> Vec<u8> 
         chunk.extend_from_slice(c);
         chunk.push(0);
     }
-    chunk.extend_from_slice(&0u32.to_le_bytes()); // protos
+    chunk.extend_from_slice(&(children.len() as u32).to_le_bytes());
+    for child in children {
+        chunk.extend_from_slice(&child[18..]); // Child prototypes omit the Lua header.
+    }
     chunk.extend_from_slice(&(code.len() as u32).to_le_bytes());
     for &ins in code {
         chunk.extend_from_slice(&ins.to_le_bytes());
     }
     chunk
+}
+
+#[test]
+fn change_skin_sees_loaded_soldiers_before_teams_without_leaking_to_other_lookups() {
+    use bfe_script::recorder::user_scripts::{replay_host_functions, replay_with_user_scripts, ReplayOptions, UserScript};
+    let abx = |op: u32, a: u32, bx: u32| op | (a << 24) | (bx << 6);
+    let call = |a: u32, b: u32, c: u32| 25 | (a << 24) | (b << 15) | (c << 6);
+    let ret = 27 | (1 << 15);
+    let define = |name: &[u8], body| synthetic_function(
+        b"@test", &[name], &[abx(34, 0, 0), abx(7, 0, 0), ret], 0, &[body],
+    );
+    // ChangeSkin("After") delegates to ChangeSkin("Nested") first. Both must see
+    // the loaded class, and only the outer request belongs to the mission.
+    let helper = synthetic_function(b"@helper",
+        &[b"SetClassProperty", b"scout", b"uf_isKnownClass", b"After", b"ChangeSkin", b"Nested"], &[
+        abx(21, 0, 128 + 3), abx(20, 0, 131_071 + 3), // if name ~= "After" skip nested call
+        abx(5, 1, 4), abx(1, 2, 5), call(1, 2, 1),
+        // SetClassProperty("scout", name, uf_isKnownClass("scout"))
+        abx(5, 1, 2), abx(1, 2, 1), call(1, 2, 2),
+        (3 << 24) | (1 << 15), 2 << 24, // MOVE R3 R1, MOVE R2 R0
+        abx(5, 0, 0), abx(1, 1, 1), call(0, 4, 1), ret,
+    ], 1, &[]);
+    let init = synthetic_chunk(b"@init",
+        &[b"ReadDataFile", b"ingame.lvl", b"ChangeSkin", b"Before", b"SIDE\\Army.lvl", b"SCOUT",
+          b"After", b"uf_isKnownClass", b"scout", b"Observe"],
+        &[
+            abx(5, 0, 0), abx(1, 1, 1), call(0, 2, 1),
+            abx(5, 0, 2), abx(1, 1, 3), call(0, 2, 1),
+            abx(5, 0, 0), abx(1, 1, 4), abx(1, 2, 5), call(0, 3, 1),
+            abx(5, 0, 2), abx(1, 1, 6), call(0, 2, 1),
+            abx(5, 0, 9), abx(5, 1, 7), abx(1, 2, 8), call(1, 2, 2), call(0, 2, 1), ret,
+        ],
+    );
+    let mission = build_synthetic_lvl(&[("yard", &define(b"ScriptInit", init))]);
+    let script = build_synthetic_lvl(&[("user", &define(b"ChangeSkin", helper))]);
+    let mission = ScriptArchive::parse(&mission).unwrap();
+    let script = ScriptArchive::parse(&script).unwrap();
+    let recorder = RecorderOptions::default();
+    let options = ReplayOptions {
+        record: ["SetClassProperty".into(), "Observe".into()].into(),
+        ..ReplayOptions::default()
+    };
+    let replay = |users: &[UserScript<'_>]| {
+        let functions = replay_host_functions(&[&mission, &script], &recorder);
+        replay_with_user_scripts(&mission, "yard", users, &functions, &options, &recorder).unwrap()
+    };
+    let recorded = replay(&[UserScript { archive: &script, script: "user".into() }]);
+    let calls = |name: &str| recorded.calls.iter().filter(|c| c.name == name).map(|c| c.args.clone()).collect::<Vec<_>>();
+    let text = |s: &str| RecordedValue::String(s.into());
+    assert_eq!(calls("mission:ChangeSkin"), [vec![text("Before")], vec![text("After")]]);
+    assert_eq!(calls("SetClassProperty"), [
+        vec![text("scout"), text("Before"), RecordedValue::Bool(false)],
+        vec![text("scout"), text("Nested"), RecordedValue::Bool(true)],
+        vec![text("scout"), text("After"), RecordedValue::Bool(true)],
+    ]);
+    assert_eq!(calls("Observe"), [vec![RecordedValue::Bool(false)]]);
+    assert!(!replay(&[]).calls.iter().any(|c| matches!(c.name.as_str(), "mission:ChangeSkin" | "SetClassProperty")));
 }
 
 #[test]

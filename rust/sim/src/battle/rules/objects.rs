@@ -1,6 +1,6 @@
 //! Cold mission names and qualified native object operations for rules.
 use super::events::{FlyerCommand, FlyerTarget, ObjectHandle};
-use crate::gen::{F4ObjectKind, SpawnPost, Store};
+use crate::gen::{F4Handle, F4ObjectKind, SpawnPost, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleError {
@@ -40,7 +40,10 @@ pub trait ObjectServices {
     fn set_unit_ai_damage_threshold(&mut self, _key: crate::gen::F3UnitKey, _fraction: f64) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
-    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4]) -> RuleResult<()> {
+    fn set_unit_health(&mut self, _s: &mut Store, _key: crate::gen::F3UnitKey, _property: ObjectProperty) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4], _pick: Option<super::events::ScriptClass>) -> RuleResult<bool> {
         Err(RuleError::NotAvailable)
     }
     /// Space craft use fleet slots, separate from ground vehicle seats.
@@ -59,6 +62,7 @@ pub trait ObjectServices {
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn passage_barrier(&mut self, _name: &str, _enabled: bool) -> bool { false }
     fn planning_arcs(&mut self, _name: &str, _blocked: bool) -> bool { false }
+    fn flyer_path(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A world animation group's play, pause or rewind; false where the
     /// battle has no group of the name.
     fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> bool { false }
@@ -136,6 +140,46 @@ impl MissionObjects {
     pub fn iter(&self) -> impl Iterator<Item=&NamedObject> { self.rows.iter() }
 
     pub fn find(&self, name: &str) -> RuleResult<&ObjectHandle> { self.find_bytes(name.as_bytes()) }
+
+    /// Narrow a forward lookup only when the complete ambiguity consists
+    /// of these two admitted buildings. Both handles retain their names.
+    pub(super) fn bind_section(&mut self, name: &str, [owner, other]: [F4Handle; 2]) -> bool {
+        let cmp = |&i: &usize| name_cmp(self.rows[i].name.as_ref().unwrap(), name);
+        let first = self.names.partition_point(|i| cmp(i).is_lt());
+        let len = self.names[first..].partition_point(|i| cmp(i).is_eq());
+        if len != 2 { return false; }
+        let pair = &self.names[first..first + len];
+        let matches = |i: usize, handle: &F4Handle| {
+            matches!(&self.rows[i].object, ObjectHandle::Prop(h) if h == handle)
+        };
+        let skip = if matches(pair[0], &owner) && matches(pair[1], &other) {
+            first + 1
+        } else if matches(pair[1], &owner) && matches(pair[0], &other) {
+            first
+        } else {
+            return false;
+        };
+        self.names.remove(skip);
+        true
+    }
+
+    /// A repeated label can address several panels of the same door class.
+    /// Keep single-object queries strict even when a lock command can fan out.
+    pub(super) fn door_group(&self, name: &str) -> RuleResult<impl ExactSizeIterator<Item = &ObjectHandle> + Clone> {
+        let cmp = |&i: &usize| name_cmp(self.rows[i].name.as_ref().unwrap(), name);
+        let start = self.names.partition_point(|i| cmp(i).is_lt());
+        let end = start + self.names[start..].partition_point(|i| cmp(i).is_eq());
+        let group = &self.names[start..end];
+        let first = &self.rows[*group.first().ok_or(RuleError::UnknownName)?];
+        let class = first.class.as_deref().filter(|s| !s.is_empty()).ok_or(RuleError::AmbiguousName)?;
+        if !group.iter().all(|&i| {
+            matches!(self.rows[i].object, ObjectHandle::Door(_))
+                && self.rows[i].class.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(class))
+        }) {
+            return Err(RuleError::AmbiguousName);
+        }
+        Ok(group.iter().map(|&i| &self.rows[i].object))
+    }
 
     /// A name as exact bytes (a script string), in the same order as `find`.
     pub(crate) fn find_bytes(&self, name: &[u8]) -> RuleResult<&ObjectHandle> {

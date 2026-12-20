@@ -361,7 +361,7 @@ fn scene(
         coll,
         w.collision.state.bodies.len(),
     );
-    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &parse("{}").unwrap(), 64, buildings);
+    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &w.ai.flyer_paths, 64, buildings);
     w.space = Some(Box::new(space));
     let keys = bots
         .iter()
@@ -492,14 +492,83 @@ fn a_pilot_with_nothing_to_fight_searches_on_its_own_think_ticks_only() {
 }
 
 #[test]
+fn scripted_flyer_path_steers_an_open_pad_takeoff_and_releases_it_when_disabled() {
+    let (mut w, bots) = deck(&[[0.; 3]], &[[4., 0., 0.]], &[]);
+    aloft(&mut w, &bots[0], 0, PilotPhase::Hangar);
+    let slot = bots[0].reference().slot as usize;
+    w.ai.flyer_paths = FlyerPaths::read(&parse(r#"{"paths":[
+        {"name":"entitypath unload","properties":{"Name":"outbound","Class":"transport"},
+         "nodes":[{"position":[0,300,5]},{"position":[0,300,110]}]},
+        {"name":"entitypath climb","properties":{"Name":"outbound","Direction":1},
+         "nodes":[{"position":[100,350,140]},{"position":[120,360,230]}]}
+    ]}"#).unwrap());
+    run(&mut w, 1);
+    assert_eq!(w.space().unwrap().pilots.bots[slot].phase, PilotPhase::Fight);
+    let initial = w.space_state_digest();
+    assert!(w.ai.flyer_paths.set("OUTbound", true));
+    let enabled = w.space_state_digest();
+    assert_ne!(initial, enabled);
+    assert!(w.ai.flyer_paths.set("outbound", true));
+    assert_eq!(w.space_state_digest(), enabled);
+    w.space_mut().unwrap().pilots.bots[slot].phase = PilotPhase::Hangar;
+    run(&mut w, 2);
+    let space = w.space().unwrap();
+    let bot = &space.pilots.bots[slot];
+    assert_eq!(bot.phase, PilotPhase::Launch);
+    assert_eq!((bot.flyer_path, bot.node), (Some(1), 0));
+    assert_ne!(space.fighters[0].pending_input.stick_x, 0.);
+    assert_ne!(space.fighters[0].pending_input.stick_y, 0.);
+    w.space_mut().unwrap().fighters[0].position = [100., 350., 140.];
+    run(&mut w, 1);
+    assert_eq!(w.space().unwrap().pilots.bots[slot].node, 1);
+    assert_eq!(w.space().unwrap().pilots.census.scripted_nodes_reached, 1);
+    assert!(w.ai.flyer_paths.set("entitypath climb", false));
+    run(&mut w, 1);
+    assert_eq!(w.space().unwrap().pilots.bots[slot].phase, PilotPhase::Fight);
+    assert_eq!(w.space().unwrap().pilots.census.scripted_launches, 1);
+}
+
+#[test]
+fn scripted_flyer_paths_do_not_send_a_hangar_pilot_back_inside() {
+    let (mut w, bots) = deck(&[[0.; 3]], &[[4., 0., 0.]], &[]);
+    aloft(&mut w, &bots[0], 0, PilotPhase::Hangar);
+    let slot = bots[0].reference().slot as usize;
+    let map = parse(r#"{"paths":[
+        {"name":"type_EntityPath outside","nodes":[{"position":[0,300,160]},{"position":[0,300,320]}]},
+        {"name":"type_EntityPath inward","nodes":[{"position":[0,300,-30]},{"position":[0,300,500]}]}
+    ]}"#).unwrap();
+    w.ai.flyer_paths = FlyerPaths::read(&map);
+    let mut bounds = SpaceBounds::from_world_json(&map);
+    bounds.forcefields.push(opening([0., 300., 0.]));
+    let pads = [pad(1, [0., 300., -40.])];
+    w.space_mut().unwrap().pilots.routes = Routes::build(&bounds, &pads, &map);
+    let launch = |world: &mut World| {
+        let f = world.space().unwrap().fighters[0].clone_view();
+        let mut bot = world.space().unwrap().pilots.bots[slot];
+        world.space.as_mut().unwrap().pilots.launch(&world.ai.flyer_paths, &mut bot, &f, "fighter");
+        bot
+    };
+    let ordinary = launch(&mut w);
+    assert_eq!((ordinary.node, ordinary.flyer_path), (0, Some(0)));
+    w.space_mut().unwrap().pilots.bots[slot] = ordinary;
+    assert!(w.ai.flyer_paths.set("type_entitypath outside", false));
+    run(&mut w, 1);
+    assert_eq!(w.space().unwrap().pilots.bots[slot].phase, PilotPhase::Fight);
+    assert!(w.ai.flyer_paths.set("type_entitypath inward", true));
+    assert_eq!(launch(&mut w).flyer_path, None);
+    assert!(w.ai.flyer_paths.set("type_entitypath outside", true));
+    assert_eq!(launch(&mut w).flyer_path, Some(0));
+}
+
+#[test]
 fn a_launch_path_node_that_is_never_reached_is_skipped() {
     let (mut w, bots) = deck(&[[0.0, 0.0, 0.0]], &[[4.0, 0.0, 0.0]], &[]);
     aloft(&mut w, &bots[0], 0, PilotPhase::Launch);
-    let space = w.space_mut().unwrap();
-    space.pilots.routes = Routes { exits: vec![super::routes::Exit { team: 1, path: (0, 2), ..Default::default() }], nodes: vec![[0.0, 300.0, 8700.0], [0.0, 300.0, 9900.0]] };
+    w.ai.flyer_paths = FlyerPaths::read(&parse(r#"{"paths":[
+        {"name":"type_entitypath distant","nodes":[{"position":[0,300,8700]},{"position":[0,300,9900]}]}
+    ]}"#).unwrap());
     let slot = bots[0].reference().slot as usize;
-    space.pilots.bots[slot].exit = 0;
-    space.pilots.bots[slot].path_end = 2;
+    w.space_mut().unwrap().pilots.bots[slot].flyer_path = Some(0);
     // The craft never moves here (no flight step), so the node is never reached.
     run(&mut w, (PROVISIONAL_NODE_LIMIT_S * 60.0) as u32 + 2);
     let p = &w.space().unwrap().pilots;
@@ -601,6 +670,89 @@ fn a_pilot_leaving_its_hangar_turns_at_its_slowest_speed() {
     let space = w.space().unwrap();
     assert_eq!(space.pilots.bots[slot].phase, PilotPhase::Hangar);
     assert_eq!(space.fighters[0].pending_input.throttle, LEAVING_TURN_THROTTLE, "turning at its slowest speed");
+}
+
+fn drifting_cube(kernel: u32, center: [f64; 3], half: f64, vx: f64) -> SpaceWorldAnims {
+    use crate::space::world_anim::AnimatedObject;
+    let mut base = three::Matrix4::default();
+    base.elements[12..15].copy_from_slice(&center);
+    let mut inv = base;
+    inv.invert();
+    let rock = AnimatedObject {
+        name: String::new(), prop_instance: 0, base_matrix: base.elements, base_inverse: inv.elements,
+        prev_matrix: base.elements, live_matrix: base.elements, live_inverse: inv.elements,
+        bodies: [Some((kernel, [-half, -half, -half, half, half, half])), None, None],
+    };
+    SpaceWorldAnims::build_with_asteroids(&Default::default(), vec![rock], &[(0, [vx, 0., 0., 0., 0., 0.])])
+}
+
+#[test]
+fn a_pilot_avoids_a_live_asteroid_crossing_between_hull_rays() {
+    use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+    for (vx, enabled, avoid) in [(-30., true, true), (-30., false, false), (30., true, false)] {
+        let mut kernel = 0;
+        let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.; 3])], &[(1, [4., 0., 0.])], &[], |w, cw| {
+            kernel = add_synthetic_box(w, cw, [-1.; 3], [1.; 3], enabled).1;
+            w.collision.state.bodies[kernel as usize].moving = true;
+            Vec::new()
+        });
+        aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
+        // Flying at 47 m/s, the pilot reaches the crossing in one second.
+        // The rock is still 30 m to the side of every hull ray.
+        let mut anims = drifting_cube(kernel, [30.5, w.space().unwrap().fighters[0].position[1], 47.], 1., vx);
+        anims.step(SPACE_FIXED_DT, &mut w.collision.state);
+        w.space_mut().unwrap().world_anims = anims;
+        run(&mut w, 1);
+        let p = &w.space().unwrap().pilots;
+        assert_eq!(p.census.hull_avoidances > 0, avoid, "vx={vx} enabled={enabled}");
+        assert_eq!(p.bots[bots[0].reference().slot as usize].avoid_hull, avoid);
+        let space = w.space().unwrap();
+        ALLOCATIONS.with(|n| n.set(0));
+        COUNTING.with(|on| on.set(true));
+        let hazard = steer::watch_drift(&space.fighters[0], &space.profiles[0], &space.world_anims, &w.collision, None);
+        COUNTING.with(|on| on.set(false));
+        assert_eq!(ALLOCATIONS.with(std::cell::Cell::get), 0);
+        assert_eq!(hazard.map(|h| h.body), avoid.then_some(kernel as i32));
+    }
+}
+
+#[test]
+fn a_rock_beside_a_dive_cannot_hide_the_target_hull_ahead() {
+    // The bomber aims at the side of a long hull. Its near face is only
+    // 15 m ahead, well inside break range even though the aim point is far.
+    let at = [0., 300., 180.];
+    let mut rock = 0;
+    let (mut w, bots) = scene(vec![bomber_profile()], &[(0, 1, [0.; 3])], &[(1, [4., 0., 0.])], &[], |w, cw| {
+        let (core, hull) = add_synthetic_box(w, cw, [-60., 275., 15.], [60., 325., 345.], true);
+        crate::space::tests::add_synthetic_building(w, 0, 2., 57300., at, [Some(core), None, None], false);
+        rock = add_synthetic_box(w, cw, [-16.; 3], [16.; 3], true).1;
+        w.collision.state.bodies[rock as usize].moving = true;
+        vec![lockable(0, at, 180., Some(hull), 0.)]
+    });
+    aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
+    let slot = bots[0].reference().slot as usize;
+    let target = PilotTarget::Building { index: 0, life: crate::units::f3_props::owner_in(&w, 0).life };
+    let mut anims = drifting_cube(rock, [30. + SPACE_FIXED_DT, 300., 8.], 16., -1.);
+    anims.step(SPACE_FIXED_DT, &mut w.collision.state);
+    let space = w.space.as_mut().unwrap();
+    space.world_anims = anims;
+    let f = &mut space.fighters[0];
+    f.velocity = [0., 0., 40.];
+    f.airspeed = 40.;
+    let bot = &mut space.pilots.bots[slot];
+    (bot.target, bot.run_for, bot.step) = (target, target, 1);
+    bot.run_surface = true;
+    bot.run_local_aim = [60., 0., 0.];
+    bot.run_local_from = [360., 0., 0.];
+    // The side rock's estimated closest approach comes first, but the ray
+    // actually meets the hull. Its identity also ends this attack run.
+    let drift = steer::watch_drift(f, &space.profiles[0], &space.world_anims, &w.collision, None).unwrap();
+    assert!(drift.distance < 15. && drift.normal[0] < -0.9);
+    run(&mut w, 1);
+    let pilots = &w.space().unwrap().pilots;
+    let bot = pilots.bots[slot];
+    assert!(bot.avoid_hull && bot.avoid_dir[2] < 0.5, "{:?}", bot.avoid_dir);
+    assert_eq!((bot.run, pilots.census.object_breaks), (Run::Break, 1));
 }
 
 #[test]
@@ -1262,7 +1414,7 @@ fn the_battles_skill_reaches_aim_through_the_chosen_weapon() {
         let c = skill_curves(skill);
         crate::ai::combat::world::Curves { a: c.a, d: c.d, b: Some(c.b), s: Some(c.s) }
     };
-    let pilots = PilotBots::build(&SpaceBounds::from_world_json(&parse("{}").unwrap()), &[], &[], &[], &parse("{}").unwrap(), 1, 0);
+    let pilots = PilotBots::build(&SpaceBounds::from_world_json(&parse("{}").unwrap()), &[], &[], &[], &Default::default(), 1, 0);
     let cannon = SpaceWeaponSpec::default();
     let rocket = SpaceWeaponSpec { ordnance_kind: SpaceOrdnanceKind::GuidedRocket, ..Default::default() };
     let x = Vector3::new(1.0, 0.0, 0.0);
@@ -1967,7 +2119,8 @@ fn step_pilot_mover(w: &mut World, unit_ref: Ref<UnitRow>, mover_id: u32, dt: f6
         }
     };
     w.movement
-        .advance(&mut w.collision.state, mover_id, &input, dt);
+        .advance(&mut w.collision.state, mover_id, &input, dt)
+        .expect("a boarding pilot has a movement profile");
     let m = w.movement.mover(mover_id);
     let (pos, settled, vel, yaw, pitch, grounded) = (
         [m.position.x, m.position.y, m.position.z],
@@ -2031,7 +2184,7 @@ fn a_blocked_bot_routes_round_a_wall_and_doorway_to_board_its_craft_with_zero_al
         &space.pads,
         &space.fighters,
         &space.profiles,
-        &parse("{}").unwrap(),
+        &w.ai.flyer_paths,
         64,
         0,
     );
@@ -2172,7 +2325,7 @@ fn a_routed_pilot_walk_respects_per_tick_cap_and_gives_up_on_taken_craft_death_o
         &space.pads,
         &space.fighters,
         &space.profiles,
-        &parse("{}").unwrap(),
+        &w.ai.flyer_paths,
         96,
         0,
     );
@@ -2361,7 +2514,7 @@ fn a_blocked_pilot_routes_down_a_bent_ramp_to_a_craft_beyond_node_reach_with_zer
         &space.pads,
         &space.fighters,
         &space.profiles,
-        &parse("{}").unwrap(),
+        &w.ai.flyer_paths,
         64,
         0,
     );
@@ -2616,7 +2769,7 @@ fn a_free_bot_routes_up_a_ramp_to_a_barrier_ringed_chair_within_notify_radius_wi
         &space.pads,
         &space.fighters,
         &space.profiles,
-        &parse("{}").unwrap(),
+        &w.ai.flyer_paths,
         64,
         2,
     );
@@ -2919,7 +3072,7 @@ fn landing_row(xs: &[f64]) -> (Box<World>, usize) {
     let (mut w, _) = deck(&craft, &[], &[([-200.0, -1.0, -200.0], [200.0, 0.0, -1.0])]);
     let space = w.space_mut().unwrap();
     space.bounds.forcefields.push(opening([0.0, 5.0, 0.0]));
-    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &parse("{}").unwrap(), 64, 0);
+    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &Default::default(), 64, 0);
     let me = craft.len() - 1;
     fly(&mut w, me, [0.0, 300.0, 600.0]);
     (w, me)

@@ -76,6 +76,7 @@ pub struct Collision {
     marks: Vec<u8>,
     gathered: Gathered,
     prepared: Option<u64>,
+    gathered_prepared: bool,
     near: Vec<u32>,
     // Each query context owns its cast order and eligibility scratch.
     candidates: Vec<u32>,
@@ -166,6 +167,7 @@ impl Collision {
             marks: Vec::new(),
             gathered: Gathered::new(),
             prepared: None,
+            gathered_prepared: false,
             near: Vec::new(),
             candidates: vec![0; MAX_BODIES],
             enabled: vec![0; MAX_BODIES],
@@ -251,16 +253,23 @@ impl Collision {
     // a native host has no process-global world to take them from.
     pub fn prepare_with(&mut self, s: &State, mut caches: Option<&mut [GatherCache]>) {
         let w = &s.worlds[self.world];
+        let has_colliders = self.colliders.iter().any(Option::is_some);
         if self.prepared != Some(w.version) {
-            self.gathered.prepare(s,self.world,self.blockers);
             let n = s.bodies.len();
-            self.near.reserve(self.gathered.capacity().saturating_sub(self.near.len()));
             self.placed.reserve(n.saturating_sub(self.placed.len()));
             self.toggled.reserve(n.saturating_sub(self.toggled.len()));
             self.place_of.reserve(n.saturating_sub(self.place_of.len()));
             self.marks.reserve(n.saturating_sub(self.marks.len()));
             self.prepared = Some(w.version);
+            self.gathered_prepared = false;
         }
+        if has_colliders && !self.gathered_prepared {
+            self.gathered.prepare(s, self.world, self.blockers);
+            let terrain_near = w.grid.map_or(0, |g| s.grids[g].stamp.len().min(4096));
+            self.near.reserve(terrain_near.saturating_sub(self.near.len()));
+            self.gathered_prepared = true;
+        }
+        if !has_colliders { return; }
         let statics = w.statics.map_or(0, |set| s.sets[set].polygons.len());
         let blockers = self.blockers.map_or(0, |set| s.sets[set].polygons.len());
         for c in self.colliders.iter().flatten() {
@@ -1174,5 +1183,144 @@ mod native_query_owners {
         assert!(collision.spring_polygons_in(&mut w.collision.state, &[], Some(&mut []), 0, 0, &position, 1.).is_none());
         collision.prepare(&w.collision.state);
         assert!(collision.spring_polygons(&mut w.collision.state, 0, 0, &position, 1.).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fleet_collision_200_shared_moving_bodies_skips_empty_colliders_and_bounds_vehicle_gather() {
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::install::CollisionKernel;
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+
+        let count_allocs = |f: &mut dyn FnMut()| -> usize {
+            ALLOCATIONS.with(|n| n.set(0));
+            COUNTING.with(|on| on.set(true));
+            f();
+            COUNTING.with(|on| on.set(false));
+            ALLOCATIONS.with(std::cell::Cell::get)
+        };
+
+        let mut w = crate::world::owner::World::new();
+        let empty_pos = w.collision.positions(&[]);
+        let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+        let empty_tree = w.collision.tree(empty_pos, &[], &empty_bvh);
+        let world_id = w.collision.world_new(empty_tree, -1, -1) as usize;
+        let empty_set = w.collision.set_new(empty_tree, 0, 0.0);
+        w.collision.world_statics(world_id as u32, empty_set);
+
+        // Shared 2,500-tri/2,500-poly asteroid tree (vertical wall faces near local z = 0,
+        // plus horizontal deck faces at local y = 0 so both push_walls and spring_polygons hit).
+        let rock_tris = 2500usize;
+        let mut rock_pos = Vec::with_capacity(rock_tris * 9);
+        let mut rock_idx = Vec::with_capacity(rock_tris * 3);
+        let mut rock_polys = Vec::with_capacity(rock_tris);
+        for t in 0..rock_tris {
+            let base = (t * 3) as u32;
+            if t < 12 {
+                let x0 = -1.2 + (t as f32) * 0.2;
+                rock_pos.extend_from_slice(&[x0, -2.0, 0.0, x0 + 0.2, -2.0, 0.0, x0, 2.0, 0.0]);
+            } else {
+                let x0 = 3.0 + ((t - 12) as f32) * 0.004;
+                rock_pos.extend_from_slice(&[x0, 0.0, -1.0, x0 + 0.004, 0.0, -1.0, x0, 0.0, 1.0]);
+            }
+            rock_idx.extend_from_slice(&[base, base + 1, base + 2]);
+            rock_polys.push(t as u32);
+        }
+        let rock_pos_id = w.collision.positions(&rock_pos);
+        let rock_bvh = build_bvh(Positions::F32(&rock_pos), &rock_idx);
+        let rock_tree = w.collision.tree(rock_pos_id, &rock_idx, &rock_bvh);
+        w.collision.tree_polygon_ids(rock_tree, rock_tris as u32).copy_from_slice(&rock_polys);
+
+        let asteroid_count = 200usize;
+        for i in 0..asteroid_count {
+            let tx = (i as f64) * 40.0;
+            let mut m = [0.0f64; 16];
+            m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0; m[12] = tx;
+            let mut inv = m;
+            inv[12] = -tx;
+            let slot = w.collision.state.bodies.len();
+            w.collision.state.bodies.push(crate::collision::Body {
+                tree: rock_tree as usize,
+                moving: true,
+                prop: true,
+                prop_closed: false,
+                offset: ((i + 1) as f64) * 16_777_216.0,
+                bounds: [tx - 1.5, -2.0, -1.5, tx + 14.0, 2.0, 1.5],
+                matrix: m,
+                inverse: inv,
+            });
+            w.collision.state.worlds[world_id].order.push(slot as u32);
+        }
+        w.collision.state.worlds[world_id].version += 1;
+
+        // 1. Space-map path (0 ground vehicle colliders): f2_init_in -> prepare_collision_in
+        //    must skip Gathered::prepare and keep zero gather/near scratch, while still sizing
+        //    body toggle/place buffers for zero-alloc prop toggles.
+        crate::vehicles::module::veh_collision_in(&mut w, world_id as i32, -1);
+        for i in 0..asteroid_count as u32 {
+            w.fleet.collision.as_mut().unwrap().name_body(i, i);
+        }
+        let pads = w.sim.strings.intern_str("[]");
+        crate::vehicles::module::f2::f2_init_in(&mut w, pads.0, 0.0, 0.0);
+        {
+            let c = w.fleet.collision.as_ref().unwrap();
+            assert_eq!(c.gathered.capacity(), 0, "0-collider space map must not allocate Gathered slots");
+            assert_eq!(c.gathered.spare_count(), 0, "0-collider space map must not allocate Gathered spares");
+            assert_eq!(c.near.capacity(), 0, "gridless space map must not allocate terrain near buffer");
+            assert!(c.prepared.is_some());
+            assert!(!c.gathered_prepared);
+        }
+        let mut flags = vec![1u8; asteroid_count];
+        let mut changes_out = Vec::with_capacity(4096);
+        // Warm place_of cache once (first call after version bump writes into pre-reserved place_of).
+        w.fleet.collision.as_mut().unwrap().enable_body_in(&w.collision.state, &mut flags, 0, false).unwrap();
+        w.fleet.collision.as_mut().unwrap().take_changes_in(&mut w.collision.state, &flags, &mut changes_out);
+        let toggle_allocs = count_allocs(&mut || {
+            let c = w.fleet.collision.as_mut().unwrap();
+            c.enable_body_in(&w.collision.state, &mut flags, 10, false).unwrap();
+            c.enable_body_in(&w.collision.state, &mut flags, 10, true).unwrap();
+            c.take_changes_in(&mut w.collision.state, &flags, &mut changes_out);
+        });
+        assert_eq!(toggle_allocs, 0, "prop body toggles on 0-collider space map must stay zero-alloc");
+
+        // 2. Late collider registration (same world.version!): prepare_collision_in must now
+        //    prepare Gathered with bounded pooled capacity and zero asteroid spares, and run
+        //    hot push_walls_in / spring_polygons_in against moving asteroids with zero allocations.
+        let wall_cache = w.collision.cache_new(0.75).into();
+        let spring_cache = w.collision.cache_new(0.75).into();
+        w.fleet.collision.as_mut().unwrap().add_collider(
+            asteroid_count as u32,
+            Collider { kernel: 0, local_bounds: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0], walls: vec![wall_cache], springs: vec![spring_cache] },
+        );
+        crate::vehicles::module::prepare_collision_in(&mut w);
+        {
+            let c = w.fleet.collision.as_ref().unwrap();
+            assert_eq!(c.gathered.capacity(), 512, "vehicle Gathered capacity must stay bounded (not 500,000)");
+            assert_eq!(c.gathered.spare_count(), 0, "1-tri asteroid polygons must not retain spares");
+            assert_eq!(c.near.capacity(), 0, "gridless world must keep near buffer at 0");
+            assert!(c.gathered_prepared);
+        }
+
+        let target_x = 120.0 * 40.0;
+        let probes = [Vector3::new(0.0, 0.0, 0.0)];
+        let q = Quaternion::default();
+        let prev = Vector3::new(target_x, 0.0, 0.4);
+        let mut position = Vector3::new(target_x, 0.0, 0.4);
+        let mut velocity = Vector3::new(0.0, 0.0, -3.0);
+        let mut spring_count = 0usize;
+        let hot_allocs = count_allocs(&mut || {
+            let c = w.fleet.collision.as_mut().unwrap();
+            assert!(c.push_walls_in(
+                &mut w.collision.state, &flags, Some(&mut w.collision.gathers.caches),
+                asteroid_count as u32, &probes, 1.0, &q, None, &prev, &mut position, &mut velocity, false,
+            ).is_some());
+            let polys = c.spring_polygons_in(
+                &mut w.collision.state, &flags, Some(&mut w.collision.gathers.caches),
+                asteroid_count as u32, 0, &Vector3::new(target_x + 3.05, 0.2, 0.0), 1.0,
+            ).unwrap();
+            spring_count = polys.len();
+        });
+        assert_eq!(hot_allocs, 0, "vehicle push_walls_in / spring_polygons_in must allocate 0 bytes");
+        assert!(position.z >= 1.0, "vehicle wall probe must still be pushed out of moving asteroid: {position:?}");
+        assert!(spring_count > 0, "vehicle spring_polygons_in must still hit moving asteroid");
     }
 }

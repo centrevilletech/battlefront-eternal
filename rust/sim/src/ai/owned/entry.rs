@@ -220,9 +220,18 @@ pub fn ai_world_activate_in(w:&mut World)->u32 {
     // UnitFactory finishes inactive hero/player stock after the initial
     // roster. Resolve the completed native weapon table now, including ids
     // absent from the host's earlier snapshot and gaps from failed classes.
+    let mut added_weapon = false;
     for (index,class) in crate::combat::module::defs_in(&mut w.combat).weapons.classes.iter().enumerate() {
         let id=crate::store::DefId(index as u32);
-        if let Some(class)=class.as_ref().filter(|_|!battle.state.weapons.contains(id)) {battle.weapon_class(id,class);}
+        if let Some(class)=class.as_ref().filter(|_|!battle.state.weapons.contains(id)) {
+            battle.weapon_class(id, class);
+            added_weapon = true;
+        }
+    }
+    // A cold-only soldier can introduce a weapon even when there are no
+    // new AI classes or items to trigger a second policy pass.
+    if added_weapon && crate::units::f3::active_in(&w.units) {
+        crate::units::f3::refresh_weapon_masks_in(w, &battle.combat.shared.weapons);
     }
     let accepted=crate::units::f3::with_bare_services_in(w,|w,services| {
         let Some(services)=services else{return false};

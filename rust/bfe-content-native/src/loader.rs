@@ -67,6 +67,7 @@ pub struct BattleContent {
     pub content: Content,
     pub static_inspection: bool,
     pub mission_camera_shots: Option<Authored>,
+    pub mission_bird_flock: Option<Authored>,
     pub(crate) prop_attributes: Vec<u8>,
     pub map: Value,
     pub world: Vec<Mesh>,
@@ -173,6 +174,9 @@ pub struct Loader {
     /// reading saw (a join's offered fingerprint): its files are read as that
     /// reading saw them, found or not, and every other file from the folder.
     pub pinned: Option<std::sync::Arc<bfe_content::files::Pinned>>,
+    /// The joined client's mission setup. A static preview has no live script trace.
+    pub skin_requests: Option<Vec<String>>,
+    pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
     /// For a 2005 battle, the two teams' factions as its mission names them:
     /// the map's craft are put on its pads for them, as the authority's
     /// admission puts them (none: no craft, as for a battle without a mission).
@@ -215,6 +219,8 @@ impl Loader {
             max_texture_size: 16384,
             texture_capabilities: 0,
             pinned: None,
+            skin_requests: None,
+            asteroid_fills: Vec::new(),
             vehicle_teams: None,
         }
     }
@@ -676,6 +682,7 @@ impl Loader {
             family: self.family,
             static_inspection,
             mission_camera_shots: None,
+            mission_bird_flock: None,
             content,
             map: metadata,
             world,
@@ -727,12 +734,23 @@ impl Loader {
             files: &files,
             library: &textures,
         };
-        let mut battle =
-            Battle::load_for_family(&BattleLoader::new(&source), GameFamily::Swbf2, map, query)?;
+        let local_fills: Option<Vec<bfe_content::asteroids::Fill>> = mission.as_ref()
+            .and_then(|m| m.get("asteroidFills"))
+            .map(|v| serde_json::from_value(authored_json(v)))
+            .transpose().map_err(|e| format!("invalid mission asteroid fields: {e}"))?;
+        let mut battle = Battle::load_swbf2(
+            &BattleLoader::new(&source), map, query, local_fills.as_deref().unwrap_or(&self.asteroid_fills),
+        )?;
         if let Some(teams) = &self.vehicle_teams {
             bfe_content::vehicle_swbf2::attach(&mut battle, teams)?;
         }
+        // A scripted mission with no requests must not fall back to a preview's defaults.
+        let local_requests: Option<Vec<String>> = mission.as_ref().map(|m| {
+            m.get("skinRequests").map_or_else(|| Ok(Vec::new()), |v| serde_json::from_value(authored_json(v)))
+        }).transpose().map_err(|e| format!("invalid mission skin requests: {e}"))?;
+        let skin_requests = local_requests.as_deref().or(self.skin_requests.as_deref());
         let mission_camera_shots = mission.as_ref().and_then(|m| m.get("cameraShots")).cloned();
+        let mission_bird_flock = mission.as_ref().and_then(|m| m.get("birdFlock")).cloned();
         if let Some(mission) = mission {
             battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&mission));
             if battle.policy.class_name != battle.unit {
@@ -760,7 +778,7 @@ impl Loader {
         let map_path = format!("maps/{map}");
         let mission = admission.mission_name.as_deref().ok_or("missing effect mission id")?;
         let presentation = bfe_content::mod_rules::battle::Presentation::read(&source);
-        let mut looks = crate::looks::Looks::read(&source, &content.battle, mission);
+        let mut looks = crate::looks::Looks::read(&source, &content.battle, mission, skin_requests);
         if !looks.classes.is_empty() {
             let unbound = crate::animation2::unbound_looks(&content, &|path| textures.read(path), &looks)?;
             looks.step_aside(&unbound);
@@ -1025,6 +1043,7 @@ impl Loader {
             family: GameFamily::Swbf2,
             static_inspection: false,
             mission_camera_shots,
+            mission_bird_flock,
             content,
             map: metadata,
             world,
@@ -2249,6 +2268,24 @@ pub fn energy_pulse(floor: f64, speed: f64, seconds: f64) -> f64 {
 #[cfg(test)]
 mod placed_mesh_tests {
     use super::*;
+
+    #[test]
+    fn mission_asteroid_counts_survive_the_authority_display_journal() {
+        use bfe_content::asteroids::Fill;
+        let fill = Fill {
+            source: "field".into(), class: "rock".into(), count: 25,
+            offset: Some(12.5), min: [-1., 0., -1.], max: [1., 2., 1.],
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({"asteroidFills": [&fill]})).unwrap();
+        let journal = bfe_content::json::parse_bytes(&bytes).unwrap();
+        let mut data = authored_json(journal.get("asteroidFills").unwrap());
+        assert_eq!(serde_json::from_value::<Vec<Fill>>(data.clone()).unwrap(), [fill]);
+        for bad in [serde_json::json!(-1), serde_json::json!(2.5), serde_json::json!(513),
+                    serde_json::json!("25"), serde_json::Value::Null] {
+            data[0]["count"] = bad;
+            assert!(serde_json::from_value::<Vec<Fill>>(data.clone()).is_err());
+        }
+    }
 
     fn pack(texture: &str) -> bfe_content::models::ModelMap {
         let records = bfe_content::json::parse(&format!(

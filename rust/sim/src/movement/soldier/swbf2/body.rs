@@ -20,7 +20,7 @@ use crate::prediction::corrections::CompactSoldierState;
 
 /// The own-correction body schema of a 2005 soldier: record kind 2.
 pub const SCHEMA: u8 = crate::wire::revisions::body_schema(crate::wire::revisions::SOLDIER);
-/// The revision of the soldier body and of the display field this build writes and reads.
+/// The predicted soldier body revision is independent of its optional display field.
 pub const REVISION: u16 = 1;
 
 /// The compact body and suffix of a soldier body, after its revision, which
@@ -286,11 +286,18 @@ pub fn read_suffix(bytes: &[u8], tuning: &Tuning, body: Body) -> Result<State, &
 /// payload is the revision (u16), then the display bytes below. It is for
 /// display only, never prediction input.
 pub const DISPLAY_SCHEMA: u16 = crate::wire::revisions::field_schema(crate::wire::revisions::SOLDIER_DISPLAY);
+/// Revision two can report a mission's per-life maximum health. Ordinary
+/// soldiers retain the original three or nine bytes after the revision.
+pub const DISPLAY_REVISION: u16 = 2;
+pub const MAX_DISPLAY_BYTES: usize = 2 + 9 + 2;
 const DISPLAY_EXHAUSTED: u8 = 0b1000;
+const DISPLAY_MAX_HEALTH: u8 = 0b10000;
 
 /// A soldier as the display field shows him.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
+    /// A scripted override, in the same units as the entity health record.
+    pub max_health: Option<u16>,
     /// Energy as a fraction of the class capacity, to 1/65535, never below 0.
     pub energy: f64,
     pub sprint: bool,
@@ -322,8 +329,53 @@ pub fn display(state: &State, tuning: &Tuning, tick: u32, yaw: f64) -> ([u8; 9],
     (out, 9)
 }
 
-/// Reads a display payload, refusing any length, flag, direction or
-/// combination no authority writes.
+/// Wrap the pose in its versioned record. Include the maximum only on
+/// lives a script has changed. A change must bypass the energy cadence.
+pub(crate) fn display_record(
+    (display, length): ([u8; 9], usize), maximum: Option<u16>,
+) -> ([u8; MAX_DISPLAY_BYTES], usize, u64) {
+    let mut bytes = [0; MAX_DISPLAY_BYTES];
+    bytes[..2].copy_from_slice(&DISPLAY_REVISION.to_le_bytes());
+    bytes[2..2 + length].copy_from_slice(&display[..length]);
+    let mut end = 2 + length;
+    if let Some(value) = maximum {
+        bytes[4] |= DISPLAY_MAX_HEALTH;
+        bytes[end..end + 2].copy_from_slice(&value.to_le_bytes());
+        end += 2;
+    }
+    // Compare flags, roll start and maximum exactly. Energy and heading
+    // still follow the usual periodic refresh.
+    let [lo, hi] = maximum.unwrap_or(0).to_le_bytes();
+    let changed = u64::from_le_bytes([bytes[4], display[3], display[4], display[5], display[6], lo, hi, 0]);
+    (bytes, end, changed)
+}
+
+/// Read the indicated revision, after the two-byte header. Older replays
+/// cannot include the new flag, and a shortened record cannot imply a zero.
+pub fn read_display_revision(revision: u16, payload: &[u8]) -> Result<Display, &'static str> {
+    const FIELD: &str = "invalid Battlefront II soldier field";
+    match revision {
+        1 => read_display(payload),
+        DISPLAY_REVISION => {
+            let Some(&flags) = payload.get(2) else { return Err(FIELD) };
+            if flags & DISPLAY_MAX_HEALTH == 0 { return read_display(payload); }
+            if !matches!(payload.len(), 5 | 11) { return Err(FIELD); }
+            let (pose, health) = payload.split_at(payload.len() - 2);
+            let maximum = u16::from_le_bytes([health[0], health[1]]);
+            if maximum == 0 { return Err(FIELD); }
+            let mut raw = [0; 9];
+            raw[..pose.len()].copy_from_slice(pose);
+            raw[2] &= !DISPLAY_MAX_HEALTH;
+            let mut result = read_display(&raw[..pose.len()])?;
+            result.max_health = Some(maximum);
+            Ok(result)
+        }
+        _ => Err(FIELD),
+    }
+}
+
+/// Reads the original display payload, refusing any length, flag, direction
+/// or combination no authority writes.
 pub fn read_display(payload: &[u8]) -> Result<Display, &'static str> {
     const FIELD: &str = "invalid Battlefront II soldier field";
     if payload.len() != 3 && payload.len() != 9 {
@@ -347,7 +399,7 @@ pub fn read_display(payload: &[u8]) -> Result<Display, &'static str> {
     }
     let roll = direction.map(|d| (d, u32::from_le_bytes(payload[3..7].try_into().unwrap()),
         u16::from_le_bytes([payload[7], payload[8]])));
-    Ok(Display { energy, sprint, exhausted, roll })
+    Ok(Display { max_health: None, energy, sprint, exhausted, roll })
 }
 
 #[cfg(test)]
@@ -459,15 +511,35 @@ mod tests {
     }
 
     #[test]
+    fn per_life_health_preserves_the_roll_and_updates_without_waiting_for_energy() {
+        for pose in [([1, 128, 1, 0, 0, 0, 0, 0, 0], 3), ([1, 128, 2, 19, 0, 0, 0, 4, 5], 9)] {
+            let (old, size, original) = display_record(pose, None);
+            let ordinary = read_display_revision(1, &old[2..size]).unwrap();
+            assert_eq!(ordinary, read_display_revision(DISPLAY_REVISION, &old[2..size]).unwrap());
+            let (mut new, end, changed) = display_record(pose, Some(4000));
+            assert_eq!(end, size + 2);
+            assert_ne!(original, changed);
+            assert_ne!(changed, display_record(pose, Some(4001)).2);
+            assert_eq!(read_display_revision(DISPLAY_REVISION, &new[2..end]).unwrap(),
+                Display { max_health: Some(4000), ..ordinary });
+            assert!(read_display_revision(1, &new[2..end]).is_err());
+            assert!(read_display_revision(DISPLAY_REVISION, &new[2..end - 1]).is_err());
+            assert!(read_display_revision(DISPLAY_REVISION, &new[2..end - 2]).is_err());
+            new[end - 2..end].fill(0);
+            assert!(read_display_revision(DISPLAY_REVISION, &new[2..end]).is_err());
+        }
+    }
+
+    #[test]
     fn the_display_field_carries_energy_the_latch_and_the_roll_start() {
         let t = tuning();
         let idle = idle(40.0);
         let (bytes, n) = display(&idle, &t, 100, 0.0);
         assert_eq!(n, 3);
-        assert_eq!(read_display(&bytes[..n]).unwrap(), Display { energy: 32768.0 / 65535.0, sprint: false, exhausted: false, roll: None });
+        assert_eq!(read_display(&bytes[..n]).unwrap(), Display { max_health: None, energy: 32768.0 / 65535.0, sprint: false, exhausted: false, roll: None });
         // A debt shows an empty bar and the latch.
         let (bytes, n) = display(&State { energy: -4.0, exhausted: true, ..idle }, &t, 100, 0.0);
-        assert_eq!(read_display(&bytes[..n]).unwrap(), Display { energy: 0.0, sprint: false, exhausted: true, roll: None });
+        assert_eq!(read_display(&bytes[..n]).unwrap(), Display { max_health: None, energy: 0.0, sprint: false, exhausted: true, roll: None });
         // Three ticks into a roll that started at tick 98, facing a quarter turn.
         let roll = Roll { direction: RollDirection::Right, elapsed: 3.0 / 60.0 };
         let (bytes, n) = display(&State { roll: Some(roll), ..idle }, &t, 100, std::f64::consts::FRAC_PI_2);

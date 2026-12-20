@@ -293,9 +293,8 @@ struct Early {
 }
 fn swbf2_display_schema() -> u16 { bfe_sim::movement::soldier::swbf2::body::DISPLAY_SCHEMA }
 type Displays = std::collections::HashMap<u32, (u32, bfe_sim::movement::soldier::swbf2::body::Display)>;
-// A 2005 soldier's display field, read at the match's revision (or the built-in
-// 2005 revision in local Instant Action) and kept for the unit's life: id 100,000
-// plus the unit's slot.
+// Match the negotiated display revision online. Local playback can also
+// read the original revision. The field follows one life at id 100,000 + slot.
 fn install_display(
     displays: &mut Displays,
     plan: Option<&bfe_sim::wire::revisions::Plan>,
@@ -307,20 +306,18 @@ fn install_display(
     use bfe_sim::wire::revisions::{split_revision, Use, SOLDIER_DISPLAY};
     let revision = match plan {
         Some(plan) => match plan.of(SOLDIER_DISPLAY) {
-            Use::Revision(revision) => revision,
+            Use::Revision(revision) => Some(revision),
             _ => return Ok(()),
         },
-        None if family == bfe_family::GameFamily::Swbf2 => {
-            bfe_sim::movement::soldier::swbf2::body::REVISION
-        }
+        None if family == bfe_family::GameFamily::Swbf2 => None,
         None => return Ok(()),
     };
     let slot = id.checked_sub(100_000).filter(|slot| (*slot as usize) < l::SLOTS).ok_or("invalid Battlefront II soldier field")?;
     // An empty field is its removal: the soldier has departed.
     if bytes.is_empty() { displays.remove(&slot); return Ok(()); }
     let (written, body) = split_revision(bytes)?;
-    if written != revision { return Err("invalid Battlefront II soldier field"); }
-    let display = bfe_sim::movement::soldier::swbf2::body::read_display(body)?;
+    if revision.is_some_and(|v| v != written) { return Err("invalid Battlefront II soldier field"); }
+    let display = bfe_sim::movement::soldier::swbf2::body::read_display_revision(written, body)?;
     if displays.get(&slot).is_none_or(|&(known, _)| life >= known) {
         displays.insert(slot, (life, display));
     }
@@ -347,6 +344,24 @@ fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(
     Ok(())
 }
 
+fn install_asteroids(current: &mut Option<bfe_sim::wire::world_anim::asteroids::Looks>, payload: &[u8])
+    -> Result<(), &'static str>
+{
+    use bfe_sim::wire::{revisions::split_revision, world_anim};
+    if payload.is_empty() {
+        *current = None;
+        return Ok(());
+    }
+    let (revision, body) = split_revision(payload)?;
+    if revision != world_anim::REVISION { return Err("invalid Battlefront II asteroid revision"); }
+    let next = world_anim::asteroids::Looks::read(body)?;
+    if current.as_ref().is_some_and(|old| old.ids() != next.ids()) {
+        return Err("Battlefront II asteroid range changed");
+    }
+    *current = Some(next);
+    Ok(())
+}
+
 pub struct Receiver {
     pub(crate) recording: Option<super::recording::Recording>,
     pub(crate) space: Option<crate::local::space::History>,
@@ -366,6 +381,8 @@ pub struct Receiver {
     /// A 2005 ground battle's world animation clocks as its server last sent
     /// them (`wire::world_anim`); None before any, or from a server that sends none.
     pub world_anim_clocks: Option<Vec<(u16, u8, u32)>>,
+    /// The most recent complete look field, retained across unchanged deltas.
+    pub(crate) asteroid_looks: Option<bfe_sim::wire::world_anim::asteroids::Looks>,
     /// A battle on the ground: the look each building's state summary says
     /// stands (0 built, 1 destroyed, 2 unbuilt), by its place in the
     /// battle's building list; `None` before its summary arrives. A Space
@@ -500,6 +517,15 @@ pub(crate) fn seat_lease(row: &[f64; r::STRIDE]) -> Option<(u32, u32, usize)> {
 }
 
 impl Receiver {
+    /// Only the scripted suffix of this scene can change by this field. On
+    /// removal or a new epoch the same placements start with the built look.
+    pub(super) fn asteroid_look(&self, ids: &std::ops::Range<usize>, id: usize) -> Option<u8> {
+        if !ids.contains(&id) { return None; }
+        let Some(looks) = &self.asteroid_looks else { return Some(0) };
+        if looks.ids() != *ids { return None; }
+        looks.get(id)
+    }
+
     pub(crate) fn replay_bounds(&self)->PositionBounds { self.bounds }
     pub(crate) fn enable_local_infantry_view(&mut self) {
         self.infantry_view = Some(super::own_view::LocalInfantry::new());
@@ -561,6 +587,7 @@ impl Receiver {
             doors: Default::default(),
             ground_doors: None,
             world_anim_clocks: None,
+            asteroid_looks: None,
             building_looks: Vec::new(),
             space_online: None,
             latest: 0.,
@@ -1044,6 +1071,7 @@ impl Receiver {
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
             // The next battle's world animation clocks come with its own snapshots.
             self.world_anim_clocks = None;
+            self.asteroid_looks = None;
             self.building_looks.clear();
             self.publications.reset();
             self.roster.reset();
@@ -1156,15 +1184,24 @@ impl Receiver {
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(bfe_sim::wire::world_anim::SCHEMA) {
+                        use bfe_sim::wire::world_anim::asteroids;
                         // The battle's world animation clocks (a map without terrain's
-                        // too, beside its Space record); an empty field is their removal.
-                        if bytes.is_empty() {
+                        // too) and its scripted rocks are independently removable.
+                        if id == asteroids::ID {
+                            if let Err(error) = install_asteroids(&mut self.asteroid_looks, bytes) {
+                                self.fault = Some(error);
+                                return;
+                            }
+                        } else if id != 0 {
+                            self.fault = Some("invalid Battlefront II world animation field");
+                            return;
+                        } else if bytes.is_empty() {
                             self.world_anim_clocks = None;
                             if let Some(space) = self.space_online.as_mut() { space.set_anim_clocks(&[]); }
                         } else {
                             let clocks = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS));
                             let read = bfe_sim::wire::revisions::split_revision(bytes)
-                                .and_then(|(revision, body)| if revision == bfe_sim::wire::world_anim::REVISION { Ok(body) } else { Err("invalid Battlefront II world animation field") })
+                                .and_then(|(revision, body)| if matches!(revision, bfe_sim::wire::world_anim::CLOCKS_ONLY | bfe_sim::wire::world_anim::REVISION) { Ok(body) } else { Err("invalid Battlefront II world animation field") })
                                 .and_then(|body| bfe_sim::wire::world_anim::read_into(id, body, clocks));
                             if let Err(error) = read {
                                 self.fault = Some(error);
@@ -1969,6 +2006,17 @@ impl Receiver {
     pub fn swbf2_display(&self, slot: u32, life: u32) -> Option<&bfe_sim::movement::soldier::swbf2::body::Display> {
         self.swbf2_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| display)
     }
+    pub(crate) fn swbf2_max_health(&self, slot: u32, life: u32) -> Option<f64> {
+        self.swbf2_display(slot, life)?.max_health.map(f64::from)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_swbf2_max_health(&mut self, slot: u32, life: u32, maximum: u16) {
+        let [lo, hi] = maximum.to_le_bytes();
+        install_display(&mut self.swbf2_displays, None, bfe_family::GameFamily::Swbf2, 100_000 + slot,
+            life, &[2, 0, 0, 0, 16, lo, hi]).unwrap();
+    }
+
     /// None before any status field, zero for every life without a buff.
     pub(crate) fn swbf2_buff_mask(&self, (slot, life): (u32, u32)) -> Option<u8> {
         let &(known, mask) = self.swbf2_buffs.get(slot as usize)?;
@@ -2564,6 +2612,24 @@ mod tests {
     // A 2005 soldier's shared display reaches the life it belongs to, never
     // an older life's in place of a newer one.
     #[test]
+    fn a_scripted_maximum_is_kept_only_for_its_negotiated_life() {
+        use bfe_sim::wire::revisions::{Plan, Use, SOLDIER_DISPLAY};
+        use bfe_family::GameFamily::Swbf2;
+        let mut r = Receiver::new(serde_json::Value::Null);
+        let plan = Plan { kinds: vec![(SOLDIER_DISPLAY, Use::Revision(2))] };
+        let health = [2, 0, 0, 128, 16, 160, 15];
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &health).unwrap();
+        assert_eq!(r.swbf2_max_health(7, 9), Some(4000.));
+        assert_eq!(r.swbf2_max_health(7, 10), None);
+        assert!(install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &[1, 0, 0, 128, 0]).is_err());
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 10, &[2, 0, 0, 128, 0]).unwrap();
+        install_display(&mut r.swbf2_displays, Some(&plan), Swbf2, 100_007, 9, &health).unwrap();
+        assert!(r.swbf2_display(7, 10).is_some());
+        assert_eq!(r.swbf2_max_health(7, 10), None);
+        assert_eq!(r.swbf2_max_health(7, 9), None);
+    }
+
+    #[test]
     fn a_soldier_display_is_kept_for_its_life() {
         use bfe_sim::gen::{WireField, WireSnapshot};
         use bfe_sim::movement::soldier::swbf2::body::DISPLAY_SCHEMA;
@@ -2645,6 +2711,127 @@ mod tests {
         assert!(displays.is_empty());
     }
 
+    #[test]
+    fn a_corrupt_asteroid_update_keeps_the_last_valid_field() {
+        use bfe_sim::wire::world_anim::asteroids::Looks;
+        let image = Looks::capture(42..44, |id| Some(u8::from(id == 42))).unwrap();
+        let mut kept = None;
+        let mut bytes = Vec::new();
+        image.write(&mut bytes);
+        install_asteroids(&mut kept, &bytes).unwrap();
+        bytes[0] = 0;
+        assert!(install_asteroids(&mut kept, &bytes).is_err());
+        Looks::capture(41..43, |_| Some(0)).unwrap().write(&mut bytes);
+        assert!(install_asteroids(&mut kept, &bytes).is_err());
+        assert!(install_asteroids(&mut kept, &bytes[..3]).is_err());
+        assert_eq!(kept, Some(image));
+    }
+
+    #[test]
+    fn asteroid_looks_survive_delta_and_late_join_without_any_world_animation_groups() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::{revisions as rev, world_anim::{self, asteroids}};
+
+        let peer = |writes: Option<&[rev::Entry]>| {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if let Some(writes) = writes {
+                receiver.network.borrow_mut().admit_swbf2();
+                let plan = rev::plan(&rev::Table::of(writes), &rev::Supports::of(rev::SUPPORTS)).unwrap();
+                assert_eq!(plan.revision(rev::WORLD_ANIM).unwrap(), world_anim::REVISION);
+                receiver.swbf2_plan = Some(plan);
+            }
+            receiver
+        };
+        let ids = 37..237;
+        let snapshot = |tick: f64, destroyed: &[usize]| {
+            let mut payload = Vec::new();
+            asteroids::Looks::capture(ids.clone(), |id| Some(u8::from(destroyed.contains(&id))))
+                .unwrap().write(&mut payload);
+            let field = WireField { id: f64::from(asteroids::ID), schema: f64::from(world_anim::SCHEMA),
+                generation: 1., payload };
+            WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] }
+        };
+        let deliver = |receiver: &mut Receiver, current: &WireSnapshot, base: Option<&WireSnapshot>| {
+            let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+            for part in encoder.encode(current, base, 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, current.tick * 50.);
+            }
+            // A receiver retains the shared baseline only after receiving
+            // the matching own datagram, just as in the live publisher.
+            use bfe_sim::wire::codec::{own_datagram_into, OwnParts, Writer};
+            let mut own = Writer::default();
+            own_datagram_into(&mut own, OwnParts {
+                epoch: current.epoch, tick: current.tick, interval: 3., baseline: base.map_or(0., |b| b.tick),
+                ack: 0., second: false, count: 1., correction: None, summaries: None, cosmetics: None,
+            }).unwrap();
+            receiver.message(false, &own.0, current.tick * 50.);
+            assert_eq!(receiver.fault, None);
+            assert_eq!(receiver.world_anim_clocks, None);
+        };
+        let first = snapshot(3., &[37, 236]);
+        let changed = snapshot(6., &[37, 136, 236]);
+        let held = snapshot(9., &[37, 136, 236]);
+        for writes in [None, Some(rev::WRITES), Some(rev::WRITES_SPACE)] {
+            let mut client = peer(writes);
+            deliver(&mut client, &first, None);
+            assert_eq!(client.asteroid_look(&ids, 37), Some(1), "a loss before the first publication");
+            assert_eq!(client.asteroid_look(&ids, 136), Some(0));
+            deliver(&mut client, &changed, Some(&first));
+            deliver(&mut client, &held, Some(&changed));
+            let mut join = peer(writes);
+            deliver(&mut join, &held, None);
+            for receiver in [&client, &join] {
+                for id in ids.clone() {
+                    assert_eq!(receiver.asteroid_look(&ids, id), Some(u8::from(matches!(id, 37 | 136 | 236))));
+                }
+                assert_eq!(receiver.asteroid_look(&ids, 36), None);
+                assert_eq!(receiver.asteroid_look(&(36..236), 37), None, "a foreign range cannot change a building");
+            }
+            let removed = WireSnapshot { tick: 12., epoch: 1., slots: vec![], world: vec![] };
+            deliver(&mut join, &removed, Some(&held));
+            assert_eq!(join.asteroid_look(&ids, 37), Some(0), "removal restores placement");
+            let next = WireSnapshot { tick: 3., epoch: 2., slots: vec![], world: vec![] };
+            deliver(&mut client, &next, None);
+            assert_eq!(client.asteroid_look(&ids, 37), Some(0), "the new battle starts intact");
+        }
+    }
+
+    #[test]
+    fn script_prop_visibility_survives_local_and_online_receive_and_ignores_late_snapshots() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::revisions as rev;
+        let hidden = br#"[5,"built",100,1,"hidden",0,0,0,0,false,false]"# as &[u8];
+        let shown = br#"[5,"built",100,1,null,0,0,0,0,false,false]"# as &[u8];
+        for online in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if online {
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES_SPACE), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            for (tick, now, payload, expected) in [
+                (3., 150., hidden, Some(hidden)),
+                (9., 450., shown, Some(shown)),
+                (6., 500., hidden, None),
+            ] {
+                receiver.publications.clear();
+                let field = WireField { id: 200_005., schema: 7., generation: 1., payload: payload.to_vec() };
+                let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
+                let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+                for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, now);
+                }
+                assert_eq!(receiver.fault, None);
+                let row = receiver.publications.iter().find(|f| f.row[r::SCHEMA] == 7. && f.row[r::ID] == 200_005.);
+                assert_eq!(row.map(|f| &f.bytes[..f.length]), expected);
+                assert_eq!(receiver.building_looks[5], Some(0), "visibility must leave the built collision look in place");
+            }
+        }
+    }
+
     // A 2005 battle's next epoch (the next battle on the server) forgets the
     // world animation clocks of the last one; its own arrive with its first
     // snapshot that has any.
@@ -2656,8 +2843,8 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(1))] });
-        let mut payload = world_anim::REVISION.to_le_bytes().to_vec();
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
+        let mut payload = world_anim::CLOCKS_ONLY.to_le_bytes().to_vec();
         world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
         let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
         let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };

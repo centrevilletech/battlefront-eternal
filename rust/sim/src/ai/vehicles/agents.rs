@@ -53,6 +53,7 @@ pub struct AgentCx {
 /// What the vehicle agents ask of the agent base (Agent) and the
 /// AI's navigation beyond [`World`].
 pub trait AgentHost: World {
+    fn flyer_paths(&self) -> &crate::ai::nav::swbf2::flyer::FlyerPaths;
     /// `this.interrupts.tick()`: an interrupt took the agent over.
     fn interrupts_tick(&mut self, agent: Obj) -> bool;
     /// `this.updateCombatTarget()`.
@@ -298,6 +299,7 @@ impl UnBoardAgent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlyAgent {
     pub hint: Option<HintView>,
+    pub flyer_path: Option<usize>,
     pub search_at: f64,
     pub flag: bool,
     pub deadline: f64,
@@ -310,7 +312,7 @@ impl FlyAgent {
     pub fn new(fsm: &mut Fsm) -> FlyAgent {
         fsm.state = 0.0;
         fsm.request_state(1.0);
-        FlyAgent { hint: None, search_at: f64::NEG_INFINITY, flag: false, deadline: 0.0, post: None }
+        FlyAgent { hint: None, flyer_path: None, search_at: f64::NEG_INFINITY, flag: false, deadline: 0.0, post: None }
     }
     fn flyer<W: World + ?Sized>(w: &W, cx: &AgentCx) -> Option<super::world::HullView> {
         cx.unit.and_then(|u| w.unit(u).vehicle).map(|h| w.hull(h))
@@ -412,6 +414,10 @@ pub trait FlyBehavior:FlyAccess {
                 }
             }
             s if s == 4.0 => {
+                if self.fly().flyer_path.is_some_and(|id| w.flyer_paths().get(id).is_none_or(|p| p.enabled != Some(true))) {
+                    w.helper_stop(cx.agent);
+                    self.pick_post(w, cx);
+                }
                 if self.find_hint(w, cx) {
                     fsm.request_state(5.0);
                 } else if w.has_helper(cx.agent) && w.helper_arrived(cx.agent) {
@@ -444,6 +450,7 @@ pub trait FlyBehavior:FlyAccess {
         w.cast(&p, &DOWN_UP, 100.0, body).is_none()
     }
     fn pick_post<W: AgentHost + ?Sized>(&mut self, w: &mut W, cx: &AgentCx) {
+        self.edit_fly(|s| s.flyer_path = None);
         let posts = w.posts();
         if posts.is_empty() {
             return;
@@ -465,7 +472,14 @@ pub trait FlyBehavior:FlyAccess {
         let mut q = w.post(post).position;
         q.y += 20.0;
         if w.has_helper(cx.agent) {
-            w.helper_goto(cx.agent, &q, false);
+            let class = unit.class.as_ref().and_then(|c| c.vehicle_type.as_deref()).unwrap_or("");
+            if let Some((id, path)) = w.flyer_paths().toward(class, &unit.position, &q) {
+                let points = path.points.clone();
+                self.edit_fly(|s| s.flyer_path = Some(id));
+                w.helper_follow_path(cx.agent, &points, true, true);
+            } else {
+                w.helper_goto(cx.agent, &q, false);
+            }
         }
     }
     fn friendly<W: World + ?Sized>(&self, w: &mut W, unit: &super::world::UnitView, post: Obj) -> bool {

@@ -1,4 +1,7 @@
 //! Persistent storage and the native calls used by Vehicle.fireSeat.
+#[cfg(test)]
+mod atte;
+
 use super::*;
 use crate::units::f3::{self, WorldServices};
 use crate::combat::defs::{K, WeaponClass};

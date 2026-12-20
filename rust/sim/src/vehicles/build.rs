@@ -24,8 +24,6 @@ use v8math::{max, min};
 const PI: f64 = std::f64::consts::PI;
 /// DEG (`Math.PI / 180`).
 const DEG: f64 = PI / 180.0;
-/// TURRET_PITCH: a turret seat's pitch bound when its section sets none.
-const TURRET_PITCH: f64 = 1.5;
 /// three-mesh-bvh FLOAT32_EPSILON (`Math.pow(2, -24)`).
 const FLOAT32_EPSILON: f64 = 5.960464477539063e-8;
 
@@ -269,7 +267,7 @@ fn seat_limits(settings: Option<&Value>, index: usize, flying: bool) -> ([f64; 2
     let pitch = degrees(key("PitchLimits"));
     let pitch_limits = match pitch {
         Some(p) if p[0] > -PI && p[1] < PI => [-p[1], -p[0]],
-        _ => [-TURRET_PITCH, TURRET_PITCH],
+        _ => crate::rig::hull::DEFAULT_TURRET_PITCH,
     };
     let yaw = degrees(key("YawLimits"));
     let wrap = yaw.is_some_and(|y| y[0] > 0.0 && y[0] <= PI && y[1] >= PI && y[1] < 2.0 * PI);

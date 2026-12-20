@@ -61,7 +61,8 @@ BUFF_EFFECTS = {"BuffOffenseEffect": "com_sfx_buffed_offense",
                 "BuffDefenseEffect": "com_sfx_buffed_defense",
                 "BuffHealthEffect": "com_sfx_buffed_regen"}
 ODF_NAMES = {f"{fnv1a(key):08x}": key
-             for key in (*FX_KEYS, *FLASH_FIELDS, *BUFF_EFFECTS, "Discharge", "AddParticleEffect", "ExplosionCritical")}
+             for key in (*FX_KEYS, *FLASH_FIELDS, *BUFF_EFFECTS, "Discharge", "AddParticleEffect", "ExplosionCritical",
+                         "ExplosionBreak", "ChildAsteroid")}
 # MuzzleFlash selects a shared mesh preset (handled by FLASH_FIELDS) and
 # Discharge is an unused legacy field; keeping both in ODF_NAMES stops them
 # from falling through to the raw-hash fallback in bindings().
@@ -723,6 +724,69 @@ def particle_budget(effects, bindings, placed):
     return 1 << (min(PARTICLE_LIMIT, max(1, total)) - 1).bit_length()
 
 
+def asteroid_seeds(manifest, catalog, skipped=None):
+    """Resolve script-only asteroid classes (and genuinely available ChildAsteroid
+    classes) requested by FillAsteroidRegion / FillAsteroidPath in `manifest`
+    against the mission's scoped class catalog.
+
+    Returns (seeds, missing) where `seeds` is a list of ("entc", name) pairs and
+    `missing` is a list of diagnostic dicts for requested asteroid classes, child
+    asteroids, or asteroid explosion classes genuinely absent or non-asteroid in
+    the mission's scoped archives. Never aliases or substitutes missing classes.
+    """
+    from extract_swbf2 import _manifest_asteroid_requests
+
+    queue = [(name, None) for name in _manifest_asteroid_requests([manifest])]
+    seen = set()
+    seeds = []
+    missing = []
+    index = 0
+    while index < len(queue):
+        name, parent = queue[index]
+        index += 1
+        if name in seen:
+            continue
+        seen.add(name)
+        cls = resolve_class("entc", name, catalog)
+        if cls is None:
+            entry = {"class": name, "reason": "missing from mission class catalog"}
+            if parent is not None:
+                entry["parent"] = parent
+                entry["reason"] = "ChildAsteroid missing from mission class catalog"
+            missing.append(entry)
+            continue
+        if problem := cls.get("parentProblem"):
+            if skipped is not None:
+                skip_resource(skipped, f"entc/{name}", f"class parent {problem['parent']!r}: {problem['reason']}")
+            continue
+        if (cls.get("engineBase") or "").lower() != "asteroid":
+            entry = {"class": name, "reason": f"class base is {cls['engineBase']!r}, not 'asteroid'"}
+            if parent is not None:
+                entry["parent"] = parent
+                entry["reason"] = f"ChildAsteroid base is {cls['engineBase']!r}, not 'asteroid'"
+            missing.append(entry)
+            continue
+        seeds.append(("entc", name))
+        explosions = {}
+        for raw_key, value in cls["props"]:
+            key = ODF_NAMES.get(raw_key, raw_key)
+            if not isinstance(value, str):
+                continue
+            words = value.split()
+            if key == "ChildAsteroid":
+                if words:
+                    child_name = words[0].strip().lower().removesuffix(".odf")
+                    if child_name and child_name not in seen:
+                        queue.append((child_name, name))
+            elif "expc" in class_target(key):
+                explosions[key] = words[0].lower() if words else ""
+        for key, target in explosions.items():
+            if target and target not in catalog["expc"]:
+                missing.append({"class": name, "property": key, "target": f"expc/{target}",
+                                "reason": "explosion class missing from mission class catalog"})
+    return seeds, missing
+
+
 def write_pack(game, root, map_id, manifest):
     from extract import write_meshes, write_textures
     from extract_swbf2 import selected_side_classes
@@ -754,6 +818,14 @@ def write_pack(game, root, map_id, manifest):
     seeds.update((tag, value) for obj in instances for key, value in obj["props"] for tag in class_target(key))
     links, rounds, flashes = {}, {}, {}
     skipped = []
+    asteroids, missing_asteroids = asteroid_seeds(manifest, catalog, skipped)
+    seeds.update(asteroids)
+    if missing_asteroids:
+        summary = ", ".join(
+            f"{row.get('target') or row['class']} ({row['reason']})" for row in missing_asteroids[:16]
+        )
+        print(f"{mission}: {len(missing_asteroids)} unresolved asteroid FX references including {summary}",
+              file=sys.stderr, flush=True)
     bound, classes, textures = bindings(catalog, sorted(seeds), definitions, links, rounds, flashes, skipped)
     textures |= glow_textures(rounds)
     world_effects = definitions.get(fnv1a(world_name))
@@ -860,14 +932,19 @@ def write_pack(game, root, map_id, manifest):
             paths.update({name: f"sky/{path}" for name, path in scoped.items()})
         if beams:
             beam_image(stage / "beam.png")
+        missing_info = {"effects": missing, "invalid": skipped, "mounts": unresolved,
+                        "models": sorted(models - meshes.keys()),
+                        "textures": sorted(textures - paths.keys()),
+                        "hardpoints": sorted(set(missing_nodes) | missing_mounts)}
+        if missing_asteroids:
+            missing_info["asteroids"] = missing_asteroids
         data = {"version": PACK_VERSION, "rounds": rounds, "flashes": flashes, "beams": beams, "effects": effects,
                 "spaceDust": dust, "hdr": hdr, "shadowIntensity": shadow, "bloomFromLevel": True, "attachRepeat": True, "particleBudget": particle_budget(effects, bound, placed),
                 "models": packed, "textures": paths, "bindings": bound,
                 "muzzleModel": f"effects/{muzzle_model}" if muzzle_model in packed else None,
                 "instances": placed, "mounts": mounts, "mountJoints": MOUNT_JOINTS_VERSION,
                 "links": links, "extensions": extensions,
-                "missing": {"effects": missing, "invalid": skipped, "mounts": unresolved, "models": sorted(models - meshes.keys()),
-                            "textures": sorted(textures - paths.keys()), "hardpoints": sorted(set(missing_nodes) | missing_mounts)}}
+                "missing": missing_info}
         # Publish complete resources before their description. Replacing files
         # also leaves any hard-linked copy of a previous preparation intact.
         for file in sorted(stage.rglob("*")):

@@ -146,7 +146,7 @@ impl Casters {
             }
             let count = row[I::REC_BONES] as usize;
             if count > self.capacity {
-                return Err("native caster skeleton exceeds admitted capacity".into());
+                return Err(format!("native caster skeleton exceeds admitted capacity (record {record}, {count} bones, limit {}, motion {})", self.capacity, row[I::REC_MOTION_ID]));
             }
             let start = row[I::REC_BONE_AT] as usize * 16;
             if start + count * 16 > core.bones.len() {
@@ -163,7 +163,7 @@ impl Casters {
             }
             let count = row[I::REC_BONES] as usize;
             if count > self.capacity {
-                return Err("native caster skeleton exceeds admitted capacity".into());
+                return Err(format!("native caster skeleton exceeds admitted capacity (record {record}, {count} bones, limit {}, motion {})", self.capacity, row[I::REC_MOTION_ID]));
             }
             let start = row[I::REC_BONE_AT] as usize * 16;
             if start + count * 16 > core.bones.len() {

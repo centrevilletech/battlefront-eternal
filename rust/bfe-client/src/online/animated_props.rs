@@ -636,6 +636,7 @@ impl Animated {
             .iter()
             .chain(self.traps.iter().map(|t| &t.view))
             .map(|v| v.inverses.len())
+            .chain(self.traps.iter().flat_map(|t| &t.pad_rows).map(|row| row[draw::REC_BONES] as usize))
             .chain(self.space_doors.iter().map(|d|d.skin.bone_count()))
             .max()
             .unwrap_or(1)

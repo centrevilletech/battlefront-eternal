@@ -62,10 +62,8 @@ pub struct Drain<'a> {
     pub units: &'a super::UnitTable,
     /// The seat leases (`KIND_SEAT_LEASE`), by slot.
     pub leases: &'a [(u32, gen::SeatLease)],
-    /// The body flags the client toggled this tick (kernel slot, enabled),
-    /// and each building's bodies (built, destroyed, unbuilt) as kernel slots.
+    /// The body flags the client toggled this tick (kernel slot, enabled).
     pub toggles: &'a mut Vec<(usize, u8)>,
-    pub prop_bodies: &'a [(usize, [Option<u32>; 3])],
     /// `CombatCapture.projectiles`: each launched round's captured state
     /// (what `capture_bolt` answered), by kind, slot and generation.
     pub projectiles: &'a mut Vec<((u8, u32, u32), super::capture::Bolt)>,
@@ -1442,17 +1440,20 @@ impl Drain<'_> {
                 );
                 if e.kind == F3PropEffectKind::Show {
                     let index = e.state.index as usize;
-                    if let Some((_, kernels)) = self.prop_bodies.iter().find(|(i, _)| *i == index) {
-                        let looks = [
-                            PbStateName::Built,
-                            PbStateName::Destroyed,
-                            PbStateName::Unbuilt,
-                        ];
-                        for (k, kernel) in kernels.iter().enumerate() {
-                            if let Some(kernel) = kernel {
-                                self.toggles
-                                    .push((*kernel as usize, u8::from(looks[k] == e.state.state)));
-                            }
+                    // Only a changed look needs its collision slots. A space
+                    // map can have hundreds of unchanged asteroid bodies.
+                    let kernels = context
+                        .world(|w| crate::units::f3_props::building_kernel_bodies_in(w, index))
+                        .map_err(|e| e.message().to_string())?;
+                    let looks = [
+                        PbStateName::Built,
+                        PbStateName::Destroyed,
+                        PbStateName::Unbuilt,
+                    ];
+                    for (k, kernel) in kernels.iter().enumerate() {
+                        if let Some(kernel) = kernel {
+                            self.toggles
+                                .push((*kernel as usize, u8::from(looks[k] == e.state.state)));
                         }
                     }
                 }

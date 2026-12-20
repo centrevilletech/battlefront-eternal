@@ -1233,20 +1233,28 @@ impl Scene {
         loader.compressed = textures.compressed;
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
-        let setup = Self::online_mission_setup(root, map, query, pinned.as_deref());
+        let setup = Self::online_mission_setup(root, map, query, pinned.as_deref())?;
         let mut shots = None;
+        let mut bird_flock = None;
         if let Some(setup) = setup {
+            loader.skin_requests = Some(setup.skin_requests);
+            loader.asteroid_fills = setup.asteroid_fills;
             loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: setup.factions });
             shots = Some(setup.camera_shots);
+            bird_flock = setup.bird_flock;
+        } else {
+            // A joined battle without a verified setup cannot claim any scripted looks.
+            loader.skin_requests = Some(Vec::new());
         }
         loader.pinned = pinned;
         let mut content = loader.load_for_family(bfe_family::GameFamily::Swbf2, map, query)?;
         content.mission_camera_shots = shots;
+        content.mission_bird_flock = bird_flock;
         Ok(content)
     }
     /// Joined play reads the mission's factions and deployment shots from the files used for admission.
     fn online_mission_setup(root: &Path, map: &str, query: &str, pinned: Option<&bfe_content::files::Pinned>)
-        -> Option<bfe_sim::world::admit::mission::SceneSetup> {
+        -> Result<Option<bfe_sim::world::admit::mission::SceneSetup>, String> {
         let fields = bfe_content::mission::Query::parse(query);
         let mode = Some(fields.get("mode")).filter(|mode| !mode.is_empty()).unwrap_or(bfe_family::DEFAULT_MODE);
         let era = match fields.get("era") {
@@ -1259,8 +1267,14 @@ impl Scene {
         };
         let disk = bfe_content::files::DirFiles::from_resolved_root(root, bfe_family::GameFamily::Swbf2);
         let files = bfe_content::files::PinnedFiles::new(pinned, &disk);
-        { use bfe_content::files::Files; files.read(&format!("maps/{map}/scripts/{era}-{mode}.json"))?; }
-        bfe_sim::world::admit::mission::scene_setup(&files, &selection).ok()
+        use bfe_content::files::Files;
+        if files.read(&format!("maps/{map}/scripts/{era}-{mode}.json")).is_none() {
+            return Ok(None);
+        }
+        // A failed load would leave a joined pilot flying through a different asteroid field.
+        bfe_sim::world::admit::mission::scene_setup(&files, &selection)
+            .map(Some)
+            .map_err(|err| format!("mission setup for {map}/{era}-{mode} failed: {err}"))
     }
     /// The scene of a 2004 battle, from its query as written. A `family=` key
     /// in it names nothing: a server copies a rotation entry's side field into
@@ -1749,7 +1763,7 @@ impl Scene {
             details,
             foliage,
             foliage_images, canopy_leaf, lamps,
-            placed,
+            mut placed,
             water,
             features,
             prepared_views,
@@ -1765,6 +1779,7 @@ impl Scene {
         // A recorded character performance can run without a network
         // receiver. It still needs live skin, attachment and cloth meshes.
         let actor_images = live || characters.is_some();
+        let bird_flock = bfe_content_native::placed::birds::Flock::admit(&mut content, &mut placed)?;
         let mut modern = if bfe_interface::options::active_renderer_id() == "opengl" {
             None
         } else {
@@ -1940,12 +1955,20 @@ impl Scene {
             )?
         };
         if is_swbf2 {
+            if let Some(flock) = bird_flock {
+                flock.apply(&mut static_content.records, 0.);
+                static_content.bird_flock = Some(flock);
+            }
             static_content.animations = crate::world_anim::WorldAnimations::new(
                 &content.map["worldAnimations"],
                 &static_content.record_names,
                 &static_content.records,
             );
-            if !is_space {
+            // A terrain map can use a long Space-style projection while
+            // the simulation still publishes ground animation clocks.
+            if !is_space || (content.content.collision.has_terrain
+                && bfe_sim::wire::world_anim::asteroids::count(&content.content.battle) != 0)
+            {
                 static_content.ground_anims = crate::world_anim::GroundAnimView::new(
                     &content.content.battle,
                     &static_content.record_instances,
@@ -3386,6 +3409,19 @@ impl Scene {
     pub(crate) fn present_network_timed(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
         camera:&mut MapCamera,dt:f64, camera_dt:f64) {
+        // Follow the displayed battle tick, including a replay seek or pause.
+        if let Some(flock) = &self.static_content.bird_flock {
+            flock.apply(&mut self.static_content.records, receiver.clock.shown / 60.);
+        }
+        // Pose static and live ground models together before either
+        // infantry presentation reads building positions. Space instead
+        // supplies its own interpolated placements in Buildings::frame.
+        if let Some(resources) = self.online.as_mut().filter(|_| receiver.space.is_none()) {
+            self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
+            if let Some(view) = &self.static_content.ground_anims {
+                resources.buildings.place_ground_asteroids(&view.ground);
+            }
+        }
         if let Some(characters) = &mut self.characters {
             characters.set_saber_enhanced(self.saber_enhanced);
             characters.set_arrivals(self.arrivals_enhanced);
@@ -3436,14 +3472,6 @@ impl Scene {
             resources.hidden_crew.clear();
             if let Some(characters) = &mut self.characters {
                 characters.set_chair_riders(&[]);
-            }
-            // A ground battlefield's animated props (fans, spinners, swaying
-            // lamps, the bridges and gates its mission moves) stand where the
-            // battle's group clocks put them at its shown tick, so every client
-            // draws them where the server has them. Space moves
-            // its animated props from the battle's own frames below.
-            if receiver.space.is_none() {
-                self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
             }
             // Energy materials pulse on every map: the Death Star's and
             // Kamino's, maps without terrain, as much as Utapau's.
@@ -3725,6 +3753,9 @@ impl Scene {
         // Live battles keep world animations out of the presentation clock and drive them
         // explicitly from the fixed 60 Hz simulation tick via `update_animations_sim`.
         if self.online.is_none() {
+            if let Some(flock) = &self.static_content.bird_flock {
+                flock.apply(&mut self.static_content.records, view.values[35]);
+            }
             if !self.static_content.animations.is_empty() {
                 self.static_content.update_animations(view.values[35]);
             }
@@ -3803,6 +3834,7 @@ impl Scene {
             }));
         bridge.actors.ship_projection = self.is_space.then_some([self.far_projection[10], self.far_projection[14]]);
         bridge.actors.ship_parts = 0..0;
+        bridge.actors.asteroid_parts = 0..0;
         bridge.actors.shocks.begin();
         let (mut records, mut bones) = (0, 0);
         if let Some(online) = &mut self.online {
@@ -3811,7 +3843,8 @@ impl Scene {
         if let Some(characters) = &mut self.characters {
             (records, bones) = characters.append_visible(bridge, records, bones, eyes, self.online.as_ref().map(|o| &*o.arcs));
         }
-        if self.online.is_some() {
+        if let Some(online) = &self.online {
+            (records, bones) = online.append_asteroids(bridge, records, bones, self.shadows_enabled);
             crate::app::bench::drawn(bridge, &view.values, 0, records, self.characters.as_ref());
         }
         let online = &self.online;
@@ -3884,6 +3917,22 @@ impl Scene {
     pub fn draw(&mut self, view: &View) -> Result<(), String> {
         self.draw_selected(view, Component::All)
     }
+    /// Space in the current GL view after reserving the live draws that
+    /// follow the static scenery. Mirrors do not publish hidden casters.
+    fn static_record_limit(&self, shadows: bool) -> usize {
+        let mut available = bfe_render::instances::MAX_RECORDS;
+        if let Some(characters) = &self.characters {
+            available = available.saturating_sub(characters.visible_budget(&self.bridge));
+        }
+        if let Some(online) = &self.online {
+            if shadows {
+                available = available.saturating_sub(online.hidden_shadow_budget().0);
+            }
+            available = available.saturating_sub(online.record_budget(&self.bridge, available));
+        }
+        available
+    }
+
     fn draw_selected(&mut self, view: &View, component: Component) -> Result<(), String> {
         if self.gl_targets_deferred {
             self.activate_gl_targets()?;
@@ -3909,6 +3958,9 @@ impl Scene {
         set(view, "terrainShade", &[(self.terrain_detail && !self.mod_own.ground) as u8 as f64]);
         set(view, "resolution", &[self.render_size[0] as f64, self.render_size[1] as f64]);
         self.bridge.frame_begin_frame();
+        // OpenGL publishes the near and distant banks separately. Cull
+        // each against the active pass even after a modern frame.
+        self.bridge.actors.ship_projection = None;
         self.bridge.r.frames.plan.facts.fill(0.);
         self.bridge.r.frames.plan.facts[f::MAIN] = 1.;
         if self.online.is_some(){self.bridge.r.frames.plan.facts[f::HUD_KINDS]=k::HUD as f64;}
@@ -4052,9 +4104,11 @@ impl Scene {
         if self.is_space && matches!(component, Component::All | Component::Props) {
             // The far band holds every ship part reaching past where the near
             // scene starts to fade, so nothing thins out to an empty sky.
+            let live = self.online.as_ref().filter(|_| component == Component::All)
+                .map_or(0, |online| online.ship_record_budget(&self.bridge, bfe_render::instances::MAX_RECORDS));
             let mut far_records = self.static_content.select_range(
                 &mut self.bridge,
-                bfe_render::instances::MAX_RECORDS,
+                bfe_render::instances::MAX_RECORDS.saturating_sub(live),
                 (self.near_band[0] - 30.).max(0.),
                 f64::INFINITY,
                 false,
@@ -4081,23 +4135,24 @@ impl Scene {
         self.bridge.r.core.input[..shader::FRAME_FLOATS].copy_from_slice(&view.values);
         let cull_timer=self.bridge.r.core.profile.clock();
         let mut records = if matches!(component, Component::All | Component::Props) {
-            let room=if component==Component::All{self.online.as_ref().map_or(0,|r|(r.record_budget()+r.hidden_shadow_budget()).min(bfe_render::instances::MAX_RECORDS))}else{0};
-            let room = self.characters.as_ref().filter(|_| component == Component::All).map_or(room, |characters| {
-                (room + characters.visible_budget(&self.bridge)).min(bfe_render::instances::MAX_RECORDS)
-            });
+            let limit = if component == Component::All {
+                self.static_record_limit(self.shadows_enabled)
+            } else {
+                bfe_render::instances::MAX_RECORDS
+            };
             if self.is_space {
                 // Every ship part the near scene reaches, so a hull hides the
                 // craft and shots behind it.
                 self.static_content.select_range(
                     &mut self.bridge,
-                    bfe_render::instances::MAX_RECORDS - room,
+                    limit,
                     0.,
                     self.near_band[1],
                     true,
                     self.static_content.portals.is_active(),
                 )
             } else {
-                self.static_content.select_limit(&mut self.bridge,bfe_render::instances::MAX_RECORDS-room)
+                self.static_content.select_limit(&mut self.bridge, limit)
             }
         } else {
             0
@@ -4118,7 +4173,23 @@ impl Scene {
             })
             .max()
             .unwrap_or(0);
-        if component==Component::All{let first=records;let online_timer=self.bridge.r.core.profile.clock();if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("replica instance append",online_timer);let characters_timer=self.bridge.r.core.profile.clock();if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}self.bridge.r.core.profile.cpu("character instance append",characters_timer);if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
+        if component == Component::All {
+            let first = records;
+            let online_timer = self.bridge.r.core.profile.clock();
+            if let Some(online) = &mut self.online {
+                (records, bones) = online.append(&mut self.bridge, records, bones);
+            }
+            self.bridge.r.core.profile.cpu("replica instance append", online_timer);
+            let characters_timer = self.bridge.r.core.profile.clock();
+            if let Some(c) = &mut self.characters {
+                (records, bones) = c.append(&mut self.bridge, records, bones, self.online.as_ref().map(|o| &*o.arcs));
+            }
+            self.bridge.r.core.profile.cpu("character instance append", characters_timer);
+            if let Some(online) = &self.online {
+                (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, self.shadows_enabled);
+                crate::app::bench::drawn(&self.bridge, &view.values, first, records, self.characters.as_ref());
+            }
+        }
         self.bridge.r.core.profile.cpu("actor instance append",append_timer);
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;
@@ -4357,15 +4428,15 @@ impl Scene {
         self.bridge.set_far_map(texture);
         let count = self.bridge.r.effects.input[fx::IN_DRAWS] as usize;
         self.bridge.r.effects.input[fx::IN_DRAWS] = self.water.as_ref().map_or(count, |host| host.draws_before_water(count)) as f64;
-        let room = self.online.as_ref().map_or(0, |online| online.record_budget()).min(i::MAX_RECORDS);
-        let room = self.characters.as_ref().map_or(room, |characters| {
-            (room + characters.visible_budget(&self.bridge)).min(i::MAX_RECORDS)
-        });
-        let mut records = self.static_content.select_limit(&mut self.bridge, i::MAX_RECORDS - room);
+        let limit = self.static_record_limit(false);
+        let mut records = self.static_content.select_limit(&mut self.bridge, limit);
         let mut bones = self.bridge.r.core.input[i::IN_RECORDS..].chunks_exact(i::REC_STRIDE).take(records)
             .map(|row| (row[i::REC_BONE_AT] + row[i::REC_BONES]) as usize).max().unwrap_or(0);
         if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
         if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}
+        if let Some(online) = &self.online {
+            (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, false);
+        }
         let online = &self.online;
         self.lamps.instances(&mut self.bridge.r.core, records, false,
             &mut |from, to| online.as_ref().is_none_or(|online| online.lamp_visible(from, to)));

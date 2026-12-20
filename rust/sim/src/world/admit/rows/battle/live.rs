@@ -518,15 +518,21 @@ fn mission_objects(world: &mut World, cx: &Cx, animations: &[(F4Handle, Vec<Stri
         }
         add(crate::units::f3_props::owner_in(world, index), source);
     }
-    for (source, (handle, _)) in super::animated::instances(cx).into_iter().zip(animations) { add(handle.clone(), source); }
-    if crate::space::SpaceBattlefield::should_attach(cx.content) {
-        if let Some(data) = &cx.battle.swbf2 {
-            let map = &data.map_admission;
-            for obj in &map.placed {
-                if !obj.name.is_empty() && crate::space::objects::is_door(obj, map.map_classes.as_ref()) {
-                    rows.push(NamedObject { object: ObjectHandle::Door(obj.index as u32),
-                        name: Some(obj.name.clone()), class: Some(obj.class.clone()) });
-                }
+    // A 2005 proximity door may also have an animation handle. Its mission
+    // name addresses the physical door in both ground and space battles.
+    let map = cx.battle.swbf2.as_ref().map(|data| &data.map_admission);
+    for (source, (handle, _)) in super::animated::instances(cx).into_iter().zip(animations) {
+        if !map.is_some_and(|m| m.placed.get(source).is_some_and(|obj|
+            crate::space::objects::is_door(obj, m.map_classes.as_ref())
+        )) {
+            add(handle.clone(), source);
+        }
+    }
+    if let Some(map) = map {
+        for obj in &map.placed {
+            if !obj.name.is_empty() && crate::space::objects::is_door(obj, map.map_classes.as_ref()) {
+                rows.push(NamedObject { object: ObjectHandle::Door(obj.index as u32),
+                    name: Some(obj.name.clone()), class: Some(obj.class.clone()) });
             }
         }
     }

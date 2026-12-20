@@ -2,9 +2,10 @@
 
 use super::super::bounds::SpaceBounds;
 use super::super::flight::{cast_flyer_ray, SpaceFighter, SpaceFlightProfile};
+use super::super::{world_anim::SpaceWorldAnims, SPACE_FIXED_DT};
 use super::vec::{add, clamp, cross, dot, len, scale, sub, unit};
 
-use crate::collision::CollisionOwner;
+use crate::collision::{apply_matrix4, CollisionOwner};
 
 /// Stick deflection per radian of the angle between the nose and the wanted
 /// direction (full stick from about 23 degrees off).
@@ -92,6 +93,66 @@ pub struct Traffic {
     pub reach: f64,
 }
 
+/// Closest approach on a closing course within the pilot's existing horizon.
+fn approach(rel: [f64; 3], rv: [f64; 3], reach: f64, up: [f64; 3]) -> Option<(f64, [f64; 3])> {
+    let closing = -dot(rel, rv);
+    if closing <= 0.0 {
+        return None;
+    }
+    let rv2 = dot(rv, rv);
+    let t = if rv2 > 1e-6 { clamp(closing / rv2, 0.0, PROVISIONAL_CRAFT_HORIZON_S) } else { 0.0 };
+    let closest = add(rel, scale(rv, t));
+    let miss = len(closest);
+    if miss > reach + PROVISIONAL_CRAFT_CLEARANCE {
+        return None;
+    }
+    let away = if miss > 0.5 { scale(closest, -1.0 / miss) } else {
+        let side = cross(unit(rv), up);
+        if len(side) > 0.1 { unit(side) } else { up }
+    };
+    Some((t, away))
+}
+
+/// A drifting rock can cross the flight line between staggered hull rays.
+/// Use its enabled look's own box for avoidance only, never for damage.
+pub fn watch_drift(
+    f: &SpaceFighter,
+    p: &SpaceFlightProfile,
+    anims: &SpaceWorldAnims,
+    collision: &CollisionOwner,
+    mut obstacle: Option<Obstacle>,
+) -> Option<Obstacle> {
+    // A hit supplies a surface normal and the body that can end a dive.
+    // Compare estimated crossing distances only when the ray is clear.
+    if obstacle.is_some() || anims.asteroids().len() == 0 {
+        return obstacle;
+    }
+    let speed = len(f.velocity);
+    let reach = hull_reach(p);
+    let up = f.up();
+    for rock in anims.asteroids() {
+        if rock.prev_matrix == rock.live_matrix {
+            continue;
+        }
+        for &(kernel, b) in rock.bodies.iter().flatten() {
+            if !collision.body_enabled(kernel) {
+                continue;
+            }
+            let local = std::array::from_fn(|i| (b[i] + b[i + 3]) * 0.5);
+            let center = apply_matrix4(&rock.live_matrix, local);
+            let prev = apply_matrix4(&rock.prev_matrix, local);
+            let velocity = scale(sub(center, prev), 1.0 / SPACE_FIXED_DT);
+            let radius = len(sub([b[3], b[4], b[5]], local));
+            let Some((t, normal)) = approach(sub(center, f.position), sub(velocity, f.velocity), reach + radius, up) else { continue };
+            let distance = speed * t;
+            if obstacle.is_none_or(|hit| distance < hit.distance) {
+                obstacle = Some(Obstacle { distance, body: kernel as i32, normal });
+            }
+        }
+    }
+    obstacle
+}
+
 /// The way out from the nearest coming collision with another craft, if any:
 /// the closest approach within the horizon closer than both hulls' reach plus
 /// the clearance.
@@ -102,23 +163,8 @@ pub fn traffic_escape(me: &Traffic, others: &[Traffic], up: [f64; 3]) -> Option<
         if len(rel) > 150.0 {
             continue;
         }
-        let rv = sub(o.velocity, me.velocity);
-        // Only a closing craft is a coming collision.
-        if dot(rel, rv) >= 0.0 {
-            continue;
-        }
-        let rv2 = dot(rv, rv);
-        let t = if rv2 > 1e-6 { clamp(-dot(rel, rv) / rv2, 0.0, PROVISIONAL_CRAFT_HORIZON_S) } else { 0.0 };
-        let closest = add(rel, scale(rv, t));
-        let miss = len(closest);
-        if miss > me.reach + o.reach + PROVISIONAL_CRAFT_CLEARANCE {
-            continue;
-        }
+        let Some((t, away)) = approach(rel, sub(o.velocity, me.velocity), me.reach + o.reach, up) else { continue };
         if best.is_none_or(|(bt, _)| t < bt) {
-            let away = if miss > 0.5 { scale(closest, -1.0 / miss) } else {
-                let side = cross(unit(rv), up);
-                if len(side) > 0.1 { unit(side) } else { up }
-            };
             best = Some((t, away));
         }
     }

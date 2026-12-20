@@ -23,6 +23,7 @@ struct Entry {
     member: Option<Member>,
     lock_key: StrId,
     collidable: bool,
+    unrepairable: bool,
     settings: props::Settings,
     owner: F4Handle,
     geometry_state: props::State,
@@ -100,6 +101,12 @@ impl Entry {
         self.transition(store, battle, |b| f4::put_trap_in(b, store, &self.owner, trap));
     }
 }
+/// Scripted rocks need only their current collision look from the F4 frame.
+pub(crate) fn wire_building_look_in(units: &super::owner::Units, battle: &crate::battle::owner::BattleOwner, index: usize) -> Option<u8> {
+    let entry = f3::props_read(units).entries.get(index)?;
+    Some(entry.frame(battle).state.index() as u8)
+}
+
 /// captureWorldPresentation reads F4's canonical frame and cold affiliation.
 /// Only Turret defines facing/yaw in LiveObjects.buildings; that class has its
 /// own entity record. Other buildings preserve the original absent-to-0 fields.
@@ -252,6 +259,7 @@ pub fn f3_building_in(world_ctx: &mut crate::world::owner::World) {
         member: input.member,
         lock_key: input.key,
         collidable: true,
+        unrepairable: false,
         settings,
         owner: f4::adopt_in(&mut world_ctx.battle, input.live, input.trap, world_ctx.sim.store.vehicles.vehicles.len()),
         geometry_state: state(frame.state),
@@ -325,6 +333,7 @@ pub(crate) fn damage_body_in(units: &super::owner::Units, body: Ref<Body>) -> Op
 }
 pub(crate) fn melee_body_in(units: &super::owner::Units, index: usize) -> Option<Ref<Body>> { f3::props_read(units).entries[index].bodies[0] }
 pub(crate) fn melee_facts_in(world_ctx: &mut crate::world::owner::World, index: usize) -> crate::combat::targeting::Facts {
+    let swbf2 = swbf2_buildings(world_ctx);
     let entry = &f3::props_read(&world_ctx.units).entries[index];
     let mut position = Vector3::default();
     position.set_from_matrix_position(&entry.settings.matrix);
@@ -332,7 +341,7 @@ pub(crate) fn melee_facts_in(world_ctx: &mut crate::world::owner::World, index: 
     // Its melee direction must use the same point as its broadphase sphere.
     if let Some((center, _)) = entry.trap_sphere { position = center; }
     crate::combat::targeting::Facts {
-        alive: entry.frame(&mut world_ctx.battle).alive(), seated: false, exposed: false,
+        alive: entry.frame(&mut world_ctx.battle).alive() && (!swbf2 || entry.collidable), seated: false, exposed: false,
         health: entry.frame(&mut world_ctx.battle).health, team: entry.team, category: 4, kind: 0.0, position,
     }
 }
@@ -790,10 +799,15 @@ pub(crate) fn blast_in(world_ctx: &mut crate::world::owner::World, packet: Blast
         damage: Field::Num(packet.hit.damage), damage_radius_inner: Field::Num(packet.inner),
         damage_radius_outer: Field::Num(packet.outer), scales: packet.hit.scales.map(Field::Num),
     };
+    let swbf2 = swbf2_buildings(world_ctx);
     let mut world = QueryWorld { w: world_ctx, ai:services.ai,recon: services.recon, owner };
     let mut index = 0;
     while index < f3::props_in(&mut world.w.units).entries.len() {
         let target = index;
+        if swbf2 && !f3::props_read(&world.w.units).entries[target].collidable {
+            index += 1;
+            continue;
+        }
         services.queries.blast(&[target], &definition, position, props::Identity::Null, true, true, &mut world);
         index += 1;
     }
@@ -809,9 +823,14 @@ pub(crate) fn building_state_in(units: &mut super::owner::Units, body: Ref<Body>
 }
 pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) {
     let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return };
-    if !f3::props_in(&mut world_ctx.units).entries[index].bodies.contains(&Some(body)) { return; }
+    let swbf2 = swbf2_buildings(world_ctx);
+    let (matches_body, collidable, target_team) = {
+        let entry = &f3::props_read(&world_ctx.units).entries[index];
+        (entry.bodies.contains(&Some(body)), entry.collidable, entry.team)
+    };
+    if !matches_body || (swbf2 && !collidable) { return; }
     let (team, human, attacker) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
-    let scale = crate::combat::impacts::team_damage(team, human, f3::props_in(&mut world_ctx.units).entries[index].team, false, f3::friendly_fire_in(&world_ctx.units));
+    let scale = crate::combat::impacts::team_damage(team, human, target_team, false, f3::friendly_fire_in(&world_ctx.units));
     let typed = packet.scales[HealthScale::Building as usize];
     let hit = Some(HitInfo { direction, amount: packet.damage * scale, typed, generic: packet.shield });
     mutate_in(world_ctx, index, packet.damage * typed * scale, Some(attacker), hit, services);
@@ -1046,9 +1065,13 @@ impl QueryWorld<'_, '_> {
         }
         let target = f3::props_read(&self.w.units).entries[index].target;
         let gunner = match target { RepairTarget::Turret(r) => crate::vehicles::module::f2::live_seats::turret_gunner_in(self.w, r).is_some(), _ => false };
+        let space_unrepairable = self.w.space.is_some()
+            && crate::space::is_space_building_unrepairable(self.w, index);
         let entry = &f3::props_in(&mut self.w.units).entries[index];
         let frame = entry.frame(&mut self.w.battle);
-        let unrepairable = self.w.space.is_some() && crate::space::is_building_unrepairable(entry.settings.max_health);
+        let unrepairable = entry.unrepairable
+            || space_unrepairable
+            || (self.w.space.is_some() && crate::space::is_building_unrepairable(entry.settings.max_health));
         let health_type = if (entry.settings.kind == props::Kind::Objective && !frame.alive()) || unrepairable { None } else {
             Some(match frame.state { props::State::Built => live::Health::Building,
                 props::State::Destroyed => live::Health::Rebuild, props::State::Unbuilt => live::Health::Build })
@@ -1108,6 +1131,50 @@ pub(crate) fn restore_shield_after_rebuild(units: &mut super::owner::Units, inde
 }
 pub(crate) fn set_mission_turret(units:&mut super::owner::Units,index:usize) {
     f3::props_in(units).entries[index].self_piloted=true;
+}
+pub(crate) fn set_unrepairable_in(units: &mut super::owner::Units, index: usize, unrepairable: bool) {
+    if let Some(entry) = f3::props_in(units).entries.get_mut(index) {
+        entry.unrepairable = unrepairable;
+    }
+}
+pub(crate) fn is_unrepairable_in(units: &super::owner::Units, index: usize) -> bool {
+    f3::props_try(units)
+        .and_then(|p| p.entries.get(index))
+        .is_some_and(|e| e.unrepairable)
+}
+pub(crate) fn is_target_unrepairable_in(
+    units: &super::owner::Units,
+    store: &Store,
+    target: RepairTarget,
+) -> bool {
+    let Some(props) = f3::props_try(units) else { return false };
+    props
+        .index(store, target)
+        .and_then(|i| props.entries.get(i))
+        .is_some_and(|e| e.unrepairable)
+}
+/// Applies authored ODF `Collidable` to a building entry and synchronizes any
+/// prepared collision bodies without emitting a runtime lifecycle effect.
+pub(crate) fn set_collidable_in(world_ctx: &mut crate::world::owner::World, index: usize, collidable: bool) {
+    let (bodies, state_index) = {
+        let Some(entry) = f3::props_in(&mut world_ctx.units).entries.get_mut(index) else { return };
+        entry.collidable = collidable;
+        (entry.bodies, entry.frame(&world_ctx.battle).state.index())
+    };
+    let Some(collision) = world_ctx.fleet.collision.as_ref() else { return };
+    let sync_collision_body = world_ctx.units.map_world_bounds.is_some();
+    let world_idx = f3::collision_world_in(&world_ctx.units);
+    for (look, body) in bodies.into_iter().enumerate() {
+        let Some(kernel) = body.and_then(|b| collision.kernel_slot(b.slot)) else { continue };
+        let world = &world_ctx.collision.state.worlds[world_idx];
+        if let Some(order) = world.order.iter().position(|&slot| slot as usize == kernel) {
+            let enabled = collidable && look == state_index;
+            world_ctx.movement.flags_mut()[order] = u8::from(enabled);
+            if sync_collision_body {
+                world_ctx.collision.enable_body(kernel as u32, enabled);
+            }
+        }
+    }
 }
 /// Each admitted mounted turret's live health, respawn time, and autonomous flag (read-only parity).
 pub(crate) fn parity_turrets_in(units: &super::owner::Units) -> Vec<(u32, f64, f64, bool)> {

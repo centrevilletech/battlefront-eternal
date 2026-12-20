@@ -2612,6 +2612,7 @@ mod thrown_tests {
             tumble: None,
         };
         let delayed_server = SoldierDisplay {
+            max_health: None,
             energy: 100.0,
             sprint: false,
             exhausted: false,

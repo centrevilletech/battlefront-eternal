@@ -4584,6 +4584,24 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn an_empty_cache_being_created_survives_a_concurrent_prune() {
+        let root = temp_dir("cache-start");
+        let cache = root.join(crate::mods_overlay::OVERLAY_CACHE_DIR);
+        // Pause between creating the cache and creating its first work folder.
+        fs::create_dir_all(&cache).unwrap();
+        prune_overlay_cache(&root, std::time::SystemTime::now());
+        let work = cache.join(".work-first");
+        fs::create_dir(&work).unwrap();
+        prune_overlay_cache(&root, std::time::SystemTime::now());
+        assert!(work.is_dir());
+        fs::remove_dir(&work).unwrap();
+        fs::write(cache.join("obsolete"), b"old").unwrap();
+        prune_overlay_cache(&root, std::time::SystemTime::now());
+        assert!(!cache.exists(), "the prune that emptied the cache removes it");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     // Two battles composing one root at once while prunes run beside them (a mod prepared or
     // removed meanwhile): each gets the root, held, with every file of it.
     #[test]

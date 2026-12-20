@@ -261,16 +261,174 @@ fn construct_swbf2_props_only(world: &mut World, cx: &mut Cx, rows: &mut Rows) -
     publish_receipts(cx, kernel, -1, &[])
 }
 
+/// Reusable model-space BVH tree installed for a world-animated prop look.
+#[derive(Clone, Copy, Debug)]
+pub struct InstalledPropTree {
+    pub tree: u32,
+    pub local_min: [f64; 3],
+    pub local_max: [f64; 3],
+    pub closed_outward: bool,
+}
+
+/// Deduplicates vertex buffers and model-space BVH trees while installing
+/// `Content::prop_bodies` into a [`crate::collision::CollisionOwner`].
+///
+/// Static props bake world placement into their positions and keep their own
+/// tree; world-animated props (`world_animated == true`, including dynamic
+/// asteroids) store unbaked model-space triangles and reuse one BVH tree per
+/// identical collision range and shape across instances.
+#[derive(Default)]
+pub struct PropTreeCache {
+    positions: Vec<(*const f32, usize)>,
+    animated_by_range: std::collections::HashMap<(u32, u32), Vec<InstalledPropTree>>,
+    animated_by_ptr: Vec<(*const f32, InstalledPropTree)>,
+}
+
+fn look_collision_range(desc: &Value, look: usize) -> Option<(u32, u32)> {
+    let range = match look {
+        0 => desc.get("collision"),
+        1 => desc.get("destroyed").and_then(|d| d.get("collision")),
+        2 => desc.get("unbuilt").and_then(|u| u.get("collision")),
+        _ => None,
+    }?;
+    if !range.truthy() {
+        return None;
+    }
+    let (first_f, count_f) = if range.as_array().is_some() {
+        (to_number(range.at(0)), to_number(range.at(1)))
+    } else if range.as_object().is_some() {
+        (
+            to_number(range.get("firstTriangle")),
+            to_number(range.get("triangleCount")),
+        )
+    } else {
+        return None;
+    };
+    if !first_f.is_finite()
+        || !count_f.is_finite()
+        || first_f < 0.0
+        || count_f <= 0.0
+        || first_f.fract() != 0.0
+        || count_f.fract() != 0.0
+        || first_f > f64::from(u32::MAX)
+        || count_f > f64::from(u32::MAX)
+    {
+        return None;
+    }
+    Some((first_f as u32, count_f as u32))
+}
+
+fn matches_installed_tree(
+    collision: &crate::collision::CollisionOwner,
+    tree_id: u32,
+    shape: &BodyTriangles,
+) -> bool {
+    let Some(tree) = collision.state.trees.get(tree_id as usize) else {
+        return false;
+    };
+    if tree.index != shape.indices || tree.polygons != shape.polygons || tree.masks != shape.masks {
+        return false;
+    }
+    match collision.state.positions.get(tree.positions) {
+        Some(crate::collision::Corners::F32(verts)) => {
+            verts.len() == shape.positions.len()
+                && verts
+                    .iter()
+                    .zip(shape.positions.iter())
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        _ => false,
+    }
+}
+
+impl PropTreeCache {
+    /// Installs or reuses the BVH tree for one prop look.
+    ///
+    /// For `world_animated == true`, identical model-space collision ranges
+    /// share a single uploaded vertex buffer, BVH tree, local AABB, and
+    /// outward-closed check across every instance that references them.
+    pub fn install_look(
+        &mut self,
+        collision: &mut crate::collision::CollisionOwner,
+        desc: &Value,
+        look: usize,
+        world_animated: bool,
+        shape: &BodyTriangles,
+    ) -> InstalledPropTree {
+        let key_ptr = std::rc::Rc::as_ptr(&shape.positions) as *const f32;
+        let range = if world_animated {
+            look_collision_range(desc, look)
+        } else {
+            None
+        };
+        if world_animated {
+            if let Some(range_key) = range {
+                if let Some(entries) = self.animated_by_range.get(&range_key) {
+                    if let Some(&entry) = entries
+                        .iter()
+                        .find(|entry| matches_installed_tree(collision, entry.tree, shape))
+                    {
+                        return entry;
+                    }
+                }
+            } else if let Some(&(_, entry)) = self
+                .animated_by_ptr
+                .iter()
+                .find(|(ptr, entry)| *ptr == key_ptr && matches_installed_tree(collision, entry.tree, shape))
+            {
+                return entry;
+            }
+        }
+        let pos_id = match self.positions.iter().find(|(k, _)| *k == key_ptr) {
+            Some(&(_, id)) => id,
+            None => {
+                let id = collision.positions(&shape.positions);
+                self.positions.push((key_ptr, id));
+                id
+            }
+        };
+        let bvh = build_bvh(Positions::F32(&shape.positions), &shape.indices);
+        let tree = collision.tree(pos_id, &shape.indices, &bvh);
+        collision
+            .tree_polygon_ids(tree, shape.polygons.len() as u32)
+            .copy_from_slice(&shape.polygons);
+        if !shape.masks.is_empty() {
+            collision.set_tree_masks(tree, &shape.masks);
+        }
+        let (local_min, local_max) = local_bounds(&shape.positions, &shape.indices);
+        let closed_outward =
+            world_animated && crate::collision::mesh_is_closed_outward(&shape.positions, &shape.indices);
+        let installed = InstalledPropTree {
+            tree,
+            local_min,
+            local_max,
+            closed_outward,
+        };
+        if world_animated {
+            if let Some(range_key) = range {
+                self.animated_by_range
+                    .entry(range_key)
+                    .or_default()
+                    .push(installed);
+            } else {
+                self.animated_by_ptr.push((key_ptr, installed));
+            }
+        }
+        installed
+    }
+}
+
 /// 2005 prop body installer: static props get fixed world-space bodies
 /// (`moving = 0`), while world-animated props (`prop.world_animated == true`,
-/// e.g. orbiting frigates and their hierarchy turrets) get a single moving
-/// kernel body (`moving = 1`) over their unbaked model-space triangles placed
-/// at their `t = 0` instance matrix. Never installs both a baked and a moving
-/// body for the same prop.
+/// e.g. orbiting frigates, their hierarchy turrets, and moving asteroids) get
+/// a single moving kernel body (`moving = 1`) over their unbaked model-space
+/// triangles placed at their `t = 0` instance matrix, sharing one BVH tree
+/// per identical model-space collision range. Never installs both a baked and
+/// a moving body for the same prop.
 fn construct_swbf2_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), AdmitError> {
     let content = cx.content;
     let instances = cx.battle.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).map(|i| i.to_vec()).unwrap_or_default();
-    let mut positions: Vec<(*const f32, usize)> = Vec::new();
+    let mut trees = PropTreeCache::default();
     let mut serial = world.collision.state.bodies.len() as f64;
     for prop in &content.prop_bodies {
         let desc = instances.get(prop.instance).ok_or_else(|| error("a prop body names no instance"))?;
@@ -287,28 +445,17 @@ fn construct_swbf2_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), Adm
         };
         for (look, (name, shape)) in [("built", &prop.built), ("destroyed", &prop.destroyed), ("unbuilt", &prop.unbuilt)].into_iter().enumerate() {
             let Some(shape) = shape else { continue };
-            let key = std::rc::Rc::as_ptr(&shape.positions) as *const f32;
-            let id = match positions.iter().find(|(k, _)| *k == key) {
-                Some(&(_, id)) => id,
-                None => { let id = world.collision.positions(&shape.positions); positions.push((key, id)); id }
-            };
-            let bvh = build_bvh(Positions::F32(&shape.positions), &shape.indices);
-            let tree = world.collision.tree(id, &shape.indices, &bvh);
-            world.collision.tree_polygon_ids(tree, shape.polygons.len() as u32).copy_from_slice(&shape.polygons);
-            if !shape.masks.is_empty() {
-                world.collision.set_tree_masks(tree, &shape.masks);
-            }
+            let installed = trees.install_look(&mut world.collision, desc, look, prop.world_animated, shape);
             let moving = u32::from(prop.world_animated);
-            let body = world.collision.body_new(tree, moving);
+            let body = world.collision.body_new(installed.tree, moving);
             if body < 0 { return Err(error("the collision world has no room for a prop")); }
             let det = Matrix4 { elements: inst_matrix }.determinant();
             world.collision.state.bodies[body as usize].prop = prop.world_animated;
-            world.collision.state.bodies[body as usize].prop_closed = prop.world_animated
-                && det > 0.0
-                && crate::collision::mesh_is_closed_outward(&shape.positions, &shape.indices);
+            world.collision.state.bodies[body as usize].prop_closed =
+                prop.world_animated && det > 0.0 && installed.closed_outward;
             serial += 1.0;
             world.collision.body_offset(body as u32, serial * 16777216.0);
-            let (min, max) = local_bounds(&shape.positions, &shape.indices);
+            let (min, max) = (installed.local_min, installed.local_max);
             if prop.world_animated {
                 let local = [min[0], min[1], min[2], max[0], max[1], max[2]];
                 cx.ids.prop_local_bounds.push((body as u32, local));
@@ -1051,4 +1198,253 @@ fn a_rigged_2004_door_without_a_clip_keeps_its_pose_and_proximity_trigger() {
     assert!(setup.birth.settings.door);
     assert!(setup.birth.settings.door_clip.is_none());
     assert_eq!(setup.birth.settings.triggers[0].point, [5., 0., 0.]);
+}
+
+#[test]
+fn moving_asteroids_reuse_one_bvh_tree_per_collision_range_with_independent_bodies_and_bounds() {
+    use super::Options;
+    use bfe_content::{
+        battle::{Battle, FetchLog, SideFiles},
+        content::Content,
+        defs::Defs,
+        files::MemFiles,
+        mission::{Policy, Query},
+    };
+    use std::rc::Rc;
+
+    let cube_positions = |r: f32| -> [f32; 24] {
+        [
+            -r, -r, -r,  r, -r, -r,  r,  r, -r, -r,  r, -r,
+            -r, -r,  r,  r, -r,  r,  r,  r,  r, -r,  r,  r,
+        ]
+    };
+    let cube_indices: [u32; 36] = [
+        0, 2, 1, 0, 3, 2,
+        4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4,
+        2, 7, 6, 2, 3, 7,
+        0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ];
+    let cube_polys: [u32; 12] = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+
+    let mut pos_bytes = Vec::new();
+    let mut idx_bytes = Vec::new();
+    let mut poly_bytes = Vec::new();
+    let radii = [1.0f32, 2.0, 3.0, 4.0];
+    for (mesh_idx, &r) in radii.iter().enumerate() {
+        let base_vert = (mesh_idx * 8) as u32;
+        let base_poly = (mesh_idx * 6) as u32;
+        for f in cube_positions(r) {
+            pos_bytes.extend_from_slice(&f.to_le_bytes());
+        }
+        for i in cube_indices {
+            idx_bytes.extend_from_slice(&(base_vert + i).to_le_bytes());
+        }
+        for p in cube_polys {
+            poly_bytes.extend_from_slice(&(base_poly + p).to_le_bytes());
+        }
+    }
+
+    let mut instances_json = Vec::new();
+    for i in 0..200usize {
+        let mesh = i % 4;
+        let first = mesh * 12;
+        let x = (i as f64) * 20.0;
+        let sx = if i == 4 { -1.0 } else { 1.0 };
+        let coll = if i % 2 == 0 {
+            format!(r#"{{"firstTriangle":{first},"triangleCount":12}}"#)
+        } else {
+            format!("[{first},12]")
+        };
+        instances_json.push(format!(
+            r#"{{"name":"__asteroid_0_{i}","base":"asteroid","model":"rock{mesh}","matrix":[{sx},0,0,0,0,1,0,0,0,0,1,0,{x},0,0,1],"collision":{coll},"asteroidMotion":[1,0,0,0,0.5,0]}}"#
+        ));
+    }
+    // Two static props referencing range 0 at different positions must keep independent baked trees.
+    for s in 0..2usize {
+        let z = 100.0 + (s as f64) * 30.0;
+        instances_json.push(format!(
+            r#"{{"name":"static_rock_{s}","base":"prop","model":"rock0","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,{z},1],"collision":[0,12]}}"#
+        ));
+    }
+    let props_str = format!(
+        r#"{{"models":{{"rock0":{{}},"rock1":{{}},"rock2":{{}},"rock3":{{}}}},"instances":[{}]}}"#,
+        instances_json.join(",")
+    );
+
+    let value = |s: &str| bfe_content::json::parse(s).unwrap();
+    let empty = || value("{}");
+    let side = SideFiles {
+        name: "a".into(),
+        dir: "/sides/a".into(),
+        units_file: empty(),
+        units: value(r#"{"soldier":{}}"#),
+        items: empty(),
+        weapons: empty(),
+        fire_points: empty(),
+        weapon_buf: Rc::from([]),
+        weapon_index_buf: Rc::from([]),
+        fx: None,
+    };
+    let battle = Battle {
+        family: bfe_content::GameFamily::Swbf2,
+        map: "spa_test".into(),
+        query_text: String::new(),
+        query: Query::parse(""),
+        map_data: empty(),
+        anim_meta: empty(),
+        common: empty(),
+        effects: empty(),
+        world: value(r#"{"mission":{"sides":["a"]}}"#),
+        policy: Policy { screen: false, side: "a".into(), class_name: "soldier".into(), team: 1., post: None },
+        side: "a".into(),
+        unit: "soldier".into(),
+        soldier_def: empty(),
+        anim_buf: Rc::from([]),
+        coll_buf: Rc::from([]),
+        coll_index_buf: Rc::from([]),
+        coll_poly_buf: Rc::from([]),
+        ground_buf: Rc::from([]),
+        ground_index_buf: Rc::from([]),
+        side_fx: None,
+        props: Some(value(&props_str)),
+        props_buf: None,
+        props_index_buf: None,
+        props_coll_buf: Some(Rc::from(pos_bytes)),
+        props_coll_index_buf: Some(Rc::from(idx_bytes)),
+        props_coll_poly_buf: Some(Rc::from(poly_bytes)),
+        props_anim_buf: None,
+        vehicle_dir: String::new(),
+        vehicle_def: None,
+        vehicle_bufs: None,
+        sides: vec![side],
+        bodies: vec![],
+        walkers: vec![],
+        nav: None,
+        ai_mission: None,
+        class_data: vec![],
+        nav_bin: None,
+        fetched: FetchLog::default(),
+        swbf2: None,
+    };
+
+    let content = Content::build(battle).unwrap();
+    assert_eq!(content.prop_bodies.len(), 202);
+    let defs = Defs::build(&content).unwrap();
+    let (files, options) = (MemFiles::default(), Options::default());
+    let mut world = World::new();
+    let empty_pos = world.collision.positions(&[]);
+    let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+    let empty_tree = world.collision.tree(empty_pos, &[], &empty_bvh);
+    let coll_world = world.collision.world_new(empty_tree, -1, -1);
+
+    let mut cx = Cx::new(&content, &defs, &files, &options, world.sim.strings.clone());
+    construct_swbf2_prop_bodies(&mut world, &mut cx).unwrap();
+
+    // 1 empty world tree + 4 shared moving asteroid trees + 2 static baked prop trees.
+    assert_eq!(world.collision.state.trees.len(), 7);
+    assert_eq!(world.collision.state.positions.len(), 7);
+    assert_eq!(world.collision.state.bodies.len(), 202);
+    assert_eq!(cx.ids.prop_local_bounds.len(), 200);
+
+    // Register bodies in world order so raycasts and gathers observe them.
+    let order = world.collision.world_order_slots(coll_world, 202);
+    for (slot, entry) in order.iter_mut().enumerate() {
+        *entry = slot as u32;
+    }
+
+    let mesh_trees: [usize; 4] = std::array::from_fn(|m| world.collision.state.bodies[m].tree);
+    for a in 0..4 {
+        for b in (a + 1)..4 {
+            assert_ne!(mesh_trees[a], mesh_trees[b]);
+        }
+    }
+    // Static props keep distinct trees from each other and from the animated asteroid trees.
+    let static0_tree = world.collision.state.bodies[200].tree;
+    let static1_tree = world.collision.state.bodies[201].tree;
+    assert_ne!(static0_tree, static1_tree);
+    assert!(!mesh_trees.contains(&static0_tree));
+    assert!(!mesh_trees.contains(&static1_tree));
+
+    for i in 0..200usize {
+        let body = &world.collision.state.bodies[i];
+        let mesh = i % 4;
+        let r = f64::from(radii[mesh]);
+        let x = (i as f64) * 20.0;
+        assert_eq!(body.tree, mesh_trees[mesh]);
+        assert!(body.moving && body.prop);
+        assert_eq!(body.prop_closed, i != 4);
+        let expected_bounds = [x - r, -r, -r, x + r, r, r];
+        for (actual, expected) in body.bounds.iter().zip(expected_bounds) {
+            assert!((*actual - expected).abs() < 1e-5, "body {i} bounds {:?} != {:?}", body.bounds, expected_bounds);
+        }
+        assert_eq!(body.matrix[12], x);
+        if i > 0 {
+            assert_ne!(body.offset, world.collision.state.bodies[i - 1].offset);
+        }
+    }
+
+    // Raycasts hit bodies 0 and 8 independently even though they share mesh_trees[0].
+    assert_eq!(world.collision.state.bodies[0].tree, world.collision.state.bodies[8].tree);
+    let ray_at = |x: f64, y: f64| crate::collision::Ray {
+        ox: x,
+        oy: y,
+        oz: -10.0,
+        dx: 0.0,
+        dy: 0.0,
+        dz: 1.0,
+    };
+    let hit0 = world.collision.ray_hit(coll_world, ray_at(0.0, 0.0), 30.0, -1).unwrap();
+    assert_eq!(hit0.0, 0);
+    assert!((hit0.1.distance - 9.0).abs() < 1e-6);
+    let hit8 = world.collision.ray_hit(coll_world, ray_at(160.0, 0.0), 30.0, -1).unwrap();
+    assert_eq!(hit8.0, 8);
+    assert!((hit8.1.distance - 9.0).abs() < 1e-6);
+
+    // Move body 0 to y = 500; body 8 sharing the same tree ID stays at its original bounds.
+    let mut moved = Matrix4::default();
+    moved.elements[13] = 500.0;
+    let mut inv = moved;
+    inv.invert();
+    let local0 = cx.ids.prop_local_bounds[0].1;
+    let world_box0 = box_apply_matrix4(&local0, &moved.elements);
+    {
+        let b0 = &mut world.collision.state.bodies[0];
+        b0.bounds = world_box0;
+        b0.matrix = moved.elements;
+        b0.inverse = inv.elements;
+    }
+    assert!(world.collision.ray_hit(coll_world, ray_at(0.0, 0.0), 30.0, -1).is_none());
+    let hit0_moved = world.collision.ray_hit(coll_world, ray_at(0.0, 500.0), 30.0, -1).unwrap();
+    assert_eq!(hit0_moved.0, 0);
+    assert!((hit0_moved.1.distance - 9.0).abs() < 1e-6);
+    let hit8_still = world.collision.ray_hit(coll_world, ray_at(160.0, 0.0), 30.0, -1).unwrap();
+    assert_eq!(hit8_still.0, 8);
+    assert!((hit8_still.1.distance - 9.0).abs() < 1e-6);
+
+    // Short sweeps in a line of 200 moving bodies should only query the
+    // reachable mesh, even though the infinite ray intersects all of them.
+    let ray = crate::collision::Ray { ox: 10., oy: 0., oz: 0., dx: 1., dy: 0., dz: 0. };
+    let mut candidates = [0; 202];
+    let count = crate::collision::broad::world_candidates_near_into(
+        &mut world.collision.state, coll_world as usize, &ray, 10., -1, false, false, &mut candidates,
+    );
+    assert_eq!(&candidates[..count], &[1]);
+
+    // Removing a different body from live order must not move the disabled
+    // flag on a destroyed rock to its neighbour.
+    let order = world.collision.world_order_slots(coll_world, 201);
+    for (place, slot) in order.iter_mut().enumerate() { *slot = place as u32 + 1; }
+    world.collision.enable_body(8, false);
+    for (x, expected) in [(160., None), (180., Some(9))] {
+        let ray = ray_at(x, 0.);
+        assert_eq!(world.collision.ray_hit(coll_world, ray, 30., -1).map(|h| h.0), expected);
+        assert_eq!(world.collision.ray_hit_ignoring(coll_world, ray, 30., &[1, 3], bfe_content::collision::mask::ALL).map(|h| h.0), expected);
+    }
+
+    // Soldier dense gather preparation allocates zero polygon spares for standard <=16-tri faces.
+    let mut gathered = crate::collision::spheres::Gathered::new();
+    gathered.prepare_dense(&world.collision.state, coll_world as usize, 16);
+    assert_eq!(gathered.capacity(), 0);
 }

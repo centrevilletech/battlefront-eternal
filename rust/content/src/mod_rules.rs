@@ -125,6 +125,13 @@ fn rules_file(files: &dyn Files, id: &str) -> Option<Value> {
 /// Every enabled mod's look rules for `mission`, in the order the overlay composed them, with
 /// the choices made of every group.
 pub fn read(files: &dyn Files, mission: &str) -> Vec<ModRules> {
+    read_for_setup(files, mission, None)
+}
+
+/// A scripted scene can only use a skin helper replay for the requests the mission
+/// actually made, in order. Static previews and older rules use the recorded setup.
+/// This selects presentation alone, independently of server-owned play properties.
+pub fn read_for_setup(files: &dyn Files, mission: &str, skin_requests: Option<&[String]>) -> Vec<ModRules> {
     let Some(options) = options(files) else {
         return Vec::new();
     };
@@ -133,7 +140,7 @@ pub fn read(files: &dyn Files, mission: &str) -> Vec<ModRules> {
         let Some(file) = rules_file(files, id) else { continue };
         let choices = entry.get("choices");
         let choice = |group: &str| choices.and_then(|c| c.get(group)).and_then(Value::as_str);
-        if let Some(rules) = compose(&file, mission, &choice, false) {
+        if let Some(rules) = compose(&file, mission, &choice, false, skin_requests) {
             out.push(ModRules {
                 dir: format!("{SKINS_DIR}/{id}"),
                 rules,
@@ -162,7 +169,10 @@ type Composed = BTreeMap<(String, String), (String, Status, Option<String>)>;
 /// groups that change the same classes as their replayed combination where there is one. A
 /// look composition (`play` false) keeps every rule but the play ones, a play composition the
 /// play ones alone; a value of none takes the rule away.
-fn compose<'a>(file: &Value, mission: &str, choice: &dyn Fn(&str) -> Option<&'a str>, play: bool) -> Option<Composed> {
+fn compose<'a>(
+    file: &Value, mission: &str, choice: &dyn Fn(&str) -> Option<&'a str>,
+    play: bool, skin_requests: Option<&[String]>,
+) -> Option<Composed> {
     if file.get("schema").and_then(Value::as_f64) != Some(SCHEMA) {
         return None;
     }
@@ -174,6 +184,12 @@ fn compose<'a>(file: &Value, mission: &str, choice: &dyn Fn(&str) -> Option<&'a 
         }
     }
     let record = file.get("missions")?.get(&mission.to_ascii_lowercase())?;
+    if let (Some(actual), Some(requests)) = (skin_requests, record.get("skinRequests")) {
+        let names = requests.as_array()?;
+        if !names.iter().map(Value::as_str).eq(actual.iter().map(|name| Some(name.as_str()))) {
+            return None;
+        }
+    }
     let entries = file.get("rules").and_then(Value::as_array).unwrap_or(&[]);
     let sets = file.get("sets").and_then(Value::as_array).unwrap_or(&[]);
     let groups = file.get("groups").and_then(Value::as_object)?;
@@ -347,7 +363,7 @@ impl PlayRules {
             let Some(file) = rules_file(files, id) else { continue };
             let server = entry.get("server");
             let choice = |group: &str| server.and_then(|c| c.get(group)).and_then(Value::as_str);
-            let Some(rules) = compose(&file, mission, &choice, true) else { continue };
+            let Some(rules) = compose(&file, mission, &choice, true, None) else { continue };
             let rules: PlayLayer = rules
                 .into_iter()
                 .filter_map(|(key, (value, _, _))| {
@@ -518,6 +534,25 @@ mod tests {
 
     fn entries(play: &PlayRules, units: &[(&str, &Value)]) -> Vec<(String, String)> {
         play_entries(play, units.iter().copied()).into_iter().collect()
+    }
+
+    #[test]
+    fn change_skin_selects_the_matching_replay_before_manual_choices_and_script_switches() {
+        let text = RULES.replace(r#""base":0"#, r#""base":0,"skinRequests":["Winter","Scout"]"#);
+        let scout = def(r#"{"model":"scout"}"#);
+        let requests = ["Winter".to_string(), "Scout".to_string()];
+        let select = |choices: &str, requests: Option<&[String]>| {
+            let files = files_with(options_of(&[("pack", choices, "{}")]), &[("pack", &text)]);
+            let mods = read_for_setup(&files, "Harbour_con", requests);
+            assert!(PlayRules::read(&files, "harbour_con").is_empty());
+            for_class(&mods, "scout", &scout).into_iter().map(|r| r.value).collect::<Vec<_>>()
+        };
+        assert_eq!(select("{}", Some(&requests)), ["scout_red", "red_coat"]);
+        assert_eq!(select("{}", None), ["scout_red", "red_coat"]);
+        assert!(select("{}", Some(&[])).is_empty());
+        assert!(select("{}", Some(&["Scout".into(), "Winter".into()])).is_empty());
+        assert_eq!(select(r#"{"armour":"blue"}"#, Some(&requests)), ["scout_blue"]);
+        assert!(select(r#"{"scripts":"off","armour":"blue"}"#, Some(&requests)).is_empty());
     }
 
     #[test]

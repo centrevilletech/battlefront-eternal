@@ -555,6 +555,62 @@ pub fn lookup_by_name(index: &[(String, usize)], name: &str) -> Option<usize> {
         .map(|at| index[at].1)
 }
 
+/// In an Assault battle a capital section can have a second placement on a
+/// background ship. Resolve only matching pairs of the same model and class.
+/// A unique authored label identifies a system. For class-named hull parts
+/// the faction's ship owns the shields, while the scenery copy is neutral.
+fn preferred_section(a: &PlacedObject, b: &PlacedObject) -> Option<usize> {
+    if a.name.is_empty() || !a.name.eq_ignore_ascii_case(&b.name)
+        || !a.class.eq_ignore_ascii_case(&b.class) || a.base != b.base
+        || a.model.is_none() || a.model != b.model
+    {
+        return None;
+    }
+    let labelled = |p: &PlacedObject| p.properties.iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("label") && v.eq_ignore_ascii_case(&p.name));
+    match (labelled(a), labelled(b)) {
+        (true, false) if a.team == b.team => Some(a.index),
+        (false, true) if a.team == b.team => Some(b.index),
+        (false, false) if a.base == "armedbuilding" && a.name.eq_ignore_ascii_case(&a.class) => {
+            match (a.team, b.team) {
+                (1 | 2, 0) => Some(a.index),
+                (0, 1 | 2) => Some(b.index),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Keep all placed objects, physical owners and reverse lookups. The script
+/// name and the space simulation must both refer to the same live section.
+pub(crate) fn bind_assault_sections(
+    world: &mut crate::world::owner::World,
+    space: &mut super::SpaceBattlefield,
+    placed: &[PlacedObject],
+) {
+    use crate::units::f3_props::owner_in;
+    let mut background = Vec::new();
+    for group in space.building_name_index.chunk_by(|a, b| a.0 == b.0) {
+        let [(name, first), (_, second)] = group else { continue };
+        let (a, b) = (&space.buildings[*first], &space.buildings[*second]);
+        if a.turret.is_some() || b.turret.is_some() || a.terminal.is_some() || b.terminal.is_some() {
+            continue;
+        }
+        let (Some(left), Some(right)) = (placed.get(a.instance), placed.get(b.instance)) else { continue };
+        let Some(preferred) = preferred_section(left, right) else { continue };
+        let (owner, other) = if preferred == a.instance { (*first, *second) } else { (*second, *first) };
+        let pair = [owner_in(world, owner), owner_in(world, other)];
+        if world.event_rules_mut().is_some_and(|rules| rules.bind_section(name, pair)) {
+            background.push(other);
+        }
+    }
+    if !background.is_empty() {
+        background.sort_unstable();
+        space.building_name_index.retain(|(_, index)| background.binary_search(index).is_err());
+    }
+}
+
 pub(crate) fn is_door(object: &PlacedObject, classes: Option<&Value>) -> bool {
     if !object.base.is_empty() { return object.base.eq_ignore_ascii_case("door"); }
     class_entry_ci(classes, "entc", &object.class).and_then(|v| v.get("base"))
@@ -1608,6 +1664,42 @@ mod tests {
     use crate::space::flight::{install_bounds_box_tree, SpaceOrdnanceKind};
     use bfe_content::bvh::{build as build_bvh, Positions};
     use bfe_content::install::CollisionKernel;
+
+    #[test]
+    fn only_one_label_or_one_faction_hull_disambiguates_a_section_pair() {
+        let mut a = PlacedObject {
+            index: 0, layer: None, name: "panel".into(), class: "Panel".into(),
+            base: "armedbuilding".into(), model: Some("panel".into()),
+            door_animation: None, destroyed_model: None, unbuilt_model: None,
+            matrix: three::Matrix4::default().elements, position: [0.; 3],
+            team: 1, radius: None, collision: None, destroyed_collision: None,
+            unbuilt_collision: None, visible: true, properties: vec![],
+            settings: Value::Null, raw: Value::Null,
+        };
+        let mut b = PlacedObject { index: 1, team: 0, ..a.clone() };
+        assert_eq!(preferred_section(&a, &b), Some(0));
+        assert_eq!(preferred_section(&b, &a), Some(0));
+        b.team = 2;
+        assert_eq!(preferred_section(&a, &b), None);
+        b.team = 1;
+        assert_eq!(preferred_section(&a, &b), None);
+        a.properties.push(("Label".into(), "PANEL".into()));
+        assert_eq!(preferred_section(&b, &a), Some(0));
+        b.properties = a.properties.clone();
+        assert_eq!(preferred_section(&a, &b), None);
+        b.properties.clear();
+        b.model = Some("other".into());
+        assert_eq!(preferred_section(&a, &b), None);
+        b.model = a.model.clone();
+        b.class = "other".into();
+        assert_eq!(preferred_section(&a, &b), None);
+        b.class = a.class.clone();
+        b.team = 0;
+        a.properties.clear();
+        a.name = "unrelated".into();
+        b.name = a.name.clone();
+        assert_eq!(preferred_section(&a, &b), None);
+    }
 
     fn make_empty_world(coll: &mut CollisionOwner) -> usize {
         let empty_bvh = build_bvh(Positions::F32(&[]), &[]);

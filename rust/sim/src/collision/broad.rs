@@ -131,10 +131,17 @@ pub fn prepare(s: &mut State, world: usize) {
     }
 }
 
+#[inline]
+pub(super) fn clear_of_segment(b: &[f64; 6], seg: &[f64; 6]) -> bool {
+    b[3] + MARGIN < seg[0] || b[0] - MARGIN > seg[3]
+        || b[4] + MARGIN < seg[1] || b[1] - MARGIN > seg[4]
+        || b[5] + MARGIN < seg[2] || b[2] - MARGIN > seg[5]
+}
+
 /// The same broad phase with caller-owned candidate storage.
 pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f64, ignore: i64, static_only: bool, moving_only: bool, out: &mut [u32]) -> usize {
     let length = (ray.dx * ray.dx + ray.dy * ray.dy + ray.dz * ray.dz).sqrt();
-    if moving_only || !(far >= 0.0 && far.is_finite() && length > 0.0 && length.is_finite()) {
+    if !(far >= 0.0 && far.is_finite() && length > 0.0 && length.is_finite()) {
         return crate::collision::world_candidates_into(s, world, ray, ignore, static_only, moving_only, out);
     }
     let reach = far / length;
@@ -148,6 +155,9 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
     }
     if seg.iter().any(|v| !v.is_finite()) {
         return crate::collision::world_candidates_into(s, world, ray, ignore, static_only, moving_only, out);
+    }
+    if moving_only {
+        return super::walk_candidates(s, world, ray, u32::try_from(ignore).ok(), static_only, true, Some(&seg), out);
     }
     prepare(s,world);
     let (cells, clear) = {
@@ -163,7 +173,7 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
     };
     let ((x0, x1), (z0, z1)) = cells;
     if !clear && (x1 - x0 + 1) * (z1 - z0 + 1) > MAX_CELLS {
-        return crate::collision::world_candidates_into(s, world, ray, ignore, static_only, moving_only, out);
+        return super::walk_candidates(s, world, ray, u32::try_from(ignore).ok(), static_only, false, Some(&seg), out);
     }
     let State { worlds, bodies, .. } = s;
     let w = &mut worlds[world];
@@ -176,8 +186,7 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
                 let c = z * g.nx + x;
                 for &place in &g.cells[g.start[c] as usize..g.start[c + 1] as usize] {
                     let b = &bodies[w.order[place as usize] as usize].bounds;
-                    if b[3] + MARGIN < seg[0] || b[0] - MARGIN > seg[3] || b[4] + MARGIN < seg[1] || b[1] - MARGIN > seg[4]
-                        || b[5] + MARGIN < seg[2] || b[2] - MARGIN > seg[5] { continue; }
+                    if clear_of_segment(b, &seg) { continue; }
                     bits[place as usize / 64] |= 1 << (place % 64);
                 }
             }
@@ -197,7 +206,11 @@ pub fn world_candidates_near_into(s: &mut State, world: usize, ray: &Ray, far: f
             word &= word - 1;
             let slot = w.order[place];
             let body = &bodies[slot as usize];
-            if slot as i64 == ignore || (static_only && body.moving) || !intersects_box(ray, &inv, &body.bounds) { continue; }
+            if slot as i64 == ignore || (static_only && body.moving) { continue; }
+            // Animated props do not occupy fixed grid cells. Check their current bounds
+            // before casting an infinite ray through the rest of an asteroid field.
+            if body.moving && body.prop && clear_of_segment(&body.bounds, &seg) { continue; }
+            if !intersects_box(ray, &inv, &body.bounds) { continue; }
             out[count] = place as u32;
             count += 1;
         }
@@ -222,6 +235,36 @@ mod tests {
             None => crate::collision::world_candidates_into(s, 0, ray, ignore, static_only, false, &mut out),
         };
         out.truncate(count); out
+    }
+
+    #[test]
+    fn finite_casts_skip_distant_rocks_even_without_the_fixed_grid() {
+        let mut s = State::default();
+        let cube = |pos: f64, moving, prop| Body {
+            tree: 0, moving, prop, prop_closed: false, offset: 0.0,
+            bounds: [pos, -1.0, pos, pos + 1.0, 1.0, pos + 1.0],
+            matrix: [0.0; 16], inverse: [0.0; 16],
+        };
+        // The fixed grid spans 200 m. This diagonal crosses more than MAX_CELLS.
+        s.bodies.push(cube(1.0, false, false));
+        s.bodies.push(cube(202.0, false, false));
+        s.bodies.push(cube(30.0, true, true));
+        s.bodies.push(cube(210.0, true, false));
+        for i in 0..200 {
+            s.bodies.push(cube(200.0 + i as f64 * 19.0, true, true));
+        }
+        let order = (0..s.bodies.len() as u32).rev().collect();
+        s.worlds.push(World { tree: 0, terrain: None, grid: None, order, prepared: Vec::new(), version: 1, statics: None, broad: Default::default() });
+        let ray = Ray { ox: 0.0, oy: 0.0, oz: 0.0, dx: 1.0, dy: 0.0, dz: 1.0 };
+        assert_eq!(list(&mut s, &ray, None, -1, false).len(), 204);
+        // Only moving props are pruned when bypassing the grid. Preserve the
+        // old moving hull and static candidate order and the ignored slot.
+        assert_eq!(list(&mut s, &ray, Some(100.0), -1, false), [200, 201, 202, 203]);
+        assert_eq!(list(&mut s, &ray, Some(100.0), 2, false), [200, 202, 203]);
+        assert_eq!(list(&mut s, &ray, Some(100.0), -1, true), [202, 203]);
+        let mut out = [0; 204];
+        let count = world_candidates_near_into(&mut s, 0, &ray, 100.0, -1, false, true, &mut out);
+        assert_eq!(&out[..count], &[200, 201]);
     }
 
     #[test]

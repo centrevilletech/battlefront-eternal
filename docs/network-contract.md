@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-52`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-53`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,46 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Scripted space traffic.** Revision `bfe-sim-53` adds moving asteroid fields
+and mission-controlled flyer routes. Clients and servers reproduce each
+field from the same mission setup, seed and tick. Prepare the Battlefront II
+library and its mods with generation 22 to include the models and path groups.
+
+Scripted asteroids share one `WORLD_ANIM` field (kind 35, schema `0x0223`,
+ID 1). Revision 2 adds this field and keeps the ID 0 animation clocks.
+Clients can still read revision 1 recordings with clocks alone. A mission
+with scripted asteroids requires revision 2 at join so every player sees
+the same obstacles disappear. On other maps the field remains optional.
+The first six bytes of the asteroid field are the
+revision, first building index and count, each a little-endian 16-bit
+integer. Each following byte holds four two-bit states, lowest index first.
+States 0, 1 and 2 mean built, destroyed and unbuilt. State 3 is invalid.
+Unused bits must be zero. A 200-object field takes 56 bytes before delta
+compression. A late join gets the current state even if every destruction
+event has expired. Other buildings keep their usual records and IDs.
+
+For space props controlled by mission scripts, the mode in schema 7 is
+`hidden` when a script hides the model and `null` when it shows it again.
+A change in visibility leaves the object's health and collision intact.
+
+**Gunners and scripted health.** Both games raise the AT-TE gun barrel
+with the gunner’s elevation before firing. The existing seat angles also
+drive the remote gun pose. This change to shot direction is part of
+`bfe-sim-53` and requires matching clients and servers.
+
+In the 2004 release tests, the gun change affects only Geonosis at tick
+2,400. The recorded checkpoints also catch up with the seat yaw fix
+shipped in Preview 479. It wraps headings beyond a half turn in vehicle
+snapshots, which changed the publications at ticks 1,200, 1,800 and
+2,400 on Geonosis, Kashyyyk and Naboo.
+
+In Battlefront II, `SOLDIER_DISPLAY` revision 2 can append a little-endian
+16-bit maximum health to the ordinary pose when a script changes it. The
+flag (bit 4) is cleared on reset, including on the idle record for a droideka
+whose maximum changed earlier in the same life. A client recovering
+from a lost delta can then restore the class default from a keyframe.
+Revision 1 recordings still use the class maximum.
 
 **Modded missions.** Revision `bfe-sim-52` changes mission admission, active
 navigation layers, campaign events, vehicle selection and bot behavior.

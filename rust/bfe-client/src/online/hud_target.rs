@@ -184,12 +184,10 @@ pub struct Hovered {
     pub relation: f64,
 }
 
-/// What the search found: each channel's relation code for the reticle (1
-/// friendly, 2 enemy, 0 neutral, 4 nothing), and channel 0's enemy as his
-/// record's kind, class or building, and health.
+/// Each channel's relation code for the reticle (1 friendly, 2 enemy,
+/// 0 neutral, 4 nothing) and the full identity of channel 0's target.
 pub struct Found {
     pub relations: [f64; 2],
-    pub enemy: Option<(u32, usize, f64)>,
     pub hover: Option<Hovered>,
 }
 
@@ -249,7 +247,7 @@ impl Targets {
         weapons: [Option<Aimed>; 2],
     ) -> Found {
         self.rows(receiver, teams, bodies, viewer);
-        let mut found = Found { relations: [NOTHING; 2], enemy: None, hover: None };
+        let mut found = Found { relations: [NOTHING; 2], hover: None };
         for (channel, aimed) in weapons.iter().enumerate() {
             let Some(aimed) = aimed else { continue };
             // lockedUnit: a kept lock is the target while that life lives.
@@ -269,9 +267,6 @@ impl Targets {
                     health: sight.health,
                     relation: code,
                 });
-                if sight.relation < 0. {
-                    found.enemy = Some((sight.kind, sight.source, sight.health));
-                }
             }
         }
         found

@@ -72,7 +72,7 @@ fn view(s: Option<&Value>, index: usize, flying: bool, turn_rate: f64) -> Record
     // and a full-circle declaration leaves the engine's default bound.
     let pitch = pair(key("PitchLimits")).map(|p| p.map(|p| p*DEG));
     let pitch = if index == 0 { if flying { [-PI,PI] } else { pitch.unwrap_or([-0.5,0.5]) } }
-        else { pitch.filter(|p| p[0] > -PI && p[1] < PI).map(|p| [-p[1],-p[0]]).unwrap_or([-1.5,1.5]) };
+        else { pitch.filter(|p| p[0] > -PI && p[1] < PI).map(|p| [-p[1],-p[0]]).unwrap_or(super::hull::DEFAULT_TURRET_PITCH) };
     let yaw = pair(key("YawLimits")).map(|p| p.map(|p| p*DEG));
     // Back-facing yaw arcs keep 0..2pi, instead of wrapping through the
     // front. Other complete arcs remain unlimited, as seatView did.

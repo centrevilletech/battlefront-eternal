@@ -319,9 +319,11 @@ pub(super) fn spawn_character(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
         record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SpawnCharacter");
         return ctx.push_return(ScriptValue::Bool(false));
     };
-    if let Err(e) = with_actions(|a| a.spawn_scripted(who, point)).unwrap_or(Err(RuleError::NotAvailable)) {
-        record_rule_error(ctx.host_mut(), e, "SpawnCharacter");
-        return ctx.push_return(ScriptValue::Bool(false));
+    match with_actions(|a| a.spawn_scripted(who, point)).unwrap_or(Err(RuleError::NotAvailable)) {
+        Ok(spawned) => ctx.push_return(ScriptValue::Bool(spawned)),
+        Err(e) => {
+            record_rule_error(ctx.host_mut(), e, "SpawnCharacter");
+            ctx.push_return(ScriptValue::Bool(false))
+        }
     }
-    ctx.push_return(ScriptValue::Bool(true))
 }

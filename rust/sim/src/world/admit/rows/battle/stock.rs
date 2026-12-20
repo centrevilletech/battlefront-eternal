@@ -35,6 +35,7 @@ pub fn prepared_classes(cx: &Cx) -> Vec<String> {
         }
         if cx.options.heroes { if let Some(hero) = team.get("hero").and_then(Value::as_str) { add(hero); } }
     }
+    for name in super::super::super::stock::scripted_classes(cx) { add(name); }
     for team in 1..=2 {
         for name in bfe_content::mission::playable_classes(teams.and_then(|t| t.get(&team.to_string()))) { add(&name); }
     }
@@ -51,14 +52,16 @@ pub fn prepared_classes(cx: &Cx) -> Vec<String> {
     let mut prepared = Vec::new();
     for side in &battle.sides {
         for (name, _) in side.units.as_object().map(|o| o.entries().collect::<Vec<_>>()).unwrap_or_default() {
-            if model_of(name).is_some_and(|model| loaded.contains(&model)) && !prepared.iter().any(|p| p == name) { prepared.push(name.to_string()); }
+            if model_of(name).is_some_and(|model| loaded.contains(&model))
+                && !prepared.iter().any(|p| p == name)
+                && super::super::super::bodies::prepare::parts(cx, name).is_ok()
+            {
+                prepared.push(name.to_string());
+            }
         }
     }
     prepared
 }
-
-/// UnitFactory.prepared(className) for one class.
-pub fn prepared(cx: &Cx, class_name: &str) -> bool { prepared_classes(cx).iter().any(|n| n == class_name) }
 
 /// The registry's viewpoint slot (`units.add(new Unit({human:true}))`,
 /// recorded by the sequence before attachF3Combat).
@@ -237,11 +240,12 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
     }
     // Every prepared class of every side gets stock for its possible
     // population: max(2, 2 * the roster's count for it - its warm bodies).
+    let prepared = prepared_classes(cx);
     let mut plan = Vec::new();
     for side in &cx.battle.sides {
         let Some(units) = side.units.as_object() else { continue };
         for (name, _) in units.entries() {
-            if !prepared(cx, name) { continue; }
+            if !prepared.iter().any(|n| n == name) { continue; }
             let mut population = 0.0;
             for team in &world.sim.store.spawning.teams {
                 if team.classes.iter().any(|class| String::from_utf16_lossy(world.sim.strings.units(class.name)) == name) {

@@ -265,9 +265,13 @@ class SetsOfChoicesAreSizedFirst(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, \
                 mock.patch.object(skins, "script_tool", return_value=Path(sys.executable)), \
                 mock.patch.object(skins, "script_tool_args", return_value=[]), \
-                mock.patch.object(skins.subprocess, "run", side_effect=tool):
+                mock.patch.object(skins.subprocess, "run", side_effect=tool), \
+                mock.patch.object(skins, "step_progress") as progress:
             runs = skins.replay(missions, [("user_script_9", Path(temp) / "user_script_9.lvl")],
-                                [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])], Path(temp), "first")
+                                [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])], Path(temp), "first", (0.1, 0.5))
+        self.assertEqual(progress.call_count, 2)
+        self.assertAlmostEqual(progress.call_args_list[0].args[0], 0.1 + 0.4 * skins.MISSION_BATCH / len(missions))
+        self.assertAlmostEqual(progress.call_args_list[1].args[0], 0.5)
         self.assertEqual(len(runs), 2 * len(missions))
         self.assertEqual(specs[0]["present"], ["cw.lvl"])
         self.assertEqual(specs[0]["configurations"], [{"id": "base", "present": []},
@@ -367,6 +371,28 @@ class WhatIsShownAndWhatIsNotRead(unittest.TestCase):
         rules, sets, rows, _ = skins.mission_records(found, ids, {}, skins.rule_status({}, set(), {}), {"slot": "server-choice"})
         self.assertEqual(rules[sets[rows["space"]["base"]][0]], ["@mission", "aivehiclenotifyradius", "30", "play"])
         self.assertIsNone(rules[sets[rows["space"]["choices"]["slot=off"]][0]][2])
+
+    def test_skin_helper_calls_select_the_default_and_disabled_replays_in_order(self):
+        mission = run("yard", "mission", calls=[("ChangeSkin", ["Winter"]), ("ChangeSkin", ["Scout"])])
+        base = run("yard", "base", {("scout", "geometryname"): "coat"})
+        base["manifest"]["calls"].extend(
+            {"name": "mission:ChangeSkin", "phase": phase, "args": [name]}
+            for phase, name in [("ScriptInit", "Winter"), ("ScriptInit", "Scout"), ("ScriptPostLoad", "Manual")])
+        alone, _, _ = skins.recorded([mission])
+        replays, _, _ = skins.recorded([base, run("yard", "slot=off")])
+        ids = ["base", "slot=off"]
+        self.assertEqual(skins.unread_calls(["yard"], ids, alone, replays), [])
+        found, _ = skins.replays_of(["yard"], ids, alone, replays)
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            skins.write_rules(out, {}, [], [], {"slot": "server-choice"}, found, ids, [],
+                              {"scout": {"base": "soldier", "model": "old", "props": {}}}, {}, {"coat"}, [], [],
+                              skin_requests={"yard": replays["yard", "base"].skin_requests})
+            data = json.loads((out / "rules.json").read_text())
+        row = data["missions"]["yard"]
+        self.assertEqual(row["skinRequests"], ["Winter", "Scout"])
+        self.assertEqual(data["rules"][data["sets"][row["base"]][0]][2:], ["coat", "look"])
+        self.assertIsNone(data["rules"][data["sets"][row["choices"]["slot=off"]][0]][2])
 
     def test_other_calls_the_scripts_make_are_named(self):
         hero = ("SetHeroClass", [1, "hero_a"])

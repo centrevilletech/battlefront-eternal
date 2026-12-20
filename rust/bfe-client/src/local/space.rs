@@ -511,6 +511,8 @@ impl Frame {
                 previous: o.prev_matrix,
                 current: o.live_matrix,
             }));
+        // placement() uses binary search, including on local and replay frames.
+        self.props.sort_unstable_by_key(|p| p.instance);
         self.turrets.clear();
         self.turrets.extend(space.buildings.iter().enumerate().filter_map(|(att_idx, b)| {
             let t = b.turret.as_ref()?;
@@ -570,6 +572,12 @@ impl Frame {
             for event in view.rules.observed_transitions() {
                 if let Event::MissionObject { object: ObjectHandle::Prop(handle), transition: SystemTransition::Kill, .. } = event {
                     if let Some(b) = world.space_mission_building(handle) {
+                        // A script or infantry kill can precede Space's next tick.
+                        // Use the same BuildingDestroyed event as a fighter kill
+                        // so a drifting asteroid shatters only once.
+                        if b.base.eq_ignore_ascii_case("asteroid") {
+                            continue;
+                        }
                         if self.deaths.len() < self.deaths.capacity() {
                             self.deaths.push(Destruction {
                                 class: audio_control::swbf2::zero_hash(&b.class),

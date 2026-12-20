@@ -1004,8 +1004,32 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
         if !accepted { record_rule_error(ctx.host_mut(), RuleError::StaleHandle, "SetProperty"); }
         return ctx.push_return(ScriptValue::Bool(accepted));
     }
+    if let (Some((_, key)), ScriptValue::String(prop)) = (super::campaign::bound_unit(ctx), ctx.arg(1)) {
+        let raw = ctx.vm().string_bytes(prop).ok_or(ScriptError::InvalidHandle("string"))?;
+        let value = ctx.vm().to_number(ctx.arg(2)).and_then(lua_to_finite_f64);
+        let property = if raw.eq_ignore_ascii_case(b"maxhealth") {
+            value.map(ObjectProperty::MaxHealth).ok_or(RuleError::InvalidValue)
+        } else if raw.eq_ignore_ascii_case(b"curhealth") {
+            value.map(ObjectProperty::Health).ok_or(RuleError::InvalidValue)
+        } else {
+            Err(RuleError::NotAvailable)
+        };
+        let result = property.and_then(|p| {
+            with_actions(|a| a.set_unit_health(key, p)).unwrap_or(Err(RuleError::NotAvailable))
+        });
+        if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "SetProperty"); }
+        return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+    }
     // SpawnTime belongs to the named spawner, not to a current vehicle life.
     if let (ScriptValue::String(id), ScriptValue::String(prop)) = (ctx.arg(0), ctx.arg(1)) {
+        if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"islocked")) {
+            let locked = arg_flag(ctx, 2, false);
+            let result = ctx.vm().string_str(id).ok_or(RuleError::UnknownName).and_then(|name| {
+                with_actions(|a| a.lock_named_doors(name, locked)).unwrap_or(Err(RuleError::NotAvailable))
+            });
+            if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "SetProperty"); }
+            return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+        }
         if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"spawntime")) {
             use crate::battle::rules::events::{FlyerCommand, FlyerTarget};
             let seconds = ctx.vm().to_number(ctx.arg(2)).and_then(lua_to_finite_f64);

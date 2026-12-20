@@ -312,6 +312,125 @@ fn ambush_unit_ai_damage_threshold_tracks_only_the_bound_life() {
     assert_eq!(hurt(&mut w, 90., Attacker::Unit(bot), Hit), 10.);
 }
 
+// SetProperty(GetCharacterUnit(GetTeamMember(5, 0)), name, value). The
+// timer deliberately reuses the saved userdata after death or respawn.
+fn unit_health_script(writes: &[(&str, f32)]) -> Vec<u8> {
+    let get = |r, k| abx(5, r, k);
+    let load = |r, k| abx(1, r, k);
+    let ret = abc(27, 0, 1, 0);
+    let retry = chunk(&[
+        get(0, 0), get(1, 1), load(2, 2), load(3, 4), abc(25, 0, 4, 1),
+        get(0, 0), get(1, 1), load(2, 3), load(3, 4), abc(25, 0, 4, 1), ret,
+    ], &["SetProperty", "body", "MaxHealth", "CurHealth"], &[10.], 0, &[]);
+    let mut strings = vec!["GetCharacterUnit", "GetTeamMember", "body", "SetProperty",
+        "CreateTimer", "retry", "SetTimerValue", "OnTimerElapse", "StartTimer"];
+    let first = strings.len() as u32;
+    strings.extend(writes.iter().map(|&(key, _)| key));
+    let n = strings.len() as u32;
+    let mut numbers = vec![5., 0., 1.];
+    let mut code = vec![
+        get(0, 0), get(1, 1), load(2, n), load(3, n + 1), abc(25, 1, 3, 2),
+        abc(25, 0, 2, 2), abx(7, 0, 2),
+    ];
+    for (i, &(_, value)) in writes.iter().enumerate() {
+        code.extend([get(0, 3), get(1, 2), load(2, first + i as u32),
+            load(3, n + numbers.len() as u32), abc(25, 0, 4, 1)]);
+        numbers.push(value);
+    }
+    code.extend([
+        get(0, 4), load(1, 5), abc(25, 0, 2, 2),
+        get(1, 6), abc(0, 2, 0, 0), load(3, n + 2), abc(25, 1, 3, 1),
+        get(1, 7), abx(34, 2, 0), abc(0, 3, 0, 0), abc(25, 1, 3, 1),
+        get(1, 8), abc(0, 2, 0, 0), abc(25, 1, 2, 1), ret,
+    ]);
+    let setup = chunk(&code, &strings, &numbers, 0, &[retry]);
+    chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup])
+}
+
+#[test]
+fn scripted_unit_health_replicates_and_restores_the_original_maximum_on_respawn() {
+    use crate::wire::store_capture;
+    struct Infantry;
+    impl store_capture::World for Infantry {
+        fn walk(&self, _: Ref<Vehicle>) -> (f64, f64) { unreachable!() }
+        fn remote_count(&self) -> usize { 0 }
+        fn remote(&self, _: usize) -> Option<(u32, Ref<ReconDroid>)> { None }
+        fn turret_count(&self) -> usize { 0 }
+        fn turret(&self, _: usize) -> Option<store_capture::Turret> { None }
+    }
+    let script = unit_health_script(&[("MaxHealth", 200.), ("MaxHealth", 4000.), ("CurHealth", 4000.)]);
+    let mut w = synthetic_world();
+    w.movement.select_family(GameFamily::Swbf2).unwrap();
+    let (target, who) = spawn_soldier(&mut w, 5., false);
+    let class = w.sim.strings.intern_str("scripted_hero");
+    w.sim.store.character.get_mut(who).unwrap().hero = Some(true);
+    let u = w.sim.store.unit.get_mut(target).unwrap();
+    u.class_name = class;
+    u.hero = true;
+    u.shapes = vec![HitShape::default(); 8];
+    admit_test_script(&mut w, probe_chain("health", &script), Default::default(), "xl", None, vec![]);
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+    let mut capture = store_capture::Capture::new(&WireStoreSetup {
+        classes: vec![WireStoreName { name: class, id: 1 }],
+        entity_capacity: 2, record_capacity: 4, ..Default::default()
+    }, &w.sim.strings).unwrap();
+    let mut check = |w: &Root, expected| {
+        let u = w.sim.store.unit.get(target).unwrap();
+        assert!(u.hero);
+        assert_eq!((u.combat.max_health, u.combat.health), (expected, expected));
+        assert_eq!(crate::units::module::original_max_health_in(&w.units, target).is_some(), expected == 4000.);
+        let recycled = Ref::new(target.slot, target.gen.wrapping_add(1));
+        assert!(crate::units::module::original_max_health_in(&w.units, recycled).is_none());
+        capture.capture(&w.sim.store, &Default::default(), &Infantry, &Default::default()).unwrap();
+        let row = capture.records().iter().find(|r| r.kind == WireRecordKind::Soldier && r.generation == u.generation).unwrap();
+        assert_eq!((row.id, row.health), (f64::from(target.slot), Some(expected)));
+    };
+    check(&w, 4000.);
+    f3::with_services_in(&mut w, |w, services| {
+        let mut services = services.unwrap();
+        f3::remove_native_in(w, target, services.reborrow());
+        assert_eq!(f3::acquire_native_in(w, class), Some(target));
+        f3::spawn_native_in(w, target, who, [0.; 3], 0., services);
+        w.sim.store.character.get_mut(who).unwrap().unit = Some(target);
+    });
+    check(&w, 100.);
+    for _ in 0..2 { tick_world(&mut w, 1.); }
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert_eq!(diagnostics.refused_writes, 2, "{diagnostics:?}");
+    assert!(diagnostics.errors.iter().all(|e| e.message.contains("StaleHandle")));
+    check(&w, 100.);
+}
+
+#[test]
+fn scripted_unit_health_clamps_without_killing_or_reviving_a_body() {
+    for (writes, expected, refused) in [
+        (&[("MaxHealth", 4000.)][..], (4000., 100.), 0),
+        (&[("CurHealth", 120.), ("mAxHeAlTh", 50.)], (50., 50.), 0),
+        (&[("CurHealth", 4000.)], (100., 100.), 0),
+        (&[("MaxHealth", 1e9), ("CurHealth", 1e9)], (65535., 65535.), 0),
+        (&[("curhealth", 0.1)], (100., 1.), 0),
+        (&[("MaxHealth", 0.), ("CurHealth", 0.), ("MaxHealth", -1.), ("CurHealth", -1.)], (100., 100.), 4),
+        (&[("MaxHealth", f32::INFINITY), ("CurHealth", f32::NAN)], (100., 100.), 2),
+    ] {
+        let mut w = synthetic_world();
+        w.movement.select_family(GameFamily::Swbf2).unwrap();
+        let (target, _) = spawn_soldier(&mut w, 5., false);
+        let script = unit_health_script(writes);
+        admit_test_script(&mut w, probe_chain("health", &script), Default::default(), "xl", None, vec![]);
+        let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+        assert_eq!(diagnostics.refused_writes, refused, "{writes:?}: {diagnostics:?}");
+        let u = w.sim.store.unit.get_mut(target).unwrap();
+        assert_eq!((u.combat.max_health, u.combat.health), expected, "{writes:?}");
+        assert!(u.alive && !u.dead && !u.combat.dead);
+        u.combat.health = 0.;
+        for _ in 0..2 { tick_world(&mut w, 1.); }
+        let u = w.sim.store.unit.get(target).unwrap();
+        assert_eq!((u.combat.max_health, u.combat.health), (expected.0, 0.));
+        assert_eq!(w.mission_view().unwrap().host.diagnostics.refused_writes, refused + 2);
+    }
+}
+
 #[test]
 fn scripted_hero_unlock_uses_the_admitted_hero_and_normal_offer() {
     use crate::battle::rules::hero_award;
@@ -497,6 +616,30 @@ fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
     damage_building(&mut w, 0, 50., None);
     tick_world(&mut w, 1. / 60.);
     assert_eq!(&telemetry.read().scores[1..=2], &[1, 1]);
+}
+
+#[test]
+fn enable_flyer_path_applies_the_group_and_rejects_invalid_writes() {
+    let ret = abc(27, 0, 1, 0);
+    let setup = chunk(&[
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 4), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 5), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 6), abc(25, 0, 3, 1),
+        abx(5, 0, 0), abx(1, 1, 3), abc(2, 2, 1, 0), abc(25, 0, 3, 1), ret,
+    ], &["EnableFlyerPath", "OUTBOUND", "entitypath alternate", "unknown"], &[1., 0., 2.], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    w.ai.flyer_paths = crate::ai::nav::swbf2::flyer::FlyerPaths::read(&bfe_content::json::parse(r#"{"paths":[
+        {"name":"entitypath main","properties":{"Name":"outbound"},"nodes":[{"position":[1,2,3]},{"position":[4,5,6]}]},
+        {"name":"entitypath alternate","properties":{"Name":"outbound"},"nodes":[{"position":[1,2,3]},{"position":[7,8,9]}]}
+    ]}"#).unwrap());
+    admit_test_script(&mut w, probe_chain("flight", &script), ScriptRulesConfig::strict(12), "con", None, vec![]);
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert_eq!(diagnostics.refused_writes, 1, "{diagnostics:?}");
+    assert_eq!(diagnostics.missing_objects, 1);
+    assert_eq!(diagnostics.not_implemented_total + diagnostics.unbound_total + diagnostics.not_available_ops, 0);
+    assert_eq!(w.ai.flyer_paths.get(0).unwrap().enabled, Some(true));
+    assert_eq!(w.ai.flyer_paths.get(1).unwrap().enabled, Some(false));
 }
 
 #[test]
@@ -698,6 +841,103 @@ fn prepared_geonosis_training() {
 #[ignore = "requires the prepared RE1 campaign in BFE_SWBF2_PREPARED"]
 fn prepared_re1_training() {
     check_training("re1");
+}
+
+#[test]
+fn a_named_lock_operates_all_matching_panels_but_keeps_ambiguous_queries_strict() {
+    use crate::battle::rules::events::RuleError;
+    let ret = abc(27, 0, 1, 0);
+    let post = chunk(&[
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abc(2, 3, 1, 0), abc(25, 0, 4, 1), ret,
+    ], &["SetProperty", "HATCH", "IsLocked"], &[], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[post]);
+    for (count, mixed, present, locks) in [(1, false, 1, true), (3, false, 3, true), (2, true, 2, false), (3, false, 2, false)] {
+        let mut w = synthetic_world();
+        w.battle.ground_doors = Some(crate::battle::ground_doors::tests::panels(present));
+        let objects = (0..count).map(|i| NamedObject {
+            object: ObjectHandle::Door(i),
+            name: Some("hatch".into()),
+            class: Some(if mixed && i == 1 { "other" } else { "made_up_hatch" }.into()),
+        }).collect();
+        admit_test_script(&mut w, probe_chain("locks", &script), Default::default(), "con", None, objects);
+        assert_eq!(w.battle.ground_doors.as_deref().unwrap().snapshots()
+            .map(|d| d.locked).collect::<Vec<_>>(), vec![locks; present]);
+        if count > 1 {
+            assert_eq!(w.event_rules().unwrap().named_objects().find("hatch"), Err(RuleError::AmbiguousName));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the prepared Mustafar campaign in BFE_SWBF2_PREPARED"]
+fn prepared_mustafar_locks_the_whole_window_group() {
+    let mission = FlatMission { map: "mus1", era: "cw", mode: "c", entry: "", prepared: true };
+    let (mut w, _, _) = prepared_world(mission, 479, 3);
+    let windows = |w: &Root| w.space().unwrap().doors.iter()
+        .filter(|door| door.name.eq_ignore_ascii_case("window"))
+        .map(|door| door.locked).collect::<Vec<_>>();
+    assert_eq!(windows(&w), [false; 5]);
+    tick_world(&mut w, 0.);
+    let d = &w.mission_view().unwrap().host.diagnostics;
+    assert!(!d.faulted && d.callback_errors == 0 && d.ambiguous_objects == 0 && d.refused_writes == 0, "{d:?}");
+    assert_eq!(windows(&w), [true; 5]);
+    assert!(matches!(w.event_rules().unwrap().named_objects().find("window"), Err(rules::objects::RuleError::AmbiguousName)));
+}
+
+#[test]
+fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
+    use super::super::campaign::spawn_path;
+    use bfe_content::files::Files;
+    use crate::battle::rules::events::RuleError;
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+    let (mut files, options, selection) = flat_files(FlatMission::invented(), 35, false);
+    let path = "maps/arena/map.json";
+    let mut map: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+    map["missions"]["01_arena_match"]["layers"] = serde_json::json!(["FIRST_READ", "abcd", "first_read"]);
+    map["layerIndex"] = serde_json::json!({"ABCD": "active"});
+    map["spawns"]["remove"] = serde_json::json!([[1, 0, 2, 1]]);
+    map["layers"] = serde_json::json!({
+        "lower": {"name": "first_read", "spawns": {"Late": [[2, 0, 2, 1]], "early": [[3, 1, 2]]}},
+        "active": {"spawns": {"late": [[4, 0, 6, 0.25]], "fresh": [[3, 0, 8, 0.5]],
+            "FIRST": [[3, 4, 5]], "REMOVE": [], "twin": [[2, 0, 1]], "Twin": [[7, 0, 2]]}},
+        "other": {"spawns": {"late": [[7, 0, 8, 0]], "unused": [[9, 0, 6, 0]]}}
+    });
+    files.insert(path, serde_json::to_vec(&map).unwrap());
+    let mut w = Root::new();
+    admit_developer_mission(&mut w, &files, &options, &selection, MissionPreferences::default()).unwrap();
+    let host = w.mission_view().unwrap().host;
+    assert_eq!(spawn_path(host, "NORTH_SPAWN").unwrap().1.len(), 3);
+    assert_eq!(spawn_path(host, "LATE").unwrap().1, [[4., 0., 6., 0.25]]);
+    assert_eq!(spawn_path(host, "fresh").unwrap().1, [[3., 0., 8., 0.5]]);
+    assert_eq!(spawn_path(host, "first").unwrap().1, [[3., 4., 5., 0.]]);
+    assert_eq!(spawn_path(host, "early").unwrap().1, [[3., 1., 2., 0.]]);
+    assert!(matches!(spawn_path(host, "unused"), Err(RuleError::UnknownName)));
+    assert!(matches!(spawn_path(host, "remove"), Err(RuleError::UnknownName)));
+    assert!(matches!(spawn_path(host, "twin"), Err(RuleError::AmbiguousName)));
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Kamino One Flag and Conquest in BFE_SWBF2_PREPARED"]
+fn prepared_kamino_scripted_paths_change_at_post_load() {
+    for (mode, name, count, post) in [("con", "cp2_spawn", 12, "cp2"), ("1flag", "NEW", 16, "cp22")] {
+        let mission = FlatMission { map: "kam1", era: "gcw", mode, entry: "", prepared: true };
+        let (mut w, admitted, _) = prepared_world(mission, 479, 3);
+        let points = super::super::campaign::spawn_path(w.mission_view().unwrap().host, name).unwrap().1.to_vec();
+        assert_eq!(points.len(), count);
+        let matching = |w: &Root| w.sim.store.post.iter().filter_map(|(_, post)| {
+            let current = post.ai.as_ref()?.spawn_path.as_ref()?;
+            (current.present && current.points == points)
+                .then(|| String::from_utf16_lossy(w.sim.strings.units(post.name)))
+        }).collect::<Vec<_>>();
+        let before = matching(&w);
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+        flat_step(&mut w, admitted.units, &mut clock, 1);
+        let after = matching(&w);
+        assert!(!before.iter().any(|p| p == post), "{mode} {name}: {before:?}");
+        assert!(after.iter().any(|p| p == post), "{mode} {name}: {before:?} -> {after:?}");
+        let d = &w.mission_view().unwrap().host.diagnostics;
+        assert!(!d.faulted && d.callback_errors == 0 && d.errors.is_empty() && d.refused_writes == 0, "{mode}: {d:?}");
+    }
 }
 
 #[test]

@@ -140,16 +140,39 @@ impl Lifecycle for Native {
         self.deploy(w, who, class, Some(post), [x, y, z, yaw.unwrap_or(0.0)], services)
     }
     fn spawn_scripted(&mut self, w: &mut Root, who: Ref<Character>, point: [f64; 4],
-        mut services: WorldServices<'_>) -> Option<Ref<Unit>> {
+        pick: Option<super::rules::events::ScriptClass>, mut services: WorldServices<'_>) -> Option<Ref<Unit>> {
+        use super::rules::events::ScriptClass;
+        use crate::store::Nullable;
+        let team = super::rules::events::queued_bot(&w.sim.store, who).ok()?;
         let c = w.sim.store.character.get(who)?;
-        if c.human || c.unit.is_some() || c.spawn.is_none() { return None; }
-        let (team, class) = (c.team as usize, c.class_name?);
-        let hero = w.sim.store.spawning.teams.get(team)?.classes.iter().find(|k| k.name == class)?.hero;
-        let unit = self.deploy(w, who, Some(class), None, point, services.reborrow())?;
+        let roster = w.sim.store.spawning.teams.get(team)?;
+        let (class, index, hero) = match pick {
+            Some(ScriptClass::Ordinary(i)) => {
+                let k = roster.classes.get(i).filter(|k| !k.hero)?;
+                (k.name, Nullable::Value(i as f64), false)
+            }
+            Some(ScriptClass::Hero(name)) if w.battle.ai_heroes => (name, Nullable::Null, true),
+            Some(ScriptClass::Hero(_)) => return None,
+            None => {
+                let class = c.class_name?;
+                let k = roster.classes.iter().find(|k| k.name == class)?;
+                if k.hero { return None; }
+                (class, c.class_index, false)
+            }
+        };
+        // The native spawn reads hero status before publishing the body.
+        // Leave the old class and reservation intact if cold stock ran out.
+        let previous = (c.class_name, c.class_index, c.hero);
+        let c = w.sim.store.character.get_mut(who)?;
+        (c.class_name, c.class_index, c.hero) = (Some(class), index, Some(hero));
+        let Some(unit) = self.deploy(w, who, Some(class), None, point, services.reborrow()) else {
+            let c = w.sim.store.character.get_mut(who)?;
+            (c.class_name, c.class_index, c.hero) = previous;
+            return None;
+        };
         // The path replaces a queued post. Release that reservation exactly once.
         super::spawning::change_post(&mut w.sim.store, who, None);
         let c = w.sim.store.character.get_mut(who).unwrap();
-        c.hero = Some(hero);
         c.spawn.as_mut().unwrap().ready = false;
         if !hero { w.sim.store.spawning.teams[team].living += 1.; }
         self.republish(w, who, services);
@@ -342,6 +365,15 @@ pub(crate) fn died(w: &mut Root,
             std::mem::swap(&mut shell, &mut w.sim.store);
             super::spawning::on_death_with_tickets(&mut shell, r, &mut Death {w, services:services.reborrow()}, spend_on_death);
             std::mem::swap(&mut shell, &mut w.sim.store);
+            // A script-selected hero outside the roster has no native
+            // award holder to release it. Keep the class for death callbacks
+            // and the kill feed. Wave preparation will pick a regular class.
+            if w.has_mission() {
+                let c = w.sim.store.character.get_mut(r).unwrap();
+                if !c.human && c.hero == Some(true) && matches!(c.class_index, crate::store::Nullable::Null) {
+                    c.hero = Some(false);
+                }
+            }
             let character_handle = f4_core::character_handle_in(&mut w.battle, r);
             hook(w, F4AIHook {
                 op: F4AIHookOp::Died,

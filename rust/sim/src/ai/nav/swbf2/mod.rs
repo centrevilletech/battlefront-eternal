@@ -6,6 +6,7 @@
 //! game family. The portable route query also supports the released graph.
 
 pub mod cursor;
+pub mod flyer;
 pub mod goto;
 pub mod graph;
 pub mod load;

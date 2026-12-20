@@ -102,7 +102,7 @@ fn name_ids(values: &[crate::gen::WireStoreName], strings: &Strings) -> Result<V
     }
     Ok(classes)
 }
-fn health(value: f64) -> Result<f64> {
+pub(super) fn health(value: f64) -> Result<f64> {
     // captureEntitySoldier/Vehicle saturate heroes' full-precision health to
     // the wire's sixteen bits. Nonfinite health is a capture fault, not a
     // reason to unwind through the simulation or stop the next world tick.
@@ -435,7 +435,15 @@ fn item_bytes(id: usize, life: f64, definition: f64, raw: [f64; 10]) -> Result<[
     integer(&mut bytes, &mut at, definition, 0., 65535., 2)?;
     for (index, value) in raw.iter().enumerate() {
         let (value, scale, width) = match index {
-            0..=2 => (*value, 256., 4), 3..=5 => (*value, 32., 2),
+            0..=2 => (*value, 256., 4),
+            // Items always use the wide velocity codec. A large finite
+            // impulse must saturate in the comparison key just as it does
+            // in the snapshot, without changing the simulated velocity.
+            3..=5 => {
+                if !value.is_finite() { return Err("nonfinite entity field"); }
+                integer(&mut bytes, &mut at, super::records::wide_velocity_code(*value), -32767., 32767., 2)?;
+                continue;
+            }
             6 => (v8math::atan2(v8math::sin(*value), v8math::cos(*value)), 32767. / std::f64::consts::PI, 2),
             _ => (*value, 32767., 2),
         };
@@ -450,6 +458,29 @@ fn item_bytes(id: usize, life: f64, definition: f64, raw: [f64; 10]) -> Result<[
 mod tests {
     use super::*;
     use crate::gen::{Combat, Soldier, Unit, WireStoreName};
+
+    #[test]
+    fn high_speed_item_comparison_agrees_with_the_snapshot() {
+        // Space Yavin, a dropped item at tick 2102.
+        let mut raw = [658.862, 239.987, -112.784, 64.41279, 0., -3220.30959, -1.589, 0., 1., 0.];
+        let key = |raw| item_bytes(5, 1., 52., raw);
+        for velocity in [[raw[3], raw[4], raw[5]], [1024., -1024., 0.25], [1. / 64., -1. / 64., 0.]] {
+            raw[3..6].copy_from_slice(&velocity);
+            let bytes = key(raw).unwrap();
+            let expected = crate::wire::records::quantize_velocity(velocity, true);
+            for (axis, code) in expected.v.iter().enumerate() {
+                let offset = 28 + axis * 2;
+                assert_eq!(i16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as f64, *code);
+            }
+        }
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            raw[3] = invalid;
+            assert_eq!(key(raw), Err("nonfinite entity field"));
+        }
+        raw[3] = 0.;
+        raw[0] = 1e8;
+        assert_eq!(key(raw), Err("entity integer out of range"));
+    }
 
     struct TestWorld {
         carried: bool,

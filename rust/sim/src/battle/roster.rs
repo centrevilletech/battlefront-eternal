@@ -237,12 +237,28 @@ fn available_for_battle<W: RosterWorld + ?Sized>(s: &Store, team: f64, world: &m
         })
 }
 
+fn reset_unlisted_class(s: &mut Store, r: Ref<Character>) {
+    let Some(c) = s.character.get_mut(r) else { return };
+    if !matches!(c.class_index, Nullable::Null) { return; }
+    let Some(name) = c.class_name else { return };
+    let classes = &s.spawning.teams[c.team as usize].classes;
+    if classes.iter().any(|k| k.name == name) { return; }
+    let ordinary = classes.iter().position(|k| !k.hero);
+    c.class_name = ordinary.map(|i| classes[i].name);
+    c.class_index = ordinary.map_or(Nullable::Null, |i| Nullable::Value(i as f64));
+}
+
 /// reserve(team, id, name): a player takes a
 /// bot's place; Err when the team has none.
 #[allow(clippy::too_many_arguments)]
 pub fn reserve_with<W: RosterWorld + ?Sized>(s: &mut Store, team: f64, id: PlayerId, name: &[u16], world: &mut W) -> Result<Ref<Character>, &'static str> {
     let Some(r) = available_for_battle(s, team, world) else { return Err("team full") };
     retire(s, r, world);
+    // A late scripted hero had a body but no selectable roster index.
+    // Do not transfer its class to a connection taking the slot.
+    if world.is_swbf2_mission() {
+        reset_unlisted_class(s, r);
+    }
     let name = world.player_name(name);
     world.recycle_record(s, r);
     let c = ch_mut(s, r);

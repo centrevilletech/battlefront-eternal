@@ -45,7 +45,7 @@ from zero_model import (
 )
 from zero_paths import GAME, PUBLIC, read_archive as map_file, resolve, write_text_lf
 from zero_saber import bladeless_edges, saber_hilts
-from zero_scripts2 import script_chain, script_index, write_if_changed
+from zero_scripts2 import identifier_constants, script_chain, script_index, write_if_changed
 import zero_swbf2
 from zero_vehicle2 import vehicle_pack, vehicle_sections, write_pack
 from zero_terrain import parse_terrain
@@ -233,13 +233,19 @@ def _empty_bounds():
     return [[float("inf"), float("inf"), float("inf")], [float("-inf"), float("-inf"), float("-inf")]]
 
 
-def _finalize_bounds(bounds):
+def _finalize_bounds(bounds, library=None):
     if not math.isfinite(bounds[0][0]):
-        return {"min": [0.0, 0.0, 0.0], "max": [0.0, 0.0, 0.0]}
-    return {
+        return library or {"min": [0.0, 0.0, 0.0], "max": [0.0, 0.0, 0.0]}
+    limits = {
         "min": [math.floor(v * 1000) / 1000 for v in bounds[0]],
         "max": [math.ceil(v * 1000) / 1000 for v in bounds[1]],
     }
+    if library:
+        # Other missions on this world can set a wider flight volume.
+        # Combine after rounding to avoid rounding the library twice.
+        for edge, pick in (("min", min), ("max", max)):
+            limits[edge] = [pick(a, b) for a, b in zip(limits[edge], library[edge], strict=True)]
+    return limits
 
 
 _AUDIO_REGION_PREFIXES = ("soundstream", "soundstatic", "soundspace")
@@ -398,6 +404,61 @@ def _update_manifest_flight_bounds(bounds, manifest):
             _update_bounds(bounds, (cx, y, cz))
 
 
+def _manifest_asteroid_requests(manifests):
+    """Asteroid class names requested by FillAsteroidRegion / FillAsteroidPath
+    calls in recorded mission manifests, in first-seen order (case-folded)."""
+    requested = []
+    seen = set()
+    for manifest in manifests or ():
+        if not isinstance(manifest, dict):
+            continue
+        for call in manifest.get("calls") or ():
+            fn = call.get("function") or call.get("name") or ""
+            args = call.get("args") or ()
+            if fn == "FillAsteroidRegion" and len(args) >= 2 and isinstance(args[1], str):
+                raw = args[1]
+            elif fn == "FillAsteroidPath" and len(args) >= 3 and isinstance(args[2], str):
+                raw = args[2]
+            else:
+                continue
+            key = raw.strip().lower().removesuffix(".odf")
+            if key and key not in seen:
+                seen.add(key)
+                requested.append(key)
+    return requested
+
+
+def _asteroid_fill_classes(manifests, classes_by_lower):
+    """Resolve script-only asteroid classes (and genuinely available ChildAsteroid
+    classes) requested by FillAsteroidRegion / FillAsteroidPath within the map's
+    loaded class catalog. Missing classes are skipped without guessing aliases."""
+    queue = _manifest_asteroid_requests(manifests)
+    seen = set()
+    resolved = []
+    index = 0
+    while index < len(queue):
+        key = queue[index]
+        index += 1
+        if key in seen:
+            continue
+        seen.add(key)
+        cls = classes_by_lower.get(key)
+        if not cls or (cls.get("base") or "").lower() != "asteroid":
+            continue
+        resolved.append(key)
+        for prop_key, reference in cls.get("props", ()):
+            spelled = zero_swbf2.ODF_SPELLINGS.get(prop_key.lower(), prop_key)
+            if spelled != "ChildAsteroid" or not isinstance(reference, str):
+                continue
+            tokens = reference.split()
+            if not tokens:
+                continue
+            child_key = tokens[0].strip().lower().removesuffix(".odf")
+            if child_key and child_key not in seen:
+                queue.append(child_key)
+    return resolved
+
+
 def _extra_worlds(map_id, manifests, read, taken=()):
     """The worlds a mod's missions of `map_id` read beside the map's own (tools/zero_addon.py mod_worlds), as
     the game loads each world a mission reads: for each, its plan key and spelling, its archive, its own part
@@ -506,7 +567,26 @@ def _model_image_slots(part):
     return ((part, "texture"), (part, "bump"), (part["material"], "detail"))
 
 
-def _scope_model_images(textures, local_models):
+def _model_image_alias(image, shared, library_aliases):
+    # An add-on can load a different number of images than the base game.
+    # Reuse the stock name only for identical pixels. Never let another
+    # image take the stock name just because it has the same ordinal.
+    if library_aliases:
+        from zero_texture import png_bytes
+        digest = hashlib.sha256(png_bytes(*image)).hexdigest()
+        for alias, original in library_aliases.items():
+            if original != digest:
+                continue
+            claimed = shared.get(alias)
+            if claimed is None or image.same_source(claimed) or hashlib.sha256(png_bytes(*claimed)).hexdigest() == digest:
+                return alias
+    index = len(shared)
+    while f"bfe_model_image_{index}" in shared or f"bfe_model_image_{index}" in library_aliases:
+        index += 1
+    return f"bfe_model_image_{index}"
+
+
+def _scope_model_images(textures, local_models, library_aliases=()):
     """A map and a side can both supply ANIMATED1 with different frames.
     Keep the first spelling for shared references. Only alias a model's own
     2D picture when flattening these archives would replace its pixels."""
@@ -528,17 +608,15 @@ def _scope_model_images(textures, local_models):
                         image = local[key]
                         alias = None
                         if not image.same_source(shared[key]):
-                            index = len(shared)
-                            while f"bfe_model_image_{index}" in shared:
-                                index += 1
-                            alias = f"bfe_model_image_{index}"
-                            textures[alias] = shared[alias] = image
+                            alias = _model_image_alias(image, shared, library_aliases)
+                            if alias not in shared:
+                                textures[alias] = shared[alias] = image
                         resolved[key] = alias
                     if resolved[key]:
                         record[slot] = resolved[key]
 
 
-def _collect_section_resources(archives_with_sections, *, parents=(), cubes=None):
+def _collect_section_resources(archives_with_sections, *, parents=(), cubes=None, library_aliases=()):
     """Collect models, far_models, skeletons, textures, coll, prim, classes across
     a list of (bytes, sections_list) pairs (first definition wins)."""
     models, far_models, skeletons, textures = {}, {}, {}, {}
@@ -569,7 +647,7 @@ def _collect_section_resources(archives_with_sections, *, parents=(), cubes=None
             c_meshes.setdefault(k.lower(), v)
         for k, v in prim_shapes(data, sections=sections).items():
             p_shapes.setdefault(k.lower(), v)
-    _scope_model_images(textures, local_models)
+    _scope_model_images(textures, local_models, library_aliases)
     # No selected sections: class_catalog may follow an ancestor into a
     # parent archive, but its other classes and geometry are not loaded.
     sources.extend((data, ()) for data in parents)
@@ -673,6 +751,18 @@ def _fix_material_textures(model_sets, textures):
                     textures.setdefault(UNTEXTURED, (4, 4, bytes([255]) * 64))
                     part["texture"] = UNTEXTURED
     return missing
+
+
+def _keep_library_bare_surfaces(records, library_parts):
+    """A mod's white fallback alone must not replace the shared world's mesh pack.
+    Match the entire prepared part, including the original missing image, draw
+    state and buffer ranges, so a same-named mod surface keeps its own material."""
+    for model, index, stock in library_parts:
+        parts = records.get(model, ())
+        if index < len(parts):
+            part = parts[index]
+            if part["texture"] == UNTEXTURED and {**part, "texture": ""} == stock:
+                part["texture"] = ""
 
 
 def _material_bucket(buckets, part, dynamic, far=False, *, vertex_limit=None):
@@ -804,6 +894,24 @@ def cylinder_segments(kind, size):
     return max(16, min(128, n))
 
 
+def _asteroid_faces(cls, parts):
+    """Use the visible triangles of damageable rocks without a collision asset.
+
+    Some asteroid models have neither coll nor prim. Keep their real silhouette
+    as a shared, model-space surface. Never replace an authored collision mesh
+    (including an explicitly empty one) or make a decorative rock solid.
+    """
+    if (cls or {}).get("base") != "asteroid":
+        return []
+    try:
+        if not (float(_prop(cls, "MaxHealth", 0)) > 0 and float(_prop(cls, "Collidable", 1)) > 0):
+            return []
+    except (TypeError, ValueError):
+        return []
+    return [(part["positions"], zip(*[iter(part["indices"])] * 3, strict=True), 0)
+            for part in parts if part["indices"]]
+
+
 def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
     # Keep the archive mask per triangle for soldier, flyer and vehicle queries,
     # less the bits the object's class takes from that piece.
@@ -837,6 +945,29 @@ def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
         masks.extend(bytes([mask]) * (len(polys["poly"]) - len(masks)))
 
 
+def _space_script_props(chains, inherited=()):
+    """Space scripts control signs and linked shields that have the ordinary prop base.
+    Keep only names from the recorded chain. A separate mission in the same archive
+    must not change the world's geometry or collision membership."""
+    names = set(inherited)
+    seen = set()
+    for _, chain in chains:
+        for file, body in chain.bodies.items():
+            if file in seen:
+                continue
+            seen.add(file)
+            ids = set(identifier_constants(body))
+            if "linkedshields" in ids or {"setproperty", "isvisible"} <= ids:
+                names.update(ids)
+    return names
+
+
+def _mark_script_props(records, classes, names):
+    for rec in records:
+        if rec["name"].lower() in names and classes.get(rec["class"].lower(), {}).get("base") == "prop":
+            rec["scriptProp"] = True
+
+
 def _build_geometry_and_collision(
     records,
     classes_by_lower,
@@ -865,7 +996,7 @@ def _build_geometry_and_collision(
         if base in MODELLESS_BASES:
             _update_bounds(bounds, rec["xfrm"][9:12])
             continue
-        is_live = base in LIVE_OR_SPECIAL_BASES or rec["name"].lower() in animated_names
+        is_live = base in LIVE_OR_SPECIAL_BASES or rec["name"].lower() in animated_names or rec.get("scriptProp")
         geom = _prop(cls, "GeometryName", rec["class"])
         matrix = mat4(rec["xfrm"])
         _update_bounds(bounds, rec["xfrm"][9:12])
@@ -951,7 +1082,7 @@ def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, an
     for rec in records:
         cls = classes_by_lower.get(rec["class"].lower())
         base = ((cls or {}).get("base") or "").lower()
-        if base not in LIVE_OR_SPECIAL_BASES and rec["name"].lower() not in animated_names:
+        if base not in LIVE_OR_SPECIAL_BASES and rec["name"].lower() not in animated_names and not rec.get("scriptProp"):
             continue
         props = _prop_dict(rec)
         matrix = mat4(rec["xfrm"])
@@ -963,6 +1094,8 @@ def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, an
             "position": [round(float(v), 4) for v in rec["xfrm"][9:12]],
             "properties": [[k, v] for k, v in rec["props"]],
         }
+        if rec.get("scriptProp"):
+            entry["scriptProp"] = True
         geom = _prop(cls, "GeometryName")
         if geom:
             entry["model"] = geom.lower()
@@ -1282,7 +1415,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     assets = merged_assets(manifests, name)
     # The world's own name names its layers (a mod's add-on map may be fought in a world of another name).
     world_id = archive_path.stem.lower()
-    ws = zero_swbf2.world_sections(data, world_id, assets["layers"], name_parts=layer_name_parts(mission_archive(name)),
+    # Added missions have a different script archive. Keep the shared world's
+    # known package names as candidates without activating any extra layers.
+    library_layers = (zero_addon.mod_world(name) or {}).get("libraryLayerNames", ())
+    ws = zero_swbf2.world_sections(data, world_id, [*assets["layers"], *library_layers],
+                                   name_parts=layer_name_parts(mission_archive(name)),
                                    keep_unnamed=True)
     zero_swbf2.requested_layers(ws["layers"], assets["layers"], name)
     # The other worlds a mod's missions of the map read, loaded beside its own (tools/zero_mod2.py world_plans).
@@ -1335,7 +1472,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     try:
         zero_model.KEEP_ENERGY_PARAMS = with_scenery
         models, far_models, skeletons, textures, c_meshes, p_shapes, classes = _collect_section_resources(
-            sources, parents=_parent_archives(), cubes=cubes)
+            sources, parents=_parent_archives(), cubes=cubes,
+            library_aliases=(zero_addon.mod_world(name) or {}).get("libraryImageAliases", ()))
     finally:
         zero_model.KEEP_ENERGY_PARAMS = previous
     _fix_material_textures((models, far_models), textures)
@@ -1391,6 +1529,17 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for _, wb, we in base_sec["worlds"]:
         base_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
         base_regions.extend(regions(data, wb, we))
+    chains = []
+    index = None
+    for manifest in manifests:
+        if not manifest.get("script"):
+            continue
+        if index is None:
+            index = script_index(mission_archive(name).read_bytes())
+        chain = script_chain(name, manifest, index, named_for=(zero_addon.mod_world(name) or {}).get("nameOf"))
+        chains.append((manifest, chain))
+    script_props = _space_script_props(chains, (zero_addon.mod_world(name) or {}).get("libraryScriptProps", ())) if terrain is None else set()
+    _mark_script_props(base_records, classes_by_lower, script_props)
     scenery_records = [(None, rec) for rec in base_records]
 
     base_lights = []
@@ -1488,7 +1637,6 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     # Export all packages, including unreferenced packages whose spelling did not survive.
     all_class_names = {r["class"].lower() for r in base_records}
     layers_out = {}
-    layer_textures = set()
     layers_dir = out / "layers"
     layer_index = {}
     layer_errors = []
@@ -1510,6 +1658,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         for _, wb, we in lsec["worlds"]:
             l_records.extend(instance_records(data_l, wb, we, zero_swbf2.property_name))
             l_regions.extend(regions(data_l, wb, we))
+        _mark_script_props(l_records, classes_by_lower, script_props)
         scenery_records.extend((lname, rec) for rec in l_records)
         all_class_names.update(r["class"].lower() for r in l_records)
         l_lights = []
@@ -1541,8 +1690,6 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             (ldir / "index.bin").write_bytes(memoryview(l_indices))
             l_geom_file = f"layers/{folder}/geom.bin"
             l_idx_file = f"layers/{folder}/index.bin"
-            for m in l_meshes:
-                layer_textures.update(material_textures(m))
         if lpolys["idx"]:
             ldir = layers_dir / folder
             ldir.mkdir(parents=True, exist_ok=True)
@@ -1587,8 +1734,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             layers_out[lname]["missingModels"] = lmiss
 
     # Collect textures used by base + layer meshes, live objects, terrain, sky, weather
-    wanted_tex = {name for m in meshes for name in material_textures(m)}
-    wanted_tex |= layer_textures
+    wanted_tex = set()
     if dome_texture:
         wanted_tex.add(dome_texture)
     for m in meshes:
@@ -1645,12 +1791,30 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                     for part in folded_models[variant]:
                         for point in part["positions"]:
                             _update_bounds(bounds, transform_point(obj["matrix"], point))
+    asteroid_class_names = _asteroid_fill_classes(manifests, classes_by_lower)
+    # A mission added to the game's world shares its complete live mesh pack.
+    # Only resolve the library's known field classes from this world's loaded
+    # catalog. Keep the added mission's own script and class export scoped to it.
+    library_asteroids = (zero_addon.mod_world(name) or {}).get("libraryAsteroids", ())
+    for cl in dict.fromkeys([*library_asteroids, *asteroid_class_names]):
+        cls = classes_by_lower.get(cl)
+        if not cls or (cls.get("base") or "").lower() != "asteroid":
+            continue
+        geom = _prop(cls, "GeometryName")
+        model = (geom.split()[0] if isinstance(geom, str) and geom.split() else cl).lower()
+        if model in folded_models:
+            live_model_names.add(model)
+            live_model_class.setdefault(model, cls)
+        for key, reference in cls.get("props", ()):
+            key = zero_swbf2.ODF_SPELLINGS.get(key.lower(), key)
+            if key not in variant_keys or not isinstance(reference, str) or not reference.split():
+                continue
+            variant = reference.split()[0].lower()
+            if variant in folded_models:
+                live_model_names.add(variant)
     live_model_names = sorted(live_model_names)
     for mname in live_model_names:
-        parts = folded_models[mname]
-        live_models[mname] = parts
-        for part in parts:
-            wanted_tex.update(material_textures(part))
+        live_models[mname] = folded_models[mname]
 
     from extract import write_meshes
     prop_mesh_records = write_meshes(live_models, live_model_names, out, "props", swbf2=True) if live_model_names else {}
@@ -1660,13 +1824,18 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     from extract import new_polys
     prop_polys = new_polys()
     for mname in live_model_names:
-        if mname in c_meshes or mname in p_shapes:
-            start_tri = len(prop_polys["idx"]) // 3
-            _place_collision(mname, IDENTITY, c_meshes, p_shapes, skeletons_by_lower.get(mname), prop_polys,
-                             live_model_class.get(mname))
-            end_tri = len(prop_polys["idx"]) // 3
-            if end_tri > start_tri:
-                prop_coll[mname] = {"firstTriangle": start_tri, "triangleCount": end_tri - start_tri}
+        cls = live_model_class.get(mname)
+        meshes_for_model = c_meshes
+        if mname not in c_meshes and mname not in p_shapes:
+            fallback = _asteroid_faces(cls, live_models[mname])
+            if not fallback:
+                continue
+            meshes_for_model = {mname: fallback}
+        start_tri = len(prop_polys["idx"]) // 3
+        _place_collision(mname, IDENTITY, meshes_for_model, p_shapes, skeletons_by_lower.get(mname), prop_polys, cls)
+        end_tri = len(prop_polys["idx"]) // 3
+        if end_tri > start_tri:
+            prop_coll[mname] = {"firstTriangle": start_tri, "triangleCount": end_tri - start_tri}
     for obj in all_placed:
         model = (obj.get("model") or obj["class"]).lower()
         info = prop_coll.get(model)
@@ -1682,9 +1851,10 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         (out / "props_collision_mask.bin").write_bytes(prop_polys.get("masks", b""))
 
     # Full ODF class definitions for every class placed on the map (base + all layers)
+    # plus resolved script-only asteroid fill classes and genuinely available children.
     map_classes_out = {}
-    placed_class_names = sorted(all_class_names)
-    for cl in placed_class_names:
+    exported_class_names = sorted(all_class_names | set(asteroid_class_names))
+    for cl in exported_class_names:
         cls = classes_by_lower.get(cl)
         if cls:
             map_classes_out[cl] = {
@@ -1693,8 +1863,15 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 "properties": [[k, v] for k, v in cls.get("props", ())],
             }
 
-    reflection_paths = zero_reflections.write_surfaces(
-        out, [meshes, *(layer["meshes"] for layer in layers_out.values()), *prop_mesh_records.values()], cubes)
+    world_meshes = {"": meshes, **{key: layer["meshes"] for key, layer in layers_out.items()}}
+    groups = [*world_meshes.values(), *prop_mesh_records.values()]
+    reflection_paths = zero_reflections.write_surfaces(out, groups, cubes)
+    library = zero_addon.mod_world(name) or {}
+    _keep_library_bare_surfaces(world_meshes, library.get("libraryBareWorldParts", ()))
+    _keep_library_bare_surfaces(prop_mesh_records, library.get("libraryBarePropParts", ()))
+    for parts in groups:
+        for part in parts:
+            wanted_tex.update(material_textures(part))
     write_text_lf(out / "props.json", json.dumps({
         "family": "swbf2",
         "models": prop_mesh_records,
@@ -1719,7 +1896,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                           render_only=sky_bounds if zero_addon.is_mod_run() else None)
     for manifest in manifests:
         _update_manifest_flight_bounds(bounds, manifest)
-    world_bounds = _finalize_bounds(bounds)
+    shared_bounds = library.get("libraryBounds")
+    world_bounds = _finalize_bounds(bounds, shared_bounds)
     if math.isfinite(sky_bounds[0][0]):
         for point in sky_bounds:
             _update_bounds(bounds, point)
@@ -1734,7 +1912,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         "stride": 32,
         "bounds": world_bounds,
         "wireBounds": world_bounds,
-        "renderBounds": _finalize_bounds(bounds),
+        "renderBounds": _finalize_bounds(bounds, shared_bounds),
         "boundaryPaths": [path_names.get(h, f"{h:08x}") for h in boundary_ids],
         "meshes": meshes,
         "textures": texture_paths,
@@ -1770,12 +1948,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         "classes": map_classes_out,
         "missions": {},
     }
-    index = None
-    for manifest in manifests:
-        if not manifest.get("script"):
-            continue
-        index = index or script_index(mission_archive(name).read_bytes())
-        chain = script_chain(name, manifest, index, named_for=(zero_addon.mod_world(name) or {}).get("nameOf"))
+    for manifest, chain in chains:
         chain.write(PUBLIC)
         for record in chain.manifest["scripts"]:
             if "error" in record:

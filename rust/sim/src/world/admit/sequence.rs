@@ -155,6 +155,9 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     let mut admitted = Admitted { family, setup: rows.setup.clone(), ..Default::default() };
     world.units.map_world_bounds = (content.battle.family == bfe_content::GameFamily::Swbf2)
         .then(|| crate::units::damage::MapWorldBounds::from_swbf2_map(&content.battle.world));
+    if family == bfe_content::GameFamily::Swbf2 {
+        world.ai.flyer_paths = crate::ai::nav::swbf2::flyer::FlyerPaths::read(&content.battle.world);
+    }
     run_stages(world, content, cx, rows, &mut admitted, &ORDER)?;
     // The host's spawn protection, for every admission (local, network, mission): kept beside the
     // team damage rule once the unit service is prepared, nothing at all when off.
@@ -162,7 +165,13 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
         crate::units::f3::set_spawn_protection_in(&mut world.units, cx.options.bots.spawn_protection);
     }
     world.space = if crate::space::SpaceBattlefield::should_attach(content) {
-        Some(Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors)))
+        let mut space = Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors));
+        if cx.options.mode == "ass" {
+            if let Some(data) = &content.battle.swbf2 {
+                crate::space::objects::bind_assault_sections(world, &mut space, &data.map_admission.placed);
+            }
+        }
+        Some(space)
     } else {
         None
     };
@@ -179,6 +188,9 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     // A 2005 battle on the ground moves the props its world animates, and their bodies with them.
     world.battle.ground_anims = content.battle.swbf2.as_ref().filter(|_| world.space.is_none())
         .and_then(|_| crate::battle::ground_anims::GroundAnims::admit(&content.battle, &cx.ids.prop_kernels, &cx.ids.prop_local_bounds));
+    if let Some(ground) = world.battle.ground_anims.as_deref() {
+        crate::space::bind_blast_asteroids(&mut world.collision, ground.animations());
+    }
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {
@@ -385,6 +397,9 @@ pub fn run_stages(world: &mut World, content: &Content, cx: &mut Cx, rows: &mut 
                 let calls = rows::build(stage, cx)?;
                 replay(world, stage, &calls, cx)?;
                 rows.calls.push((stage, calls));
+                if cx.battle.family == bfe_content::GameFamily::Swbf2 {
+                    configure_swbf2_props(world, cx);
+                }
                 for key in [rows::battle::streams::GAMEPLAY, rows::battle::streams::GRENADE_SPIN,
                     rows::battle::streams::GAMEPLAY, rows::battle::streams::SEAT_WEAPONS] {
                     cx.streams.register(key);
@@ -440,6 +455,70 @@ pub fn run_stages(world: &mut World, content: &Content, cx: &mut Cx, rows: &mut 
     Ok(())
 }
 
+
+/// Parses a 2005 ODF `Collidable` property from a placed prop's merged settings.
+/// Absent values default to `true`, matching Zero Engine ODF semantics.
+pub fn swbf2_odf_collidable(desc: &bfe_content::Value) -> bool {
+    let Some(settings) = desc.get("settings").and_then(bfe_content::Value::as_object) else {
+        return true;
+    };
+    let Some((_, value)) = settings
+        .entries()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("Collidable"))
+        .last()
+    else {
+        return true;
+    };
+    let value = match value {
+        bfe_content::Value::Array(a) => a.first().unwrap_or(value),
+        _ => value,
+    };
+    match value {
+        bfe_content::Value::Bool(b) => *b,
+        bfe_content::Value::Number(n) if n.is_finite() => *n > 0.0,
+        bfe_content::Value::String(s) => {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("false") {
+                false
+            } else if t.eq_ignore_ascii_case("true") {
+                true
+            } else {
+                t.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .is_none_or(|v| v > 0.0)
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Applies 2005-only prop flags (asteroid non-repairability and ODF `Collidable`)
+/// right after `Stage::Units` creates `f3_props` entries, before `Stage::Ai` and
+/// `SpaceBattlefield::build` inspect them.
+fn configure_swbf2_props(world: &mut World, cx: &Cx) {
+    let Some(instances) = cx
+        .battle
+        .props
+        .as_ref()
+        .and_then(|v| v.get("instances"))
+        .and_then(bfe_content::Value::as_array)
+    else {
+        return;
+    };
+    for (index, source) in rows::props::live_sources(cx.battle).into_iter().enumerate() {
+        let Some(desc) = instances.get(source) else {
+            continue;
+        };
+        let base = desc.get("base").and_then(bfe_content::Value::as_str).unwrap_or("");
+        if base.eq_ignore_ascii_case("asteroid") {
+            crate::units::f3_props::set_unrepairable_in(&mut world.units, index, true);
+        }
+        if !swbf2_odf_collidable(desc) {
+            crate::units::f3_props::set_collidable_in(world, index, false);
+        }
+    }
+}
 
 #[cfg(test)]
 mod class_number_tests {

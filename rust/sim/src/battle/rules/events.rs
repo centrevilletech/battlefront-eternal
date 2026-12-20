@@ -7,6 +7,21 @@ use crate::battle::spawning::TEAM_COUNT;
 use crate::gen::{Character, F3UnitKey, F4Handle, MobilePost, Post, SpawnPost, Store, Vehicle};
 use crate::store::{Ref, StrId};
 
+/// A class a script has requested for one deployment. The hero is a
+/// prepared soldier outside the ordinary wave and award rosters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptClass {
+    Ordinary(usize),
+    Hero(StrId),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScriptPick {
+    who: Ref<Character>,
+    team: usize,
+    class: Option<ScriptClass>,
+}
+
 /// A mission can name an admitted flyer's spawner, or pass the exact
 /// vehicle life supplied to a boarding or landing callback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,7 +228,13 @@ pub trait RuleActions {
     fn set_unit_ai_damage_threshold(&mut self, _key: F3UnitKey, _fraction: f64) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
-    fn spawn_scripted(&mut self, _who: Ref<Character>, _point: [f64; 4]) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn set_unit_health(&mut self, _key: F3UnitKey, _property: ObjectProperty) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn select_character_class(&mut self, _who: Ref<Character>, _class: Option<ScriptClass>) -> RuleResult<bool> {
+        Err(RuleError::NotAvailable)
+    }
+    fn spawn_scripted(&mut self, _who: Ref<Character>, _point: [f64; 4]) -> RuleResult<bool> { Err(RuleError::NotAvailable) }
     fn pilot_craft(&mut self, _who: Ref<Character>) -> Option<(u32, u32, bool)> { None }
     fn craft_class(&mut self, _slot: u32, _generation: u32) -> Option<&str> { None }
     fn command_flyer(&mut self, _target: FlyerTarget<'_>, _command: FlyerCommand) -> RuleResult<()> {
@@ -247,8 +268,13 @@ pub trait RuleActions {
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn set_flyer_path(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A mission's call on a world animation group by name.
     fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn lock_named_doors(&mut self, name: &str, locked: bool) -> RuleResult<()> {
+        let object = self.find_object(name)?;
+        self.set_property(&object, ObjectProperty::Locked(locked))
+    }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_health(&mut self, object: &ObjectHandle, value: f64) -> RuleResult<()> {
         self.set_property(object, ObjectProperty::Health(value))
@@ -347,6 +373,9 @@ pub struct EventDriven {
     pub(crate) disable_award_weapons: bool,
     ticks: u32,
     pub(crate) waves: Option<crate::battle::spawning::mission::Waves>,
+    // Scratch valid only during one rules tick. No selection can survive
+    // a disconnect, a team reassignment or the next wave.
+    script_picks: Vec<ScriptPick>,
     timers: Vec<Timer>,
     timer_limit: usize,
     command_limit: usize,
@@ -392,6 +421,7 @@ impl EventDriven {
             disable_award_weapons: false,
             ticks: 0,
             waves: None,
+            script_picks: Vec::new(),
             timers: Vec::new(),
             timer_limit,
             command_limit,
@@ -496,6 +526,10 @@ impl EventDriven {
     }
     pub fn named_objects(&self) -> &MissionObjects { &self.objects }
 
+    pub(crate) fn bind_section(&mut self, name: &str, pair: [F4Handle; 2]) -> bool {
+        self.objects.bind_section(name, pair)
+    }
+
 
     pub fn with_mission(mut self, objects: MissionObjects, score_limit: Option<u32>) -> Self {
         self.admit_objects(objects, score_limit);
@@ -555,6 +589,8 @@ impl EventDriven {
         if mission {
             self.handler.reserve_delivery(limit, self.command_limit)?;
             self.personal.try_reserve_exact(roster).ok()?;
+            // A post-load callback can also look up SelectCharacterClass dynamically.
+            self.script_picks.try_reserve_exact(roster).ok()?;
         }
         self.tallies.try_reserve_exact(roster).ok()?;
         self.medal_rearmed.try_reserve_exact(roster).ok()?;
@@ -638,7 +674,10 @@ impl EventDriven {
         std::mem::swap(&mut self.batch, pending);
         if active {
             self.ticks = self.ticks.saturating_add(1);
+            self.script_picks.clear();
             let mut actions = Actions {
+                script_picks: &mut self.script_picks,
+                waves: self.waves.as_ref(),
                 s,
                 world,
                 scores: &mut self.scores,
@@ -732,6 +771,8 @@ impl EventDriven {
 }
 
 struct Actions<'a, W: ?Sized> {
+    script_picks: &'a mut Vec<ScriptPick>,
+    waves: Option<&'a crate::battle::spawning::mission::Waves>,
     s: &'a mut Store,
     world: &'a mut W,
     scores: &'a mut [u32],
@@ -748,6 +789,24 @@ struct Actions<'a, W: ?Sized> {
     timers: &'a mut Vec<Timer>,
     timer_limit: usize,
     ctf: Option<&'a mut crate::battle::ctf::Ctf>,
+}
+
+// Multiplayer may keep vacant seats for future connections. A player
+// waiting for deployment is still a member, an empty seat is not.
+fn script_member(c: &Character, team: f64) -> bool {
+    c.team == team && c.network_dormant != Some(true)
+        && (c.human || c.unit.is_some() || c.spawn.as_ref().is_some_and(|spawn| spawn.timer.is_finite()))
+}
+
+pub(crate) fn queued_bot(s: &Store, who: Ref<Character>) -> RuleResult<usize> {
+    let c = s.character.get(who).ok_or(RuleError::StaleHandle)?;
+    let team = score_slot(c.team).ok_or(RuleError::InvalidValue)?;
+    if !script_member(c, c.team) || c.human || c.hero == Some(true) || c.unit.is_some()
+        || !s.spawning.teams.get(team).is_some_and(|t| t.characters.contains(&who))
+    {
+        return Err(RuleError::StaleHandle);
+    }
+    Ok(team)
 }
 
 fn score_slot(team: f64) -> Option<usize> {
@@ -911,19 +970,27 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         score_slot(team).ok_or(RuleError::InvalidValue)?;
         let s = &*self.s;
         Ok(s.battle.characters.iter().filter_map(|r| s.character.get(*r))
-            .filter(|c| c.team == team)
+            .filter(|c| script_member(c, team))
             .count() as u32)
     }
     fn team_member(&self, team: f64, index: u32) -> RuleResult<Ref<Character>> {
         score_slot(team).ok_or(RuleError::InvalidValue)?;
         let s = &*self.s;
         s.battle.characters.iter().copied()
-            .filter(|r| s.character.get(*r).is_some_and(|c| c.team == team))
+            .filter(|r| s.character.get(*r).is_some_and(|c| script_member(c, team)))
             .nth(index as usize)
             .ok_or(RuleError::UnknownName)
     }
     fn character_class(&self, character: Ref<Character>) -> RuleResult<StrId> {
         let c = self.s.character.get(character).ok_or(RuleError::StaleHandle)?;
+        if let Some(pick) = self.script_picks.iter().find(|p| p.who == character && p.team as f64 == c.team) {
+            match pick.class {
+                Some(ScriptClass::Hero(name)) => return Ok(name),
+                Some(ScriptClass::Ordinary(i)) => return self.s.spawning.teams[pick.team].classes.get(i)
+                    .map(|k| k.name).ok_or(RuleError::InvalidValue),
+                None => {}
+            }
+        }
         c.class_name.or_else(|| self.s.unit.get(c.unit?).map(|u| u.class_name)).ok_or(RuleError::NotAvailable)
     }
     fn character_is_human(&self, character: Ref<Character>) -> RuleResult<bool> {
@@ -956,12 +1023,43 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         self.commands_used += 1;
         Ok(())
     }
-    fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
+    fn set_unit_health(&mut self, key: F3UnitKey, property: ObjectProperty) -> RuleResult<()> {
         self.check_command()?;
-        if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
-        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point)?;
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.set_unit_health(self.s, key, property)?;
         self.commands_used += 1;
         Ok(())
+    }
+    fn select_character_class(&mut self, who: Ref<Character>, class: Option<ScriptClass>) -> RuleResult<bool> {
+        self.command()?;
+        let team = queued_bot(self.s, who)?;
+        let pick = ScriptPick { who, team, class };
+        if let Some(previous) = self.script_picks.iter_mut().find(|p| p.who == who) {
+            *previous = pick;
+        } else {
+            if self.script_picks.len() == self.script_picks.capacity() { return Err(RuleError::LimitReached); }
+            self.script_picks.push(pick);
+        }
+        Ok(class.is_some())
+    }
+    fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<bool> {
+        self.command()?;
+        if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
+        let team = queued_bot(self.s, who)?;
+        let pick = if let Some(i) = self.script_picks.iter().position(|p| p.who == who) {
+            let pick = self.script_picks.swap_remove(i);
+            if pick.team != team { return Err(RuleError::StaleHandle); }
+            // Some scripts issue SpawnCharacter without inspecting the
+            // return from SelectCharacterClass. Never give the ordinary
+            // soldier a disabled hero's health or abilities.
+            let Some(class) = pick.class else { return Ok(false) };
+            Some(class)
+        } else {
+            None
+        };
+        if self.waves.is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
+            return Ok(false);
+        }
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)
     }
     fn pilot_craft(&mut self, who: Ref<Character>) -> Option<(u32, u32, bool)> {
         self.world.rule_objects()?.pilot_craft(self.s, who)
@@ -1058,12 +1156,41 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         self.commands_used += 1;
         Ok(())
     }
+    fn set_flyer_path(&mut self, name: &str, enabled: bool) -> RuleResult<()> {
+        self.check_command()?;
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.flyer_path(name, enabled)?;
+        self.commands_used += 1;
+        Ok(())
+    }
     fn animation(&mut self, name: &str, call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> {
         self.check_command()?;
         if !self.world.rule_objects().is_some_and(|port| port.animation(name, call)) {
             return Err(RuleError::NotAvailable);
         }
         self.commands_used += 1;
+        Ok(())
+    }
+    fn lock_named_doors(&mut self, name: &str, locked: bool) -> RuleResult<()> {
+        match self.find_object(name) {
+            Ok(object) => return self.set_property(&object, ObjectProperty::Locked(locked)),
+            Err(RuleError::AmbiguousName) => {}
+            Err(e) => return Err(e),
+        }
+        let group = self.objects.door_group(name)?;
+        // Check the entire group and reserve the command budget before the
+        // first write, so a rejected operation never leaves half a door open.
+        if group.len() > self.command_limit.saturating_sub(self.commands_used) {
+            self.commands_refused = self.commands_refused.saturating_add(1);
+            return Err(RuleError::LimitReached);
+        }
+        let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+        for door in group.clone() {
+            if port.current(self.s, door)? != *door { return Err(RuleError::StaleHandle); }
+        }
+        for door in group {
+            port.change(self.s, door, ObjectProperty::Locked(locked))?;
+            self.commands_used += 1;
+        }
         Ok(())
     }
     fn set_property(&mut self, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()> {
@@ -1176,6 +1303,43 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_bot_rechecks_ownership_and_liveness_when_a_script_reuses_a_handle() {
+        use crate::battle::spawning;
+        let mut s = Store::default();
+        s.spawning.teams = spawning::make_teams(8.);
+        let mut strings = crate::store::Strings::default();
+        let bot = spawning::insert(&mut s, 1., false, -1., StrId(0), &mut strings).unwrap();
+        assert_eq!(queued_bot(&s, bot), Ok(1));
+        s.character.get_mut(bot).unwrap().network_dormant = Some(true);
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        let c = s.character.get_mut(bot).unwrap();
+        c.network_dormant = Some(false);
+        c.human = true;
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        let c = s.character.get_mut(bot).unwrap();
+        c.spawn.as_mut().unwrap().timer = f64::INFINITY;
+        assert!(script_member(c, 1.));
+        c.human = false;
+        assert!(!script_member(c, 1.));
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        let c = s.character.get_mut(bot).unwrap();
+        c.spawn.as_mut().unwrap().timer = 0.;
+        c.hero = Some(true);
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        let c = s.character.get_mut(bot).unwrap();
+        c.hero = Some(false);
+        c.unit = Some(s.unit.insert(Default::default()));
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        let c = s.character.get_mut(bot).unwrap();
+        c.unit = None;
+        c.team = 2.;
+        assert_eq!(queued_bot(&s, bot), Err(RuleError::StaleHandle));
+        s.spawning.teams[1].characters.clear();
+        s.spawning.teams[2].characters.push(bot);
+        assert_eq!(queued_bot(&s, bot), Ok(2));
+    }
 
     #[test]
     #[should_panic(expected = "admitted battle rules event capacity exceeded")]

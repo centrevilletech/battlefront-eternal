@@ -18,6 +18,7 @@ use crate::layout::{
     vehicle_flight_state as fs, vehicle_mode as mode, vehicle_root as vr, vehicle_seat_input as si, vehicle_wheel_input as wi,
     status,
 };
+use bfe_pose::rig::hull::follows_seat_pitch;
 use bfe_pose::rig::math;
 use bfe_pose::{Clip, Pose};
 use serde::Deserialize;
@@ -1303,7 +1304,12 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
         let parent_world = r.tree.node(parent).matrix_world;
         let bone_position = r.tree.node(bone).position;
         let (mut yaw_now, mut pitch_now) = (a.yaw, a.pitch);
-        if dt > 0.0 {
+        let sp = &r.seats[s];
+        if s > 0 && follows_seat_pitch(turret, parent, [sp.yaw_factor, sp.pitch_factor],
+            sp.rider.map_or([0.; 2], |seat| seat.pitch_limits), a.owner, a.yaw_limits, a.pitch_limits) {
+            yaw_now = 0.0;
+            pitch_now = pitch;
+        } else if dt > 0.0 {
             let mut v;
             let mut q = Quaternion::default();
             if let Some(target) = target {
@@ -1330,10 +1336,9 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
             yaw_now = clamp(yaw, y0, y1);
             pitch_now = clamp(p, p0, p1);
-            let state = &mut r.aimers[k];
-            state.yaw = yaw_now;
-            state.pitch = pitch_now;
         }
+        r.aimers[k].yaw = yaw_now;
+        r.aimers[k].pitch = pitch_now;
         // Yaw about the node's up, then pitch about its side.
         let mut turn = rest;
         let mut q = Quaternion::default();

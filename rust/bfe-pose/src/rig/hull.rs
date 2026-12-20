@@ -17,6 +17,32 @@ use super::skeleton::{lower, BoneDesc, Skeleton};
 use three::{NodeId, TransformNode, TransformTree};
 use three::{Quaternion, Vector3};
 
+/// Default vertical travel of the camera on a seat without a pitch arc.
+pub const DEFAULT_TURRET_PITCH: [f64; 2] = [-1.5, 1.5];
+
+/// The AT-TE in both games splits the seat's turn across two pivots.
+/// A yaw-only turret drives its direct, fixed gun in elevation. The zero
+/// limits disable *independent* aim, so use the seat's already limited
+/// pitch. Leave the gunner and other children on the yaw pivot level.
+pub fn follows_seat_pitch(
+    turret: Option<NodeId>,
+    parent: NodeId,
+    turn_factors: [f64; 2],
+    seat_pitch: [f64; 2],
+    owner: i32,
+    yaw_limits: [f64; 2],
+    pitch_limits: [f64; 2],
+) -> bool {
+    turret == Some(parent)
+        && turn_factors == [1.0, 0.0]
+        // A free camera is not evidence of a movable gun.
+        && seat_pitch != DEFAULT_TURRET_PITCH
+        && seat_pitch[0] < seat_pitch[1]
+        && owner < 0
+        && yaw_limits == [0.0; 2]
+        && pitch_limits == [0.0; 2]
+}
+
 /// A barrel of an aimer (BarrelNodeName, its FirePointName, BarrelLength
 /// and BarrelRecoil, as `num()` reads them).
 #[derive(Clone, Debug, Default)]

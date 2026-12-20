@@ -457,6 +457,31 @@ fn player_held(c: &crate::gen::Character) -> bool {
 }
 
 impl Waves {
+    pub(crate) fn can_spawn_scripted(
+        &self, s: &Store, team: usize, pick: Option<crate::battle::rules::events::ScriptClass>,
+    ) -> bool {
+        use crate::battle::rules::events::ScriptClass;
+        let roster = &s.spawning.teams[team];
+        let alive = population(s, team);
+        if matches!(team, 1 | 2) && self.live_bot_limit.is_some_and(|limit| alive.bots >= limit.fielded()) {
+            return false;
+        }
+        match pick {
+            // The existing campaign ambush uses its own AI spawn timing.
+            None => true,
+            Some(ScriptClass::Ordinary(i)) => {
+                let Some(class) = roster.classes.get(i).filter(|_| i < CLASS_CAPACITY) else { return false };
+                let max = self.class_limits[team].get(i).map_or(usize::MAX, |limit| limit.maximum);
+                alive.by_class[i] < max && bot_may_take(class.hero, holds_places(self.tick, alive.has_player), alive.by_class[i], max)
+            }
+            // Never preempt a native hero award or duplicate a living scripted hero.
+            Some(ScriptClass::Hero(_)) => matches!(team, 1 | 2) && roster.hero_class.is_none()
+                && !roster.classes.iter().any(|k| k.hero)
+                && !roster.characters.iter().any(|&r| ch(s, r).unit.and_then(|u| s.unit.get(u))
+                    .is_some_and(|u| u.hero && u.alive && !u.combat.dead)),
+        }
+    }
+
     fn class_index(s: &Store, team: usize, class: StrId) -> Option<usize> {
         s.spawning.teams.get(team)?.classes.iter().take(CLASS_CAPACITY).position(|c| c.name == class)
     }
@@ -905,6 +930,45 @@ mod tests {
                 assert_eq!(yard.spawned, Some(expected), "network {network}, left {left}");
             }
         }
+    }
+
+    #[test]
+    fn scripted_bots_observe_the_live_limit_held_class_places_and_native_hero_awards() {
+        use crate::battle::rules::events::ScriptClass;
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let scout = strings.intern_str("scout");
+        let champion = strings.intern_str("champion");
+        s.spawning.teams = make_teams(8.);
+        s.spawning.teams[1].classes.push(SpawnClass { name: scout, target: 2., hero: false });
+        let bot = insert(&mut s, 1., false, -1., scout, &mut strings).unwrap();
+        let mut waves = Waves::new(10., 0.25, true, &Default::default());
+        waves.class_limits[1] = vec![ClassLimit { minimum: 0, maximum: 1, points: 0 }];
+        let ordinary = Some(ScriptClass::Ordinary(0));
+        let hero = Some(ScriptClass::Hero(champion));
+        assert!(!waves.can_spawn_scripted(&s, 1, ordinary), "hold the last spot for a player");
+        assert!(!waves.can_spawn_scripted(&s, 1, Some(ScriptClass::Ordinary(1))));
+        waves.tick = ticks(OPENING_SECONDS);
+        assert!(waves.can_spawn_scripted(&s, 1, ordinary));
+        s.spawning.teams[1].classes[0].hero = true;
+        assert!(!waves.can_spawn_scripted(&s, 1, ordinary));
+        assert!(!waves.can_spawn_scripted(&s, 1, hero));
+        s.spawning.teams[1].classes[0].hero = false;
+        s.spawning.teams[1].hero_class = Some(champion);
+        assert!(!waves.can_spawn_scripted(&s, 1, hero));
+        s.spawning.teams[1].hero_class = None;
+        assert!(waves.can_spawn_scripted(&s, 1, hero));
+        let unit = s.unit.insert(crate::gen::Unit { class_name: scout, alive: true, ..Default::default() });
+        s.character.get_mut(bot).unwrap().unit = Some(unit);
+        assert!(!waves.can_spawn_scripted(&s, 1, ordinary), "the class is full");
+        waves.class_limits[1][0].maximum = 2;
+        assert!(waves.can_spawn_scripted(&s, 1, ordinary));
+        waves.live_bot_limit = Some(BotLimit { per_team: 1, unit_scale: 1. });
+        for pick in [ordinary, hero, None] {
+            assert!(!waves.can_spawn_scripted(&s, 1, pick));
+        }
+        waves.live_bot_limit = None;
+        s.unit.get_mut(unit).unwrap().hero = true;
+        assert!(!waves.can_spawn_scripted(&s, 1, hero), "only one live hero per team");
     }
 
     #[test]

@@ -101,6 +101,36 @@ fn run_mission(root: &Path, spec: &str, ticks: usize, seed: u32) {
         "cost2 {spec} ticks {ticks} mean {mean:.3} p95 {p95:.3} p99 {p99:.3} max {max:.3} ms; allocations per tick {:.1}",
         steady_allocations as f64 / (ticks.saturating_sub(60).max(1)) as f64
     );
+    // Emit script evidence outside the timed and allocation-counted loop.
+    if std::env::var_os("BFE_DIGEST_SCRIPTS").is_some() {
+        context.owned(|world| {
+            let host = world.mission_state().unwrap().0.host();
+            let d = &host.diagnostics;
+            let rocks: Vec<_> = world.space_animated_objects().iter()
+                .filter(|o| o.name.starts_with("__asteroid_")).collect();
+            assert!(rocks.iter().all(|o| o.live_matrix.iter().chain(&o.live_inverse).all(|n| n.is_finite())));
+            let counts = serde_json::json!({
+                "faults": world.battle_faults(),
+                // The per-name maps are capped. Include totals so a full
+                // diagnostics table cannot hide another missing call.
+                "unbound": d.unbound_calls, "unsupported": d.not_implemented_calls,
+                "unbound_total": d.unbound_total, "unsupported_total": d.not_implemented_total,
+                "callbacks_executed": d.callbacks_executed, "unlisted_callback_errors": d.unlisted_callback_errors,
+                "not_available_ops": d.not_available_ops, "faulted": d.faulted,
+                "callback_errors": d.callback_errors, "callbacks_dropped": d.callbacks_dropped,
+                "refused_writes": d.refused_writes, "refused_commands": d.refused_commands,
+                "queue_overflows": d.queue_overflows, "callback_budget_refusals": d.callback_budget_refusals,
+                "missing_objects": d.missing_objects, "ambiguous_objects": d.ambiguous_objects,
+                "objectives": host.objectives.len(), "notes": d.notes,
+                "fills": host.asteroid_fills.len(),
+                "requested": host.asteroid_fills.iter().map(|f| f.count).sum::<usize>(),
+                "placed": rocks.len(),
+                "moving": rocks.iter().filter(|o| o.live_matrix != o.base_matrix).count(),
+                "bodies": rocks.iter().filter(|o| o.bodies[0].is_some()).count(),
+            });
+            println!("scripts2 {spec} {counts}");
+        }).unwrap();
+    }
     runtime.close();
 }
 

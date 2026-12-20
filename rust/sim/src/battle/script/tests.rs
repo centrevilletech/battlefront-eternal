@@ -24,6 +24,7 @@ mod bot_blade;
 mod campaign;
 mod flight_approaches;
 mod flight_sorties;
+mod selection;
 
 const FIXTURE_ARENA_ROSTER: &[u8] = include_bytes!("../../../tests/lua/01_arena_roster.luac");
 const FIXTURE_ARENA_MATCH: &[u8] = include_bytes!("../../../tests/lua/01_arena_match.luac");
@@ -1833,9 +1834,14 @@ fn prepared_world_at(root: PathBuf, mission: FlatMission, seed: u32, bots: u32)
 
 fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32)
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
+    prepared_world_with_heroes(files, mission, seed, bots, false)
+}
+
+fn prepared_world_with_heroes(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32, heroes: bool)
+    -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
+        enhanced:false,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();
@@ -3400,6 +3406,43 @@ fn prepared_space_both_sides_reach_the_target_deterministically() {
         assert_eq!(result, run(winner));
         println!("Space winner={winner} target=180 tick={} mission={:016x} summary={:016x}", result.0, result.1, result.2);
     }
+}
+
+#[test]
+#[ignore = "requires the prepared Space Coruscant Assault add-on in BFE_SWBF2_PREPARED"]
+fn prepared_coruscant_binds_the_fleet_and_leaves_the_neutral_ships_alone() {
+    let mission = FlatMission { map: "spa2c", era: "cw", mode: "ass", entry: "", prepared: true };
+    let (mut w, _, _) = prepared_world(mission, 479, 3);
+    tick_world(&mut w, 0.);
+    let d = &w.mission_view().unwrap().host.diagnostics;
+    assert!(!d.faulted && d.callback_errors == 0 && d.ambiguous_objects == 0 && d.refused_writes == 0, "{d:?}");
+    let names = w.event_rules().unwrap().named_objects();
+    let mut active = Vec::new();
+    for name in ["rep_cap_assultship3", "rep_cap_assultship4", "engine_cis"] {
+        let target = names.find(name).unwrap();
+        let index = w.space_building_by_name(name).unwrap();
+        assert_eq!(*target, ObjectHandle::Prop(crate::units::f3_props::owner_in(&w, index)));
+        let pair = names.iter().filter(|r| r.name.as_deref() == Some(name)).collect::<Vec<_>>();
+        assert_eq!(pair.len(), 2, "both placements must survive");
+        if name == "engine_cis" {
+            assert_eq!(w.mission_system_state(target).unwrap().team, Some(2.));
+            assert!((w.space().unwrap().buildings[index].position[0] + 412.272).abs() < 0.01);
+            continue;
+        }
+        let other = &pair.iter().find(|row| row.object != *target).unwrap().object;
+        assert_eq!(w.mission_system_state(target).unwrap().team, Some(1.));
+        assert_eq!(w.mission_system_state(other).unwrap().team, Some(0.));
+        assert_eq!(w.mission_system_shields(other).unwrap().1, 0.);
+        active.push((target.clone(), index));
+    }
+    let before = w.mission_system_shields(&active[0].0).unwrap();
+    assert!(before.0 > 0.);
+    damage_building(&mut w, active[0].1, before.0 / 20., Some(Attacker::Null));
+    tick_world(&mut w, 1. / 60.);
+    let after = w.mission_system_shields(&active[0].0).unwrap();
+    assert!(after.0 > 0. && after.0 < before.0);
+    assert_eq!(w.mission_system_shields(&active[1].0).unwrap(), after);
+    assert_eq!(w.mission_view().unwrap().host.diagnostics.ambiguous_objects, 0);
 }
 
 #[test]

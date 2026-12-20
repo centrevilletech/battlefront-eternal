@@ -18,21 +18,31 @@ fn distant_ship_parts_use_the_same_pose_once_and_drop_with_the_source() {
     };
     world.far_projection = Some([0.0005, 0.]);
     actors.ship_projection = Some([0.0005, 0.]);
-    for (x, ship) in [(-0.5, true), (0.5, true), (0.5, false)] {
+    for (x, ship, asteroid) in [
+        (-0.5, true, false),
+        (0.5, true, false),
+        // A late asteroid must reach the distant pass without also
+        // admitting the ordinary near-only actor in front of its range.
+        (0.5, false, true),
+        (0.5, false, false),
+    ] {
         record[draw::REC_WORLD + 12] = x;
         record[draw::REC_WORLD + 14] = -900.;
         actors.ship_parts = 0..usize::from(ship);
-        let mut rows = input(&[record]);
+        actors.asteroid_parts = 1..1 + usize::from(asteroid);
+        let distant = ship || asteroid;
+        let count = 1 + usize::from(asteroid);
+        let mut rows = input(&[record, record][..count]);
         rows[..frame::LEN].copy_from_slice(&view.values);
-        actors.pose(&rows, bones.as_flattened(), 0..1);
-        assert_eq!(actors.vertices.len(), usize::from(ship) * 3);
-        if ship {
+        actors.pose(&rows, bones.as_flattened(), 0..count);
+        assert_eq!(actors.vertices.len(), usize::from(distant) * 3);
+        if distant {
             assert!(actors.draws[0].far && !actors.draws[0].near);
         }
         let resident = world.prepare(&device, &queue, &pipe, &mut actors).unwrap();
         let draws = pipe.draw(&device, &queue, resident, &view, &target);
         // A ship adds one geometry draw and one full-screen backdrop.
-        let far_draws = 2 * usize::from(ship);
+        let far_draws = 2 * usize::from(distant);
         assert_eq!(draws, 1 + far_draws);
         let image = read_pixels(&device, &queue, &target.color);
         let at = 4 * (32 * 64 + if x < 0. { 16 } else { 48 });
@@ -46,7 +56,7 @@ fn distant_ship_parts_use_the_same_pose_once_and_drop_with_the_source() {
             far_draws
         );
         let exposed = read_pixels(&device, &queue, &target.color);
-        if ship {
+        if distant {
             assert_eq!(&exposed[at..at + 4], &[255, 0, 0, 255]);
         } else {
             assert!(exposed[at] < 16);

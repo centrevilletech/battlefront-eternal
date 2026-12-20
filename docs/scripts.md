@@ -154,6 +154,34 @@ human-triggered objective pending while bots deploy. A mission can use
 `GetPathPoint` and `SpawnCharacter` to deploy an admitted bot at an authored
 spawn point. The first Kamino objective uses both mechanisms.
 
+Before running the script, the host collects the base map’s spawn paths
+and those from the selected mission layers, in read order. A later layer
+can replace or clear an earlier path, including one spelled with different
+capitalization. A saved path handle stays valid across setup and deployment.
+`SetProperty(post, "SpawnPath", name)` can select a path that no post used
+at startup. These additional paths do not change the default spawn order.
+
+A script can call `SelectCharacterClass(character, index)` before
+`SpawnCharacter` in the same simulation tick. Indices start at zero.
+`GetCharacterClass` reflects the pending choice. The host rechecks the
+bot's team, availability and spawn limits at deployment. A failed selection
+also prevents a following spawn in that tick from using a different class.
+Players, living bots and places reserved for a native hero stay under their
+existing controls.
+
+An XL script can name a hero in `ScriptPostLoad`. When that class is
+absent from the regular roster, it occupies the last script index returned
+by `GetTeamClassCount(team) - 1`. The class needs an available prepared
+body and both heroes and AI heroes enabled. It stays off the player's
+class selection screen. A dead hero keeps its identity for death callbacks
+and the kill feed. The next ordinary wave selects a regular class.
+
+`SetProperty` accepts positive, finite `MaxHealth` and `CurHealth` values
+on a living unit handle. The host limits both to the range 1–65,535 and
+caps current health at the maximum. A script that intends to raise both
+should set the maximum first. The change lasts for that unit life. The
+HUD uses the same maximum in local and network battles.
+
 Polis Massa calls `ForceAIOutOfVehicles(team, true)` before deployment.
 The team's bots skip ground vehicles when choosing a seat and check again
 before boarding. Passing `false` lets them board again. This leaves existing
@@ -179,6 +207,18 @@ The 4,096-command allowance covers simultaneous linked-section updates, kill
 awards and repairs. Diagnostics expose peak commands per tick, count every
 command-budget refusal and retain a warning when the limit is reached.
 A saved userdata retains the original object's generation and life.
+
+A script can lock or unlock a group of identically named doors with
+`SetProperty(name, "IsLocked", value)`. The host checks every handle and
+the command budget first. All panels must have the same class. A query
+for a single object with that name still reports an ambiguous match.
+
+In Space Assault, two copies of a ship section can share a name. If the
+class and model match, the engine uses a unique matching instance label
+on the same team. For an unlabelled armed hull named after its class, a
+faction-owned section takes precedence over a neutral copy. Both objects
+keep their physical bodies and handles. Other duplicate names remain
+ambiguous, including ties between opposing teams, turrets and terminals.
 
 On 2005 maps without terrain, `EntityFlyerTakeOff`, `EntityFlyerLand` and
 `EntityFlyerInitAsLanded` accept a fleet callback's vehicle handle or the

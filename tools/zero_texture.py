@@ -38,6 +38,10 @@ def safe_name(name):
 
 
 def write_png(path, width, height, rgba):
+    path.write_bytes(png_bytes(width, height, rgba))
+
+
+def png_bytes(width, height, rgba):
     def chunk(tag, payload):
         return (
             struct.pack(">I", len(payload))
@@ -59,7 +63,7 @@ def write_png(path, width, height, rgba):
     png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
     png += chunk(b"IDAT", zlib.compress(bytes(raw), 1))
     png += chunk(b"IEND", b"")
-    path.write_bytes(png)
+    return png
 
 
 def _rgb565(c):

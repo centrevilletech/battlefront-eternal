@@ -1448,12 +1448,23 @@ impl ModContext {
         // The files the mod plays with, so a server and a player match on them however each
         // installed it: from an archive or a folder, wrapped or not, under any id.
         record.content_sha256 = None;
-        if mod_dir.join("source").is_dir() {
-            on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking the mod's files", ""));
-            record.content_sha256 =
-                Some(prepare::source_digest(&mod_dir.join("source"), &record.addon_dirs, &record.data_roots)?);
+        let mut checking = |label, done: usize, total: usize| {
+            let mut report = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, label, "");
+            if total != 0 {
+                report.fraction = done as f32 / total as f32;
+                report.detail = format!("{done} of {total} files");
+            }
+            on_progress(&report);
+        };
+        if source_dir.is_dir() {
+            record.content_sha256 = Some(prepare::source_digest_with_progress(
+                &source_dir, &record.addon_dirs, &record.data_roots,
+                |done, total| checking("Checking the mod's files", done, total),
+            )?);
         }
-        let record = prepare::prepared_record(record, &output, generation)?;
+        let record = prepare::prepared_record(record, &output, generation, |done, total| {
+            checking("Checking prepared files", done, total);
+        })?;
         if has_addons {
             on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Linking the game's files", ""));
             prepare::fill_from_library(&output, &base, family, &record.missions)?;

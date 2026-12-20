@@ -29,6 +29,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -62,8 +63,6 @@ CONFIGURATION_LIMIT = 512
 MISSION_BATCH = 8
 RUN_TIMEOUT_SECONDS = 1800
 PROBLEM_LIMIT = 40
-# What the step reads of a replay's record.
-READ_CALLS = frozenset({"SetClassProperty", "ReadDataFile"})
 # Calls that only ask the game something: nothing they do is left unread.
 QUERY_PREFIXES = ("Get", "Is", "ScriptCB_Get", "ScriptCB_Is", "uf_is", "uf_get", "print")
 
@@ -165,7 +164,12 @@ def present_files(groups, chosen, physical=()):
     return sorted((set(physical) | {k for k, v in flags.items() if v}) - disabled)
 
 
-def replay(missions, scripts, configurations, work, label):
+def step_progress(fraction):
+    if os.environ.get("BFE_STEP_PROGRESS"):
+        print("@@" + json.dumps({"event": "progress", "progress": round(fraction, 3)}), flush=True)
+
+
+def replay(missions, scripts, configurations, work, label, span=(0., 1.)):
     """The script recorder's runs of each mission for each configuration, a few missions to a run
     so no run's record grows past what it is allowed to print."""
     exe = script_tool()
@@ -200,6 +204,8 @@ def replay(missions, scripts, configurations, work, label):
         if not isinstance(found, list):
             raise ValueError("bfe-script-tool userscripts printed no runs")
         runs.extend(found)
+        done = min(at + MISSION_BATCH, len(missions)) / len(missions)
+        step_progress(span[0] + (span[1] - span[0]) * done)
     return runs
 
 
@@ -211,10 +217,16 @@ def value_text(value):
     return value if isinstance(value, str) else None
 
 
+class Replay(NamedTuple):
+    properties: dict
+    reads: list
+    calls: Counter
+    skin_requests: list
+
+
 def recorded(runs):
-    """The runs read: {(mission, configuration): ({(class, property): value}, [archives read],
-    Counter of the other calls that change the game)} of those that ran, the keys of those that
-    failed (a run naming a failed one as its "same" too), and the failures' messages."""
+    """Return each successful replay by mission and configuration, the keys of failures
+    (including runs marked as the same as a failed run), and the failures' messages."""
     out, failed, errors = {}, set(), []
     for run in runs:
         key = (run.get("mission"), run.get("configuration"))
@@ -225,7 +237,7 @@ def recorded(runs):
         if "same" in run:
             out[key] = ("same", run["same"])
             continue
-        props, reads, calls = {}, [], Counter()
+        props, reads, calls, skin_requests = {}, [], Counter(), []
         for call in (run.get("manifest") or {}).get("calls") or []:
             name, args = call.get("name"), call.get("args") or []
             # The recorder calls the mission's own PostLoad as a placeholder. Only
@@ -239,6 +251,9 @@ def recorded(runs):
                 value = value_text(args[2])
                 if value is not None and args[0].lower() != "@mission":
                     props[(args[0].lower(), args[1].lower())] = value
+            elif name == "mission:ChangeSkin" and call.get("phase") == "ScriptInit":
+                if len(args) == 1 and isinstance(args[0], str) and args[0]:
+                    skin_requests.append(args[0])
             elif name == "ReadDataFile" and args and isinstance(args[0], str):
                 reads.append(tuple(a for a in args if isinstance(a, str)))
             elif name == "uf_updateClassIndex":
@@ -246,7 +261,7 @@ def recorded(runs):
                 continue
             elif isinstance(name, str) and not name.startswith("mission:") and not name.startswith(QUERY_PREFIXES):
                 calls[(name, json.dumps(args, sort_keys=True))] += 1
-        out[key] = (props, reads, calls)
+        out[key] = Replay(props, reads, calls, skin_requests)
     for key, entry in list(out.items()):
         if entry[0] == "same":
             source = out.get((key[0], entry[1]))
@@ -273,7 +288,7 @@ def replays_of(missions, configs, alone, runs):
         for cid in configs:
             entry = runs.get((mission, cid))
             if entry is not None:
-                found[cid] = {k: v for k, v in entry[0].items() if own[0].get(k) != v}
+                found[cid] = {k: v for k, v in entry.properties.items() if own.properties.get(k) != v}
         per_mission[mission] = found
     return per_mission, skipped
 
@@ -289,7 +304,7 @@ def unread_calls(missions, configs, alone, runs):
         for cid in configs:
             entry = runs.get((mission, cid))
             if entry is not None:
-                names.update(name for name, _ in entry[2] - own[2])
+                names.update(name for name, _ in entry.calls - own.calls)
     return sorted(names)
 
 
@@ -536,11 +551,17 @@ def main():
     keys = [m["key"] for m in missions]
     work = Path(tempfile.mkdtemp(prefix="skins-", dir=PUBLIC))
     try:
-        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone"))
-        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first"))
+        # The combinations are only known after the individual choices have
+        # run. Reserve their own share and leave the final part for the assets.
+        first = 0.5 / (1 + len(configurations) + len(switches))
+        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone",
+                                            (0., first)))
+        stop = first * (1 + len(configurations))
+        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first", (first, stop)))
         errors += more
         for at, (cid, left, present) in enumerate(switches):
-            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}"))
+            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}",
+                                             (stop + first * at, stop + first * (at + 1))))
             runs.update(extra)
             errors += more
         singles_seen, _ = replays_of(keys, ["base"] + [cid for cid, _ in singles], alone, runs)
@@ -568,7 +589,7 @@ def main():
         combos = [(key, present_files(groups, chosen, physical))
                   for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
         if combos:
-            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos"))
+            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos", (0.5, 0.9)))
             runs.update(extra)
             errors += more
     finally:
@@ -586,21 +607,24 @@ def main():
         problems.append(f"the user scripts also call {', '.join(unread)}: not read here, the battle plays without them")
     problems.extend(errors)
 
+    step_progress(0.9)
     prepared = prepared_classes([args.prepared, args.base])
     sources = SkinSources(GAME, out, problems)
-    for mission in missions:
+    for number, mission in enumerate(missions, 1):
         key = mission["key"]
         found = per_mission.get(key, {})
         for cid, properties in found.items():
-            reads = tuple(side_reads(mission, runs[key, cid][1]))
+            reads = tuple(side_reads(mission, runs[key, cid].reads))
             found[cid] = resolve_look(sources, sources.scope(reads), prepared, properties)
+        if number % MISSION_BATCH == 0 or number == len(missions):
+            step_progress(0.9 + 0.09 * number / len(missions))
     written, texture_paths = sources.finish()
     # A choice taking scripts out of a group with flag files counts as any other of the group (it
     # does more than place flag files, so it is never hidden).
     shown = singles + [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
                        if f"{g['id']}={c['id']}" in switched]
     write_rules(out, spec, scripts, groups, scope, per_mission, configs, clusters, prepared, texture_paths,
-                written, shown, problems)
+                written, shown, problems, skin_requests={key: runs[key, "base"].skin_requests for key in per_mission})
     return 0
 
 
@@ -708,9 +732,14 @@ def hidden_of(groups, singles, works):
 
 
 def write_rules(out, spec, scripts, groups, scope, per_mission, configs, clusters, prepared, texture_paths,
-                written, singles, problems):
+                written, singles, problems, *, skin_requests=None):
     status = rule_status(prepared, written, texture_paths)
     entries, sets, missions_out, works = mission_records(per_mission, configs, prepared, status, scope)
+    # The helper has already run with the script's actual load order and option flags.
+    # Match its outer calls at scene load without replaying the helper a second time.
+    for key, requests in (skin_requests or {}).items():
+        if requests:
+            missions_out[key]["skinRequests"] = requests
     hidden, hidden_choices = hidden_of(groups, singles, works)
     stepped = sorted({f"{e[0]}.{e[1]}" for e in entries if e[3] == "unsupported"})
     rules = {

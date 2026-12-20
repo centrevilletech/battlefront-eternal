@@ -172,7 +172,7 @@
     "private_interfaces": 1,
     "unreachable_patterns": 1,
     "unused_imports": 4,
-    "unused_must_use": 4,
+    "unused_must_use": 3,
     "unused_mut": 2,
     "unused_unsafe": 1
   }

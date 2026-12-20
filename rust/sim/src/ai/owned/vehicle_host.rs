@@ -33,6 +33,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AgentHooks<C,M> for Active<'_,S
     }
 }
 impl<C:Changes+?Sized,M:Mounted,H:AgentHooks<C,M>> AgentHost for Frame<'_,'_,C,M,H> {
+    fn flyer_paths(&self) -> &crate::ai::nav::swbf2::flyer::FlyerPaths { &self.rows.w.ai.flyer_paths }
     fn interrupts_tick(&mut self,agent:Obj)->bool {super::frame::Hooks::interrupts_tick(self.hooks,self.rows,self.random,agent,self.combat)}
     fn update_combat_target(&mut self,agent:Obj) {self.hooks.update_target(self.rows,self.random,self.combat,agent);}
     fn aim(&mut self,agent:Obj,stance:f64) {AgentHooks::aim(self.hooks,self.rows,self.random,self.combat,agent,stance);}

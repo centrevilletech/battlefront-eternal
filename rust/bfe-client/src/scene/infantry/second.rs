@@ -201,12 +201,6 @@ impl Scene {
             if let Some(characters) = &mut self.characters {
                 characters.set_chair_riders(&[]);
             }
-            // A ground battlefield's animated props stand where the battle's
-            // group clocks put them at its shown tick (Scene::present does the same).
-            if receiver.space.is_none() {
-                self.static_content
-                    .update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
-            }
             // Energy materials pulse on every map, the ones without terrain too.
             self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {

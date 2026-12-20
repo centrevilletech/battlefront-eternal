@@ -512,11 +512,18 @@ impl Source {
 }
 pub fn wire_store_source_words() -> u32 { WireStoreSetup::WORDS as u32 }
 
+/// The descriptor and the publisher must agree about the actual admitted
+/// suffix, even if a script requested rocks whose model was unavailable.
+pub(super) fn has_asteroids(w: &crate::world::owner::World, source: u32) -> Option<bool> {
+    Some(w.wire.as_deref()?.sources.get(source as usize)?.fields.has_asteroids())
+}
+
 /// A 2005 battle's capture stage, sized for its admitted world fields before
 /// any capture.
-pub(crate) fn wire_store_source_fields_in(w: &mut crate::world::owner::World, source: usize, fields: usize) -> usize {
+pub(crate) fn wire_store_source_fields_in(w: &mut crate::world::owner::World, source: usize, fields: usize, asteroids: usize) -> usize {
     let Some(owner) = w.wire.as_deref_mut() else { return 0 };
     let Some(source) = owner.sources.get_mut(source) else { return 0 };
+    if source.fields.set_asteroids(asteroids, crate::units::f3_props::census_count_in(&w.units)).is_err() { return 0; }
     if fields > source.stage.entries.capacity() / 2 { source.stage = super::stagger::Stagger::with_capacity(fields); }
     1
 }
@@ -596,6 +603,12 @@ struct NativeProps<'a> { w:&'a Read<'a> }
 impl super::store_world::Props for NativeProps<'_> {
     fn building_count(&self) -> usize { crate::units::f3_props::count_in(self.w.units) }
     fn building(&self, index: usize) -> Option<super::store_world::Building> { crate::units::f3_props::wire_building_in(self.w.units,self.w.battle,index) }
+    fn script_prop(&self, index: usize) -> Option<(bool, StrId)> {
+        let space = self.w.space?;
+        let hidden = (*space.script_prop_hidden.get(index)?)?;
+        Some((space.buildings[space.building_slot(index)?].visible, hidden))
+    }
+    fn building_look(&self, index: usize) -> Option<u8> { crate::units::f3_props::wire_building_look_in(self.w.units, self.w.battle, index) }
     fn animation_count(&self) -> usize { crate::battle::f4_live::wire_animation_count_in(self.w.battle) }
     fn animation(&self, index: usize) -> Option<[f64; 7]> { crate::battle::f4_live::wire_animation_in(self.w.battle,index) }
     fn trap_count(&self) -> usize { crate::battle::f4_live::wire_trap_count_in(self.w.battle) }
@@ -689,7 +702,7 @@ impl Source {
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
             source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
-            super::store_world::take_swbf2(tick, store, &w.movement.swbf2, &mut source.stage)?;
+            super::store_world::take_swbf2(tick, store, w.units, &w.movement.swbf2, &mut source.stage)?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.melee.take(tick, w.units, store, w.combat.powers.as_deref(), &w.combat.power_effects, &mut source.stage)?;
             source.thrown.take(tick, w.units, store, &mut source.stage)?;

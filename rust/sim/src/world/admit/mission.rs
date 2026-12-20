@@ -478,6 +478,7 @@ fn roster_limit(
     let counts = super::session::FieldCounts {
         weapons,
         props: buildings.len(),
+        asteroids: crate::wire::world_anim::asteroids::count(battle),
         animations: instances.iter().filter(|v| matches!(v.get("base").and_then(ContentValue::as_str),
             Some("animatedprop" | "door"))).count(),
         traps: buildings.iter().filter(|&&i| instances[i].get("base").and_then(ContentValue::as_str) == Some("trap")).count(),
@@ -688,8 +689,75 @@ fn admit_player_heroes(spawning: &mut crate::gen::Spawning) {
 
 /// Display facts resolved from the mission's load scripts during admission.
 pub struct SceneSetup {
+    pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
+    pub skin_requests: Vec<String>,
     pub factions: [Option<String>; 2],
     pub camera_shots: ContentValue,
+    pub bird_flock: Option<ContentValue>,
+}
+
+/// A type table alone does not ask for a flock. The signed height stays
+/// separate from vehicle limits and is passed only to the scene.
+fn bird_flock(setup: &crate::battle::script::state::BirdSetup) -> Option<ContentValue> {
+    let height = setup.min_height?;
+    let types: Vec<_> = setup.types.iter().flatten().map(|(kind, scale)| {
+        ContentValue::Object(Rc::new(Object::from_written(vec![
+            ("name".into(), ContentValue::str(kind)),
+            ("scale".into(), ContentValue::Number((*scale).into())),
+        ])))
+    }).collect();
+    if types.is_empty() { return None; }
+    Some(ContentValue::Object(Rc::new(Object::from_written(vec![
+        ("minHeight".into(), ContentValue::Number(height.into())),
+        ("types".into(), ContentValue::Array(Rc::new(types))),
+    ]))))
+}
+
+/// GetPathPoint can retain a numeric handle from ScriptInit until a later
+/// SpawnCharacter call. Compose the table once, before any script runs. The
+/// ordinary deployment list contains only paths already used by a post.
+fn script_spawn_paths(map: &Value, entry: &str) -> Vec<(String, Vec<[f64; 4]>)> {
+    let mut sources = vec![map];
+    if let Some(layers) = map["layers"].as_object() {
+        let mut active: Vec<&str> = Vec::new();
+        for read in map["missions"][entry]["layers"].as_array().into_iter().flatten() {
+            let Some(wanted) = read.as_str() else { continue };
+            let Some(key) = bfe_content::map::resolve_layer_name(
+                wanted,
+                layers.iter().map(|(k, v)| (k.as_str(), v["name"].as_str(), v["hash"].as_str())),
+                map["layerIndex"].as_object().into_iter().flatten()
+                    .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))),
+            ) else { continue };
+            if !active.iter().any(|s| s.eq_ignore_ascii_case(key)) {
+                active.push(key);
+                sources.push(&layers[key]);
+            }
+        }
+    }
+    let mut selected = BTreeMap::new();
+    for source in sources {
+        // A later layer replaces all earlier spellings, even with an empty
+        // path. Preserve ambiguous spellings within a single layer.
+        let mut layer = BTreeMap::<_, Vec<_>>::new();
+        for (name, rows) in source["spawns"].as_object().into_iter().flatten() {
+            layer.entry(name.to_ascii_lowercase()).or_default().push(rows);
+        }
+        selected.append(&mut layer);
+    }
+    let mut paths = Vec::with_capacity(selected.len());
+    for (name, entries) in selected {
+        for entry in entries {
+            let Some(rows) = entry.as_array().filter(|r| !r.is_empty()) else { continue };
+            let points: Option<Vec<_>> = rows.iter().map(|p| {
+                let yaw = p.get(3).map_or(Some(0.), Value::as_f64)?;
+                Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?, yaw])
+            }).collect();
+            if let Some(points) = points {
+                paths.push((name.clone(), points));
+            }
+        }
+    }
+    paths
 }
 
 fn camera_shots(shots: &[[f64; 7]]) -> ContentValue {
@@ -726,14 +794,18 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
         fresh.goal_handles(),
     )
     .map_err(|e| error(e.to_string()))?;
+    rules.host_mut().spawn_paths = script_spawn_paths(&map, &order[0]);
     rules.run_load().map_err(|e| error(e.to_string()))?;
     let setup = &rules.host().setup;
     if !rules.matches_prepared_load(&order).map_err(|e| error(e.to_string()))? {
         return Err(error("executed mission setup differs from prepared chain"));
     }
     Ok(SceneSetup {
+        asteroid_fills: rules.host().asteroid_fills.clone(),
+        skin_requests: rules.host().skin_requests.clone(),
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
         camera_shots: camera_shots(&setup.camera_shots),
+        bird_flock: bird_flock(&rules.host().birds),
     })
 }
 
@@ -870,21 +942,7 @@ pub(super) fn prepare<T>(
     } else if mode == "xl" {
         rules.host_mut().mode_limits.uber_score_limit = preferences.score_limit;
     }
-    if mode == "c" {
-        if let Some(paths) = map["spawns"].as_object() {
-            let list = &mut rules.host_mut().spawn_paths;
-            for (name, rows) in paths {
-                let Some(rows) = rows.as_array() else { continue };
-                let points: Option<Vec<_>> = rows.iter().map(|point| {
-                    Some([point[0].as_f64()?, point[1].as_f64()?, point[2].as_f64()?, point[3].as_f64()?])
-                }).collect();
-                if let Some(points) = points.filter(|p| !p.is_empty()) {
-                    list.push((name.to_ascii_lowercase(), points));
-                }
-            }
-            list.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-    }
+    rules.host_mut().spawn_paths = script_spawn_paths(&map, &order[0]);
     if let Err(e) = rules.run_load() {
         if rules.setup_failure().is_some() {
             let common = files.read("common/common.json").and_then(|bytes| bfe_content::json::parse_bytes(&bytes).ok());
@@ -934,8 +992,8 @@ pub(super) fn prepare<T>(
     if !network && !preferences.direct_spawn {
         query.push_str("&spawnscreen=1");
     }
-    let mut battle = Battle::load_for_family(
-        &Loader::new(&tracked), selection.family, &selection.map, &query,
+    let mut battle = Battle::load_swbf2(
+        &Loader::new(&tracked), &selection.map, &query, &rules.host().asteroid_fills,
     ).map_err(error)?;
     // The pads' craft for the two teams' factions and roles (a ground map only: space craft fly
     // in the space battlefield).
@@ -993,9 +1051,32 @@ pub(super) fn prepare<T>(
     let composed = battle.world.get("mission").and_then(ContentValue::as_object)
         .ok_or_else(|| error("missing composed mission"))?;
     let mut mission = Object::from_written(composed.entries()
-        .filter(|(key, _)| !matches!(*key, "synthesized" | "standIn"))
+        .filter(|(key, _)| !matches!(*key, "synthesized" | "standIn" | "scriptedClasses"))
         .map(|(key, value)| (key.into(), value.clone())).collect());
     mission.set("teams".into(), teams);
+    // Some missions name their AI heroes in ScriptPostLoad. By that point
+    // the body and weapon factories have been sealed. Reserve cold stock
+    // only for additional soldiers in this mission's loaded side packages.
+    // The declaration itself must still name one of them at deployment.
+    let scripted_classes = (options.heroes && options.bots.fielded && bots > 0 && scale > 0.
+        && battle_rules.ai_heroes && rules.host().selects_classes).then(|| {
+        let mut names = Vec::new();
+        for class in &roster.classes {
+            if class.has_actor && matches!(class.base.as_str(), "soldier" | "walkerdroid")
+                && !setup.teams.values().any(|t| t.classes.iter().any(|c| c.class_name == class.class))
+                && !rules.host().post_rules.heroes.iter().any(|(_, name)| name.eq_ignore_ascii_case(&class.class))
+                && !names.contains(&class.class)
+            {
+                names.push(class.class.clone());
+                if names.len() == crate::battle::spawning::CLASS_CAPACITY { break; }
+            }
+        }
+        names
+    });
+    if let Some(names) = scripted_classes.as_ref().filter(|names| !names.is_empty()) {
+        let values = names.iter().map(|name| ContentValue::str(name)).collect();
+        mission.set("scriptedClasses".into(), ContentValue::Array(Rc::new(values)));
+    }
     // How one team regards another as the script declared it ([team, other, 1 friend / -1 enemy / 0 neutral]).
     if !setup.team_relations.is_empty() {
         let relations = setup.team_relations.iter().map(|&(team, other, value)| {
@@ -1028,7 +1109,21 @@ pub(super) fn prepare<T>(
     mission.set("liveAudio".into(), live_audio_value(setup, &rules.host().match_flags));
     let max_fly_height = mission.get("maxFlyHeight").and_then(ContentValue::as_f64).unwrap_or(200.0);
     let mut display = mission.clone();
+    if !rules.host().asteroid_fills.is_empty() {
+        let bytes = serde_json::to_vec(&rules.host().asteroid_fills).map_err(|e| error(e.to_string()))?;
+        display.set("asteroidFills".into(), bfe_content::json::parse_bytes(&bytes).map_err(|e| error(e.to_string()))?);
+        if let Some(data) = &battle.swbf2 {
+            notes.extend(data.map_admission.asteroid_notes.iter().cloned());
+        }
+    }
+    if !rules.host().skin_requests.is_empty() {
+        let names = rules.host().skin_requests.iter().map(|name| ContentValue::str(name)).collect();
+        display.set("skinRequests".into(), ContentValue::Array(Rc::new(names)));
+    }
     display.set("cameraShots".into(), camera_shots(&setup.camera_shots));
+    if let Some(flock) = bird_flock(&rules.host().birds) {
+        display.set("birdFlock".into(), flock);
+    }
     let resolved = ContentValue::Object(Rc::new(mission));
     battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&resolved));
     if battle.unit != battle.policy.class_name {
@@ -1101,6 +1196,17 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    if let Some(names) = scripted_classes {
+        let classes = names.into_iter().filter_map(|name| {
+            let id = fresh.sim.strings.intern_str(&name);
+            // A model alone cannot spawn. Its clips and factory body must
+            // have been admitted as well, just like an ordinary soldier's.
+            crate::units::f3::class_body_in(&fresh, id).map(|_| (name, id))
+        }).collect();
+        if let Some(script) = fresh.event_rules_mut().and_then(|mode| mode.mission_mut()) {
+            script.host_mut().scripted_heroes = Some(classes);
+        }
+    }
     // Bind the admitted local connection before ScriptPostLoad can look up
     // character zero, even while the player is still choosing a spawn.
     if mode == "c" && !network {
@@ -1365,6 +1471,49 @@ mod tests {
         assert_eq!(team.classes[1].name, envoy);
         assert_eq!((team.unit_count, team.classes[0].target, team.classes[1].target), (0., 0., 0.));
         assert!(spawning.teams[2].classes.is_empty());
+    }
+
+    #[test]
+    fn bird_flock_requires_an_explicit_floor_and_a_populated_type() {
+        let mut setup = crate::battle::script::state::BirdSetup::default();
+        setup.types.push(Some(("bird".into(), 1.)));
+        assert!(bird_flock(&setup).is_none());
+        setup.min_height = Some(-28.);
+        let flock = bird_flock(&setup).unwrap();
+        assert_eq!(flock.get("minHeight").unwrap().as_f64(), Some(-28.));
+        setup.types[0] = None;
+        assert!(bird_flock(&setup).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the prepared 2005 Naboo library"]
+    fn prepared_bird_flock_matches_the_joined_scene_and_stays_out_of_conquest() {
+        use bfe_content::files::DirFiles;
+        let root = std::env::var_os("BFE_SWBF2_PREPARED").unwrap();
+        for mode in ["ctf", "con"] {
+            let files = DirFiles::from_resolved_root(&root, GameFamily::Swbf2);
+            let selection = MissionSelection {
+                family: GameFamily::Swbf2, map: "nab2".into(), era: "gcw".into(), mode: mode.into(), seed: 7,
+            };
+            let options = Options {
+                family: selection.family, map: selection.map.clone(), mode: selection.mode.clone(),
+                side: "all".into(), seed: 7, ..Default::default()
+            };
+            let mut world = World::new();
+            let (_, journal, _) = admit_developer_mission(
+                &mut world, &files, &options, &selection, MissionPreferences::default(),
+            ).unwrap();
+            let display: Value = serde_json::from_str(&journal.resources.mission_json).unwrap();
+            let joined = scene_setup(&files, &selection).unwrap();
+            let joined_json = bfe_content::js::json_stringify(joined.bird_flock.as_ref());
+            if mode == "ctf" {
+                assert_eq!(display["birdFlock"]["minHeight"].as_f64(), Some(-28.));
+                assert_eq!(display["birdFlock"]["types"][0]["name"], "bird");
+                assert_eq!(display["birdFlock"], serde_json::from_str::<Value>(&joined_json).unwrap());
+            } else {
+                assert!(display.get("birdFlock").is_none() && joined.bird_flock.is_none());
+            }
+        }
     }
 
     #[test]
@@ -1760,7 +1909,7 @@ mod tests {
                 Producer {
                     schema: crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA,
                     count: bodies,
-                    largest: 11,
+                    largest: crate::movement::soldier::swbf2::body::MAX_DISPLAY_BYTES,
                 },
                 Producer {
                     schema: 7,

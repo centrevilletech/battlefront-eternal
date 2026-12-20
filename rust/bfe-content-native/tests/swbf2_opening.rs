@@ -1584,7 +1584,19 @@ fn verify_opening_target(root: &Path, exp: &TargetExpectations) -> RunSummary {
 
     let battle_placed = placed::admit(&battle)
         .unwrap_or_else(|e| panic!("placed::admit({}, {}) failed: {e}", exp.map, exp.mission));
-    assert_eq!(battle_placed.parts.len(), map_placed.parts.len());
+    // Battle admission has the map animation banks and delegates the doors
+    // to the animated owner. The inspector includes their rest poses.
+    let rest = placed::admit_bind_poses(&battle).expect("bind pose admission");
+    fn key(part: &placed::Part) -> (usize, usize, &str) {
+        (part.instance, part.source, &part.model)
+    }
+    assert_eq!(rest.deferred, 0);
+    assert!(rest.parts.iter().map(key).eq(map_placed.parts.iter().map(key)));
+    assert_eq!(battle_placed.deferred, exp.expected_doors, "{}: animated doors", exp.map);
+    let static_parts = map_placed.parts.iter()
+        .filter(|p| admitted_map.admission.placed[p.instance].base != "door");
+    assert!(battle_placed.parts.iter().map(key).eq(static_parts.map(key)),
+        "{}: only animated doors should be deferred", exp.map);
 
     // Verify destroyed look lookup on every placed object with a destroyed model.
     let mut destroyed_looks = 0usize;
@@ -1991,8 +2003,10 @@ fn swbf2_opening_targets_admit_and_step_deterministically() {
             mission: "tat2g_eli",
             side: "all",
             expect_terrain: true,
-            world_meshes: 103,
-            collision_tris: 56_392,
+            // Generation 21 split the crashed ship's material batches
+            // without changing the triangle count.
+            world_meshes: 104,
+            collision_tris: 56_952,
             terrain_tris: 8_192,
             command_posts: 7,
             spawn_paths: 7,
@@ -2013,8 +2027,8 @@ fn swbf2_opening_targets_admit_and_step_deterministically() {
             expected_turrets: 0,
             expected_moving_min: 0,
             expected_moving_max: 0,
-            expected_explosions_total: 29,
-            expected_explosions_positive: 23,
+            expected_explosions_total: 30,
+            expected_explosions_positive: 24,
             min_living: 10,
             min_moved_m: 100.0,
         },
@@ -2028,7 +2042,8 @@ fn swbf2_opening_targets_admit_and_step_deterministically() {
             mission: "spa6c_ass",
             side: "rep",
             expect_terrain: false,
-            world_meshes: 60,
+            // Base and objective layers each have two spa1_fx_01 batches.
+            world_meshes: 62,
             collision_tris: 6_792,
             terrain_tris: 0,
             command_posts: 2,

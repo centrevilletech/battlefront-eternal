@@ -38,6 +38,7 @@ pub struct Admission {
     pub record_instances: Vec<Option<usize>>,
     /// A 2005 ground battle's animated props.
     pub ground_anims: Option<crate::world_anim::GroundAnimView>,
+    pub bird_flock: Option<bfe_content_native::placed::birds::Flock>,
     /// A 2005 map's energy materials drawn pulsing: (record, floor, speed) of prop parts and
     /// (static world index, floor, speed) of world meshes, from the optional energy values.
     pub energy_records: Vec<(usize, f64, f64)>,
@@ -371,6 +372,7 @@ pub fn props(
         record_names: vec![],
         record_instances: vec![],
         ground_anims: None,
+        bird_flock: None,
         energy_records: vec![],
         energy_worlds: vec![],
         energy_logged: 0,
@@ -606,6 +608,7 @@ pub fn props_swbf2(
         record_names: vec![],
         record_instances: vec![],
         ground_anims: None,
+        bird_flock: None,
         energy_records: vec![],
         energy_worlds: vec![],
         energy_logged: 0,

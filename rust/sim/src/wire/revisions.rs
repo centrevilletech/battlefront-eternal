@@ -34,6 +34,7 @@
 //! player's own body cannot be skipped. A later change to a
 //! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
+use crate::movement::soldier::swbf2::body::DISPLAY_REVISION;
 
 /// A record kind's number on the wire.
 pub type Kind = u8;
@@ -89,7 +90,7 @@ pub const PLAYER_STATS: Kind = 33;
 /// A human changes unit at the command post they stand in (the Enter/Use key and their deployment screen). The
 /// client writes it.
 pub const POST_CHANGE: Kind = 34;
-/// The clocks of the world animation groups of a 2005 map with terrain (`wire::world_anim`).
+/// World animation clocks and scripted asteroid looks on a 2005 map (`wire::world_anim`).
 pub const WORLD_ANIM: Kind = 35;
 /// A human takes the hero currently offered to them. The client writes it. (Kind 33 is the player statistics',
 /// 35 the world animation clocks'.)
@@ -159,7 +160,7 @@ pub struct Support {
 pub const WRITES: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
     Entry { kind: SOLDIER, revision: 1, required: true },
-    Entry { kind: SOLDIER_DISPLAY, revision: 1, required: false },
+    Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
     Entry { kind: SYSTEM, revision: 1, required: false },
@@ -185,7 +186,7 @@ pub const WRITES: &[Entry] = &[
 pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
     Entry { kind: SOLDIER, revision: 1, required: true },
-    Entry { kind: SOLDIER_DISPLAY, revision: 1, required: false },
+    Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
     Entry { kind: PILOT, revision: 1, required: true },
@@ -205,8 +206,8 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: PLAYER_STATS, revision: super::mission::TALLY_REVISION, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
-    // A battle without terrain writes its world animation clocks here too
-    // (optional: a client that does not know it follows the Space record).
+    // A battle without terrain writes its world animation clocks here too.
+    // Scripted asteroid looks use a separate ID even on maps with no groups.
     Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
@@ -224,7 +225,7 @@ pub fn written(kind: Kind) -> Option<Entry> {
 pub const SUPPORTS: &[Support] = &[
     Support { kind: INPUT, min: 1, max: 1 },
     Support { kind: SOLDIER, min: 1, max: 1 },
-    Support { kind: SOLDIER_DISPLAY, min: 1, max: 1 },
+    Support { kind: SOLDIER_DISPLAY, min: 1, max: DISPLAY_REVISION },
     Support { kind: COMBAT_DISPLAY, min: super::melee::REVISION, max: super::melee::REVISION },
     Support { kind: THROWN, min: super::thrown::REVISION, max: super::thrown::REVISION },
     Support { kind: PILOT, min: 1, max: 1 },
@@ -244,7 +245,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: SPECIALISTS, min: 1, max: 1 },
     Support { kind: PLAYER_STATS, min: super::mission::TALLY_REVISION, max: super::mission::TALLY_REVISION },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
-    Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
+    Support { kind: WORLD_ANIM, min: super::world_anim::CLOCKS_ONLY, max: super::world_anim::REVISION },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
@@ -303,6 +304,22 @@ pub struct Table {
 
 impl Table {
     pub fn of(entries: &[Entry]) -> Self { Self { entries: entries.to_vec() } }
+    /// The signed hello and replay header follow the same admitted source.
+    /// Group clocks alone are optional. Without the compact asteroid image
+    /// the client would keep colliding with destroyed bodies.
+    pub fn for_admitted(world: &crate::world::owner::World, source: u32) -> Option<Self> {
+        let rocks = super::store_source::has_asteroids(world, source)?;
+        Some(Self::for_fields(world.space().is_some(), rocks))
+    }
+    fn for_fields(space: bool, rocks: bool) -> Self {
+        let mut table = Self::of(if space { WRITES_SPACE } else { WRITES });
+        if rocks {
+            for entry in &mut table.entries {
+                if entry.kind == WORLD_ANIM { entry.required = true; }
+            }
+        }
+        table
+    }
     /// Four bytes per kind in ascending kind order (kind, revision u16, flags
     /// with bit 0 required), as base64.
     pub fn text(&self) -> String {
@@ -733,11 +750,11 @@ impl bfe_presentation::network::RecordChecks for Checks {
         let (revision, body) = split_revision(payload)?;
         if revision != self.plan.revision(kind)? { return Err(RECORD); }
         match (kind, revision) {
-            (SOLDIER_DISPLAY, 1) => {
+            (SOLDIER_DISPLAY, 1 | DISPLAY_REVISION) => {
                 if !id.checked_sub(100_000).is_some_and(|slot| (slot as usize) < super::records::SLOT_COUNT) {
                     return Err(RECORD);
                 }
-                crate::movement::soldier::swbf2::body::read_display(body).map(drop)
+                crate::movement::soldier::swbf2::body::read_display_revision(revision, body).map(drop)
             }
             // A hero's display and thrown saber, keyed like his soldier's display;
             // their readers take the whole payload, revision first.
@@ -778,6 +795,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 if u32::from(tallies.field) != id { return Err(RECORD); }
                 Ok(())
             }
+            (WORLD_ANIM, super::world_anim::CLOCKS_ONLY) if id == 0 => super::world_anim::validate(id, body),
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (BUFFS, super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
             (HERO_OFFER, super::mission::REVISION) => {
@@ -878,14 +896,52 @@ mod tests {
         assert!(written(WORLD_ANIM).is_some_and(|e| !e.required));
     }
 
-    // A battle without terrain writes the world animation record too, so a
-    // client of this build places props from it there as well; it stays
-    // optional, so a client that does not know it skips it.
+    // The ordinary tables allow a reader without clock support to skip it.
     #[test]
     fn both_tables_name_the_world_animation_record_as_optional() {
         for table in [WRITES, WRITES_SPACE] {
             assert!(table.iter().any(|e| e.kind == WORLD_ANIM && !e.required));
         }
+    }
+
+    #[test]
+    fn a_peer_without_world_animation_support_can_only_skip_it_without_asteroids() {
+        let mut missing = supports();
+        missing.kinds.retain(|s| s.kind != WORLD_ANIM);
+        for space in [false, true] {
+            let ordinary = Table::for_fields(space, false);
+            assert_eq!(ordinary, Table::of(if space { WRITES_SPACE } else { WRITES }));
+            assert_eq!(plan(&ordinary, &missing).unwrap().of(WORLD_ANIM), Use::Skip(super::super::world_anim::REVISION));
+            let rocks = Table::for_fields(space, true);
+            let signed = Table::read(&rocks.text()).unwrap();
+            assert_eq!(plan(&signed, &missing), Err(Unreadable {
+                kind: WORLD_ANIM, revision: super::super::world_anim::REVISION, client_older: true,
+            }));
+            assert_eq!(plan(&signed, &supports()), plan(&ordinary, &supports()));
+        }
+    }
+
+    #[test]
+    fn clock_only_readers_cannot_join_an_asteroid_field_or_decode_its_state() {
+        use super::super::world_anim::{CLOCKS_ONLY, REVISION, SCHEMA};
+        use bfe_presentation::network::RecordChecks;
+        let mut old = supports();
+        old.kinds.iter_mut().find(|s| s.kind == WORLD_ANIM).unwrap().max = CLOCKS_ONLY;
+        let field = Table::for_fields(true, true);
+        assert_eq!(plan(&field, &old), Err(Unreadable { kind: WORLD_ANIM, revision: REVISION, client_older: true }));
+        let mut clocks = Table::for_fields(true, false);
+        assert_eq!(plan(&clocks, &old).unwrap().of(WORLD_ANIM), Use::Skip(REVISION));
+        clocks.entries.iter_mut().find(|s| s.kind == WORLD_ANIM).unwrap().revision = CLOCKS_ONLY;
+        let legacy = Checks::new(plan(&clocks, &supports()).unwrap(), Vec::new());
+        let current = Checks::new(plan(&field, &supports()).unwrap(), Vec::new());
+        let mut payload = CLOCKS_ONLY.to_le_bytes().to_vec();
+        payload.push(0);
+        assert_eq!(legacy.field(SCHEMA, 0, &payload), Ok(()));
+        payload.extend([0, 1, 0, 0]); // one intact asteroid, index zero
+        assert!(legacy.field(SCHEMA, 1, &payload).is_err());
+        assert!(current.field(SCHEMA, 1, &payload).is_err());
+        payload[..2].copy_from_slice(&REVISION.to_le_bytes());
+        assert_eq!(current.field(SCHEMA, 1, &payload), Ok(()));
     }
 
     #[test]
@@ -917,9 +973,9 @@ mod tests {
         // A newer client still implementing revision 1 joins this server; one
         // that dropped it is the newer side.
         let newer = Supports::of(&[Support { kind: INPUT, min: 1, max: 2 }, Support { kind: SOLDIER, min: 1, max: 2 },
-            Support { kind: SOLDIER_DISPLAY, min: 2, max: 2 }]);
+            Support { kind: SOLDIER_DISPLAY, min: 3, max: 3 }]);
         let joined = plan(&Table::of(&WRITES[..3]), &newer).unwrap();
-        assert_eq!((joined.of(INPUT), joined.of(SOLDIER_DISPLAY), joined.of(BOARD)), (Use::Revision(1), Use::Skip(1), Use::Unnamed));
+        assert_eq!((joined.of(INPUT), joined.of(SOLDIER_DISPLAY), joined.of(BOARD)), (Use::Revision(1), Use::Skip(DISPLAY_REVISION), Use::Unnamed));
         let dropped = Supports::of(&[Support { kind: INPUT, min: 2, max: 2 }, Support { kind: SOLDIER, min: 2, max: 2 }]);
         assert_eq!(check(&Table::of(WRITES), &dropped), Err(Unreadable { kind: INPUT, revision: 1, client_older: false }));
     }

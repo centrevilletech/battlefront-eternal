@@ -9,9 +9,8 @@ use super::super::bounds::SpaceBounds;
 use super::super::flight::SpaceVehiclePad;
 use super::vec::{add, dist, dot, scale, sub, unit};
 use bfe_content::Value;
+use crate::ai::nav::swbf2::flyer::FlyerPaths;
 
-/// A flyer path's name starts with this tag in the 2005 path chunks.
-const FLYER_PATH_TAG: &str = "type_entitypath ";
 /// A launch path starts no farther than this outside its opening.
 pub const PROVISIONAL_LAUNCH_PATH_REACH: f64 = 450.0;
 /// Waypoints inside and outside an opening, along its outward direction.
@@ -39,38 +38,14 @@ pub struct Exit {
     /// first; `path` is the first): a craft may take any of them.
     pub paths: [(u32, u32); 4],
     pub path_count: u8,
+    /// Identity in the mission’s shared path list, in the same order as `paths`.
+    pub(super) path_ids: [usize; 4],
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Routes {
     pub exits: Vec<Exit>,
     pub nodes: Vec<[f64; 3]>,
-}
-
-fn flyer_paths(world: &Value) -> Vec<Vec<[f64; 3]>> {
-    let mut out = Vec::new();
-    for path in world.get("paths").and_then(Value::as_array).unwrap_or(&[]) {
-        let name = path.get("name").and_then(Value::as_str).unwrap_or("");
-        // Compared as bytes: the tag is ASCII, a name need not be.
-        if !name.as_bytes().get(..FLYER_PATH_TAG.len()).is_some_and(|b| b.eq_ignore_ascii_case(FLYER_PATH_TAG.as_bytes())) {
-            continue;
-        }
-        let nodes: Vec<[f64; 3]> = path
-            .get("nodes")
-            .and_then(Value::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|node| {
-                let p = node.get("position")?.as_array()?;
-                let v: Vec<f64> = p.iter().filter_map(Value::as_f64).collect();
-                (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
-            })
-            .collect();
-        if nodes.len() >= 2 {
-            out.push(nodes);
-        }
-    }
-    out
 }
 
 impl Exit {
@@ -113,6 +88,10 @@ impl Exit {
 impl Routes {
     /// Exits from the authored openings, each with the nearest launch path.
     pub fn build(bounds: &SpaceBounds, pads: &[SpaceVehiclePad], world: &Value) -> Self {
+        Self::from_paths(bounds, pads, &FlyerPaths::read(world))
+    }
+
+    pub(super) fn from_paths(bounds: &SpaceBounds, pads: &[SpaceVehiclePad], paths: &FlyerPaths) -> Self {
         let mut centroids: Vec<(i32, [f64; 3], f64)> = Vec::new();
         for pad in pads.iter().filter(|p| p.team > 0) {
             match centroids.iter_mut().find(|c| c.0 == pad.team) {
@@ -126,7 +105,6 @@ impl Routes {
         for c in &mut centroids {
             c.1 = scale(c.1, 1.0 / c.2);
         }
-        let paths = flyer_paths(world);
         let mut routes = Routes::default();
         for field in bounds.forcefields.iter().filter(|f| f.authored_opening) {
             let m = &field.matrix;
@@ -151,15 +129,17 @@ impl Routes {
                 path: (0, 0),
                 paths: [(0, 0); 4],
                 path_count: 0,
+                path_ids: [0; 4],
             };
-            let mut near: Vec<(f64, &Vec<[f64; 3]>)> = paths
+            let mut near: Vec<_> = paths
                 .iter()
-                .filter(|nodes| dot(sub(nodes[0], field.center), outward) > 0.0)
-                .map(|nodes| (dist(nodes[0], outside), nodes))
-                .filter(|(d, _)| *d <= PROVISIONAL_LAUNCH_PATH_REACH)
+                .filter(|(_, p)| p.hangar && dot(sub(p.points[0], field.center), outward) > 0.0)
+                .map(|(id, p)| (dist(p.points[0], outside), id, &p.points))
+                .filter(|(d, _, _)| *d <= PROVISIONAL_LAUNCH_PATH_REACH)
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, nodes) in near.into_iter().take(4) {
+            for (_, id, nodes) in near.into_iter().take(4) {
+                exit.path_ids[usize::from(exit.path_count)] = id;
                 let start = routes.nodes.len() as u32;
                 routes.nodes.extend_from_slice(nodes);
                 exit.paths[usize::from(exit.path_count)] = (start, routes.nodes.len() as u32);

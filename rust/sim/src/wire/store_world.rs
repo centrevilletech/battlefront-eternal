@@ -66,7 +66,8 @@ impl Units {
 /// sweeps with the bodies that leave: a class change takes another body, so
 /// a match's keyframe would else carry one for every body it ever fielded.
 /// A 2004 battle never calls this.
-pub fn take_swbf2(tick: f64, store: &Store, lives: &crate::movement::Swbf2Lives, stagger: &mut Stagger) -> Result<()> {
+pub(super) fn take_swbf2(tick: f64, store: &Store, units: &crate::units::owner::Units,
+    lives: &crate::movement::Swbf2Lives, stagger: &mut Stagger) -> Result<()> {
     use crate::movement::soldier::swbf2::body;
     let schema = f64::from(body::DISPLAY_SCHEMA);
     for member in &store.units.list {
@@ -74,22 +75,65 @@ pub fn take_swbf2(tick: f64, store: &Store, lives: &crate::movement::Swbf2Lives,
         let Some(unit) = store.unit.get(reference).filter(|u| !u.removed) else { continue };
         let id = 100000. + reference.slot as f64;
         stagger.keep(6., id);
-        let UnitBody::Soldier(soldier) = &unit.soldier else { continue };
-        // Admission gave every 2005 soldier class its numbers: a soldier
-        // without them is an authority fault, never a silently missing field.
-        let (tuning, state) = lives.state(reference.slot, unit.generation, unit.class_name)
-            .ok_or("Battlefront II class tuning prerequisite missing")?;
-        let tick_code = if tick.is_finite() && (0.0..=u32::MAX as f64).contains(&tick) { tick as u32 } else { return Err("invalid canonical world facts") };
-        let (display, length) = body::display(&state, &tuning, tick_code, soldier.aim_yaw);
-        // Every living soldier is offered on every pass, so the stage keeps
-        // him and sweeps the departed; his flags and roll start change at once.
-        let shown = u64::from(display[2]) | u64::from_le_bytes([display[3], display[4], display[5], display[6], 0, 0, 0, 0]) << 8;
-        let mut payload = [0u8; 11];
-        payload[..2].copy_from_slice(&body::REVISION.to_le_bytes());
-        payload[2..2 + length].copy_from_slice(&display[..length]);
-        stagger.offer_display(tick, schema, id, unit.generation, &payload[..2 + length], shown)?;
+        let original = crate::units::module::original_max_health_in(units, reference);
+        let maximum = if original.is_some_and(|value| value != unit.combat.max_health) {
+            Some(super::store_capture::health(unit.combat.max_health)? as u16)
+        } else { None };
+        let pose = match &unit.soldier {
+            UnitBody::Soldier(soldier) => {
+                // Every admitted soldier must have a matching movement life.
+                let (tuning, state) = lives.state(reference.slot, unit.generation, unit.class_name)
+                    .ok_or("Battlefront II class tuning prerequisite missing")?;
+                if !tick.is_finite() || !(0.0..=u32::MAX as f64).contains(&tick) { return Err("invalid canonical world facts"); }
+                body::display(&state, &tuning, tick as u32, soldier.aim_yaw)
+            }
+            // Keep sending an idle record for the rest of a scripted
+            // droideka's life. A keyframe after a lost reset delta must
+            // explicitly clear the old maximum even without a pose.
+            UnitBody::Droideka(_) if original.is_some() => ([0; 9], 3),
+            UnitBody::Droideka(_) => continue,
+        };
+        let (payload, length, shown) = body::display_record(pose, maximum);
+        stagger.offer_display(tick, schema, id, unit.generation, &payload[..length], shown)?;
     }
     Ok(())
+}
+
+#[test]
+fn a_droideka_reset_survives_a_lost_delta_until_the_life_ends() {
+    use crate::gen::{Combat, Unit};
+    use crate::movement::soldier::swbf2::body;
+    use crate::units::module::remember_max_health_in;
+    let mut store = Store::default();
+    let r = store.unit.insert_at(2, 3, Unit {
+        generation: 7., soldier: UnitBody::Droideka(Default::default()),
+        combat: Combat { max_health: 250., ..Default::default() }, ..Default::default()
+    });
+    store.units.list.push(Member::Unit(r));
+    let mut units = crate::units::owner::Units::new();
+    let lives = crate::movement::Swbf2Lives::new();
+    let mut stagger = Stagger::with_capacity(1);
+    let mut snapshot = |tick, store: &Store, units: &crate::units::owner::Units| {
+        stagger.begin();
+        take_swbf2(tick, store, units, &lives, &mut stagger).unwrap();
+        stagger.finish(&[f64::from(body::DISPLAY_SCHEMA)]);
+        stagger.world()
+    };
+    assert!(snapshot(1., &store, &units).is_empty());
+    remember_max_health_in(&mut units, r, 250.);
+    store.unit.get_mut(r).unwrap().combat.max_health = 4000.;
+    let read = |rows: Vec<crate::gen::WireField>| {
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].generation), (100_002., 7.));
+        let (rev, bytes) = super::revisions::split_revision(&rows[0].payload).unwrap();
+        body::read_display_revision(rev, bytes).unwrap().max_health
+    };
+    assert_eq!(read(snapshot(2., &store, &units)), Some(4000));
+    store.unit.get_mut(r).unwrap().combat.max_health = 250.;
+    let _lost = snapshot(3., &store, &units);
+    assert_eq!(read(snapshot(4., &store, &units)), None);
+    store.unit.get_mut(r).unwrap().removed = true;
+    assert!(snapshot(5., &store, &units).is_empty());
 }
 
 /// The buffs a viewer can see, including on joining a battle in progress.
@@ -173,6 +217,11 @@ pub struct Station { pub active_mode: bool, pub active: f64, pub pulse: f64, pub
 pub trait Props {
     fn building_count(&self) -> usize;
     fn building(&self, index: usize) -> Option<Building>;
+    /// Only a plain prop promoted by a space mission has a visibility flag
+    /// and a pre-interned hidden display mode.
+    fn script_prop(&self, _index: usize) -> Option<(bool, crate::store::StrId)> { None }
+    /// The canonical collision look in built, destroyed, unbuilt order.
+    fn building_look(&self, index: usize) -> Option<u8>;
     fn animation_count(&self) -> usize;
     fn animation(&self, index: usize) -> Option<[f64; 7]>;
     fn trap_count(&self) -> usize;
@@ -195,15 +244,27 @@ impl Json {
         presentation::world_payload_into(&self.words[..self.count], strings, out).map_err(|_| "World presentation record too large")
     }
 }
-pub struct WorldFields { payload: Vec<u8> }
-impl Default for WorldFields { fn default() -> Self { Self { payload: Vec::with_capacity(900) } } }
+pub struct WorldFields { payload: Vec<u8>, asteroids: Option<std::ops::Range<usize>> }
+impl Default for WorldFields { fn default() -> Self { Self { payload: Vec::with_capacity(900), asteroids: None } } }
 impl WorldFields {
+    pub(super) fn has_asteroids(&self) -> bool { self.asteroids.is_some() }
+
+    /// The map appends scripted rocks after all other live buildings. Preserve
+    /// these IDs even if the first snapshot already finds some destroyed.
+    pub fn set_asteroids(&mut self, count: usize, buildings: usize) -> Result<()> {
+        let ids = super::world_anim::asteroids::suffix(count, buildings)?;
+        self.asteroids = (!ids.is_empty()).then_some(ids);
+        Ok(())
+    }
+
     /// captureWorldPresentation's JSON record order and held checks. The
     /// native rows include cold affiliation and headings alongside health,
     /// station clocks, grabs, traps and tethers. No prop value is imported.
     pub fn take(&mut self, tick: f64, epoch: f64, store: &Store, strings: &Strings,
         props: &impl Props, names: [crate::store::StrId; 5], stagger: &mut Stagger) -> Result<()> {
-        for index in 0..props.building_count() {
+        let buildings = props.building_count();
+        let ordinary = self.asteroids.as_ref().map_or(buildings, |ids| ids.start);
+        for index in 0..ordinary {
             let Some(building) = props.building(index).filter(|b| !b.turret) else { continue };
             let name = names.get(building.state as usize).copied().ok_or("invalid canonical building state")?;
             let team = jsrt::num_or(building.team, 0.);
@@ -211,15 +272,35 @@ impl WorldFields {
             // numbers to null. The immediate-change identity does the same.
             let key = (building.state, if team == 0. { 0 } else if team.is_finite() { team.to_bits() } else { u64::MAX });
             let id = 200000. + index as f64;
-            if !stagger.needs_native(tick, 7., id, Some(key)) { continue; }
+            let script_prop = props.script_prop(index);
+            if script_prop.is_none() && !stagger.needs_native(tick, 7., id, Some(key)) { continue; }
             let mut json = Json::new(11); json.number(index as f64); json.string(name); json.number(building.health); json.number(team);
+            // Schema 7's nullable mode is otherwise unused on plain props.
+            // Showing one again restores null. Its look still controls collision.
             if let Some(station) = building.station { json.string(names[if station.active_mode { 4 } else { 3 }]); }
+            else if let Some((false, hidden)) = script_prop { json.string(hidden); }
             else { json.null(); }
             json.number(building.station.map_or(0., |s| jsrt::num_or(s.active, 0.)));
             json.number(building.station.map_or(0., |s| jsrt::num_or(s.pulse, 0.)));
             json.number(jsrt::num_or(building.facing, 0.)); json.number(jsrt::num_or(building.yaw, 0.));
             json.boolean(building.station.is_some_and(|s| s.served_health)); json.boolean(building.station.is_some_and(|s| s.served_ammo));
-            json.bytes(strings, &mut self.payload)?; stagger.offer_native(tick, 7., id, epoch, &self.payload, Some(key))?;
+            json.bytes(strings, &mut self.payload)?;
+            if let Some((visible, _)) = script_prop {
+                // PostLoad can already have hidden a prop. Include it on the
+                // first capture and let the delta writer skip identical bytes.
+                stagger.offer_record(tick, 7., id, epoch, &self.payload, u64::from(visible), 1.)?;
+            } else {
+                stagger.offer_native(tick, 7., id, epoch, &self.payload, Some(key))?;
+            }
+        }
+        if let Some(ids) = &self.asteroids {
+            use super::world_anim::{asteroids, SCHEMA};
+            if ids.end != buildings { return Err("scripted asteroid range changed"); }
+            let looks = asteroids::Looks::capture(ids.clone(), |index| props.building_look(index))?;
+            looks.write(&mut self.payload);
+            // Offer the full image each capture. The delta writer compares
+            // exact bytes, so even simultaneous deaths need only one change.
+            stagger.offer_record(tick, f64::from(SCHEMA), f64::from(asteroids::ID), epoch, &self.payload, 0, 1.)?;
         }
         // captureWorldPresentation rounds creature time with toFixed(4), then
         // converts it back to a JSON number. Binary rounding followed by a decimal

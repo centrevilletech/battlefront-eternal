@@ -672,13 +672,18 @@ impl Turrets {
         self.rows.iter().map(|turret| turret.inverses.len()).max().unwrap_or(1)
     }
     pub fn record_budget(&self) -> usize {
-        self.rows.iter().filter(|t| t.shown).map(|t| t.parts.len()).sum()
+        let all: usize = self.rows.iter().filter(|t| t.shown).map(|t| t.parts.len()).sum();
+        all - self.hidden_shadow_budget().0
     }
-    pub fn hidden_shadow_budget(&self) -> usize {
+    /// Enclosed parts are published only in the shadow suffix.
+    pub fn hidden_shadow_budget(&self) -> (usize, usize) {
         self.hidden
             .and_then(|index| self.rows.get(index))
             .filter(|t| t.shown)
-            .map_or(0, |t| t.parts.iter().filter(|p| p.enclosed).count())
+            .map_or((0, 0), |t| {
+                let parts = t.parts.iter().filter(|p| p.enclosed).count();
+                (parts, parts * t.inverses.len())
+            })
     }
     pub fn append(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         self.append_visibility(bridge, records, bones, false)

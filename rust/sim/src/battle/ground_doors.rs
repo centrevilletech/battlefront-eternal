@@ -38,6 +38,19 @@ impl GroundDoors {
         self.doors.len()
     }
 
+    pub(super) fn contains(&self, instance: usize) -> bool {
+        self.doors.iter().any(|d| d.instance == instance)
+    }
+
+    pub(super) fn set_locked(&mut self, instance: usize, locked: bool,
+        collision: &mut crate::collision::CollisionOwner, flags: &mut [u8]) -> bool {
+        let Some(door) = self.doors.iter_mut().find(|d| d.instance == instance) else { return false };
+        door.locked = locked;
+        if locked { door.door_open = false; }
+        door.sync_collision(collision, self.collision_world, flags);
+        true
+    }
+
     /// Each door's state this tick, as the space doors publish theirs.
     pub(crate) fn snapshots(&self) -> impl Iterator<Item = crate::space::SpaceDoorSnapshot> + '_ {
         self.doors.iter().map(SpaceDoor::snapshot)
@@ -101,8 +114,13 @@ pub(crate) fn step_in(world: &mut World, dt: f64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn panels(count: usize) -> Box<GroundDoors> {
+        let doors = (0..count).map(|instance| SpaceDoor { id: instance, instance, ..door(false) }).collect();
+        Box::new(GroundDoors { doors, collision_world: 0, feet: Vec::new() })
+    }
 
     fn door(locked: bool) -> SpaceDoor {
         SpaceDoor {

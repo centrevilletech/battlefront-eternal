@@ -62,6 +62,45 @@ struct ResolvedHierarchy {
     children: Vec<usize>,
 }
 
+/// Validated per-object analytical drift and fixed-axis spin in world
+/// coordinates (`velocity` in m/s, unit `spin_axis` * `angular_speed` in rad/s).
+#[derive(Clone, Copy, Debug)]
+struct AsteroidMotion {
+    object_index: usize,
+    velocity: [f64; 3],
+    spin_axis: [f64; 3],
+    angular_speed: f64,
+}
+
+impl AsteroidMotion {
+    fn from_raw(object_index: usize, raw: [f64; 6]) -> Option<Self> {
+        if !raw.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let clean = |v: f64| if v == 0.0 { 0.0 } else { v };
+        let velocity = [clean(raw[0]), clean(raw[1]), clean(raw[2])];
+        let (wx, wy, wz) = (clean(raw[3]), clean(raw[4]), clean(raw[5]));
+        let max_w = v8math::max(v8math::max(v8math::abs(wx), v8math::abs(wy)), v8math::abs(wz));
+        let (spin_axis, angular_speed) = if max_w == 0.0 {
+            ([0.0; 3], 0.0)
+        } else {
+            let (sx, sy, sz) = (wx / max_w, wy / max_w, wz / max_w);
+            let scaled_len = v8math::sqrt(sx * sx + sy * sy + sz * sz);
+            let angular_speed = max_w * scaled_len;
+            if !angular_speed.is_finite() || !scaled_len.is_finite() || scaled_len == 0.0 {
+                return None;
+            }
+            ([sx / scaled_len, sy / scaled_len, sz / scaled_len], angular_speed)
+        };
+        Some(Self {
+            object_index,
+            velocity,
+            spin_axis,
+            angular_speed,
+        })
+    }
+}
+
 /// Deterministic, zero-allocation-per-tick runtime for 2005 world animations.
 /// Every authored frigate or prop motion is computed as a pure function of the
 /// integer 60 Hz simulation tick so collision and drawing share one clock.
@@ -70,6 +109,8 @@ pub struct SpaceWorldAnims {
     clips: Vec<WorldAnimClip>,
     groups: Vec<ResolvedGroup>,
     hierarchies: Vec<ResolvedHierarchy>,
+    /// Validated per-object analytical asteroid drift and spin motions.
+    asteroid_motions: Vec<AsteroidMotion>,
     pub objects: Vec<AnimatedObject>,
     pub sim_tick: u32,
     /// Pre-allocated scratch flag per object: true when a group with
@@ -184,9 +225,30 @@ pub fn is_animated_name(anims: &WorldAnimations, name: &str) -> bool {
 }
 
 impl SpaceWorldAnims {
+    /// Checks whether a raw `[vx, vy, vz, wx, wy, wz]` asteroid motion array
+    /// has finite components and a finite angular speed.
+    pub fn is_valid_asteroid_motion(raw: [f64; 6]) -> bool {
+        AsteroidMotion::from_raw(0, raw).is_some()
+    }
+
     /// Builds the pre-indexed animation runtime from authored `WorldAnimations`
     /// and the list of placed animated objects with their collision body slots.
     pub fn build(anims: &WorldAnimations, objects: Vec<AnimatedObject>) -> Self {
+        Self::build_with_asteroids(anims, objects, &[])
+    }
+
+    /// Builds the pre-indexed animation runtime from authored `WorldAnimations`,
+    /// placed animated objects, and per-object analytical asteroid motions
+    /// `(object_index, [vx, vy, vz, wx, wy, wz])`.
+    ///
+    /// Entries with an out-of-range `object_index`, non-finite components, or
+    /// overflowing angular speed are skipped; duplicate indices keep the last
+    /// valid entry.
+    pub fn build_with_asteroids(
+        anims: &WorldAnimations,
+        objects: Vec<AnimatedObject>,
+        motions: &[(usize, [f64; 6])],
+    ) -> Self {
         let mut resolved_groups = Vec::with_capacity(anims.groups.len());
         for group in &anims.groups {
             let mut bindings = Vec::new();
@@ -245,11 +307,25 @@ impl SpaceWorldAnims {
         }
 
         let n = objects.len();
+        let mut asteroid_motions: Vec<AsteroidMotion> = Vec::with_capacity(motions.len().min(n));
+        for &(object_index, raw) in motions {
+            if object_index >= n {
+                continue;
+            }
+            let Some(motion) = AsteroidMotion::from_raw(object_index, raw) else {
+                continue;
+            };
+            match asteroid_motions.binary_search_by_key(&object_index, |m| m.object_index) {
+                Ok(i) => asteroid_motions[i] = motion,
+                Err(i) => asteroid_motions.insert(i, motion),
+            }
+        }
 
         Self {
             clips: anims.clips.clone(),
             groups: resolved_groups,
             hierarchies: resolved_hierarchies,
+            asteroid_motions,
             objects,
             sim_tick: 0,
             hierarchy_disabled: vec![false; n],
@@ -265,6 +341,11 @@ impl SpaceWorldAnims {
 
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
+    }
+
+    /// An object driven by the battle tick, independent of authored group clocks.
+    pub fn has_asteroid_motion(&self, object_index: usize) -> bool {
+        self.asteroid_motions.binary_search_by_key(&object_index, |m| m.object_index).is_ok()
     }
 
     pub fn group_count(&self) -> usize {
@@ -359,7 +440,9 @@ impl SpaceWorldAnims {
         collision: Option<&mut CollisionState>,
     ) {
         self.sim_tick = authority_tick;
-        if self.objects.is_empty() || self.groups.is_empty() {
+        if self.objects.is_empty()
+            || (self.groups.is_empty() && self.asteroid_motions.is_empty())
+        {
             return;
         }
         self.pose_from_clocks(clocks, f64::from(authority_tick.wrapping_sub(1)));
@@ -451,7 +534,9 @@ impl SpaceWorldAnims {
     /// `moving` collision bodies in `collision`. Allocates nothing.
     pub fn step(&mut self, _dt: f64, collision: &mut CollisionState) {
         self.sim_tick = self.sim_tick.saturating_add(1);
-        if self.objects.is_empty() || self.groups.is_empty() {
+        if self.objects.is_empty()
+            || (self.groups.is_empty() && self.asteroid_motions.is_empty())
+        {
             return;
         }
         // Each tick places every object afresh from where it was placed, as a
@@ -468,58 +553,63 @@ impl SpaceWorldAnims {
         self.touched.fill(false);
         self.placed_by.fill(usize::MAX);
 
-        // The game's rule: each frame only the playing groups place their
-        // objects, in the groups' own order, and a paused group places
-        // nothing, so an object stands where the group that placed it last
-        // left it. Placing afresh, the paused groups that ever placed
-        // anything go first, each where it last placed its objects, the
-        // earliest placed first, then the playing ones in their order.
-        self.paused_order.clear();
-        let groups = &self.groups;
-        self.paused_order.extend((0..groups.len()).filter(|&i| groups[i].active && groups[i].paused && groups[i].applied_at != 0));
-        self.paused_order.sort_unstable_by_key(|&i| (groups[i].applied_at, i));
-        for at in 0..self.paused_order.len() {
-            let index = self.paused_order[at];
-            let t = f64::from(self.groups[index].applied_ticks) * SPACE_FIXED_DT;
-            self.apply_group(index, t);
-        }
-        let tick = self.sim_tick;
-        for index in 0..self.groups.len() {
-            let group = &mut self.groups[index];
-            if !group.active || group.paused {
-                continue;
+        if !self.groups.is_empty() {
+            // The game's rule: each frame only the playing groups place their
+            // objects, in the groups' own order, and a paused group places
+            // nothing, so an object stands where the group that placed it last
+            // left it. Placing afresh, the paused groups that ever placed
+            // anything go first, each where it last placed its objects, the
+            // earliest placed first, then the playing ones in their order.
+            self.paused_order.clear();
+            let groups = &self.groups;
+            self.paused_order.extend((0..groups.len()).filter(|&i| groups[i].active && groups[i].paused && groups[i].applied_at != 0));
+            self.paused_order.sort_unstable_by_key(|&i| (groups[i].applied_at, i));
+            for at in 0..self.paused_order.len() {
+                let index = self.paused_order[at];
+                let t = f64::from(self.groups[index].applied_ticks) * SPACE_FIXED_DT;
+                self.apply_group(index, t);
             }
-            group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
-            group.time_s = f64::from(group.elapsed_ticks) * SPACE_FIXED_DT;
-            (group.applied_ticks, group.applied_at) = (group.elapsed_ticks, tick);
-            let t = group.time_s;
-            self.apply_group(index, t);
-        }
-        self.mark_followable();
-        // What this tick placed is what the tick publishes, whatever its
-        // tail (where a mission's calls run) does to the groups after: the
-        // calls show in the next step and its publication together.
-        self.placed.clear();
-        self.placed_record.clear();
-        self.placed_record.resize(self.groups.len(), (0, 0));
-        for at in 0..self.paused_order.len() {
-            let index = self.paused_order[at];
-            let ticks = self.groups[index].applied_ticks;
-            self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 2, ticks));
-            self.placed_record[index] = (2, ticks);
-        }
-        for (index, group) in self.groups.iter().enumerate() {
-            if group.active && !group.paused {
-                self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 1, group.elapsed_ticks));
-                self.placed_record[index] = (1, group.elapsed_ticks);
+            let tick = self.sim_tick;
+            for index in 0..self.groups.len() {
+                let group = &mut self.groups[index];
+                if !group.active || group.paused {
+                    continue;
+                }
+                group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
+                group.time_s = f64::from(group.elapsed_ticks) * SPACE_FIXED_DT;
+                (group.applied_ticks, group.applied_at) = (group.elapsed_ticks, tick);
+                let t = group.time_s;
+                self.apply_group(index, t);
             }
-        }
-        for (record, &followable) in self.placed_record.iter_mut().zip(&self.followable) {
-            if !followable {
-                *record = (0, 0);
+            self.mark_followable();
+            // What this tick placed is what the tick publishes, whatever its
+            // tail (where a mission's calls run) does to the groups after: the
+            // calls show in the next step and its publication together.
+            self.placed.clear();
+            self.placed_record.clear();
+            self.placed_record.resize(self.groups.len(), (0, 0));
+            for at in 0..self.paused_order.len() {
+                let index = self.paused_order[at];
+                let ticks = self.groups[index].applied_ticks;
+                self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 2, ticks));
+                self.placed_record[index] = (2, ticks);
             }
+            for (index, group) in self.groups.iter().enumerate() {
+                if group.active && !group.paused {
+                    self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 1, group.elapsed_ticks));
+                    self.placed_record[index] = (1, group.elapsed_ticks);
+                }
+            }
+            for (record, &followable) in self.placed_record.iter_mut().zip(&self.followable) {
+                if !followable {
+                    *record = (0, 0);
+                }
+            }
+            self.propagate_hierarchies();
         }
-        self.propagate_hierarchies();
+        if !self.asteroid_motions.is_empty() {
+            self.apply_asteroids(f64::from(self.sim_tick) * SPACE_FIXED_DT);
+        }
         self.move_bodies(collision);
     }
 
@@ -573,6 +663,78 @@ impl SpaceWorldAnims {
                 self.touched[child_idx] = true;
             }
         }
+    }
+
+    /// Places every analytically moving asteroid at world time `time_s`
+    /// (seconds): rotates the initial affine linear part around the object's
+    /// own pivot about the fixed world-space spin axis and translates its
+    /// pivot by `velocity * time_s`. Objects already placed by an active or
+    /// paused animation group/hierarchy keep their group pose. Allocates
+    /// nothing.
+    fn apply_asteroids(&mut self, time_s: f64) {
+        if !time_s.is_finite() || time_s <= 0.0 {
+            return;
+        }
+        for i in 0..self.asteroid_motions.len() {
+            let motion = self.asteroid_motions[i];
+            let obj_idx = motion.object_index;
+            if self.touched[obj_idx] {
+                continue;
+            }
+            if motion.angular_speed == 0.0 && motion.velocity == [0.0; 3] {
+                continue;
+            }
+            let obj = &mut self.objects[obj_idx];
+            let base = obj.base_matrix;
+            let px = base[12] + motion.velocity[0] * time_s;
+            let py = base[13] + motion.velocity[1] * time_s;
+            let pz = base[14] + motion.velocity[2] * time_s;
+            if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+                continue;
+            }
+            let mut live = if motion.angular_speed > 0.0 {
+                let angle = motion.angular_speed * time_s;
+                if !angle.is_finite() {
+                    continue;
+                }
+                let axis = Vector3::new(
+                    motion.spin_axis[0],
+                    motion.spin_axis[1],
+                    motion.spin_axis[2],
+                );
+                let mut rot = Matrix4::default();
+                rot.make_rotation_axis(&axis, angle);
+                let mut base_linear = Matrix4 { elements: base };
+                base_linear.elements[12] = 0.0;
+                base_linear.elements[13] = 0.0;
+                base_linear.elements[14] = 0.0;
+                let mut out = Matrix4::default();
+                out.multiply_matrices(&rot, &base_linear);
+                out
+            } else {
+                Matrix4 { elements: base }
+            };
+            live.elements[12] = px;
+            live.elements[13] = py;
+            live.elements[14] = pz;
+            if !live.elements.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let mut inv = live;
+            inv.invert();
+            if !inv.elements.iter().all(|v| v.is_finite()) {
+                inv.elements = [0.0; 16];
+            }
+            obj.live_matrix = live.elements;
+            obj.live_inverse = inv.elements;
+            self.touched[obj_idx] = true;
+        }
+    }
+
+    /// Scripted rocks only. Contacts use the actual pair of poses, including
+    /// any override by a playing or paused group.
+    pub(super) fn asteroids(&self) -> impl ExactSizeIterator<Item = &AnimatedObject> {
+        self.asteroid_motions.iter().map(|m| &self.objects[m.object_index])
     }
 
     /// The groups' names, in their own order (the clocks' group numbers).
@@ -653,6 +815,9 @@ impl SpaceWorldAnims {
             self.apply_group(index, ticks * SPACE_FIXED_DT);
         }
         self.propagate_hierarchies();
+        if !self.asteroid_motions.is_empty() {
+            self.apply_asteroids(since(tick, 0) * SPACE_FIXED_DT);
+        }
     }
 
     /// The clocks of the Space record (`(state, origin)` per group, in the
@@ -1111,5 +1276,542 @@ mod tests {
             let m = runtime.live_matrix_of(name).unwrap();
             assert!(m.iter().all(|v| v.is_finite()), "{name} matrix non-finite: {m:?}");
         }
+    }
+
+    fn placed_at(
+        name: &str,
+        prop_instance: usize,
+        base_matrix: [f64; 16],
+        bodies: [Option<(u32, Bounds)>; 3],
+    ) -> AnimatedObject {
+        let mut inv = Matrix4 { elements: base_matrix };
+        inv.invert();
+        AnimatedObject {
+            name: name.into(),
+            prop_instance,
+            base_matrix,
+            base_inverse: inv.elements,
+            prev_matrix: base_matrix,
+            live_matrix: base_matrix,
+            live_inverse: inv.elements,
+            bodies,
+        }
+    }
+
+    fn cube_world(coll: &mut CollisionOwner) -> (usize, u32) {
+        let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+        let empty_pos = coll.positions(&[]);
+        let empty_tree = coll.tree(empty_pos, &[], &empty_bvh);
+        let world_id = coll.world_new(empty_tree, -1, -1) as usize;
+        let body = cube(coll);
+        coll.state.worlds[world_id].order.push(body);
+        coll.state.worlds[world_id].version += 1;
+        (world_id, body)
+    }
+
+    #[test]
+    fn asteroid_only_drift_spin_and_collision_agree_across_step_and_late_clocks() {
+        // Elongated asteroid (2x along local X, 1x Y, 0.5x Z) placed off-origin
+        // so spin around its own pivot vs world origin and rotation of collision
+        // geometry are both verified.
+        let mut m_rock = Matrix4::default();
+        m_rock.compose(
+            &Vector3::new(5.0, -2.0, 10.0),
+            &Quaternion::default(),
+            &Vector3::new(2.0, 1.0, 0.5),
+        );
+        // Second asteroid with non-trivial initial rotation + non-uniform scale + off-axis spin.
+        let mut q_init = Quaternion::default();
+        q_init.set_from_axis_angle(&Vector3::new(1.0, 0.0, 0.0), std::f64::consts::FRAC_PI_4);
+        let mut m_tumble = Matrix4::default();
+        m_tumble.compose(
+            &Vector3::new(-12.0, 8.0, 3.0),
+            &q_init,
+            &Vector3::new(1.5, 2.5, 0.75),
+        );
+        let m_drift = Matrix4::default().elements;
+        let m_still = Matrix4::default().elements;
+
+        let motions = [
+            // Drifts +10 m/s along X, spins +PI rad/s around world +Y (90 deg in 0.5 s).
+            (0usize, [10.0, 0.0, 0.0, 0.0, std::f64::consts::PI, 0.0]),
+            // Off-axis world spin + 3D drift.
+            (1usize, [-2.0, 1.5, 4.0, 0.6, -0.8, 1.0]),
+            // Pure drift, zero spin.
+            (2usize, [0.0, 3.0, -1.0, 0.0, 0.0, 0.0]),
+            // Stationary [0; 6].
+            (3usize, [0.0; 6]),
+        ];
+
+        let mut server_coll = CollisionOwner::new();
+        let (world_id, rock_body) = cube_world(&mut server_coll);
+        let fixed_before = server_coll.state.fixed_version;
+
+        let empty = WorldAnimations::default();
+        let make_objects = |body: Option<u32>| {
+            vec![
+                placed_at("", 10, m_rock.elements, [body.map(|b| (b, CUBE)), None, None]),
+                placed_at("tumble", 11, m_tumble.elements, [None; 3]),
+                placed_at("drift", 12, m_drift, [None; 3]),
+                placed_at("still", 13, m_still, [None; 3]),
+            ]
+        };
+
+        let mut server = SpaceWorldAnims::build_with_asteroids(&empty, make_objects(Some(rock_body)), &motions);
+        assert!(!server.is_empty());
+        assert_eq!(server.group_count(), 0);
+
+        // Step 30 ticks (0.5 s): rock is at (10, -2, 10), rotated +90 deg about world +Y.
+        // Its 2x local X half-extent (2 m) now points along world -Z; local Z (0.5 m) along world +X.
+        for _ in 0..30 {
+            server.step(SPACE_FIXED_DT, &mut server_coll.state);
+        }
+        assert_eq!(server_coll.state.fixed_version, fixed_before);
+        let (_, rock_30) = server.transform_pair_for_instance(10).unwrap();
+        assert!((rock_30[12] - 10.0).abs() < 1e-9);
+        assert!((rock_30[13] - -2.0).abs() < 1e-9);
+        assert!((rock_30[14] - 10.0).abs() < 1e-9);
+        // Column 0 (local +X, scaled 2) rotated +90 deg about +Y -> (0, 0, -2).
+        assert!(rock_30[0].abs() < 1e-9 && rock_30[1].abs() < 1e-9 && (rock_30[2] + 2.0).abs() < 1e-9);
+
+        let candidates = [0u32];
+        let enabled = [1u8];
+        // Ray at old position (5, *, 10) misses.
+        let ray_old = Ray { ox: 5.0, oy: 10.0, oz: 10.0, dx: 0.0, dy: -1.0, dz: 0.0 };
+        assert_eq!(
+            crate::collision::world_cast_ray_in(&mut server_coll.state, world_id, &ray_old, 30.0, 0.0, &candidates, &enabled).0,
+            crate::collision::MISS
+        );
+        // Ray at (10 + 1.5, *, 10) misses because X half-extent rotated to 0.5 m!
+        let ray_unrotated = Ray { ox: 11.5, oy: 10.0, oz: 10.0, dx: 0.0, dy: -1.0, dz: 0.0 };
+        assert_eq!(
+            crate::collision::world_cast_ray_in(&mut server_coll.state, world_id, &ray_unrotated, 30.0, 0.0, &candidates, &enabled).0,
+            crate::collision::MISS
+        );
+        // Ray at (10, *, 10 - 1.5) hits because the 2 m extent now lies along Z!
+        let ray_rotated = Ray { ox: 10.0, oy: 10.0, oz: 8.5, dx: 0.0, dy: -1.0, dz: 0.0 };
+        let (hit_code, hit) = crate::collision::world_cast_ray_in(
+            &mut server_coll.state, world_id, &ray_rotated, 30.0, 0.0, &candidates, &enabled,
+        );
+        assert_eq!(hit_code, rock_body as i32);
+        assert!((hit.py - -1.0).abs() < 1e-6);
+
+        // Continue stepping to late tick 3600 (60 s).
+        for _ in 30..3600 {
+            server.step(SPACE_FIXED_DT, &mut server_coll.state);
+        }
+        // Stationary asteroid never drifted from exact base_matrix.
+        assert_eq!(server.live_matrix_of("still"), Some(m_still));
+        // Non-uniform scale column norms preserved after 60 s of off-axis spin.
+        let tumble_m = server.live_matrix_of("tumble").unwrap();
+        let col_len = |m: &[f64; 16], c: usize| {
+            let i = c * 4;
+            v8math::sqrt(m[i] * m[i] + m[i + 1] * m[i + 1] + m[i + 2] * m[i + 2])
+        };
+        assert!((col_len(&tumble_m, 0) - 1.5).abs() < 1e-9);
+        assert!((col_len(&tumble_m, 1) - 2.5).abs() < 1e-9);
+        assert!((col_len(&tumble_m, 2) - 0.75).abs() < 1e-9);
+
+        // Late-joining client with empty group clocks agrees bit-for-bit on poses and collision.
+        let mut client_coll = CollisionOwner::new();
+        let (_, client_body) = cube_world(&mut client_coll);
+        let mut client = SpaceWorldAnims::build_with_asteroids(&empty, make_objects(Some(client_body)), &motions);
+        client.sync_from_applied(&[], 3600, Some(&mut client_coll.state));
+        assert_eq!(client.sim_tick, 3600);
+        for inst in [10, 11, 12, 13] {
+            assert_eq!(
+                client.transform_pair_for_instance(inst),
+                server.transform_pair_for_instance(inst),
+                "instance {inst} transform pair mismatch at tick 3600"
+            );
+        }
+        assert_eq!(
+            client_coll.state.bodies[client_body as usize].matrix,
+            server_coll.state.bodies[rock_body as usize].matrix
+        );
+        assert_eq!(
+            client_coll.state.bodies[client_body as usize].inverse,
+            server_coll.state.bodies[rock_body as usize].inverse
+        );
+        assert_eq!(
+            client_coll.state.bodies[client_body as usize].bounds,
+            server_coll.state.bodies[rock_body as usize].bounds
+        );
+
+        // sync_from_clocks with empty slice also agrees bit-for-bit.
+        let mut client2 = SpaceWorldAnims::build_with_asteroids(&empty, make_objects(None), &motions);
+        client2.sync_from_clocks(&[], 3600, None);
+        for inst in [10, 11, 12, 13] {
+            assert_eq!(client2.transform_pair_for_instance(inst), server.transform_pair_for_instance(inst));
+        }
+
+        // Fractional join clock (3600.5) matches exact half-tick analytical drift.
+        client2.pose_from_clocks(&[], 3600.5);
+        let (_, rock_half) = client2.transform_pair_for_instance(10).unwrap();
+        let expected_x = 5.0 + 10.0 * (3600.5 * SPACE_FIXED_DT);
+        assert!((rock_half[12] - expected_x).abs() < 1e-9);
+
+        // Tick 0 sync clamps prev (wrapping_sub(1) == u32::MAX) to base_matrix.
+        client2.sync_from_applied(&[], 0, None);
+        let (prev0, now0) = client2.transform_pair_for_instance(10).unwrap();
+        assert_eq!(prev0, m_rock.elements);
+        assert_eq!(now0, m_rock.elements);
+    }
+
+    #[test]
+    fn combined_group_and_asteroid_motion_agree_between_server_and_late_client() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup, WorldAnimHierarchy};
+        let clip = |name: &str, to: [f64; 3]| WorldAnimClip {
+            name: name.into(),
+            duration: 1.0,
+            looping: false,
+            local_translation: false,
+            positions: vec![key3(0.0, [0.0; 3]), key3(1.0, to)],
+            rotations: vec![key3(0.0, [0.0; 3])],
+        };
+        let group = |name: &str, clip: &str, disable_hierarchies: bool| WorldAnimGroup {
+            name: name.into(),
+            default_on: false,
+            stop_when_controlled: false,
+            disable_hierarchies,
+            bindings: vec![WorldAnimBinding { clip: clip.into(), object: "arm".into() }],
+        };
+        let anims = WorldAnimations {
+            clips: vec![clip("slide", [10.0, 0.0, 0.0]), clip("lift", [0.0, 5.0, 0.0])],
+            groups: vec![group("carry", "slide", false), group("swing", "lift", true)],
+            hierarchies: vec![WorldAnimHierarchy { parent: "arm".into(), children: vec!["hook".into()] }],
+        };
+
+        let rock_motion = [4.0, -2.0, 1.0, 0.25, 0.5, -0.75];
+        let mut rock_base = Matrix4::default();
+        rock_base.set_position(20.0, 5.0, -15.0);
+
+        let mut server_coll = CollisionOwner::new();
+        let (arm_b, hook_b, rock_b) = (cube(&mut server_coll), cube(&mut server_coll), cube(&mut server_coll));
+        let bodies = |b: Option<u32>| [b.map(|k| (k, CUBE)), None, None];
+        let mut combined = SpaceWorldAnims::build_with_asteroids(
+            &anims,
+            vec![
+                placed("arm", 0, bodies(Some(arm_b))),
+                placed("hook", 1, bodies(Some(hook_b))),
+                placed_at("", 2, rock_base.elements, bodies(Some(rock_b))),
+            ],
+            &[(2, rock_motion)],
+        );
+        // Standalone group-only and asteroid-only runtimes for exact comparison.
+        let mut group_only_coll = CollisionOwner::new();
+        let mut group_only = crane(Some(cube(&mut group_only_coll)), Some(cube(&mut group_only_coll)));
+        let mut rock_only_coll = CollisionOwner::new();
+        let mut rock_only = SpaceWorldAnims::build_with_asteroids(
+            &WorldAnimations::default(),
+            vec![placed_at("", 2, rock_base.elements, bodies(Some(cube(&mut rock_only_coll))))],
+            &[(0, rock_motion)],
+        );
+
+        assert_eq!(combined.group_count(), 2, "asteroids must not create synthetic groups");
+
+        combined.script_play("carry");
+        group_only.script_play("carry");
+        for _ in 0..60 {
+            combined.step(SPACE_FIXED_DT, &mut server_coll.state);
+            group_only.step(SPACE_FIXED_DT, &mut group_only_coll.state);
+            rock_only.step(SPACE_FIXED_DT, &mut rock_only_coll.state);
+        }
+        combined.script_pause("carry");
+        combined.script_play("swing");
+        group_only.script_pause("carry");
+        group_only.script_play("swing");
+        for _ in 60..150 {
+            combined.step(SPACE_FIXED_DT, &mut server_coll.state);
+            group_only.step(SPACE_FIXED_DT, &mut group_only_coll.state);
+            rock_only.step(SPACE_FIXED_DT, &mut rock_only_coll.state);
+        }
+
+        // Combined runtime matches group-only on group/hierarchy objects and asteroid-only on the rock.
+        assert_eq!(combined.transform_pair_for_instance(0), group_only.transform_pair_for_instance(0));
+        assert_eq!(combined.transform_pair_for_instance(1), group_only.transform_pair_for_instance(1));
+        assert_eq!(combined.transform_pair_for_instance(2), rock_only.transform_pair_for_instance(2));
+
+        let mut clocks = Vec::new();
+        combined.applied_clocks(150, &mut clocks);
+        assert_eq!(clocks.len(), 2, "only authored groups appear in applied_clocks");
+
+        // Late-joining client agrees bit-for-bit on both groups and asteroids + collision bodies.
+        let mut client_coll = CollisionOwner::new();
+        let (c_arm, c_hook, c_rock) = (cube(&mut client_coll), cube(&mut client_coll), cube(&mut client_coll));
+        let mut client = SpaceWorldAnims::build_with_asteroids(
+            &anims,
+            vec![
+                placed("arm", 0, bodies(Some(c_arm))),
+                placed("hook", 1, bodies(Some(c_hook))),
+                placed_at("", 2, rock_base.elements, bodies(Some(c_rock))),
+            ],
+            &[(2, rock_motion)],
+        );
+        client.sync_from_applied(&clocks, 150, Some(&mut client_coll.state));
+        for inst in 0..3 {
+            assert_eq!(client.transform_pair_for_instance(inst), combined.transform_pair_for_instance(inst));
+        }
+        assert_eq!(client_coll.state.bodies[c_arm as usize].matrix, server_coll.state.bodies[arm_b as usize].matrix);
+        assert_eq!(client_coll.state.bodies[c_hook as usize].matrix, server_coll.state.bodies[hook_b as usize].matrix);
+        assert_eq!(client_coll.state.bodies[c_rock as usize].matrix, server_coll.state.bodies[rock_b as usize].matrix);
+
+        // Object with both a group binding and an asteroid motion: group wins while active,
+        // asteroid applies when the group is off, identically on server and client.
+        let mut overlap_server = SpaceWorldAnims::build_with_asteroids(
+            &anims,
+            vec![placed("arm", 0, [None; 3]), placed("hook", 1, [None; 3])],
+            &[(0, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
+        );
+        let mut overlap_client = overlap_server.clone();
+        let mut overlap_coll = CollisionOwner::new();
+        for _ in 0..30 {
+            overlap_server.step(SPACE_FIXED_DT, &mut overlap_coll.state);
+        }
+        overlap_server.applied_clocks(30, &mut clocks);
+        assert!(clocks.is_empty());
+        overlap_client.sync_from_applied(&clocks, 30, None);
+        assert_eq!(overlap_client.live_matrix_of("arm"), overlap_server.live_matrix_of("arm"));
+        assert!((overlap_server.live_matrix_of("arm").unwrap()[12] - 2.5).abs() < 1e-9);
+
+        overlap_server.script_play("carry");
+        for _ in 30..90 {
+            overlap_server.step(SPACE_FIXED_DT, &mut overlap_coll.state);
+        }
+        overlap_server.applied_clocks(90, &mut clocks);
+        overlap_client.sync_from_applied(&clocks, 90, None);
+        assert_eq!(overlap_client.live_matrix_of("arm"), overlap_server.live_matrix_of("arm"));
+        assert!((overlap_server.live_matrix_of("arm").unwrap()[12] - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn existing_map_digest_and_matrices_unchanged_without_asteroids() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup};
+        let clip = |name: &str, from: [f64; 3], to: [f64; 3]| WorldAnimClip {
+            name: name.into(),
+            duration: 2.0,
+            looping: false,
+            local_translation: false,
+            positions: vec![key3(0.0, from), key3(2.0, to)],
+            rotations: vec![key3(0.0, [0.0; 3])],
+        };
+        let group = |name: &str, clip: &str, objects: &[&str]| WorldAnimGroup {
+            name: name.into(),
+            default_on: false,
+            stop_when_controlled: false,
+            disable_hierarchies: false,
+            bindings: objects
+                .iter()
+                .map(|o| WorldAnimBinding { clip: clip.into(), object: (*o).into() })
+                .collect(),
+        };
+        let anims = WorldAnimations {
+            clips: vec![clip("extend", [-4.0, 0.0, 0.0], [0.0; 3])],
+            groups: vec![group("open", "extend", &["left", "right"])],
+            hierarchies: vec![],
+        };
+        let objs = || vec![placed("left", 0, [None; 3]), placed("right", 1, [None; 3])];
+        let mut a = SpaceWorldAnims::build(&anims, objs());
+        let mut b = SpaceWorldAnims::build_with_asteroids(&anims, objs(), &[]);
+        let mut coll_a = CollisionOwner::new();
+        let mut coll_b = CollisionOwner::new();
+        a.script_play("open");
+        b.script_play("open");
+        for _ in 0..90 {
+            a.step(SPACE_FIXED_DT, &mut coll_a.state);
+            b.step(SPACE_FIXED_DT, &mut coll_b.state);
+        }
+        let seed = Wide::from_u32(0x1234_5678);
+        assert_eq!(a.mix_digest(seed), b.mix_digest(seed));
+        for name in ["left", "right"] {
+            assert_eq!(a.live_matrix_of(name), b.live_matrix_of(name));
+        }
+    }
+
+    #[test]
+    fn asteroid_motion_validation_and_corner_cases() {
+        assert!(SpaceWorldAnims::is_valid_asteroid_motion([0.0; 6]));
+        assert!(SpaceWorldAnims::is_valid_asteroid_motion([1.0, -2.0, 3.0, 0.5, -0.25, 0.1]));
+        assert!(!SpaceWorldAnims::is_valid_asteroid_motion([f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        assert!(!SpaceWorldAnims::is_valid_asteroid_motion([0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0]));
+        assert!(!SpaceWorldAnims::is_valid_asteroid_motion([0.0, 0.0, 0.0, f64::MAX, f64::MAX, f64::MAX]));
+
+        let empty = WorldAnimations::default();
+        let zero = [0.0; 16];
+        let singular = AnimatedObject {
+            name: "singular".into(),
+            prop_instance: 0,
+            base_matrix: zero,
+            base_inverse: zero,
+            prev_matrix: zero,
+            live_matrix: zero,
+            live_inverse: zero,
+            bodies: [None; 3],
+        };
+        let mut runtime = SpaceWorldAnims::build_with_asteroids(
+            &empty,
+            vec![singular, placed("dup", 1, [None; 3])],
+            &[
+                (99, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),                // out of range
+                (0, [2.0, 0.0, 0.0, 0.0, 1.0, 0.0]),                 // singular base
+                (1, [f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]),            // non-finite
+                (1, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),                 // overridden by later entry
+                (1, [-0.0, 6.0, -0.0, -0.0, -0.0, 0.0]),             // last valid wins
+            ],
+        );
+        let mut coll = CollisionOwner::new();
+        for _ in 0..60 {
+            runtime.step(SPACE_FIXED_DT, &mut coll.state);
+        }
+        assert!(runtime.live_matrix_of("singular").unwrap().iter().all(|v| v.is_finite()));
+        assert!(runtime.objects[0].live_inverse.iter().all(|v| v.is_finite()));
+        let dup_m = runtime.live_matrix_of("dup").unwrap();
+        assert_eq!(dup_m[12], 0.0);
+        assert!((dup_m[13] - 6.0).abs() < 1e-9);
+
+        // Negative, NaN, and infinite ticks clamp cleanly to base_matrix.
+        for bad_tick in [-5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            runtime.pose_from_clocks(&[], bad_tick);
+            assert_eq!(runtime.live_matrix_of("dup"), Some(Matrix4::default().elements));
+        }
+
+        // High sim_tick saturates at u32::MAX without NaN/Inf.
+        runtime.sim_tick = u32::MAX - 2;
+        for _ in 0..6 {
+            runtime.step(SPACE_FIXED_DT, &mut coll.state);
+        }
+        assert_eq!(runtime.sim_tick, u32::MAX);
+        assert!(runtime.live_matrix_of("dup").unwrap().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn build_space_world_anims_admits_asteroid_motion_props_with_and_without_groups() {
+        use bfe_content::{
+            battle::{Battle, FetchLog, RosterReport, Swbf2Battle},
+            files::MemFiles,
+            map::MapAdmission,
+            mission::{Policy, Query},
+            Value,
+        };
+        use std::rc::Rc;
+
+        let mut files = MemFiles::default();
+        files.insert(
+            "maps/ast1/map.json",
+            br#"{"family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},"meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"placedObjects":[],"worldAnimations":{},"missions":{"ast1_con":{"layers":[],"sides":{}}},"layers":{}}"#.to_vec(),
+        );
+        let admission = MapAdmission::load(&files, bfe_family::GameFamily::Swbf2, "ast1", Some("ast1_con"), &[]).unwrap();
+        let empty = || bfe_content::json::parse("{}").unwrap();
+        let props: Value = bfe_content::json::parse(
+            r#"{"instances":[
+                {"name":"static_prop","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,10,20,30,1],"asteroidMotion":[6,0,0,0,0,1.5707963267948966]},
+                {"name":"bad_len","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"asteroidMotion":[1,2,3]},
+                {"name":"bad_type","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"asteroidMotion":[1,2,3,4,5,"x"]}
+            ]}"#,
+        )
+        .unwrap();
+        let battle = Battle {
+            family: bfe_family::GameFamily::Swbf2,
+            map: "ast1".into(),
+            query_text: String::new(),
+            query: Query::parse(""),
+            map_data: empty(),
+            anim_meta: empty(),
+            common: empty(),
+            effects: empty(),
+            world: empty(),
+            policy: Policy { screen: false, side: "imp".into(), class_name: "trooper".into(), team: 1.0, post: None },
+            side: "imp".into(),
+            unit: "trooper".into(),
+            soldier_def: empty(),
+            anim_buf: Rc::from([]),
+            coll_buf: Rc::from([]),
+            coll_index_buf: Rc::from([]),
+            coll_poly_buf: Rc::from([]),
+            ground_buf: Rc::from([]),
+            ground_index_buf: Rc::from([]),
+            side_fx: None,
+            props: Some(props),
+            props_buf: None,
+            props_index_buf: None,
+            props_coll_buf: None,
+            props_coll_index_buf: None,
+            props_coll_poly_buf: None,
+            props_anim_buf: None,
+            vehicle_dir: String::new(),
+            vehicle_def: None,
+            vehicle_bufs: None,
+            sides: Vec::new(),
+            bodies: Vec::new(),
+            walkers: Vec::new(),
+            nav: None,
+            ai_mission: None,
+            class_data: Vec::new(),
+            nav_bin: None,
+            fetched: FetchLog::default(),
+            swbf2: Some(Rc::new(Swbf2Battle {
+                map_admission: Rc::new(admission),
+                common_anim_banks: empty(),
+                common_anim_bin: Rc::from([]),
+                side_anim_banks: Vec::new(),
+                craft_model_floors: Vec::new(),
+                unit_anim_banks: Vec::new(),
+                unit_clip_names: Vec::new(),
+                roster: RosterReport::default(),
+            })),
+        };
+
+        let mut coll = CollisionOwner::new();
+        let body = cube(&mut coll);
+        let (mut anims, by_inst) = super::super::build_space_world_anims(&battle, &[(1, 0, body)], &[(body, CUBE)]);
+        assert_eq!(by_inst, vec![(1, 0)]);
+        assert_eq!(anims.objects.len(), 1);
+        assert_eq!(anims.group_count(), 0);
+        for _ in 0..60 {
+            anims.step(SPACE_FIXED_DT, &mut coll.state);
+        }
+        let (_, live) = anims.transform_pair_for_instance(1).unwrap();
+        assert!((live[12] - 16.0).abs() < 1e-9);
+        assert!((live[13] - 20.0).abs() < 1e-9);
+        assert!((live[14] - 30.0).abs() < 1e-9);
+        // Rotated +90 deg about +Z: col 0 (1,0,0) -> (0,1,0).
+        assert!(live[0].abs() < 1e-9 && (live[1] - 1.0).abs() < 1e-9);
+        assert_eq!(coll.state.bodies[body as usize].matrix, live);
+
+        // Also verify combined admission when the map has an authored animation group alongside asteroids.
+        files.insert(
+            "maps/ast2/map.json",
+            br#"{"family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},"meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"placedObjects":[{"name":"p","class":"prop","position":[0,0,0]}],"worldAnimations":{"clips":{"slide":{"duration":1.0,"positions":[{"time":0,"value":[0,0,0],"type":1},{"time":1,"value":[5,0,0],"type":1}]}},"groups":{"g":{"defaultOn":true,"bindings":[{"clip":"slide","object":"p"}]}}},"missions":{"ast2_con":{"layers":[],"sides":{}}},"layers":{}}"#.to_vec(),
+        );
+        let admission2 = MapAdmission::load(&files, bfe_family::GameFamily::Swbf2, "ast2", Some("ast2_con"), &[]).unwrap();
+        let props2: Value = bfe_content::json::parse(
+            r#"{"instances":[
+                {"name":"p","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"asteroidMotion":[2,0,0,0,0,0]}
+            ]}"#,
+        )
+        .unwrap();
+        let mut battle2 = battle;
+        battle2.map = "ast2".into();
+        battle2.props = Some(props2);
+        battle2.swbf2 = Some(Rc::new(Swbf2Battle {
+            map_admission: Rc::new(admission2),
+            common_anim_banks: empty(),
+            common_anim_bin: Rc::from([]),
+            side_anim_banks: Vec::new(),
+            craft_model_floors: Vec::new(),
+            unit_anim_banks: Vec::new(),
+            unit_clip_names: Vec::new(),
+            roster: RosterReport::default(),
+        }));
+        let (mut combined, by_inst2) = super::super::build_space_world_anims(&battle2, &[], &[]);
+        assert_eq!(by_inst2, vec![(0, 0), (1, 1)]);
+        assert_eq!(combined.group_count(), 1);
+        for _ in 0..60 {
+            combined.step(SPACE_FIXED_DT, &mut coll.state);
+        }
+        assert!((combined.transform_pair_for_instance(0).unwrap().1[12] - 5.0).abs() < 1e-9);
+        assert!((combined.transform_pair_for_instance(1).unwrap().1[12] - 2.0).abs() < 1e-9);
     }
 }
