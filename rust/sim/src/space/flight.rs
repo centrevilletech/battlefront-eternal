@@ -13,7 +13,7 @@ use super::bounds::{SpaceBounds, OUT_OF_BOUNDS_TIME};
 use super::world_anim::{AnimatedObject, SpaceWorldAnims};
 use super::SPACE_FIXED_DT;
 use crate::collision::spheres::{box_apply_matrix4, Bounds};
-use crate::collision::{apply_matrix4, dot, sub, transform_direction, tree_raycast, CollisionOwner, Hit, Ray, MISS};
+use crate::collision::{apply_matrix4, dot, sub, transform_direction, tree_raycast_masked, CollisionOwner, Hit, Ray, MISS};
 use bfe_content::bvh::{build as build_bvh, Positions};
 use bfe_content::install::CollisionKernel;
 use bfe_content::js::to_number;
@@ -1986,11 +1986,11 @@ fn cast_flyer_ray_skipping(
             ox: ray_origin[0], oy: ray_origin[1], oz: ray_origin[2],
             dx: dir[0], dy: dir[1], dz: dir[2],
         };
-        let result = if let [own] = ignore {
-            collision.ray_hit(collision_world as u32, ray, remaining, *own as i32)
-        } else {
-            collision.ray_hit_ignoring(collision_world as u32, ray, remaining, ignore)
-        };
+        // A script-controlled shield is a separate live body. Its triangle
+        // masks still govern flight even when it is outside the static hull.
+        let result = collision.ray_hit_ignoring(
+            collision_world as u32, ray, remaining, ignore, bfe_content::collision::mask::FLYER,
+        );
         let Some((code, h)) = result else {
             break;
         };
@@ -2049,7 +2049,9 @@ fn asteroid_contact(
     };
     let tree = collision.state.bodies[kernel as usize].tree;
     let pad = PROVISIONAL_MIN_SWEEP_PROBE * (distance / travel);
-    let hit = tree_raycast(&collision.state, tree, &ray, 0.0, distance + pad)?;
+    let hit = tree_raycast_masked(
+        &collision.state, tree, &ray, 0.0, distance + pad, bfe_content::collision::mask::FLYER,
+    )?;
     let point = [hit.px, hit.py, hit.pz];
     let prev = apply_matrix4(&rock.prev_matrix, point);
     let live = apply_matrix4(&rock.live_matrix, point);
@@ -2908,6 +2910,12 @@ impl SpaceFighter {
                         // the carried velocity but has no previous body ID.
                         self.velocity = carried;
                         notice.destroyed = self.apply_hull_contact(contact, [0.; 3], profile);
+                        if self.alive {
+                            // The gear stops any free slide. Only this face's
+                            // push can reduce the next impact's closing speed.
+                            let speed = contact.surface_step / SPACE_FIXED_DT;
+                            self.velocity = contact.normal.map(|n| n * speed);
+                        }
                     }
                 }
             }
@@ -3300,12 +3308,18 @@ impl SpaceFighter {
                         self.velocity[2] + (desired[2] - self.velocity[2]) * blend,
                     ];
                     if !self.trick.active() && self.airspeed > 1e-6 {
-                        let proj = vel[0] * fwd[0] + vel[1] * fwd[1] + vel[2] * fwd[2];
-                        if proj > 1e-6 && (proj - self.airspeed).abs() > 1e-6 {
-                            let scale = self.airspeed / proj;
-                            vel[0] *= scale;
-                            vel[1] *= scale;
-                            vel[2] *= scale;
+                        // Restore thrust along the nose only. A hangar wall can remove
+                        // nearly all forward speed on every tick. Scaling the whole
+                        // vector back up would amplify the remaining slide without bound.
+                        // Let the momentum filter recover from backward motion.
+                        // Snapping out of a moving face's push would charge the
+                        // full impact again on every tick of sustained contact.
+                        let forward = dot(vel, fwd);
+                        if forward > 1e-6 {
+                            let adjust = self.airspeed - forward;
+                            for i in 0..3 {
+                                vel[i] += fwd[i] * adjust;
+                            }
                         }
                     }
                     self.velocity = vel;
@@ -4384,6 +4398,37 @@ mod tests {
     }
 
     #[test]
+    fn live_hangar_shields_admit_aircraft_but_still_stop_soldiers_and_rounds() {
+        use bfe_content::collision::mask;
+        let mut rig = KickRig::new("{}", true);
+        let anims = rock_field(&mut rig, [0., 0., 5.25], [0., 0., -10., 0., 0., 0.], 1);
+        let (coll, world, bounds, _) = &mut rig.world;
+        let tree = coll.state.bodies[0].tree as u32;
+        let ray = Ray { ox: 0., oy: 0., oz: 0., dx: 0., dy: 0., dz: 1. };
+        // VehicleCollision CLEAR, UseVCollForFlyers 1. When a script can
+        // toggle the shield it has a body of its own, outside the static mesh.
+        let shield = mask::SOLDIER | mask::BUILDING | mask::TERRAIN | mask::ORDNANCE;
+        for (bits, solid) in [(shield, false), (mask::ALL, true)] {
+            coll.set_tree_masks(tree, &[bits; 12]);
+            for category in [mask::SOLDIER, mask::ORDNANCE] {
+                assert_eq!(coll.ray_hit_masked(*world as u32, ray, 10., -1, category).map(|h| h.0), Some(0));
+            }
+            for ignored in [&[u32::MAX][..], &[u32::MAX, 4][..]] {
+                let hit = cast_flyer_ray_skipping(
+                    [0.; 3], [0., 0., 1.], 10., ignored, bounds, coll, *world,
+                );
+                assert_eq!(hit.is_some(), solid);
+            }
+            // The relative-motion pass must make the same decision.
+            let impact = sweep_hull_displacement(
+                rig.ship.position, rig.ship.quaternion, [0.; 3], &rig.profile, true,
+                -1, bounds, coll, *world, &anims,
+            );
+            assert_eq!(impact.is_some(), solid);
+        }
+    }
+
+    #[test]
     fn drifting_asteroid_hits_a_stationary_flyer_once_and_replays_identically() {
         let mut rig = KickRig::new("{}", true);
         let mut anims = rock_field(&mut rig, [0., 0., 5.25], [0., 0., -30., 0., 0., 0.], 1);
@@ -4418,6 +4463,56 @@ mod tests {
         let mut clear = initial.clone();
         fly(&mut clear, &anims, coll, flags);
         assert_eq!((clear.contacts, clear.position, clear.health), (0, initial.position, initial.health));
+    }
+
+    #[test]
+    fn a_piloted_ship_pushed_back_by_an_asteroid_takes_one_impact() {
+        let mut rig = KickRig::new("{}", true);
+        let pilot = rig.ship.pilot;
+        let mut anims = rock_field(&mut rig, [0., 0., 5.25], [0., 0., -10., 0., 0., 0.], 1);
+        rig.ship.pilot = pilot;
+        rig.profile.min_speed = 4.;
+        rig.profile.mid_speed = 4.;
+        rig.profile.momentum_filter = 8.;
+        rig.ship.airspeed = 4.;
+        rig.ship.velocity = [0., 0., 4.];
+        rig.ship.health = 500.;
+        let (coll, world, bounds, flags) = &mut rig.world;
+        for _ in 0..30 {
+            let notice = rig.ship.step_tick_with_motion(
+                SPACE_FIXED_DT, &rig.profile, &rig.pad, bounds, coll, *world, flags, &anims,
+            );
+            assert!(!notice.destroyed);
+            assert!((rig.ship.health - (500. - 1.5 * 9. * 9.)).abs() < 1e-8);
+            assert!((rig.ship.velocity[2] + 10.).abs() < 1e-8);
+            anims.step(SPACE_FIXED_DT, &mut coll.state);
+        }
+        assert_eq!(rig.ship.contacts, 30);
+    }
+
+    #[test]
+    fn a_parked_ship_only_carries_the_current_push_between_contacts() {
+        let mut rig = KickRig::new("{}", true);
+        let anims = rock_field(&mut rig, [0., 0., 5.25], [0., 0., -2., 0., 0., 0.], 1);
+        rig.ship.state = SpaceFlightState::Landed;
+        // Last tick the hull met a faster face at an angle.
+        rig.ship.velocity = [4., 0., -30.];
+        let health = rig.ship.health;
+        let (coll, world, bounds, flags) = &mut rig.world;
+        rig.ship.step_tick_with_motion(
+            SPACE_FIXED_DT, &rig.profile, &rig.pad, bounds, coll, *world, flags, &anims,
+        );
+        assert_eq!(rig.ship.contacts, 1);
+        assert_eq!(rig.ship.health, health);
+        assert_eq!(rig.ship.velocity[0], 0.);
+        assert!((rig.ship.velocity[2] + 2.).abs() < 1e-8);
+        // The next face closes at 28 - 2 m/s, even though the first
+        // face was faster than either of the following ones.
+        let next = HullContact {
+            normal: [0., 0., -1.], body: 1, fraction: 0., surface_step: 28. * SPACE_FIXED_DT,
+        };
+        assert!(!rig.ship.apply_hull_contact(next, [0.; 3], &rig.profile));
+        assert!((rig.ship.health - (health - 1.5 * 21. * 21.)).abs() < 1e-8);
     }
 
     #[test]
@@ -5607,6 +5702,35 @@ mod tests {
         }
         assert!(ship.right()[1] > 0.5, "RollLock must roll from stick_x");
         assert!(ship.yaw_rate.abs() < 1e-9, "RollLock must suppress yaw");
+    }
+
+    #[test]
+    fn repeated_hangar_contacts_damp_lateral_drift_even_with_no_forward_speed() {
+        let rig = KickRig::new("{}", false);
+        let KickRig { mut ship, mut profile, pad, mut world, .. } = *rig;
+        profile.momentum_filter = 8.;
+        profile.min_speed = 4.;
+        profile.mid_speed = 4.;
+        ship.airspeed = 4.;
+        ship.velocity = [2., -1., 0.];
+        let (coll, id, bounds, flags) = &mut world;
+        let mut slide = 2.;
+        for _ in 0..300 {
+            ship.step_tick(SPACE_FIXED_DT, &profile, &pad, bounds, coll, *id, flags);
+            slide *= 1. - profile.momentum_filter * SPACE_FIXED_DT;
+            assert!((ship.velocity[0] - slide).abs() < 1e-10);
+            assert!((ship.velocity[1] + 0.5 * slide).abs() < 1e-10);
+            assert!((ship.velocity[2] - 4.).abs() < 1e-10);
+            let wall = HullContact {
+                normal: [0., 0., -1.],
+                body: 55,
+                fraction: 0.,
+                surface_step: 0.,
+            };
+            assert!(!ship.apply_hull_contact(wall, [0.; 3], &profile));
+            assert_eq!(ship.velocity[2], 0.);
+        }
+        assert_eq!(ship.contacts, 300);
     }
 
     #[test]

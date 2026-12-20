@@ -18,10 +18,21 @@ pub const MAX_FILLS: usize = 64;
 pub struct Fill {
     pub source: String,
     pub class: String,
+    #[serde(deserialize_with = "read_count")]
     pub count: usize,
     pub offset: Option<f64>,
     pub min: [f64; 3],
     pub max: [f64; 3],
+}
+
+// The authority's display journal stores all numbers as f64. A count may
+// round-trip through the scene loader as 25.0 even when Lua supplied 25.
+fn read_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    let value = f64::deserialize(input)?;
+    if !(0.0..=MAX_ANIMATED_OBJECTS as f64).contains(&value) || value.fract() != 0.0 {
+        return Err(serde::de::Error::custom("invalid asteroid count"));
+    }
+    Ok(value as usize)
 }
 
 impl Fill {

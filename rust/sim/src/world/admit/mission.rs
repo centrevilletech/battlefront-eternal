@@ -713,6 +713,53 @@ fn bird_flock(setup: &crate::battle::script::state::BirdSetup) -> Option<Content
     ]))))
 }
 
+/// GetPathPoint can retain a numeric handle from ScriptInit until a later
+/// SpawnCharacter call. Compose the table once, before any script runs. The
+/// ordinary deployment list contains only paths already used by a post.
+fn script_spawn_paths(map: &Value, entry: &str) -> Vec<(String, Vec<[f64; 4]>)> {
+    let mut sources = vec![map];
+    if let Some(layers) = map["layers"].as_object() {
+        let mut active: Vec<&str> = Vec::new();
+        for read in map["missions"][entry]["layers"].as_array().into_iter().flatten() {
+            let Some(wanted) = read.as_str() else { continue };
+            let Some(key) = bfe_content::map::resolve_layer_name(
+                wanted,
+                layers.iter().map(|(k, v)| (k.as_str(), v["name"].as_str(), v["hash"].as_str())),
+                map["layerIndex"].as_object().into_iter().flatten()
+                    .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))),
+            ) else { continue };
+            if !active.iter().any(|s| s.eq_ignore_ascii_case(key)) {
+                active.push(key);
+                sources.push(&layers[key]);
+            }
+        }
+    }
+    let mut selected = BTreeMap::new();
+    for source in sources {
+        // A later layer replaces all earlier spellings, even with an empty
+        // path. Preserve ambiguous spellings within a single layer.
+        let mut layer = BTreeMap::<_, Vec<_>>::new();
+        for (name, rows) in source["spawns"].as_object().into_iter().flatten() {
+            layer.entry(name.to_ascii_lowercase()).or_default().push(rows);
+        }
+        selected.append(&mut layer);
+    }
+    let mut paths = Vec::with_capacity(selected.len());
+    for (name, entries) in selected {
+        for entry in entries {
+            let Some(rows) = entry.as_array().filter(|r| !r.is_empty()) else { continue };
+            let points: Option<Vec<_>> = rows.iter().map(|p| {
+                let yaw = p.get(3).map_or(Some(0.), Value::as_f64)?;
+                Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?, yaw])
+            }).collect();
+            if let Some(points) = points {
+                paths.push((name.clone(), points));
+            }
+        }
+    }
+    paths
+}
+
 fn camera_shots(shots: &[[f64; 7]]) -> ContentValue {
     let numbers = |values: &[f64]| ContentValue::Array(Rc::new(values.iter().copied().map(ContentValue::Number).collect()));
     let mut cameras = Vec::with_capacity(shots.len());
@@ -747,6 +794,7 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
         fresh.goal_handles(),
     )
     .map_err(|e| error(e.to_string()))?;
+    rules.host_mut().spawn_paths = script_spawn_paths(&map, &order[0]);
     rules.run_load().map_err(|e| error(e.to_string()))?;
     let setup = &rules.host().setup;
     if !rules.matches_prepared_load(&order).map_err(|e| error(e.to_string()))? {
@@ -894,21 +942,7 @@ pub(super) fn prepare<T>(
     } else if mode == "xl" {
         rules.host_mut().mode_limits.uber_score_limit = preferences.score_limit;
     }
-    if mode == "c" {
-        if let Some(paths) = map["spawns"].as_object() {
-            let list = &mut rules.host_mut().spawn_paths;
-            for (name, rows) in paths {
-                let Some(rows) = rows.as_array() else { continue };
-                let points: Option<Vec<_>> = rows.iter().map(|point| {
-                    Some([point[0].as_f64()?, point[1].as_f64()?, point[2].as_f64()?, point[3].as_f64()?])
-                }).collect();
-                if let Some(points) = points.filter(|p| !p.is_empty()) {
-                    list.push((name.to_ascii_lowercase(), points));
-                }
-            }
-            list.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-    }
+    rules.host_mut().spawn_paths = script_spawn_paths(&map, &order[0]);
     if let Err(e) = rules.run_load() {
         if rules.setup_failure().is_some() {
             let common = files.read("common/common.json").and_then(|bytes| bfe_content::json::parse_bytes(&bytes).ok());

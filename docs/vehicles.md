@@ -1294,8 +1294,10 @@ does its `Damage` inside `DamageRadiusInner`, falling to nothing at
 buildings, the scales of their own after those, and `ShieldScale` to a shield.
 The distance is to the centre of the bounding sphere of the thing's model (a
 craft's prepared `sphere`) less half its radius, so a blast at the skin of
-something big does not reach it. Terrain and buildings between the blast and
-that centre shield the thing; craft and soldiers shield nothing. The bombs and
+something big does not reach it. Terrain, buildings and live asteroid meshes
+between the blast and that centre block splash. Craft and soldiers give no
+cover. A rocket hitting a rock explodes just outside the impact face, so the
+same rock shields targets on its far side. The bombs and
 the V-wing's torpedo do 1,000 within 4.5 m, to 30 m; the gunship's missile and
 the droid torpedo 500 to 30 m.
 
@@ -1339,8 +1341,12 @@ PitchFilterDecel while slowing or reversing. Below 0.7 of full stick an axis
 turns at the smaller of TurnRate and PitchRate, blending to its own rate at
 full stick; a long full deflection builds up by the buildup multipliers; above
 MaxSpeed the rates fall to 0.7 at BoostSpeed (0.5 for a command flyer). The velocity follows the nose at
-MomentumFilter while the forward speed stays the airspeed, so a hard turn
-slides a little. A and D roll past 0.3 of the key's travel, eased at
+MomentumFilter. During forward flight thrust keeps the forward speed at
+the airspeed, so a hard turn slides a little. After a hangar wall stops the
+craft, thrust restores only its forward speed. If an asteroid pushes the
+craft backwards, the momentum filter brings it back into forward flight
+gradually. This keeps a sustained push from dealing the initial impact
+damage every tick. A and D roll past 0.3 of the key's travel, eased at
 RollRateFilter, at RollRate; the craft stays rolled when they are let go, and
 its wings level at LevelFilter only after 14 seconds without steering once a
 yaw past 0.3 has started that wait. Roll lock turns the yaw axis into roll. The

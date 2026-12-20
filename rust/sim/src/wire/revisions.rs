@@ -244,7 +244,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: SPECIALISTS, min: 1, max: 1 },
     Support { kind: PLAYER_STATS, min: super::mission::TALLY_REVISION, max: super::mission::TALLY_REVISION },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
-    Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
+    Support { kind: WORLD_ANIM, min: super::world_anim::CLOCKS_ONLY, max: super::world_anim::REVISION },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
@@ -794,6 +794,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 if u32::from(tallies.field) != id { return Err(RECORD); }
                 Ok(())
             }
+            (WORLD_ANIM, super::world_anim::CLOCKS_ONLY) if id == 0 => super::world_anim::validate(id, body),
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (BUFFS, super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
             (HERO_OFFER, super::mission::REVISION) => {
@@ -917,6 +918,29 @@ mod tests {
             }));
             assert_eq!(plan(&signed, &supports()), plan(&ordinary, &supports()));
         }
+    }
+
+    #[test]
+    fn clock_only_readers_cannot_join_an_asteroid_field_or_decode_its_state() {
+        use super::super::world_anim::{CLOCKS_ONLY, REVISION, SCHEMA};
+        use bfe_presentation::network::RecordChecks;
+        let mut old = supports();
+        old.kinds.iter_mut().find(|s| s.kind == WORLD_ANIM).unwrap().max = CLOCKS_ONLY;
+        let field = Table::for_fields(true, true);
+        assert_eq!(plan(&field, &old), Err(Unreadable { kind: WORLD_ANIM, revision: REVISION, client_older: true }));
+        let mut clocks = Table::for_fields(true, false);
+        assert_eq!(plan(&clocks, &old).unwrap().of(WORLD_ANIM), Use::Skip(REVISION));
+        clocks.entries.iter_mut().find(|s| s.kind == WORLD_ANIM).unwrap().revision = CLOCKS_ONLY;
+        let legacy = Checks::new(plan(&clocks, &supports()).unwrap(), Vec::new());
+        let current = Checks::new(plan(&field, &supports()).unwrap(), Vec::new());
+        let mut payload = CLOCKS_ONLY.to_le_bytes().to_vec();
+        payload.push(0);
+        assert_eq!(legacy.field(SCHEMA, 0, &payload), Ok(()));
+        payload.extend([0, 1, 0, 0]); // one intact asteroid, index zero
+        assert!(legacy.field(SCHEMA, 1, &payload).is_err());
+        assert!(current.field(SCHEMA, 1, &payload).is_err());
+        payload[..2].copy_from_slice(&REVISION.to_le_bytes());
+        assert_eq!(current.field(SCHEMA, 1, &payload), Ok(()));
     }
 
     #[test]

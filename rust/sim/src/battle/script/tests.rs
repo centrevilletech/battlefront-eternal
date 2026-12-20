@@ -3403,6 +3403,43 @@ fn prepared_space_both_sides_reach_the_target_deterministically() {
 }
 
 #[test]
+#[ignore = "requires the prepared Space Coruscant Assault add-on in BFE_SWBF2_PREPARED"]
+fn prepared_coruscant_binds_the_fleet_and_leaves_the_neutral_ships_alone() {
+    let mission = FlatMission { map: "spa2c", era: "cw", mode: "ass", entry: "", prepared: true };
+    let (mut w, _, _) = prepared_world(mission, 479, 3);
+    tick_world(&mut w, 0.);
+    let d = &w.mission_view().unwrap().host.diagnostics;
+    assert!(!d.faulted && d.callback_errors == 0 && d.ambiguous_objects == 0 && d.refused_writes == 0, "{d:?}");
+    let names = w.event_rules().unwrap().named_objects();
+    let mut active = Vec::new();
+    for name in ["rep_cap_assultship3", "rep_cap_assultship4", "engine_cis"] {
+        let target = names.find(name).unwrap();
+        let index = w.space_building_by_name(name).unwrap();
+        assert_eq!(*target, ObjectHandle::Prop(crate::units::f3_props::owner_in(&w, index)));
+        let pair = names.iter().filter(|r| r.name.as_deref() == Some(name)).collect::<Vec<_>>();
+        assert_eq!(pair.len(), 2, "both placements must survive");
+        if name == "engine_cis" {
+            assert_eq!(w.mission_system_state(target).unwrap().team, Some(2.));
+            assert!((w.space().unwrap().buildings[index].position[0] + 412.272).abs() < 0.01);
+            continue;
+        }
+        let other = &pair.iter().find(|row| row.object != *target).unwrap().object;
+        assert_eq!(w.mission_system_state(target).unwrap().team, Some(1.));
+        assert_eq!(w.mission_system_state(other).unwrap().team, Some(0.));
+        assert_eq!(w.mission_system_shields(other).unwrap().1, 0.);
+        active.push((target.clone(), index));
+    }
+    let before = w.mission_system_shields(&active[0].0).unwrap();
+    assert!(before.0 > 0.);
+    damage_building(&mut w, active[0].1, before.0 / 20., Some(Attacker::Null));
+    tick_world(&mut w, 1. / 60.);
+    let after = w.mission_system_shields(&active[0].0).unwrap();
+    assert!(after.0 > 0. && after.0 < before.0);
+    assert_eq!(w.mission_system_shields(&active[1].0).unwrap(), after);
+    assert_eq!(w.mission_view().unwrap().host.diagnostics.ambiguous_objects, 0);
+}
+
+#[test]
 #[ignore = "requires prepared 2005 mission content"]
 fn prepared_capital_shield_write_order() {
     use rules::objects::ObjectProperty::{AddShield, CurrentShield, MaxShield};

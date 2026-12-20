@@ -1,8 +1,11 @@
 //! Exercise the authority's actual stagger, retained snapshots and encoder.
 //! A large script field still has only one wire identity beside the building.
 
+use bfe_presentation::network::Session;
 use bfe_sim::{
-    gen::Store,
+    abi::{context::Context, context_step::Publication},
+    gen::{Store, WirePublicationOutput, WireWorldFacts, WorldClockState, WorldTickInput},
+    world::admit::Admitted,
     store::Strings,
     wire::{
         bounds::Capacity,
@@ -21,6 +24,7 @@ static GLOBAL: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
 
 struct Map {
     building_state: u8,
+    script_prop: Option<(bool, bfe_sim::store::StrId)>,
     rocks: [u8; 200],
 }
 
@@ -32,6 +36,10 @@ impl Props for Map {
             facing: 0., yaw: 0., station: None })
     }
     fn building_look(&self, index: usize) -> Option<u8> { self.rocks.get(index - 1).copied() }
+    fn script_prop(&self, index: usize) -> Option<(bool, bfe_sim::store::StrId)> {
+        assert_eq!(index, 0);
+        self.script_prop
+    }
     fn animation_count(&self) -> usize { 0 }
     fn animation(&self, _: usize) -> Option<[f64; 7]> { None }
     fn trap_count(&self) -> usize { 0 }
@@ -39,11 +47,43 @@ impl Props for Map {
 }
 
 #[test]
+fn script_prop_visibility_reaches_the_first_capture_and_restores_null() {
+    let store = Store::default();
+    let mut strings = Strings::new();
+    let names = ["unbuilt", "built", "destroyed", "waiting", "active"].map(|s| strings.intern_str(s));
+    let mut map = Map { building_state: 1, script_prop: None, rocks: [0; 200] };
+    let mut fields = WorldFields::default();
+    fields.set_asteroids(200, map.building_count()).unwrap();
+    let mut stage = Stagger::with_capacity(2);
+    let hidden = strings.intern_str("hidden");
+    // The initial session capture precedes space admission. Even when it
+    // scheduled an ordinary row for later, the first live pass must show it.
+    for (tick, visible) in [(0., None), (1., Some(false)), (2., Some(true)), (3., Some(false))] {
+        map.script_prop = visible.map(|v| (v, hidden));
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+            stage.begin();
+            fields.take(tick, 1., &store, &strings, &map, names, &mut stage).unwrap();
+            stage.finish(&[7., f64::from(world_anim::SCHEMA)]);
+        });
+        assert_eq!(allocations, 0);
+        if let Some(visible) = visible {
+            let field = stage.entries.iter().filter_map(|e| e.field.as_ref()).find(|f| f.schema == 7.).unwrap();
+            let expected: &[u8] = if visible {
+                br#"[0,"built",100,1,null,0,0,0,0,false,false]"#
+            } else {
+                br#"[0,"built",100,1,"hidden",0,0,0,0,false,false]"#
+            };
+            assert_eq!(field.payload, expected);
+        }
+    }
+}
+
+#[test]
 fn two_hundred_asteroids_take_one_field_and_publish_without_allocating() {
     let store = Store::default();
     let mut strings = Strings::new();
     let names = ["unbuilt", "built", "destroyed", "waiting", "active"].map(|s| strings.intern_str(s));
-    let mut map = Map { building_state: 1, rocks: [0; 200] };
+    let mut map = Map { building_state: 1, script_prop: None, rocks: [0; 200] };
     map.rocks[199] = 1; // destroyed before the very first stagger pass
     let mut fields = WorldFields::default();
     assert!(fields.set_asteroids(200, 199).is_err());
@@ -110,28 +150,109 @@ fn two_hundred_asteroids_take_one_field_and_publish_without_allocating() {
     }
 }
 
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED with the stock spa1 GCW Space Assault mission"]
-fn prepared_asteroid_field_reaches_a_joiner_after_an_early_loss() {
-    use bfe_presentation::network::Session;
-    use bfe_sim::{
-        abi::{context::Context, context_step::Publication},
-        gen::{WirePublicationOutput, WireWorldFacts, WorldClockState, WorldTickInput},
-        world::admit::{mission::{MissionPreferences, MissionSelection}, Options},
-    };
+fn stock_assault(map: &str, era: &str, side: &str) -> (Context, Admitted) {
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Options};
     let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
     let family = bfe_family::GameFamily::Swbf2;
     let files = bfe_content::files::DirFiles::from_resolved_root(root, family);
-    let options = Options { family, map: "spa1".into(), mode: "ass".into(), side: "all".into(), ..Default::default() };
+    let options = Options { family, map: map.into(), mode: "ass".into(), side: side.into(), ..Default::default() };
     let selected = MissionSelection { family, map: options.map.clone(), mode: options.mode.clone(),
-        era: "gcw".into(), seed: options.seed };
+        era: era.into(), seed: options.seed };
     let prefs = MissionPreferences { bots_per_team: Some(0), ..Default::default() };
     let authority = Context::new();
     let admitted = authority.world_admit_mission(&files, &options, &selected, prefs).unwrap();
     let handles = admitted.handles;
-    authority.world_step_init(admitted.setup).unwrap();
+    authority.world_step_init(admitted.setup.clone()).unwrap();
     authority.world_host_start(None, Default::default()).unwrap();
     authority.world_host_client(handles.player, handles.edges).unwrap();
+    (authority, admitted)
+}
+
+// With no acknowledgements each shared snapshot is independently decodable
+// by a new peer or a replay viewer.
+fn keyframe(output: &WirePublicationOutput, bytes: &[u8], bounds: &PositionBounds) -> Session {
+    assert!(output.faults.is_empty(), "{:?}", output.faults);
+    let mut receiver = Session::new();
+    receiver.reserve_receive();
+    receiver.admit_swbf2();
+    for group in &output.shared {
+        for span in &group.parts {
+            let part = &bytes[span.offset as usize..(span.offset + span.length) as usize];
+            receiver.receive_with_bounds(part, bounds).unwrap();
+        }
+    }
+    receiver
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED with the stock spa1 and spa3 Space Assault missions"]
+fn prepared_script_prop_visibility_reaches_a_joiner_on_both_space_maps() {
+    use bfe_sim::battle::rules::events::ObjectProperty;
+    for (map, era, side) in [("spa1", "gcw", "all"), ("spa3", "cw", "cis")] {
+        let (authority, admitted) = stock_assault(map, era, side);
+        let signs = authority.owned(|w| w.space().unwrap().buildings.iter().filter_map(|b| {
+            let name = b.name.to_ascii_lowercase();
+            (name.ends_with("_lightr") || name.ends_with("_lightg"))
+                .then_some((b.building_index, name.ends_with("_lightg")))
+        }).collect::<Vec<_>>()).unwrap();
+        assert_eq!(signs.len(), 12, "{map}");
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY,
+            ..Default::default() };
+        let mut publication = Publication::default();
+        for tick in [1., 2.] {
+            let at = tick * 1000. / 60.;
+            let input = WorldTickInput { dt: 1. / 60., tick, clock, units: authority.world_prepare_units().unwrap(),
+                ai: true, live: true, at, mouse_scale: 1., ..Default::default() };
+            let output = authority.world_tick(input).unwrap();
+            assert!(output.accepted);
+            clock = output.clock;
+            let mut facts = [0.; WireWorldFacts::WORDS];
+            facts[WireWorldFacts::TICK] = tick;
+            facts[WireWorldFacts::AT] = at;
+            facts[WireWorldFacts::UNIX_MS] = at.floor();
+            authority.world_publish_into(admitted.handles.publication, &facts, &mut publication).unwrap();
+            let receiver = keyframe(&publication.output(), &publication.bytes, &admitted.wire_bounds);
+            let snapshot = receiver.recorded_snapshot().expect("a complete keyframe");
+            // Local tape uses a separate encoder over the retained snapshot.
+            let mut replay = Session::new();
+            replay.reserve_receive();
+            replay.admit_swbf2();
+            authority.owned(|w| {
+                w.record_shared_snapshot(admitted.handles.publication, tick as u32, None, |parts| {
+                    for part in parts { replay.receive_with_bounds(part, &admitted.wire_bounds).unwrap(); }
+                }).unwrap().expect("recording at the live tick");
+            }).unwrap();
+            let recorded = replay.recorded_snapshot().expect("a complete replay image");
+            for &(sign, green) in &signs {
+                let expected = if tick == 1. { green } else { !green };
+                let summary = snapshot.fields().find(|&(id, schema, _, _)| schema == 7 && id as usize == 200000 + sign)
+                    .expect("all red and green signs immediately have a summary");
+                assert!(recorded.fields().any(|row| row == summary), "replay differs for {map} sign {sign}");
+                let row: serde_json::Value = serde_json::from_slice(summary.3).unwrap();
+                assert_eq!(row[0], sign);
+                assert_eq!(row[1], "built");
+                assert_eq!(row[4].as_str(), (!expected).then_some("hidden"));
+                assert_eq!(row[4].is_null(), expected);
+                if tick == 1. {
+                    authority.owned(|w| {
+                        let before = w.space_building_snapshot(sign).unwrap();
+                        assert_eq!(before.visible, green, "PostLoad hides the red signs on {map}");
+                        w.space_set_building_property(sign, ObjectProperty::Visible(!green)).unwrap();
+                        let after = w.space_building_snapshot(sign).unwrap();
+                        assert_eq!(after.visible, !green);
+                        assert_eq!((after.collidable, after.health), (before.collidable, before.health));
+                    }).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED with the stock spa1 GCW Space Assault mission"]
+fn prepared_asteroid_field_reaches_a_joiner_after_an_early_loss() {
+    let (authority, admitted) = stock_assault("spa1", "gcw", "all");
+    let handles = admitted.handles;
     let ids = authority.owned(|w| {
         let buildings = &w.space().unwrap().buildings;
         let rocks: Vec<_> = buildings.iter().filter(|b| b.name.starts_with("__asteroid_"))
@@ -143,18 +264,7 @@ fn prepared_asteroid_field_reaches_a_joiner_after_an_early_loss() {
     }).unwrap();
     let target = ids.start + 103;
     let check = |output: &WirePublicationOutput, bytes: &[u8], lost: bool| {
-        assert!(output.faults.is_empty(), "{:?}", output.faults);
-        // The authority receives no acknowledgement in this test. Decode
-        // each complete keyframe from scratch, as a new peer would.
-        let mut receiver = Session::new();
-        receiver.reserve_receive();
-        receiver.admit_swbf2();
-        for group in &output.shared {
-            for span in &group.parts {
-                let part = &bytes[span.offset as usize..(span.offset + span.length) as usize];
-                receiver.receive_with_bounds(part, &admitted.wire_bounds).unwrap();
-            }
-        }
+        let receiver = keyframe(output, bytes, &admitted.wire_bounds);
         let snapshot = receiver.recorded_snapshot().expect("a complete keyframe");
         let mut found = 0;
         for (id, schema, _, payload) in snapshot.fields() {

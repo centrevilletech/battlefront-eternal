@@ -2269,6 +2269,24 @@ pub fn energy_pulse(floor: f64, speed: f64, seconds: f64) -> f64 {
 mod placed_mesh_tests {
     use super::*;
 
+    #[test]
+    fn mission_asteroid_counts_survive_the_authority_display_journal() {
+        use bfe_content::asteroids::Fill;
+        let fill = Fill {
+            source: "field".into(), class: "rock".into(), count: 25,
+            offset: Some(12.5), min: [-1., 0., -1.], max: [1., 2., 1.],
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({"asteroidFills": [&fill]})).unwrap();
+        let journal = bfe_content::json::parse_bytes(&bytes).unwrap();
+        let mut data = authored_json(journal.get("asteroidFills").unwrap());
+        assert_eq!(serde_json::from_value::<Vec<Fill>>(data.clone()).unwrap(), [fill]);
+        for bad in [serde_json::json!(-1), serde_json::json!(2.5), serde_json::json!(513),
+                    serde_json::json!("25"), serde_json::Value::Null] {
+            data[0]["count"] = bad;
+            assert!(serde_json::from_value::<Vec<Fill>>(data.clone()).is_err());
+        }
+    }
+
     fn pack(texture: &str) -> bfe_content::models::ModelMap {
         let records = bfe_content::json::parse(&format!(
             r#"{{"post_gun":[{{"texture":"{texture}","material":{{"flags":1}},"flags":1,

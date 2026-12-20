@@ -386,6 +386,10 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
             }
             ObjectHandle::Door(instance) => {
                 let ObjectProperty::Locked(locked) = property else { return Err(RuleError::NotAvailable) };
+                if let Some(doors) = self.w.battle.ground_doors.as_deref_mut() {
+                    return doors.set_locked(*instance as usize, locked, &mut self.w.collision, self.w.movement.flags_mut())
+                        .then_some(()).ok_or(RuleError::StaleHandle);
+                }
                 let id = self.w.space().and_then(|s| s.doors.iter().find(|d| d.instance == *instance as usize))
                     .ok_or(RuleError::StaleHandle)?.id;
                 self.w.space_set_door_locked(id, locked).then_some(()).ok_or(RuleError::NotAvailable)
@@ -426,7 +430,8 @@ pub(super) fn current(w:&Root, s: &Store, object: &ObjectHandle) -> RuleResult<O
             ObjectHandle::Vehicle { vehicle, .. } => Ok(ObjectHandle::Vehicle {
                 vehicle: *vehicle, life: s.vehicle.get(*vehicle).ok_or(stale)?.target_generation,
             }),
-            ObjectHandle::Door(i) if w.space().is_some_and(|s| s.doors.iter().any(|d| d.instance == *i as usize)) => Ok(object.clone()),
+            ObjectHandle::Door(i) if w.space().is_some_and(|s| s.doors.iter().any(|d| d.instance == *i as usize))
+                || w.battle.ground_doors.as_ref().is_some_and(|doors| doors.contains(*i as usize)) => Ok(object.clone()),
             ObjectHandle::Post(SpawnPost::Post(r)) if s.post.contains(*r) => Ok(object.clone()),
             ObjectHandle::Post(SpawnPost::MobilePost(r)) if s.mobile_post.contains(*r) => Ok(object.clone()),
             ObjectHandle::Flag(_) => Ok(object.clone()),

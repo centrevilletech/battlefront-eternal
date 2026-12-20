@@ -340,13 +340,21 @@ field from the same mission setup, seed and tick. Prepare the Battlefront II
 library and its mods with generation 22 to include the models and path groups.
 
 Scripted asteroids share one `WORLD_ANIM` field (kind 35, schema `0x0223`,
-ID 1). ID 0 still carries animation clocks. The first six bytes are the
+ID 1). Revision 2 adds this field and keeps the ID 0 animation clocks.
+Clients can still read revision 1 recordings with clocks alone. A mission
+with scripted asteroids requires revision 2 at join so every player sees
+the same obstacles disappear. On other maps the field remains optional.
+The first six bytes of the asteroid field are the
 revision, first building index and count, each a little-endian 16-bit
 integer. Each following byte holds four two-bit states, lowest index first.
 States 0, 1 and 2 mean built, destroyed and unbuilt. State 3 is invalid.
 Unused bits must be zero. A 200-object field takes 56 bytes before delta
 compression. A late join gets the current state even if every destruction
 event has expired. Other buildings keep their usual records and IDs.
+
+For space props controlled by mission scripts, the mode in schema 7 is
+`hidden` when a script hides the model and `null` when it shows it again.
+A change in visibility leaves the object's health and collision intact.
 
 **Modded missions.** Revision `bfe-sim-52` changes mission admission, active
 navigation layers, campaign events, vehicle selection and bot behavior.

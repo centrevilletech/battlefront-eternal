@@ -603,6 +603,11 @@ struct NativeProps<'a> { w:&'a Read<'a> }
 impl super::store_world::Props for NativeProps<'_> {
     fn building_count(&self) -> usize { crate::units::f3_props::count_in(self.w.units) }
     fn building(&self, index: usize) -> Option<super::store_world::Building> { crate::units::f3_props::wire_building_in(self.w.units,self.w.battle,index) }
+    fn script_prop(&self, index: usize) -> Option<(bool, StrId)> {
+        let space = self.w.space?;
+        let hidden = (*space.script_prop_hidden.get(index)?)?;
+        Some((space.buildings[space.building_slot(index)?].visible, hidden))
+    }
     fn building_look(&self, index: usize) -> Option<u8> { crate::units::f3_props::wire_building_look_in(self.w.units, self.w.battle, index) }
     fn animation_count(&self) -> usize { crate::battle::f4_live::wire_animation_count_in(self.w.battle) }
     fn animation(&self, index: usize) -> Option<[f64; 7]> { crate::battle::f4_live::wire_animation_in(self.w.battle,index) }

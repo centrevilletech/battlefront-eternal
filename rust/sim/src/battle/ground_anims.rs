@@ -459,11 +459,17 @@ fn item_turn(up: [f64; 3], yaw: f64) -> [f64; 4] {
     [q.x, q.y, q.z, q.w]
 }
 
-fn body_active(world: &mut World, kernel: u32) -> bool {
+fn body_active(world: &World, kernel: u32) -> bool {
     let w_idx = crate::units::f3::try_collision_world_in(&world.units).unwrap_or(0);
     if let Some(scene) = world.collision.state.worlds.get(w_idx) {
+        // Admission normally installs these in kernel order. Reserved
+        // bodies can shift the position, so verify it before indexing.
+        let index = kernel as usize;
+        if scene.order.get(index) == Some(&kernel) {
+            return world.movement.flags()[index] != 0;
+        }
         if let Some(order) = scene.order.iter().position(|&slot| slot == kernel) {
-            return world.movement.flags_mut()[order] != 0;
+            return world.movement.flags()[order] != 0;
         }
     }
     world.collision.body_enabled(kernel)
@@ -480,52 +486,17 @@ fn body_active(world: &mut World, kernel: u32) -> bool {
 ///
 /// Nothing runs in a battle without world animations.
 pub(crate) fn put_out_in(world: &mut World) {
-    struct MovedProp {
-        kernel: u32,
-        bounds: crate::collision::spheres::Bounds,
-        prev_matrix: [f64; 16],
-        live_matrix: [f64; 16],
-        live_inverse: [f64; 16],
-    }
-    let moved_props: Vec<MovedProp> = {
-        let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
-            (Some(space), _) => &space.world_anims,
-            (None, Some(ground)) => &ground.anims,
-            (None, None) => return,
-        };
-        let mut list = Vec::new();
-        for object in &anims.objects {
-            if object.prev_matrix == object.live_matrix {
-                continue;
-            }
-            for &(kernel, bounds) in object.bodies.iter().flatten() {
-                list.push(MovedProp {
-                    kernel,
-                    bounds,
-                    prev_matrix: object.prev_matrix,
-                    live_matrix: object.live_matrix,
-                    live_inverse: object.live_inverse,
-                });
-            }
-        }
-        list
+    let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
+        (Some(space), _) => &space.world_anims,
+        (None, Some(ground)) => &ground.anims,
+        (None, None) => return,
     };
-    if moved_props.is_empty() {
-        return;
-    }
-    let space_seated: Vec<crate::store::Ref<crate::gen::Unit>> = match world.space.as_deref() {
-        Some(space) => space
-            .fighters
-            .iter()
-            .filter(|f| f.alive)
-            .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners))
-            .flatten()
-            .filter_map(|crew| world.sim.store.owner_snapshot.get(crew.owner).map(|s| s.source_unit))
-            .collect(),
-        None => Vec::new(),
-    };
-    let mut moved_hulls = Vec::new();
-    for MovedProp { kernel, bounds, prev_matrix, live_matrix, live_inverse } in moved_props {
+    // Visit the existing bodies in placement order. A mission can move
+    // hundreds of rocks at once, each with three large pose matrices.
+    let moved = anims.objects.iter()
+        .filter(|o| o.prev_matrix != o.live_matrix)
+        .flat_map(|o| o.bodies.iter().flatten().map(move |&(kernel, bounds)| (o, kernel, bounds)));
+    for (object, kernel, bounds) in moved {
         if !body_active(world, kernel) {
             continue;
         }
@@ -538,14 +509,14 @@ pub(crate) fn put_out_in(world: &mut World) {
         else {
             continue;
         };
-        let prev_mat = three::Matrix4 { elements: prev_matrix };
-        let live_mat = three::Matrix4 { elements: live_matrix };
+        let prev_mat = three::Matrix4 { elements: object.prev_matrix };
+        let live_mat = three::Matrix4 { elements: object.live_matrix };
         if prev_mat.determinant() == 0.0 || live_mat.determinant() == 0.0 {
             continue;
         }
         let mut prev_inverse = prev_mat;
         prev_inverse.invert();
-        let (was, now, now_inverse) = (prev_inverse.elements, live_matrix, live_inverse);
+        let (was, now, now_inverse) = (prev_inverse.elements, object.live_matrix, object.live_inverse);
         let local = |m: &[f64; 16], p: [f64; 3]| crate::collision::apply_matrix4(m, p);
         let [min_x, min_y, min_z, max_x, max_y, max_z] = bounds;
         let wx = max_x - min_x;
@@ -583,7 +554,7 @@ pub(crate) fn put_out_in(world: &mut World) {
             if near(now_local) || near(was_local) {
                 if vehicle.sleeping == Some(true) {
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             } else {
                 continue;
@@ -608,7 +579,7 @@ pub(crate) fn put_out_in(world: &mut World) {
                     vehicle.previous = out;
                     vehicle.velocity = [0.0; 3];
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             } else {
                 let mut placed: Option<[f64; 3]> = None;
@@ -658,7 +629,7 @@ pub(crate) fn put_out_in(world: &mut World) {
                     vehicle.previous = out;
                     vehicle.velocity = [0.0; 3];
                     vehicle.sleeping = Some(false);
-                    moved_hulls.push(r);
+                    crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
                 }
             }
         }
@@ -669,9 +640,6 @@ pub(crate) fn put_out_in(world: &mut World) {
         for slot in 0..world.sim.store.unit.slots() {
             let Some((r, unit)) = world.sim.store.unit.at_mut(slot) else { continue };
             if unit.removed || !unit.alive || unit.combat.dead || unit.seat.is_some() {
-                continue;
-            }
-            if !space_seated.is_empty() && space_seated.contains(&r) {
                 continue;
             }
             let feet = match &unit.soldier {
@@ -689,6 +657,15 @@ pub(crate) fn put_out_in(world: &mut World) {
                     && p[1] < max_y + 2.5
             };
             if !near(now_local) && !near(was_local) {
+                continue;
+            }
+            // A pilot or gunner meets the prop through the ship instead.
+            // Only check seats for soldiers actually near this body.
+            if world.space.as_ref().is_some_and(|space| {
+                space.fighters.iter().filter(|f| f.alive)
+                    .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners)).flatten()
+                    .any(|crew| world.sim.store.owner_snapshot.get(crew.owner).is_some_and(|s| s.source_unit == r))
+            }) {
                 continue;
             }
             let mut placed: Option<([f64; 3], bool)> = None;
@@ -864,9 +841,6 @@ pub(crate) fn put_out_in(world: &mut World) {
             }
         }
     }
-    for r in moved_hulls {
-        crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
-    }
 }
 
 /// The tick's world animation step of a 2005 battle on a map with terrain;
@@ -951,6 +925,14 @@ mod tests {
         for _ in 0..60 {
             step_in(&mut world, 1. / 60.);
         }
+        // Ground movement also runs in space for soldiers outside a ship.
+        // Visiting moving rocks must not build another copy of the field.
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+        ALLOCATIONS.set(0);
+        COUNTING.set(true);
+        put_out_in(&mut world);
+        COUNTING.set(false);
+        assert_eq!(ALLOCATIONS.get(), 0);
         assert_eq!(world.collision.state.bodies[kernel as usize].matrix[12], 90.);
         assert_eq!(f3_props::melee_facts_in(&mut world, 0).position.x, -100.);
         assert_eq!(f3_props::melee_facts_in(&mut world, 1).position.x, 90.);

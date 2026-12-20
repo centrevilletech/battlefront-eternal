@@ -1440,7 +1440,7 @@ fn moving_asteroids_reuse_one_bvh_tree_per_collision_range_with_independent_bodi
     for (x, expected) in [(160., None), (180., Some(9))] {
         let ray = ray_at(x, 0.);
         assert_eq!(world.collision.ray_hit(coll_world, ray, 30., -1).map(|h| h.0), expected);
-        assert_eq!(world.collision.ray_hit_ignoring(coll_world, ray, 30., &[1, 3]).map(|h| h.0), expected);
+        assert_eq!(world.collision.ray_hit_ignoring(coll_world, ray, 30., &[1, 3], bfe_content::collision::mask::ALL).map(|h| h.0), expected);
     }
 
     // Soldier dense gather preparation allocates zero polygon spares for standard <=16-tri faces.

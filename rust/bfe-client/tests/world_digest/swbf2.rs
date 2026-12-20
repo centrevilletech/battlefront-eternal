@@ -111,7 +111,12 @@ fn run_mission(root: &Path, spec: &str, ticks: usize, seed: u32) {
             assert!(rocks.iter().all(|o| o.live_matrix.iter().chain(&o.live_inverse).all(|n| n.is_finite())));
             let counts = serde_json::json!({
                 "faults": world.battle_faults(),
+                // The per-name maps are capped. Include totals so a full
+                // diagnostics table cannot hide another missing call.
                 "unbound": d.unbound_calls, "unsupported": d.not_implemented_calls,
+                "unbound_total": d.unbound_total, "unsupported_total": d.not_implemented_total,
+                "callbacks_executed": d.callbacks_executed, "unlisted_callback_errors": d.unlisted_callback_errors,
+                "not_available_ops": d.not_available_ops, "faulted": d.faulted,
                 "callback_errors": d.callback_errors, "callbacks_dropped": d.callbacks_dropped,
                 "refused_writes": d.refused_writes, "refused_commands": d.refused_commands,
                 "queue_overflows": d.queue_overflows, "callback_budget_refusals": d.callback_budget_refusals,

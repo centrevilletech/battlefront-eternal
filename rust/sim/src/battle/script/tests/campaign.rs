@@ -725,6 +725,103 @@ fn prepared_re1_training() {
 }
 
 #[test]
+fn a_named_lock_operates_all_matching_panels_but_keeps_ambiguous_queries_strict() {
+    use crate::battle::rules::events::RuleError;
+    let ret = abc(27, 0, 1, 0);
+    let post = chunk(&[
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abc(2, 3, 1, 0), abc(25, 0, 4, 1), ret,
+    ], &["SetProperty", "HATCH", "IsLocked"], &[], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[post]);
+    for (count, mixed, present, locks) in [(1, false, 1, true), (3, false, 3, true), (2, true, 2, false), (3, false, 2, false)] {
+        let mut w = synthetic_world();
+        w.battle.ground_doors = Some(crate::battle::ground_doors::tests::panels(present));
+        let objects = (0..count).map(|i| NamedObject {
+            object: ObjectHandle::Door(i),
+            name: Some("hatch".into()),
+            class: Some(if mixed && i == 1 { "other" } else { "made_up_hatch" }.into()),
+        }).collect();
+        admit_test_script(&mut w, probe_chain("locks", &script), Default::default(), "con", None, objects);
+        assert_eq!(w.battle.ground_doors.as_deref().unwrap().snapshots()
+            .map(|d| d.locked).collect::<Vec<_>>(), vec![locks; present]);
+        if count > 1 {
+            assert_eq!(w.event_rules().unwrap().named_objects().find("hatch"), Err(RuleError::AmbiguousName));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the prepared Mustafar campaign in BFE_SWBF2_PREPARED"]
+fn prepared_mustafar_locks_the_whole_window_group() {
+    let mission = FlatMission { map: "mus1", era: "cw", mode: "c", entry: "", prepared: true };
+    let (mut w, _, _) = prepared_world(mission, 479, 3);
+    let windows = |w: &Root| w.space().unwrap().doors.iter()
+        .filter(|door| door.name.eq_ignore_ascii_case("window"))
+        .map(|door| door.locked).collect::<Vec<_>>();
+    assert_eq!(windows(&w), [false; 5]);
+    tick_world(&mut w, 0.);
+    let d = &w.mission_view().unwrap().host.diagnostics;
+    assert!(!d.faulted && d.callback_errors == 0 && d.ambiguous_objects == 0 && d.refused_writes == 0, "{d:?}");
+    assert_eq!(windows(&w), [true; 5]);
+    assert!(matches!(w.event_rules().unwrap().named_objects().find("window"), Err(rules::objects::RuleError::AmbiguousName)));
+}
+
+#[test]
+fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
+    use super::super::campaign::spawn_path;
+    use bfe_content::files::Files;
+    use crate::battle::rules::events::RuleError;
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+    let (mut files, options, selection) = flat_files(FlatMission::invented(), 35, false);
+    let path = "maps/arena/map.json";
+    let mut map: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+    map["missions"]["01_arena_match"]["layers"] = serde_json::json!(["FIRST_READ", "abcd", "first_read"]);
+    map["layerIndex"] = serde_json::json!({"ABCD": "active"});
+    map["spawns"]["remove"] = serde_json::json!([[1, 0, 2, 1]]);
+    map["layers"] = serde_json::json!({
+        "lower": {"name": "first_read", "spawns": {"Late": [[2, 0, 2, 1]], "early": [[3, 1, 2]]}},
+        "active": {"spawns": {"late": [[4, 0, 6, 0.25]], "fresh": [[3, 0, 8, 0.5]],
+            "FIRST": [[3, 4, 5]], "REMOVE": [], "twin": [[2, 0, 1]], "Twin": [[7, 0, 2]]}},
+        "other": {"spawns": {"late": [[7, 0, 8, 0]], "unused": [[9, 0, 6, 0]]}}
+    });
+    files.insert(path, serde_json::to_vec(&map).unwrap());
+    let mut w = Root::new();
+    admit_developer_mission(&mut w, &files, &options, &selection, MissionPreferences::default()).unwrap();
+    let host = w.mission_view().unwrap().host;
+    assert_eq!(spawn_path(host, "NORTH_SPAWN").unwrap().1.len(), 3);
+    assert_eq!(spawn_path(host, "LATE").unwrap().1, [[4., 0., 6., 0.25]]);
+    assert_eq!(spawn_path(host, "fresh").unwrap().1, [[3., 0., 8., 0.5]]);
+    assert_eq!(spawn_path(host, "first").unwrap().1, [[3., 4., 5., 0.]]);
+    assert_eq!(spawn_path(host, "early").unwrap().1, [[3., 1., 2., 0.]]);
+    assert!(matches!(spawn_path(host, "unused"), Err(RuleError::UnknownName)));
+    assert!(matches!(spawn_path(host, "remove"), Err(RuleError::UnknownName)));
+    assert!(matches!(spawn_path(host, "twin"), Err(RuleError::AmbiguousName)));
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Kamino One Flag and Conquest in BFE_SWBF2_PREPARED"]
+fn prepared_kamino_scripted_paths_change_at_post_load() {
+    for (mode, name, count, post) in [("con", "cp2_spawn", 12, "cp2"), ("1flag", "NEW", 16, "cp22")] {
+        let mission = FlatMission { map: "kam1", era: "gcw", mode, entry: "", prepared: true };
+        let (mut w, admitted, _) = prepared_world(mission, 479, 3);
+        let points = super::super::campaign::spawn_path(w.mission_view().unwrap().host, name).unwrap().1.to_vec();
+        assert_eq!(points.len(), count);
+        let matching = |w: &Root| w.sim.store.post.iter().filter_map(|(_, post)| {
+            let current = post.ai.as_ref()?.spawn_path.as_ref()?;
+            (current.present && current.points == points)
+                .then(|| String::from_utf16_lossy(w.sim.strings.units(post.name)))
+        }).collect::<Vec<_>>();
+        let before = matching(&w);
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+        flat_step(&mut w, admitted.units, &mut clock, 1);
+        let after = matching(&w);
+        assert!(!before.iter().any(|p| p == post), "{mode} {name}: {before:?}");
+        assert!(after.iter().any(|p| p == post), "{mode} {name}: {before:?} -> {after:?}");
+        let d = &w.mission_view().unwrap().host.diagnostics;
+        assert!(!d.faulted && d.callback_errors == 0 && d.errors.is_empty() && d.refused_writes == 0, "{mode}: {d:?}");
+    }
+}
+
+#[test]
 #[ignore = "requires the prepared 2005 Tantive IV campaign in BFE_SWBF2_PREPARED"]
 fn prepared_tantive_campaign_opens_the_second_spawn_path() {
     let (mut w, units, mut clock, player) = prepared_campaign("tan1", "gcw", "imp", 777);

@@ -198,7 +198,6 @@ pub fn blast_sight_blocked_in(world_ctx: &mut crate::world::owner::World, world:
         // Keep moving ships and all other animated props out of the fixed cast.
         *flag = 0;
         if collision_owner.gathers.places[kernel as usize] != 0
-            && collision_owner.blast_source != Some((from, kernel))
             && rocks.binary_search(&kernel).is_ok()
             && asteroid_blocks_blast(s, body, from, to, span)
         {

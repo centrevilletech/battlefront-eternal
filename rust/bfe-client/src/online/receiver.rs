@@ -1204,7 +1204,7 @@ impl Receiver {
                         } else {
                             let clocks = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS));
                             let read = bfe_sim::wire::revisions::split_revision(bytes)
-                                .and_then(|(revision, body)| if revision == bfe_sim::wire::world_anim::REVISION { Ok(body) } else { Err("invalid Battlefront II world animation field") })
+                                .and_then(|(revision, body)| if matches!(revision, bfe_sim::wire::world_anim::CLOCKS_ONLY | bfe_sim::wire::world_anim::REVISION) { Ok(body) } else { Err("invalid Battlefront II world animation field") })
                                 .and_then(|body| bfe_sim::wire::world_anim::read_into(id, body, clocks));
                             if let Err(error) = read {
                                 self.fault = Some(error);
@@ -2772,6 +2772,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn script_prop_visibility_survives_local_and_online_receive_and_ignores_late_snapshots() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::revisions as rev;
+        let hidden = br#"[5,"built",100,1,"hidden",0,0,0,0,false,false]"# as &[u8];
+        let shown = br#"[5,"built",100,1,null,0,0,0,0,false,false]"# as &[u8];
+        for online in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if online {
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES_SPACE), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            for (tick, now, payload, expected) in [
+                (3., 150., hidden, Some(hidden)),
+                (9., 450., shown, Some(shown)),
+                (6., 500., hidden, None),
+            ] {
+                receiver.publications.clear();
+                let field = WireField { id: 200_005., schema: 7., generation: 1., payload: payload.to_vec() };
+                let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
+                let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+                for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, now);
+                }
+                assert_eq!(receiver.fault, None);
+                let row = receiver.publications.iter().find(|f| f.row[r::SCHEMA] == 7. && f.row[r::ID] == 200_005.);
+                assert_eq!(row.map(|f| &f.bytes[..f.length]), expected);
+                assert_eq!(receiver.building_looks[5], Some(0), "visibility must leave the built collision look in place");
+            }
+        }
+    }
+
     // A 2005 battle's next epoch (the next battle on the server) forgets the
     // world animation clocks of the last one; its own arrive with its first
     // snapshot that has any.
@@ -2783,8 +2817,8 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(1))] });
-        let mut payload = world_anim::REVISION.to_le_bytes().to_vec();
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
+        let mut payload = world_anim::CLOCKS_ONLY.to_le_bytes().to_vec();
         world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
         let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
         let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };

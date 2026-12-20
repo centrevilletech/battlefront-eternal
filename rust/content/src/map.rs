@@ -934,6 +934,38 @@ pub fn swbf2_planning_source<'a>(
     Ok(source)
 }
 
+/// Both script setup and full map admission resolve a read against the same
+/// key, layer index, and embedded name/hash, in that order. An exact key wins
+/// over a case-insensitive match. Ties keep the first entry in the file.
+pub fn resolve_layer_name<'a>(
+    wanted: &str,
+    layers: impl Iterator<Item = (&'a str, Option<&'a str>, Option<&'a str>)>,
+    index: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<&'a str> {
+    let indexed = index
+        .filter(|(k, _)| k.eq_ignore_ascii_case(wanted))
+        .min_by_key(|(k, _)| *k != wanted)
+        .map(|(_, v)| v);
+    layers.filter_map(|(key, name, hash)| {
+        let priority = if key == wanted {
+            0
+        } else if key.eq_ignore_ascii_case(wanted) {
+            1
+        } else if Some(key) == indexed {
+            2
+        } else if indexed.is_some_and(|target| key.eq_ignore_ascii_case(target)) {
+            3
+        } else if name.is_some_and(|s| s.eq_ignore_ascii_case(wanted))
+            || hash.is_some_and(|s| s.eq_ignore_ascii_case(wanted))
+        {
+            4
+        } else {
+            return None;
+        };
+        Some((priority, key))
+    }).min_by_key(|&(priority, _)| priority).map(|(_, key)| key)
+}
+
 impl MapAdmission {
     /// Admits a 2005 map independently of any side or unit roster.
     ///
@@ -1014,50 +1046,16 @@ impl MapAdmission {
         }
         let mut active_layers: Vec<String> = Vec::new();
         let mut push_layer = |wanted: &str| {
-            let resolved = layers_obj
-                .and_then(|o| {
-                    if o.has(wanted) {
-                        return Some(wanted.to_string());
-                    }
-                    if let Some(k) = o.keys().find(|k| k.eq_ignore_ascii_case(wanted)) {
-                        return Some(k.to_string());
-                    }
-                    // Look up by `layerIndex[hash] -> layer_key`.
-                    if let Some(idx_hit) = layer_index_obj.and_then(|idx| {
-                        idx.get(wanted)
-                            .or_else(|| {
-                                idx.entries()
-                                    .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
-                                    .map(|(_, v)| v)
-                            })
-                            .and_then(Value::as_str)
-                    }) {
-                        if o.has(idx_hit) {
-                            return Some(idx_hit.to_string());
-                        }
-                        if let Some(k) = o.keys().find(|k| k.eq_ignore_ascii_case(idx_hit)) {
-                            return Some(k.to_string());
-                        }
-                    }
-                    // Fallback: match against each layer record's `name` or `hash` field.
-                    for (k, lv) in o.entries() {
-                        if lv
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
-                            || lv
-                                .get("hash")
-                                .and_then(Value::as_str)
-                                .is_some_and(|h| h.eq_ignore_ascii_case(wanted))
-                        {
-                            return Some(k.to_string());
-                        }
-                    }
-                    None
-                })
-                .unwrap_or_else(|| wanted.to_string());
-            if !active_layers.iter().any(|l| l.eq_ignore_ascii_case(&resolved)) {
-                active_layers.push(resolved);
+            let resolved = resolve_layer_name(
+                wanted,
+                layers_obj.into_iter().flat_map(|o| o.entries()).map(|(key, v)| {
+                    (key, v.get("name").and_then(Value::as_str), v.get("hash").and_then(Value::as_str))
+                }),
+                layer_index_obj.into_iter().flat_map(|o| o.entries())
+                    .filter_map(|(key, v)| Some((key, v.as_str()?))),
+            ).unwrap_or(wanted);
+            if !active_layers.iter().any(|l| l.eq_ignore_ascii_case(resolved)) {
+                active_layers.push(resolved.to_string());
             }
         };
         if !explicit_layers.is_empty() {

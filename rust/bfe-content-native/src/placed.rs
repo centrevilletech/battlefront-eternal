@@ -391,6 +391,7 @@ fn admit_swbf2_from_sources(
     for (instance,desc) in &placements {
         let base = desc["base"].as_str().unwrap_or("");
         if mode == 1 && (matches!(base, "armedbuilding" | "powerupstation" | "commandpost" | "trap" | "flag")
+            || (base == "prop" && desc["scriptProp"].as_bool() == Some(true))
             || swbf2_destructible_look(base, desc["destroyed"]["model"].is_string()))
             || mode == 2 && base != "armedbuilding" {
             continue;
@@ -1156,6 +1157,13 @@ mod tests {
                         "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 12,2,-4,1]
                     },
                     {
+                        "name": "script_sign",
+                        "base": "prop",
+                        "scriptProp": true,
+                        "model": "invented_pole",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 5,2,-4,1]
+                    },
+                    {
                         "name": "crate_01",
                         "base": "prop",
                         "model": "invented_crate",
@@ -1193,7 +1201,7 @@ mod tests {
                 }]),
             );
         }
-        // Live battle admission (mode 1) keeps static crates but leaves flags to live flag rendering.
+        // Mode 1 keeps the crate. The flag and script-controlled sign have live owners.
         let live = admit_swbf2_from_sources(
             Some(&props),
             Some(&pack),

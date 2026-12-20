@@ -672,10 +672,23 @@ fn a_pilot_leaving_its_hangar_turns_at_its_slowest_speed() {
     assert_eq!(space.fighters[0].pending_input.throttle, LEAVING_TURN_THROTTLE, "turning at its slowest speed");
 }
 
+fn drifting_cube(kernel: u32, center: [f64; 3], half: f64, vx: f64) -> SpaceWorldAnims {
+    use crate::space::world_anim::AnimatedObject;
+    let mut base = three::Matrix4::default();
+    base.elements[12..15].copy_from_slice(&center);
+    let mut inv = base;
+    inv.invert();
+    let rock = AnimatedObject {
+        name: String::new(), prop_instance: 0, base_matrix: base.elements, base_inverse: inv.elements,
+        prev_matrix: base.elements, live_matrix: base.elements, live_inverse: inv.elements,
+        bodies: [Some((kernel, [-half, -half, -half, half, half, half])), None, None],
+    };
+    SpaceWorldAnims::build_with_asteroids(&Default::default(), vec![rock], &[(0, [vx, 0., 0., 0., 0., 0.])])
+}
+
 #[test]
 fn a_pilot_avoids_a_live_asteroid_crossing_between_hull_rays() {
     use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
-    use crate::space::world_anim::AnimatedObject;
     for (vx, enabled, avoid) in [(-30., true, true), (-30., false, false), (30., true, false)] {
         let mut kernel = 0;
         let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.; 3])], &[(1, [4., 0., 0.])], &[], |w, cw| {
@@ -686,16 +699,7 @@ fn a_pilot_avoids_a_live_asteroid_crossing_between_hull_rays() {
         aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
         // Flying at 47 m/s, the pilot reaches the crossing in one second.
         // The rock is still 30 m to the side of every hull ray.
-        let mut base = three::Matrix4::default();
-        base.elements[12..15].copy_from_slice(&[30.5, w.space().unwrap().fighters[0].position[1], 47.]);
-        let mut inv = base;
-        inv.invert();
-        let rock = AnimatedObject {
-            name: String::new(), prop_instance: 0, base_matrix: base.elements, base_inverse: inv.elements,
-            prev_matrix: base.elements, live_matrix: base.elements, live_inverse: inv.elements,
-            bodies: [Some((kernel, [-1., -1., -1., 1., 1., 1.])), None, None],
-        };
-        let mut anims = SpaceWorldAnims::build_with_asteroids(&Default::default(), vec![rock], &[(0, [vx, 0., 0., 0., 0., 0.])]);
+        let mut anims = drifting_cube(kernel, [30.5, w.space().unwrap().fighters[0].position[1], 47.], 1., vx);
         anims.step(SPACE_FIXED_DT, &mut w.collision.state);
         w.space_mut().unwrap().world_anims = anims;
         run(&mut w, 1);
@@ -710,6 +714,45 @@ fn a_pilot_avoids_a_live_asteroid_crossing_between_hull_rays() {
         assert_eq!(ALLOCATIONS.with(std::cell::Cell::get), 0);
         assert_eq!(hazard.map(|h| h.body), avoid.then_some(kernel as i32));
     }
+}
+
+#[test]
+fn a_rock_beside_a_dive_cannot_hide_the_target_hull_ahead() {
+    // The bomber aims at the side of a long hull. Its near face is only
+    // 15 m ahead, well inside break range even though the aim point is far.
+    let at = [0., 300., 180.];
+    let mut rock = 0;
+    let (mut w, bots) = scene(vec![bomber_profile()], &[(0, 1, [0.; 3])], &[(1, [4., 0., 0.])], &[], |w, cw| {
+        let (core, hull) = add_synthetic_box(w, cw, [-60., 275., 15.], [60., 325., 345.], true);
+        crate::space::tests::add_synthetic_building(w, 0, 2., 57300., at, [Some(core), None, None], false);
+        rock = add_synthetic_box(w, cw, [-16.; 3], [16.; 3], true).1;
+        w.collision.state.bodies[rock as usize].moving = true;
+        vec![lockable(0, at, 180., Some(hull), 0.)]
+    });
+    aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
+    let slot = bots[0].reference().slot as usize;
+    let target = PilotTarget::Building { index: 0, life: crate::units::f3_props::owner_in(&w, 0).life };
+    let mut anims = drifting_cube(rock, [30. + SPACE_FIXED_DT, 300., 8.], 16., -1.);
+    anims.step(SPACE_FIXED_DT, &mut w.collision.state);
+    let space = w.space.as_mut().unwrap();
+    space.world_anims = anims;
+    let f = &mut space.fighters[0];
+    f.velocity = [0., 0., 40.];
+    f.airspeed = 40.;
+    let bot = &mut space.pilots.bots[slot];
+    (bot.target, bot.run_for, bot.step) = (target, target, 1);
+    bot.run_surface = true;
+    bot.run_local_aim = [60., 0., 0.];
+    bot.run_local_from = [360., 0., 0.];
+    // The side rock's estimated closest approach comes first, but the ray
+    // actually meets the hull. Its identity also ends this attack run.
+    let drift = steer::watch_drift(f, &space.profiles[0], &space.world_anims, &w.collision, None).unwrap();
+    assert!(drift.distance < 15. && drift.normal[0] < -0.9);
+    run(&mut w, 1);
+    let pilots = &w.space().unwrap().pilots;
+    let bot = pilots.bots[slot];
+    assert!(bot.avoid_hull && bot.avoid_dir[2] < 0.5, "{:?}", bot.avoid_dir);
+    assert_eq!((bot.run, pilots.census.object_breaks), (Run::Break, 1));
 }
 
 #[test]

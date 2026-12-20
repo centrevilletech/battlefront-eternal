@@ -109,7 +109,6 @@ pub const PROVISIONAL_PAD_DECAY_SECONDS: f64 = 10.0;
 #[derive(Clone, Copy, Debug)]
 struct PendingBlast {
     position: [f64; 3],
-    struck_body: Option<u32>,
     blast: SpaceExplosionSpec,
     attacker_unit: Option<SpaceOwner>,
     attacker_team: i32,
@@ -333,6 +332,9 @@ pub struct SpaceBattlefield {
     rng: SpaceRng,
     building_name_index: Vec<(String, usize)>,
     building_slot_by_index: Vec<Option<usize>>,
+    /// Only the mission's promoted props have a hidden display mode. Indexed
+    /// like F3's buildings, empty on a map without such props.
+    pub(crate) script_prop_hidden: Vec<Option<crate::store::StrId>>,
     door_name_index: Vec<(String, usize)>,
     pub passage_barriers: Vec<passages::PassageBarrier>,
     navigation_toggle: Option<passages::NavigationToggle>,
@@ -1057,7 +1059,7 @@ fn guided_out_of_bounds_step(timer: &mut f64, outside: bool, dt: f64) -> bool {
     *timer < 0.0
 }
 
-fn bind_blast_asteroids(collision: &mut CollisionOwner, anims: &SpaceWorldAnims) {
+pub(crate) fn bind_blast_asteroids(collision: &mut CollisionOwner, anims: &SpaceWorldAnims) {
     let rocks = &mut collision.blast_asteroids;
     rocks.clear();
     // Scripted rocks disappear on destruction. Only their built look shields.
@@ -1274,8 +1276,14 @@ impl SpaceBattlefield {
             .max()
             .unwrap_or(0);
         let mut building_slot_by_index = vec![None; max_bidx];
+        let mut script_prop_hidden = Vec::new();
+        let instances = content.battle.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap_or(&[]);
         for (slot, att) in buildings.iter().enumerate() {
             building_slot_by_index[att.building_index] = Some(slot);
+            if att.base == "prop" && matches!(instances.get(att.instance).and_then(|p| p.get("scriptProp")), Some(Value::Bool(true))) {
+                if script_prop_hidden.is_empty() { script_prop_hidden.resize(max_bidx, None); }
+                script_prop_hidden[att.building_index] = Some(world.sim.strings.intern_str("hidden"));
+            }
         }
 
         // Each admitted round and each newly destroyed building can detonate once per drain.
@@ -1308,6 +1316,7 @@ impl SpaceBattlefield {
             rng: SpaceRng::new(rng_seed),
             building_name_index,
             building_slot_by_index,
+            script_prop_hidden,
             door_name_index,
             passage_barriers,
             navigation_toggle: None,
@@ -1408,6 +1417,7 @@ impl SpaceBattlefield {
             rng: SpaceRng::new(Wide::new(0x51a6_c0de, 0xf00d_cafe)),
             building_name_index,
             building_slot_by_index,
+            script_prop_hidden: Vec::new(),
             door_name_index,
             passage_barriers: Vec::new(),
             navigation_toggle: None,
@@ -1837,7 +1847,6 @@ impl SpaceBattlefield {
                     if exp.hurts() {
                         self.blast_queue.push(PendingBlast {
                             position: self.buildings[att_idx].center,
-                            struck_body: None,
                             blast: exp,
                             attacker_unit: packet.attacker_unit,
                             attacker_team: packet.attacker_team,
@@ -1853,11 +1862,10 @@ impl SpaceBattlefield {
         outcome
     }
 
-    fn enqueue_projectile_blast(&mut self, proj: &SpaceProjectile, blast: SpaceExplosionSpec, pos: [f64; 3], struck_body: Option<u32>) {
+    fn enqueue_projectile_blast(&mut self, proj: &SpaceProjectile, blast: SpaceExplosionSpec, pos: [f64; 3]) {
         if blast.hurts() {
             self.blast_queue.push(PendingBlast {
                 position: pos,
-                struck_body,
                 blast,
                 attacker_unit: proj.owner_unit,
                 attacker_team: proj.owner_team,
@@ -2241,7 +2249,6 @@ impl SpaceBattlefield {
                         if exp.hurts() {
                             self.blast_queue.push(PendingBlast {
                                 position: self.buildings[att_idx].center,
-                                struck_body: None,
                                 blast: exp,
                                 attacker_unit: None,
                                 attacker_team: 0,
@@ -2963,7 +2970,7 @@ impl SpaceBattlefield {
                 if proj.age >= proj.life_span {
                     proj.active = false;
                     self.ordnance.slots[slot_idx] = proj;
-                    self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position, None);
+                    self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position);
                 } else {
                     self.ordnance.slots[slot_idx] = proj;
                 }
@@ -2978,7 +2985,7 @@ impl SpaceBattlefield {
                     if pilot.is_none() {
                         proj.active = false;
                         self.ordnance.slots[slot_idx] = proj;
-                        self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position, None);
+                        self.enqueue_projectile_blast(&proj, proj.end_blast(false), proj.position);
                         continue;
                     }
                     if let Some(f) = pilot {
@@ -3119,7 +3126,9 @@ impl SpaceBattlefield {
                         proj.active = false;
                     }
                 } else {
-                    self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec), struck.body);
+                    // Start outside the impact face. The struck rock still
+                    // shields targets behind it from this explosion.
+                    self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec));
                     proj.active = false;
                 }
             } else if proj.kind == SpaceOrdnanceKind::Beam {
@@ -3137,7 +3146,7 @@ impl SpaceBattlefield {
                     && guided_out_of_bounds_step(&mut proj.guided_out_of_bounds, self.bounds.check_boundary(proj.position).outside, dt);
                 if proj.age >= proj.life_span || lost {
                     proj.active = false;
-                    self.enqueue_projectile_blast(&proj, proj.end_blast(true), proj.position, None);
+                    self.enqueue_projectile_blast(&proj, proj.end_blast(true), proj.position);
                 }
             }
             if let Some(obs) = &mut self.ordnance.observations { obs.sample(slot_idx, &proj, hit_pos, contact); }
@@ -3172,7 +3181,9 @@ impl SpaceBattlefield {
 
         // 1) Collision world raycast (capital hulls, systems, doors, fighters).
         let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: dir[0], dy: dir[1], dz: dir[2] };
-        if let Some((code, hit)) = world.collision.ray_hit_ignoring(self.collision_world as u32, ray, best_dist, ignore) {
+        if let Some((code, hit)) = world.collision.ray_hit_ignoring(
+            self.collision_world as u32, ray, best_dist, ignore, bfe_content::collision::mask::ORDNANCE,
+        ) {
             if code != MISS && hit.distance <= best_dist {
                 best_dist = hit.distance;
                 let body = (code >= 0).then_some(code as u32);
@@ -3263,12 +3274,7 @@ impl SpaceBattlefield {
         while cursor < self.blast_queue.len() {
             let blast = self.blast_queue[cursor];
             cursor += 1;
-            // The soldier and craft queries share one source. Restore it before
-            // resolving any chained explosion, which has its own origin.
-            let source = blast.struck_body.map(|body| (blast.position, body));
-            let previous = std::mem::replace(&mut world.collision.blast_source, source);
             self.apply_blast_world(world, blast);
-            world.collision.blast_source = previous;
         }
         self.blast_queue.clear();
     }
@@ -5493,23 +5499,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_asteroid_impact_exempts_only_the_struck_rock_for_that_blast() {
-        let target = [0., 0., 96.];
-        for blocked in [false, true] {
+    fn an_asteroid_impact_reaches_exposed_targets_but_not_through_the_rock() {
+        // The round hits the near face at z=84. A target beside the
+        // explosion is exposed unless a second rock lies between them.
+        for (target, second, blocked) in [
+            ([0., 0., 96.], false, true),
+            ([10., 0., 82.], false, false),
+            ([10., 0., 82.], true, true),
+        ] {
             let mut w = round_scene(SpaceFlightProfile::default(), &[(2, target)], false, |w| {
                 vec![round_object(w, 0, 2., target, 1.)]
             });
             let soldier = add_synthetic_soldier(&mut w, 2., target);
             let health = w.space().unwrap().fighters[0].health;
-            let centers = [[0., 0., 85.], [0., 0., 90.]];
-            blast_rocks(&mut w, &centers[..if blocked { 2 } else { 1 }], [0.; 6]);
+            let centers = [[0., 0., 85.], [5., 0., 83.]];
+            blast_rocks(&mut w, &centers[..if second { 2 } else { 1 }], [0.; 6]);
             let round = SpaceProjectile { position: [0., 0., 80.], velocity: [0., 0., 610.], life_span: 2., blast: TEST_BLAST, ..Default::default() };
             assert_eq!(let_fly(&mut w, round), ["surface"]);
             assert_eq!(w.space().unwrap().fighters[0].health < health, !blocked);
             assert_eq!(w.sim.store.unit.get(soldier).unwrap().combat.health < 117., !blocked);
             assert_eq!(w.space_building_snapshot(0).unwrap().health < 2300., !blocked);
             let id = w.space().unwrap().collision_world;
-            assert!(crate::units::native::blast_sight_blocked_in(&mut w, id, [0., 0., 83.8], target, None));
+            assert_eq!(crate::units::native::blast_sight_blocked_in(&mut w, id, [0., 0., 83.8], target, None), blocked);
         }
     }
 

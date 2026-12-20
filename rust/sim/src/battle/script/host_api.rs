@@ -1006,6 +1006,14 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     }
     // SpawnTime belongs to the named spawner, not to a current vehicle life.
     if let (ScriptValue::String(id), ScriptValue::String(prop)) = (ctx.arg(0), ctx.arg(1)) {
+        if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"islocked")) {
+            let locked = arg_flag(ctx, 2, false);
+            let result = ctx.vm().string_str(id).ok_or(RuleError::UnknownName).and_then(|name| {
+                with_actions(|a| a.lock_named_doors(name, locked)).unwrap_or(Err(RuleError::NotAvailable))
+            });
+            if let Err(err) = result { record_rule_error(ctx.host_mut(), err, "SetProperty"); }
+            return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+        }
         if ctx.vm().string_bytes(prop).is_some_and(|key| key.eq_ignore_ascii_case(b"spawntime")) {
             use crate::battle::rules::events::{FlyerCommand, FlyerTarget};
             let seconds = ctx.vm().to_number(ctx.arg(2)).and_then(lua_to_finite_f64);

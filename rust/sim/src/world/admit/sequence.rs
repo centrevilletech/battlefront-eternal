@@ -165,7 +165,13 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
         crate::units::f3::set_spawn_protection_in(&mut world.units, cx.options.bots.spawn_protection);
     }
     world.space = if crate::space::SpaceBattlefield::should_attach(content) {
-        Some(Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors)))
+        let mut space = Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors));
+        if cx.options.mode == "ass" {
+            if let Some(data) = &content.battle.swbf2 {
+                crate::space::objects::bind_assault_sections(world, &mut space, &data.map_admission.placed);
+            }
+        }
+        Some(space)
     } else {
         None
     };
@@ -182,6 +188,9 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     // A 2005 battle on the ground moves the props its world animates, and their bodies with them.
     world.battle.ground_anims = content.battle.swbf2.as_ref().filter(|_| world.space.is_none())
         .and_then(|_| crate::battle::ground_anims::GroundAnims::admit(&content.battle, &cx.ids.prop_kernels, &cx.ids.prop_local_bounds));
+    if let Some(ground) = world.battle.ground_anims.as_deref() {
+        crate::space::bind_blast_asteroids(&mut world.collision, ground.animations());
+    }
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {

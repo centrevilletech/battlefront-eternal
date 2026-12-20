@@ -13,9 +13,13 @@ const QUAT_RANGE: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 { js_max(lo, js_min(hi, v)) }
 
+pub(super) fn wide_velocity_code(x: f64) -> f64 {
+    clamp(js_round(x * 32.0), -32767.0, 32767.0)
+}
+
 pub fn quantize_velocity(v: [f64; 3], force_wide: bool) -> WireVelocity {
     let wide = force_wide || !v.iter().all(|x| x.is_finite() && x.abs() <= 31.75);
-    WireVelocity { wide, v: v.map(|x| if wide { clamp(js_round(x * 32.0), -32767.0, 32767.0) }
+    WireVelocity { wide, v: v.map(|x| if wide { wide_velocity_code(x) }
         else { clamp(js_round(x / 0.25), -127.0, 127.0) }) }
 }
 

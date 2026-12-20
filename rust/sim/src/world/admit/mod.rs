@@ -666,10 +666,12 @@ mod bot_settings {
         // recovers both the position and the orientation of each rock.
         view.pose_from_clocks(&[], 60.);
         assert_eq!(view.asteroid_poses().len(), 2);
+        assert_eq!(world.collision.blast_asteroids.len(), 2);
         for ((id, matrix), x) in view.asteroid_poses().zip([11., 31.]) {
             assert_eq!(&matrix[12..15], &[x, 10., 0.]);
             let body = f3_props::building_kernel_bodies_in(&world, id)[0].unwrap();
             assert_eq!(&world.collision.state.bodies[body as usize].matrix, matrix);
+            assert!(world.collision.blast_asteroids.contains(&body));
             assert_eq!(f3_props::melee_facts_in(&mut world, id).position.x, x);
         }
     }

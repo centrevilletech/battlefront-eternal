@@ -250,6 +250,10 @@ pub trait RuleActions {
     fn set_flyer_path(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A mission's call on a world animation group by name.
     fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn lock_named_doors(&mut self, name: &str, locked: bool) -> RuleResult<()> {
+        let object = self.find_object(name)?;
+        self.set_property(&object, ObjectProperty::Locked(locked))
+    }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_health(&mut self, object: &ObjectHandle, value: f64) -> RuleResult<()> {
         self.set_property(object, ObjectProperty::Health(value))
@@ -496,6 +500,10 @@ impl EventDriven {
         self.timers.iter().map(|timer| (timer.name,timer.remaining_ticks))
     }
     pub fn named_objects(&self) -> &MissionObjects { &self.objects }
+
+    pub(crate) fn bind_section(&mut self, name: &str, pair: [F4Handle; 2]) -> bool {
+        self.objects.bind_section(name, pair)
+    }
 
 
     pub fn with_mission(mut self, objects: MissionObjects, score_limit: Option<u32>) -> Self {
@@ -1071,6 +1079,29 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
             return Err(RuleError::NotAvailable);
         }
         self.commands_used += 1;
+        Ok(())
+    }
+    fn lock_named_doors(&mut self, name: &str, locked: bool) -> RuleResult<()> {
+        match self.find_object(name) {
+            Ok(object) => return self.set_property(&object, ObjectProperty::Locked(locked)),
+            Err(RuleError::AmbiguousName) => {}
+            Err(e) => return Err(e),
+        }
+        let group = self.objects.door_group(name)?;
+        // Check the entire group and reserve the command budget before the
+        // first write, so a rejected operation never leaves half a door open.
+        if group.len() > self.command_limit.saturating_sub(self.commands_used) {
+            self.commands_refused = self.commands_refused.saturating_add(1);
+            return Err(RuleError::LimitReached);
+        }
+        let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+        for door in group.clone() {
+            if port.current(self.s, door)? != *door { return Err(RuleError::StaleHandle); }
+        }
+        for door in group {
+            port.change(self.s, door, ObjectProperty::Locked(locked))?;
+            self.commands_used += 1;
+        }
         Ok(())
     }
     fn set_property(&mut self, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()> {

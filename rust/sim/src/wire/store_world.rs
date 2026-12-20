@@ -173,6 +173,9 @@ pub struct Station { pub active_mode: bool, pub active: f64, pub pulse: f64, pub
 pub trait Props {
     fn building_count(&self) -> usize;
     fn building(&self, index: usize) -> Option<Building>;
+    /// Only a plain prop promoted by a space mission has a visibility flag
+    /// and a pre-interned hidden display mode.
+    fn script_prop(&self, _index: usize) -> Option<(bool, crate::store::StrId)> { None }
     /// The canonical collision look in built, destroyed, unbuilt order.
     fn building_look(&self, index: usize) -> Option<u8>;
     fn animation_count(&self) -> usize;
@@ -225,15 +228,26 @@ impl WorldFields {
             // numbers to null. The immediate-change identity does the same.
             let key = (building.state, if team == 0. { 0 } else if team.is_finite() { team.to_bits() } else { u64::MAX });
             let id = 200000. + index as f64;
-            if !stagger.needs_native(tick, 7., id, Some(key)) { continue; }
+            let script_prop = props.script_prop(index);
+            if script_prop.is_none() && !stagger.needs_native(tick, 7., id, Some(key)) { continue; }
             let mut json = Json::new(11); json.number(index as f64); json.string(name); json.number(building.health); json.number(team);
+            // Schema 7's nullable mode is otherwise unused on plain props.
+            // Showing one again restores null. Its look still controls collision.
             if let Some(station) = building.station { json.string(names[if station.active_mode { 4 } else { 3 }]); }
+            else if let Some((false, hidden)) = script_prop { json.string(hidden); }
             else { json.null(); }
             json.number(building.station.map_or(0., |s| jsrt::num_or(s.active, 0.)));
             json.number(building.station.map_or(0., |s| jsrt::num_or(s.pulse, 0.)));
             json.number(jsrt::num_or(building.facing, 0.)); json.number(jsrt::num_or(building.yaw, 0.));
             json.boolean(building.station.is_some_and(|s| s.served_health)); json.boolean(building.station.is_some_and(|s| s.served_ammo));
-            json.bytes(strings, &mut self.payload)?; stagger.offer_native(tick, 7., id, epoch, &self.payload, Some(key))?;
+            json.bytes(strings, &mut self.payload)?;
+            if let Some((visible, _)) = script_prop {
+                // PostLoad can already have hidden a prop. Include it on the
+                // first capture and let the delta writer skip identical bytes.
+                stagger.offer_record(tick, 7., id, epoch, &self.payload, u64::from(visible), 1.)?;
+            } else {
+                stagger.offer_native(tick, 7., id, epoch, &self.payload, Some(key))?;
+            }
         }
         if let Some(ids) = &self.asteroids {
             use super::world_anim::{asteroids, SCHEMA};

@@ -122,7 +122,9 @@ pub fn watch_drift(
     collision: &CollisionOwner,
     mut obstacle: Option<Obstacle>,
 ) -> Option<Obstacle> {
-    if anims.asteroids().len() == 0 {
+    // A hit supplies a surface normal and the body that can end a dive.
+    // Compare estimated crossing distances only when the ray is clear.
+    if obstacle.is_some() || anims.asteroids().len() == 0 {
         return obstacle;
     }
     let speed = len(f.velocity);

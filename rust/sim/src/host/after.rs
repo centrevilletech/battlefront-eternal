@@ -63,9 +63,6 @@ impl Authority {
             let (before, after) = ((tick - 1.0) / 60.0, tick / 60.0);
             self.units.refresh(context, true)?;
             let leases = lease_rows(context)?;
-            let prop_bodies = context
-                .prop_body_kernels()
-                .map_err(|e| e.message().to_string())?;
             // `u.networkShots` as the last mirror left them, by the body
             // each client's player had then.
             self.presses.clear();
@@ -87,7 +84,6 @@ impl Authority {
                 units: &self.units,
                 leases: &leases,
                 toggles: &mut self.toggles,
-                prop_bodies: &prop_bodies,
                 projectiles: &mut self.projectiles,
                 dynamics: &mut self.dynamics,
             };

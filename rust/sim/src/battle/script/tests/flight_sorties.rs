@@ -886,6 +886,36 @@ fn completed_pilot_sortie(run: &PilotRun, alone: bool) {
 }
 
 #[test]
+#[ignore = "requires prepared Space Yavin with the scripted Imperial hangar shield"]
+fn prepared_yavin_imperial_pilots_fly_through_the_live_shield() {
+    if !prepared() { return }
+    let mut battle = Battle::start_seeded(
+        ("spa1", "gcw", "all"), "ass", "all_inf_pilot", POPULATION, Flying::Both, 479,
+    ).unwrap();
+    let shield = battle.world.space().unwrap().buildings.iter()
+        .find(|b| b.name.eq_ignore_ascii_case("imp_cap_stardestroyer_shield1"))
+        .expect("the mission script controls this shield");
+    let body = shield.bodies[0].expect("shield must still have collision for soldiers and weapons");
+    assert!(battle.world.collision.body_enabled(body));
+    let mut exited = false;
+    // The first bomber and transport were both caught on this face. At
+    // tick 2102 the transport's crew could drop items at over 3,000 m/s.
+    while battle.tick < 2400 {
+        battle.advance();
+        let space = battle.world.space().unwrap();
+        for f in &space.fighters {
+            if !f.alive || f.pilot.is_none() || !space.profiles[f.profile_index].class_name.starts_with("imp_") {
+                continue;
+            }
+            assert_ne!(f.contact_body, body as i32, "fighter {} at tick {}", f.id, battle.tick);
+            exited |= f.state == SpaceFlightState::Flying && space.bounds.landing_zone_at(f.position).is_none();
+        }
+    }
+    assert!(exited, "an Imperial pilot should clear the hangar");
+    assert_eq!(battle.world.battle_faults(), 0);
+}
+
+#[test]
 #[ignore = "requires a prepared 2005 Conquest map with scripted flyer paths"]
 fn prepared_scripted_flyer_paths() {
     if !prepared() { return }

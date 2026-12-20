@@ -88,6 +88,8 @@ struct Settings {
     max_health: f64,
 }
 struct Building {
+    // Only space props addressed by the mission have a script visibility override.
+    script_visible: Option<bool>,
     turret: bool,
     station: bool,
     id: usize,
@@ -126,6 +128,10 @@ impl Building {
         }
     }
 
+    fn visible_look(&self) -> Option<&Look> {
+        if self.script_visible == Some(false) { return None; }
+        self.looks[self.draw_look()].as_ref()
+    }
     fn draw_look(&self) -> usize {
         if self.objective.as_ref().is_some_and(|o| o.left > 0.) { 0 } else { self.state }
     }
@@ -313,7 +319,9 @@ impl Buildings {
             let destructible = space_map.is_some() && bfe_content_native::placed::swbf2_destructible_look(
                 base, desc.get("destroyed").and_then(|v| v.get("model")).and_then(bfe_content::Value::as_str).is_some(),
             );
-            if !destructible && !matches!(base, "powerupstation" | "commandpost" | "armedbuilding") {
+            let script_prop = space_map.is_some() && base == "prop"
+                && matches!(desc.get("scriptProp"), Some(bfe_content::Value::Bool(true)));
+            if !script_prop && !destructible && !matches!(base, "powerupstation" | "commandpost" | "armedbuilding") {
                 continue;
             }
             let is_asteroid = base == "asteroid";
@@ -584,6 +592,9 @@ impl Buildings {
                 }
             }
             rows.push(Building {
+                // PostLoad chooses between paired signs before the first
+                // live summary. Do not show both during initial admission.
+                script_visible: script_prop.then_some(false),
                 turret,
                 station: desc.get("base").and_then(bfe_content::Value::as_str)
                     == Some("powerupstation"),
@@ -613,6 +624,7 @@ impl Buildings {
     pub fn frame(&mut self, receiver: &Receiver, dt: f64, effects: &mut HullEffects) {
         if self.epoch != receiver.epoch || self.last_shown > receiver.clock.shown {
             for b in &mut self.rows {
+                if self.epoch != receiver.epoch && b.script_visible.is_some() { b.script_visible = Some(false); }
                 b.motion.reset();
             }
             for a in &mut self.asteroids {
@@ -651,6 +663,11 @@ impl Buildings {
                     let b = &mut self.rows[i];
                     b.state(state);
                     b.health = s.2.unwrap_or(f64::INFINITY);
+                    if let Some(visible) = &mut b.script_visible {
+                        let next = s.4 != Some("hidden");
+                        if *visible != next { b.motion.reset(); }
+                        *visible = next;
+                    }
                     b.mode = s.4 == Some("active");
                     b.active = s.5;
                 }
@@ -925,7 +942,7 @@ impl Buildings {
     pub fn record_budget(&self) -> usize {
         self.rows
             .iter()
-            .filter_map(|b| b.looks[b.draw_look()].as_ref())
+            .filter_map(Building::visible_look)
             .map(|l| l.rows.len())
             .sum()
     }
@@ -985,7 +1002,7 @@ impl Buildings {
         mut bones: usize,
     ) -> (usize, usize) {
         for b in &self.rows {
-            let Some(l) = b.looks[b.draw_look()].as_ref() else {
+            let Some(l) = b.visible_look() else {
                 continue;
             };
             // Separate parts can share geometry. Their admitted order stays
@@ -1129,6 +1146,7 @@ mod tests {
         let mut placement = Matrix4::default();
         placement.elements[12..15].copy_from_slice(&at);
         Building {
+            script_visible: None,
             turret: true,
             station: false,
             id,
@@ -1426,8 +1444,7 @@ mod tests {
         assert_eq!(input[draw::IN_RECORDS + draw::REC_MOTION_ID], BUILDING_MOTION_BASE + 3.);
     }
 
-    #[test]
-    fn two_hundred_asteroids_share_templates_protect_ships_and_allocate_zero_per_frame() {
+    fn test_ship() -> Building {
         let mut ship_row = [0.; draw::REC_STRIDE];
         ship_row[draw::REC_KIND] = 1.;
         ship_row[draw::REC_GEOMETRY] = 77.;
@@ -1436,7 +1453,7 @@ mod tests {
         }
         let mut ship_rig = HullRig::new(&Default::default());
         ship_rig.tree.node_mut(ship_rig.root).matrix_auto_update = false;
-        let ship = Building {
+        Building {
             turret: false,
             looks: [Some(Look {
                 rig: ship_rig,
@@ -1453,7 +1470,48 @@ mod tests {
                 stale: false,
             }), None, None],
             ..test_turret(0, 0, [0., 0., -200.])
-        };
+        }
+    }
+
+    #[test]
+    fn hide_and_restore_script_sign_without_destroying_it_or_its_neighbour() {
+        let sign = Building { script_visible: Some(false), ..test_ship() };
+        let fixed = Building { id: 1, ..test_ship() };
+        let mut scene = Buildings::from_rows(vec![sign, fixed]);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut fx = HullEffects::new();
+        let mut summary = [0.; r::STRIDE];
+        summary[r::KIND] = k::SUMMARY as f64;
+        summary[r::SCHEMA] = 7.;
+        assert_eq!(scene.record_budget(), 3);
+        receiver.publications.push(&summary, br#"[0,"built",100,0,null,0,0,0,0,false,false]"#);
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.record_budget(), 6);
+        receiver.publications.clear();
+        receiver.publications.push(&summary, br#"[0,"built",100,0,"hidden",0,0,0,0,false,false]"#);
+        receiver.publications.push(&summary, br#"[1,"built",100,0,"hidden",0,0,0,0,false,false]"#);
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.record_budget(), 3);
+        assert_eq!(scene.rows[0].state, 0);
+        assert_eq!(scene.rows[0].health, 100.);
+        assert!(scene.rows[0].visible_look().is_none());
+        assert!(scene.rows[1].visible_look().is_some());
+        receiver.publications.clear();
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.record_budget(), 3);
+        receiver.publications.push(&summary, br#"[0,"built",100,0,null,0,0,0,0,false,false]"#);
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.record_budget(), 6);
+        assert!(scene.newly_wrecked().is_empty());
+        receiver.publications.clear();
+        receiver.epoch += 1.;
+        scene.frame(&receiver, 1. / 60., &mut fx);
+        assert_eq!(scene.record_budget(), 3, "rejoin waits for the new sign choice");
+    }
+
+    #[test]
+    fn two_hundred_asteroids_share_templates_protect_ships_and_allocate_zero_per_frame() {
+        let ship = test_ship();
 
         // Two shared asteroid models (1-part and 2-part) across 200 asteroid placements.
         let shared = vec![
