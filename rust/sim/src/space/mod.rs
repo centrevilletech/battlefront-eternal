@@ -385,7 +385,7 @@ fn building_core(world: &World, building_index: usize) -> Option<BuildingCoreFac
     f3_props::building_core_in(world, building_index).map(BuildingCoreFacts::from)
 }
 
-fn attacker_is_ai(world: &World, attacker: Attacker) -> bool {
+pub(crate) fn attacker_is_ai(world: &World, attacker: Attacker) -> bool {
     let store = &world.sim.store;
     match attacker {
         Attacker::OwnerSnapshot(r) => store.owner_snapshot.get(r).is_some_and(|o| !o.human),

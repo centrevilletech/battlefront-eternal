@@ -201,6 +201,15 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
+    fn set_unit_ai_damage_threshold(&mut self, key: F3UnitKey, fraction: f64) -> RuleResult<()> {
+        let thresholds = &mut self.w.battle.unit_ai_damage_thresholds;
+        if fraction > 0. {
+            thresholds.insert(key.slot, (key, fraction));
+        } else {
+            thresholds.remove(&key.slot);
+        }
+        Ok(())
+    }
     fn spawn_scripted(&mut self, s: &mut Store, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
         with_store_in(self.w, s, |w| self.lifecycle.spawn_scripted(w, who, point, self.services.reborrow()))
             .map(|_| ()).ok_or(RuleError::NotAvailable)

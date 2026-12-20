@@ -658,14 +658,16 @@ fn host_add_hero_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
 
 fn host_set_spawn_delay(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    setup_only(ctx)?;
     let wave = ctx.check_number(0)?;
     let slot = ctx.check_number(1)?;
-    if let Some(v) = lua_to_finite_f64(wave) {
-        ctx.host_mut().setup.spawn_wave_delay = Some(v);
-    }
-    if let Some(v) = lua_to_finite_f64(slot) {
-        ctx.host_mut().setup.spawn_slot_delay = Some(v);
+    if !wave.is_finite() || !slot.is_finite() || wave < 0. || slot < 0. {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetSpawnDelay");
+    } else if ctx.host().phase == ScriptPhase::Tick {
+        // Campaign timers may retime subsequent waves after deployment.
+        ctx.host_mut().campaign.pending_delay = Some((wave.into(), slot.into()));
+    } else {
+        ctx.host_mut().setup.spawn_wave_delay = Some(wave.into());
+        ctx.host_mut().setup.spawn_slot_delay = Some(slot.into());
     }
     Ok(())
 }
@@ -1019,10 +1021,16 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     let num_val = ctx.vm().to_number(val).and_then(lua_to_finite_f64);
     let flag_val = arg_flag(ctx, 2, false);
 
-    if ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"captureregion")) {
+    let spawn_path = ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"spawnpath"));
+    if spawn_path || ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"captureregion")) {
         let result = match val {
             ScriptValue::String(sid) => ctx.vm().string_str(sid).ok_or(RuleError::InvalidValue).and_then(|name| {
-                with_actions(|a| a.set_capture_region(&handle, name)).unwrap_or(Err(RuleError::NotAvailable))
+                if spawn_path {
+                    let (_, points) = super::campaign::spawn_path(ctx.host(), name)?;
+                    with_actions(|a| a.set_spawn_path(&handle, points)).unwrap_or(Err(RuleError::NotAvailable))
+                } else {
+                    with_actions(|a| a.set_capture_region(&handle, name)).unwrap_or(Err(RuleError::NotAvailable))
+                }
             }),
             _ => Err(RuleError::InvalidValue),
         };
@@ -1255,7 +1263,12 @@ fn host_enable_building_lock_on(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
 
 fn host_set_ai_damage_threshold(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let Some(handle) = resolve_authoritative_object(ctx, 0, "SetAIDamageThreshold")? else {
+    enum Target { Unit(crate::gen::F3UnitKey), Object(ObjectHandle) }
+    let target = if let Some((_, key)) = super::campaign::bound_unit(ctx) {
+        Target::Unit(key)
+    } else if let Some(handle) = resolve_authoritative_object(ctx, 0, "SetAIDamageThreshold")? {
+        Target::Object(handle)
+    } else {
         return ctx.push_return(ScriptValue::Bool(false));
     };
     let frac = ctx.check_number(1)?;
@@ -1263,7 +1276,10 @@ fn host_set_ai_damage_threshold(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
         record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetAIDamageThreshold");
         return ctx.push_return(ScriptValue::Bool(false));
     };
-    match with_actions(|a| a.set_property(&handle, ObjectProperty::AiDamageThreshold(v))) {
+    match with_actions(|a| match target {
+        Target::Unit(key) => a.set_unit_ai_damage_threshold(key, v),
+        Target::Object(handle) => a.set_property(&handle, ObjectProperty::AiDamageThreshold(v)),
+    }) {
         Some(Ok(())) => {}
         other => {
             record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "SetAIDamageThreshold");

@@ -10,6 +10,7 @@ use crate::store::{Ref, StrId};
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct CampaignRules {
+    pub pending_delay: Option<(f64, f64)>,
     pub team_delay: [Option<(f64, f64)>; TEAM_COUNT],
     pub ai_spawn_disabled: [bool; TEAM_COUNT],
     pub difficulty: [Option<(f64, f64)>; 3],
@@ -252,35 +253,54 @@ pub(super) fn character_unit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(
     ctx.push_return(value)
 }
 
-pub(super) fn set_unit_capture(ctx: &mut ScriptCallCtx<'_, HostState>) -> Option<bool> {
+// A pooled body can return to the same character. Both the cached Lua
+// identity and that character's current life must still match.
+pub(super) fn bound_unit(ctx: &ScriptCallCtx<'_, HostState>) -> Option<(u32, F3UnitKey)> {
     let ScriptValue::Userdata(id) = ctx.arg(0) else { return None };
     let (UNIT_TAG, payload) = ctx.vm().userdata_info(id)? else { return None };
-    let ScriptValue::String(key) = ctx.arg(1) else { return None };
-    if !ctx.vm().string_bytes(key)?.eq_ignore_ascii_case(b"captureposts") { return None; }
     let who = Ref::new(payload.high(), payload.low());
-    let Some((key, reference)) = ctx.host().unit_bindings.get(&who.slot) else { return Some(false) };
+    let (key, reference) = ctx.host().unit_bindings.get(&who.slot)?;
     if !matches!(ctx.vm().get_ref(*reference), Some(ScriptValue::Userdata(uid)) if uid == id)
         || with_actions(|a| a.character_unit(who)).flatten().as_ref() != Some(key) {
-        return Some(false);
+        return None;
     }
+    Some((who.slot, key.clone()))
+}
+
+pub(super) fn set_unit_capture(ctx: &mut ScriptCallCtx<'_, HostState>) -> Option<bool> {
+    let ScriptValue::String(key) = ctx.arg(1) else { return None };
+    if !ctx.vm().string_bytes(key)?.eq_ignore_ascii_case(b"captureposts") { return None; }
+    let (slot, key) = bound_unit(ctx)?;
     let allowed = arg_flag(ctx, 2, false);
-    let key = key.clone();
-    ctx.host_mut().campaign.unit_capture.insert(who.slot, (key, allowed));
+    ctx.host_mut().campaign.unit_capture.insert(slot, (key, allowed));
     Some(true)
+}
+
+pub(super) fn spawn_path<'a>(host: &'a HostState, name: &str) -> Result<(usize, &'a [[f64; 4]]), RuleError> {
+    let name = name.to_ascii_lowercase();
+    let paths = &host.spawn_paths;
+    let index = paths.partition_point(|(path, _)| path < &name);
+    let (_, points) = paths.get(index).filter(|(n, _)| n == &name).ok_or(RuleError::UnknownName)?;
+    if paths.get(index + 1).is_some_and(|(n, _)| n == &name) {
+        return Err(RuleError::AmbiguousName);
+    }
+    Ok((index, points))
 }
 
 // The point is a reference to the admitted path, never arbitrary script coordinates.
 pub(super) fn path_point(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
-    let name = check_string(ctx, 0)?.to_ascii_lowercase();
+    let name = check_string(ctx, 0)?;
     let point = check_int(ctx, 1)? as usize;
-    let paths = &ctx.host().spawn_paths;
-    let index = paths.partition_point(|(path, _)| path < &name);
-    if !paths.get(index).is_some_and(|(n, rows)| n == &name && point < rows.len())
-        || paths.get(index + 1).is_some_and(|(n, _)| n == &name) {
-        record_rule_error(ctx.host_mut(), RuleError::UnknownName, "GetPathPoint");
-        return ctx.push_return(ScriptValue::Nil);
-    }
+    let index = match spawn_path(ctx.host(), &name).and_then(|(index, rows)| {
+        if point < rows.len() { Ok(index) } else { Err(RuleError::UnknownName) }
+    }) {
+        Ok(index) => index,
+        Err(error) => {
+            record_rule_error(ctx.host_mut(), error, "GetPathPoint");
+            return ctx.push_return(ScriptValue::Nil);
+        }
+    };
     let key = bfe_wide::Wide::new(index as u32, point as u32);
     let value = ctx.vm_mut().create_userdata(POINT_TAG, key, None)?;
     ctx.push_return(ScriptValue::Userdata(value))

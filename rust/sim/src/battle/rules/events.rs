@@ -210,6 +210,9 @@ pub trait RuleActions {
     /// The vehicle `character` currently occupies, or `Ok(None)` when on foot.
     fn character_vehicle(&self, _character: Ref<Character>) -> RuleResult<Option<ObjectHandle>> { Err(RuleError::NotAvailable) }
     fn character_unit(&self, _who: Ref<Character>) -> Option<F3UnitKey> { None }
+    fn set_unit_ai_damage_threshold(&mut self, _key: F3UnitKey, _fraction: f64) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     fn spawn_scripted(&mut self, _who: Ref<Character>, _point: [f64; 4]) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn pilot_craft(&mut self, _who: Ref<Character>) -> Option<(u32, u32, bool)> { None }
     fn craft_class(&mut self, _slot: u32, _generation: u32) -> Option<&str> { None }
@@ -235,6 +238,9 @@ pub trait RuleActions {
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// A post's current capture area, selected by the mission from the map's regions.
     fn set_capture_region(&mut self, _object: &ObjectHandle, _name: &str) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
+    fn set_spawn_path(&mut self, _object: &ObjectHandle, _points: &[[f64; 4]]) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }
     /// AddDeathRegion (`add`) or RemoveRegion: a 2005 mission script's deadly regions.
@@ -680,6 +686,9 @@ impl EventDriven {
                     ctf.report_leaves = !host.listener_bucket(crate::battle::script::ListenerFamily::LeaveRegion).is_empty();
                 }
                 if let Some(waves) = self.waves.as_mut() {
+                    if let Some((period, stagger)) = host.campaign.pending_delay.take() {
+                        waves.retime(s.spawning.wave, period, stagger);
+                    }
                     waves.configure_teams(s.spawning.wave, &host.campaign.team_delay, host.campaign.ai_spawn_disabled);
                 }
                 host.bind_capture_rules(&self.objects);
@@ -937,6 +946,16 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         let u = self.s.unit.get(r).filter(|u| u.alive && !u.removed && !u.combat.dead)?;
         Some(F3UnitKey::of(r, u))
     }
+    fn set_unit_ai_damage_threshold(&mut self, key: F3UnitKey, fraction: f64) -> RuleResult<()> {
+        self.check_command()?;
+        if !fraction.is_finite() { return Err(RuleError::InvalidValue); }
+        let unit = key.validate(self.s).map_err(|_| RuleError::StaleHandle)?;
+        if !unit.alive || unit.removed || unit.combat.dead { return Err(RuleError::StaleHandle); }
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?
+            .set_unit_ai_damage_threshold(key, fraction.clamp(0., 1.))?;
+        self.commands_used += 1;
+        Ok(())
+    }
     fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<()> {
         self.check_command()?;
         if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
@@ -1001,6 +1020,19 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn set_capture_region(&mut self, object: &ObjectHandle, name: &str) -> RuleResult<()> {
         self.check_command()?;
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.set_capture_region(self.s, object, name)?;
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn set_spawn_path(&mut self, object: &ObjectHandle, points: &[[f64; 4]]) -> RuleResult<()> {
+        self.check_command()?;
+        let world = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+        if world.current(self.s, object)? != *object { return Err(RuleError::StaleHandle); }
+        let reference = world.command_post(self.s, object).ok_or(RuleError::NotAvailable)?;
+        let post = self.s.post.get_mut(reference).ok_or(RuleError::StaleHandle)?;
+        let ai = post.ai.as_mut().ok_or(RuleError::NotAvailable)?;
+        let path = ai.spawn_path.get_or_insert_with(Default::default);
+        path.present = true;
+        points.clone_into(&mut path.points);
         self.commands_used += 1;
         Ok(())
     }

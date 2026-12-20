@@ -1732,17 +1732,17 @@ fn falloff(distance: f64, inner: f64, outer: f64) -> f64 {
 /// family: a 2005 battle puts its timed modifiers on the amounts first; every
 /// other battle runs the released body below and nothing else.
 #[allow(clippy::too_many_arguments)]
-pub fn damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
+pub fn damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, _defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     match world.impact_family() {
-        bfe_family::GameFamily::Swbf2 => swbf2_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world),
-        _ => released_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world),
+        bfe_family::GameFamily::Swbf2 => swbf2_damage_with(c, u, amount, on_shield, source, attacker, info, world),
+        _ => released_damage_with(c, u, 0.0, amount, on_shield, source, attacker, info, world),
     }
 }
 
 /// A 2005 battle's hit: the attacker's offence and the victim's defence
 /// modifiers scale both amounts, then the released body applies them.
 #[allow(clippy::too_many_arguments)]
-fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
+fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let (amount, on_shield) = match world.impact_scale(attacker) {
         Some(scale) if scale.is_finite() && scale >= 0.0 => (
             if amount.is_finite() { amount * scale } else { amount },
@@ -1751,7 +1751,10 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
         Some(_) => return,
         None => (amount, on_shield),
     };
-    released_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world);
+    let floor = if info.kind == super::world::DamageKind::Hit && c.max_health.is_finite() {
+        c.max_health * world.impact_ai_damage_threshold(attacker)
+    } else { 0.0 };
+    released_damage_with(c, u, floor, amount, on_shield, source, attacker, info, world);
 }
 
 /// damage(amount, onShield, source, attacker, info).
@@ -1762,8 +1765,7 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
 // Lethal damage detaches seats and can trigger an immediate nested explosion.
 // No queued task defers death to the following registry victim or world tick.
 // A corpse rejects later damage while its removal timer keeps advancing.
-fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
-    let _ = defs;
+fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, floor: f64, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let mut amount = amount;
     if c.dead || amount.is_nan() || amount <= 0.0 {
         return;
@@ -1785,7 +1787,15 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     if amount.is_nan() || amount <= 0.0 {
         return;
     }
-    c.health -= amount;
+    // A player may already have taken this life below the AI floor. A
+    // blocked hit must neither heal it nor take over damage attribution.
+    if floor > 0.0 && c.health - amount < floor {
+        if c.health <= floor { return; }
+        amount = c.health - floor;
+        c.health = floor;
+    } else {
+        c.health -= amount;
+    }
     c.last_attacker = attacker;
     world.impact_damaged(amount, attacker, info, source, u, c);
     if c.health.is_nan() || c.health <= 0.0 {

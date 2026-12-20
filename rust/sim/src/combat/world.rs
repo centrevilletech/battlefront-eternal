@@ -219,6 +219,8 @@ pub trait CombatWorld: WeaponDraws {
     fn damage_scale(&mut self, _attacker: Attacker) -> Option<f64> {
         None
     }
+    /// Fraction of this life's health reserved for player damage by the mission.
+    fn ai_damage_threshold(&self, _attacker: Attacker) -> f64 { 0.0 }
     /// The game family of the battle this world belongs to.
     fn battle_family(&self) -> bfe_family::GameFamily {
         bfe_family::GameFamily::Swbf1

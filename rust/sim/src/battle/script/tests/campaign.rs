@@ -18,13 +18,17 @@ pub(super) fn fixture() -> Vec<u8> {
     ], &["AllowAISpawn"], &[1.], 1, &[]);
     // Activate the objective, restore the post and run the completion timer.
     let start = chunk(&[
-        get(0, 0), load(1, 8), load(2, 1), call(0, 2),
+        // Retime an active wave and point the post at a different map path.
+        get(0, 8), load(1, 13), load(2, 14), call(0, 2),
+        get(0, 0), load(1, 12), load(2, 1), call(0, 2),
         get(0, 2), load(1, 1), call(0, 1),
         get(0, 3), load(1, 7), call(0, 1),
+        get(0, 9), load(1, 7), load(2, 10), load(3, 11), call(0, 3),
         get(0, 4), abx(34, 1, 0), get(2, 5), call(0, 2),
         get(0, 6), get(1, 5), call(0, 1), ret,
     ], &["AddMissionObjective", "bridge", "ActivateObjective", "RespawnObject",
-        "OnTimerElapse", "finish", "StartTimer", "cp_north"], &[1.], 1, &[finish]);
+        "OnTimerElapse", "finish", "StartTimer", "cp_north", "SetSpawnDelay",
+        "SetProperty", "SpawnPath", "FIRST"], &[1., 4., 0.25], 1, &[finish]);
     // if not IsCharacterHuman(who) then return end
     // ReleaseCharacterSpawn(first); OnTimerElapse(start, opening); StartTimer(opening)
     let spawn = chunk(&[
@@ -172,9 +176,66 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
     assert!(w.sim.store.post.get(north).unwrap().active);
     assert_eq!(host.campaign.capture[0].2, 1 << 2);
     assert_eq!(host.campaign.team_delay[2], Some((2., 0.25)));
+    let path = w.sim.store.post.get(north).unwrap().ai.as_ref().unwrap().spawn_path.as_ref().unwrap();
+    assert_eq!(path.points, [[0.; 4]]);
+    assert!(host.campaign.pending_delay.is_none());
     assert_eq!(host.campaign.difficulty[2], Some((1., -3.)));
     let difficulty = w.ai.battle().unwrap().settings.difficulty.borrow();
     assert_eq!((difficulty.player_skill, difficulty.enemy_skill), (12., 14.));
+}
+
+#[test]
+fn ambush_unit_ai_damage_threshold_tracks_only_the_bound_life() {
+    use crate::combat::world::DamageKind::{Hit, Ordered};
+    let get = |r, k| abx(5, r, k);
+    let load = |r, k| abx(1, r, k);
+    let ret = abc(27, 0, 1, 0);
+    // A delayed callback retains the original GetCharacterUnit userdata.
+    let retry = chunk(&[
+        get(0, 0), get(1, 1), load(2, 2), abc(25, 0, 3, 1), ret,
+    ], &["SetAIDamageThreshold", "body"], &[1.], 0, &[]);
+    let setup = chunk(&[
+        get(0, 0), get(1, 1), load(2, 9), load(3, 10), abc(25, 1, 3, 2),
+        abc(25, 0, 2, 2), abx(7, 0, 2),
+        get(0, 3), get(1, 2), load(2, 11), abc(25, 0, 3, 1),
+        get(0, 4), load(1, 5), abc(25, 0, 2, 2),
+        get(1, 6), abc(0, 2, 0, 0), load(3, 12), abc(25, 1, 3, 1),
+        get(1, 7), abx(34, 2, 0), abc(0, 3, 0, 0), abc(25, 1, 3, 1),
+        get(1, 8), abc(0, 2, 0, 0), abc(25, 1, 2, 1), ret,
+    ], &["GetCharacterUnit", "GetTeamMember", "body", "SetAIDamageThreshold",
+        "CreateTimer", "retry", "SetTimerValue", "OnTimerElapse", "StartTimer"],
+        &[5., 0., 0.5, 1.], 0, &[retry]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    w.movement.select_family(GameFamily::Swbf2).unwrap();
+    let (player, _) = spawn_soldier(&mut w, 1., true);
+    w.sim.store.unit.get_mut(player).unwrap().human = true;
+    let (bot, _) = spawn_soldier(&mut w, 1., false);
+    let (target, _) = spawn_soldier(&mut w, 5., false);
+    let shot = w.sim.store.owner_snapshot.insert(OwnerSnapshot { human: false, ..Default::default() });
+    admit_test_script(&mut w, probe_chain("ambush", &script), Default::default(), "c", None, vec![]);
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+    let hurt = |w: &mut Root, amount, attacker, kind| {
+        f3::with_services_in(w, |w, services| {
+            crate::combat::live::burn_damage_in(w, target, amount, attacker, services, kind);
+        });
+        w.sim.store.unit.get(target).unwrap().combat.health
+    };
+    assert_eq!(hurt(&mut w, 30., Attacker::Unit(bot), Hit), 70.);
+    assert_eq!(hurt(&mut w, 90., Attacker::OwnerSnapshot(shot), Hit), 50.);
+    assert_eq!(hurt(&mut w, 10., Attacker::Unit(player), Hit), 40.);
+    assert_eq!(hurt(&mut w, 90., Attacker::Unit(bot), Hit), 40.);
+    assert_eq!(w.sim.store.unit.get(target).unwrap().combat.last_attacker, Attacker::Unit(player));
+    assert_eq!(hurt(&mut w, 10., Attacker::Unit(bot), Ordered), 30.);
+    let body = w.sim.store.unit.get_mut(target).unwrap();
+    body.generation += 1.;
+    body.combat.health = 100.;
+    for _ in 0..2 { tick_world(&mut w, 1.); }
+    let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+    assert_eq!(diagnostics.refused_writes, 1, "{diagnostics:?}");
+    assert!(diagnostics.errors.iter().any(|e| e.message.contains("StaleHandle")));
+    assert_eq!(hurt(&mut w, 90., Attacker::Unit(bot), Hit), 10.);
 }
 
 #[test]
@@ -521,6 +582,70 @@ fn flyer_commands_move_the_named_transport_and_reject_ambiguous_or_stale_targets
     let current = FlyerTarget::Life { slot: 1, generation: 3 };
     assert_eq!(fleet.command_flyer(current, FlyerCommand::Land), Err(RuleError::NotAvailable));
     assert_eq!(fleet.fighters[1].state, TakingOff);
+}
+
+#[test]
+#[ignore = "requires the prepared 2005 Tantive IV campaign in BFE_SWBF2_PREPARED"]
+fn prepared_tantive_campaign_opens_the_second_spawn_path() {
+    use crate::world::admit::{mission::MissionSelection, Bots, Options};
+    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
+    let options = Options {
+        family: GameFamily::Swbf2, mode: "c".into(), map: "tan1".into(), side: "imp".into(),
+        practice_target: None, enhanced: false, seed: 777, heroes: false, unit: None, name: None,
+        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
+    };
+    let selection = MissionSelection {
+        family: options.family, map: options.map.clone(), era: "gcw".into(), mode: options.mode.clone(), seed: options.seed,
+    };
+    let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, None);
+    let paths = &w.mission_view().unwrap().host.spawn_paths;
+    let expected = paths.iter().find(|(n, _)| n == "cp3_obj_spawn").unwrap().1.clone();
+    let open = |w: &Root| w.sim.store.post.iter().any(|(_, post)| {
+        post.ai.as_ref().and_then(|ai| ai.spawn_path.as_ref()).is_some_and(|p| p.present && p.points == expected)
+    });
+    assert!(!open(&w));
+    deploy(&mut w, player);
+    for tick in 1..=360 {
+        flat_step(&mut w, units, &mut clock, tick);
+        let d = &w.mission_view().unwrap().host.diagnostics;
+        assert!(!d.faulted && d.callback_errors == 0 && d.errors.is_empty() && d.refused_writes == 0, "tick {tick}: {d:?}");
+    }
+    assert!(open(&w), "the timer must continue past SetSpawnDelay to change CP3's spawn path");
+}
+
+#[test]
+#[ignore = "requires the prepared 2005 Felucia campaign in BFE_SWBF2_PREPARED"]
+fn prepared_felucia_campaign_ambush() {
+    use crate::world::admit::{mission::MissionSelection, Bots, Options};
+    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
+    let options = Options {
+        family: GameFamily::Swbf2, mode: "c".into(), map: "fel1".into(), side: "rep".into(),
+        practice_target: None, enhanced: false, seed: 777, heroes: false, unit: None, name: None,
+        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
+    };
+    let selection = MissionSelection {
+        family: options.family, map: options.map.clone(), era: "cw".into(), mode: options.mode.clone(), seed: options.seed,
+    };
+    let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, None);
+    deploy(&mut w, player);
+    let mut ambushed = false;
+    for tick in 1..=1200 {
+        flat_step(&mut w, units, &mut clock, tick);
+        let host = w.mission_view().unwrap().host;
+        let d = &host.diagnostics;
+        assert!(!d.faulted && d.callback_errors == 0 && d.errors.is_empty() && d.refused_writes == 0, "tick {tick}: {d:?}");
+        if !ambushed && !w.battle.unit_ai_damage_thresholds.is_empty() {
+            let thresholds = &w.battle.unit_ai_damage_thresholds;
+            assert_eq!(thresholds.len(), 3);
+            for (key, fraction) in thresholds.values() {
+                let body = key.validate(&w.sim.store).unwrap();
+                assert!(body.alive && body.team == 5.);
+                assert_eq!(*fraction, 0.5);
+            }
+            ambushed = true;
+        }
+    }
+    assert!(ambushed, "the opening ambush never ran");
 }
 
 #[test]

@@ -37,6 +37,9 @@ pub struct ObjectState {
 }
 
 pub trait ObjectServices {
+    fn set_unit_ai_damage_threshold(&mut self, _key: crate::gen::F3UnitKey, _fraction: f64) -> RuleResult<()> {
+        Err(RuleError::NotAvailable)
+    }
     fn spawn_scripted(&mut self, _s: &mut Store, _who: crate::store::Ref<crate::gen::Character>, _point: [f64; 4]) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }

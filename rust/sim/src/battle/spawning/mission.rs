@@ -127,6 +127,24 @@ impl Waves {
         }
     }
 
+    /// Change the default clock on a stage transition. Keep the initial
+    /// deployment, host-owned wave period and explicit team clocks intact.
+    pub(crate) fn retime(&mut self, global_wave: f64, period: f64, stagger: f64) {
+        let period = if self.player_waves { self.period } else { ticks(period) };
+        if period != self.period {
+            self.period = period;
+            if global_wave > 0.0 {
+                self.next_wave = self.tick.saturating_add(period);
+            }
+        }
+        self.stagger = jsrt::js_round(stagger * 60.0) as u32;
+        for (t, slot) in self.next_slot.iter_mut().enumerate() {
+            if self.team_waves[t].is_none() {
+                *slot = (*slot).min(self.tick.saturating_add(self.stagger));
+            }
+        }
+    }
+
     pub(crate) fn configure_teams(
         &mut self, global_wave: f64, delays: &[Option<(f64, f64)>; TEAM_COUNT], disabled: [bool; TEAM_COUNT],
     ) {
@@ -539,6 +557,27 @@ mod tests {
         assert!(holds_places(minute, true), "a player on the team keeps holding them");
         assert!(!bot_may_take(false, holds_places(minute / 2, false), 1, 2), "a class of two takes one bot in that minute");
         assert!(bot_may_take(false, holds_places(minute, false), 1, 2), "and its second after it");
+    }
+
+    #[test]
+    fn changing_the_mission_delay_preserves_host_and_team_clocks() {
+        let mut s = Store::default();
+        let mut local = waves(0, 6);
+        local.retime(0., 8., 0.2);
+        let mut delays = [None; TEAM_COUNT];
+        delays[1] = Some((2., 0.25));
+        local.configure_teams(0., &delays, [false; TEAM_COUNT]);
+        for _ in 0..10 { local.advance(&mut s); }
+        assert_eq!((s.spawning.wave, local.next_wave), (1., 486));
+        local.retime(s.spawning.wave, 3., 0.);
+        assert_eq!((local.next_wave, local.stagger, local.next_slot[2]), (190, 0, 10));
+        assert_eq!((local.team_clock(1, s.spawning.wave).next, local.next_slot[1]), (126, 21));
+        local.advance(&mut s);
+        local.retime(s.spawning.wave, 3., 0.);
+        assert_eq!(local.next_wave, 190);
+        let mut online = Waves::hosted(20., 2., true, Some(10), &Default::default());
+        online.retime(0., 4., 0.5);
+        assert_eq!((online.period, online.next_wave, online.stagger), (600, 6, 30));
     }
 
     #[test]

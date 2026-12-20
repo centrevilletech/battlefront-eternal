@@ -50,6 +50,7 @@ pub(crate) fn reset(battle: &mut BattleOwner) {
     battle.soldier_phase = f3::released_step_in;
     battle.tail = None;
     battle.rule_events = None;
+    battle.unit_ai_damage_thresholds.clear();
     battle.death_tickets = super::rules::DeathTickets::Conquest;
 }
 
@@ -232,6 +233,9 @@ impl Root {
         h.field(&rules.mission()?.0.authoritative_digest());
         rules.digest_into(&mut h);
         self.battle.rule_events.as_ref()?.digest_into(&mut h);
+        if !self.battle.unit_ai_damage_thresholds.is_empty() {
+            h.field(&self.battle.unit_ai_damage_thresholds);
+        }
         crate::units::f3_hulls::digest_mission(&self.units,&mut h);
         crate::units::f3_props::digest_mission(self, &mut h);
         let s = &self.sim.store;
@@ -595,6 +599,7 @@ fn try_install(w: &mut Root, rules: &mut RuleSet) -> Option<()> {
     let battle = &mut w.battle;
     let tail = battle.tail.as_mut()?;
     battle.rule_events = producer;
+    battle.unit_ai_damage_thresholds.clear();
     battle.death_tickets = match rules {
         RuleSet::Conquest => super::rules::DeathTickets::Conquest,
         RuleSet::EventDriven(_) => super::rules::DeathTickets::Handler,
@@ -702,6 +707,7 @@ pub fn f4_tail_init_in(w: &mut Root) -> Option<&[f64]> {
     ];
     // The historical initialization call includes the default Conquest selection.
     w.battle.rule_events = None;
+    w.battle.unit_ai_damage_thresholds.clear();
     w.battle.death_tickets = super::rules::DeathTickets::Conquest;
     super::f4_core::configure_tail(&mut w.battle, cfg.classic, cfg.local);
     {
