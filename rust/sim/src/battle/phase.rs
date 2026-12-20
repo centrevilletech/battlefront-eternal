@@ -180,7 +180,12 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
         if let Some((waves, _)) = rules.mission_waves() { if dt > 0.0 { waves.advance(s); } }
         else { spawning::clock(s, dt, world); }
     }
+    // The roster has already queued its first wave when ScriptPostLoad
+    // gives out the opening posts. Reuse the wave's scratch for this tick.
+    let opening = s.spawning.wave == 0. && !s.spawning.characters.is_empty() && rules.awaiting_post_load();
+    if opening { spawning::mission::opening_posts(s, &mut scratch.spawning); }
     rules.tick(s, dt, strings, &stats_active, world);
+    if opening { spawning::mission::opening_handover(s, &scratch.spawning); }
     step_flags(dt, s, world, scratch, rules);
     if ai {
         if let Some((waves, scores)) = rules.mission_waves() { if dt > 0.0 { waves.update(s, strings, world, random, &mut scratch.spawning, scores); } }

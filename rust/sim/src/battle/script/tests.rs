@@ -1844,6 +1844,125 @@ fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMissi
     (world,admitted,tel)
 }
 
+#[test]
+fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
+    use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
+    use crate::battle::{posts::post_ref, spawning};
+
+    for (team, path, redraw) in [(1., true, true), (2., true, false), (1., false, false)] {
+        let mut w = synthetic_world();
+        let s = &mut w.sim.store;
+        s.spawning.teams = spawning::make_teams(8.);
+        let walker = SpawnPost::MobilePost(s.mobile_post.insert(MobilePost {
+            team: 1., active: true, ai: MobileAi { class_spawn_points: 6., ..Default::default() }, ..Default::default()
+        }));
+        let fixed = s.post.insert(Post {
+            team: 2., active: true,
+            ai: Some(PostAi { spawn_path: path.then(|| SpawnPath { present: true, points: vec![[0.; 4]] }), ..Default::default() }),
+            ..Default::default()
+        });
+        s.command_posts.posts.push(fixed);
+        let gate = SpawnPost::Post(fixed);
+        let mut queued = |team: f64, human, post, held| {
+            let r = spawning::insert(s, team, human, -1., Default::default(), &mut w.sim.strings).unwrap();
+            let own = crate::battle::posts::team_of(s, post).0 == team;
+            let ordinal = if held { spawning::reserve(&mut s.spawning, post, human, own) } else { -1. };
+            s.character.get_mut(r).unwrap().spawn = Some(Spawn {
+                timer: 0., ready: true, wave: Some(1.), ordinal: Some(ordinal), post: post_ref(Some(post)),
+            });
+            r
+        };
+        let bot = queued(1., false, walker, true);
+        let player = queued(1., true, walker, true);
+        let assigned = queued(1., false, walker, false);
+        let defender = queued(2., false, gate, true);
+        let incoming = queued(1., true, gate, true);
+        let second = queued(1., true, gate, true);
+
+        // ScriptPostLoad calls SetProperty("gate", "Team", team).
+        let ret = abc(27, 0, 1, 0);
+        let set = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abx(1, 3, 3), abc(25, 0, 4, 1), ret],
+            &["SetProperty", "gate", "Team"], &[team], 0, &[]);
+        let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[set]);
+        let gate_object = NamedObject { name: Some("gate".into()), object: ObjectHandle::Post(gate), class: None };
+        admit_test_script(&mut w, probe_chain("opening", &script), Default::default(), "con", None, vec![gate_object]);
+        let s = &mut w.sim.store;
+        assert_eq!(s.post.get(fixed).unwrap().team, f64::from(team));
+        let choice = |r| {
+            let q = s.character.get(r).unwrap().spawn.as_ref().unwrap();
+            (q.post, q.ordinal.unwrap())
+        };
+        assert_eq!(choice(bot), if redraw { (PostRef::Null, -1.) } else { (post_ref(Some(walker)), 0.) });
+        assert_eq!(choice(player), (post_ref(Some(walker)), 0.));
+        assert_eq!(choice(assigned), (post_ref(Some(walker)), -1.));
+        assert_eq!(choice(defender), (post_ref(Some(gate)), 0.));
+        assert_eq!(choice(incoming), (post_ref(Some(gate)), 0.));
+        assert_eq!(choice(second), (post_ref(Some(gate)), 1.));
+        for r in [bot, player, assigned, defender, incoming, second] { spawning::change_post(s, r, None); }
+        for post in [gate, walker] { assert_eq!(*spawning::queue_of(&mut s.spawning, post), [0.; 4]); }
+    }
+}
+
+fn prepared_command_walkers(map: &str, era: &str, expected: usize) {
+    use crate::battle::spawning::may_spawn_at;
+    use crate::wire::store_source::eligible_post_ids;
+    for mode in ["con", "xl"] {
+        let entry = format!("{map}{}_{mode}", if era == "cw" { "c" } else { "g" });
+        let mission = FlatMission { map, era, mode, entry: &entry, prepared: true };
+        let (mut world, admitted, _) = prepared_world(mission, 31, 3);
+        let posts = world.sim.store.mobile_posts.posts.clone();
+        assert_eq!(posts.len(), expected, "{map} {mode}");
+        let bot_choices = |s: &Store| s.spawning.teams[1].characters.iter()
+            .filter_map(|&r| s.character.get(r)).filter(|c| !c.human && c.unit.is_none())
+            .map(|c| c.spawn.as_ref().unwrap().post).collect::<Vec<_>>();
+        let before = bot_choices(&world.sim.store);
+        assert!(!before.is_empty());
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+        flat_step(&mut world, admitted.units, &mut clock, 1);
+        let after = bot_choices(&world.sim.store);
+        if map == "hot1" {
+            assert!(before.iter().all(|p| matches!(p, PostRef::MobilePost(_))));
+            assert_eq!(after, vec![PostRef::Null; before.len()], "the first wave can now pick cp3 and cp6 too");
+        } else {
+            assert_eq!(after, before, "Geonosis already owns its opening paths");
+        }
+        for r in posts {
+            let post = world.sim.store.mobile_post.get(r).unwrap();
+            let name = String::from_utf16_lossy(world.sim.strings.units(post.name));
+            let id = admitted.registry["posts"].as_array().unwrap().iter()
+                .find(|row| row[1] == name).unwrap()[0].as_f64().unwrap();
+            assert_eq!((post.team, post.active, post.ai.value_bleed), (1., true, 10.));
+            assert_eq!((post.ai.class_spawn_points, post.ai.points.len()), (6., 6), "{map} {mode} {name}");
+            let points = post.ai.points.clone();
+            let hull = post.vehicle.unwrap();
+            let listed = |w: &mut Root, tick, team| eligible_post_ids(w, admitted.handles.store_source, tick, team).contains(&id);
+            for team in [1., 2.] {
+                assert_eq!(may_spawn_at(&world.sim.store, SpawnPost::MobilePost(r), team), team == 1.);
+                assert_eq!(listed(&mut world, 1., team), team == 1., "{map} {mode} {name} team {team}");
+            }
+            // Replacing the hull reads the prepared pad, independently of
+            // the record that populated the post at mission admission.
+            world.sim.store.vehicle.get_mut(hull).unwrap().alive = false;
+            f4_tail::refresh_mobile_views_in(&mut world);
+            assert!(!listed(&mut world, 2., 1.));
+            let replacement = world.sim.store.vehicle.get_mut(hull).unwrap();
+            replacement.target_generation += 1.;
+            replacement.alive = true;
+            f4_tail::refresh_mobile_views_in(&mut world);
+            assert_eq!(world.sim.store.mobile_post.get(r).unwrap().ai.points, points);
+            assert!(listed(&mut world, 3., 1.));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Geonosis missions"]
+fn geonosis_command_walkers() { prepared_command_walkers("geo1", "cw", 1); }
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth missions"]
+fn hoth_command_walkers() { prepared_command_walkers("hot1", "gcw", 2); }
+
 pub(crate) fn seated_combat_scene(exposed: bool) -> (Box<Root>, Ref<Unit>, Ref<Unit>, Ref<Vehicle>) {
     let mut world = synthetic_world();
     let (rider, _) = spawn_soldier(&mut world,2.,false);

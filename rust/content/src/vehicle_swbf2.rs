@@ -890,6 +890,38 @@ fn walk_record(pairs: &[(String, String)]) -> Value {
     obj(entries)
 }
 
+/// A 2005 command walker's post is defined on its chassis. Keep every
+/// SpawnPointLocation in order before the seat settings collapse repeated
+/// keys. Coordinates are hull-local and the optional facing is in degrees.
+fn command_walker_post(pairs: &[(String, String)]) -> Option<Value> {
+    let end = pairs.iter().position(|(key, value)| {
+        let key = resolve(key);
+        key == "ChunkSection" || key.eq_ignore_ascii_case("TurretSection")
+            || ((key == "ControlSection" || key.eq_ignore_ascii_case("WalkerSection")) && !value.eq_ignore_ascii_case("BODY"))
+    }).unwrap_or(pairs.len());
+    let body = &pairs[..end];
+    let count = property(body, "SpawnPointCount")?.trim().parse::<u32>().ok()?;
+    let hash = fnv("SpawnPointLocation");
+    let points: Vec<_> = body.iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("SpawnPointLocation") || k.eq_ignore_ascii_case(&hash))
+        .take(count as usize)
+        .filter_map(|(_, value)| {
+            let point = numbers_of(value)?;
+            match point.as_slice() {
+                &[x, y, z] => Some(numbers([x, y, z, 0.])),
+                &[x, y, z, yaw] => Some(numbers([x, y, z, yaw])),
+                _ => None,
+            }
+        }).collect();
+    if points.is_empty() { return None; }
+    let mut record = vec![("spawnPoints", arr(points))];
+    let bleed = crate::odf::parse_int10(property(body, "ValueBleed").map(text).as_ref());
+    if bleed.is_finite() {
+        record.push(("valueBleed", num(bleed)));
+    }
+    Some(obj(record))
+}
+
 /// The most HitLocation entries a 2005 class keeps.
 const MAX_HIT_LOCATIONS: usize = 10;
 
@@ -997,6 +1029,11 @@ fn class_record(
     }
     if walking {
         entries.push(("walk", walk_record(&pairs)));
+    }
+    if base == "commandwalker" {
+        if let Some(post) = command_walker_post(&pairs) {
+            entries.push(("commandPost", post));
+        }
     }
     if let Some(model) = pack.collision_model_for(name) {
         let spots = hit_locations(&pairs, model);
@@ -1243,6 +1280,43 @@ mod tests {
         assert_eq!(pad_class(&pad, "cis", false).as_deref(), Some("zed_crawler"));
         assert_eq!(pad_class(&pad, "cis", true), None);
         assert_eq!(pad_class(&pad, "imp", true), None);
+    }
+
+    #[test]
+    fn command_walker_posts_keep_the_chassis_locations_in_authored_order() {
+        let pack = crate::json::parse(r#"{"version":1,"models":{"rig":{}},"classes":{"carrier":{"model":"rig"}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&pack, "test").unwrap();
+        let build = |base: &str| {
+            let unit = crate::json::parse(&format!(r#"{{"base":"{base}","properties":[
+                ["WALKERSECTION","BODY"],["{}","3"],["ValueBleed","17"],
+                ["SpawnPointLocation","-4 0 3 355"],["{}","4 0 -3"],["SpawnPointLocation","2 0 0 5"],
+                ["WALKERSECTION","TURRET1"],["SpawnPointCount","1"],["SpawnPointLocation","0 8 0 90"]
+            ]}}"#, fnv("SpawnPointCount"), fnv("SpawnPointLocation"))).unwrap();
+            class_record("carrier", &unit, pack.class("carrier").unwrap(), &pack, None, None, &mut Vec::new(), true).unwrap().record
+        };
+        let class = build("commandwalker");
+        let post = class.get("commandPost").unwrap();
+        assert_eq!(post.get("valueBleed").and_then(Value::as_f64), Some(17.));
+        let points: Vec<Vec<_>> = post.get("spawnPoints").unwrap().as_array().unwrap().iter()
+            .map(|p| p.as_array().unwrap().iter().filter_map(Value::as_f64).collect()).collect();
+        assert_eq!(points, [[-4., 0., 3., 355.], [4., 0., -3., 0.], [2., 0., 0., 5.]]);
+        assert!(build("walker").get("commandPost").is_none());
+    }
+
+    #[test]
+    fn command_walker_posts_never_invent_missing_or_invalid_points() {
+        for body in [
+            pairs(&[("SpawnPointLocation", "5 0 -2")]),
+            pairs(&[("SpawnPointCount", "0"), ("SpawnPointLocation", "5 0 -2")]),
+            pairs(&[("SpawnPointCount", "3"), ("SpawnPointLocation", "0 NaN 0 45"), ("SpawnPointLocation", "2 0"),
+                ("ChunkSection", "piece"), ("SpawnPointLocation", "9 0 0 90")]),
+        ] {
+            assert!(command_walker_post(&body).is_none());
+        }
+        let post = command_walker_post(&pairs(&[
+            ("SpawnPointCount", "1"), ("SpawnPointLocation", "2 0 3 90"), ("SpawnPointLocation", "5 0 0 45"),
+        ])).unwrap();
+        assert_eq!(post.get("spawnPoints").unwrap().as_array().unwrap().len(), 1);
     }
 
     #[test]

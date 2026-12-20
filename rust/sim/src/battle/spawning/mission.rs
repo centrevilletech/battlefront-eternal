@@ -3,6 +3,52 @@ use super::*;
 
 use crate::battle::rules::awards::PersonalScore;
 
+pub(crate) fn opening_posts(s: &Store, into: &mut Scratch) {
+    into.ids.clear();
+    into.views.clear();
+    for &r in &s.command_posts.posts {
+        let post = SpawnPost::Post(r);
+        into.ids.push(post);
+        into.views.push(posts::standing_facts(s, post));
+    }
+}
+
+/// ScriptPostLoad can give an army its first fixed spawn paths after its
+/// bots have already queued at the only available posts (Hoth's AT-ATs).
+/// Let those bots choose from the completed list when their wave deploys.
+pub(crate) fn opening_handover(s: &mut Store, before: &Scratch) {
+    let mut gained = [false; TEAM_COUNT];
+    for (&post, old) in before.ids.iter().zip(&before.views) {
+        let now = posts::standing_facts(s, post);
+        if old.owner == now.owner { continue; }
+        for (t, gained) in gained.iter_mut().enumerate().skip(1) {
+            *gained |= friendly_spawn(&s.spawning, &now, t as f64) && !friendly_spawn(&s.spawning, old, t as f64);
+        }
+        // A later release consults the new owner. Recount any reservations
+        // still held after scripted deployments, preserving player ordinals.
+        let Some(queue) = s.spawning.queues.get_mut(&post) else { continue };
+        *queue = [0.; 4];
+        for i in 0..s.spawning.characters.len() {
+            let c = s.character.get(s.spawning.characters[i]).unwrap();
+            if c.spawn.as_ref().is_some_and(|q| num(q.ordinal) >= 0. && spawn_post(q.post) == Some(post)) {
+                reserve(&mut s.spawning, post, c.human, c.team == now.owner);
+            }
+        }
+    }
+    for (t, gained) in gained.into_iter().enumerate() {
+        if !gained { continue; }
+        for i in 0..s.spawning.teams[t].characters.len() {
+            let r = s.spawning.teams[t].characters[i];
+            let c = ch(s, r);
+            if !c.human && c.unit.is_none()
+                && c.spawn.as_ref().is_some_and(|q| q.ready && q.timer == 0. && q.wave == Some(1.) && num(q.ordinal) >= 0.)
+            {
+                change_post(s, r, None);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ClassLimit {
     minimum: usize,
