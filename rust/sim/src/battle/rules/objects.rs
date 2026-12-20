@@ -48,6 +48,8 @@ pub trait ObjectServices {
     }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn command_post(&self, _store: &Store, _object: &ObjectHandle) -> Option<crate::store::Ref<crate::gen::Post>> { None }
+    /// A command post outlives its building's individual lives.
+    fn post_building(&self, store: &Store, building: crate::store::Ref<crate::gen::Building>) -> RuleResult<ObjectHandle>;
     fn set_capture_region(&mut self, _store: &mut Store, _object: &ObjectHandle, _name: &str) -> RuleResult<()> {
         Err(RuleError::NotAvailable)
     }

@@ -475,6 +475,10 @@ fn register_named_post(
         charge(ctx)?;
         return ctx.push_return(ScriptValue::Nil);
     };
+    // A shared name resolves to the destructible building, but capture
+    // events identify its post, even after the building has been rebuilt.
+    let object = with_actions(|a| a.command_post(&object)).flatten()
+        .map(|post| ObjectHandle::Post(crate::gen::SpawnPost::Post(post))).unwrap_or(object);
     register_listener(
         ctx,
         0,

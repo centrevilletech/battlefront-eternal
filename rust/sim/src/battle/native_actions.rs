@@ -231,6 +231,10 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
             _ => None,
         }
     }
+    fn post_building(&self, s: &Store, building: Ref<Building>) -> RuleResult<ObjectHandle> {
+        let owner = crate::units::f3_props::building_owner(&self.w.units, s, building).ok_or(RuleError::NotAvailable)?;
+        self.current(s, &ObjectHandle::Prop(owner.clone()))
+    }
     fn set_capture_region(&mut self, s: &mut Store, object: &ObjectHandle, name: &str) -> RuleResult<()> {
         if self.current(s, object)? != *object { return Err(RuleError::StaleHandle); }
         let reference = self.command_post(s, object).ok_or(RuleError::NotAvailable)?;

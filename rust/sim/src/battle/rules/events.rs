@@ -220,6 +220,7 @@ pub trait RuleActions {
     fn vehicle_class_name(&self, _vehicle: Ref<Vehicle>) -> RuleResult<StrId> { Err(RuleError::NotAvailable) }
     fn text(&mut self, _id: StrId) -> RuleResult<&[u16]> { Err(RuleError::NotAvailable) }
     fn find_object(&mut self, _name: &str) -> RuleResult<ObjectHandle> { Err(RuleError::NotAvailable) }
+    fn command_post(&mut self, _object: &ObjectHandle) -> Option<Ref<Post>> { None }
     fn object_name(&self, _object: &ObjectHandle) -> RuleResult<&str> { Err(RuleError::NotAvailable) }
     fn object_class(&self, _object: &ObjectHandle) -> RuleResult<&str> { Err(RuleError::NotAvailable) }
     fn object_state(&mut self, _object: &ObjectHandle) -> RuleResult<ObjectState> { Err(RuleError::NotAvailable) }
@@ -972,6 +973,9 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         if let ObjectHandle::Flag(_) = object { return Ok(object.clone()); }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.current(self.s, object)
     }
+    fn command_post(&mut self, object: &ObjectHandle) -> Option<Ref<Post>> {
+        self.world.rule_objects()?.command_post(self.s, object)
+    }
     fn object_name(&self, object: &ObjectHandle) -> RuleResult<&str> {
         self.objects.row(object)?.name.as_deref().ok_or(RuleError::NotAvailable)
     }
@@ -1060,24 +1064,29 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         }
     }
     fn respawn_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
-        let post = match object {
+        self.check_command()?;
+        let (post, prop) = match object {
             ObjectHandle::Post(SpawnPost::Post(post)) => {
-                self.command()?;
-                *post
+                // A kill callback receives the post itself. Rebuild its current
+                // building before making the post available to the next wave.
+                let building = self.s.post.get(*post).ok_or(RuleError::StaleHandle)?.building;
+                let prop = building.map(|b| self.world.rule_objects().ok_or(RuleError::NotAvailable)?
+                    .post_building(self.s, b)).transpose()?;
+                (Some(*post), prop)
             }
-            ObjectHandle::Prop(_) => {
-                self.check_command()?;
-                let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
-                let post = port.command_post(self.s, object);
-                port.restore_prop(self.s, object)?;
-                self.commands_used += 1;
-                let Some(post) = post else { return Ok(()) };
-                let life = port.current(self.s, object)?;
-                if !port.state(self.s, &life)?.alive { return Err(RuleError::NotAvailable); }
-                post
-            }
+            ObjectHandle::Prop(_) => (self.command_post(object), Some(object.clone())),
             _ => return Err(RuleError::NotAvailable),
         };
+        if let Some(prop) = prop {
+            let port = self.world.rule_objects().ok_or(RuleError::NotAvailable)?;
+            port.restore_prop(self.s, &prop)?;
+            if post.is_some() {
+                let life = port.current(self.s, &prop)?;
+                if !port.state(self.s, &life)?.alive { return Err(RuleError::NotAvailable); }
+            }
+        }
+        self.commands_used += 1;
+        let Some(post) = post else { return Ok(()) };
         let p = self.s.post.get_mut(post).ok_or(RuleError::StaleHandle)?;
         if !p.active {
             p.active = true;

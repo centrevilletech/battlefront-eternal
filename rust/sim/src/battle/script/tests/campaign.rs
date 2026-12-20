@@ -269,6 +269,57 @@ fn campaign_vehicle_restrictions_follow_the_boarding_bot_and_unlock_per_team() {
 }
 
 #[test]
+fn a_rebuilt_command_post_delivers_named_callbacks_by_name_and_by_handle() {
+    let ret = abc(27, 0, 1, 0);
+    let award = |team, points| chunk(&[
+        abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), abc(25, 0, 3, 1), ret,
+    ], &["AddTeamPoints"], &[team, points], 0, &[]);
+    for by_handle in [false, true] {
+        // The kill callback receives a Post. The same name resolves to its
+        // building. Register while destroyed, then restore by the same route.
+        let target = |r| if by_handle { abc(0, r, 0, 0) } else { abx(1, r, 3) };
+        let killed = chunk(&[
+            abx(5, 1, 0), abx(34, 2, 0), target(3), abc(25, 1, 3, 1),
+            abx(5, 1, 1), abx(34, 2, 1), target(3), abc(25, 1, 3, 1),
+            abx(5, 1, 2), target(2), abc(25, 1, 2, 1), ret,
+        ], &["OnFinishNeutralizeName", "OnFinishCaptureName", "RespawnObject", "CP"], &[], 1,
+            &[award(1., 1.), award(1., 10.)]);
+        let setup = chunk(&[
+            abx(5, 0, 0), abx(34, 1, 0), abc(25, 0, 2, 1),
+            abx(5, 0, 1), abx(34, 1, 1), abc(25, 0, 2, 1),
+            abx(5, 0, 2), abx(1, 1, 3), abc(25, 0, 2, 1), ret,
+        ], &["OnCommandPostKill", "OnCommandPostRespawn", "KillObject", "cp"], &[], 0,
+            &[killed, award(2., 1.)]);
+        let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+
+        let mut w = synthetic_world();
+        spawn_soldier(&mut w, 1., true);
+        let (building, original) = add_test_building(&mut w, 0, "cp", 2., f64::INFINITY);
+        let post = w.sim.store.post.insert(Post {
+            active: true, team: 2., building: Some(building), neutralize_time: 1., capture_time: 1.,
+            capture: Some(Built { r#type: RegionType::Sphere, radius: 5., ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.command_posts.posts.push(post);
+        let objects = [ObjectHandle::Post(SpawnPost::Post(post)), ObjectHandle::Prop(original.clone())]
+            .into_iter().map(|object| NamedObject { object, name: Some("cp".into()), class: None }).collect();
+        admit_test_script(&mut w, probe_chain("reopen", &script), Default::default(), "c", None, objects);
+        assert!(!crate::units::f3_props::battle_building_in(&mut w, building).0);
+        // Kill, neutralization, capture, and an extra tick to catch repeated events.
+        for (team, points, returns) in [(2., 0, 0), (0., 1, 1), (1., 11, 1), (1., 11, 1)] {
+            tick_world(&mut w, 1.);
+            let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+            assert!(diagnostics.errors.is_empty() && diagnostics.refused_writes == 0, "{diagnostics:?}");
+            let p = w.sim.store.post.get(post).unwrap();
+            assert!(p.active && p.team == team, "post by handle {by_handle}, expected team {team}");
+            assert!(crate::units::f3_props::battle_building_in(&mut w, building).0);
+            assert_eq!(crate::units::f3_props::owner_in(&w, 0).life, original.life + 1.);
+            assert_eq!(&w.event_rules().unwrap().team_points()[1..=2], &[points, returns]);
+        }
+    }
+}
+
+#[test]
 fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
     use crate::ordnance::defs::{ExplosionDef, Field};
     let mut w = synthetic_world();
