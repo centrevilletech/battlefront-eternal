@@ -1469,8 +1469,8 @@ mod tests {
         owner.state.worlds[world_id].version += 1;
         let enabled = vec![1u8; owner.state.worlds[world_id].order.len()];
 
-        // 1. Vehicle Gathered::prepare stays bounded (<= VEHICLE_POOLED_POLYGONS) and keeps spares
-        //    ONLY for the 3 dense (>16-tri) polygons — zero spares for the 500,000 asteroid polys.
+        // 1. Only the three dense polygons need spares. The 500,000 asteroid
+        //    polygons share the bounded vehicle pool.
         let mut veh_gathered = Gathered::new();
         let prepare_allocs = count_allocs(&mut || {
             veh_gathered.prepare(&owner.state, world_id, None);

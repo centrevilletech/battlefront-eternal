@@ -361,6 +361,12 @@ with the gunner’s elevation before firing. The existing seat angles also
 drive the remote gun pose. This change to shot direction is part of
 `bfe-sim-53` and requires matching clients and servers.
 
+In the 2004 release tests, the gun change affects only Geonosis at tick
+2,400. The recorded checkpoints also catch up with the seat yaw fix
+shipped in Preview 479. It wraps headings beyond a half turn in vehicle
+snapshots, which changed the publications at ticks 1,200, 1,800 and
+2,400 on Geonosis, Kashyyyk and Naboo.
+
 In Battlefront II, `SOLDIER_DISPLAY` revision 2 can append a little-endian
 16-bit maximum health to the ordinary pose when a script changes it. The
 flag (bit 4) is cleared on reset, including on the idle record for a droideka
