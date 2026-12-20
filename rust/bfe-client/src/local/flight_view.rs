@@ -944,6 +944,11 @@ impl CraftRig {
         }).collect()
     }
 
+    /// Skinning includes the world matrix for vertices with no joint.
+    fn skin_count(&self) -> usize {
+        self.inverses.len() + 1
+    }
+
     fn skin(&self, world: Matrix4, matrices: &mut Vec<Matrix4>) {
         for (i, inverse) in self.inverses.iter().enumerate() {
             let mut transform = world;
@@ -1191,10 +1196,13 @@ impl Fleet {
         }
     }
 
+    pub(crate) fn max_bones(&self) -> usize {
+        self.craft.iter().filter_map(|c| c.rig.as_ref()).map(CraftRig::skin_count).max().unwrap_or(0)
+    }
+
     pub fn reserve(&mut self, fighters: usize) {
         self.drawn.reserve(fighters);
-        let bones = self.craft.iter().filter_map(|c| c.rig.as_ref()).map(|r| r.inverses.len() + 1).max().unwrap_or(0);
-        self.bone_matrices.reserve(fighters * bones);
+        self.bone_matrices.reserve(fighters * self.max_bones());
     }
 
     /// Draws a craft at `matrix`, its rig posed at `lift`.
@@ -1544,7 +1552,7 @@ impl Fleet {
                 (records, bones) = craft.model.append(bridge, &d.matrix.elements, records, bones);
                 continue;
             };
-            let skin = &self.bone_matrices[d.bones..=d.bones + rig.inverses.len()];
+            let skin = &self.bone_matrices[d.bones..d.bones + rig.skin_count()];
             (records, bones) = craft.model.append_skin(bridge, &d.matrix.elements, skin, records, bones, None);
         }
         (records, bones)
@@ -1762,7 +1770,8 @@ mod tests {
             craft.pose_at(lift);
             let mut skin = Vec::new();
             craft.skin(Matrix4::default(), &mut skin);
-            assert_eq!(skin.len(), 3);
+            assert_eq!(craft.skin_count(), 3);
+            assert_eq!(skin.len(), craft.skin_count());
             let mut shared = Vector3::new(3., 0., 0.);
             shared.apply_matrix4(&skin[wing]);
             assert!((shared.x - (2. + f64::to_radians(degrees).cos())).abs() < 1e-5);

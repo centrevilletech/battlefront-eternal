@@ -678,6 +678,19 @@ fn native_casters_keep_stable_slots_reuse_free_slots_and_count_saturation() {
     r.core.input[I::IN_RECORDS + I::REC_KIND] = 2.0;
     r.core.input[I::IN_RECORDS + I::REC_STRIDE + I::REC_KIND] = 2.0;
     assert_eq!(casters.prepare(&mut r.core, 7).unwrap(), 1);
+
+    // A rig at the admitted limit fits in both direct and reused slots.
+    // Its extra static bone counts toward that limit even on a blended part.
+    for rec in [2, 5] {
+        let at = I::IN_RECORDS + rec * I::REC_STRIDE;
+        r.core.input[at + I::REC_KIND] = I::KIND_BLENDED;
+        r.core.input[at + I::REC_BONES] = 2.;
+        assert_eq!(casters.prepare(&mut r.core, 6).unwrap(), 0);
+        r.core.input[at + I::REC_BONES] = 3.;
+        let err = casters.prepare(&mut r.core, 6).unwrap_err();
+        assert!(err.contains(&format!("record {rec}, 3 bones, limit 2")), "{err}");
+        r.core.input[at + I::REC_BONES] = 1.;
+    }
 }
 
 #[test]

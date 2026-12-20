@@ -2607,6 +2607,7 @@ impl Replicas {
             .chain(self.held.iter().flatten().flat_map(|model| {
                 model.rows.iter().map(|row| row[draw::REC_BONES] as usize)
             }))
+            .chain(self.space_fleet.iter().map(|fleet| fleet.max_bones()))
             .chain([self.hulls.max_bones(), self.turrets.max_bones(), self.buildings.max_bones(), self.animated.max_bones()])
             .max()
             .unwrap_or(1)
