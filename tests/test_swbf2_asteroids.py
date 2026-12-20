@@ -91,11 +91,13 @@ def _extract_map(game, out, map_id, archive, *, manifests=None, env_extra=None):
     import extract as extract_mod
     import extract_swbf2
 
-    extract_swbf2.MAPPED.clear()
-    extract_swbf2.CLASSES.clear()
+    # Each extraction owns its cache. Release the temporary archives
+    # before Windows tries to remove the directory, even on failure.
     env = {"BFE_FAMILY": "swbf2", **(env_extra or {})}
     with mock.patch.dict(os.environ, env):
-        with mock.patch.object(extract_swbf2, "GAME", game), \
+        with mock.patch.object(extract_swbf2, "MAPPED", {}), \
+             mock.patch.object(extract_swbf2, "CLASSES", {}), \
+             mock.patch.object(extract_swbf2, "GAME", game), \
              mock.patch.object(extract_swbf2, "PUBLIC", out), \
              mock.patch.object(extract_mod, "GAME", game), \
              mock.patch.object(extract_mod, "PUBLIC", out), \

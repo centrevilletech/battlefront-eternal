@@ -406,7 +406,7 @@ fn joining_xl_and_replaying_it_see_the_hero_maximum_on_the_correct_life() {
             let hero = soldiers.iter().find(|u| u.alive && u.slot + 100000 == id).expect("live hero on the host");
             assert_eq!(hero.class, ["rep_hero_obiwan", "cis_hero_jangofett"][team - 1]);
             assert_eq!(hero.team, soldier[r::TEAM]);
-            assert_eq!(hero.health.round(), soldier[r::HEALTH]);
+            assert_eq!(jsrt::js_round(hero.health), soldier[r::HEALTH]);
             assert_eq!(hero.max_health, f64::from(maximum));
             assert!(!std::mem::replace(&mut joined[team - 1], true), "duplicate hero for {team}");
         }

@@ -356,6 +356,18 @@ For space props controlled by mission scripts, the mode in schema 7 is
 `hidden` when a script hides the model and `null` when it shows it again.
 A change in visibility leaves the object's health and collision intact.
 
+**Gunners and scripted health.** Both games raise the AT-TE gun barrel
+with the gunner’s elevation before firing. The existing seat angles also
+drive the remote gun pose. This change to shot direction is part of
+`bfe-sim-53` and requires matching clients and servers.
+
+In Battlefront II, `SOLDIER_DISPLAY` revision 2 can append a little-endian
+16-bit maximum health to the ordinary pose when a script changes it. The
+flag (bit 4) is cleared on reset, including on the idle record for a droideka
+whose maximum changed earlier in the same life. A client recovering
+from a lost delta can then restore the class default from a keyframe.
+Revision 1 recordings still use the class maximum.
+
 **Modded missions.** Revision `bfe-sim-52` changes mission admission, active
 navigation layers, campaign events, vehicle selection and bot behavior.
 Team death callbacks now also run outside campaigns, including Death Star
