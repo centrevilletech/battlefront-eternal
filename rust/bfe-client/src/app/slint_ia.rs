@@ -6,7 +6,7 @@ use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
     slint_models::sync_rows,
-    slint_mp::{moved_value, playlist_cells, setting_row, stepped_value, sync_cells},
+    slint_mp::{browser_label, moved_value, playlist_cells, setting_row, stepped_value, sync_cells},
     slint_pictures::{AsyncPictureCache, PictureLookup},
     slint_ui::{GameUi, IaModel, ListEntry, MenuRowItem, PickTick, SettingRow, Theme},
 };
@@ -339,13 +339,13 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     let modes: Vec<PickTick> = picker
         .modes(&maps)
         .iter()
-        .map(|m| PickTick { label: m.label.clone().into(), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
+        .map(|m| PickTick { label: browser_label(&m.label), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
         .collect();
     sync_rows(&models.modes, &modes);
     let eras: Vec<PickTick> = picker
         .eras(&maps)
         .into_iter()
-        .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: label.into(), playable })
+        .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: browser_label(&label), playable })
         .collect();
     sync_rows(&models.eras, &eras);
     let (title, line) = if maps.is_empty() {
@@ -366,8 +366,8 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
         }
         _ => line,
     };
-    ia.set_setup_desc_title(title.into());
-    ia.set_setup_desc_line(line.into());
+    ia.set_setup_desc_title(browser_label(&title));
+    ia.set_setup_desc_line(browser_label(&line));
     let picture = picker::picture(picker, &maps);
     let mut shown = models.picture.borrow_mut();
     match picture {
@@ -405,14 +405,14 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     sync_cells(&models.playlist, &models.playlist_shown, playlist_cells(&app.data, &app.ia_entries));
     ia.set_setup_playlist_index(picker.entry as i32);
     let note = setup.error.clone().unwrap_or_else(|| host::playlist_summary(&app.ia_entries));
-    ia.set_setup_playlist_note(note.into());
-    let mut ready: Vec<SharedString> = vec!["TAKE A READY-MADE LIST".into()];
-    ready.extend(host::ReadyMade::ALL.iter().map(|r| SharedString::from(r.label())));
+    ia.set_setup_playlist_note(browser_label(&note));
+    let mut ready: Vec<SharedString> = vec![browser_label("TAKE A READY-MADE LIST")];
+    ready.extend(host::ReadyMade::ALL.iter().map(|r| browser_label(r.label())));
     sync_rows(&models.ready, &ready);
     ia.set_setup_ready_index(0);
 
     let pages = ShellApp::ia_pages();
-    let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.label())).collect();
+    let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(super::text_language::caption(p.label()))).collect();
     sync_rows(&models.pages, &labels);
     ia.set_setup_page_index(setup.page.and_then(|page| pages.iter().position(|p| *p == page)).map_or(-1, |i| i as i32));
     if let Some(page) = setup.page {
@@ -442,7 +442,7 @@ pub(super) fn sync_map_rows(
     for (row, map) in maps.iter().enumerate() {
         let badge = badge_for(map);
         let label_color = map.label_color.map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default();
-        let mut cells = vec![SharedString::from(map.name.as_str())];
+        let mut cells = vec![browser_label(&map.name)];
         if !map.any_playable() {
             cells.push("NOT YET".into());
         }

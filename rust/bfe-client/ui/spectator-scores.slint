@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 
 component Standings inherits Rectangle {
@@ -29,7 +30,7 @@ export component SpectatorScores inherits Rectangle {
     VerticalLayout {
         padding: 36px;
         spacing: 12px;
-        Text { text: "SPECTATOR SCOREBOARD"; color: white; font-size: 27px; font-weight: 700; }
+        Text { text: Theme.french-text ? "TABLEAU DES SCORES DES SPECTATEURS" : "SPECTATOR SCOREBOARD"; color: white; font-size: 27px; font-weight: 700; }
         HorizontalLayout {
             spacing: 16px;
             Standings { heading: root.left-heading; rows: root.left-rows; }

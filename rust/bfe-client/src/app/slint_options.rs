@@ -1,4 +1,5 @@
 //! Slint model synchronization and action dispatch for the Options screen stack.
+use super::text_language::caption;
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
@@ -116,6 +117,10 @@ fn sync_binding_entries(model: &slint::VecModel<ListEntry>, next: &[BindingRow])
 
 pub(super) fn register_callbacks(root: &GameUi, queue: Rc<RefCell<Vec<OptionsUiAction>>>) {
     let model = root.global::<OptionsModel>();
+    use super::slint_ui::Theme;
+    use bfe_render::hud_model2::catalog;
+    root.global::<Theme>().set_german_text(catalog::german_text());
+    root.global::<Theme>().set_french_text(catalog::french_text());
     {
         let q = queue.clone();
         model.on_hub_row_selected(move |idx| {
@@ -364,6 +369,13 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
 }
 
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
+    let theme = root.global::<super::slint_ui::Theme>();
+    let french = bfe_render::hud_model2::catalog::french_text();
+    let german = bfe_render::hud_model2::catalog::german_text();
+    if theme.get_german_text() != german { theme.set_german_text(german); }
+    if theme.get_french_text() != french {
+        theme.set_french_text(french);
+    }
     update_visible_capacities(shell);
 
     let model = root.global::<OptionsModel>();
@@ -424,7 +436,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for item in &vis {
                     hub_rows.push(MenuRowItem {
                         id: item.id.as_str().into(),
-                        label: item.label.as_str().into(),
+                        label: caption(item.label.as_str()).into(),
                         disabled: item.disabled,
                         ..Default::default()
                     });
@@ -454,8 +466,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     }
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
-                        label: item.label.as_str().into(),
-                        value_text: item.value_text.as_str().into(),
+                        label: caption(item.label.as_str()).into(),
+                        value_text: caption(item.value_text.as_str()).into(),
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
                         // The earlier build never dims a fixed row (only a keyboard skip), so it only reads as disabled when it is.
@@ -475,7 +487,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for tab in &tabs.tabs {
                     tabs_vec.push(OptionsTabItem {
                         id: tab.id.as_str().into(),
-                        label: tab.label.as_str().into(),
+                        label: caption(tab.label.as_str()).into(),
                     });
                 }
             }
@@ -484,7 +496,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     binding_entries.push(BindingRow {
                         cells: entry.cells[..entry.cell_count.min(4)]
                             .iter()
-                            .map(|s| s.as_str().into())
+                            .enumerate()
+                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() })
                             .collect(),
                         // The hotkey rows carry no disabled flag, so none is dimmed there; the cursor still skips them here.
                         disabled: false,
@@ -516,9 +529,9 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
             }
         }
     }
-    model.set_title(title.into());
-    model.set_left_label(left_label.into());
-    model.set_middle_label(middle_label.into());
+    model.set_title(caption(&title).into());
+    model.set_left_label(caption(&left_label).into());
+    model.set_middle_label(caption(&middle_label).into());
     model.set_left_focused(left_focused);
     model.set_middle_focused(middle_focused);
     // A page keeps the hub's rows as they were: the hub stays drawn a moment while it leaves.
@@ -532,17 +545,25 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
         model.set_first_option(first_option);
-        model.set_option_note(option_note.into());
+        model.set_option_note(caption(&option_note).into());
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
-        model.set_controls_heading(controls_heading.into());
+        if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| german) {
+            model.set_controls_heading(format!("TASTEN: {}", caption(device)).into());
+        } else if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| bfe_render::hud_model2::catalog::french_text()) {
+            model.set_controls_heading(format!("BOUTONS : {}", caption(device)).into());
+        } else {
+            model.set_controls_heading(caption(&controls_heading).into());
+        }
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
             if let Some((ref notes_title, ref notes)) = shell.updates_notes {
-                let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| s.as_str().into()).collect();
-                let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| s.as_str().into()).collect();
+                let new_rows: Vec<slint::SharedString> = notes.new.iter().enumerate()
+                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() }).collect();
+                let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().enumerate()
+                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() }).collect();
                 model.set_notes_title(notes_title.as_str().into());
                 sync_rows(&models.notes_new, &new_rows);
                 sync_rows(&models.notes_fixes, &fix_rows);

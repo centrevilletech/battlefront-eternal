@@ -397,7 +397,7 @@ component ModRow inherits Interaction {
                 vertical-alignment: center;
             }
             ModChip { text: root.item.status; kind: root.item.status-warn ? 3 : 0; y: (parent.height - self.height) / 2; }
-            if root.item.conflict: ModChip { text: "CONFLICT"; kind: 2; }
+            if root.item.conflict: ModChip { text: Theme.localized("CONFLICT"); kind: 2; }
         }
         Text {
             text: root.item.byline;
@@ -709,7 +709,7 @@ component ModDetail inherits Surface {
                         }
                         reset-label := Text {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            text: "RESET DEFAULTS";
+                            text: Theme.localized("RESET DEFAULTS");
                             font-family: Theme.font-family;
                             font-size: Theme.note-font-size * 0.78;
                             font-weight: 700;
@@ -969,7 +969,7 @@ component ClassicBar inherits Interaction {
         alignment: center;
         spacing: 0px;
         Text {
-            text: "CLASSIC ONLY";
+            text: Theme.localized("CLASSIC ONLY");
             font-family: Theme.font-family;
             font-size: Theme.heading-font-size;
             font-weight: 800;
@@ -1240,7 +1240,7 @@ component AddBody inherits Rectangle {
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "DROP A MOD HERE";
+                    text: Theme.localized("DROP A MOD HERE");
                     font-family: Theme.font-family;
                     font-size: Theme.heading-font-size * 1.25;
                     font-weight: 800;
@@ -1262,7 +1262,7 @@ component AddBody inherits Rectangle {
                     spacing: 1.2 * Theme.vw;
                     padding-top: max(4px, 0.6 * Theme.vh);
                     PageButton {
-                        label: "CHOOSE AN ARCHIVE";
+                        label: Theme.localized("CHOOSE AN ARCHIVE");
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 0;
                         focus-on-hover: false;
@@ -1270,7 +1270,7 @@ component AddBody inherits Rectangle {
                         activated => { ModsModel.pick-archive(); }
                     }
                     PageButton {
-                        label: "CHOOSE A FOLDER";
+                        label: Theme.localized("CHOOSE A FOLDER");
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 1;
                         focus-on-hover: false;
@@ -1290,7 +1290,7 @@ component AddBody inherits Rectangle {
                 padding: max(12px, 1.2 * Theme.vw);
                 spacing: 0.8 * Theme.vh;
                 Text {
-                    text: "OR PASTE A LINK TO THE MOD'S DOWNLOAD";
+                    text: Theme.localized("OR PASTE A LINK TO THE MOD'S DOWNLOAD");
                     font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 800;
@@ -1302,7 +1302,7 @@ component AddBody inherits Rectangle {
                     get-button := PageButton {
                         x: parent.width - self.width;
                         y: (parent.height - self.height) / 2;
-                        label: "GET";
+                        label: Theme.localized("GET");
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 3;
                         focus-on-hover: false;
@@ -1365,7 +1365,7 @@ export component ModsScreen inherits Rectangle {
         title: "MODS";
         layout: ScreenLayout.wide;
         footer-focus-on-hover: false;
-        left-label: "BACK";
+        left-label: Theme.localized("BACK");
         middle-label: ModsModel.middle-label;
         right-label: ModsModel.right-label;
         right-disabled: ModsModel.right-disabled;
@@ -1384,7 +1384,7 @@ export component ModsScreen inherits Rectangle {
         tabs := TabStrip {
             x: 0px; y: 0px; width: frame.body-width;
             PageTab {
-                label: "FEATURED";
+                label: Theme.localized("FEATURED");
                 selected-tab: ModsModel.tab == 0;
                 focus-on-hover: false;
                 visual-state: root.tabs-lit && ModsModel.focus-index == 0 ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;
@@ -1392,7 +1392,7 @@ export component ModsScreen inherits Rectangle {
                 activated => { ModsModel.tab-chosen(0); }
             }
             PageTab {
-                label: "INSTALLED";
+                label: Theme.localized("INSTALLED");
                 badge: ModsModel.installed-badge;
                 selected-tab: ModsModel.tab == 1;
                 focus-on-hover: false;
@@ -1401,7 +1401,7 @@ export component ModsScreen inherits Rectangle {
                 activated => { ModsModel.tab-chosen(1); }
             }
             PageTab {
-                label: "ADD A MOD";
+                label: Theme.localized("ADD A MOD");
                 selected-tab: ModsModel.tab == 2;
                 focus-on-hover: false;
                 visual-state: root.tabs-lit && ModsModel.focus-index == 2 ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;

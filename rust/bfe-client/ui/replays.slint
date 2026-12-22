@@ -20,9 +20,9 @@ export component ReplayBrowserPage inherits Rectangle {
         padding-top: max(12px, parent.height * 0.06);
         padding-bottom: max(12px, parent.height * 0.04);
         spacing: 6px;
-        Text { text: "REPLAYS"; color: white; font-size: 32px; font-weight: 700; }
+        Text { text: Theme.french-text ? "REDIFFUSIONS" : "REPLAYS"; color: white; font-size: 32px; font-weight: 700; }
         if root.entries.length == 0: Text {
-            text: "No saved battles. Turn on recording to save your next battle.";
+            text: Theme.french-text ? "Aucune bataille enregistrée. Activez l’enregistrement pour conserver votre prochaine bataille." : "No saved battles. Turn on recording to save your next battle.";
             color: white; font-size: 16px; vertical-alignment: center;
         }
         for entry[index] in root.entries: Rectangle {

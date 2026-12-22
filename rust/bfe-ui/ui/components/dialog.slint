@@ -20,7 +20,7 @@ export component ReleaseNotesList inherits VerticalLayout {
         spacing: root.item-gap;
         Text {
             width: root.width;
-            text: "NEW";
+            text: Theme.localized("NEW");
             font-family: Theme.font-family;
             font-size: root.heading-font-size;
             font-weight: 800;
@@ -66,7 +66,7 @@ export component ReleaseNotesList inherits VerticalLayout {
         spacing: root.item-gap;
         Text {
             width: root.width;
-            text: "BUG FIXES";
+            text: Theme.localized("BUG FIXES");
             font-family: Theme.font-family;
             font-size: root.heading-font-size;
             font-weight: 800;
@@ -340,8 +340,8 @@ export component PageDialog inherits Surface {
     in property <string> title;
     in property <string> note;
     in property <string> message;
-    in property <string> accept-label: "SAVE";
-    in property <string> cancel-label: "CANCEL";
+    in property <string> accept-label: Theme.localized("SAVE");
+    in property <string> cancel-label: Theme.localized("CANCEL");
     in property <ControlState> accept-state: ControlState.idle;
     in property <ControlState> cancel-state: ControlState.idle;
     callback accepted();

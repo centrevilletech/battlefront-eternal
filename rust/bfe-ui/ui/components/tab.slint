@@ -32,7 +32,7 @@ export component PageTab inherits Interaction {
         y: 0px;
         width: root.badge == "" ? parent.width : self.preferred-width;
         height: parent.height;
-        text: Theme.format-label(root.label, !Theme.bf2);
+        text: Theme.format-label(Theme.localized(root.label), !Theme.bf2);
         font-family: Theme.font-family;
         font-size: Theme.tab-font-size;
         font-weight: 400;

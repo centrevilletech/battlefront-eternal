@@ -229,10 +229,10 @@ export component BrowserServerRow inherits Interaction {
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
     // Column weights: 3.35fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7). The name takes
     // what map names never need; the screen's header uses the same weights.
-    property <length> w-name: root.avail-w * (3.35 / 10.7);
+    property <length> w-name: root.avail-w * ((Theme.french-text ? 2.85 : 3.35) / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
-    property <length> w-mode: root.avail-w * (1.0 / 10.7);
+    property <length> w-mode: root.avail-w * ((Theme.french-text ? 1.5 : 1.0) / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
     property <length> w-loc: root.avail-w * (1.35 / 10.7);
@@ -714,7 +714,7 @@ export component BrowserSponsorBox inherits Rectangle {
 
         Text {
             // The screen balances the label over two lines in its 15em column: after GENEROUSLY.
-            text: "Hosting Generously\nDonated By".to-uppercase();
+            text: Theme.localized("Hosting Generously\nDonated By").to-uppercase();
             font-family: Theme.font-family;
             font-size: min(11px, max(10px, 1.2 * Theme.vh));
             font-weight: 700;

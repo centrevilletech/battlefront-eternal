@@ -3,6 +3,56 @@
 //! Feeds `MultiplayerScreen`, `HostScreen`, `DirectConnectModal`, and
 //! `OnlineNoticeModal` via `MpModel` from `ShellHost` (`ShellApp` + `LiveServerBrowser`)
 //! and routes UI callbacks back to the existing shell state machine.
+use super::text_language::caption;
+
+pub(super) fn browser_label(text: &str) -> SharedString {
+    if bfe_render::hud_model2::catalog::german_text() {
+        if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
+            .and_then(|v| v.strip_suffix(". The server is not listed on the internet.")) {
+            return format!("Spieler im lokalen Netzwerk verbinden sich über Port {port}. Der Server wird nicht im Internet angezeigt.").into();
+        }
+        if let Some((count, games)) = text.split_once(", ") {
+            if let Some((n, unit)) = count.split_once(' ') {
+                if n.parse::<usize>().is_ok() && matches!(unit, "BATTLE" | "BATTLES") {
+                    return format!("{n} {} · {}", caption(unit), caption(games)).into();
+                }
+            }
+        }
+        let upper = text.to_uppercase();
+        let translated = caption(&upper);
+        return if translated != upper { translated.into() } else { caption(text).into() };
+    }
+    if !bfe_render::hud_model2::catalog::french_text() { return text.into(); }
+    if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
+        .and_then(|rest| rest.strip_suffix(". The server is not listed on the internet.")) {
+        return format!("Les joueurs du réseau local se connectent sur le port {port}. Le serveur est invisible sur Internet.").into();
+    }
+    if let Some((count, games)) = text.split_once(", ") {
+        if let Some(n) = count.split_whitespace().next().and_then(|v| v.parse::<usize>().ok()) {
+            let which = match games { "BF ONLY" => Some("BF uniquement"), "BFII ONLY" => Some("BFII uniquement"), "BOTH GAMES" => Some("les deux jeux"), _ => None };
+            if let Some(which) = which { return format!("{n} {} · {which}", if n == 1 { "bataille" } else { "batailles" }).into(); }
+        }
+    }
+    let upper = text.to_uppercase();
+    let translated = caption(&upper);
+    if translated != upper { return translated.into(); }
+    if let Some((count, total)) = upper.split_once(" OF ") {
+        if count.parse::<u32>().is_ok() && total.parse::<u32>().is_ok() { return format!("{count} SUR {total}").into(); }
+    }
+    if let Some(count) = upper.strip_suffix(" BATTLES") {
+        if count.parse::<u32>().is_ok() { return format!("{count} BATAILLES").into(); }
+    }
+    if let Some(seconds) = upper.strip_prefix("SPAWN WAVES ").and_then(|v| v.strip_suffix(" S")) {
+        if seconds.parse::<u32>().is_ok() { return format!("VAGUES DE RÉAPPARITION : {seconds} S").into(); }
+    }
+    if let Some((map, mode)) = upper.split_once(", ") {
+        let map_fr = caption(map);
+        let mode_fr = caption(mode);
+        if map_fr != map || mode_fr != mode { return format!("{map_fr}, {mode_fr}").into(); }
+    }
+    text.into()
+}
+
 use super::{
     slint_models::sync_rows,
     slint_pictures::PictureLookup,
@@ -48,7 +98,7 @@ pub(super) struct MpModels {
     pub(super) preview_still: Option<(String, bool)>,
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
-    pub(super) map_options_key: Option<usize>,
+    pub(super) map_options_key: Option<(usize, Option<String>)>,
     /// Sponsored servers' logos, loaded off the interface thread.
     pub(super) logos: std::cell::RefCell<SponsorLogos>,
 }
@@ -236,7 +286,7 @@ pub(super) fn playlist_cells(data: &bfe_shell::data::ShellData, playlist: &[bfe_
                 .and_then(|m| m.modes.iter().find(|mode| mode.code == entry.mode))
                 .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
             let era = host::era_short(entry.era.as_deref().unwrap_or("cw")).to_string();
-            vec![game.to_string(), name, mode, era]
+            vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era]
         })
         .collect()
 }
@@ -250,12 +300,12 @@ pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::
         match_pages::Kind::Choice(_) => (false, 0.0),
     };
     SettingRow {
-        label: control.label.into(),
-        value: match_pages::shown(values, control.id).into(),
+        label: if control.id == "heroAtTime" && bfe_render::hud_model2::catalog::french_text() { "Délai de déblocage" } else { caption(control.label) }.into(),
+        value: caption(&match_pages::shown(values, control.id)).into(),
         slider,
         fraction,
         wired: control.wired,
-        help: control.help.into(),
+        help: caption(control.help).into(),
     }
 }
 
@@ -802,12 +852,17 @@ impl SlintHost {
         let map_idx = extracted()
             .position(|m| m.has_browser_id(&filters.map))
             .map_or(0, |at| at + 1);
-        if self.mp_models.map_options_key != Some(shell.app.data.maps.len()) {
-            let labels: Vec<SharedString> = std::iter::once(SharedString::from("ALL MAPS"))
-                .chain(extracted().map(|m| SharedString::from(m.name.to_uppercase())))
+        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale())) {
+            let choices = |labels: &[&str]| -> ModelRc<SharedString> {
+                ModelRc::new(VecModel::from(labels.iter().map(|label| browser_label(label)).collect::<Vec<_>>()))
+            };
+            mp.set_era_options(choices(&["ALL ERAS", "CLONE WARS", "GALACTIC CIVIL WAR"]));
+            mp.set_ping_options(choices(&["ANY PING", "UNDER 50 MS", "UNDER 100 MS", "UNDER 150 MS"]));
+            let labels: Vec<SharedString> = std::iter::once(browser_label("ALL MAPS"))
+                .chain(extracted().map(|m| browser_label(&m.name.to_uppercase())))
                 .collect();
             sync_rows(&self.mp_models.map_options, &labels);
-            self.mp_models.map_options_key = Some(shell.app.data.maps.len());
+            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale()));
         }
         mp.set_map_index(map_idx as i32);
 
@@ -950,9 +1005,9 @@ impl SlintHost {
                 name: shown_name(&s.name).into(),
                 players_text: format!("{}/{}", s.players, s.max_players).into(),
                 fill_ratio: fill,
-                map_name: map_name_str.into(),
-                mode_label: mode_str.into(),
-                era_label: era_str.into(),
+                map_name: browser_label(&map_name_str),
+                mode_label: browser_label(&mode_str),
+                era_label: browser_label(&era_str),
                 ping_text: ping_text.into(),
                 ping_bars: ping_q.bars() as i32,
                 location: (if s.location.is_empty() {
@@ -964,7 +1019,7 @@ impl SlintHost {
                 country: country_of(s).into(),
                 compatible: is_compat,
                 // A server running mods says so (an unmodded server's row is as before).
-                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { join_tag(join).into() },
+                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { browser_label(&join_tag(join)) },
                 games: games_text.into(),
                 locked: s.password,
             });
@@ -984,13 +1039,13 @@ impl SlintHost {
             format!(
                 "{} {}  \u{00b7}  {} {}{}",
                 rows.len(),
-                if rows.len() == 1 { "SERVER" } else { "SERVERS" },
+                caption(if rows.len() == 1 { "SERVER" } else { "SERVERS" }),
                 total_players,
-                if total_players == 1 {
+                caption(if total_players == 1 {
                     "PLAYER"
                 } else {
                     "PLAYERS"
-                },
+                }),
                 filtered_suffix
             )
         } else {
@@ -1008,13 +1063,13 @@ impl SlintHost {
             }
             _ => String::new(),
         };
-        mp.set_updated_label(updated_label.into());
+        mp.set_updated_label(caption(&updated_label).into());
 
         // Selected server `GAME INFO` panel + map preview texture
         if let Some(selected) = browser.selected() {
             let info = browser.describe(selected, &catalog);
             mp.set_has_selected_server(true);
-            mp.set_preview_caption(info.preview_caption.into());
+            mp.set_preview_caption(browser_label(&info.preview_caption));
             mp.set_info_name(shown_name(&selected.name).into());
             // Which games its playlist needs, and, when that limits this player's
             // join, why, in one sentence before the server's own description.
@@ -1022,7 +1077,26 @@ impl SlintHost {
             let games = playlist_games(selected);
             let join = join_for(selected, &ServerContract::current(), prepared);
             let mut lines = Vec::new();
-            if join != JoinFor::Now { lines.push(join_sentence(join)); }
+            if join != JoinFor::Now {
+                let reason = if bfe_render::hud_model2::catalog::french_text() {
+                    match join {
+                        JoinFor::NeedsGame(game) => format!("Ce serveur nécessite {}. Choisissez « {} » pour préparer le jeu.", game.title(), caption(add_game_label(game))),
+                        JoinFor::SitsOut(game) => format!("Vous pouvez rejoindre la partie. Les cartes de {} seront ignorées tant que ce jeu ne sera pas préparé.", game.title()),
+                        JoinFor::OtherVersion => "Ce serveur utilise une autre version de Battlefront Eternal.".into(),
+                        JoinFor::Unknown => "Cette version ne reconnaît pas le jeu du serveur.".into(),
+                        JoinFor::Now => String::new(),
+                    }
+                } else if bfe_render::hud_model2::catalog::german_text() {
+                    match join {
+                        JoinFor::NeedsGame(game) => format!("Dieser Server benötigt {}. Wähle „{}“, um das Spiel vorzubereiten.", game.title(), caption(add_game_label(game))),
+                        JoinFor::SitsOut(game) => format!("Du kannst beitreten. Karten für {} werden übersprungen, bis das Spiel vorbereitet ist.", game.title()),
+                        JoinFor::OtherVersion => "Dieser Server verwendet eine andere Version von Battlefront Eternal.".into(),
+                        JoinFor::Unknown => "Diese Version erkennt das Spiel des Servers nicht.".into(),
+                        JoinFor::Now => String::new(),
+                    }
+                } else { join_sentence(join) };
+                lines.push(reason);
+            }
             if let Some(policy) = &selected.moderation { lines.push(policy.notice()); }
             if !selected.description.is_empty() { lines.push(selected.description.clone()); }
             let description = lines.join(" ");
@@ -1043,14 +1117,15 @@ impl SlintHost {
             if prepared[1] || games[1] {
                 chips.push(games_badge(games).into());
             }
+            for chip in &mut chips { *chip = browser_label(chip.as_str()); }
             sync_rows(&self.mp_models.info_chips, &chips);
 
             let facts: Vec<FactItem> = info
                 .facts
                 .iter()
                 .map(|(k, v)| FactItem {
-                    label: (*k).into(),
-                    value: v.clone().into(),
+                    label: caption(k).into(),
+                    value: browser_label(v),
                 })
                 .collect();
             sync_rows(&self.mp_models.info_facts, &facts);
@@ -1148,16 +1223,16 @@ impl SlintHost {
 
             mp.set_spectate_enabled(!selected.spectators.unavailable());
             mp.set_join_enabled(matches!(join, JoinFor::Now | JoinFor::SitsOut(_) | JoinFor::NeedsGame(_)));
-            mp.set_join_label(match join {
+            mp.set_join_label(browser_label(match join {
                 JoinFor::NeedsGame(family) => add_game_label(family),
                 _ => "JOIN",
-            }.into());
+            }));
         } else {
             mp.set_has_selected_server(false);
             mp.set_has_preview_image(false);
             mp.set_spectate_enabled(false);
             mp.set_join_enabled(false);
-            mp.set_join_label("JOIN".into());
+            mp.set_join_label(browser_label("JOIN"));
         }
 
         mp.set_footer_focus(shell.page.browser.focus as i32);
@@ -1183,7 +1258,7 @@ impl SlintHost {
             app.host_choices(field).iter().position(|(v, _)| v == app.host_value(field)).unwrap_or(0) as i32
         };
         let upper = |choices: Vec<(String, String)>| -> Vec<SharedString> {
-            choices.iter().map(|(_, label)| SharedString::from(label.to_uppercase())).collect()
+            choices.iter().map(|(_, label)| browser_label(&label.to_uppercase())).collect()
         };
         sync_rows(&self.mp_models.host_network, &upper(app.host_choices(1)));
         mp.set_host_network_index(index_of(1));
@@ -1201,13 +1276,13 @@ impl SlintHost {
         let modes: Vec<PickTick> = picker
             .modes(&maps)
             .iter()
-            .map(|m| PickTick { label: m.label.clone().into(), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
+            .map(|m| PickTick { label: browser_label(&m.label), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
             .collect();
         sync_rows(&self.mp_models.host_modes, &modes);
         let eras: Vec<PickTick> = picker
             .eras(&maps)
             .into_iter()
-            .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: label.into(), playable })
+            .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: browser_label(&label), playable })
             .collect();
         sync_rows(&self.mp_models.host_eras, &eras);
         let (title, line) = if maps.is_empty() {
@@ -1215,8 +1290,8 @@ impl SlintHost {
         } else {
             picker::description(picker, &maps)
         };
-        mp.set_host_desc_title(title.into());
-        mp.set_host_desc_line(line.into());
+        mp.set_host_desc_title(browser_label(&title));
+        mp.set_host_desc_line(browser_label(&line));
         let picture = picker::picture(picker, &maps);
         // Without a picture, the frame names the map's game (as GAME INFO does), never an empty box.
         let mark = match (&picture, maps.get(picker.map)) {
@@ -1265,9 +1340,9 @@ impl SlintHost {
         let rows = playlist_cells(&app.data, &config.playlist);
         sync_cells(&self.mp_models.host_playlist, &self.mp_models.host_playlist_shown, rows);
         mp.set_host_playlist_index(picker.entry as i32);
-        mp.set_host_playlist_summary(host::playlist_summary(&config.playlist).into());
-        let mut ready: Vec<SharedString> = vec!["TAKE A READY-MADE LIST".into()];
-        ready.extend(host::ReadyMade::ALL.iter().map(|r| SharedString::from(r.label())));
+        mp.set_host_playlist_summary(browser_label(&host::playlist_summary(&config.playlist)));
+        let mut ready: Vec<SharedString> = vec![browser_label("TAKE A READY-MADE LIST")];
+        ready.extend(host::ReadyMade::ALL.iter().map(|r| browser_label(r.label())));
         sync_rows(&self.mp_models.host_ready, &ready);
         mp.set_host_ready_index(0);
 
@@ -1286,7 +1361,7 @@ impl SlintHost {
         // CONNECTION: how players reach this host, in plain words.
         let lines: Vec<HostLine> = host::connection_lines(&form.connection)
             .into_iter()
-            .map(|l| HostLine { label: l.label.into(), text: l.text.into(), warn: l.warn })
+            .map(|l| HostLine { label: browser_label(&l.label), text: browser_label(&l.text), warn: l.warn })
             .collect();
         sync_rows(&self.mp_models.host_lines, &lines);
 

@@ -19,12 +19,20 @@ fn read_common(path: &Path) -> Option<CommonText> {
 pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
     // A caller can supply the shared content root (with swbf2/.content or swbf2/)
     // or an individual prepared game folder.
-    let common = Path::new("common/common.json");
-    let Some(pack) = read_common(&content_dir.join("swbf2").join(".content").join(common))
-        .or_else(|| read_common(&content_dir.join("swbf2").join(common)))
-        .or_else(|| read_common(&content_dir.join(common))) else {
-        return HashMap::new();
+    use bfe_render::hud_model2::catalog::{self, Catalog};
+    let (root, pack) = match [content_dir.join("swbf2/.content"), content_dir.join("swbf2"), content_dir.to_owned()]
+        .into_iter().find_map(|dir| read_common(&dir.join("common/common.json")).map(|pack| (dir, pack))) {
+        Some(found) => found,
+        None => return HashMap::new(),
     };
+    let localized = if catalog::german_text() {
+        Catalog::open_languages(&root, "de").ok()
+    } else if catalog::french_text() {
+        Catalog::open_languages(&root, "fr").ok()
+    } else { None };
+    let lookup = |key: &str| localized.as_ref().and_then(|table| table.localized(key))
+        .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).map(String::as_str))
+        .map(str::trim).map(str::to_owned);
     let page_keys = [
         "ifs.GameOpt.pc_optionstitle", "ifs.GameOpt.pc_configbindings",
         "common.back", "common.reset",
@@ -33,12 +41,12 @@ pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
         opt.label_key.into_iter().chain(opt.toggle_label_keys.into_iter().flatten())
     });
     let rows = swbf2_control_label_keys().chain(page_keys).chain(tuning_keys).filter_map(|key| {
-        let text = pack.strings.get(&bfe_content::odf::fnv(key))?;
-        Some((key.to_owned(), text.clone()))
+        let text = lookup(key)?;
+        Some((key.to_owned(), text))
     });
     rows.chain(swbf2_key_labels().filter_map(|(code, key)| {
-        let text = pack.strings.get(&bfe_content::odf::fnv(&key))?;
-        Some((code.to_owned(), text.clone()))
+        let text = lookup(&key)?;
+        Some((code.to_owned(), text))
     })).collect()
 }
 

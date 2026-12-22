@@ -146,7 +146,7 @@ export component PageButton inherits Interaction {
             x: (parent.width - self.preferred-width) / 2;
             y: 0px;
             height: parent.height;
-            text: Theme.format-label(root.label, root.dialog || !Theme.bf2);
+            text: Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
             font-family: Theme.font-family;
             font-size: root.size;
             font-weight: root.dialog ? 700 : Theme.button-weight;

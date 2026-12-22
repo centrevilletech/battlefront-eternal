@@ -67,7 +67,7 @@ export component PageTitle inherits Rectangle {
         // The eternal title sits on a line box of one em with the underline below it.
         y: (Theme.eternal ? -0.2 * root.size : 0px) + root.lift;
         height: parent.height;
-        text: root.title.to-uppercase();
+        text: Theme.localized(root.title).to-uppercase();
         font-family: Theme.font-family;
         font-size: root.size;
         font-weight: 850;
@@ -236,7 +236,7 @@ export component LoadingPlanetText inherits Rectangle {
 // Tilted -14deg LOADING text centered on the lower-right loading disk
 // in eternal and bf2 looks (drawDisk / write).
 export component LoadingWordText inherits Rectangle {
-    in property <string> label: "LOADING";
+    in property <string> label: Theme.localized("LOADING");
     in property <length> unit: 1px;
     in property <angle> tilt: -14deg;
     // The width a long word shrinks to stay inside (0: no limit).
