@@ -560,10 +560,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
             if let Some((ref notes_title, ref notes)) = shell.updates_notes {
-                let new_rows: Vec<slint::SharedString> = notes.new.iter().enumerate()
-                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() }).collect();
-                let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().enumerate()
-                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() }).collect();
+                let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| caption(s.as_str()).into()).collect();
+                let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| caption(s.as_str()).into()).collect();
                 model.set_notes_title(notes_title.as_str().into());
                 sync_rows(&models.notes_new, &new_rows);
                 sync_rows(&models.notes_fixes, &fix_rows);

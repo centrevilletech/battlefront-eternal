@@ -1243,7 +1243,12 @@ mod tests {
         let app = ShellApp::new(test_shell_data(), None);
         let rows = app.rows_for(ScreenId::Singleplayer);
         let greyed: Vec<&str> = rows.iter().filter(|r| r.disabled).map(|r| r.label.as_str()).collect();
-        assert_eq!(greyed, ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]);
+        let expected = if bfe_render::hud_model2::catalog::french_text() {
+            ["CAMPAGNE HISTORIQUE (PRÉVUE)", "CONQUÊTE GALACTIQUE (PRÉVUE)"]
+        } else {
+            ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]
+        };
+        assert_eq!(greyed, expected);
         assert!(rows.iter().any(|r| r.id == "instant" && !r.disabled));
     }
 
@@ -1277,9 +1282,10 @@ mod tests {
         app.handle_key("Enter", false, false, false, &mut browser);
         let rows = app.rows_for(ScreenId::Main);
         assert!(!rows.iter().any(|r| r.id == "add-game"));
+        let content_label = if bfe_render::hud_model2::catalog::french_text() { "CONTENU DU JEU" } else { "GAME CONTENT" };
         let at = rows
             .iter()
-            .position(|r| r.id == "game-content" && r.label == "GAME CONTENT" && !r.disabled)
+            .position(|r| r.id == "game-content" && r.label == content_label && !r.disabled)
             .expect("GAME CONTENT must appear on Main Menu");
         app.set_selected_row_index(ScreenId::Main, at);
         app.accept(&mut browser);

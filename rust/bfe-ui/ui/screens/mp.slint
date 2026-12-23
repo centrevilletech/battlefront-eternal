@@ -324,7 +324,7 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> bar-pad-x: 0.9 * Theme.vw;
     property <length> bar-pad-y: 0.9 * Theme.vh;
     property <length> ctrl-h: Theme.field-height;
-    property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y;
+    property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
     property <length> filters-y: root.bar-y + root.bar-pad-y;
     property <length> source-x: root.pad-side + root.bar-pad-x;
     // The boxes were sized for a value 10px in; each grows by the room its value gained since,
@@ -340,15 +340,17 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> toggle-full-w: full-toggle.preferred-width;
     property <length> toggle-empty-w: empty-toggle.preferred-width;
     property <length> search-x: root.source-x + root.source-w + root.filter-gap;
-    property <length> search-w: max(
-        110px,
-        root.inner-w - 2 * root.bar-pad-x - root.source-w - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - root.toggle-full-w - root.toggle-empty-w - 6 * root.filter-gap
-    );
+    property <length> search-room: root.inner-w - 2 * root.bar-pad-x - root.source-w
+        - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - 4 * root.filter-gap;
+    property <length> toggle-room: root.toggle-full-w + root.toggle-empty-w + 2 * root.filter-gap;
+    property <bool> wrap-toggles: root.search-room - root.toggle-room < 110px;
+    property <length> search-w: max(1px, root.search-room - (root.wrap-toggles ? 0px : root.toggle-room));
+    property <length> toggles-y: root.filters-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
     property <length> map-x: root.search-x + root.search-w + root.filter-gap;
     property <length> era-x: root.map-x + root.map-w + root.filter-gap;
     property <length> ping-x: root.era-x + root.era-w + root.filter-gap;
     property <length> mods-x: root.ping-x + root.ping-w + root.filter-gap;
-    property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
+    property <length> full-x: root.wrap-toggles ? root.source-x : root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
     // GAME INFO grows by the lines a long server name wraps to and by the rows its chips wrap to,
@@ -488,7 +490,7 @@ export component MultiplayerScreen inherits Rectangle {
 
     full-toggle := PageToggle {
         x: root.full-x;
-        y: root.filters-y;
+        y: root.toggles-y;
         width: root.toggle-full-w;
         height: root.ctrl-h;
         label: Theme.localized("HIDE FULL");
@@ -499,7 +501,7 @@ export component MultiplayerScreen inherits Rectangle {
 
     empty-toggle := PageToggle {
         x: root.empty-x;
-        y: root.filters-y;
+        y: root.toggles-y;
         width: root.toggle-empty-w;
         height: root.ctrl-h;
         label: Theme.localized("HIDE EMPTY");
@@ -1324,8 +1326,8 @@ export component DirectConnectModal inherits Rectangle {
 
         Text {
             x: 32px * root.sx;
-            y: 116px;
-            height: 44px;
+            y: 83px;
+            height: 29px;
             text: Theme.localized("Server IPv4 or IPv6 address");
             font-family: Theme.font-family;
             font-size: 18px;
@@ -1335,9 +1337,9 @@ export component DirectConnectModal inherits Rectangle {
         }
 
         addr-input := InputField {
-            x: 274px * root.sx;
+            x: 32px * root.sx;
             y: 116px;
-            width: 218px * root.sx;
+            width: 460px * root.sx;
             height: 44px;
             placeholder: "192.168.1.10";
             text <=> MpModel.direct-address;

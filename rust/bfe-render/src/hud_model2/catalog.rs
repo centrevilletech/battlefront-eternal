@@ -345,6 +345,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn language_choice_survives_restart() {
+        // Each child has fresh process-wide locale state, just like a new launch.
+        const TEST: &str = "hud_model2::catalog::tests::language_choice_survives_restart";
+        if let Some(dir) = std::env::var_os("BFE_TEST_LANGUAGE_DIR") {
+            init_language_preference(Path::new(&dir));
+            let expected = std::env::var("BFE_TEST_LANGUAGE_BEFORE").unwrap();
+            assert_eq!(message_locale().as_deref(), Some(expected.as_str()));
+            cycle_text_language().unwrap();
+            let after = std::env::var("BFE_TEST_LANGUAGE_AFTER").unwrap();
+            assert_eq!(message_locale().as_deref(), Some(after.as_str()));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bfe-locale-test-{}", std::process::id()));
+        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en")] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env("LC_ALL", "en")
+                .env("BFE_TEST_LANGUAGE_DIR", &dir)
+                .env("BFE_TEST_LANGUAGE_BEFORE", before)
+                .env("BFE_TEST_LANGUAGE_AFTER", after)
+                .status().unwrap();
+            assert!(result.success());
+        }
+        std::fs::remove_file(dir.join("text-language")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn a_text_only_overlay_can_translate_a_split_world_without_the_library_trees() {
         let root = std::env::temp_dir().join(format!("bfe-menu-languages-{}", std::process::id()));
         let hud = root.join("common/hud");

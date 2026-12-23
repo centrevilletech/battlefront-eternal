@@ -191,7 +191,7 @@ export component ProfileScreen inherits Rectangle {
         left-label: Theme.localized("BACK");
         brand-visible: true;
         left-activated => { root.back-activated(); }
-        m-profile := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { label: item.label; } }
+        m-profile := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { literal-label: item.id == "player"; label: item.label; } }
         VerticalLayout {
             x: (frame.body-width - self.width) / 2;
             y: 4px;
@@ -199,7 +199,7 @@ export component ProfileScreen inherits Rectangle {
             spacing: Theme.bfe-gap;
             for item[index] in root.rows: PageButton {
                 width: parent.width;
-                label: item.label;
+                literal-label: item.id == "player"; label: item.label;
                 disabled: item.disabled;
                 highlighted: index == root.selected-index && !item.disabled;
                 selected => { root.row-selected(index); }
