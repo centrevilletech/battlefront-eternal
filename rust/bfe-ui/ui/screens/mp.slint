@@ -318,8 +318,11 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> head-gap: 1.2 * Theme.vh;
     property <length> v-gap: 1.0 * Theme.vh;
     property <length> footer-h: Theme.button-small-height;
-    property <length> footer-top: root.height - Theme.footer-bottom - root.footer-h;
-    property <length> body-bottom: root.height - root.pad-bottom;
+    property <bool> wrap-footer: back-button.preferred-width + middle-buttons.preferred-width
+        + join-buttons.preferred-width + 2 * Theme.footer-gap > root.inner-w;
+    property <length> footer-extra: root.wrap-footer ? root.footer-h + root.v-gap : 0px;
+    property <length> footer-top: root.height - Theme.footer-bottom - root.footer-h - root.footer-extra;
+    property <length> body-bottom: root.height - root.pad-bottom - root.footer-extra;
     property <length> bar-y: tabs.y + tabs.height + root.v-gap;
     property <length> bar-pad-x: 0.9 * Theme.vw;
     property <length> bar-pad-y: 0.9 * Theme.vh;
@@ -992,12 +995,12 @@ export component MultiplayerScreen inherits Rectangle {
         x: root.pad-side;
         y: root.footer-top;
         width: root.inner-w;
-        height: root.footer-h;
+        height: root.footer-h + root.footer-extra;
 
         // Left: BACK
-        PageButton {
+        back-button := PageButton {
             x: 0px;
-            y: 0px;
+            y: root.footer-extra;
             label: Theme.localized("BACK");
             variant: ButtonVariant.small;
             motion-role: MotionRole.foot;
@@ -1009,10 +1012,13 @@ export component MultiplayerScreen inherits Rectangle {
         }
 
         // Center: REFRESH + DIRECT CONNECT
-        HorizontalLayout {
-            x: (parent.width - self.preferred-width) / 2;
+        middle-buttons := HorizontalLayout {
+            x: root.wrap-footer ? (parent.width - self.preferred-width) / 2
+                : clamp((parent.width - self.preferred-width) / 2, back-button.width + Theme.footer-gap,
+                    join-buttons.x - Theme.footer-gap - self.preferred-width);
+            width: self.preferred-width;
             y: 0px;
-            height: parent.height;
+            height: root.footer-h;
             spacing: Theme.footer-gap;
 
             PageButton {
@@ -1034,23 +1040,27 @@ export component MultiplayerScreen inherits Rectangle {
             }
         }
 
-        if MpModel.spectate-enabled: PageButton {
-            x: join-button.x - self.width - Theme.footer-gap;
-            label: Theme.localized("WATCH");
-            variant: ButtonVariant.small;
-            disabled: MpModel.modal-open;
-            activated => { MpModel.spectate-selected(); }
-        }
-        join-button := PageButton {
-            x: parent.width - self.width;
-            y: 0px;
-            label: MpModel.join-label;
-            variant: ButtonVariant.small;
-            motion-role: MotionRole.foot;
-            motion-steady: Motion.steady(clock.made, 2, MpModel.join-label);
-            highlighted: MpModel.footer-focus == 4;
-            disabled: !MpModel.join-enabled || MpModel.modal-open || clock.leaving;
-            activated => { MpModel.join-selected(); }
+        join-buttons := HorizontalLayout {
+            x: parent.width - self.preferred-width;
+            y: root.footer-extra;
+            width: self.preferred-width;
+            height: root.footer-h;
+            spacing: Theme.footer-gap;
+            if MpModel.spectate-enabled: PageButton {
+                label: Theme.localized("WATCH");
+                variant: ButtonVariant.small;
+                disabled: MpModel.modal-open;
+                activated => { MpModel.spectate-selected(); }
+            }
+            PageButton {
+                label: MpModel.join-label;
+                variant: ButtonVariant.small;
+                motion-role: MotionRole.foot;
+                motion-steady: Motion.steady(clock.made, 2, MpModel.join-label);
+                highlighted: MpModel.footer-focus == 4;
+                disabled: !MpModel.join-enabled || MpModel.modal-open || clock.leaving;
+                activated => { MpModel.join-selected(); }
+            }
         }
     }
 }
