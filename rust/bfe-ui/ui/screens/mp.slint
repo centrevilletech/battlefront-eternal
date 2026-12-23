@@ -399,7 +399,7 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> info-y: root.body-bottom - root.info-h;
     property <length> status-h: 16px;
     property <length> status-y: root.info-y - root.v-gap - root.status-h;
-    property <length> table-h: max(120px, root.status-y - root.v-gap - root.table-y);
+    property <length> table-h: max(0px, root.status-y - root.v-gap - root.table-y);
     property <length> row-h: min(40px, max(28px, 3.7 * Theme.vh));
     property <length> row-pitch: root.row-h + 2px;
 

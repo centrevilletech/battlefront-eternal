@@ -15,6 +15,10 @@ use bfe_shell::screens::{host, ia_setup::IaControl, match_pages, picker, ScreenI
 use slint::{ComponentHandle, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
+fn loading_caption(word: &str) -> &str {
+    if word.eq_ignore_ascii_case("LOADING") { super::text_language::caption("LOADING") } else { word }
+}
+
 pub(super) enum IaAction {
     SpRowSelected(usize),
     SpRowActivated(usize),
@@ -215,6 +219,7 @@ pub(super) fn sync_ia(
         ia.set_loading_visible(!shell_visible);
         if ia.get_loading_planet().as_str() != title { ia.set_loading_planet(title.into()); }
         if ia.get_loading_tip().as_str() != tip { ia.set_loading_tip(tip.into()); }
+        let word = loading_caption(word);
         if ia.get_loading_word().as_str() != word { ia.set_loading_word(word.into()); }
         let mut pos = ia.get_map_placement();
         pos.unit_width = place.unit_width;
@@ -232,8 +237,9 @@ pub(super) fn sync_ia(
         if ia.get_loading_planet().as_str() != planet {
             ia.set_loading_planet(planet.as_str().into());
         }
+        let word = loading_caption(word);
         if ia.get_loading_word().as_str() != word {
-            ia.set_loading_word(word.as_str().into());
+            ia.set_loading_word(word.into());
         }
     } else if shell.sit_out.is_some() {
         // A sat-out battle's loading screen with neither a map's backdrop nor the planet screen

@@ -76,6 +76,7 @@
   "BUMPMAPPING": "RELIEF DES SURFACES",
   "BUTTON LAYOUT": "CONFIGURATION DES BOUTONS",
   "Back": "Retour",
+  "Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name.": "Battlefront Eternal peut afficher « Joue à Battlefront Eternal » sur ton profil Discord. Avec l’option « Carte et serveur », tes amis voient aussi la bataille en cours et le nom du serveur.",
   "Battlefront Eternal's bots, or the original games' own behaviour.": "Choisissez entre l’IA de Battlefront Eternal et le comportement des jeux d’origine.",
   "Best Player": "Meilleur joueur",
   "CAN'T UPDATE, RETRYING…": "ÉCHEC DE L’ACTUALISATION, NOUVEL ESSAI…",
@@ -346,6 +347,7 @@
   "None: anyone may join": "Facultatif",
   "Normal": "Normal",
   "Not now": "Plus tard",
+  "Nothing is sent to Discord unless you say yes.": "Ces informations sont partagées avec Discord uniquement si tu donnes ton accord.",
   "OBJECTIVES": "OBJECTIFS",
   "OCEAN AND SKY": "OCÉAN ET CIEL",
   "OFF": "DÉSACTIVÉ",
@@ -400,6 +402,7 @@
   "Password": "Mot de passe",
   "Play in order": "Dans l’ordre",
   "Play the playlist in its order, or in a random order.": "Jouez les cartes dans l’ordre de la liste ou dans un ordre aléatoire.",
+  "Player name": "Pseudo",
   "Point at a setting to read what it does. Greyed settings are not in this version yet.": "Survolez un réglage pour afficher sa description. Les réglages grisés ne sont pas encore disponibles dans cette version.",
   "Points": "Points",
   "Points a player needs to unlock the hero (with Unlock Hero on Points).": "Nombre de points à obtenir pour débloquer le héros si le déblocage par points est sélectionné.",
@@ -602,6 +605,7 @@
   "YES": "OUI",
   "YOUR MODS COULD NOT BE READ": "LECTURE DES MODS IMPOSSIBLE",
   "YOUR TEAM": "VOTRE CAMP",
+  "You can change this any time in Options, Steam & Discord.": "Tu peux changer ce réglage à tout moment dans Options → Steam et Discord.",
   "ZOOM": "ZOOM",
   "ZOOM:": "ZOOMER :"
 }

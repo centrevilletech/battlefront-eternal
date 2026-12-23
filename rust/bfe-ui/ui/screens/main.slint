@@ -234,7 +234,7 @@ export component ProfileModal inherits Rectangle {
         y: (parent.height - self.height) / 2;
         title: Theme.localized("PROFILE");
         note: root.note;
-        message: "Player name ";
+        message: Theme.localized("Player name");
         accept-label: Theme.localized("SAVE");
         cancel-label: Theme.localized("CANCEL");
         accepted => { if (!root.closing) { root.saved(root.draft); } }
@@ -264,9 +264,9 @@ export component DiscordOfferModal inherits Rectangle {
         eyebrow: "DISCORD";
         title: Theme.localized("SHOW DISCORD FRIENDS WHAT YOU PLAY?");
         paragraphs: [
-            "Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name.",
-            "Nothing is sent to Discord unless you say yes.",
-            "You can change this any time in Options, Steam & Discord."
+            Theme.localized("Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name."),
+            Theme.localized("Nothing is sent to Discord unless you say yes."),
+            Theme.localized("You can change this any time in Options, Steam & Discord.")
         ];
         PageButton {
             label: Theme.localized("No thanks");

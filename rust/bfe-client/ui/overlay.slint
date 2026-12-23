@@ -155,7 +155,7 @@ export component GameUi inherits Window {
     in property <bool> shell-visible: false;
     in property <int> render-pass: 0;
     in property <string> active-screen: "gate";
-    in property <string> prompt-text: Theme.french-text ? "APPUYEZ SUR UNE TOUCHE OU CLIQUEZ POUR COMMENCER" : "PRESS ANY KEY OR CLICK TO BEGIN";
+    in property <string> prompt-text: Theme.localized("PRESS ANY KEY OR CLICK TO BEGIN");
     in property <float> prompt-opacity: 1.0;
     in property <string> screen-title: Theme.french-text ? "GESTION DES PROFILS" : "PROFILE MANAGEMENT";
     in property <[MenuRowItem]> rows: [];
