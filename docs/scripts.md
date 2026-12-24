@@ -814,8 +814,11 @@ bfe-script-tool addon [--shell SHELL.LVL] [--earlier ADDME]... [--scripts ARCHIV
 
 The `"pc-fresh"` profile answers `OpenAudioStream(...) -> 1, 2, ...` (the public
 API documentation describes it returning a handle that later calls use) and
-serves `ScriptCB_DoFile` from the archive. These are the only game names the
-crate knows. The preparation tool supplies any other value a mission's setup
+serves `ScriptCB_DoFile` from the archive. As in the game, a script
+runs once however often it is asked for, one nobody holds is passed over (and
+listed under `unresolved_queries`), and an error ends the script it is in: what
+it did stands and the one that asked for it goes on. The battle's own script
+host does the same. These are the only game names the crate knows. The preparation tool supplies any other value a mission's setup
 depends on, such as a platform name or a saved setup, as answers; a
 value-returning host call nothing answers is recorded with no results and listed
 under `unresolved_queries`, so the preparation tool can see what it did not

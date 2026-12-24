@@ -361,8 +361,6 @@ struct RecorderHost<'a> {
     present_files: Option<BTreeSet<String>>,
     /// Archives searched after `archive` for a script another one runs ([`record_addon`]).
     libraries: Vec<&'a ScriptArchive<'a>>,
-    /// Whether running a script no archive holds is recorded as unresolved and passed over.
-    skip_missing: bool,
 }
 
 /// Record the setup manifest of `script_name` from `archive` using the default
@@ -439,7 +437,6 @@ pub fn record_manifest_with_config(
         next_audio_stream_handle: 0,
         present_files: options.present_files,
         libraries: Vec::new(),
-        skip_missing: false,
     };
 
     let scan = match &options.scan {
@@ -541,7 +538,6 @@ pub fn record_globals(
         next_audio_stream_handle: 0,
         present_files: options.present_files,
         libraries: Vec::new(),
-        skip_missing: false,
     };
     let scan = match &options.scan {
         Some(scan) => std::rc::Rc::clone(scan),
@@ -641,7 +637,6 @@ pub fn record_addon(
         next_audio_stream_handle: 0,
         present_files: options.present_files,
         libraries: shell.into_iter().chain(libraries.iter().copied()).collect(),
-        skip_missing: true,
     };
     let mut vm: Vm<RecorderHost<'_>> = Vm::with_limits(options.vm_limits)?;
     vm.set_output_sink(OutputSink::Discard);
@@ -1152,35 +1147,30 @@ fn push_recorded_call(
     Ok(call_index)
 }
 
+/// `ScriptCB_DoFile`, as the game runs it: a script nobody holds is passed over (and listed as
+/// unresolved), one that ran before does not run again, and an error ends the script it is in while
+/// what it did stands and the script that asked for it goes on. It returns nothing.
 fn host_dofile(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(), ScriptError> {
     let sid = ctx.check_string_id(0)?;
     let req_name = ctx.vm().string_latin1_unchecked(sid);
-
     let call_index = push_recorded_call(ctx, "ScriptCB_DoFile".to_string())?;
 
     let host = ctx.host();
-    let found = host.archive.get(&req_name).or_else(|| host.libraries.iter().find_map(|a| a.get(&req_name)));
-    if found.is_none() && host.skip_missing {
+    let Some(script) = host.archive.get(&req_name).or_else(|| host.libraries.iter().find_map(|a| a.get(&req_name))) else {
         let (phase, name) = (host.current_phase.clone(), "ScriptCB_DoFile".to_string());
         let expected_results = ctx.expected_results();
         ctx.host_mut().unresolved_queries.push(UnresolvedQuery { phase, name, call_index, expected_results });
         return Ok(());
-    }
-    let script = found.ok_or_else(|| {
-        ScriptError::runtime(format!(
-            "ScriptCB_DoFile: script '{req_name}' not found in archive"
-        ))
-    })?;
+    };
     let canonical = script.name.clone();
     let body = script.body;
+    let ran = host.loaded_scripts.contains(&canonical);
     ctx.host_mut().loaded_scripts.push(canonical);
-
-    let cl = ctx.vm_mut().load_chunk_bytes(body)?;
-    let mut out = Vec::new();
-    ctx.call_into(Value::Closure(cl), &[], &mut out)?;
-    for v in out {
-        ctx.push_return(v)?;
+    if ran {
+        return Ok(());
     }
+    let chunk = ctx.vm_mut().load_chunk_bytes(body)?;
+    ctx.pcall_into(Value::Closure(chunk), &[], &mut Vec::new())?.ok();
     Ok(())
 }
 

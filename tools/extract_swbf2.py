@@ -44,7 +44,7 @@ from zero_model import (
     swbf2_surface,
 )
 from zero_paths import GAME, PUBLIC, read_archive as map_file, resolve, write_text_lf
-from zero_saber import bladeless_edges, saber_hilts
+from zero_saber import attachment, bladeless_edges, saber_hilts
 from zero_scripts2 import identifier_constants, script_chain, script_index, write_if_changed
 import zero_swbf2
 from zero_vehicle2 import vehicle_pack, vehicle_sections, write_pack
@@ -1178,9 +1178,9 @@ def _planning_order(manifest, map_id, extra_worlds):
 
 
 def _mod_capture_regions(name, posts, regions, layers):
-    """Some add-ons turn off capture with an unplaced name ending in xxx.
-    Keep real regions even with that spelling, including ones placed by a mission layer.
-    The raw instance properties keep the source names."""
+    """Some add-ons name a capture region their map never places: a post like that cannot be captured.
+    Keep every region the map or a mission layer does place. The raw instance properties keep the
+    source names."""
     base = {r["name"].lower(): r["name"] for r in regions}
     known = set(base) | {r["name"].lower() for layer in layers for r in layer["regions"]}
 
@@ -1190,13 +1190,8 @@ def _mod_capture_regions(name, posts, regions, layers):
             if not raw or raw.lower() in known:
                 continue
             key = raw.lower()
-            if key.endswith("xxx"):
-                post["captureRegion"] = None
-            elif key.endswith("captur") and key + "e" in available:
-                # An abbreviated suffix on a post whose region spells out "capture".
-                post["captureRegion"] = available[key + "e"]
-            else:
-                continue
+            # An abbreviated suffix on a post whose region spells out "capture".
+            post["captureRegion"] = available.get(key + "e") if key.endswith("captur") else None
             target = post["captureRegion"] or "no capture"
             print(f"  {name}: command post {post['name']} capture region {raw} -> {target}", flush=True)
 
@@ -2266,6 +2261,38 @@ def borrowed_banks(data, sections, selected, all_classes):
     return extra
 
 
+def common_bank_names():
+    """The animation banks every army can name, as the engine matches them (`human_0` also as `human`): the
+    library's and the mod's own. None when neither is prepared."""
+    names, found = set(), False
+    for root in {PUBLIC, Path(os.environ.get("BFE_BASE_CONTENT", "").strip() or PUBLIC)}:
+        try:
+            banks = json.loads((root / "common/anim_banks.json").read_text(encoding="utf-8"))["banks"]
+        except (OSError, ValueError, KeyError):
+            continue
+        found = True
+        names.update(name.lower() for name in banks)
+    return names | {re.sub(r"(?<=.)_[0-9]+$", "", name) for name in names} if found else None
+
+
+def without_lost_banks(props, loaded):
+    """A mod's soldier can name an animation bank no archive its missions read holds. The game finds none
+    and keeps the soldier's usual animations: its properties without that name."""
+    return [(k, v) for k, v in props
+            if k.lower() not in ("animationname", "customanimationbank") or not v or v.lower() in loaded]
+
+
+def lent_without_body(cls, held, skeleton, rig):
+    """Whether a soldier a mission asks this archive for is only described by another one: no class of
+    the archive's own, and nothing here to hold a weapon with. The game loads nothing for such a request."""
+    if (cls["engineBase"] or "").lower() != "soldier" or cls["name"].lower() in held:
+        return False
+    try:
+        return not attachment("hp_weapons", skeleton, rig)
+    except ValueError:
+        return True
+
+
 def _attachment_rig(props, animation_rigs):
     """A soldier can name its full animation rig through AnimationName alone.
     The actor mesh may omit hard points which this rig carries."""
@@ -2452,6 +2479,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         bank_sources += borrowed_banks(data, side_sections, selected, all_classes)
     animations = zero_swbf2.write_animation_banks(bank_sources, out)
     anim_banks = animations["banks"]
+    common_banks = common_bank_names() if zero_addon.is_mod_run() else None
     for sb, se in side_sections:
         for t, b, e in chunks(data, sb, se):
             if t == b"comb":
@@ -2474,6 +2502,8 @@ def extract_side_swbf2(side, units, shared, manifest=None):
 
     missing_classes = []
     unresolved = set()
+    held = ({n.lower() for n in zero_swbf2.read_all_classes(data, side_sections)["entc"]}
+            if zero_addon.is_mod_run() else None)
     for req_name in selected:
         cls = zero_swbf2.resolve_class("entc", req_name, all_classes)
         if cls is None:
@@ -2488,10 +2518,20 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         cname = cls["name"].lower() if zero_addon.is_mod_run() else cls["name"]
         props = _prop_dict(cls)
         base = cls["engineBase"].lower() if cls["engineBase"] else None
+        if base == "soldier" and common_banks is not None:
+            kept = without_lost_banks(cls.get("props", ()), common_banks.union(map(str.lower, anim_banks)))
+            if len(kept) != len(cls.get("props", ())):
+                print(f"soldier {cname}: names an animation bank its missions never load; its usual animations stay")
+                cls = {**cls, "props": kept}
+                props = _prop_dict(cls)
         model_name = (props.get("GeometryName") or "").lower()
         if model_name and (model_name in (".", "..") or "/" in model_name or "\\" in model_name):
             raise ValueError(f"Invalid model identifier {model_name!r}")
         skel = folded_skeletons.get(model_name)
+        if held is not None and lent_without_body(cls, held, skel, _attachment_rig(props, animation_rigs)):
+            print(f"side {side}: holds no {req_name}, so the mission loads none from it", flush=True)
+            missing_classes.append(req_name)
+            continue
         actor = None
         if base in ("soldier", "walkerdroid") and model_name in folded_models and skel:
             models_for, skeletons_for = folded_models, folded_skeletons

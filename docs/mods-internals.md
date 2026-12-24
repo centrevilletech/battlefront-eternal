@@ -399,6 +399,11 @@ gives the steps what the game would have loaded:
   classes (the game matches them without regard to case).
 - A vehicle the add-on's map places whose model no archive the missions read
   holds is left out: the game creates no object of a class it has not loaded.
+- A soldier a mission asks an archive for that the archive does not hold is
+  not taken from it, and a soldier naming an animation bank nothing loaded
+  holds keeps its usual animations.
+- A command post naming a capture region the map never places cannot be
+  captured.
 - A surface whose texture no archive the missions read holds (Ancient Research
   Facility borrows two of the game's Kamino and Hoth textures without loading
   those worlds) is drawn untextured by the game; the run gives it a plain white

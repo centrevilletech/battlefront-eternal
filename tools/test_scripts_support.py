@@ -1,5 +1,6 @@
 """Synthetic unit tests for 2005 extended mission lists, addon path handling, and mod preparation helpers."""
 
+import json
 import os
 import struct
 import sys
@@ -423,6 +424,32 @@ class ModAssetToleranceTests(unittest.TestCase):
         )
         self.assertEqual(bounds[0], [-100.0, -20.0, -100.0])
         self.assertEqual(bounds[1], [100.0, 20.0, 100.0])
+
+
+class LostBankTests(unittest.TestCase):
+    """A mod's soldier that names an animation bank nothing its missions read holds (extract_swbf2)."""
+
+    def test_only_a_bank_nobody_holds_is_left_out(self):
+        import extract_swbf2
+        props = [("AnimationName", "gone"), ("MaxHealth", "1"), ("AnimationName", "Own"), ("AnimationName", "human")]
+        with tempfile.TemporaryDirectory() as folder:
+            index = Path(folder, "common", "anim_banks.json")
+            with mock.patch.object(extract_swbf2, "PUBLIC", Path(folder)), \
+                    mock.patch.dict("os.environ", {"BFE_BASE_CONTENT": folder}):
+                self.assertIsNone(extract_swbf2.common_bank_names())
+                index.parent.mkdir()
+                index.write_text(json.dumps({"banks": {"human_0": {}, "human_12": {}}}), encoding="utf-8")
+                loaded = extract_swbf2.common_bank_names() | {"own"}
+        self.assertEqual(extract_swbf2.without_lost_banks(props, loaded), props[1:])
+
+    def test_a_soldier_only_another_archive_describes_is_not_loaded(self):
+        from extract_swbf2 import lent_without_body
+        hero = {"name": "Hero", "engineBase": "soldier", "props": []}
+        body = {"names": ["hp_weapons"], "parents": [""], "local": [None]}
+        self.assertTrue(lent_without_body(hero, set(), None, None))
+        self.assertTrue(lent_without_body(hero, set(), {"names": ["head"], "parents": [""], "local": [None]}, None))
+        self.assertFalse(lent_without_body(hero, {"hero"}, None, None))
+        self.assertFalse(lent_without_body(hero, set(), body, None))
 
 
 if __name__ == "__main__":

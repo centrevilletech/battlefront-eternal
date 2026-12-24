@@ -950,6 +950,24 @@ fn an_addon_script_extends_the_maps_the_shell_lists() {
     assert_eq!(lists_json(&run(&[&addon]).before), after);
 }
 
+/// The game runs each `ScriptCB_DoFile` script once and protected: here the helper stops on an error,
+/// asked for twice, and the mission goes on. It also goes on when nobody holds the helper.
+#[test]
+fn a_helper_script_that_fails_or_is_missing_does_not_end_the_mission() {
+    let (entry, broken) = (fixture_bytes("09_recorder_entry.luac"), fixture_bytes("31_addon_extends.luac"));
+    let record = |scripts: &[(&str, &[u8])]| {
+        let lvl = build_synthetic_lvl(scripts);
+        record_manifest(&ScriptArchive::parse(&lvl).unwrap(), "09_recorder_entry").unwrap()
+    };
+    for helper in [Some(("09_recorder_helper", broken.as_slice())), None] {
+        let scripts: Vec<_> = [("09_recorder_entry", entry.as_slice())].into_iter().chain(helper).collect();
+        let manifest = record(&scripts);
+        assert_eq!(manifest.phases, ["chunk", "ScriptPreInit", "ScriptInit"]);
+        assert!(manifest.calls.iter().any(|c| c.name == "HostLoadArchive"), "{:?}", manifest.calls);
+        assert_eq!(manifest.unresolved_queries.iter().any(|q| q.name == "ScriptCB_DoFile"), helper.is_none());
+    }
+}
+
 #[test]
 fn recording_host_runs_setup_phases_and_emits_stable_json() {
     let entry_luac = fixture_bytes("09_recorder_entry.luac");
