@@ -286,23 +286,32 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
 (`BFE_CONTENT_DIR`) and the prepared library (`BFE_BASE_CONTENT`), and:
 
 1. runs each add-on's `addme` script as the game's shell does (the script
-   recorder's `addon` command), with the mission lists of the shell in play:
-   the game's own `shell.lvl`, or the mod's replacement. It keeps the missions
-   of the entries the script adds or changes that the add-on's own
-   `mission.lvl` holds and that it declares with `AddDownloadableContent`. So an
-   add-on that brings a map lists its battles, and one that adds eras or modes
-   to the game's maps lists just those, on the game's maps. The map, era and
-   mode names come from the game's mission list and the add-on's own text, as
-   the game shows them;
-2. leaves a mission the game itself lists and holds to the game when the
-   add-on only changes its map's entry, and leaves out, with the reason, one
-   its `mission.lvl` does not hold;
+   recorder's `addon` command), with the mission lists of the shell in play
+   (the game's own `shell.lvl`, or the mod's replacement) and after the mod's
+   other add-ons before it by name. The files it looks for are found when the
+   game or the mod has them. The add-on's missions are those its own
+   `mission.lvl` holds and it declares with `AddDownloadableContent`: on a map
+   it brings, on a map of the game's whose entry it gives an era or a mode, in
+   place of one the game lists (its own version of that battle), or in no list
+   at all, as one of a mode only a patched shell lists. The last takes its map,
+   era and mode from its name. An add-on that declares none offers the entries
+   it adds and what it adds to the game's entries. The map, era and mode names
+   come from the game's mission list and the add-on's own text, as the game
+   shows them;
+2. leaves out, with the reason, a listed mission its `mission.lvl` does not
+   hold. Battles that change what a map of the game's itself holds (its sky,
+   its props) are played on a map split from it, which keeps its name and takes
+   an id of the map, the era and the add-on, so two mods that extend the same
+   map both keep their battles;
 3. records each mission's setup from the add-on's `mission.lvl` (add-ons carry
    their own copies of the shared mode scripts) and runs the game's own map,
    effects and army steps for them. A mission's `dc:` files are the add-on's;
    an army it reads with `dc:` is the add-on's own even when one of the game's
    has the same name. An army of the game's that the library already holds
-   with every class the mod's missions ask for is not prepared again;
+   with every class the mod's missions ask for is not prepared again. An add-on
+   with battles on the game's maps names its armies `<add-on>__<army>`, and takes a copy
+   (`<add-on>__game_<army>`) of one of the game's it asks more classes of: the
+   game's battles and another mod's on the same map read their own;
 4. removes the files it wrote that the library holds byte for byte at the same
    place (the game's own voice-over streams, for example): a battle reads the
    mod's folder over the library, so the same bytes are read either way.

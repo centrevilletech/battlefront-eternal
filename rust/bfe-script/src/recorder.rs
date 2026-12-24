@@ -583,6 +583,13 @@ const SHELL_LISTS: &str = "missionlist";
 const SHELL_LISTS_BEFORE: &str = "ifs_era_handler";
 /// The function a patched shell gives add-ons to extend an entry of a mission list.
 const ADD_MODES: &str = "AddNewGameModes";
+/// The functions a patched shell gives add-ons to read its tables, with the table each returns.
+const SHELL_TABLES: [(&str, &str); 4] = [
+    ("custom_GetSPMissionList", "sp_missionselect_listbox_contents"),
+    ("custom_GetMPMissionList", "mp_missionselect_listbox_contents"),
+    ("custom_GetGMapModes", "gMapModes"),
+    ("custom_GetGMapEras", "gMapEras"),
+];
 
 /// What [`record_addon`] saw.
 #[derive(Debug, Clone, PartialEq)]
@@ -641,6 +648,14 @@ pub fn record_addon(
     vm.open_stdlib()?;
     vm.register_fn(ADD_MODES, host_add_game_modes)?;
     install_profile_bindings(&mut vm, options.profile, &options.answers, &functions, &options.extra_host_functions)?;
+    // An add-on that calls these without a test needs them. One that tests for them has a way without.
+    for (name, table) in SHELL_TABLES.iter().filter(|(name, _)| scan.host_functions.iter().any(|f| f == name)) {
+        let table = Value::String(vm.intern_str(table)?);
+        vm.with_temp_roots(&[table], |vm| {
+            let read = Value::NativeFn(vm.create_native_fn_with_upval_slice(host_shell_table, &[table])?);
+            vm.with_temp_roots(&[read], |vm| vm.set_global(name, read))
+        })?;
+    }
     let mut results = Vec::new();
     if let Some(shell) = shell {
         for (name, needed) in [(SHELL_LISTS_BEFORE, false), (SHELL_LISTS, true)] {
@@ -730,6 +745,14 @@ fn snapshot_globals(
         out.push((name.to_string(), snapshot_value_bounded(vm, value, limits, &mut nodes, &mut bytes)?));
     }
     Ok(out)
+}
+
+/// One of [`SHELL_TABLES`]: the table its name stands for.
+fn host_shell_table(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(), ScriptError> {
+    let Value::String(name) = ctx.upvalue(0) else { return Ok(()) };
+    let name = ctx.vm().string_latin1_unchecked(name);
+    let table = ctx.vm_mut().get_global(&name)?;
+    ctx.push_return(table)
 }
 
 /// `AddNewGameModes(list, pattern, flags)`: every entry of `list` for the map named by `pattern`

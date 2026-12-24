@@ -798,7 +798,10 @@ bfe-script-tool addon [--shell SHELL.LVL] [--earlier ADDME]... [--scripts ARCHIV
   it keeps as `custom_<name>` until its menu opens is used under its public
   name. `AddNewGameModes(list, pattern, flags)`, which a patched shell gives
   add-ons, puts the flags in every entry of the list with that `mapluafile`; an
-  add-on's own function of the name takes its place. Each `--earlier` script
+  add-on's own function of the name takes its place. The four functions a
+  patched shell returns its tables with (`custom_GetSPMissionList` and the
+  like) are there for an add-on that calls them without a test, and not for one
+  that tests for the patch. Each `--earlier` script
   runs before it in the same state, as the game runs its add-ons. `ScriptCB_DoFile` finds a
   script in the add-on's archive, the shell, then each `--scripts` archive, and
   one nobody holds is passed over. It prints `{"calls": <manifest>, "before":

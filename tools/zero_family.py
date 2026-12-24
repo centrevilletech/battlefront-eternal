@@ -325,14 +325,14 @@ def read_addon_listing(addme_script, tool=None, *, shell=None, earlier=(), scrip
             "BFE_SCRIPT_TOOL is not set or does not exist; reading an add-on requires bfe-script-tool"
         )
     prefix = script_tool_args() if tool is None else []
-    flags = ["--shell", str(shell)] if shell else []
-    for flag, paths in (("--earlier", earlier), ("--scripts", scripts)):
-        for path in paths:
-            flags += [flag, str(path)]
-    if present_files:
-        flags += ["--present-files", str(present_files)]
+    command = [str(exe), *prefix, "addon", *_recorder_flag_args(globals_=(("gPlatformStr", "PC"),))]
+    given = [("--shell", shell), *(("--earlier", path) for path in earlier), *(("--scripts", path) for path in scripts),
+             ("--present-files", present_files)]
+    for flag, path in given:
+        if path:
+            command = [*command, flag, str(path)]
     try:
-        run = subprocess.run([str(exe), *prefix, "addon", *flags, str(addme_script)],
+        run = subprocess.run([*command, str(addme_script)],
                              capture_output=True, text=True, encoding="utf-8", errors="replace",
                              timeout=RECORDER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
