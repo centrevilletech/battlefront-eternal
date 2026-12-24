@@ -1518,7 +1518,7 @@ impl ShellHost {
             } else if action == "text-language" {
                 use bfe_render::hud_model2::catalog;
                 if let Err(error) = catalog::cycle_text_language() {
-                    eprintln!("Langue des textes : {error}");
+                    eprintln!("text language not saved: {error}");
                 } else if let Some(root) = &self.controls_content_root {
                     self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);
                 }

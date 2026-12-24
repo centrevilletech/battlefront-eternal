@@ -25,7 +25,7 @@ pub(super) fn caption(text: &str) -> &str {
 }
 
 pub(super) fn binding_keys(keys: &str) -> String {
-    if bfe_render::hud_model2::catalog::german_text() { return keys.split(", ").map(|key| if key.len() == 1 { key } else { caption(key) }).collect::<Vec<_>>().join(", "); }
+    if bfe_render::hud_model2::catalog::german_text() { return keys.split(", ").map(|key| match key { "SPACE" => "LEERTASTE", key if key.len() == 1 => key, key => caption(key) }).collect::<Vec<_>>().join(", "); }
     if !bfe_render::hud_model2::catalog::french_text() { return keys.to_owned(); }
     keys.split(", ").map(|key| match key {
         "UP" => "FLÈCHE HAUT",
