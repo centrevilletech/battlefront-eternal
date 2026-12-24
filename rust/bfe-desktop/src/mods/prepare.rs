@@ -45,6 +45,8 @@ pub(crate) struct RunProgress {
     first_start: Option<Instant>,
     pub(crate) label: String,
     pub(crate) error: Option<String>,
+    /// The reasons the tools collected with their error (their `problems`), in their order.
+    pub(crate) problems: Vec<String>,
     pub(crate) failures: Vec<String>,
 }
 
@@ -101,6 +103,12 @@ impl RunProgress {
             }
             Some("error") => {
                 self.error = Some(text("message"));
+                for problem in event.get("problems").and_then(Value::as_array).into_iter().flatten() {
+                    let Some(problem) = problem.as_str().map(str::trim).filter(|p| !p.is_empty()) else { continue };
+                    if !self.problems.iter().any(|p| p == problem) {
+                        self.problems.push(problem.to_string());
+                    }
+                }
                 true
             }
             _ => false,
@@ -855,6 +863,21 @@ mod tests {
         fs::create_dir_all(base.join("none/data/_lvl_pc")).unwrap();
         assert_eq!(shader_patch_settings(&base.join("none")), None);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_error_event_keeps_its_problems_in_order_without_duplicates() {
+        let mut progress = RunProgress::default();
+        let now = Instant::now();
+        progress.line(
+            r#"@@{"event":"error","message":"No battle in this mod could be made ready to play.","problems":[" qq1c_con: listed but not held ","qq1: no mission uses this world archive.","qq1c_con: listed but not held",7,""]}"#,
+            now,
+        );
+        assert_eq!(progress.error.as_deref(), Some("No battle in this mod could be made ready to play."));
+        assert_eq!(
+            progress.problems,
+            ["qq1c_con: listed but not held", "qq1: no mission uses this world archive."]
+        );
     }
 
     #[test]

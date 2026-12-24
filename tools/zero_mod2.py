@@ -1028,7 +1028,7 @@ def prepare_mod(args):
             problems.extend(left_out)
 
         if add_ons and not rows and not replaces:
-            emit("error", message="The mod offers no mission this engine can prepare.", problems=problems)
+            emit("error", message="No battle in this mod could be made ready to play.", problems=problems)
             save(receipt_path, {"version": RECEIPT_VERSION, "swbf2Version": PREPARED_VERSION, "complete": False,
                                 "missions": [], "problems": problems, "family": SWBF2})
             return 1
@@ -1496,7 +1496,7 @@ def prepare_mod(args):
             steps.append(step("strings", "core", "Extra text tables", 1, True, run_strings, after=after_keys))
 
         if not steps:
-            emit("error", message="The mod offers no mission or replacement this engine can prepare.", problems=problems)
+            emit("error", message="Nothing in this mod could be made ready to play.", problems=problems)
             save(receipt_path, {"version": RECEIPT_VERSION, "swbf2Version": PREPARED_VERSION, "complete": False,
                                 "missions": [], "problems": problems, "family": SWBF2})
             return 1

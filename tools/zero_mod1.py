@@ -434,7 +434,7 @@ def prepare_mod(args):
         maps, addon_problems = mod_maps(add_ons, stock, scripts, roots, game=active_lvl_pc) if add_ons else ({}, [])
         problems.extend(addon_problems)
         if add_ons and not maps and not replaces:
-            emit("error", message="The mod offers no map this engine can prepare.", problems=problems)
+            emit("error", message="No battle in this mod could be made ready to play.", problems=problems)
             save(receipt_path, {"version": RECEIPT_VERSION, "complete": False, "missions": [], "problems": problems,
                                 "family": SWBF1})
             return 1
@@ -604,7 +604,7 @@ def prepare_mod(args):
                               lambda: run_mod_tool("zero_environment.py", *[e["id"] for e in entries]), after=("map:", "side:")))
 
         if not steps:
-            emit("error", message="The mod offers no map or replacement this engine can prepare.", problems=problems)
+            emit("error", message="Nothing in this mod could be made ready to play.", problems=problems)
             save(receipt_path, {"version": RECEIPT_VERSION, "complete": False, "missions": [], "problems": problems,
                                 "family": SWBF1})
             return 1

@@ -273,6 +273,9 @@ pub(super) struct Progress {
     pub indeterminate: bool,
     pub detail: String,
     pub eta: Option<f64>,
+    /// Why a preparation stopped, one reason per entry: the first few are shown on the
+    /// sheet, the whole list is in the session log (it goes with a bug report).
+    pub problems: Vec<String>,
     /// `Some(Ok(name))` when installed, `Some(Err(reason))` when it stopped.
     pub outcome: Option<Result<String, String>>,
     pub cancelling: bool,
@@ -295,6 +298,7 @@ impl Progress {
             indeterminate: true,
             detail: String::new(),
             eta: None,
+            problems: Vec::new(),
             outcome: None,
             cancelling: false,
             installed_id: None,
@@ -1398,7 +1402,7 @@ impl ModsManager {
                 }
             }
             JobEvent::Installed(result) => {
-                self.job = None;
+                let catalogue_id = self.job.take().and_then(|job| job.catalogue_id);
                 match result {
                     Ok(installed) => {
                         let id = installed.record.id.clone();
@@ -1457,11 +1461,64 @@ impl ModsManager {
                             self.join = None;
                             self.sheet = None;
                             self.status = Some(("Cancelled. Nothing was installed.".to_string(), false));
-                        } else if let Some(Sheet::Progress(p)) = &mut self.sheet {
-                            p.title = "INSTALL STOPPED".to_string();
-                            p.outcome = Some(Err(plain_failure(&reason)));
-                            p.indeterminate = false;
-                            p.eta = None;
+                        } else {
+                            let (headline, problems) = split_failure(&reason);
+                            // The whole list goes in the session log, which a bug report sends.
+                            eprintln!("mod install stopped: {headline}");
+                            for problem in &problems {
+                                eprintln!("mod install stopped: {problem}");
+                            }
+                            self.reload();
+                            let kept = self
+                                .installed
+                                .iter()
+                                .find(|m| {
+                                    m.record.problems.iter().any(|p| {
+                                        p.strip_prefix("Preparation: ")
+                                            .is_some_and(|rest| rest.lines().next().map(str::trim) == Some(headline.as_str()))
+                                    })
+                                })
+                                .cloned();
+                            let needs: Vec<String> = match &kept {
+                                Some(m) => m
+                                    .missing_requires
+                                    .iter()
+                                    .map(|id| {
+                                        self.catalogue
+                                            .iter()
+                                            .find(|e| e.id == *id)
+                                            .map_or_else(|| id.clone(), entry_display_name)
+                                    })
+                                    .collect(),
+                                None => catalogue_id
+                                    .as_ref()
+                                    .and_then(|id| self.catalogue.iter().find(|e| e.id == *id).cloned())
+                                    .map(|entry| {
+                                        self.missing_requirements(&entry)
+                                            .iter()
+                                            .map(entry_display_name)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            };
+                            if let Some(Sheet::Progress(p)) = &mut self.sheet {
+                                p.title = "INSTALL STOPPED".to_string();
+                                let text = failure_text(&headline, kept.is_some());
+                                p.problems = problems;
+                                // A headline the text does not already say is shown with the reasons.
+                                if !headline.is_empty() && !text.contains(headline.trim_end_matches('.')) {
+                                    p.problems.insert(0, headline.clone());
+                                }
+                                if !needs.is_empty() {
+                                    p.problems.push(format!(
+                                        "It needs {} first.",
+                                        needs.join(", ")
+                                    ));
+                                }
+                                p.outcome = Some(Err(text));
+                                p.indeterminate = false;
+                                p.eta = None;
+                            }
                         }
                         self.reload();
                     }
@@ -2625,15 +2682,55 @@ impl Drop for ModsManager {
     }
 }
 
-/// A failure as the player reads it, with what to do next.
-fn plain_failure(reason: &str) -> String {
-    let lower = reason.to_ascii_lowercase();
+/// A failure as the tools and the installer report it: its headline and the reasons
+/// after it, one per line (a leading "Preparation: " of the record is not the player's).
+fn split_failure(reason: &str) -> (String, Vec<String>) {
+    let mut lines = reason.lines().map(str::trim).filter(|line| !line.is_empty());
+    let headline = lines.next().unwrap_or_default();
+    let headline = headline.strip_prefix("Preparation: ").unwrap_or(headline).to_string();
+    (headline, lines.map(str::to_string).collect())
+}
+
+/// How many reasons the stopped sheet shows; the whole list is in the session log.
+const FAILURE_REASONS_SHOWN: usize = 3;
+
+/// The reasons shown on the stopped sheet: the first few, each cut short, with a last
+/// line saying where the rest is when there are more.
+pub(super) fn shown_reasons(problems: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = problems
+        .iter()
+        .take(FAILURE_REASONS_SHOWN)
+        .map(|problem| {
+            if problem.chars().count() > 180 {
+                format!("{}...", problem.chars().take(177).collect::<String>())
+            } else {
+                problem.clone()
+            }
+        })
+        .collect();
+    if problems.len() > shown.len() {
+        shown.push(format!(
+            "And {} more in the log. Send a bug report from the main menu to include them.",
+            problems.len() - FAILURE_REASONS_SHOWN
+        ));
+    }
+    shown
+}
+
+/// A failure as the player reads it: what happened and what to do next, saying whether
+/// the mod is still installed. The reasons themselves are on the sheet under it.
+fn failure_text(headline: &str, kept: bool) -> String {
+    let lower = headline.to_ascii_lowercase();
     if lower.contains("disk") && (lower.contains("space") || lower.contains("full")) {
-        format!("{reason} Free some space on this drive and try again. Nothing was installed.")
-    } else if reason.ends_with('.') {
-        format!("{reason} Nothing was installed.")
-    } else {
-        format!("{reason}. Nothing was installed.")
+        return format!("{headline} Free some space on this drive and try again. Nothing was installed.");
+    }
+    let nothing = headline.starts_with("No battle in this mod could be made ready")
+        || headline.starts_with("Nothing in this mod could be made ready");
+    match (nothing, kept) {
+        (true, false) => "Nothing in this mod could be made ready to play, so nothing was installed. Check that you have the complete mod, install anything it needs first, then add it again.".to_string(),
+        (true, true) => "Nothing in this mod could be made ready to play. The mod stays installed: install anything it needs first and choose PREPARE again, or remove it in the Installed tab.".to_string(),
+        (false, true) => "This stopped before it finished. The mod stays installed: choose PREPARE again in the Installed tab, or remove it there. If it stops again, send a bug report from the main menu: these details go with it.".to_string(),
+        (false, false) => "This stopped before it finished and nothing was installed. Try again, and if it stops again, send a bug report from the main menu: these details go with it.".to_string(),
     }
 }
 
@@ -2704,6 +2801,30 @@ mod tests {
             ModReplacement { kind: ModKind::Side, target: "side/imp.lvl".into() },
         ];
         assert_eq!(replaces_line(&reps), "Sides: rep, imp");
+    }
+
+    #[test]
+    fn a_stopped_install_says_what_happened_what_next_and_shows_only_a_few_reasons() {
+        let reason = "Preparation: No battle in this mod could be made ready to play.\nqq1c_con: listed by QQ1 but not in its mission.lvl\nqq1: no mission uses this world archive.\nextra one\nextra two";
+        let (headline, problems) = split_failure(reason);
+        assert_eq!(headline, "No battle in this mod could be made ready to play.");
+        assert_eq!(problems.len(), 4);
+        assert_eq!(
+            failure_text(&headline, false),
+            "Nothing in this mod could be made ready to play, so nothing was installed. Check that you have the complete mod, install anything it needs first, then add it again."
+        );
+        assert!(failure_text(&headline, true).contains("The mod stays installed"));
+        assert!(failure_text("The tools stopped", true).contains("choose PREPARE again"));
+        assert!(failure_text("The tools stopped", false).contains("nothing was installed"));
+        assert!(failure_text("No space left on disk", false).contains("Free some space"));
+
+        let shown = shown_reasons(&problems);
+        assert_eq!(shown.len(), FAILURE_REASONS_SHOWN + 1, "{shown:?}");
+        assert_eq!(shown[0], problems[0]);
+        assert!(shown.last().unwrap().contains("And 1 more in the log"), "{shown:?}");
+        assert_eq!(shown_reasons(&problems[..2]).len(), 2);
+        let long = shown_reasons(&["x".repeat(240)]);
+        assert_eq!(long[0].chars().count(), 180);
     }
 
     #[test]

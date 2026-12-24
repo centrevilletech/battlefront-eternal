@@ -997,7 +997,14 @@ impl ModContext {
                     }
                     Err(err)
                 }
-                Err(_) => {
+                Err(err) => {
+                    // The tools looked and found nothing that can be played: a new mod
+                    // like that leaves nothing behind. An update keeps its files, and
+                    // every other failure keeps the install for the next try.
+                    if new_mod && self.nothing_playable(&record) {
+                        let _ = self.remove_mod(&mod_id);
+                        return Err(err);
+                    }
                     let record = read_mod_record(&self.mods_dir.join(&mod_id))?;
                     Ok(self.installed(record, None))
                 }
@@ -1013,6 +1020,18 @@ impl ModContext {
             .position(|id| id == &mod_id)
             .and_then(|i| u32::try_from(i).ok());
         Ok(self.installed(record, order))
+    }
+
+    /// Whether the tools' record of `record`'s last preparation says they found nothing
+    /// that can be played: not complete, no missions, and reasons why.
+    fn nothing_playable(&self, record: &ModRecord) -> bool {
+        let generation = self.current_generation(record.game);
+        let work = self.mods_dir.join(&record.id).join("prepared").join(format!("{generation}.work"));
+        let output = bfe_content::layout::family_dir(&work, record.game);
+        match prepare::read_receipt(&output) {
+            Ok((complete, missions, problems)) => !complete && missions.is_empty() && !problems.is_empty(),
+            Err(_) => false,
+        }
     }
 
     /// Installs the parts of a package published as several downloads (`files`: each with
@@ -1403,8 +1422,22 @@ impl ModContext {
                 on_progress(&prepare::report(mod_id, &progress, Instant::now()));
             }
         });
+        // The tools' reasons ride with their headline, one per line, so the screen and the
+        // record can show why nothing could be prepared (the full list stays in the receipt).
+        let detailed_error = |headline: String| -> String {
+            let mut all: Vec<String> = progress.problems.clone();
+            if let Ok((_, _, receipt_problems)) = prepare::read_receipt(&output) {
+                for problem in receipt_problems {
+                    let problem = problem.trim().to_string();
+                    if !problem.is_empty() && problem != headline && !all.contains(&problem) {
+                        all.push(problem);
+                    }
+                }
+            }
+            if all.is_empty() { headline } else { format!("{headline}\n{}", all.join("\n")) }
+        };
         let outcome = ran.and_then(|(status, tail)| {
-            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned());
+            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned()).map(&detailed_error);
             if !status.success() {
                 return Err(reported_error().unwrap_or_else(|| match tail.last() {
                     Some(line) => format!("The preparation tools stopped ({status}). {line}"),
@@ -4374,6 +4407,35 @@ echo '@@{"event":"finished"}'
         assert_eq!(err, CANCELLED_MSG);
         assert!(begun.elapsed().as_secs() < 20, "the stand-in was stopped");
         assert!(!ctx.mods_dir.join("slow").exists(), "a cancelled install leaves nothing");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_mod_with_nothing_playable_leaves_nothing_behind() {
+        let root = temp("nothing-playable");
+        let ctx = preparation_context(&root);
+        let tool = root.join("res/toolchain/python/bin/python3");
+        crate::test_programs::write(&tool, br#"#!/bin/sh
+out="$BFE_CONTENT_DIR"
+mkdir -p "$out"
+printf '{"complete": false, "problems": ["qq1c_con: listed by QQ1 but not in its mission.lvl", "qq1: no mission uses this world archive."], "missions": []}' > "$out/.prepare-mod.json"
+echo '@@{"event":"error","message":"No battle in this mod could be made ready to play.","problems":["qq1c_con: listed by QQ1 but not in its mission.lvl","qq1: no mission uses this world archive."]}'
+exit 1
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let id = ctx.inspect_source(&archive).unwrap().suggested_id;
+        let err = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap_err();
+        assert!(err.starts_with("No battle in this mod could be made ready to play."), "{err}");
+        assert!(err.contains("qq1c_con: listed by QQ1 but not in its mission.lvl"), "{err}");
+        assert!(err.contains("qq1: no mission uses this world archive."), "{err}");
+        assert!(!ctx.mods_dir.join(&id).exists(), "the failed install is gone");
+        assert!(ctx.list_installed().unwrap().is_empty());
+        assert!(
+            fs::read_dir(&ctx.mods_dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
+            "no staging folder is left"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
