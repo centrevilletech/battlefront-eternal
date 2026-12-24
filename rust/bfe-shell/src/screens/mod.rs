@@ -633,57 +633,59 @@ impl ShellApp {
     ///
     /// Mirrors the `rowScreen` definitions.
     pub fn rows_for(&self, screen: ScreenId) -> Vec<MenuRow> {
+        let french = bfe_render::hud_model2::catalog::french_text();
         match screen {
             // `main()`: the top-level rows, with ADD A GAME before EXIT when the
             // player has prepared one game of the two.
             ScreenId::Main => {
+                let label = |english: &'static str, translated: &'static str| if french { translated } else { english };
                 let mut rows = vec![
-                    MenuRow::enabled("sp", "SINGLEPLAYER"),
-                    MenuRow::enabled("mp", "MULTIPLAYER"),
+                    MenuRow::enabled("sp", label("SINGLEPLAYER", "SOLO")),
+                    MenuRow::enabled("mp", label("MULTIPLAYER", "MULTIJOUEUR")),
                     MenuRow::enabled("mods", "MODS"),
-                    MenuRow::enabled("replays", "REPLAYS"),
+                    MenuRow::enabled("replays", label("REPLAYS", "REDIFFUSIONS")),
                     MenuRow::enabled("options", "OPTIONS"),
-                    MenuRow::enabled("profile", "PROFILE MANAGEMENT"),
-                    MenuRow::enabled("export-content", "EXPORT CONTENT"),
-                    MenuRow::enabled("import-content", "IMPORT CONTENT"),
-                    MenuRow::enabled("game-content", "GAME CONTENT"),
+                    MenuRow::enabled("profile", label("PROFILE MANAGEMENT", "GESTION DES PROFILS")),
+                    MenuRow::enabled("export-content", label("EXPORT CONTENT", "EXPORTER")),
+                    MenuRow::enabled("import-content", label("IMPORT CONTENT", "IMPORTER")),
+                    MenuRow::enabled("game-content", label("GAME CONTENT", "CONTENU DU JEU")),
                 ];
                 if self.game_to_add().is_some() {
-                    rows.push(MenuRow::enabled("add-game", "ADD A GAME"));
+                    rows.push(MenuRow::enabled("add-game", label("ADD A GAME", "AJOUTER UN JEU")));
                 }
-                rows.push(MenuRow::enabled("quit", bfe_battle_ui::system_name::exit_label()));
+                rows.push(MenuRow::enabled("quit", label(bfe_battle_ui::system_name::exit_label(), "QUITTER LE JEU")));
                 rows
             }
             // `singleplayer()`: `HISTORICAL CAMPAIGN`
             // and `GALACTIC CONQUEST` are disabled; `INSTANT ACTION` is enabled.
             ScreenId::Singleplayer => vec![
                 // Greyed with the reason in the row: this version does not have them yet.
-                MenuRow::disabled("campaign", "HISTORICAL CAMPAIGN (PLANNED)"),
-                MenuRow::disabled("conquest", "GALACTIC CONQUEST (PLANNED)"),
-                MenuRow::enabled("instant", "INSTANT ACTION"),
+                MenuRow::disabled("campaign", if french { "CAMPAGNE HISTORIQUE (PRÉVUE)" } else { "HISTORICAL CAMPAIGN (PLANNED)" }),
+                MenuRow::disabled("conquest", if french { "CONQUÊTE GALACTIQUE (PRÉVUE)" } else { "GALACTIC CONQUEST (PLANNED)" }),
+                MenuRow::enabled("instant", if french { "ACTION IMMÉDIATE" } else { "INSTANT ACTION" }),
             ],
             // `optionsMenu`: sub-page links and `CREDITS`.
             ScreenId::Options => vec![
-                MenuRow::enabled("game", "GAME OPTIONS"),
-                MenuRow::enabled("video", "VIDEO OPTIONS"),
-                MenuRow::enabled("audio", "AUDIO OPTIONS"),
-                MenuRow::enabled("controls", "CONTROL OPTIONS"),
-                MenuRow::enabled("online", "ONLINE OPTIONS"),
-                MenuRow::enabled("credits", "CREDITS"),
+                MenuRow::enabled("game", if french { "OPTIONS DE JEU" } else { "GAME OPTIONS" }),
+                MenuRow::enabled("video", if french { "OPTIONS VIDÉO" } else { "VIDEO OPTIONS" }),
+                MenuRow::enabled("audio", if french { "OPTIONS AUDIO" } else { "AUDIO OPTIONS" }),
+                MenuRow::enabled("controls", if french { "COMMANDES" } else { "CONTROL OPTIONS" }),
+                MenuRow::enabled("online", if french { "OPTIONS EN LIGNE" } else { "ONLINE OPTIONS" }),
+                MenuRow::enabled("credits", if french { "GÉNÉRIQUE" } else { "CREDITS" }),
             ],
             ScreenId::OptionsPage(page) => self.option_rows(page),
             // `profile()`: current player name
             // (disabled header row), `CREATE PROFILE`, and `DELETE PROFILE`.
             ScreenId::Profile => vec![
                 MenuRow::disabled("player", self.profile.name.clone()),
-                MenuRow::enabled("new", "CREATE PROFILE"),
-                MenuRow::enabled("delete", "DELETE PROFILE"),
+                MenuRow::enabled("new", if french { "CRÉER UN PROFIL" } else { "CREATE PROFILE" }),
+                MenuRow::enabled("delete", if french { "SUPPRIMER LE PROFIL" } else { "DELETE PROFILE" }),
             ],
             // Classic `multiplayer()`: `HOST`, `LAN`, `ONLINE`.
             ScreenId::Multiplayer => vec![
-                MenuRow::enabled("host", "HOST"),
+                MenuRow::enabled("host", if french { "HÉBERGER" } else { "HOST" }),
                 MenuRow::enabled("lan", "LAN"),
-                MenuRow::enabled("online", "ONLINE"),
+                MenuRow::enabled("online", if french { "EN LIGNE" } else { "ONLINE" }),
             ],
             ScreenId::MultiplayerList(kind) => {
                 // Mirrors `network(kind)`: privacy notice
@@ -691,12 +693,12 @@ impl ShellApp {
                 // followed by `REFRESH` (and `DIRECT CONNECTION` on `LAN`).
                 let mut rows = Vec::new();
                 if self.mp_needs_notice && kind != MultiplayerKind::Lan {
-                    rows.push(MenuRow::enabled("notice", "ACCEPT ONLINE PRIVACY NOTICE"));
+                    rows.push(MenuRow::enabled("notice", if french { "ACCEPTER LA NOTICE DE CONFIDENTIALITÉ" } else { "ACCEPT ONLINE PRIVACY NOTICE" }));
                     return rows;
                 }
                 if let Some(err) = &self.mp_status {
                     rows.push(MenuRow::disabled("error", err.clone()));
-                    rows.push(MenuRow::enabled("refresh", "RETRY"));
+                    rows.push(MenuRow::enabled("refresh", if french { "RÉESSAYER" } else { "RETRY" }));
                     return rows;
                 }
                 // Format each discovered or master-listed server as
@@ -710,11 +712,11 @@ impl ShellApp {
                 // When no servers are returned, show a disabled placeholder row
                 // before `REFRESH` (and `DIRECT CONNECTION` on `LAN`).
                 if rows.is_empty() {
-                    rows.push(MenuRow::disabled("empty", "NO SERVERS AVAILABLE"));
+                    rows.push(MenuRow::disabled("empty", if french { "AUCUN SERVEUR DISPONIBLE" } else { "NO SERVERS AVAILABLE" }));
                 }
-                rows.push(MenuRow::enabled("refresh", "REFRESH"));
+                rows.push(MenuRow::enabled("refresh", if french { "ACTUALISER" } else { "REFRESH" }));
                 if kind == MultiplayerKind::Lan {
-                    rows.push(MenuRow::enabled("direct", "DIRECT CONNECTION"));
+                    rows.push(MenuRow::enabled("direct", if french { "CONNEXION DIRECTE" } else { "DIRECT CONNECTION" }));
                 }
                 rows
             }
@@ -1241,7 +1243,12 @@ mod tests {
         let app = ShellApp::new(test_shell_data(), None);
         let rows = app.rows_for(ScreenId::Singleplayer);
         let greyed: Vec<&str> = rows.iter().filter(|r| r.disabled).map(|r| r.label.as_str()).collect();
-        assert_eq!(greyed, ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]);
+        let expected = if bfe_render::hud_model2::catalog::french_text() {
+            ["CAMPAGNE HISTORIQUE (PRÉVUE)", "CONQUÊTE GALACTIQUE (PRÉVUE)"]
+        } else {
+            ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]
+        };
+        assert_eq!(greyed, expected);
         assert!(rows.iter().any(|r| r.id == "instant" && !r.disabled));
     }
 
@@ -1275,9 +1282,10 @@ mod tests {
         app.handle_key("Enter", false, false, false, &mut browser);
         let rows = app.rows_for(ScreenId::Main);
         assert!(!rows.iter().any(|r| r.id == "add-game"));
+        let content_label = if bfe_render::hud_model2::catalog::french_text() { "CONTENU DU JEU" } else { "GAME CONTENT" };
         let at = rows
             .iter()
-            .position(|r| r.id == "game-content" && r.label == "GAME CONTENT" && !r.disabled)
+            .position(|r| r.id == "game-content" && r.label == content_label && !r.disabled)
             .expect("GAME CONTENT must appear on Main Menu");
         app.set_selected_row_index(ScreenId::Main, at);
         app.accept(&mut browser);
@@ -1319,7 +1327,7 @@ mod tests {
             assert_eq!(app.current_screen(), ScreenId::Main, "{name}");
             let rows = app.rows_for(ScreenId::Main);
             assert!(!rows.iter().any(|r| r.id == "play" || r.label == "PLAY NOW"), "{name}: PLAY NOW must be absent");
-            assert_eq!(rows[0], MenuRow::enabled("sp", "SINGLEPLAYER"), "{name}: SINGLEPLAYER is top row");
+            assert_eq!(rows[0], MenuRow::enabled("sp", if bfe_render::hud_model2::catalog::french_text() { "SOLO" } else { "SINGLEPLAYER" }), "{name}: SINGLEPLAYER is top row");
             // MODS follows the two ways to play: what a mod changes is what the player plays.
             assert_eq!(rows[2], MenuRow::enabled("mods", "MODS"), "{name}: MODS is the third row");
             assert_eq!(app.selected_row_index(ScreenId::Main), 0, "{name}: SINGLEPLAYER is focused by default");

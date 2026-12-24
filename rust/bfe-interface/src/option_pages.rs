@@ -250,6 +250,7 @@ pub fn options_menu(ctx: &OptionsContext) -> MenuScreen {
             say(strings, Some("ifs.GameOpt.title"), "GAME OPTIONS"),
             Some(WidgetAction::OpenPage("game".to_string())),
         ),
+        RowItem::enabled("text-language", "TEXT LANGUAGE", Some(WidgetAction::Named("text-language".into()))),
         // Row 2: opens `VIDEO OPTIONS` (`videoPage`).
         RowItem::enabled(
             "video",

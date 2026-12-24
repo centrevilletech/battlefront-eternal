@@ -583,7 +583,7 @@ export component BattleSwapControl inherits Rectangle {
         }
 
         Text {
-            text: Theme.controller-confirm != "" ? "D-PAD TO SWITCH TEAM" : "OR CLICK TO SWITCH TEAM";
+            text: Theme.controller-confirm != "" ? (Theme.localized("D-PAD TO SWITCH TEAM")) : (Theme.localized("OR CLICK TO SWITCH TEAM"));
             font-family: Theme.font-family;
             font-size: root.hint-size;
             font-weight: 800;
@@ -596,7 +596,7 @@ export component BattleSwapControl inherits Rectangle {
 
 // .bfe-spawn-label: small capitals in a line box, an accent rule running right from them, centred on it.
 export component BattleRosterHeader inherits Rectangle {
-    in property <string> label: "SELECT SOLDIER";
+    in property <string> label: Theme.localized("SELECT SOLDIER");
     property <length> sec-size: clamp(1.45 * Theme.vh, 11px, 14px);
     height: SpawnCss.line(self.sec-size);
     background: transparent;
@@ -841,7 +841,7 @@ export component BattleTurntableArea inherits Rectangle {
             x: 1px + 0.8 * parent.f + parent.icon + 0.6 * parent.f;
             y: 0px;
             height: 100%;
-            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + R STICK" : "DRAG TO TURN";
+            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + R STICK" : (Theme.localized("DRAG TO TURN"));
             font-family: Theme.font-family;
             font-size: parent.f;
             font-weight: 800;
@@ -962,7 +962,7 @@ export component BattleClassBanner inherits Rectangle {
         visible: root.limit-text == "";
         x: root.line-x;
         y: root.baseline - 1.05 * root.meta-size;
-        text: "COMMAND POST";
+        text: (Theme.localized("COMMAND POST"));
         font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
@@ -976,7 +976,7 @@ export component BattleClassBanner inherits Rectangle {
         x: l1.x + l1.preferred-width + root.gap;
         y: root.baseline - 1.05 * (root.post-name != "" ? root.post-size : root.meta-size) + 1.2 * Theme.vh * (1 - root.post-enter);
         opacity: root.post-enter;
-        text: root.post-name != "" ? root.post-name : root.posts-unnamed ? "" : "PICK A COMMAND POST";
+        text: root.post-name != "" ? root.post-name : root.posts-unnamed ? "" : (Theme.localized("PICK A COMMAND POST"));
         font-family: Theme.font-family;
         font-size: root.post-name != "" ? root.post-size : root.meta-size;
         font-weight: root.post-name != "" ? 900 : 700;
@@ -989,7 +989,7 @@ export component BattleClassBanner inherits Rectangle {
         visible: root.limit-text == "";
         x: l2.x + l2.preferred-width + root.gap + 0.9 * root.meta-size;
         y: root.baseline - 1.05 * root.meta-size;
-        text: "VEHICLES";
+        text: (Theme.localized("VEHICLES"));
         font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
@@ -1107,7 +1107,7 @@ export component BattleObjectivesCard inherits Surface {
         y: root.border + root.bar-margin;
         width: root.width - 2 * (root.border + root.bar-inset + Theme.vw);
         height: root.head-h;
-        text: "OBJECTIVES";
+        text: Theme.localized("OBJECTIVES");
         font-family: Theme.font-family;
         font-size: root.head-size;
         font-weight: 800;
@@ -1360,7 +1360,7 @@ export component ScoreTeamPanel inherits Rectangle {
             spacing: root.sub-font * 0.8;
 
             Text {
-                text: "REINFORCEMENTS";
+                text: Theme.localized("REINFORCEMENTS");
                 font-family: Theme.font-family;
                 font-size: root.sub-font;
                 font-weight: 700;
@@ -1404,7 +1404,7 @@ export component ScoreTeamPanel inherits Rectangle {
             y: 1px;
             width: root.name-w;
             height: root.col-h;
-            text: "NAME";
+            text: (Theme.localized("NAME"));
             font-family: Theme.font-family;
             font-size: root.hs;
             font-weight: 600;
@@ -1429,9 +1429,9 @@ export component ScoreTeamPanel inherits Rectangle {
         }
 
         for col in [
-            { key: "kills", label: "KILLS", x: root.kills-x, w: root.kills-w },
-            { key: "deaths", label: "DEATHS", x: root.deaths-x, w: root.deaths-w },
-            { key: "cp", label: "CP POINTS", x: root.cp-x, w: root.cp-w },
+            { key: "kills", label: (Theme.localized("KILLS")), x: root.kills-x, w: root.kills-w },
+            { key: "deaths", label: (Theme.localized("DEATHS")), x: root.deaths-x, w: root.deaths-w },
+            { key: "cp", label: (Theme.localized("CP POINTS")), x: root.cp-x, w: root.cp-w },
         ] : col-box := Rectangle {
             property <bool> active: root.sort-key == col.key;
             x: col.x;
@@ -1652,7 +1652,7 @@ export component ScoreStatSheet inherits Surface {
         y: 1px;
         width: parent.width - 2.2 * Theme.vw;
         height: root.bar-h;
-        text: root.heading;
+        text: Theme.localized(root.heading);
         font-family: Theme.font-family;
         font-size: root.bar-font;
         font-weight: 800;
@@ -1694,19 +1694,19 @@ export component ScoreStatSheet inherits Surface {
                 }
 
                 BoardChip {
-                    label: "KILLS";
+                    label: (Theme.localized("KILLS"));
                     value: root.subject-kills;
                     font-size: root.chip-size;
                 }
 
                 BoardChip {
-                    label: "DEATHS";
+                    label: (Theme.localized("DEATHS"));
                     value: root.subject-deaths;
                     font-size: root.chip-size;
                 }
 
                 BoardChip {
-                    label: "CP POINTS";
+                    label: Theme.localized("CP POINTS");
                     value: root.subject-cp;
                     font-size: root.chip-size;
                 }

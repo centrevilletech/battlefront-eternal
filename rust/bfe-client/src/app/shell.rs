@@ -856,6 +856,7 @@ pub struct ShellHost {
     shell_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
+    controls_content_root: Option<PathBuf>,
     /// Current viewport dimensions `[width, height]` in physical pixels.
     pub size: [i32; 2],
     /// Compositor logical pixels used by menu geometry and pointer hit regions.
@@ -1085,6 +1086,7 @@ impl ShellHost {
             content_fonts: Vec::new(),
             shell_roots: Vec::new(),
             content_dir: None,
+            controls_content_root: None,
             size,
             layout_size: size,
             frames: 0,
@@ -1184,6 +1186,7 @@ impl ShellHost {
             &swbf1_root,
             bfe_family::GameFamily::Swbf1,
         );
+        super::text_language::load_prepared(&bfe_content::layout::family_dir(content_dir, bfe_family::GameFamily::Swbf2));
         let mut data = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
         // Enabled mods' maps, eras, and modes join the list under their mods' names (docs/mods-internals.md).
         bfe_shell::data::add_mod_maps(&mut data, &mods_dir, profile);
@@ -1331,6 +1334,7 @@ impl ShellHost {
         }
         if bfe_family::GameFamily::Swbf2.is_available() {
             opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
+            self.controls_content_root = Some(swbf2_root.clone());
             if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf2) {
                 let dir = bfe_content::layout::family_dir(&swbf2_root, bfe_family::GameFamily::Swbf2);
                 opt_ctx.swbf2_voice_languages = Some(prepared_voice_languages(&dir, ["de", "fr"]));
@@ -1511,6 +1515,13 @@ impl ShellHost {
         if let Some(action) = self.options_ctrl.last_named_action.take() {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
                 self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
+            } else if action == "text-language" {
+                use bfe_render::hud_model2::catalog;
+                if let Err(error) = catalog::cycle_text_language() {
+                    eprintln!("text language not saved: {error}");
+                } else if let Some(root) = &self.controls_content_root {
+                    self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);
+                }
             } else if action == "integrations" {
                 self.open_integrations(settings);
             } else if action == "updates" || action.starts_with("update-") {

@@ -55,7 +55,7 @@ export global OptionsModel {
     in property <[ListEntry]> binding-entries;
     in-out property <int> selected-binding: 0;
     in property <bool> bindings-focused: false;
-    in property <string> left-label: "BACK";
+    in property <string> left-label: Theme.localized("BACK");
     in property <string> middle-label: "";
     in property <bool> left-focused: false;
     in property <bool> middle-focused: false;
@@ -128,7 +128,7 @@ component OptionsHubBody inherits Rectangle {
         for item[index] in OptionsModel.hub-rows: PageButton {
             width: root.button-width;
             height: root.row-height;
-            label: item.label;
+            label: item.id == "text-language" ? (Theme.french-text ? "LANGUE : FRANÇAIS" : (Theme.german-text ? "SPRACHE: DEUTSCH" : "LANGUAGE: ENGLISH")) : item.label;
             disabled: item.disabled;
             focus-on-hover: false;
             motion-leaving: root.leaving;

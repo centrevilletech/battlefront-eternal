@@ -62,7 +62,7 @@ impl SlintHost {
     pub(super) fn register_setup_callbacks(&self) {
         let theme = self.root.global::<Theme>();
         theme.on_format_label(|text, uppercase| {
-            let formatted = bfe_ui::format_label(&text, uppercase);
+            let formatted = bfe_ui::format_label(super::text_language::caption(text.as_str()), uppercase);
             if uppercase {
                 formatted.into()
             } else {
@@ -209,7 +209,7 @@ impl SlintHost {
         let inner = (panel_w - 2. * pad_side).max(120.);
         let body_size = (h * 0.0185).clamp(14., 17.);
 
-        let balanced_detail = balance_prose(&shell.page.prose, &view.detail, inner, body_size);
+        let balanced_detail = balance_prose(&shell.page.prose, super::text_language::caption(&view.detail), inner, body_size);
         sync_view_to_model(
             &self.root,
             &mut self.setup,
@@ -432,7 +432,7 @@ fn sync_view_to_model(
     model.set_warning(view.warning);
     model.set_error(view.error);
     model.set_planet_text(view.planet.as_str().into());
-    model.set_title(view.title.as_str().into());
+    model.set_title(super::text_language::caption(view.title.as_str()).into());
     model.set_detail(balanced_detail.into());
     model.set_code_text(view.code.as_deref().unwrap_or("").into());
 
@@ -477,8 +477,8 @@ fn sync_view_to_model(
         .map(|p| SharedString::from(p.as_str()))
         .collect();
     sync_rows(&cache.problems, &problems);
-    model.set_help_text(view.help.as_str().into());
-    model.set_repair_text(view.repair.as_str().into());
+    model.set_help_text(super::text_language::caption(view.help.as_str()).into());
+    model.set_repair_text(super::text_language::caption(view.repair.as_str()).into());
 
     if let Some(sound) = &view.sound {
         model.set_sound_visible(true);
@@ -511,7 +511,7 @@ fn sync_view_to_model(
             progress.fraction.clamp(0.0, 1.0)
         };
         model.set_progress_fraction(display_fraction as f32);
-        model.set_progress_step(progress.label.as_str().into());
+        model.set_progress_step(super::text_language::caption(progress.label.as_str()).into());
         model.set_progress_numbers(progress.numbers.as_str().into());
         model.set_phases_visible(progress.show_phases);
         let labels = [
@@ -539,15 +539,15 @@ fn sync_view_to_model(
 
     let left_out_visible = !view.left_out_items.is_empty();
     model.set_left_out_visible(left_out_visible);
-    model.set_left_out_title(view.left_out_title.as_str().into());
+    model.set_left_out_title(super::text_language::caption(view.left_out_title.as_str()).into());
     let left_out_items: Vec<SharedString> = view
         .left_out_items
         .iter()
         .map(|s| SharedString::from(s.as_str()))
         .collect();
     sync_rows(&cache.left_out_items, &left_out_items);
-    model.set_left_out_help(view.left_out_help.as_str().into());
-    model.set_release_notes_title(view.release_notes_title.as_str().into());
+    model.set_left_out_help(super::text_language::caption(view.left_out_help.as_str()).into());
+    model.set_release_notes_title(super::text_language::caption(view.release_notes_title.as_str()).into());
     let release_notes_new: Vec<SharedString> = view
         .release_notes_new
         .iter()
@@ -607,7 +607,7 @@ fn sync_view_to_model(
             used = 0.0;
         }
         rows.last_mut().unwrap().push(SetupActionItem {
-            label: label.as_str().into(),
+            label: super::text_language::caption(label.as_str()).into(),
             action_index: i as i32,
         });
         used += bw + gap;

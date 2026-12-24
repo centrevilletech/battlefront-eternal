@@ -57,6 +57,7 @@ mod battle_fault;
 mod content_additions;
 mod optional_later;
 mod sound_stage;
+mod text_language;
 mod slint_options;
 mod slint_mp;
 mod slint_mods;
@@ -359,6 +360,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     // 1. Resolve application data paths and load `DesktopSettings`, `bfe_interface::Settings`,
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
+    bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
     let mut settings = AppSettingsStore::load(paths);
     settings.apply_online_preferences();
     settings.enable_async_player_save();

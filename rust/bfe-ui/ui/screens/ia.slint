@@ -17,9 +17,9 @@ export global IaModel {
     in-out property <bool> setup-ready-open: false;
     // Singleplayer screen state (sp())
     in-out property <[MenuRowItem]> sp-rows: [
-        { id: "campaign", label: "HISTORICAL CAMPAIGN (PLANNED)", disabled: true },
-        { id: "conquest", label: "GALACTIC CONQUEST (PLANNED)", disabled: true },
-        { id: "instant", label: "INSTANT ACTION", disabled: false },
+        { id: "campaign", label: Theme.localized("HISTORICAL CAMPAIGN (PLANNED)"), disabled: true },
+        { id: "conquest", label: Theme.localized("GALACTIC CONQUEST (PLANNED)"), disabled: true },
+        { id: "instant", label: Theme.localized("INSTANT ACTION"), disabled: false },
     ];
     in-out property <int> sp-selected: 2;
     in-out property <bool> sp-back-focused: false;
@@ -69,7 +69,7 @@ export global IaModel {
     // look has no bitmap lettering)
     in-out property <bool> loading-visible: false;
     in-out property <string> loading-planet: "";
-    in-out property <string> loading-word: "LOADING";
+    in-out property <string> loading-word: Theme.localized("LOADING");
     // The planet screen's name and word are the overlay's to write.
     in-out property <bool> loading-vector: false;
     // The 2005 screen's painted word width in its 800 by 600 frame units.
@@ -79,7 +79,7 @@ export global IaModel {
     in-out property <string> loading-tip;
     // A mod's map loading: its name and authors, credited on the loading screen.
     in property <string> loading-credit: "";
-    in property <string> loading-credit-label: "A MOD";
+    in property <string> loading-credit-label: Theme.localized("A MOD");
     // A battle sat out: why, what the player can do, and the keys (empty title: none).
     in property <string> sit-out-title: "";
     in property <string> sit-out-text: "";
@@ -110,10 +110,10 @@ export component SingleplayerScreen inherits Rectangle {
     if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     sp-frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: "SINGLEPLAYER";
+        title: Theme.localized("SINGLEPLAYER");
         layout: ScreenLayout.rows;
         body-content-height: root.rows-height;
-        left-label: "BACK";
+        left-label: Theme.localized("BACK");
         footer-focus-on-hover: false;
         left-highlighted: IaModel.sp-back-focused;
         brand-visible: true;
@@ -154,11 +154,11 @@ export component InstantActionScreen inherits Rectangle {
     if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: "INSTANT ACTION";
+        title: Theme.localized("INSTANT ACTION");
         layout: ScreenLayout.wide;
-        left-label: "BACK";
+        left-label: Theme.localized("BACK");
         middle-label: !IaModel.mods-installed ? "" : IaModel.classic-only ? "CLASSIC ONLY: ON" : "CLASSIC ONLY: OFF";
-        right-label: "LAUNCH";
+        right-label: Theme.localized("LAUNCH");
         right-disabled: IaModel.setup-playlist.length == 0;
         footer-focus-on-hover: false;
         left-activated => { IaModel.setup-back(); }
@@ -257,7 +257,7 @@ export component LoadingPageOverlay inherits Rectangle {
             padding: 20px;
             spacing: 10px;
             Text {
-                text: "SITTING OUT THIS BATTLE";
+                text: Theme.localized("SITTING OUT THIS BATTLE");
                 font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.85;
                 font-weight: 800;

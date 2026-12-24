@@ -678,7 +678,7 @@ export component BattleStats2Screen inherits Rectangle {
     in property <bool> is-end: false;
     in property <bool> network: false;
     in property <[BattleStatLineModel]> detail-lines: [];
-    in property <string> left-foot-label: "BACK";
+    in property <string> left-foot-label: Theme.localized("BACK");
     in property <bool> show-left-foot: true;
     callback select-page(string);
     callback sort(string);

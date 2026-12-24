@@ -32,7 +32,7 @@ export component ThemePicker inherits Rectangle {
         alignment: end;
         PageText {
             role: TextRole.label;
-            text: "THEME";
+            text: Theme.localized("THEME");
             font-size: 12px;
             letter-spacing: 0.24 * 12px;
             color: Theme.page-theme-label;
@@ -53,7 +53,7 @@ export component ThemePicker inherits Rectangle {
 
 // Title gate screen.
 export component GateScreen inherits Rectangle {
-    in property <string> prompt-text: "PRESS ANY KEY OR CLICK TO BEGIN";
+    in property <string> prompt-text: Theme.localized("PRESS ANY KEY OR CLICK TO BEGIN");
     in property <float> prompt-opacity: 1.0;
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
@@ -165,7 +165,7 @@ export component MainMenuScreen inherits Rectangle {
 
 // Profile management screen (profile()).
 export component ProfileScreen inherits Rectangle {
-    in property <string> title: "PROFILE MANAGEMENT";
+    in property <string> title: Theme.localized("PROFILE MANAGEMENT");
     in property <[MenuRowItem]> rows;
     in property <int> selected-index: 1;
     in property <bool> use-underlay: true;
@@ -188,10 +188,10 @@ export component ProfileScreen inherits Rectangle {
         title: root.title;
         layout: ScreenLayout.rows;
         body-content-height: root.rows-height;
-        left-label: "BACK";
+        left-label: Theme.localized("BACK");
         brand-visible: true;
         left-activated => { root.back-activated(); }
-        m-profile := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { label: item.label; } }
+        m-profile := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { literal-label: item.id == "player"; label: item.label; } }
         VerticalLayout {
             x: (frame.body-width - self.width) / 2;
             y: 4px;
@@ -199,7 +199,7 @@ export component ProfileScreen inherits Rectangle {
             spacing: Theme.bfe-gap;
             for item[index] in root.rows: PageButton {
                 width: parent.width;
-                label: item.label;
+                literal-label: item.id == "player"; label: item.label;
                 disabled: item.disabled;
                 highlighted: index == root.selected-index && !item.disabled;
                 selected => { root.row-selected(index); }
@@ -232,11 +232,11 @@ export component ProfileModal inherits Rectangle {
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        title: "PROFILE";
+        title: Theme.localized("PROFILE");
         note: root.note;
-        message: "Player name ";
-        accept-label: "SAVE";
-        cancel-label: "CANCEL";
+        message: Theme.localized("Player name");
+        accept-label: Theme.localized("SAVE");
+        cancel-label: Theme.localized("CANCEL");
         accepted => { if (!root.closing) { root.saved(root.draft); } }
         cancelled => { if (!root.closing) { root.cancelled(); } }
         field := InputField {
@@ -262,14 +262,14 @@ export component DiscordOfferModal inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         eyebrow: "DISCORD";
-        title: "SHOW DISCORD FRIENDS WHAT YOU PLAY?";
+        title: Theme.localized("SHOW DISCORD FRIENDS WHAT YOU PLAY?");
         paragraphs: [
-            "Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name.",
-            "Nothing is sent to Discord unless you say yes.",
-            "You can change this any time in Options, Steam & Discord."
+            Theme.localized("Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name."),
+            Theme.localized("Nothing is sent to Discord unless you say yes."),
+            Theme.localized("You can change this any time in Options, Steam & Discord.")
         ];
         PageButton {
-            label: "No thanks";
+            label: Theme.localized("No thanks");
             variant: ButtonVariant.dialog;
             dialog-font-size: 16px;
             width: 174px;
@@ -279,7 +279,7 @@ export component DiscordOfferModal inherits Rectangle {
             activated => { if (!root.closing) { root.chosen("off"); } }
         }
         PageButton {
-            label: "Game only";
+            label: Theme.localized("Game only");
             variant: ButtonVariant.dialog;
             dialog-font-size: 16px;
             width: 174px;
@@ -288,7 +288,7 @@ export component DiscordOfferModal inherits Rectangle {
             activated => { if (!root.closing) { root.chosen("game"); } }
         }
         PageButton {
-            label: "Map and server";
+            label: Theme.localized("Map and server");
             variant: ButtonVariant.accept;
             dialog-font-size: 16px;
             width: 199px;
@@ -307,7 +307,7 @@ export component SteamOfferModal inherits Rectangle {
     ];
     in property <string> status-text;
     in property <bool> status-error: false;
-    in property <string> accept-label: "Add to Steam";
+    in property <string> accept-label: Theme.localized("Add to Steam");
     in property <bool> busy: false;
     in property <int> selected-button: 0;
     in property <bool> closing: false;
@@ -321,12 +321,12 @@ export component SteamOfferModal inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         eyebrow: "STEAM";
-        title: "SHOW STEAM FRIENDS WHEN YOU PLAY";
+        title: Theme.localized("SHOW STEAM FRIENDS WHEN YOU PLAY");
         paragraphs: root.paragraphs;
         status-text: root.status-text;
         status-error: root.status-error;
         PageButton {
-            label: "Not now";
+            label: Theme.localized("Not now");
             variant: ButtonVariant.dialog;
             dialog-font-size: 16px;
             width: 283px;

@@ -273,6 +273,7 @@ fn load_picture(path: &Path) -> Option<Image> {
 }
 
 fn set_text(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
+    let next = super::text_language::caption(next);
     if current.as_str() != next {
         set(next.into());
     }
