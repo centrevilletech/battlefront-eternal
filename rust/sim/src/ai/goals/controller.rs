@@ -809,6 +809,8 @@ impl GoalController {
                 let flies = matches!(world.rows.state.entities.get(view.unit), Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
                 if core.swbf2_enhanced() && !self.ships.is_empty() && !view.mounted && !flies
                     && self.raid(core, world, character, view, team, position, now) {
+                    // As for the game's destroy order (GoalKind::Destroy below): no fight on the way, shots on the move.
+                    self.bots[character].holds = true;
                     self.bots[character].aims = true;
                     return;
                 }
@@ -853,7 +855,7 @@ impl GoalController {
             }
             GoalKind::Destroy => match subject {
                 Some(s) if s.entity.is_some() => {
-                    self.destroy(core, world, character, view, s, position, now);
+                    self.destroy(core, world, character, view, s, position, ATTACK_RANGE, now);
                     // The game's destroy order takes no fight on its way to its object (it turns down the fights its
                     // soldier's senses start, as a flag carrier does) and shoots on the move. Kashyyyk's CIS stopped to
                     // fight half their way to the sea wall's gate panel and never reached it in ten minutes.
@@ -923,7 +925,7 @@ impl GoalController {
                 };
                 let carrier = unit_subject(world, unit);
                 if snap.team != world.character(character).team {
-                    self.destroy(core, world, character, view, carrier, position, now);
+                    self.destroy(core, world, character, view, carrier, position, ATTACK_RANGE, now);
                     false
                 } else if horizontal(position, carrier.position) < ESCORT_RANGE {
                     self.follow(core, world, character, view, Some(carrier), position, now);
@@ -1521,7 +1523,7 @@ impl GoalController {
     #[allow(clippy::too_many_arguments)]
     fn destroy<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
         &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView,
-        subject: Subject, position: Vec3, now: f64,
+        subject: Subject, position: Vec3, reach: f64, now: f64,
     ) {
         self.set_hunt(character, None);
         self.bots[character].plan = Plan::Attack;
@@ -1535,7 +1537,7 @@ impl GoalController {
             core.cancel_attack(world, &mut draws, view.ci);
         }
         let dist = horizontal(position, subject.position);
-        if dist < ATTACK_RANGE {
+        if dist < reach {
             let swbf2 = world.rows.state.navigation.nav.swbf2.is_some();
             let in_sight = if !swbf2 || dist < 4.0 {
                 true

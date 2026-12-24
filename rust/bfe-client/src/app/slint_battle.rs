@@ -415,6 +415,7 @@ const CHOOSING_NOTE: &str = "Choosing a unit or spawn point";
 /// The spawn wave count's properties (`SpawnWaveCount` in the spawn page): the number, the share of the wave
 /// left, the lines above and under it, and the Enhanced style's times (no motion in Classic).
 fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, caption: &str, note: &str) {
+    let (caption, note) = (super::text_language::caption(caption), super::text_language::caption(note));
     let text = frame.count.map(|n| n.to_string()).unwrap_or_default();
     if bm.get_deploy_due_text().as_str() != text {
         bm.set_deploy_due_text(text.into());

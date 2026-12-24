@@ -101,10 +101,18 @@ craft. In Enhanced each roster slot has a duty, the same in both teams:
 - **Boarders**, a quarter, deploy as marines at a transport landed in the enemy
   hangar, or ride one over. A transport waits for its free seats to fill, up to
   30 s. Aboard the enemy ship each picks one of the critical systems he can
-  walk to and makes for it. He fights whomever he meets first, which is most of
-  what he does there: in test battles bots, guards included, kept boarders from
-  the systems, and starfighters did the damage. After 12 s in reach without doing
-  it damage, or 60 s in all, he leaves it for 12 s, then picks again.
+  walk to and makes for it, shooting at soldiers on the move without stopping
+  for a fight. The ship's own guns in the passages come first: he stops at 60 m
+  from one that sees him and brings it down, usually with a rocket, and it stays
+  down for those who follow. After 12 s in reach of a system without doing it
+  damage, or 60 s in all, he leaves it for 12 s, then picks again. In test
+  battles boarders did up to two fifths of a team's damage to the systems, and
+  starfighters the rest.
+
+Those guns miss a bot on foot six times as wide as in Classic, where they cut
+down everyone who comes. They aim at players as in Classic. A soldier who
+attacks a building, in any Enhanced 2005 battle, takes the weapon that hurts it
+most.
 
 Space battles without critical systems (Capture the Flag) keep the missions'
 own roles.

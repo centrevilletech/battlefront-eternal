@@ -1,18 +1,20 @@
 //! Enhanced Space Assault only: what soldiers on foot do aboard the capital ships.
 //!
 //! The missions give every soldier the Deathmatch goal, so soldiers aboard the enemy ship had nothing to
-//! do there. Here a soldier aboard the enemy ship makes for its critical systems he can walk to, and
-//! fights whom he meets first. Aboard his own ship he goes for enemies who came aboard; else he walks between
+//! do there. Here a soldier aboard the enemy ship makes for its critical systems he can walk to, takes out the
+//! ship's own guns that see him, and shoots at soldiers on the move only. Aboard his own ship he goes for enemies who came aboard; else he walks between
 //! the ship's own systems, and a boarder waits by the hangar for a ride. Half of each team flies; the other
 //! half are marines, one half of them guards and the other boarders (`ship_duty`). Classic never runs this.
 
-use super::{horizontal, life_draw, nearest_soldier_hub, object_subject, spread, BotView, Changes, GoalCore, Mounted, Plan, Running, Services,
+use super::{horizontal, life_draw, nearest_soldier_hub, object_subject, spread, BotView, Changes, EntRef, GoalCore, Mounted, Plan, Running, Services,
     Subject, Vec3, World, ATTACK_RANGE};
+use crate::ai::control::world::AiWorld;
 use crate::ai::owned::entities::Entity;
 use crate::battle::rules::events::ObjectHandle;
 use crate::battle::rules::objects::ObjectServices;
 use crate::battle::script::state::{CriticalSystemRecord, MAX_CRITICAL_SYSTEMS};
 use crate::gen::Store;
+use crate::space::objects::SpaceTurretPilotType;
 
 /// A system counts as walkable when the nearest navigation hub is this near it across the deck, and the
 /// soldier's deck this near its height.
@@ -23,6 +25,10 @@ const DECK_REACH: f64 = 15.0;
 const PATIENCE: f64 = 12.0;
 const LONGEST: f64 = 60.0;
 const REST: f64 = 12.0;
+/// How far off he takes on a gun of the ship's: those see farther than `ATTACK_RANGE`.
+const GUN_RANGE: f64 = 60.0;
+/// Seconds between his looks for a gun of the ship's.
+const LOOK: f64 = 0.5;
 /// A guard's walk to a system ends about this far from it.
 const POST_RING: f64 = 4.0;
 
@@ -70,6 +76,9 @@ pub(super) struct Raid {
     rest_until: f64,
     /// Systems he has chosen this life.
     tries: u32,
+    /// The ship's own gun he is taking out, and when he looks for one next.
+    gun: Option<usize>,
+    next_look: f64,
 }
 
 impl Ships {
@@ -144,6 +153,39 @@ fn ship_at<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(world: &World<'_,
     Some((exit.team, Vec3::new(exit.inside[0], exit.inside[1], exit.inside[2])))
 }
 
+/// The enemy ship's own gun (a building that shoots at people by itself) a soldier takes out next: the one he is
+/// at while it stands and is in sight, else the nearest in sight within the attack's reach.
+fn ship_gun<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+    world: &mut World<'_, '_, C, M, S>, view: BotView, position: Vec3, enemy: i32, kept: Option<usize>,
+) -> Option<usize> {
+    let from = crate::ai::owned::live::origin(world.rows, view.unit);
+    let mut best: Option<(f64, usize)> = None;
+    for index in 0..world.rows.w.space()?.buildings.len() {
+        let gun = &world.rows.w.space()?.buildings[index];
+        let shoots = gun.turret.as_ref().is_some_and(|t| t.pilot_type == SpaceTurretPilotType::SelfPiloted && t.filter.target_person);
+        if !shoots || (gun.center[1] - position.y).abs() > DECK_REACH { continue; }
+        let (at, building) = (Vec3::new(gun.center[0], gun.center[1], gun.center[2]), gun.building_index);
+        let d = if kept == Some(building) { 0.0 } else { horizontal(position, at) };
+        if d >= GUN_RANGE || best.is_some_and(|(near, _)| near <= d) { continue; }
+        let Some(subject) = gun_subject(world, building, enemy) else { continue };
+        let Some(entity) = subject.entity else { continue };
+        let to = crate::ai::owned::live::sphere(world.rows, entity.unit).center;
+        if crate::ai::owned::live::los(world.rows, &from, &to, Some(view.unit), Some(entity.unit)) { best = Some((d, building)); }
+    }
+    best.map(|(_, gun)| gun)
+}
+
+/// A standing gun of the ship of team `enemy`, as something to attack.
+fn gun_subject<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(world: &mut World<'_, '_, C, M, S>, gun: usize, enemy: i32) -> Option<Subject> {
+    crate::space::building_core(world.rows.w, gun).filter(|facts| facts.alive && facts.team == enemy)?;
+    let id = crate::units::f3_props::building_target_id_in(&world.rows.w.units, gun)?;
+    let member = world.rows.w.sim.store.units.by_id(id)?;
+    let unit = world.rows.state.queries.object(&world.rows.state.entities, member)?;
+    let entity = EntRef { unit, generation: world.unit_scalars(unit).generation };
+    let center = crate::ai::owned::live::sphere(world.rows, unit).center;
+    Some(Subject { position: Vec3::new(center.x, center.y, center.z), velocity: Vec3::default(), alive: true, entity: Some(entity) })
+}
+
 fn nth_of(mut items: impl Iterator<Item = usize> + Clone, draw: u32) -> Option<usize> {
     let count = items.clone().count();
     items.nth(draw as usize % count.max(1))
@@ -168,8 +210,7 @@ impl super::GoalController {
         let passed = v8math::min(now - raid.at, 1.0);
         self.bots[character].raid.at = now;
         raid.at = now;
-        // Whom he meets on the way is fought first.
-        if matches!(core.running(view.ci), Running::Fight | Running::Other) { return true; }
+        if core.running(view.ci) == Running::Other { return true; }
         let ships = &self.ships;
         let attackable = |index: usize| ships.systems.get(index)
             .is_some_and(|system| system.alive && system.team == enemy && system.subject.is_some_and(|s| s.entity.is_some()));
@@ -186,6 +227,16 @@ impl super::GoalController {
         if raid.system != Some(index) {
             (raid.system, raid.spent, raid.idle, raid.health) = (Some(index), 0.0, 0.0, health);
         }
+        // The ship's own guns cut down whoever walks past them: he takes out those in sight first.
+        if now >= raid.next_look {
+            raid.gun = ship_gun(world, view, position, enemy, raid.gun);
+            raid.next_look = now + LOOK;
+        }
+        if let Some(gun) = raid.gun.and_then(|gun| gun_subject(world, gun, enemy)) {
+            self.bots[character].raid = raid;
+            self.destroy(core, world, character, view, gun, position, GUN_RANGE, now);
+            return true;
+        }
         (raid.spent, raid.idle) = (raid.spent + passed, raid.idle + passed);
         if health < raid.health || horizontal(position, subject.position) >= ATTACK_RANGE {
             (raid.health, raid.idle) = (health, 0.0);
@@ -198,7 +249,7 @@ impl super::GoalController {
             return false;
         }
         self.bots[character].raid = raid;
-        self.destroy(core, world, character, view, subject, position, now);
+        self.destroy(core, world, character, view, subject, position, ATTACK_RANGE, now);
         true
     }
 

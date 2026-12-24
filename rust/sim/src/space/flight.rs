@@ -2657,6 +2657,25 @@ impl SpaceFighter {
         }
     }
 
+    /// [`Self::mobile_spawn_point`], drawn back toward the hull's centre to the first surface between them, as a
+    /// ground command vehicle's is (`battle::mobile::command_spawn_point`): the authored points lie a little
+    /// under the deck, and a soldier put there stood inside the floor, unable to climb the hangar's stairs.
+    pub fn mobile_spawn_on_deck(
+        &self, profile: &SpaceFlightProfile, slot: u32, collision: &mut CollisionOwner, collision_world: usize,
+    ) -> Option<[f64; 4]> {
+        let [x, y, z, yaw] = self.mobile_spawn_point(profile, slot)?;
+        let (lo, hi) = (profile.contact_bounds_min, profile.contact_bounds_max);
+        let middle = rotate_vec(self.quaternion, std::array::from_fn(|i| (lo[i] + hi[i]) / 2.0));
+        let from: [f64; 3] = std::array::from_fn(|i| self.position[i] + middle[i]);
+        let way = [x - from[0], y - from[1], z - from[2]];
+        let span = v8math::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+        if span <= 1e-6 { return Some([x, y, z, yaw]); }
+        let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: way[0] / span, dy: way[1] / span, dz: way[2] / span };
+        let hit = collision.ray_hit(collision_world as u32, ray, span, self.kernel_body.map_or(-1, |k| k as i32))
+            .filter(|(code, h)| *code != MISS && h.px.is_finite() && h.py.is_finite() && h.pz.is_finite());
+        Some(hit.map_or([x, y, z, yaw], |(_, h)| [h.px, h.py, h.pz, yaw]))
+    }
+
     /// Applies direct or splash damage to this starfighter hull. Returns true
     /// if this hit destroyed the hull.
     pub fn apply_damage(&mut self, amount: f64) -> bool {
@@ -5241,6 +5260,17 @@ mod tests {
         assert!((p1[0] - 6.0).abs() < 1e-6);
         assert!((p5[2] - 892.0).abs() < 1e-6);
         assert!((p5[3] - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        // A point under the deck is drawn back onto it.
+        ship.position[1] = 2.0;
+        let corners: [f32; 12] = [-50.0, 0.0, 850.0, 50.0, 0.0, 850.0, 50.0, 0.0, 950.0, -50.0, 0.0, 950.0];
+        let faces = [0, 2, 1, 0, 3, 2];
+        let bvh = build_bvh(Positions::F32(&corners), &faces);
+        let points = coll.positions(&corners);
+        let tree = coll.tree(points, &faces, &bvh);
+        let hangar = coll.world_new(tree, -1, -1) as usize;
+        let under = ship.mobile_spawn_point(&transport, 1).unwrap();
+        let deck = ship.mobile_spawn_on_deck(&transport, 1, &mut coll, hangar).unwrap();
+        assert!(under[1] < -0.5 && deck[1].abs() < 1e-6 && deck[0] < under[0] && deck[3] == under[3], "{under:?} {deck:?}");
 
         ship.state = SpaceFlightState::Flying;
         ship.pending_input = SpacePilotInput { trick_roll: 1, trick_flip: 1, ..Default::default() };

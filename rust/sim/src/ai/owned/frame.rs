@@ -109,6 +109,13 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
             && matches!(self.rows.state.entities.get(unit), Some(super::entities::Entity::Unit(body)) if !self.rows.w.in_space_craft(body)
                 && self.rows.w.sim.store.unit.get(body).is_some_and(|u| u.seat.is_none()))
     }
+    fn ordered_target(&self, controller: Obj) -> Option<Obj> {
+        let core = self.rows.state.controllers.core(&self.rows.state.entities, controller)?;
+        match &self.rows.state.agents.get_core(core)?.behavior {
+            super::agents::Behavior::Combat(agent) => crate::ai::combat::aim::resolve(self, agent.ordered),
+            _ => None,
+        }
+    }
     fn uses_swbf2(&self) -> bool { self.rows.state.navigation.nav.swbf2.is_some() }
     fn team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().skill(team) }
     fn opposing_team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().opposing_skill(team) }

@@ -832,7 +832,7 @@ impl SlintHost {
         match &shell.app.popup {
             Some(PopupState::Notice { message }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(message.as_str().into());
+                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("OK".into());
@@ -845,7 +845,7 @@ impl SlintHost {
                 selected_yes,
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(message.as_str().into());
+                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("YES".into());
@@ -861,7 +861,7 @@ impl SlintHost {
                 ..
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(message.as_str().into());
+                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label(buttons[0].as_str().into());
@@ -881,7 +881,7 @@ impl SlintHost {
             }) => {
                 let label = |i: usize| buttons.get(i).map(String::as_str).unwrap_or("");
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(message.as_str().into());
+                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
                 if let Some(notes) = notes {
                     let new_rows: Vec<slint::SharedString> = notes.new_items.iter().map(|s| s.as_str().into()).collect();
                     let fix_rows: Vec<slint::SharedString> = notes.fix_items.iter().map(|s| s.as_str().into()).collect();

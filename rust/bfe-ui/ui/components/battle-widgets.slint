@@ -1431,7 +1431,7 @@ export component ScoreTeamPanel inherits Rectangle {
         for col in [
             { key: "kills", label: (Theme.localized("KILLS")), x: root.kills-x, w: root.kills-w },
             { key: "deaths", label: (Theme.localized("DEATHS")), x: root.deaths-x, w: root.deaths-w },
-            { key: "cp", label: "CP POINTS", x: root.cp-x, w: root.cp-w },
+            { key: "cp", label: (Theme.localized("CP POINTS")), x: root.cp-x, w: root.cp-w },
         ] : col-box := Rectangle {
             property <bool> active: root.sort-key == col.key;
             x: col.x;
@@ -1652,7 +1652,7 @@ export component ScoreStatSheet inherits Surface {
         y: 1px;
         width: parent.width - 2.2 * Theme.vw;
         height: root.bar-h;
-        text: root.heading;
+        text: Theme.localized(root.heading);
         font-family: Theme.font-family;
         font-size: root.bar-font;
         font-weight: 800;
@@ -1706,7 +1706,7 @@ export component ScoreStatSheet inherits Surface {
                 }
 
                 BoardChip {
-                    label: "CP POINTS";
+                    label: Theme.localized("CP POINTS");
                     value: root.subject-cp;
                     font-size: root.chip-size;
                 }

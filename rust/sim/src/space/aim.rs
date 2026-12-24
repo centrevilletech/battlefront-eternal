@@ -80,6 +80,10 @@ pub const ENHANCED_TRACK_RATE: f64 = 0.1;
 /// Enhanced only: the most a fast crossing target grows the sphere by.
 pub const ENHANCED_TRACK_MAX: f64 = 4.0;
 
+/// Enhanced only: how much wider a ship's own gun misses a bot on foot than in Classic. The guns in the passages
+/// were made for players, and cut down every bot sent to board the ship; a player is aimed at as before.
+pub const ENHANCED_BOARDER_SHARE: f64 = 6.0;
+
 /// Enhanced only: how much wider a ship's gun misses a target crossing its
 /// view: 1 plus the target's turn rate seen from the gun over
 /// [`ENHANCED_TRACK_RATE`], at most [`ENHANCED_TRACK_MAX`]. A target flying

@@ -646,8 +646,8 @@ impl ShellApp {
                     MenuRow::enabled("replays", label("REPLAYS", "REDIFFUSIONS")),
                     MenuRow::enabled("options", "OPTIONS"),
                     MenuRow::enabled("profile", label("PROFILE MANAGEMENT", "GESTION DES PROFILS")),
-                    MenuRow::enabled("export-content", label("EXPORT CONTENT", "EXPORTER LE CONTENU")),
-                    MenuRow::enabled("import-content", label("IMPORT CONTENT", "IMPORTER LE CONTENU")),
+                    MenuRow::enabled("export-content", label("EXPORT CONTENT", "EXPORTER")),
+                    MenuRow::enabled("import-content", label("IMPORT CONTENT", "IMPORTER")),
                     MenuRow::enabled("game-content", label("GAME CONTENT", "CONTENU DU JEU")),
                 ];
                 if self.game_to_add().is_some() {

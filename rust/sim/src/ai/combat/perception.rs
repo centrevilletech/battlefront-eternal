@@ -419,8 +419,9 @@ pub fn scan<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controller: Obj) ->
     }
     let mut queued = 0.0;
     let no_buildings = w.passes_over_buildings(unit);
+    let ordered = if no_buildings { w.ordered_target(controller) } else { None };
     for target in targets {
-        if !valid_target(w, unit, target) || (no_buildings && building(w, target)) {
+        if !valid_target(w, unit, target) || (no_buildings && ordered != Some(target) && building(w, target)) {
             continue;
         }
         if w.unit_sensor(target).collision_category == Some(16.0) {
@@ -1183,7 +1184,7 @@ fn source_unit<W: World + ?Sized>(w: &mut W, source: Option<Obj>) -> Option<Obj>
 
 /// `engageable(controller, unit, target, world, dispatch)`.
 fn engageable<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controller: Obj, unit: Obj, target: Obj) -> bool {
-    if w.weapon_count(unit)==0 || (building(w, target) && w.passes_over_buildings(unit)) {
+    if w.weapon_count(unit)==0 || (building(w, target) && w.passes_over_buildings(unit) && w.ordered_target(controller) != Some(target)) {
         return false;
     }
     let e = dispatch(w, cx, Some(controller), unit, target, false);

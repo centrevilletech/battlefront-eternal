@@ -1092,6 +1092,7 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
     } else {
         false
     };
+    let by_damage = cx.enhanced_swbf2 && owner_soldier && matches!(target_scalars.kind, 8.0 | 9.0);
     let mut best: Option<usize> = None;
     let mut best_score = -1.0;
     let mut best_big = false;
@@ -1132,6 +1133,9 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
         let cap = capacity(&w.weapon(unit,i).expect("arsenal member"));
         let big = cap > 20.0;
         let better = best_score < score;
+        // Enhanced 2005: against a building a soldier takes the weapon that hurts it most, not the one with the
+        // most rounds (a rifle scratches what his rocket launcher brings down).
+        let big = big || by_damage;
         let a = cx.weapons.weapon_ai(&def);
         let range = effective_range(&cx.weapons, shooter_scalars.kind, range_scale, &def);
         if d2 <= f(a.min_range * a.min_range) || f(range * range) <= d2 {

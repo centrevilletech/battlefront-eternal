@@ -460,6 +460,8 @@ pub struct CombatAgent {
     pub prone_until: f64,
     pub pattern: f64,
     pub stationary: bool,
+    /// The target it was ordered to attack.
+    pub ordered: Option<Ref>,
 }
 
 /// The controller's phase the machine runs in (controller.phase: 0 the
@@ -496,6 +498,7 @@ impl CombatAgent {
             prone_until: 0.0,
             pattern: 0.0,
             stationary: false,
+            ordered: None,
         };
         match goal.mode {
             Some(m) if m == 0.0 => {
@@ -506,6 +509,7 @@ impl CombatAgent {
             }
             Some(m) if m == 1.0 => {
                 a.pending = 4.0;
+                a.ordered = goal.ref_a;
                 let t = resolve(w, goal.ref_a);
                 a.tracker.reset(w, t);
                 // A designated target is where it stands until the scan samples it: the origin the tracker

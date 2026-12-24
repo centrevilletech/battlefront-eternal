@@ -1050,7 +1050,7 @@ fn native_agent_replacement_invalidates_identity_and_retains_callback_tracker_wr
     for core in 1000..1120 {
         let key=agents.begin(&mut entities,core,controller);
         assert_eq!(agents.key(core),Some(key));
-        let mut combat=CombatAgent {obj:key,controller,state:1.,pending:2.,tracker:TargetTracker::new(controller),patterns:Patterns::default(),point:three::Vector3::default(),hazard:three::Vector3::default(),align_at:0.,looks:0.,look_angle:0.,aligned:false,hazard_until:0.,prone_until:0.,pattern:0.,stationary:false};
+        let mut combat=CombatAgent {obj:key,controller,state:1.,pending:2.,tracker:TargetTracker::new(controller),patterns:Patterns::default(),point:three::Vector3::default(),hazard:three::Vector3::default(),align_at:0.,looks:0.,look_angle:0.,aligned:false,hazard_until:0.,prone_until:0.,pattern:0.,stationary:false,ordered:None};
         assert!(agents.sync(&entities,&combat));
         agents.get_mut(&entities,key).unwrap().tracker_mut().point=three::Vector3::new(3.,4.,5.);
         combat=agents.combat(&entities,key).unwrap();
