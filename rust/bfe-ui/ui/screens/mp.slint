@@ -1492,7 +1492,7 @@ export component PasswordModal inherits Rectangle {
             y: 68px;
             width: root.card-w - 64px * root.sx;
             height: 52px;
-            text: MpModel.password-server == "" ? "This server asks for a password." : MpModel.password-server + " asks for a password.";
+            text: MpModel.password-server == "" ? Theme.localized("This server asks for a password.") : MpModel.password-server + Theme.localized(" asks for a password.");
             font-family: Theme.font-family;
             font-size: pw-measure.preferred-width > self.width ? 14px : 18px;
             color: Theme.bfe-text;

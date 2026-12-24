@@ -19,6 +19,12 @@ pub(super) fn caption(text: &str) -> &str {
         serde_json::from_str(include_str!("catalogue-fr.json")).expect("French menu dictionary"),
         serde_json::from_str(include_str!("catalogue-de.json")).expect("German menu dictionary"),
     ]);
+    // "EXIT TO FEDORA" and its questions: one entry for every system's name.
+    let text = match text.strip_prefix("REALLY ") {
+        Some(rest) if rest.starts_with("EXIT TO ") => "REALLY EXIT TO?",
+        _ if text.starts_with("EXIT TO ") => if text.ends_with('?') { "EXIT TO?" } else { "EXIT TO" },
+        _ => text,
+    };
     menus[index].get(text)
         .or_else(|| PREPARED.get().and_then(|tables| tables[index].get(text)))
         .map_or(text, String::as_str)
