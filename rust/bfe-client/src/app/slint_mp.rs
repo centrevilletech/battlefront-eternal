@@ -1019,7 +1019,7 @@ impl SlintHost {
                 country: country_of(s).into(),
                 compatible: is_compat,
                 // A server running mods says so (an unmodded server's row is as before).
-                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { browser_label(&join_tag(join)) },
+                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { browser_label(join_tag(join)) },
                 games: games_text.into(),
                 locked: s.password,
             });
@@ -1361,7 +1361,7 @@ impl SlintHost {
         // CONNECTION: how players reach this host, in plain words.
         let lines: Vec<HostLine> = host::connection_lines(&form.connection)
             .into_iter()
-            .map(|l| HostLine { label: browser_label(&l.label), text: browser_label(&l.text), warn: l.warn })
+            .map(|l| HostLine { label: browser_label(l.label), text: browser_label(&l.text), warn: l.warn })
             .collect();
         sync_rows(&self.mp_models.host_lines, &lines);
 
