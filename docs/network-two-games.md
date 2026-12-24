@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-53`. This applies to
+`bfe-sim-54`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -624,10 +624,13 @@ field that changed goes with the next publication.
   of the mask: the tick his leaving countdown runs out. Sent for every field the
   roster reaches, with nobody in it too; the tick stays the same while a
   countdown runs, so the field changes only as a player leaves or comes back.
+- tag 8, the capital ships' pictures, sent when the mission declares them: for
+  teams 1 and 2 the texture names of the ship, its shield and its systems, each
+  as the records write a name.
 
 Until the 2005 game is released, revision 1 of `MATCH_STATE` (like `INPUT`
-revision 1) remains open because no released build reads it; tags 5, 6 and 7
-were added in place, and once shipped any further format change will increment
+revision 1) remains open because no released build reads it; tags 5 to 8 and
+the system's `link` were added in place, and once shipped any further format change will increment
 the record revision.
 
 **Critical systems, `0x0212`** (kind 18, optional), id the system's index in
@@ -636,7 +639,8 @@ the order the mission named them (at most 32), life the epoch: `index:u8`,
 4 placed on the HUD), `team:u8`, `place:u8` and `placeId:u16` (0 elsewhere, 1
 the placed building of that index, 2 the hull of that id), `points:i32`,
 health and its maximum, shield charge and capacity, and the HUD place, two f32
-each (zero where not known), and its name. A rebuilt object is the same system.
+each (zero where not known), `link:u8` (the index of the system whose mark
+shows this one's health with its own, 255 for none), and its name. A rebuilt object is the same system.
 Its fate, side, mark and the shield's fall go with the next publication, its
 wear every 12 ticks.
 

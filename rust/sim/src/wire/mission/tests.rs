@@ -166,10 +166,21 @@ fn class_room_keeps_team_order_and_refuses_out_of_bounds_bits() {
 }
 
 #[test]
+fn ship_pictures_read_back_as_written() {
+    let long = "s".repeat(MAX_TEXT);
+    let body = round(State::Ships(Ships { art: [[&long; 3]; 2] }));
+    assert_eq!(body.len() + 2, SHIPS_BYTES);
+    round(State::Ships(Ships { art: [["hull", "", "mark"], [""; 3]] }));
+    assert_eq!(State::Ships(Ships::default()).id(), 0x800);
+    assert_eq!((cleared(0x800), cleared(0x801)), (Some(Cleared::Ships), None));
+    assert!(read_state(&body[..body.len() - 1]).is_err());
+}
+
+#[test]
 fn a_system_reads_back_as_written() {
     let name = "s".repeat(MAX_TEXT);
     let full = System { index: 31, alive: true, marker: true, team: 2, placed: Placed::Building(519), points: -20, health: Some([0., 900.5]),
-        shield: Some([4000., 4000.]), hud: Some([0.25, 0.75]), name: &name };
+        shield: Some([4000., 4000.]), hud: Some([0.25, 0.75]), link: Some(4), name: &name };
     let mut body = Vec::new();
     write_system(&full, &mut body);
     assert_eq!(body.len() + 2, SYSTEM_BYTES);
@@ -179,6 +190,12 @@ fn a_system_reads_back_as_written() {
         odd[at] = value;
         if at >= 10 { odd[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes()); }
         assert!(read_system(&odd).is_err(), "byte {at}");
+    }
+    // Linked to itself, or to a system no mission has.
+    for link in [31, 32] {
+        let mut odd = body.clone();
+        odd[34] = link;
+        assert!(read_system(&odd).is_err(), "link {link}");
     }
     let bare = System { index: 0, name: "x", placed: Placed::Hull(9), ..Default::default() };
     body.clear();

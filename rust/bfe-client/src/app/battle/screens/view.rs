@@ -516,25 +516,31 @@ pub(super) fn observed<R>(
             complete: o.complete,
         })
         .collect();
-    let systems: SmallVec<[System<'_>; 8]> = observed
+    // Every system, marked or not: one without a mark of its own can carry its ship's shield.
+    let systems: SmallVec<[System<'_>; 32]> = observed
         .systems
         .iter()
-        .filter(|s| s.state.marker)
         .map(|s| {
-            let [health, most] = s.state.health.unwrap_or([f32::from(s.state.alive), 1.]);
+            // A linked set's first system shows the set: its health together, and gone once every part is.
+            let set = || std::iter::once(s).chain(observed.systems.iter().filter(|part| part.state.link == Some(s.state.index)));
+            let [health, most] = set()
+                .map(|part| part.state.health.unwrap_or([f32::from(part.state.alive), 1.]))
+                .fold([0.; 2], |[now, most]: [f32; 2], [health, max]| [(now + health).min(f32::MAX), (most + max).min(f32::MAX)]);
+            let [ship, shield_art, icon] = usize::from(s.state.team).checked_sub(1)
+                .and_then(|team| observed.ships.get(team)).map_or([""; 3], |art| art.each_ref().map(|name| name.as_str()));
             System {
                 subject: Subject { id: s.state.index.into(), generation: 0 },
                 team: s.state.team,
                 name: Caption::Literal(s.name.as_str()),
-                icon: "",
+                icon,
                 hull: gauge(health, health, most),
                 shield: s.state.shield.map(|[charge, capacity]| gauge(charge, charge, capacity)),
-                destroyed: !s.state.alive,
+                destroyed: !set().any(|part| part.state.alive),
                 // Where the mission puts the mark on its ship picture, as replicated.
                 hud: s.state.hud.unwrap_or([0.; 2]),
                 marker: s.state.marker,
-                ship: "",
-                shield_art: "",
+                ship,
+                shield_art,
             }
         })
         .collect();

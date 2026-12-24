@@ -377,7 +377,7 @@ mod leap_tests {
             ],
             def: None,
         });
-        let w = LeapTestWorld {
+        let mut w = LeapTestWorld {
             acquisitions: 0,
             now: 1.0,
             uniform_a,
@@ -436,7 +436,7 @@ mod leap_tests {
         let mut tracker = super::super::super::perception::TargetTracker::new(10);
         tracker.target = Some(super::super::super::world::Ref { obj: 2, generation: 1.0 });
         tracker.fresh = true;
-        let mut agent = CombatAgent::new(&w, 100, 10, tracker, super::super::Goal::default());
+        let mut agent = CombatAgent::new(&mut w, 100, 10, tracker, super::super::Goal::default());
         agent.state = 4.0;
         agent.pattern = 6.0;
         let combat = CombatAi::new(Default::default());

@@ -67,6 +67,10 @@ pub trait SpawningWorld: PostsWorld {
     /// Whether a class's body is a droideka's. A 2004 droideka, too, is set down clear of the hulls: its body put
     /// inside a parked vehicle fell through the world (a soldier there walks out).
     fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
+    /// What a bot is there for in an Enhanced Space Assault; none in any other battle.
+    fn ship_duty(&mut self, _r: Ref<Character>) -> Option<crate::ai::goals::ShipDuty> { None }
+    /// Whether a class flies the Space battlefield's craft.
+    fn pilot_class(&mut self, _class: StrId) -> bool { false }
     /// Settles a 2005 spawn point onto the floor before hull-clearance checks; 2004 worlds leave it unchanged.
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
     /// Whether a soldier placed at this point intersects static scenery, or in a 2005 battle

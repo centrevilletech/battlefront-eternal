@@ -98,14 +98,18 @@ struct Sim {
 
 impl Sim {
     fn start(side: &str, class: Option<&str>, seed: u32) -> Result<Self, String> {
+        Self::start_as("spa6", "cw", side, class, seed, false)
+    }
+
+    fn start_as(map: &str, era: &str, side: &str, class: Option<&str>, seed: u32, enhanced: bool) -> Result<Self, String> {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
         let options = Options {
-            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: "spa6".into(),
-            side: side.into(), unit: class.map(Into::into), seed, heroes: false, enhanced: false,
+            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: map.into(),
+            side: side.into(), unit: class.map(Into::into), seed, heroes: false, enhanced,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
-            family: GameFamily::Swbf2, map: "spa6".into(), era: "cw".into(), mode: "ass".into(), seed,
+            family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: "ass".into(), seed,
         };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(POPULATION), direct_spawn: true, ..Default::default() };
@@ -757,6 +761,168 @@ fn prepared_space_battle_census() {
                     .unwrap()
                     .join()
                     .unwrap_or_else(|_| vec![format!("CENSUS seed={seed} panic")]);
+                println!("{}", printed.join("\n"));
+            });
+        }
+    });
+}
+
+/// Where the bots of a Space Assault battle are on foot and whether they do anything there, one
+/// line a minute: `FOOT` (by team: seated, on foot aboard their own ship and aboard the enemy's,
+/// how many of each stood within 3 m for ten seconds, the most of one team within 8 m of one
+/// of them aboard the enemy ship, pilots aboard the enemy ship) and `FOOT_PLAN` (what the idle ones
+/// were doing). `BFE_FOOT_ON` (`map:era:side`, default spa6:cw:rep), `BFE_FOOT_AI` (`enhanced` or
+/// `classic`), `BFE_FOOT_SEEDS`, `BFE_FOOT_TICKS`, `BFE_FOOT_THREADS`.
+fn foot(on: [&str; 3], enhanced: bool, seed: u32, ticks: u32) -> Vec<String> {
+    let mut s = match Sim::start_as(on[0], on[1], on[2], None, seed, enhanced) {
+        Ok(s) => s,
+        Err(e) => return vec![format!("FOOT seed={seed} error={e}")],
+    };
+    let ai = if enhanced { "enhanced" } else { "classic" };
+    let mut lines = Vec::new();
+    // By unit slot: the life, where it was ten seconds ago.
+    let mut before: BTreeMap<u32, (f64, [f64; 3])> = BTreeMap::new();
+    let mut sum = [[0u32; 6]; 3];
+    // Samples with a transport landed in the enemy hangar, transports in flight, and riders of those.
+    let mut rides = [[0u32; 6]; 3];
+    let mut crowd = [0usize; 3];
+    let mut plans: BTreeMap<(i32, bool, String), u32> = BTreeMap::new();
+    let (mut samples, mut lost) = (0u32, [0u32; 3]);
+    let mut by_soldiers = [0u32; 3];
+    let mut last_hit: BTreeMap<usize, bool> = BTreeMap::new();
+    // Health the critical systems of each team lost: to craft and guns, and to soldiers.
+    let (mut health, mut worn): (BTreeMap<usize, f64>, _) = (BTreeMap::new(), [[0.0f64; 2]; 3]);
+    while s.tick < ticks {
+        s.advance();
+        let world = &*s.world;
+        let space = world.space().unwrap();
+        for i in &space.impacts {
+            let SpaceImpactTarget::Building { index } = i.target else { continue };
+            let foot = !matches!(i.emitter, Some(EmittingBody::Fighter { .. } | EmittingBody::Building { .. }));
+            last_hit.insert(index, foot);
+        }
+        for a in space.buildings.iter().filter(|a| a.lock_on_enabled) {
+            let Some(facts) = crate::space::building_core(world, a.building_index) else { continue };
+            let now = if facts.alive { facts.health } else { 0.0 };
+            let before = health.insert(a.building_index, now).unwrap_or(now);
+            if now < before {
+                let craft = space.impacts.iter().any(|i| matches!(i.target, SpaceImpactTarget::Building { index } if index == a.building_index)
+                    && matches!(i.emitter, Some(EmittingBody::Fighter { .. } | EmittingBody::Building { .. })));
+                worn[facts.team.clamp(0, 2) as usize][usize::from(!craft)] += before - now;
+            }
+        }
+        for event in space.events() {
+            if let SpaceEvent::BuildingDestroyed { building, team, .. } = *event {
+                if space.buildings.iter().any(|a| a.building_index == building && a.lock_on_enabled) {
+                    let t = team.clamp(0, 2) as usize;
+                    lost[t] += 1;
+                    by_soldiers[t] += u32::from(last_hit.get(&building).copied().unwrap_or(true));
+                }
+            }
+        }
+        if s.tick.is_multiple_of(600) {
+            samples += 1;
+            let exits = &space.pilots.routes.exits;
+            let mut aboard: [Vec<[f64; 3]>; 3] = Default::default();
+            let mut next = BTreeMap::new();
+            for character in &world.sim.store.spawning.characters {
+                let Some(ch) = world.sim.store.character.get(*character) else { continue };
+                let Some((r, u)) = ch.unit.and_then(|r| world.sim.store.unit.get(r).map(|u| (r, u))) else { continue };
+                if !u.alive || u.combat.dead || u.human { continue }
+                let team = (u.team as i32).clamp(0, 2);
+                let t = team as usize;
+                let pilot = space.repair_classes.contains(&u.class_name);
+                rides[t][4] += u32::from(pilot);
+                rides[t][5] += u32::from(pilot && world.in_space_craft(r));
+                if world.in_space_craft(r) || u.seat.is_some() {
+                    sum[t][0] += 1;
+                    continue;
+                }
+                let crate::gen::UnitBody::Soldier(body) = &u.soldier else { continue };
+                let at = body.position;
+                let home = exits.iter().min_by(|a, b| length(sub(a.center, at)).total_cmp(&length(sub(b.center, at)))).is_some_and(|e| e.team == team);
+                let still = before.get(&r.slot).is_some_and(|(life, was)| *life == u.generation && length(sub(*was, at)) < 3.0);
+                next.insert(r.slot, (u.generation, at));
+                sum[t][if home { 1 } else { 2 }] += 1;
+                if still {
+                    sum[t][if home { 3 } else { 4 }] += 1;
+                    let (goal, plan) = world.event_rules().and_then(|r| r.goal_bots_view()).map_or(("none", "none"), |b| b.observe(character.slot as usize));
+                    *plans.entry((team, home, format!("{goal}/{plan}"))).or_default() += 1;
+                }
+                if !home {
+                    sum[t][5] += u32::from(world.space().is_some_and(|s| s.repair_classes.contains(&u.class_name)));
+                    aboard[t].push(at);
+                }
+            }
+            for f in space.fighters.iter().filter(|f| f.alive) {
+                let profile = &space.profiles[f.profile_index];
+                if !(profile.is_command_flyer && profile.spawn_point_count > 0) { continue }
+                let t = f.team.clamp(0, 2) as usize;
+                let near = exits.iter().min_by(|a, b| length(sub(a.center, f.position)).total_cmp(&length(sub(b.center, f.position)))).map_or(0, |e| e.team);
+                let riders = f.gunners.iter().flatten().count() as u32 + u32::from(f.pilot.is_some());
+                if f.state == crate::space::flight::SpaceFlightState::Flying {
+                    rides[t][1] += 1;
+                    rides[t][2] += riders;
+                } else if near != f.team {
+                    rides[t][0] += 1;
+                } else {
+                    rides[t][3] += 1;
+                }
+            }
+            before = next;
+            for t in 1..3 {
+                let most = aboard[t].iter().map(|a| aboard[t].iter().filter(|b| length(sub(**b, *a)) < 8.0).count()).max().unwrap_or(0);
+                crowd[t] = crowd[t].max(most);
+            }
+        }
+        if s.tick.is_multiple_of(3600) {
+            let points = world.event_rules().map_or([0; 3], |r| { let p = r.team_points(); [p[0], p[1], *p.get(2).unwrap_or(&0)] });
+            for t in 1..3 {
+                let n = f64::from(samples.max(1));
+                let v = sum[t].map(|x| f64::from(x) / n);
+                lines.push(format!("FOOT ai={ai} seed={seed} minute={} team={t} score={} seated={:.1} home={:.1} enemy={:.1} still_home={:.1} still_enemy={:.1} pilots_enemy={:.1} crowd={} lost={} lost_on_foot={} there={:.2} flying={:.2} riders={:.2} ready={:.2} pilots={:.1} pilots_up={:.1}",
+                    s.tick / 3600, points[t], v[0], v[1], v[2], v[3], v[4], v[5], crowd[t], lost[t], by_soldiers[t], f64::from(rides[t][0]) / n, f64::from(rides[t][1]) / n, f64::from(rides[t][2]) / n, f64::from(rides[t][3]) / n, f64::from(rides[t][4]) / n, f64::from(rides[t][5]) / n));
+            }
+            (sum, crowd, samples, rides) = ([[0; 6]; 3], [0; 3], 0, [[0; 6]; 3]);
+        }
+    }
+    for ((team, home, plan), n) in plans {
+        lines.push(format!("FOOT_PLAN ai={ai} seed={seed} team={team} aboard={} plan={plan} n={n}", if home { "own" } else { "enemy" }));
+    }
+    let c = &s.world.space().unwrap().pilots.census;
+    lines.push(format!("FOOT_CENSUS ai={ai} seed={seed} raids_landed={} crewed={} empty={} boardings={} crew_boardings={} hangar_aborts={} walk_failures={} decks_full={}",
+        c.raids_landed, c.crewed_departures, c.empty_departures, c.boardings, c.gunner_boardings, c.hangar_aborts, c.walk_failures, c.landing_decks_full));
+    lines.push(format!("FOOT_WORN ai={ai} seed={seed} team1_craft={:.0} team1_soldiers={:.0} team2_craft={:.0} team2_soldiers={:.0}", worn[1][0], worn[1][1], worn[2][0], worn[2][1]));
+    lines.push(format!("FOOT_DIGEST ai={ai} seed={seed} {:016x}", s.world.space_state_digest().unwrap_or(Wide::ZERO)));
+    lines
+}
+
+#[test]
+#[ignore = "requires a prepared Space Assault mission"]
+fn prepared_space_foot_census() {
+    if std::env::var_os("BFE_SWBF2_PREPARED").is_none() {
+        return;
+    }
+    let on = std::env::var("BFE_FOOT_ON").unwrap_or_else(|_| "spa6:cw:rep".into());
+    let ais = env_list("BFE_FOOT_AI", "enhanced");
+    let ticks: u32 = env_num("BFE_FOOT_TICKS", 36_000);
+    let threads: usize = env_num("BFE_FOOT_THREADS", 4);
+    let queue = Mutex::new((2001..2001 + env_num("BFE_FOOT_SEEDS", 4u32)).flat_map(|seed| ais.iter().map(move |a| (a == "enhanced", seed))).collect::<Vec<_>>());
+    std::thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            scope.spawn(|| loop {
+                let Some((enhanced, seed)) = queue.lock().unwrap().pop() else { break };
+                let on = on.clone();
+                let printed = std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn(move || {
+                        let mut parts = on.split(':');
+                        let on = std::array::from_fn(|_| parts.next().unwrap_or(""));
+                        foot(on, enhanced, seed, ticks)
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| vec![format!("FOOT seed={seed} panic")]);
                 println!("{}", printed.join("\n"));
             });
         }

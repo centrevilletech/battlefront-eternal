@@ -327,7 +327,7 @@ fn word<'a>(r: &mut Rng, long: &'a str, empty: bool) -> &'a str {
 
 // A mission state a writer could hold.
 fn state<'a>(r: &mut Rng, long: &'a str) -> mission::State<'a> {
-    match r.below(8) {
+    match r.below(9) {
         0 => mission::State::Match(mission::Match { over: r.chance(2), game_over: r.chance(2), finished: r.chance(2), faulted: r.chance(5),
             points_shown: [r.chance(2), r.chance(2)], minimap_hidden: r.chance(3), posts_hidden: r.chance(3),
             outcome: match r.below(5) { 0 => Some(CompactOutcome::Victory(1 + r.below(7) as i32)), 1 => Some(CompactOutcome::Defeat(1 + r.below(7) as i32)),
@@ -363,6 +363,7 @@ fn state<'a>(r: &mut Rng, long: &'a str) -> mission::State<'a> {
         }
         6 => mission::State::Leaving(mission::Leaving { field: r.below(mission::LEAVING_FIELDS as u32) as u8,
             rows: std::array::from_fn(|_| r.chance(4).then(|| r.next().low())) }),
+        7 => mission::State::Ships(mission::Ships { art: std::array::from_fn(|_| std::array::from_fn(|_| word(r, long, true))) }),
         _ => {
             let count = 1 + r.below(mission::OBJECTIVE_ROWS as u32) as usize;
             let rows = std::array::from_fn(|at| (at < count).then(|| mission::Objective { active: r.chance(2), completed: r.chance(2),
@@ -390,6 +391,7 @@ fn mission_field_readers() {
             mission::State::Personal(_) => mission::PERSONAL_BYTES, mission::State::Objectives(_) => mission::OBJECTIVES_BYTES,
             mission::State::Deployments(_) => mission::DEPLOYMENTS_BYTES, mission::State::Classes(_) => mission::CLASSES_BYTES,
             mission::State::ClassRoom(_) => mission::CLASS_ROOM_BYTES, mission::State::Leaving(_) => mission::LEAVING_BYTES,
+            mission::State::Ships(_) => mission::SHIPS_BYTES,
         };
         assert!(bytes.len() + 2 <= most && most <= 900);
         mutate(&mut r, &mut bytes);
@@ -400,9 +402,11 @@ fn mission_field_readers() {
             assert_eq!(again, bytes);
             assert!(mission::cleared(read.id()).is_some(), "{:#x}", read.id());
         }
-        let system = mission::System { index: r.below(mission::SYSTEMS as u32) as u8, alive: r.chance(2), marker: r.chance(2), team: r.below(8) as u8,
+        let index = r.below(mission::SYSTEMS as u32) as u8;
+        let system = mission::System { index, alive: r.chance(2), marker: r.chance(2), team: r.below(8) as u8,
             placed: match r.below(3) { 0 => mission::Placed::Elsewhere, 1 => mission::Placed::Building(r.next().low() as u16), _ => mission::Placed::Hull(r.next().low() as u16) },
-            points: r.next().low() as i32, health: pair(&mut r), shield: pair(&mut r), hud: pair(&mut r), name: word(&mut r, &long, false) };
+            points: r.next().low() as i32, health: pair(&mut r), shield: pair(&mut r), hud: pair(&mut r),
+            link: r.chance(3).then(|| r.below(mission::SYSTEMS as u32) as u8).filter(|link| *link != index), name: word(&mut r, &long, false) };
         bytes.clear();
         mission::write_system(&system, &mut bytes);
         assert_eq!(mission::read_system(&bytes), Ok(system));

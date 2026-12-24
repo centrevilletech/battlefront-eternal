@@ -361,7 +361,7 @@ fn mission_producers(players: usize, specialists: usize) -> Vec<crate::wire::bou
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::DEPLOYMENT_FIELDS), m::DEPLOYMENTS_BYTES),
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::CLASSES_FIELDS), m::CLASSES_BYTES),
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::LEAVING_FIELDS), m::LEAVING_BYTES),
-        state(1, m::CLASS_ROOM_BYTES),
+        state(1, m::CLASS_ROOM_BYTES), state(1, m::SHIPS_BYTES),
         Producer { schema: m::TALLY_SCHEMA, count: players.div_ceil(m::PERSONAL_SLOTS).min(m::PERSONAL_FIELDS), largest: m::TALLY_BYTES },
         Producer { schema: m::SPECIALIST_SCHEMA, count: specialists, largest: m::SPECIALIST_BYTES },
         state(m::OBJECTIVE_FIELDS, m::OBJECTIVES_BYTES), Producer { schema: m::SYSTEM_SCHEMA, count: m::SYSTEMS, largest: m::SYSTEM_BYTES },

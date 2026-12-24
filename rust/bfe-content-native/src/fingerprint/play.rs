@@ -14,7 +14,9 @@
 //! - the archive records (`source`, `shared`, `sources`): which archive a
 //!   file was prepared from and its checksum, never read by a battle;
 //! - the shared file's text, fonts and pictures;
-//! - a world's and an army's lighting, sky colours, foliage and pictures.
+//! - a world's and an army's lighting, sky colours, foliage and pictures;
+//! - how the ground's pictures are laid over it (`GROUND_PRESENTATION`), which newer
+//!   preparations write and older ones do not.
 //!
 //! Everything else counts, as in the released fingerprint: units, weapons,
 //! names and labels (the battle interns them; a copy reads them in English
@@ -24,6 +26,7 @@
 //! both ends or the join is refused.
 use super::{animation_bytes, digest, manifest_with, parsed, serialize, vehicle_bytes, without_keys};
 use bfe_content::{files::Files, Value};
+use std::rc::Rc;
 
 /// What a 2004 play digest starts with; the number is its definition's revision.
 pub const PREFIX: &str = "bfe-play1-sha256-";
@@ -36,6 +39,11 @@ const COMMON_PRESENTATION: [&str; 5] = ["strings", "fonts", "textures", "rasterH
 const WORLD_PRESENTATION: [&str; 10] = [
     "textures", "lighting", "lumi", "atmosphere", "weather", "minimap", "hologram", "foliage", "treeCanopies", "lightRegions",
 ];
+
+/// What a world's ground meshes hold only to draw, added after the first play digests were
+/// published. Copies prepared before have none of it, and servers that run on such a copy
+/// stay up for months: what a preparation adds to a drawing must never change the digest.
+const GROUND_PRESENTATION: [&str; 4] = ["axes", "rotations", "layerSlots", "terrainBounds"];
 
 /// The parts of the battle a digest's files belong to, as a player is told
 /// which one differs: (key, files, the words).
@@ -67,10 +75,23 @@ fn view(path: &str, value: &Value) -> Value {
     match name {
         "ai.json" | "ai-nav.json" | "ai-mission.json" => without_keys(value, &RECORDS, false),
         "common.json" if path == "/common/common.json" => without_keys(value, &COMMON_PRESENTATION, false),
-        "map.json" => without_keys(value, &WORLD_PRESENTATION, false),
+        "map.json" => without_ground_drawing(&without_keys(value, &WORLD_PRESENTATION, false)),
         "units.json" | "vehicles.json" => without_keys(value, &["textures"], false),
         _ => value.clone(),
     }
+}
+
+/// A world without what its ground meshes hold only to draw.
+fn without_ground_drawing(world: &Value) -> Value {
+    let Value::Object(object) = world else { return world.clone() };
+    let Some(Value::Array(meshes)) = object.get("meshes") else { return world.clone() };
+    let ground = |mesh: &Value| mesh.get("terrain").is_some();
+    let meshes = Value::Array(Rc::new(
+        meshes.iter().map(|m| if ground(m) { without_keys(m, &GROUND_PRESENTATION, false) } else { m.clone() }).collect(),
+    ));
+    Value::Object(Rc::new(bfe_content::value::Object::from_written(
+        object.entries().map(|(key, v)| (Rc::from(key), if key == "meshes" { meshes.clone() } else { v.clone() })).collect(),
+    )))
 }
 
 /// The bytes the play digest hashes for a file (`vehicles`: the battle's vehicle pack).
@@ -207,6 +228,19 @@ mod tests {
         let (_, en) = of(&manifest(&english(), QUERY).unwrap()).unwrap();
         let (_, fr) = of(&manifest(&french(), QUERY).unwrap()).unwrap();
         assert_eq!(en, fr);
+    }
+
+    // A server whose copy was prepared before the ground's texture axes were written admits a
+    // player whose copy was prepared after; the ground's shape and layers still count.
+    #[test]
+    fn a_newer_preparation_of_the_ground_plays_the_same_digest() {
+        let world = |ground: &str| with(english(), "maps/dune/map.json", &format!(r#"{{"name":"dune","meshes":[
+            {{"texture":"wall","start":0,"count":9}},{{"texture":"sand","start":9,"count":6,"terrain":true,{ground}}}],"spawns":[]}}"#));
+        let older = hash(&world(r#""layers":["sand"],"scales":[0.1],"detail":"grit""#), QUERY).unwrap();
+        let newer = r#""layers":["sand"],"scales":[0.1],"axes":[2],"rotations":[0.5],"detail":"grit","layerSlots":[0],"terrainBounds":[0,1]"#;
+        assert_eq!(hash(&world(newer), QUERY).unwrap(), older);
+        let shape = hash(&world(r#""layers":["mud"],"scales":[0.1],"detail":"grit""#), QUERY).unwrap();
+        assert_ne!(shape, older);
     }
 
     // What the battle is simulated from still counts, and the part it belongs to is the one that differs.
