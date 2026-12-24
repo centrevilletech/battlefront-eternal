@@ -87,6 +87,28 @@ their team can board. The vehicle must be within 40 m of a friendly spawn
 with no soldier bot on foot within 15 m of the vehicle. Classic picks a
 post at random. The player's own spawn choice is unchanged.
 
+### Space Assault
+
+The missions give every soldier the same goal: roam and fight. In Classic he
+does just that, and about three in four deploy as pilots, for half as many
+craft. In Enhanced each roster slot has a duty, the same in both teams:
+
+- **Pilots**, half of the team, deploy as a pilot class on their own ship,
+  never at a transport landed in the enemy hangar, and take a starfighter.
+- **Guards**, a quarter, deploy as marines on their own ship and take no
+  craft. They walk between its critical systems, crew its guns and go for any
+  enemy who came aboard.
+- **Boarders**, a quarter, deploy as marines at a transport landed in the enemy
+  hangar, or ride one over. A transport waits for its free seats to fill, up to
+  30 s. Aboard the enemy ship each picks one of the critical systems he can
+  walk to and makes for it. He fights whomever he meets first, which is most of
+  what he does there: in test battles bots, guards included, kept boarders from
+  the systems, and starfighters did the damage. After 12 s in reach without doing
+  it damage, or 60 s in all, he leaves it for 12 s, then picks again.
+
+Space battles without critical systems (Capture the Flag) keep the missions'
+own roles.
+
 ### Objective focus
 
 On the objective run (walking to the post, or the patrol taking a post that

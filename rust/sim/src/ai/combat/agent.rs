@@ -478,7 +478,7 @@ impl CombatAgent {
     /// `constructor(controller, goal)`, after the base's
     /// (which made the helper and, through initAgent, the tracker
     /// `tracker`): the patterns, the fields, and the goal's state.
-    pub fn new<W: World + ?Sized>(w: &W, obj: Obj, controller: Obj, tracker: TargetTracker, goal: Goal) -> CombatAgent {
+    pub fn new<W: World + ?Sized>(w: &mut W, obj: Obj, controller: Obj, tracker: TargetTracker, goal: Goal) -> CombatAgent {
         let mut a = CombatAgent {
             obj,
             controller,
@@ -508,6 +508,11 @@ impl CombatAgent {
                 a.pending = 4.0;
                 let t = resolve(w, goal.ref_a);
                 a.tracker.reset(w, t);
+                // A designated target is where it stands until the scan samples it: the origin the tracker
+                // starts from read as out of range, and the fight ended before its first shot.
+                if let Some(target) = t.filter(|_| w.uses_swbf2()) {
+                    a.tracker.point = super::perception::los_point(w, target);
+                }
             }
             Some(m) if m == 2.0 => {
                 a.pending = 5.0;

@@ -1169,7 +1169,7 @@ fn a_network_capture_says_each_system_as_its_object_lives() {
                         State::Match(state) => said.points = state.points,
                         State::Personal(personal) => said.personal.extend(personal.rows.iter().enumerate()
                             .filter_map(|(slot, points)| Some((usize::from(personal.field) * 32 + slot, (*points)?)))),
-                        State::Timer(_) | State::Objectives(_) | State::Deployments(_) | State::Classes(_) | State::ClassRoom(_) | State::Leaving(_) => {}
+                        State::Timer(_) | State::Objectives(_) | State::Deployments(_) | State::Classes(_) | State::ClassRoom(_) | State::Leaving(_) | State::Ships(_) => {}
                     }
                 }
                 // A person's points also start his tallies (his life's points toward medals).

@@ -676,6 +676,19 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
     }
 }
 
+/// A post of its own ship for a pilot or a guard, when `post` is a transport's; none keeps `post`.
+fn home_post<W: SpawningWorld + ?Sized>(s: &Store, r: Ref<Character>, post: SpawnPost, world: &mut W, random: &mut dyn ContextDraws<W>, list: &Scratch) -> Option<SpawnPost> {
+    let transport = |world: &W, id: SpawnPost| world.space_posts().iter().any(|&(_, p)| id == SpawnPost::Post(p));
+    let boards = |duty| duty == crate::ai::goals::ShipDuty::Board;
+    if !transport(world, post) || world.ship_duty(r).is_none_or(boards) { return None; }
+    let team = ch(s, r).team;
+    let own = |world: &W, i: usize| !transport(world, list.ids[i]) && list.views[i].active && friendly_spawn(&s.spawning, &list.views[i], team);
+    let count = (0..list.ids.len()).filter(|&i| own(world, i)).count();
+    if count == 0 { return None; }
+    let pick = random.int_in(world, 0.0, count as f64 - 1.0) as usize;
+    (0..list.ids.len()).filter(|&i| own(world, i)).nth(pick).map(|i| list.ids[i])
+}
+
 /// Enhanced: where a living, boardable vehicle stands empty within 40 m of a post `team` can spawn at and no
 /// unmounted soldier bot of `team` is within 15 m of it: the one nearest its post, or None.
 fn idle_vehicle_by_spawn(s: &Store, list: &Scratch, team: f64) -> Option<[f64; 3]> {
