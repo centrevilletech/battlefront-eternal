@@ -1510,10 +1510,10 @@ impl ModsManager {
                                     p.problems.insert(0, headline.clone());
                                 }
                                 if !needs.is_empty() {
-                                    p.problems.push(format!(
-                                        "It needs {} first.",
-                                        needs.join(", ")
-                                    ));
+                                    p.problems.push(
+                                        super::text_language::caption("It needs {names} first.")
+                                            .replace("{names}", &needs.join(", ")),
+                                    );
                                 }
                                 p.outcome = Some(Err(text));
                                 p.indeterminate = false;
@@ -2709,10 +2709,12 @@ pub(super) fn shown_reasons(problems: &[String]) -> Vec<String> {
         })
         .collect();
     if problems.len() > shown.len() {
-        shown.push(format!(
-            "And {} more in the log. Send a bug report from the main menu to include them.",
-            problems.len() - FAILURE_REASONS_SHOWN
-        ));
+        shown.push(
+            super::text_language::caption(
+                "And {n} more in the log. Send a bug report from the main menu to include them.",
+            )
+            .replace("{n}", &(problems.len() - FAILURE_REASONS_SHOWN).to_string()),
+        );
     }
     shown
 }
