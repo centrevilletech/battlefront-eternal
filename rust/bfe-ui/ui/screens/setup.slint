@@ -42,7 +42,7 @@ export global SetupModel {
     in-out property <bool> warning: false;
     in-out property <bool> error: false;
     in-out property <string> planet-text: "";
-    in-out property <string> title: "SEARCHING FOR STAR WARS BATTLEFRONT";
+    in-out property <string> title: Theme.localized("SEARCHING FOR STAR WARS BATTLEFRONT");
     in-out property <string> detail: "Looking through your Steam and GOG libraries.";
     in-out property <string> code-text: "";
 
@@ -69,13 +69,13 @@ export global SetupModel {
     in-out property <string> progress-numbers: "";
     in-out property <bool> phases-visible: false;
     in-out property <[SetupPhaseItem]> phases: [
-        { label: "GALAXY", state: 0 },
-        { label: "ARMIES", state: 0 },
+        { label: Theme.localized("GALAXY"), state: 0 },
+        { label: Theme.localized("ARMIES"), state: 0 },
         { label: "INTERFACE", state: 0 },
-        { label: "BATTLEFIELDS", state: 0 },
-        { label: "SOUND", state: 0 },
+        { label: Theme.localized("BATTLEFIELDS"), state: 0 },
+        { label: Theme.localized("SOUND"), state: 0 },
         { label: "TEXTURES", state: 0 },
-        { label: "MOVIES", state: 0 },
+        { label: Theme.localized("MOVIES"), state: 0 },
     ];
 
     // Left-out add-on maps section (#left-out)
@@ -213,7 +213,7 @@ component SetupSoundOption inherits Interaction {
     preferred-height: max(48px, content-layout.preferred-height);
     height: self.preferred-height;
     accessible-role: checkbox;
-    accessible-label: "ENHANCED SOUND";
+    accessible-label: Theme.localized("ENHANCED SOUND");
     accessible-checked: root.checked;
 
     Rectangle {
@@ -254,7 +254,7 @@ component SetupSoundOption inherits Interaction {
             alignment: start;
             spacing: 2px;
             Text {
-                text: "ENHANCED SOUND";
+                text: Theme.localized("ENHANCED SOUND");
                 font-family: Theme.font-family;
                 line-height-factor: 1.5 / Theme.font-natural-line;
                 font-size: 13px;
@@ -428,7 +428,7 @@ export component SetupDisk inherits Rectangle {
     // Tilted LOADING caption across the disk center
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: "LOADING";
+        text: Theme.localized("LOADING");
         font-family: Theme.font-family;
         font-size: 14px * (parent.width / 250px);
         font-weight: 800;
@@ -809,7 +809,7 @@ export component SetupScreen inherits Rectangle {
                                     PageButton {
                                         variant: ButtonVariant.small;
                                         min-btn-width: 0px;
-                                        label: "USE THIS COPY";
+                                        label: Theme.localized("USE THIS COPY");
                                         highlighted: copy.focused;
                                         activated => { SetupModel.copy-picked(copy.index); }
                                     }

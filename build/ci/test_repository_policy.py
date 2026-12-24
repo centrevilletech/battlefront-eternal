@@ -1,7 +1,6 @@
 """Planted violations for the repository policy: each must fail, the clean cases pass."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -95,8 +94,11 @@ class RepositoryPolicyTest(unittest.TestCase):
         self.rejects("src/main.bnk: game, media or archive extension")
 
     def test_symbolic_link_is_never_followed(self):
-        os.symlink("/etc/passwd", self.repo.root / "link.txt")
-        self.repo.git("add", "link.txt")
+        # The policy inspects the staged Git mode. Build that exact entry even
+        # on Windows hosts where creating a filesystem symlink needs a privilege.
+        self.repo.write("link.txt", "src/main.rs")
+        blob = self.repo.git("rev-parse", ":link.txt").decode().strip()
+        self.repo.git("update-index", "--cacheinfo", f"120000,{blob},link.txt")
         self.rejects("link.txt: Git mode 120000")
 
     def test_legacy_list_only_shrinks_and_retires_deleted_files(self):

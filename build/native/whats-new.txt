@@ -5,6 +5,7 @@
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: With Enhanced AI, half of the marines in Space Assault board the enemy ship and fight aboard it. The others guard their own ship, and pilots stay in space.
+New: The menus can now be shown in French or German. Choose the text language in Options.
 New: Online Space Assault now shows both ships and the state of their systems at the top right, as Instant Action does.
 Fixed: Bots in Space Assault crowded into one room beside the enemy hangar and stopped fighting.
 Fixed: Online games of the 2004 Battlefront refused some players with a message that their maps differed.

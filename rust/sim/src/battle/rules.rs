@@ -27,6 +27,7 @@
 //!     }
 //! }
 //!
+//! # std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
 //! let mut world = World::new();
 //! world.register_rule_factory(|family, mode, _params| match (family, mode) {
 //!     (GameFamily::Swbf2, "example") => Ok(Box::new(ScoreLimit)),
@@ -35,6 +36,7 @@
 //! let parameters = ModeParameters { command_limit: 8, score_limit: Some(4), ..Default::default() };
 //! world.request_battle_rules(GameFamily::Swbf2, "example", parameters)?;
 //! # Ok::<(), RuleError>(())
+//! # }).unwrap().join().unwrap().unwrap();
 //! ```
 
 use super::posts;

@@ -148,7 +148,7 @@ export global BattleModel {
     in-out property <float> spawn-y: 0.0;
     in-out property <float> spawn-w: 220.0;
     in-out property <float> spawn-h: 48.0;
-    in-out property <string> spawn-label: "SPAWN [ENTER]";
+    in-out property <string> spawn-label: Theme.localized("SPAWN [ENTER]");
     in-out property <bool> can-spawn: false;
     in-out property <string> class-limit-text;
 
@@ -197,7 +197,7 @@ export global BattleModel {
     in-out property <[BattleStatLineModel]> score-award-lines: [];
 
     in-out property <bool> score-show-left-foot: true;
-    in-out property <string> score-left-foot-label: "BACK";
+    in-out property <string> score-left-foot-label: Theme.localized("BACK");
     in-out property <bool> score-show-mid-foot: true;
     in-out property <bool> score-show-right-foot: false;
 
@@ -344,7 +344,7 @@ export component BattleSpawnScreen inherits Rectangle {
             x: BattleModel.roster-x * 1px - 4 * Theme.vw * (1 - self.k);
             y: BattleModel.roster-y * 1px;
             width: BattleModel.roster-w * 1px;
-            label: "SELECT SOLDIER";
+            label: Theme.localized("SELECT SOLDIER");
         }
 
         // .bfe-spawn-classes clips its windows at the roster column (a hovered one slides 4px into it).
@@ -588,7 +588,7 @@ export component BattleScoreboardScreen inherits Rectangle {
     PageTitle {
         x: (parent.width - self.width) * 0.5;
         y: 5.0 * Theme.vh;
-        title: "STATS";
+        title: Theme.localized("STATS");
     }
 
     property <length> edge: 3.0 * Theme.vw;
@@ -604,19 +604,19 @@ export component BattleScoreboardScreen inherits Rectangle {
         width: root.width - root.edge * 2;
 
         PageTab {
-            label: "TABLE";
+            label: Theme.localized("TABLE");
             selected-tab: BattleModel.score-page == "table";
             activated => { BattleModel.score-select-page("table"); }
         }
 
         PageTab {
-            label: "DETAILS";
+            label: Theme.localized("DETAILS");
             selected-tab: BattleModel.score-page == "details";
             activated => { BattleModel.score-select-page("details"); }
         }
 
         if BattleModel.score-is-end : PageTab {
-            label: "AWARDS";
+            label: Theme.localized("AWARDS");
             selected-tab: BattleModel.score-page == "awards";
             activated => { BattleModel.score-select-page("awards"); }
         }
@@ -704,7 +704,7 @@ export component BattleScoreboardScreen inherits Rectangle {
         x: (root.width - self.width) * 0.5;
         y: 97.0 * Theme.vh - self.height;
         variant: ButtonVariant.small;
-        label: "DETAILS";
+        label: Theme.localized("DETAILS");
         activated => { BattleModel.score-mid-foot-clicked(); }
     }
 
@@ -712,7 +712,7 @@ export component BattleScoreboardScreen inherits Rectangle {
         x: root.width - root.edge - self.width;
         y: 97.0 * Theme.vh - self.height;
         variant: ButtonVariant.small;
-        label: "AWARDS";
+        label: Theme.localized("AWARDS");
         activated => { BattleModel.score-right-foot-clicked(); }
     }
 }
@@ -732,7 +732,7 @@ component PauseMainBody inherits Rectangle {
     heading := PageTitle {
         x: (root.width - self.width) / 2;
         y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
-        title: "GAME PAUSED";
+        title: Theme.localized("GAME PAUSED");
         motion-leaving: root.leaving;
     }
 
@@ -809,7 +809,7 @@ component PausePlayerListBody inherits Rectangle {
     heading := PageTitle {
         x: (root.width - self.width) / 2;
         y: root.pad-top;
-        title: "PLAYER LIST";
+        title: Theme.localized("PLAYER LIST");
         motion-leaving: root.leaving;
     }
 
@@ -864,7 +864,7 @@ component PauseBugReportBody inherits Rectangle {
     heading := PageTitle {
         x: (root.width - self.width) / 2;
         y: root.pad-top;
-        title: "SUBMIT BUG REPORT";
+        title: Theme.localized("SUBMIT BUG REPORT");
         motion-leaving: root.leaving;
     }
 
@@ -883,7 +883,7 @@ component PauseBugReportBody inherits Rectangle {
             width: parent.width;
             height: root.box-height;
             text <=> BattleModel.bug-text;
-            placeholder: "What went wrong, and what were you doing when it happened?";
+            placeholder: Theme.localized("What went wrong, and what were you doing when it happened?");
             disabled: BattleModel.bug-busy || root.leaving;
             edited(text) => { BattleModel.bug-edited(text); }
             touched => { if (!root.leaving) { BattleModel.bug-focused(0); } }
@@ -920,7 +920,7 @@ component PauseBugReportBody inherits Rectangle {
             alignment: center;
             spacing: 18px;
             PageButton {
-                label: "SEND";
+                label: Theme.localized("SEND");
                 variant: ButtonVariant.accept;
                 dialog-font-size: 16px;
                 min-btn-width: 150px;
@@ -930,7 +930,7 @@ component PauseBugReportBody inherits Rectangle {
                 activated => { if (!root.leaving) { BattleModel.bug-send(); } }
             }
             PageButton {
-                label: "CANCEL";
+                label: Theme.localized("CANCEL");
                 variant: ButtonVariant.dialog;
                 dialog-font-size: 16px;
                 min-btn-width: 150px;
@@ -964,7 +964,7 @@ export component BattlePauseScreen inherits Rectangle {
         y: (parent.height - self.height) * 0.5;
         width: parent.width;
         role: TextRole.prompt;
-        text: "CLICK TO RESUME";
+        text: Theme.localized("CLICK TO RESUME");
         opacity: BattleModel.waiting-prompt-opacity;
     }
 
@@ -1028,7 +1028,7 @@ export component BattlePauseScreen inherits Rectangle {
         if !OptionsModel.battle-open && !root.pause-bug-active : PageButton {
             x: (parent.width - Theme.bfe-page-frame) / 2;
             y: parent.height - Theme.footer-bottom - self.height;
-            label: "BACK";
+            label: Theme.localized("BACK");
             variant: ButtonVariant.small;
             motion-role: MotionRole.foot;
             motion-steady: Motion.leaving-panel != "";
@@ -1097,8 +1097,8 @@ export component BattleModalScreen inherits Rectangle {
             x: (parent.width - self.width) * 0.5;
             y: (parent.height - self.height) * 0.5;
             message: BattleModel.pause-confirm-message;
-            accept-label: "YES";
-            cancel-label: "NO";
+            accept-label: Theme.localized("YES");
+            cancel-label: Theme.localized("NO");
             selected-button: BattleModel.pause-confirm-focused-button;
             button-hovered(i) => { if (parent.asking) { BattleModel.pause-confirm-hovered(i); } }
             accepted => { if (parent.asking) { BattleModel.pause-confirm-accepted(); } }
@@ -1304,7 +1304,7 @@ export component BattleScreen inherits Rectangle {
         x: parent.width - Theme.bfe-edge - self.width;
         y: parent.height - root.foot - self.height;
         variant: ButtonVariant.small;
-        label: "Spectate [F6]";
+        label: Theme.localized("Spectate [F6]");
         opacity: BattleModel.spawn-page-opacity;
         activated => {
             if (!BattleModel.spawn-waiting) {

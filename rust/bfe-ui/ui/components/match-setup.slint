@@ -68,7 +68,7 @@ component TickRow inherits Interaction {
         x: root.box-x + root.box + 0.55 * Theme.list-font-size;
         y: 0.58 * root.height;
         height: 0.36 * root.height;
-        text: "NOT YET";
+        text: Theme.localized("NOT YET");
         font-family: Theme.font-family;
         font-size: 0.72 * Theme.list-font-size;
         font-weight: 700;
@@ -167,7 +167,7 @@ component SettingLine inherits Rectangle {
         x: (root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1 + Theme.option-padding - self.preferred-width;
         y: 0px;
         height: root.height;
-        text: "NOT YET";
+        text: Theme.localized("NOT YET");
         font-family: Theme.font-family;
         font-size: 0.8 * Theme.option-font-size;
         font-weight: 700;
@@ -283,14 +283,14 @@ export component MatchSetup inherits Rectangle {
         y: root.btn-h + 1.6 * Theme.vh;
         role: TextRole.note;
         horizontal-alignment: left;
-        text: "SETTINGS:";
+        text: Theme.localized("SETTINGS:");
     }
     for page[i] in root.pages: PageButton {
         x: 0px;
         y: 2 * root.btn-h + 2.6 * Theme.vh + i * (root.btn-h + 1.0 * Theme.vh);
         width: root.left-w;
         variant: ButtonVariant.small;
-        label: page;
+        label: Theme.french-text && (page.to-uppercase() == "CAPTURE DU DRAPEAU" || page.to-uppercase() == "CAPTURE THE FLAG" || page.to-uppercase() == "CTF") ? "DRAPEAU" : page;
         focus-on-hover: false;
         highlighted: root.page-index == i;
         activated => { root.page-chosen(i); }
@@ -314,7 +314,7 @@ export component MatchSetup inherits Rectangle {
     // MAP: the game's maps, a map with nothing playable marked "not yet".
     Rectangle {
         x: 0px; y: 0px; width: root.map-w; height: parent.height;
-        PanelHead { x: 0px; y: 0px; width: parent.width; label: "MAP"; }
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("MAP"); }
         // A click sets the list's own index (and so drops its binding): the model's map, moved by
         // the keyboard too, is put back on the list whenever it changes.
         property <int> shown-map: root.all-maps ? -1 : root.map-index;
@@ -338,7 +338,7 @@ export component MatchSetup inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: root.panels-h + root.gap;
             variant: ButtonVariant.small;
-            label: "SELECT ALL";
+            label: (Theme.localized("SELECT ALL"));
             focus-on-hover: false;
             highlighted: root.all-maps;
             disabled: root.disabled || picker-box.leaving;
@@ -382,7 +382,7 @@ export component MatchSetup inherits Rectangle {
         PanelHead {
             x: 0px; y: Theme.field-height + root.field-gap + parent.mode-h + root.field-gap;
             width: parent.width;
-            label: "ERA";
+            label: Theme.localized("ERA");
         }
         Rectangle {
             x: 0px;
@@ -416,7 +416,7 @@ export component MatchSetup inherits Rectangle {
     // PLAYLIST: the battles in the order they are played, either game's.
     Rectangle {
         x: root.map-w + root.mode-w + 2 * root.gap; y: 0px; width: root.list-w; height: parent.height;
-        PanelHead { x: 0px; y: 0px; width: parent.width; label: "PLAYLIST"; note: root.playlist-note; }
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("PLAYLIST"); note: root.playlist-note; }
         // As the map list: the model's entry stays the list's after a click.
         property <int> shown-entry: root.playlist-index;
         changed shown-entry => { playlist-list.selected-index = self.shown-entry; }
@@ -582,8 +582,8 @@ export component MatchSetup inherits Rectangle {
             overflow: elide;
             text: root.setting-help
                 ? (root.settings[root.hover-setting].wired ? root.settings[root.hover-setting].help
-                    : root.settings[root.hover-setting].help + " Not yet in this version: the battle plays with the game's own value.")
-                : root.page-index >= 0 ? "Point at a setting to read what it does. Greyed settings are not in this version yet."
+                    : root.settings[root.hover-setting].help + (Theme.localized(" Not yet in this version: the battle plays with the game's own value.")))
+                : root.page-index >= 0 ? (Theme.localized("Point at a setting to read what it does. Greyed settings are not in this version yet."))
                 : root.desc-line;
         }
     }

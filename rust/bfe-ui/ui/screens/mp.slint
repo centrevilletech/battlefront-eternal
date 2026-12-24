@@ -74,7 +74,7 @@ export global MpModel {
     in property <[BrowserRowItem]> server-rows: [];
     in property <int> selected-row-index: -1;
     in property <string> count-label: "0 SERVERS  \u{00b7}  0 PLAYERS";
-    in property <string> updated-label: "UPDATED JUST NOW";
+    in property <string> updated-label: Theme.localized("UPDATED JUST NOW");
     in property <bool> has-selected-server: false;
     in property <image> preview-image;
     in property <bool> has-preview-image: false;
@@ -96,7 +96,7 @@ export global MpModel {
     in property <bool> spectate-enabled;
     in property <bool> join-enabled: false;
     // JOIN, or ADD BATTLEFRONT II for a server every battle of which needs a game not prepared.
-    in property <string> join-label: "JOIN";
+    in property <string> join-label: Theme.localized("JOIN");
     in property <int> footer-focus: 0;
 
     // Host Server screen state
@@ -287,10 +287,10 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> head-pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.inner-w - 2 * root.head-pad-x - 6 * root.col-gap);
-    property <length> w-name: root.avail-w * (3.35 / 10.7);
+    property <length> w-name: root.avail-w * ((Theme.french-text ? 2.85 : 3.35) / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
-    property <length> w-mode: root.avail-w * (1.0 / 10.7);
+    property <length> w-mode: root.avail-w * ((Theme.french-text ? 1.5 : 1.0) / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
     property <length> w-loc: root.avail-w * (1.35 / 10.7);
@@ -311,20 +311,23 @@ export component MultiplayerScreen inherits Rectangle {
     heading := PageTitle {
         x: (root.width - self.width) / 2;
         y: root.pad-top;
-        title: "MULTIPLAYER";
+        title: Theme.localized("MULTIPLAYER");
     }
 
     // 4. Main wide browser body (`.bfe-screen-body { gap: 1vh; }`, `.bfe-browser { gap: 1vh; }`)
     property <length> head-gap: 1.2 * Theme.vh;
     property <length> v-gap: 1.0 * Theme.vh;
     property <length> footer-h: Theme.button-small-height;
-    property <length> footer-top: root.height - Theme.footer-bottom - root.footer-h;
-    property <length> body-bottom: root.height - root.pad-bottom;
+    property <bool> wrap-footer: back-button.preferred-width + middle-buttons.preferred-width
+        + join-buttons.preferred-width + 2 * Theme.footer-gap > root.inner-w;
+    property <length> footer-extra: root.wrap-footer ? root.footer-h + root.v-gap : 0px;
+    property <length> footer-top: root.height - Theme.footer-bottom - root.footer-h - root.footer-extra;
+    property <length> body-bottom: root.height - root.pad-bottom - root.footer-extra;
     property <length> bar-y: tabs.y + tabs.height + root.v-gap;
     property <length> bar-pad-x: 0.9 * Theme.vw;
     property <length> bar-pad-y: 0.9 * Theme.vh;
     property <length> ctrl-h: Theme.field-height;
-    property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y;
+    property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
     property <length> filters-y: root.bar-y + root.bar-pad-y;
     property <length> source-x: root.pad-side + root.bar-pad-x;
     // The boxes were sized for a value 10px in; each grows by the room its value gained since,
@@ -340,15 +343,17 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> toggle-full-w: full-toggle.preferred-width;
     property <length> toggle-empty-w: empty-toggle.preferred-width;
     property <length> search-x: root.source-x + root.source-w + root.filter-gap;
-    property <length> search-w: max(
-        110px,
-        root.inner-w - 2 * root.bar-pad-x - root.source-w - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - root.toggle-full-w - root.toggle-empty-w - 6 * root.filter-gap
-    );
+    property <length> search-room: root.inner-w - 2 * root.bar-pad-x - root.source-w
+        - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - 4 * root.filter-gap;
+    property <length> toggle-room: root.toggle-full-w + root.toggle-empty-w + 2 * root.filter-gap;
+    property <bool> wrap-toggles: root.search-room - root.toggle-room < 110px;
+    property <length> search-w: max(1px, root.search-room - (root.wrap-toggles ? 0px : root.toggle-room));
+    property <length> toggles-y: root.filters-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
     property <length> map-x: root.search-x + root.search-w + root.filter-gap;
     property <length> era-x: root.map-x + root.map-w + root.filter-gap;
     property <length> ping-x: root.era-x + root.era-w + root.filter-gap;
     property <length> mods-x: root.ping-x + root.ping-w + root.filter-gap;
-    property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
+    property <length> full-x: root.wrap-toggles ? root.source-x : root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
     // GAME INFO grows by the lines a long server name wraps to and by the rows its chips wrap to,
@@ -394,7 +399,7 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> info-y: root.body-bottom - root.info-h;
     property <length> status-h: 16px;
     property <length> status-y: root.info-y - root.v-gap - root.status-h;
-    property <length> table-h: max(120px, root.status-y - root.v-gap - root.table-y);
+    property <length> table-h: max(0px, root.status-y - root.v-gap - root.table-y);
     property <length> row-h: min(40px, max(28px, 3.7 * Theme.vh));
     property <length> row-pitch: root.row-h + 2px;
 
@@ -421,21 +426,21 @@ export component MultiplayerScreen inherits Rectangle {
         width: root.inner-w;
 
         PageTab {
-            label: "JOIN";
+            label: Theme.localized("JOIN");
             selected-tab: true;
             disabled: MpModel.modal-open || clock.leaving;
         }
 
         PageTab {
-            label: "CREATE";
+            label: Theme.localized("CREATE");
             selected-tab: false;
             disabled: MpModel.modal-open || clock.leaving;
             activated => { MpModel.tab-create(); }
         }
 
         PageTab {
-            label: "LEADERBOARD";
-            badge: "PLANNED";
+            label: Theme.localized("LEADERBOARD");
+            badge: (Theme.localized("PLANNED"));
             selected-tab: false;
             disabled: true;
         }
@@ -457,7 +462,7 @@ export component MultiplayerScreen inherits Rectangle {
         height: root.ctrl-h;
         font-size: Theme.field-font-size;
         text <=> MpModel.search-value;
-        placeholder: "SEARCH SERVERS";
+        placeholder: Theme.localized("SEARCH SERVERS");
         disabled: MpModel.modal-open || clock.leaving;
         edited(val) => { MpModel.search-edited(val); }
         accepted(val) => { MpModel.search-submitted(val); }
@@ -488,10 +493,10 @@ export component MultiplayerScreen inherits Rectangle {
 
     full-toggle := PageToggle {
         x: root.full-x;
-        y: root.filters-y;
+        y: root.toggles-y;
         width: root.toggle-full-w;
         height: root.ctrl-h;
-        label: "HIDE FULL";
+        label: Theme.localized("HIDE FULL");
         checked <=> MpModel.hide-full;
         disabled: MpModel.modal-open || clock.leaving;
         toggled(val) => { MpModel.toggle-hide-full(); }
@@ -499,10 +504,10 @@ export component MultiplayerScreen inherits Rectangle {
 
     empty-toggle := PageToggle {
         x: root.empty-x;
-        y: root.filters-y;
+        y: root.toggles-y;
         width: root.toggle-empty-w;
         height: root.ctrl-h;
-        label: "HIDE EMPTY";
+        label: Theme.localized("HIDE EMPTY");
         checked <=> MpModel.hide-empty;
         disabled: MpModel.modal-open || clock.leaving;
         toggled(val) => { MpModel.toggle-hide-empty(); }
@@ -533,7 +538,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-name;
-                    label: "GAME NAME";
+                    label: Theme.localized("GAME NAME");
                     sorted: MpModel.sort-column == 0;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -542,7 +547,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-players;
-                    label: "PLAYERS";
+                    label: Theme.localized("PLAYERS");
                     sorted: MpModel.sort-column == 1;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -551,7 +556,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-map;
-                    label: "MAP";
+                    label: Theme.localized("MAP");
                     sorted: MpModel.sort-column == 2;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -569,7 +574,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-era;
-                    label: "ERA";
+                    label: Theme.localized("ERA");
                     sorted: MpModel.sort-column == 4;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -587,7 +592,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-loc;
-                    label: "LOCATION";
+                    label: Theme.localized("LOCATION");
                     sorted: MpModel.sort-column == 6;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -661,7 +666,7 @@ export component MultiplayerScreen inherits Rectangle {
                     spacing: 1.2 * Theme.vh;
 
                     Text {
-                        text: "ONLINE PLAY NEEDS YOUR OK FIRST";
+                        text: Theme.localized("ONLINE PLAY NEEDS YOUR OK FIRST");
                         font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
@@ -671,7 +676,7 @@ export component MultiplayerScreen inherits Rectangle {
                     }
 
                     Text {
-                        text: "Read how the online service handles your connection, then accept to see the servers.";
+                        text: Theme.localized("Read how the online service handles your connection, then accept to see the servers.");
                         font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 600;
@@ -683,7 +688,7 @@ export component MultiplayerScreen inherits Rectangle {
                     HorizontalLayout {
                         alignment: center;
                         PageButton {
-                            label: "Review notice";
+                            label: Theme.localized("Review notice");
                             variant: ButtonVariant.small;
                             disabled: MpModel.modal-open;
                             activated => { MpModel.review-notice(); }
@@ -708,7 +713,7 @@ export component MultiplayerScreen inherits Rectangle {
                     HorizontalLayout {
                         alignment: center;
                         PageButton {
-                            label: "Try again";
+                            label: Theme.localized("Try again");
                             variant: ButtonVariant.small;
                             disabled: MpModel.modal-open;
                             activated => { MpModel.refresh(); }
@@ -722,10 +727,10 @@ export component MultiplayerScreen inherits Rectangle {
 
                     Text {
                         text: MpModel.is-filtered
-                            ? "NO SERVERS MATCH THESE FILTERS"
+                            ? (Theme.localized("NO SERVERS MATCH THESE FILTERS"))
                             : MpModel.source-index == 1
-                                ? "NO SERVERS ON YOUR NETWORK"
-                                : "NO SERVERS ONLINE RIGHT NOW";
+                                ? (Theme.localized("NO SERVERS ON YOUR NETWORK"))
+                                : (Theme.localized("NO SERVERS ONLINE RIGHT NOW"));
                         font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
@@ -736,8 +741,8 @@ export component MultiplayerScreen inherits Rectangle {
 
                     Text {
                         text: MpModel.is-filtered
-                            ? "Clear a filter to see more."
-                            : "Host one with CREATE, or reach one by its address with DIRECT CONNECT.";
+                            ? (Theme.localized("Clear a filter to see more."))
+                            : (Theme.localized("Host one with CREATE, or reach one by its address with DIRECT CONNECT."));
                         font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 600;
@@ -794,7 +799,7 @@ export component MultiplayerScreen inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: min(32px, max(24px, 3.3 * Theme.vh));
-            label: "GAME INFO";
+            label: Theme.localized("GAME INFO");
         }
 
         Rectangle {
@@ -805,7 +810,7 @@ export component MultiplayerScreen inherits Rectangle {
 
             if !MpModel.has-selected-server: Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                text: "PICK A SERVER TO SEE ITS GAME INFO";
+                text: Theme.localized("PICK A SERVER TO SEE ITS GAME INFO");
                 font-family: Theme.font-family;
                 font-size: min(17px, max(13px, 1.8 * Theme.vh));
                 font-weight: 800;
@@ -990,13 +995,13 @@ export component MultiplayerScreen inherits Rectangle {
         x: root.pad-side;
         y: root.footer-top;
         width: root.inner-w;
-        height: root.footer-h;
+        height: root.footer-h + root.footer-extra;
 
         // Left: BACK
-        PageButton {
+        back-button := PageButton {
             x: 0px;
-            y: 0px;
-            label: "BACK";
+            y: root.footer-extra;
+            label: Theme.localized("BACK");
             variant: ButtonVariant.small;
             motion-role: MotionRole.foot;
             motion-steady: Motion.steady(clock.made, 0, "BACK");
@@ -1007,14 +1012,17 @@ export component MultiplayerScreen inherits Rectangle {
         }
 
         // Center: REFRESH + DIRECT CONNECT
-        HorizontalLayout {
-            x: (parent.width - self.preferred-width) / 2;
+        middle-buttons := HorizontalLayout {
+            x: root.wrap-footer ? (parent.width - self.preferred-width) / 2
+                : clamp((parent.width - self.preferred-width) / 2, back-button.width + Theme.footer-gap,
+                    join-buttons.x - Theme.footer-gap - self.preferred-width);
+            width: self.preferred-width;
             y: 0px;
-            height: parent.height;
+            height: root.footer-h;
             spacing: Theme.footer-gap;
 
             PageButton {
-                label: "REFRESH";
+                label: Theme.localized("REFRESH");
                 variant: ButtonVariant.small;
                 motion-role: MotionRole.foot;
                 highlighted: MpModel.footer-focus == 2;
@@ -1023,7 +1031,7 @@ export component MultiplayerScreen inherits Rectangle {
             }
 
             PageButton {
-                label: "DIRECT CONNECT";
+                label: Theme.localized("DIRECT CONNECT");
                 variant: ButtonVariant.small;
                 motion-role: MotionRole.foot;
                 highlighted: MpModel.footer-focus == 3;
@@ -1032,23 +1040,27 @@ export component MultiplayerScreen inherits Rectangle {
             }
         }
 
-        if MpModel.spectate-enabled: PageButton {
-            x: join-button.x - self.width - Theme.footer-gap;
-            label: "WATCH";
-            variant: ButtonVariant.small;
-            disabled: MpModel.modal-open;
-            activated => { MpModel.spectate-selected(); }
-        }
-        join-button := PageButton {
-            x: parent.width - self.width;
-            y: 0px;
-            label: MpModel.join-label;
-            variant: ButtonVariant.small;
-            motion-role: MotionRole.foot;
-            motion-steady: Motion.steady(clock.made, 2, MpModel.join-label);
-            highlighted: MpModel.footer-focus == 4;
-            disabled: !MpModel.join-enabled || MpModel.modal-open || clock.leaving;
-            activated => { MpModel.join-selected(); }
+        join-buttons := HorizontalLayout {
+            x: parent.width - self.preferred-width;
+            y: root.footer-extra;
+            width: self.preferred-width;
+            height: root.footer-h;
+            spacing: Theme.footer-gap;
+            if MpModel.spectate-enabled: PageButton {
+                label: Theme.localized("WATCH");
+                variant: ButtonVariant.small;
+                disabled: MpModel.modal-open;
+                activated => { MpModel.spectate-selected(); }
+            }
+            PageButton {
+                label: MpModel.join-label;
+                variant: ButtonVariant.small;
+                motion-role: MotionRole.foot;
+                motion-steady: Motion.steady(clock.made, 2, MpModel.join-label);
+                highlighted: MpModel.footer-focus == 4;
+                disabled: !MpModel.join-enabled || MpModel.modal-open || clock.leaving;
+                activated => { MpModel.join-selected(); }
+            }
         }
     }
 }
@@ -1082,11 +1094,11 @@ export component HostScreen inherits Rectangle {
 
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: "HOST A SERVER";
+        title: Theme.localized("HOST A SERVER");
         layout: ScreenLayout.wide;
-        left-label: "BACK";
+        left-label: Theme.localized("BACK");
         middle-label: "";
-        right-label: "START SERVER";
+        right-label: Theme.localized("START SERVER");
         right-disabled: MpModel.host-busy;
         footer-focus-on-hover: false;
         left-highlighted: MpModel.host-focus == 12;
@@ -1155,7 +1167,7 @@ export component HostScreen inherits Rectangle {
             width: frame.conn-w;
             height: frame.body-height - frame.top-h;
             clip: true;
-            PanelHead { x: 0px; y: 0px; width: parent.width; label: "CONNECTION"; }
+            PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("CONNECTION"); }
             VerticalLayout {
                 x: 0px;
                 y: 2 * Theme.field-height + 2.2 * Theme.vh;
@@ -1215,7 +1227,7 @@ export component HostScreen inherits Rectangle {
                 y: 0px;
                 height: Theme.field-height;
                 vertical-alignment: center;
-                text: "SESSION NAME:";
+                text: Theme.localized("SESSION NAME:");
             }
             name-input := InputField {
                 x: name-label.x + name-label.preferred-width + 0.8 * Theme.vw;
@@ -1232,7 +1244,7 @@ export component HostScreen inherits Rectangle {
                 y: 0px;
                 height: Theme.field-height;
                 vertical-alignment: center;
-                text: "PASSWORD:";
+                text: Theme.localized("PASSWORD:");
             }
             password-input := InputField {
                 x: pass-label.x + pass-label.preferred-width + 0.8 * Theme.vw;
@@ -1240,7 +1252,7 @@ export component HostScreen inherits Rectangle {
                 width: frame.setup-w - self.x;
                 height: Theme.field-height;
                 secret: true;
-                placeholder: "None: anyone may join";
+                placeholder: Theme.localized("None: anyone may join");
                 text <=> MpModel.host-password;
                 disabled: MpModel.host-busy;
                 edited(val) => { MpModel.host-password-edited(val); }
@@ -1314,7 +1326,7 @@ export component DirectConnectModal inherits Rectangle {
         Text {
             x: 32px * root.sx;
             y: 44px;
-            text: "DIRECT CONNECTION";
+            text: Theme.localized("DIRECT CONNECTION");
             font-family: Theme.font-family;
             font-size: 27px;
             font-weight: 800;
@@ -1324,9 +1336,9 @@ export component DirectConnectModal inherits Rectangle {
 
         Text {
             x: 32px * root.sx;
-            y: 116px;
-            height: 44px;
-            text: "Server IPv4 or IPv6 address";
+            y: 83px;
+            height: 29px;
+            text: Theme.localized("Server IPv4 or IPv6 address");
             font-family: Theme.font-family;
             font-size: 18px;
             font-weight: 400;
@@ -1335,9 +1347,9 @@ export component DirectConnectModal inherits Rectangle {
         }
 
         addr-input := InputField {
-            x: 274px * root.sx;
+            x: 32px * root.sx;
             y: 116px;
-            width: 218px * root.sx;
+            width: 460px * root.sx;
             height: 44px;
             placeholder: "192.168.1.10";
             text <=> MpModel.direct-address;
@@ -1390,7 +1402,7 @@ export component DirectConnectModal inherits Rectangle {
 
             PageButton {
                 height: 43px;
-                label: "CONNECT";
+                label: Theme.localized("CONNECT");
                 variant: ButtonVariant.accept;
                 highlighted: MpModel.direct-focus == 2;
                 activated => { MpModel.direct-submit(); }
@@ -1398,14 +1410,14 @@ export component DirectConnectModal inherits Rectangle {
 
             PageButton {
                 height: 43px;
-                label: "WATCH";
+                label: Theme.localized("WATCH");
                 variant: ButtonVariant.dialog;
                 activated => { MpModel.direct-spectate(); }
             }
 
             PageButton {
                 height: 43px;
-                label: "CANCEL";
+                label: Theme.localized("CANCEL");
                 variant: ButtonVariant.dialog;
                 accept-sound: MenuSound.back;
                 highlighted: MpModel.direct-focus == 3;
@@ -1466,7 +1478,7 @@ export component PasswordModal inherits Rectangle {
         Text {
             x: 32px * root.sx;
             y: 36px;
-            text: "PASSWORD";
+            text: Theme.localized("PASSWORD");
             font-family: Theme.font-family;
             font-size: 27px;
             font-weight: 800;
@@ -1502,7 +1514,7 @@ export component PasswordModal inherits Rectangle {
             width: root.card-w - 64px * root.sx;
             height: 44px;
             secret: true;
-            placeholder: "Password";
+            placeholder: Theme.localized("Password");
             text <=> MpModel.password-draft;
             edited(val) => { MpModel.password-edited(val); }
             accepted(val) => { MpModel.password-submit(); }
@@ -1530,14 +1542,14 @@ export component PasswordModal inherits Rectangle {
 
             PageButton {
                 height: 43px;
-                label: "JOIN";
+                label: Theme.localized("JOIN");
                 variant: ButtonVariant.accept;
                 activated => { MpModel.password-submit(); }
             }
 
             PageButton {
                 height: 43px;
-                label: "CANCEL";
+                label: Theme.localized("CANCEL");
                 variant: ButtonVariant.dialog;
                 accept-sound: MenuSound.back;
                 activated => { MpModel.password-cancel(); }
@@ -1568,15 +1580,15 @@ export component OnlineNoticeModal inherits Rectangle {
         pad-y: 20px;
         footer-gap: 18px;
         button-spacing: 12px;
-        eyebrow: "ONLINE PRIVACY";
+        eyebrow: (Theme.localized("ONLINE PRIVACY"));
         eyebrow-color: Theme.notice-eyebrow;
-        title: "BEFORE YOU PLAY ONLINE";
+        title: Theme.localized("BEFORE YOU PLAY ONLINE");
         paragraphs: MpModel.notice-paragraphs;
         status-text: MpModel.notice-status-text;
         status-error: MpModel.notice-status-error;
 
         PageButton {
-            label: "NOT NOW";
+            label: Theme.localized("NOT NOW");
             variant: ButtonVariant.dialog;
             dialog-font-size: 16px;
             focus-ring-color: Theme.notice-focus-ring;
@@ -1589,7 +1601,7 @@ export component OnlineNoticeModal inherits Rectangle {
         }
 
         PageButton {
-            label: "ACCEPT AND CONTINUE";
+            label: Theme.localized("ACCEPT AND CONTINUE");
             variant: ButtonVariant.accept;
             dialog-font-size: 16px;
             focus-ring-color: Theme.notice-focus-ring;

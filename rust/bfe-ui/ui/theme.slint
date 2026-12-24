@@ -16,6 +16,8 @@ export enum MenuSound { select, accept, back, exit, error }
 export enum ControlState { idle, hover, pressed, focused, disabled }
 
 export global Theme {
+    in-out property <bool> german-text: false;
+    in-out property <bool> french-text: false;
     in-out property <string> menu-theme: "eternal";
     // A key moved the selection and the pointer has not moved since: only the selected row is lit.
     in-out property <bool> keyboard-nav: false;
@@ -33,7 +35,11 @@ export global Theme {
     out property <length> vh: self.viewport-height / 100;
     // The host binds existing menu audio and Unicode label casing once.
     callback sound-requested(MenuSound);
+    pure callback localized-label(string) -> string;
     pure callback format-label(string, bool) -> string;
+    public pure function localized(text: string) -> string {
+        return (Theme.french-text || Theme.german-text) && Theme.localized-label(text) != "" ? Theme.localized-label(text) : text;
+    }
 
     out property <brush> bfe-backdrop: self.bf1 ? @radial-gradient(circle, #0c2858 0%, #061531 48%, #01040c 100%) : self.bf2 ? @radial-gradient(circle, #1d3f73 0%, #10284f 50%, #050c1a 100%) : #030406;
     out property <MovieFilter> bfe-movie-filter: self.bf1 ? { saturation: 0.9, contrast: 1.05, brightness: 0.95 } : self.bf2 ? { saturation: 0.85, contrast: 1.08, brightness: 0.9 } : { saturation: 1.05, contrast: 1.06, brightness: 0.92 };

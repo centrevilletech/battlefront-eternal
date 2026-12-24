@@ -1,5 +1,6 @@
 //! Slint model synchronization and action routing for page-look battle screens:
 //! spawn screen, scoreboard, and pause menu.
+use super::text_language::caption;
 
 use super::{
     battle::BattleController,
@@ -465,9 +466,9 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         };
         let tickets = count.to_string();
         let (badge_mode, badge_text) = if own {
-            ("own", "YOUR TEAM")
+            ("own", if bfe_render::hud_model2::catalog::french_text() { "VOTRE CAMP" } else { "YOUR TEAM" })
         } else if can_switch {
-            ("switch", "SWITCH TEAM")
+            ("switch", if bfe_render::hud_model2::catalog::french_text() { "CHANGER DE CAMP" } else { "SWITCH TEAM" })
         } else {
             ("auto", "TEAMS: AUTO ASSIGN")
         };
@@ -563,7 +564,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             let r = layout.class_rect(i, picked);
             let mut w_slots: [SharedString; 6] = Default::default();
             for (wi, w_name) in entry.weapons.iter().take(6).enumerate() {
-                w_slots[wi] = w_name.to_uppercase().into();
+                w_slots[wi] = caption(&w_name.to_uppercase()).into();
             }
             let icons = battle.deployment_icons(&entry.class_name);
             let icon = |slot: usize| icons.get(slot).cloned().unwrap_or_default();
@@ -624,7 +625,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         bm.set_selected_vehicles(vehicles.into());
     } else {
         bm.set_selected_post_name(SharedString::default());
-        bm.set_selected_vehicles("NONE".into());
+        bm.set_selected_vehicles(caption("NONE").into());
     }
 
     // A 2005 mission may place the player without a post, close the picked
@@ -639,7 +640,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_spawn_y(layout.spawn[1] as f32);
     bm.set_spawn_w((layout.spawn[2] - layout.spawn[0]) as f32);
     bm.set_spawn_h((layout.spawn[3] - layout.spawn[1]) as f32);
-    bm.set_spawn_label("SPAWN".into());
+    bm.set_spawn_label(caption("SPAWN").into());
     bm.set_can_spawn(can_spawn);
     // A refused change of unit, else a SPAWN the battle has not answered, else the class's own limit.
     let class_note = battle
@@ -659,7 +660,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             f.objectives
                 .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| SharedString::from(s.to_uppercase()))
+                .map(|s| SharedString::from(caption(&s.to_uppercase())))
                 .collect()
         })
         .unwrap_or_default();
@@ -1002,7 +1003,7 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
             ..
         }) => {
             bm.set_pause_subscreen("confirm".into());
-            bm.set_pause_confirm_message(message.as_str().into());
+            bm.set_pause_confirm_message(caption(message.as_str()).into());
             bm.set_pause_confirm_focused_button(*focused_button as i32);
         }
     }

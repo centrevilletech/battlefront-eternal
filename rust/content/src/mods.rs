@@ -4087,9 +4087,8 @@ mod tests {
         let mut listed: Vec<&String> = ktx2["files"].as_object().unwrap().keys().collect();
         listed.sort();
         assert_eq!(listed, ["small.png", "stock.png"], "only the mod's own picture loses its compressed twin");
-        let looks = mods_dir.join("hybrid/prepared/14-looks-").to_string_lossy().to_string();
         let held: Vec<_> = fs::read_dir(mods_dir.join("hybrid/prepared")).unwrap().flatten()
-            .filter(|e| e.path().to_string_lossy().starts_with(&looks)).collect();
+            .filter(|e| e.file_name().to_string_lossy().starts_with("14-looks-")).collect();
         assert_eq!(held.len(), 1);
         assert!(!crate::layout::family_dir(&held[0].path(), GameFamily::Swbf2).join("audio/qq1/bank.json").exists(), "the library's sound is not its");
         assert!(!battle.join(crate::mods_overlay::COMPOSED_OPTIONS_FILE).exists(), "no options of its");
