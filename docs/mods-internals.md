@@ -286,12 +286,17 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
 (`BFE_CONTENT_DIR`) and the prepared library (`BFE_BASE_CONTENT`), and:
 
 1. runs each add-on's `addme` script as the game's shell does (the script
-   recorder's `addon` command) and keeps the missions it lists for Instant
-   Action or multiplayer that its own `mission.lvl` holds and that it declares
-   with `AddDownloadableContent`. The map, era and mode names come from the
-   game's mission list and the add-on's own text, as the game shows them;
-2. leaves out, with the reason, a mission whose map has the name of one of the
-   game's own maps, and one its `mission.lvl` does not hold;
+   recorder's `addon` command), with the mission lists of the shell in play:
+   the game's own `shell.lvl`, or the mod's replacement. It keeps the missions
+   of the entries the script adds or changes that the add-on's own
+   `mission.lvl` holds and that it declares with `AddDownloadableContent`. So an
+   add-on that brings a map lists its battles, and one that adds eras or modes
+   to the game's maps lists just those, on the game's maps. The map, era and
+   mode names come from the game's mission list and the add-on's own text, as
+   the game shows them;
+2. leaves a mission the game itself lists and holds to the game when the
+   add-on only changes its map's entry, and leaves out, with the reason, one
+   its `mission.lvl` does not hold;
 3. records each mission's setup from the add-on's `mission.lvl` (add-ons carry
    their own copies of the shared mode scripts) and runs the game's own map,
    effects and army steps for them. A mission's `dc:` files are the add-on's;

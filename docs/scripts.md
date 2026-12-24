@@ -772,7 +772,7 @@ reclaimed memory.
 bfe-script-tool list <archive.lvl>
 bfe-script-tool manifest [--global NAME=VALUE]... [--answer NAME=VALUE]... <mission.lvl> <script>
 bfe-script-tool globals <archive.lvl> <script> <NAME>...
-bfe-script-tool addon <addme.script>
+bfe-script-tool addon [--shell SHELL.LVL] [--earlier ADDME]... [--scripts ARCHIVE]... [--present-files FILE] <addme.script>
 ```
 
 - `list` prints every `scr_` script name in `<archive.lvl>`, one per line, in
@@ -788,13 +788,26 @@ bfe-script-tool addon <addme.script>
   (`ProfileAnswer::Global` and `ProfileAnswer::Call`).
 - `globals` runs only the script's top-level chunk and prints the named globals
   it set, as one JSON object in the manifest's value encoding.
-- `addon` runs an add-on's `addme` script the way the game's shell does, with
-  the shell's two mission lists (`sp_missionselect_listbox_contents` and
-  `mp_missionselect_listbox_contents`) set to empty tables first
-  (`ProfileAnswer::Table`), and prints `{"calls": <manifest>, "lists": <the
-  lists it filled>}`: the missions it declares (`AddDownloadableContent`) and
-  the entries it adds to Instant Action and multiplayer. A mod's preparation
-  reads its missions this way (docs/mods-internals.md).
+- `addon` runs an add-on's `addme` script the way the game's shell does
+  (`record_addon`): the `missionlist` script of `--shell` declares the mission
+  lists (`sp_missionselect_listbox_contents` and
+  `mp_missionselect_listbox_contents`), modes (`gMapModes`) and eras
+  (`gMapEras`) first, so a script that looks for a map of the game's in them
+  and adds eras or modes to its entry finds it. Without `--shell` they are
+  empty tables. A shell that ships `ifs_era_handler` runs it before, and a list
+  it keeps as `custom_<name>` until its menu opens is used under its public
+  name. `AddNewGameModes(list, pattern, flags)`, which a patched shell gives
+  add-ons, puts the flags in every entry of the list with that `mapluafile`; an
+  add-on's own function of the name takes its place. Each `--earlier` script
+  runs before it in the same state, as the game runs its add-ons. `ScriptCB_DoFile` finds a
+  script in the add-on's archive, the shell, then each `--scripts` archive, and
+  one nobody holds is passed over. It prints `{"calls": <manifest>, "before":
+  <the lists it found>, "lists": <the lists as the add-on left them>, "error":
+  <what stopped it, or null>}`. The manifest holds the add-on's calls only
+  (`AddDownloadableContent` declares its missions). An error stops the script
+  and what it did before stands, as in the game; an exceeded limit fails the
+  command. A mod's preparation reads its missions this way
+  (docs/mods-internals.md).
 
 The `"pc-fresh"` profile answers `OpenAudioStream(...) -> 1, 2, ...` (the public
 API documentation describes it returning a handle that later calls use) and

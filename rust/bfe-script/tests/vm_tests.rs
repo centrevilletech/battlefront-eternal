@@ -880,20 +880,23 @@ fn recorded_globals_are_what_the_chunk_alone_leaves() {
     assert!(bfe_script::record_globals(&archive, "absent", &names, RecorderOptions::default()).is_err());
 }
 
+const ADDON_LISTS: [&str; 2] = ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents"];
+
+fn lists_json(values: &[(String, RecordedValue)]) -> serde_json::Value {
+    serde_json::from_str(&bfe_script::globals_to_json_bounded(values, 1 << 16).unwrap()).unwrap()
+}
+
 #[test]
 fn an_addon_script_fills_lists_that_exist_before_it_runs() {
     let addme = fixture_bytes("30_addon_lists.luac");
     let lvl = build_synthetic_lvl(&[("addme", &addme)]);
     let archive = ScriptArchive::parse(&lvl).unwrap();
-    let lists = ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents"];
     // Run alone, without the lists, the script stops.
     assert!(record_manifest(&archive, "addme").is_err());
-    let options = || RecorderOptions {
-        answers: lists.iter().map(|name| ProfileAnswer::Table { name: name.to_string() }).collect(),
-        ..RecorderOptions::default()
-    };
-    let manifest = record_manifest_with_config(&archive, "addme", options()).unwrap();
-    let call = manifest.calls.iter().find(|c| c.name == "AddDownloadableContent").unwrap();
+    let record =
+        bfe_script::record_addon(&archive, "addme", None, &[], &[], &ADDON_LISTS, RecorderOptions::default()).unwrap();
+    assert_eq!(record.error, None);
+    let call = record.manifest.calls.iter().find(|c| c.name == "AddDownloadableContent").unwrap();
     assert_eq!(
         call.args,
         vec![
@@ -902,14 +905,49 @@ fn an_addon_script_fills_lists_that_exist_before_it_runs() {
             RecordedValue::Number(4.0),
         ]
     );
-    let names: Vec<String> = lists.iter().map(|s| s.to_string()).collect();
-    let values = bfe_script::record_globals(&archive, "addme", &names, options()).unwrap();
-    let json = bfe_script::globals_to_json_bounded(&values, 1 << 16).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    for name in lists {
-        assert_eq!(parsed[name][0]["mapluafile"], "QQX%s_%s", "{json}");
-        assert_eq!(parsed[name][0]["mode_con_c"], 1.0);
+    let after = lists_json(&record.after);
+    for name in ADDON_LISTS {
+        assert_eq!(after[name][0]["mapluafile"], "QQX%s_%s", "{after}");
+        assert_eq!(after[name][0]["mode_con_c"], 1.0);
     }
+}
+
+#[test]
+fn an_addon_script_extends_the_maps_the_shell_lists() {
+    let (addme, missionlist) = (fixture_bytes("31_addon_extends.luac"), fixture_bytes("31_addon_shell.luac"));
+    let addon_lvl = build_synthetic_lvl(&[("addme", &addme)]);
+    let shell_lvl = build_synthetic_lvl(&[("missionlist", &missionlist)]);
+    let addon = ScriptArchive::parse(&addon_lvl).unwrap();
+    let shell = ScriptArchive::parse(&shell_lvl).unwrap();
+    let options = RecorderOptions {
+        present_files: Some(["../../addon/qqx/data/_lvl_pc/mission.lvl".to_string()].into()),
+        ..RecorderOptions::default()
+    };
+    let run = |earlier: &[&ScriptArchive<'_>]| {
+        bfe_script::record_addon(&addon, "addme", Some(&shell), earlier, &[], &ADDON_LISTS, options.clone()).unwrap()
+    };
+    let record = run(&[]);
+    assert_eq!(record, run(&[]));
+    let (before, after) = (lists_json(&record.before), lists_json(&record.after));
+    let [single, multi] = ADDON_LISTS;
+    // The shell's own entries keep what they had. The loop and the helper each reach one of them.
+    assert!(before[single][0]["era_x"].is_null());
+    for (at, era) in [(0, "x"), (1, "y")] {
+        assert_eq!(after[single][at]["era_c"], 1.0, "{after}");
+        assert_eq!(after[single][at][format!("era_{era}")], 1.0, "{after}");
+        assert_eq!(after[single][at][format!("mode_con_{era}")], 1.0, "{after}");
+    }
+    assert_eq!(after[single][0]["change"]["era_x"]["name"], "An invented legion");
+    assert_eq!(after[multi][0]["era_x"], 1.0);
+    assert_eq!(after[multi][1], before[multi][1]);
+    // What it did before the error stands. The shell's calls are not the add-on's.
+    assert!(record.error.is_some());
+    let declared: Vec<_> = record.manifest.calls.iter().filter(|c| c.name == "AddDownloadableContent").collect();
+    assert_eq!(declared.len(), 2, "{:?}", record.manifest.calls);
+    assert!(!record.manifest.calls.iter().any(|c| c.name == "ScriptCB_ShellOnly"));
+    assert!(record.manifest.unresolved_queries.iter().any(|q| q.name == "ScriptCB_DoFile"));
+    // An add-on after it finds the lists as it left them.
+    assert_eq!(lists_json(&run(&[&addon]).before), after);
 }
 
 #[test]

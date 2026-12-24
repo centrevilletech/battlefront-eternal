@@ -24,6 +24,7 @@ pub use archive::{ArchiveLimits, ArchiveScript, ScriptArchive};
 pub use chunk::{load_chunk, load_chunk_with_limits, ChunkLimits, Constant, Proto};
 pub use error::{ArchiveError, LoadError, ScriptError};
 pub use recorder::{
+    record_addon, AddonRecord,
     archive_host_functions, globals_to_json_bounded, record_globals, record_manifest,
     record_manifest_with_config, record_manifest_with_limits,
     record_manifest_with_options, scan_archive, ArchiveScan, ImportProfile, Manifest,

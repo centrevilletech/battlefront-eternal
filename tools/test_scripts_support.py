@@ -117,6 +117,55 @@ class ExtendedMissionListTests(unittest.TestCase):
         self.assertIn("1", era_letters)
 
 
+class AddonMissionTests(unittest.TestCase):
+    """The missions of an add-on whose addme script extends the game's own list (zero_mod2.addon_missions)."""
+
+    STOCK = {"mapluafile": "cor1%s_%s", "era_c": 1, "mode_con_c": 1}
+
+    def missions(self, listing, held, game_scripts=("cor1c_con",)):
+        base = {"gMapModes": [{"key": "mode_con", "subst": "con"}, {"key": "mode_ctf", "subst": "ctf"}],
+                "gMapEras": [{"key": "era_c", "subst": "c"}]}
+        lists = zero_mod2.ADDON_LISTS
+        listing = {"calls": {"calls": listing.get("calls", [])}, "error": listing.get("error"),
+                   "before": {name: [self.STOCK, {**self.STOCK, "mapluafile": "dag1%s_%s"}] for name in lists},
+                   "lists": {name: listing["after"] for name in lists}}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder, "Data", "_LVL_PC")
+            root.mkdir(parents=True)
+            (root / "mission.lvl").write_bytes(b"missions")
+            add_on = zero_addon.AddOn("qqx", Path(folder), root, Path(folder, "addme.script"))
+            with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
+                    mock.patch("zero_scripts2.script_index", return_value={name: b"" for name in held}):
+                return zero_mod2.addon_missions(add_on, base, set(game_scripts))
+
+    def test_a_changed_entry_offers_only_what_the_add_on_put_in_it(self):
+        after = [{**self.STOCK, "era_x": 1, "mode_con_x": 1, "mode_ctf_c": 1,
+                  "change": {"era_x": {"name": "An invented legion"}}},
+                 {**self.STOCK, "mapluafile": "dag1%s_%s"}]
+        rows, problems = self.missions({"after": after}, ["cor1c_con", "cor1c_ctf", "cor1x_con", "dag1c_con"])
+        self.assertEqual([(r["script"], r["map"]) for r in rows], [("cor1c_ctf", "cor1"), ("cor1x_con", "cor1")])
+        self.assertEqual(rows[1]["eraName"], "An invented legion")
+        self.assertEqual(problems, [])
+
+    def test_an_added_entry_keeps_its_missions_and_a_missing_one_is_named(self):
+        # An entry of its own for a stock map, whose first mission takes the name of one of the game's.
+        after = [self.STOCK, {**self.STOCK, "mapluafile": "dag1%s_%s"}, {**self.STOCK, "era_x": 1, "mode_con_x": 1}]
+        listing = {"after": after, "error": "stopped"}
+        rows, problems = self.missions(listing, ["cor1c_con"])
+        self.assertEqual([r["script"] for r in rows], ["cor1c_con"])
+        self.assertEqual(len(problems), 2)
+        self.assertIn("stopped early", problems[0])
+        self.assertIn("cor1x_con", problems[1])
+        # Named in the list alone, it stays the game's.
+        self.assertEqual(self.missions({"after": after}, ["cor1x_con"])[0][0]["script"], "cor1x_con")
+
+    def test_only_declared_missions_are_offered(self):
+        after = [{**self.STOCK, "mode_con_x": 1, "mode_ctf_x": 1, "era_x": 1}, {**self.STOCK, "mapluafile": "dag1%s_%s"}]
+        calls = [{"name": "AddDownloadableContent", "args": ["COR", "COR1x_con", 4]}]
+        rows, _ = self.missions({"after": after, "calls": calls}, ["cor1x_con", "cor1x_ctf"])
+        self.assertEqual([r["script"] for r in rows], ["cor1x_con"])
+
+
 class AddonPathAndManifestTests(unittest.TestCase):
     def test_normalize_addon_path_and_mission_assets_with_renamed_world_and_relative_paths(self):
         norm, addon = zero_addon.normalize_addon_path(r"..\..\addon\QQ2\data\_lvl_pc\SIDE\tur.lvl")

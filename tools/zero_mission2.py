@@ -212,7 +212,7 @@ def with_extended_tables(tables):
             have_mode_keys.add(extra["key"])
     eras = _table_rows(tables.get("gMapEras"))
     have_era_letters = {e.get("subst", "").lower() for e in eras if isinstance(e.get("subst"), str)}
-    for ch in "abcdefghijklmnopqrstuvwxyz12":
+    for ch in "abcdefghijklmnopqrstuvwxyz1234567890":
         if ch not in have_era_letters:
             eras.append({"key": f"era_{ch}", "subst": ch, "showstr": f"common.era.{era_code(ch)}"})
             have_era_letters.add(ch)
