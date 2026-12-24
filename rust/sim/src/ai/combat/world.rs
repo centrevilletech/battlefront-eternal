@@ -621,6 +621,8 @@ pub trait World: Draws {
     /// Whether `unit` picks no building as a target by himself (Enhanced Space Assault on foot): the ships' own
     /// guns stand in sight of every hangar, and he has a few rockets for the system he was sent to.
     fn passes_over_buildings(&self, _unit: Obj) -> bool { false }
+    /// The target the bot was ordered to attack, which it never passes over.
+    fn ordered_target(&self, _controller: Obj) -> Option<Obj> { None }
     fn saber_walk_clear(&mut self, unit: Obj, to: &Vector3) -> Option<bool> { self.nav_direct_clear(unit, to) }
     /// Whether this battle runs the 2005 game's AI firing and selection rules.
     fn uses_swbf2(&self) -> bool { false }

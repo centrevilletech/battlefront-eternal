@@ -2725,6 +2725,7 @@ impl SpaceBattlefield {
                                 }
                                 let lead = lead_target_point(t_pos, target_pos, target_vel, lead_speed)?;
                                 let ceiling = aim::offset_ceiling(&mut self.rng);
+                                let radius = if enhanced && !is_human { radius * aim::ENHANCED_BOARDER_SHARE } else { radius };
                                 Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, radius,
                                     is_human, false, ceiling, bubble))
                             }).or_else(|| lead_target_point(t_pos, target_pos, target_vel, lead_speed));
@@ -3547,7 +3548,7 @@ fn refresh_transport_posts(world: &mut World, space: &SpaceBattlefield) {
         ai.yaw = yaw;
         ai.class_spawn_world.clear();
         for point in 0..transport_point_count(profile) {
-            if let Some(at) = craft.mobile_spawn_point(profile, point as u32) {
+            if let Some(at) = craft.mobile_spawn_on_deck(profile, point as u32, &mut world.collision, space.collision_world) {
                 ai.class_spawn_world.push(at);
             }
         }
