@@ -5262,8 +5262,14 @@ mod tests {
         assert!((p5[3] - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
         // A point under the deck is drawn back onto it.
         ship.position[1] = 2.0;
+        let corners: [f32; 12] = [-50.0, 0.0, 850.0, 50.0, 0.0, 850.0, 50.0, 0.0, 950.0, -50.0, 0.0, 950.0];
+        let faces = [0, 2, 1, 0, 3, 2];
+        let bvh = build_bvh(Positions::F32(&corners), &faces);
+        let points = coll.positions(&corners);
+        let tree = coll.tree(points, &faces, &bvh);
+        let hangar = coll.world_new(tree, -1, -1) as usize;
         let under = ship.mobile_spawn_point(&transport, 1).unwrap();
-        let deck = ship.mobile_spawn_on_deck(&transport, 1, &mut coll, world_id).unwrap();
+        let deck = ship.mobile_spawn_on_deck(&transport, 1, &mut coll, hangar).unwrap();
         assert!(under[1] < -0.5 && deck[1].abs() < 1e-6 && deck[0] < under[0] && deck[3] == under[3], "{under:?} {deck:?}");
 
         ship.state = SpaceFlightState::Flying;
