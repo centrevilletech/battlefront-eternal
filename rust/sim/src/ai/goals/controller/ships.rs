@@ -28,7 +28,7 @@ const POST_RING: f64 = 4.0;
 
 /// What a soldier of an Enhanced Space Assault is there for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShipDuty { Fly, Guard, Board }
+pub enum ShipDuty { Fly, Guard, Board }
 
 /// The duty of a roster slot: of every eight, four fly, two guard their own ship and two board the enemy's.
 /// Slots go in pairs, so both teams have every duty whichever way the roster lists the teams.
@@ -117,11 +117,13 @@ impl Ships {
     }
 
     /// The systems of the team `owner` that stand and that a soldier at `position` can walk to.
-    fn within<'a, C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+    fn within<'a, C, M, S>(
         &'a self, world: &'a World<'_, '_, C, M, S>, position: Vec3, owner: i32,
     ) -> impl Iterator<Item = usize> + Clone + 'a
     where
-        C: 'a, M: 'a, S: 'a,
+        C: Changes + ?Sized + 'a,
+        M: Mounted + 'a,
+        S: Services<C, M> + 'a,
     {
         let graph = world.rows.state.navigation.nav.swbf2.as_ref().and_then(|s| s.graph.as_ref());
         let start = graph.and_then(|g| nearest_soldier_hub(g, position));
@@ -142,9 +144,9 @@ fn ship_at<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(world: &World<'_,
     Some((exit.team, Vec3::new(exit.inside[0], exit.inside[1], exit.inside[2])))
 }
 
-fn nth_of(items: impl Iterator<Item = usize> + Clone, draw: u32) -> Option<usize> {
+fn nth_of(mut items: impl Iterator<Item = usize> + Clone, draw: u32) -> Option<usize> {
     let count = items.clone().count();
-    items.skip(if count == 0 { 0 } else { draw as usize % count }).next()
+    items.nth(draw as usize % count.max(1))
 }
 
 impl super::GoalController {
@@ -235,7 +237,7 @@ impl super::GoalController {
         let bot = &mut self.bots[character];
         bot.picks = bot.picks.wrapping_add(1);
         let picks = bot.picks;
-        if picks % 2 == 0 { return None; }
+        if picks.is_multiple_of(2) { return None; }
         if ship_duty(character as u32) == ShipDuty::Board { return Some(hangar); }
         let own = nth_of(self.ships.within(world, position, ship), life_draw(character, view.generation, 0x6b00 + picks))?;
         let at = self.ships.systems[own].subject?.position;

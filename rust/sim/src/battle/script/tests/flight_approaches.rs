@@ -808,7 +808,7 @@ fn foot(on: [&str; 3], enhanced: bool, seed: u32, ticks: u32) -> Vec<String> {
             if now < before {
                 let craft = space.impacts.iter().any(|i| matches!(i.target, SpaceImpactTarget::Building { index } if index == a.building_index)
                     && matches!(i.emitter, Some(EmittingBody::Fighter { .. } | EmittingBody::Building { .. })));
-                worn[(facts.team as i32).clamp(0, 2) as usize][usize::from(!craft)] += before - now;
+                worn[facts.team.clamp(0, 2) as usize][usize::from(!craft)] += before - now;
             }
         }
         for event in space.events() {

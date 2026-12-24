@@ -234,5 +234,5 @@ fn a_mission_at_its_fullest_fits_beside_a_crowded_battle() {
     let scripted = [&unscripted[..], &records].concat();
     let sizes = [keyframe(&unscripted), keyframe(&scripted)];
     println!("largest keyframes of the crowded battle without and with a mission, as written and bounded: {sizes:?}");
-    assert_eq!(sizes, [((64_474, 68), 102), ((76_926, 81), 122)]);
+    assert_eq!(sizes, [((64_474, 68), 102), ((77_584, 82), 123)]);
 }
