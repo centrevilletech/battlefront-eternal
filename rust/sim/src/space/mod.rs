@@ -343,7 +343,7 @@ pub struct SpaceBattlefield {
     body_to_building: Vec<i32>,
     body_to_fighter: Vec<i32>,
     pub(crate) lock_candidates: Vec<LockCandidate>,
-    repair_classes: Vec<crate::store::StrId>,
+    pub(crate) repair_classes: Vec<crate::store::StrId>,
     soldier_cache: Vec<SpaceSoldierTarget>,
     /// A live on-foot target exceeded the reserved unit registry this tick.
     pub soldier_targets_truncated: bool,
@@ -384,7 +384,7 @@ fn read_matrix(desc: &Value) -> [f64; 16] {
 }
 
 #[inline]
-fn building_core(world: &World, building_index: usize) -> Option<BuildingCoreFacts> {
+pub(crate) fn building_core(world: &World, building_index: usize) -> Option<BuildingCoreFacts> {
     f3_props::building_core_in(world, building_index).map(BuildingCoreFacts::from)
 }
 

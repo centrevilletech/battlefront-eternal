@@ -22,6 +22,7 @@
 //! and every distance and cadence below are this engine's choices.
 
 mod seekers;
+pub(crate) mod ships;
 mod soldiers;
 pub use soldiers::SoldierInputs;
 
@@ -245,8 +246,10 @@ struct Bot {
     /// A flag defense this life defends the flag itself, wherever it goes; else its home (see
     /// [`GoalController::defend_flag`]).
     defends_flag: bool,
-    /// The points a flag defense has picked this life.
+    /// The points a flag defense, or a soldier aboard his ship, has picked this life.
     picks: u32,
+    /// Enhanced Space Assault: his attack on the enemy ship's systems.
+    raid: ships::Raid,
 }
 
 impl Default for Bot {
@@ -279,6 +282,7 @@ impl Default for Bot {
             quiet_since: 0.0,
             defends_flag: false,
             picks: 0,
+            raid: ships::Raid::default(),
         }
     }
 }
@@ -338,6 +342,8 @@ pub struct GoalController {
     buildings: [Option<(u32, u32, Option<usize>)>; GOAL_SLOTS],
     subject_at: f64,
     seekers: seekers::Seekers,
+    /// Enhanced Space Assault: the capital ships' critical systems.
+    ships: ships::Ships,
     regions: GoalRegions,
     bots: Vec<Bot>,
     route_budget: RouteBudget,
@@ -376,6 +382,7 @@ impl GoalController {
             buildings: [None; GOAL_SLOTS],
             subject_at: f64::NEG_INFINITY,
             seekers: seekers::Seekers::default(),
+            ships: ships::Ships::default(),
             regions: GoalRegions::default(),
             bots: Vec::new(),
             route_budget: RouteBudget::default(),
@@ -431,8 +438,11 @@ impl GoalController {
 
     pub fn set_block_mode(&mut self, mode: BlockMode) { self.soldiers.block = mode; }
 
-    /// Room for the Enhanced Conquest team reports, taken when the goals install.
-    pub(crate) fn reserve_seekers(&mut self, posts: usize, characters: usize) -> Option<()> { self.seekers.reserve(posts, characters) }
+    /// Room for the Enhanced Conquest team reports and the Space Assault systems, taken when the goals install.
+    pub(crate) fn reserve_seekers(&mut self, posts: usize, characters: usize) -> Option<()> {
+        self.ships.reserve()?;
+        self.seekers.reserve(posts, characters)
+    }
 
     /// The goal a bot is linked to.
     pub fn goal_of(&self, character: usize) -> Option<&Goal> { self.assignments.goal_of(character) }
@@ -562,6 +572,9 @@ impl GoalController {
         if now >= self.subject_at {
             self.subject_at = now + SUBJECT_CHECK;
             self.refresh_subjects(world, table);
+            let duties = core.swbf2_enhanced() && !self.ships.is_empty();
+            if let Some(space) = world.rows.w.space_mut() { space.pilots.duties = duties; }
+            if duties { self.ships.refresh(world); }
             if core.swbf2_enhanced() && now >= self.seekers.next_check {
                 self.seekers.next_check = now + SEEKER_REPORT;
                 if self.assignments.goals().any(|goal| goal.active && goal.kind == GoalKind::Conquest) {
@@ -793,6 +806,12 @@ impl GoalController {
         let subject = self.subjects[usize::from(link.slot)];
         match goal.kind {
             GoalKind::Deathmatch if world.rows.state.navigation.nav.swbf2.is_some() => {
+                let flies = matches!(world.rows.state.entities.get(view.unit), Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
+                if core.swbf2_enhanced() && !self.ships.is_empty() && !view.mounted && !flies
+                    && self.raid(core, world, character, view, team, position, now) {
+                    self.bots[character].aims = true;
+                    return;
+                }
                 self.deathmatch(core, world, character, view, team, position, now)
             }
             GoalKind::Conquest | GoalKind::Deathmatch => self.hunt(core, world, character, view, team, position, now, dt),
@@ -949,7 +968,9 @@ impl GoalController {
         }
         if let Plan::Roam { dest } = self.bots[character].plan {
             let steer = self.steer(core, world, character, view, Some(dest), None);
-            if matches!(steer, Steer::Moving { arrived: true, .. }) || horizontal(position, dest) <= DEATHMATCH_ARRIVAL {
+            // A walk that failed reads as arrived too: it waits before the next one.
+            let there = horizontal(position, dest) <= DEATHMATCH_ARRIVAL;
+            if there || matches!(steer, Steer::Moving { arrived: true, failed: false }) {
                 self.bots[character].plan = Plan::Idle;
                 self.bots[character].next_pick = now;
             } else if matches!(steer, Steer::Moving { failed: true, .. }) {
@@ -975,8 +996,12 @@ impl GoalController {
             .as_ref()
             .and_then(|s| s.graph.as_ref())
             .is_some_and(|g| !g.hubs.is_empty());
-        let wander_first = has_graph && Draws::b_uniform(world.random) < 0.5;
-        let dest = if wander_first {
+        let duty = (core.swbf2_enhanced() && !self.ships.is_empty())
+            .then(|| self.ship_walk(core, world, character, view, team, position)).flatten();
+        let wander_first = duty.is_none() && has_graph && Draws::b_uniform(world.random) < 0.5;
+        let dest = if let Some(duty) = duty {
+            duty
+        } else if wander_first {
             self.pick_wander_point(world, view.unit, position)
         } else {
             self.pick_random_enemy_snapshot(core, world, view, team, position)

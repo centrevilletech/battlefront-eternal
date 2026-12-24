@@ -93,6 +93,17 @@ pub(crate) struct TeamInfo {
     pub classes: Vec<Arc<str>>,
 }
 
+/// The pictures of teams 1 and 2: a Space Assault's ship, its shield and its critical systems.
+pub(crate) type ShipArt = [[Label; 3]; 2];
+
+pub(crate) fn ship_art(ships: Option<bfe_sim::wire::mission::Ships<'_>>) -> ShipArt {
+    ships.map_or_else(Default::default, |ships| ships.art.map(|team| team.map(|name| {
+        let mut art = label(name);
+        art.make_ascii_lowercase();
+        art
+    })))
+}
+
 pub(crate) struct Admission {
     pub teams: [TeamInfo; 2],
 }
@@ -333,6 +344,7 @@ pub struct Observation {
     pub(crate) tallies: Vec<(usize, bfe_sim::wire::mission::Tally)>,
     pub(crate) objectives: Vec<Objective>,
     pub(crate) systems: Vec<System>,
+    pub(crate) ships: ShipArt,
     pub(crate) notices: Vec<NoticeAt>,
     /// Capture the Flag: each flag, where it is and who carries it.
     pub(crate) flags: Vec<bfe_sim::battle::ctf::FlagSight>,
@@ -402,6 +414,7 @@ impl Observation {
             tallies: Vec::with_capacity(capacity),
             objectives: Vec::with_capacity(bfe_sim::battle::script::state::MAX_OBJECTIVES),
             systems: Vec::new(),
+            ships: Default::default(),
             notices: Vec::with_capacity(32),
             flags: Vec::with_capacity(4),
             markers: Vec::with_capacity(8),
@@ -447,6 +460,7 @@ impl Observation {
         out.tallies.clone_from(&self.tallies);
         out.objectives.clone_from(&self.objectives);
         out.systems.clone_from(&self.systems);
+        out.ships = self.ships;
         out.notices.clone_from(&self.notices);
         out.flags.clone_from(&self.flags);
         out.markers.clone_from(&self.markers);
@@ -770,6 +784,7 @@ impl History {
         );
         out.systems.clear();
         world.visit_mission_systems(|system| out.systems.push(System { name: label(system.name), state: system.unnamed() }));
+        out.ships = ship_art(world.mission_ships());
         out.notices.retain(|n| listed(n.until, tick));
         let mut notice = |value: Notice| {
             if out.notices.len() == 32 {

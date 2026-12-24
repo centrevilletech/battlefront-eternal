@@ -138,6 +138,10 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn spawn_shut_in(&mut self,at:[f64;3])->bool {
         spawn_intersects_wall(self.w, at) || crate::ai::owned::walk::spawn_shut_in(self.w, at)
     }
+    fn ship_duties(&mut self)->bool { self.w.space().is_some_and(|space|space.pilots.duties) }
+    fn pilot_class(&mut self,class:Option<StrId>)->bool {
+        self.w.space().zip(class).is_some_and(|(space,class)|space.repair_classes.contains(&class))
+    }
     fn droideka_class(&mut self,class:Option<StrId>)->bool {
         class.and_then(|c|f3::class_body_in(self.w,c)).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}))
     }
@@ -329,7 +333,9 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn passage_barrier(&mut self, name: &str, enabled: bool) -> bool {
         // A Space door's passage barrier follows its door; any other named
         // barrier is the navigation's own (a team's spawn block, a closed gate).
-        self.w.space_set_passage_barrier(name, enabled) || self.w.nav_set_barriers_enabled(name, enabled)
+        // Both hear the call: the barrier of a door stays a barrier of the navigation.
+        let door = self.w.space_set_passage_barrier(name, enabled);
+        self.w.nav_set_barriers_enabled(name, enabled) || door
     }
     fn planning_arcs(&mut self, name: &str, blocked: bool) -> bool {
         self.w.nav_block_planning_arcs(name, blocked)

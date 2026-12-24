@@ -120,6 +120,7 @@ pub struct Mission {
     medal_sequence: u32,
     goals: Box<[Option<Goal>; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]>,
     systems: Box<[Option<System>; wire::SYSTEMS]>,
+    ships: crate::local::mission_view::ShipArt,
     /// Capture the Flag: each flag's place and its look, as their fields last said.
     flags: [(Option<FlagPlace>, Option<FlagLook>); wire::FLAG_FIELDS],
     /// Each open hero offer as its field said: the offered human's roster
@@ -197,6 +198,7 @@ impl Mission {
             medal_sequence: 0,
             goals: Box::new([None; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]),
             systems: Box::new([None; wire::SYSTEMS]),
+            ships: Default::default(),
             flags: Default::default(),
             hero_offers: Vec::with_capacity(2),
             deployments: Box::new([None; SLOTS]),
@@ -260,6 +262,7 @@ impl Mission {
         self.medal_notices.clear();
         self.goals.fill(None);
         self.systems.fill(None);
+        self.ships = Default::default();
         self.flags = Default::default();
         self.hero_offers.clear();
         self.deployments.fill(None);
@@ -351,6 +354,7 @@ impl Mission {
                 self.classes[at..at + wire::PERSONAL_SLOTS].copy_from_slice(&classes.rows);
             }
             wire::State::ClassRoom(room) => self.class_room = Some(room),
+            wire::State::Ships(ships) => self.ships = crate::local::mission_view::ship_art(Some(ships)),
             wire::State::Leaving(leaving) => {
                 let at = usize::from(leaving.field) * wire::PERSONAL_SLOTS;
                 self.leaving[at..at + wire::PERSONAL_SLOTS].copy_from_slice(&leaving.rows);
@@ -438,6 +442,7 @@ impl Mission {
                 self.classes[at..at + wire::PERSONAL_SLOTS].fill(None);
             }
             wire::Cleared::ClassRoom => self.class_room = None,
+            wire::Cleared::Ships => self.ships = Default::default(),
             wire::Cleared::Leaving(field) => {
                 let at = usize::from(field) * wire::PERSONAL_SLOTS;
                 self.leaving[at..at + wire::PERSONAL_SLOTS].fill(None);
@@ -576,6 +581,7 @@ impl Mission {
             .map(|(id, goal)| Objective { id: id as u32, team: goal.team.into(), key: goal.key, complete: goal.completed }));
         out.systems.clear();
         out.systems.extend(self.systems.iter().flatten());
+        out.ships = self.ships;
         self.flag_sights(&mut out.flags);
         self.hero_offer_sights(tick, &mut out.hero_offers);
         self.deploy_refused_notices(receiver, tick);

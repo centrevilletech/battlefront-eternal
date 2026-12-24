@@ -400,8 +400,8 @@ pub const MAX_REFUSAL: usize = 200;
 
 /// The refusal of a player of the same version whose 2004 game data differs from the running
 /// battle's. A client that sent its play digest is told which parts of the battle differ and
-/// that preparing again will not help: the copies are different releases of the game (a disc
-/// copy without its last official update plays other numbers). A client that sent none (an
+/// to update first; copies that still differ are different releases of the game (a disc copy
+/// without its last official update plays other numbers). A client that sent none (an
 /// earlier version, which also refuses a copy in another language) is told to update.
 pub fn data_refusal(hello: &Value, play: Option<&Value>) -> String {
     const LEGACY: &str = "Your game data differs from this server's. Update Battlefront Eternal: newer versions also \
@@ -413,8 +413,8 @@ pub fn data_refusal(hello: &Value, play: Option<&Value>) -> String {
     );
     let tell = |what: &str| {
         format!(
-            "Your game differs from this server's{what}; preparing again will not help. A disc copy needs the game's \
-             update 1.2. Steam and GOG copies join as they are."
+            "Your game differs from this server's{what}. Update Battlefront Eternal, then join again. A disc copy \
+             needs the game's update 1.2."
         )
     };
     let named = match parts.as_slice() {
@@ -2044,15 +2044,15 @@ mod admission_tests {
         let one = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "eeeeeeeeeeee"))), None, None, None, Some(&ours));
         assert!(!one.accept);
         assert_eq!(one.code as usize, close_code::VERSION);
-        assert!(one.reason.contains("in its units and weapons; preparing again will not help"), "{}", one.reason);
+        assert!(one.reason.contains("in its units and weapons. Update Battlefront Eternal"), "{}", one.reason);
         assert!(one.reason.contains("update 1.2"));
         let two = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "999999999999"))), None, None, None, Some(&ours));
-        assert!(two.reason.contains("in its units and weapons and vehicles;"), "{}", two.reason);
+        assert!(two.reason.contains("in its units and weapons and vehicles."), "{}", two.reason);
         let mut all = play_of("bfe-play1-sha256-22", "1", "2");
         for key in ["world", "bots", "shared"] { all["parts"][key] = json!("0"); }
         let every = admit_played(&case(Some(all)), None, None, None, Some(&ours));
         let unnamed = admit_played(&case(Some(json!({"digest": "bfe-play1-sha256-22"}))), None, None, None, Some(&ours));
-        assert!(unnamed.reason.starts_with("Your game differs from this server's; preparing again"), "{}", unnamed.reason);
+        assert!(unnamed.reason.starts_with("Your game differs from this server's. Update Battlefront Eternal"), "{}", unnamed.reason);
         let legacy = admit_played(&case(None), None, None, None, Some(&ours));
         assert!(legacy.reason.starts_with("Your game data differs from this server's. Update Battlefront Eternal"), "{}", legacy.reason);
         assert!(!legacy.reason.contains("prepare"), "preparing again sends a player in a circle");

@@ -391,14 +391,21 @@ impl Waves {
                     }
                     continue;
                 };
-                let Some(i) = self.bot_class(s, t, &alive, limit.is_some(), random, world) else {
+                let duty = world.ship_duty(r).and_then(|duty| self.duty_class(s, t, duty, &alive, random, world));
+                let Some(i) = duty.or_else(|| self.bot_class(s, t, &alive, limit.is_some(), random, world)) else {
                     continue;
                 };
                 if chosen != Some(i) {
                     set_class(s, r, i as f64, strings, world);
                 }
             }
-            let post = post.unwrap();
+            let mut post = post.unwrap();
+            if !human {
+                if let Some(home) = home_post(s, r, post, world, random, scratch) {
+                    change_post(s, r, Some(home));
+                    post = home;
+                }
+            }
             let team = t as f64;
             let allied = team != owner_of(posts::team_of(s, post).0);
             let class = ch(s, r).class_name;
@@ -519,6 +526,25 @@ impl Waves {
             });
         }
         result
+    }
+
+    /// The class of an Enhanced Space Assault's bot: one of the pilots' for a flyer, else one of the marines',
+    /// with room for him as in [`Self::bot_class`]. None when none has; the picker's then.
+    fn duty_class<W: SpawningWorld + ?Sized>(
+        &self, s: &Store, t: usize, duty: crate::ai::goals::ShipDuty, population: &Population, random: &mut dyn ContextDraws<W>, world: &mut W,
+    ) -> Option<usize> {
+        let flies = duty == crate::ai::goals::ShipDuty::Fly;
+        let holds = holds_places(self.tick, population.has_player);
+        let (mut fits, mut n) = ([0; CLASS_CAPACITY], 0);
+        for (i, class) in s.spawning.teams[t].classes.iter().take(CLASS_CAPACITY).enumerate() {
+            let max = self.class_limits[t].get(i).map_or(usize::MAX, |limit| limit.maximum);
+            if population.by_class[i] < max && bot_may_take(class.hero, holds, population.by_class[i], max) && world.pilot_class(class.name) == flies {
+                (fits[n], n) = (i, n + 1);
+            }
+        }
+        if n == 0 { return None; }
+        let pick = random.int_in(world, 0.0, n as f64 - 1.0) as usize;
+        Some(fits[pick.min(n - 1)])
     }
 
     /// The class a bot of team `t` takes, as the 2005 game picks one: going

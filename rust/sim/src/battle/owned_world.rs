@@ -41,6 +41,10 @@ pub trait Services: Mounts + Targets {
     fn spawn_shut_in(&mut self, _at: [f64; 3]) -> bool { false }
     /// Whether a class's body is a droideka's.
     fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
+    /// Whether the Space battle gives its bots duties (Enhanced Space Assault).
+    fn ship_duties(&mut self) -> bool { false }
+    /// Whether a class flies the Space battlefield's craft.
+    fn pilot_class(&mut self, _class: Option<StrId>) -> bool { false }
     fn effect(&mut self, s: &mut Store, name: &str, at: [f64;3]);
     fn post_event(&mut self, s: &mut Store, event: &PostEvent);
     fn mobile_event(&mut self, s: &mut Store, event: &MobileEvent);
@@ -175,6 +179,10 @@ impl<S: Services> SpawningWorld for World<'_, S> {
     fn unlimited_reinforcements(&mut self) -> bool { self.services.rule_events().is_some() }
     fn avoids_hulls(&mut self) -> bool { self.services.rule_events().is_some() }
     fn droideka_class(&mut self, class: Option<StrId>) -> bool { self.services.droideka_class(class) }
+    fn ship_duty(&mut self, r: Ref<Character>) -> Option<crate::ai::goals::ShipDuty> {
+        self.services.ship_duties().then(|| crate::ai::goals::ship_duty(r.slot))
+    }
+    fn pilot_class(&mut self, class: StrId) -> bool { self.services.pilot_class(Some(class)) }
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] {
         if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at }
     }

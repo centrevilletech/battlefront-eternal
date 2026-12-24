@@ -104,6 +104,11 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
             choice.probability = 0.0;
         }
     }
+    fn passes_over_buildings(&self, unit: Obj) -> bool {
+        self.rows.w.space().is_some_and(|space| space.pilots.duties)
+            && matches!(self.rows.state.entities.get(unit), Some(super::entities::Entity::Unit(body)) if !self.rows.w.in_space_craft(body)
+                && self.rows.w.sim.store.unit.get(body).is_some_and(|u| u.seat.is_none()))
+    }
     fn uses_swbf2(&self) -> bool { self.rows.state.navigation.nav.swbf2.is_some() }
     fn team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().skill(team) }
     fn opposing_team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().opposing_skill(team) }

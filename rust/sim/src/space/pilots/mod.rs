@@ -595,6 +595,8 @@ pub struct PilotBots {
     /// radius in use this tick.
     notify_radius: Option<f64>,
     lure: f64,
+    /// Enhanced Space Assault: soldiers have duties (`crate::ai::goals::ship_duty`).
+    pub(crate) duties: bool,
     /// The mission keeps bots in turrets (`SetStayInTurrets`) as its host
     /// passed it: a chair needs no target and is left only after a long idle.
     stay_in_turrets: bool,
@@ -639,6 +641,8 @@ struct Soldier {
     /// A pilot class (repairs the craft it flies); marines prefer to ride
     /// transports.
     pilot_class: bool,
+    /// What an Enhanced Space Assault has him do.
+    duty: Option<crate::ai::goals::ShipDuty>,
 }
 
 fn soldier(world: &World, slot: u32) -> Option<Soldier> {
@@ -656,6 +660,7 @@ fn soldier(world: &World, slot: u32) -> Option<Soldier> {
         yaw: s.aim_yaw,
         controlled: u.controller.is_some(),
         pilot_class: world.space().is_some_and(|space| space.repair_classes.contains(&u.class_name)),
+        duty: u.character.filter(|_| world.space().is_some_and(|space| space.pilots.duties)).map(|c| crate::ai::goals::ship_duty(c.slot)),
     })
 }
 
@@ -704,6 +709,7 @@ impl PilotBots {
         buildings: usize,
     ) -> Self {
         PilotBots {
+            duties: false,
             bots: vec![Bot::default(); unit_slots],
             claims: vec![[0; 6]; fighters.len().min(MAX_CRAFT)],
             human_near: vec![f64::INFINITY; fighters.len().min(MAX_CRAFT)],
@@ -1079,6 +1085,12 @@ impl PilotBots {
         if !u.controlled || self.is_held(slot, u.life) || self.tick < bot.cooldown_until || !phase(self.tick, slot).is_multiple_of(THINK_TICKS) {
             return;
         }
+        if u.duty == Some(crate::ai::goals::ShipDuty::Guard) {
+            self.free_chair(world, slot, bot, u);
+            return;
+        }
+        // A boarder rides a transport to the enemy ship and leaves the starfighters to the pilots.
+        let boarder = u.duty == Some(crate::ai::goals::ShipDuty::Board);
         let Some(space) = world.space() else { return };
         let mut ranked = [(f64::INFINITY, usize::MAX, 0u8); PROVISIONAL_SEAT_CHOICES];
         for f in space.fighters.iter().take(MAX_CRAFT) {
@@ -1091,6 +1103,7 @@ impl PilotBots {
             }
             let profile = &space.profiles[f.profile_index];
             let transport = profile.is_command_flyer && profile.spawn_point_count > 0;
+            if boarder && !transport { continue; }
             let claims = &self.claims[f.id];
             // A human heading for the craft keeps its pilot seat.
             let pilot_free = f.pilot.is_none() && claims[0] == 0 && self.human_near[f.id].is_infinite();
@@ -1106,6 +1119,8 @@ impl PilotBots {
                 None
             };
             let Some(seat) = seat else { continue };
+            // A ride to the enemy ship is for its boarders.
+            if seat > 0 && transport && u.duty == Some(crate::ai::goals::ShipDuty::Fly) { continue; }
             // Pilots take a fighter before a transport's seat; marines ride
             // transports before they fly fighters.
             let score = d + match (seat > 0, u.pilot_class) {
@@ -1751,7 +1766,12 @@ impl PilotBots {
                     let parked_s = tick.saturating_sub(bot.since) as f64 * super::SPACE_FIXED_DT;
                     // A transport waits for crew (a while, not forever).
                     let crew = pv.transport && world.space().is_some_and(|s| s.fighters[seat.fighter].gunners.iter().any(Option::is_some));
-                    let crew_ready = !pv.transport || crew || parked_s > PROVISIONAL_CREW_WAIT_S;
+                    // With boarders on the way it waits for a full party.
+                    let full = !self.duties || world.space().is_some_and(|s| {
+                        let f = &s.fighters[seat.fighter];
+                        (1..s.profiles[f.profile_index].seat_count.min(6)).all(|s| f.occupant(s).is_some())
+                    });
+                    let crew_ready = !pv.transport || (crew && full) || parked_s > PROVISIONAL_CREW_WAIT_S;
                     let ready = if bot.phase == PilotPhase::Parked {
                         f.health >= f.max_health * PROVISIONAL_RELAUNCH_HULL || parked_s > PROVISIONAL_PARK_LIMIT_S
                     } else {

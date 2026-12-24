@@ -21,6 +21,7 @@ pub mod regions;
 pub mod table;
 
 pub use controller::{GoalController, Resolved, SoldierInputs, Subject};
+pub(crate) use controller::ships::{ship_duty, ShipDuty};
 pub use melee::{BlockMode, MeleeInput};
 pub use regions::GoalRegions;
 pub use table::{accepts_target, GoalArg, GoalHandles, GoalKind, GoalRow, GoalSlots, GoalTable, NoGoals, StoredArg, GOAL_SLOTS, GOAL_TEAMS, MAX_GOAL_HANDLE, NO_GOALS};

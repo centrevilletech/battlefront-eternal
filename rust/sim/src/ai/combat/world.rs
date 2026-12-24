@@ -618,6 +618,9 @@ impl BoundPosture {
 /// What the AI's perception and combat code asks of the battle.
 pub trait World: Draws {
     fn foot_engagement(&self, _unit: Obj, _choice: &mut Engagement) {}
+    /// Whether `unit` picks no building as a target by himself (Enhanced Space Assault on foot): the ships' own
+    /// guns stand in sight of every hangar, and he has a few rockets for the system he was sent to.
+    fn passes_over_buildings(&self, _unit: Obj) -> bool { false }
     fn saber_walk_clear(&mut self, unit: Obj, to: &Vector3) -> Option<bool> { self.nav_direct_clear(unit, to) }
     /// Whether this battle runs the 2005 game's AI firing and selection rules.
     fn uses_swbf2(&self) -> bool { false }

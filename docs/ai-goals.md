@@ -109,6 +109,9 @@ What each kind does:
      sampling that enemy's position once with up to 10 m of random horizontal
      jitter, and walking to that static point without continuously tracking
      the enemy while walking.
+  In Space Assault, Enhanced gives soldiers aboard the capital ships duties
+  that come before this coin ([ai-enhanced.md](ai-enhanced.md), "Space
+  Assault").
   While walking a Deathmatch leg, perception, sound, and damage interrupts
   start combat normally. Every 5 s on a Deathmatch walk leg, a jet- or
   force-jump-capable bot whose energy is strictly above its minimum jet fuel

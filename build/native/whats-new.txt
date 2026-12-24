@@ -4,6 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II bots now check how far across they need to fly before using a jetpack to chase a target on another floor.
-New: Mods prepared for Preview 481 are ready to play. If you skipped 481, let the game refresh, then open Mods → Installed and choose Prepare Again for each mod marked Out of Date.
-Fixed: Hero Assault could crash mid-battle on Space Bespin and Bespin: Platforms in Harrisonfog’s November Remaster.
+New: With Enhanced AI, half of the marines in Space Assault board the enemy ship and fight aboard it. The others guard their own ship, and pilots stay in space.
+New: Online Space Assault now shows both ships and the state of their systems at the top right, as Instant Action does.
+Fixed: Bots in Space Assault crowded into one room beside the enemy hangar and stopped fighting.
+Fixed: Online games of the 2004 Battlefront refused some players with a message that their maps differed.

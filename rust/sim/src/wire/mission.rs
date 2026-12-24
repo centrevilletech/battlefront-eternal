@@ -3,7 +3,7 @@
 //!
 //! - `MATCH_STATE` (kind 24) world fields: the match, its HUD timer, personal
 //!   points by roster slot, the mission's objectives, when each waiting player
-//!   may deploy, and each roster slot's class. They are the state itself, so a
+//!   may deploy, each roster slot's class and a Space Assault's ship pictures. They are the state itself, so a
 //!   client that joins or resynchronizes reads the whole of it.
 //! - `SYSTEM` (kind 18) world fields: one per critical system the mission
 //!   named, with its life, shield and place on the HUD.
@@ -79,7 +79,8 @@ pub const DEPLOYMENTS_BYTES: usize = 2 + 1 + 1 + 4 + 4 + 4 * PERSONAL_SLOTS;
 pub const CLASSES_BYTES: usize = 2 + 1 + 1 + 4 + 2 * PERSONAL_SLOTS;
 pub const CLASS_ROOM_BYTES: usize = 2 + 1 + 2 + 4;
 pub const LEAVING_BYTES: usize = 2 + 1 + 1 + 4 + 4 * PERSONAL_SLOTS;
-pub const SYSTEM_BYTES: usize = 2 + 1 + 1 + 1 + 1 + 2 + 4 + 16 + 8 + 1 + MAX_TEXT;
+pub const SYSTEM_BYTES: usize = 2 + 1 + 1 + 1 + 1 + 2 + 4 + 16 + 8 + 1 + 1 + MAX_TEXT;
+pub const SHIPS_BYTES: usize = 2 + 1 + 6 * (1 + MAX_TEXT);
 
 const TAG_MATCH: u8 = 0;
 const TAG_TIMER: u8 = 1;
@@ -89,6 +90,9 @@ const TAG_DEPLOYMENTS: u8 = 4;
 const TAG_CLASSES: u8 = 5;
 const TAG_CLASS_ROOM: u8 = 6;
 const TAG_LEAVING: u8 = 7;
+const TAG_SHIPS: u8 = 8;
+/// A system field's link byte for a system no other one shows.
+const UNLINKED: u8 = 255;
 const INVALID: &str = "invalid Battlefront II mission record";
 
 /// The audience of an objective or a notice that names no team, and the one
@@ -200,6 +204,13 @@ pub struct ClassRoom {
     pub available: [u16; 2],
 }
 
+/// What a Space Assault draws each team's ship with, for teams 1 and 2: the names of its ship,
+/// shield and critical system pictures (empty for one the mission does not name).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ships<'a> {
+    pub art: [[&'a str; 3]; 2],
+}
+
 /// One match state field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State<'a> {
@@ -211,6 +222,7 @@ pub enum State<'a> {
     Classes(Classes),
     ClassRoom(ClassRoom),
     Leaving(Leaving),
+    Ships(Ships<'a>),
 }
 
 impl State<'_> {
@@ -226,6 +238,7 @@ impl State<'_> {
             State::Classes(classes) => field(TAG_CLASSES, classes.field),
             State::ClassRoom(_) => field(TAG_CLASS_ROOM, 0),
             State::Leaving(leaving) => field(TAG_LEAVING, leaving.field),
+            State::Ships(_) => field(TAG_SHIPS, 0),
         }
     }
 }
@@ -299,6 +312,7 @@ pub enum Cleared {
     Classes(u8),
     ClassRoom,
     Leaving(u8),
+    Ships,
 }
 
 /// The state a removed field at `id` held; none for an id no state field has.
@@ -313,6 +327,7 @@ pub fn cleared(id: u32) -> Option<Cleared> {
         (5, f) if usize::from(f) < CLASSES_FIELDS => Some(Cleared::Classes(f)),
         (6, 0) => Some(Cleared::ClassRoom),
         (7, f) if usize::from(f) < LEAVING_FIELDS => Some(Cleared::Leaving(f)),
+        (8, 0) => Some(Cleared::Ships),
         _ => None,
     }
 }
@@ -344,14 +359,16 @@ pub struct System<'a> {
     pub shield: Option<[f32; 2]>,
     /// Its place on the HUD's system picture.
     pub hud: Option<[f32; 2]>,
+    /// The system whose mark shows this one's health with its own, when the script links them.
+    pub link: Option<u8>,
     pub name: &'a str,
 }
 
 impl System<'_> {
     /// The system without its name, to keep beside one that owns it.
     pub fn unnamed(&self) -> System<'static> {
-        let System { index, alive, marker, team, placed, points, health, shield, hud, .. } = *self;
-        System { index, alive, marker, team, placed, points, health, shield, hud, name: "" }
+        let System { index, alive, marker, team, placed, points, health, shield, hud, link, .. } = *self;
+        System { index, alive, marker, team, placed, points, health, shield, hud, link, name: "" }
     }
 }
 
@@ -473,6 +490,11 @@ pub fn read_state(body: &[u8]) -> Result<State<'_>, &'static str> {
             }
             State::ClassRoom(ClassRoom { count, available })
         }
+        TAG_SHIPS => {
+            let mut art = [[""; 3]; 2];
+            for name in art.iter_mut().flatten() { *name = r.text(0)?; }
+            State::Ships(Ships { art })
+        }
         _ => return Err(INVALID),
     };
     r.end()?;
@@ -543,6 +565,10 @@ pub fn write_state(state: &State<'_>, out: &mut Vec<u8>) {
             let mask = l.rows.iter().enumerate().fold(0u32, |mask, (slot, row)| mask | u32::from(row.is_some()) << slot);
             out.extend(mask.to_le_bytes());
             for due in l.rows.iter().flatten() { out.extend(due.to_le_bytes()); }
+        }
+        State::Ships(ships) => {
+            out.push(TAG_SHIPS);
+            for name in ships.art.iter().flatten() { text(name, out); }
         }
     }
 }
@@ -733,9 +759,11 @@ pub fn read_system(body: &[u8]) -> Result<System<'_>, &'static str> {
         _ => return Err(INVALID),
     };
     if usize::from(index) >= SYSTEMS || flags >> 5 != 0 || team > 7 { return Err(INVALID); }
+    let link = Some(r.u8()?).filter(|link| *link != UNLINKED);
+    if link.is_some_and(|link| usize::from(link) >= SYSTEMS || link == index) { return Err(INVALID); }
     let name = r.text(1)?;
     r.end()?;
-    Ok(System { index, alive: flag(flags, 0), marker: flag(flags, 1), team, placed, points, health, shield, hud, name })
+    Ok(System { index, alive: flag(flags, 0), marker: flag(flags, 1), team, placed, points, health, shield, hud, link, name })
 }
 
 /// Writes a system field's body, after its revision.
@@ -753,6 +781,7 @@ pub fn write_system(system: &System<'_>, out: &mut Vec<u8>) {
     for pair in [system.health, system.shield, system.hud] {
         for value in pair.unwrap_or_default() { out.extend(value.to_le_bytes()); }
     }
+    out.push(system.link.unwrap_or(UNLINKED));
     text(system.name, out);
 }
 
@@ -1102,6 +1131,7 @@ impl Bank {
             self.state(State::Objectives(Objectives { field: field as u8, rows }));
         }
 
+        if let Some(ships) = world.mission_ships() { self.state(State::Ships(ships)); }
         world.visit_mission_systems(|system| {
             if system.name.is_empty() || system.name.len() > MAX_TEXT { self.omitted = self.omitted.saturating_add(1); return; }
             let charge = |pair: Option<[f32; 2]>| pair.is_some_and(|[now, _]| now > 0.);
@@ -1160,6 +1190,20 @@ impl Bank {
 }
 
 impl World {
+    /// The pictures a Space Assault names for its ships; none for a mission that names none.
+    pub fn mission_ships(&self) -> Option<Ships<'_>> {
+        let host = self.mission_view()?.host;
+        if host.space_assault_bitmaps.is_empty() { return None; }
+        // The script lists each kind for its first team and then its second.
+        let order = host.space_teams.filter(|ids| matches!(ids, [1, 2] | [2, 1])).unwrap_or([1, 2]);
+        let mut art = [[""; 3]; 2];
+        for (at, team) in order.into_iter().enumerate() {
+            art[team as usize - 1] = std::array::from_fn(|kind| host.space_assault_bitmaps.get(2 * kind + at)
+                .map(String::as_str).filter(|name| name.len() <= MAX_TEXT).unwrap_or(""));
+        }
+        Some(Ships { art })
+    }
+
     /// The mission's critical systems, as they are now.
     pub fn visit_mission_systems(&self, mut visit: impl FnMut(System<'_>)) {
         use crate::battle::rules::events::ObjectHandle;
@@ -1189,6 +1233,10 @@ impl World {
                 health: state.and_then(|state| state.health).and_then(|(now, most)| finite([now, most])),
                 shield: shield.and_then(|(now, capacity, _)| finite([now, capacity])),
                 hud: Some(hud).filter(|hud| hud.iter().all(|v| v.is_finite() && *v >= 0.)),
+                link: view.host.linked_critical_systems.iter()
+                    .find(|names| names.iter().skip(1).any(|n| n.eq_ignore_ascii_case(&system.name)))
+                    .and_then(|names| view.host.critical_systems.iter().take(SYSTEMS).position(|s| names[0].eq_ignore_ascii_case(&s.name)))
+                    .filter(|head| *head != index).map(|head| head as u8),
                 name: &system.name,
             });
         }

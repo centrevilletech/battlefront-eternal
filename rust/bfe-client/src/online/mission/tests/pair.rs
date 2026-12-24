@@ -358,9 +358,9 @@ struct Online {
     lock: Option<([f64; 3], f32)>,
 }
 
-/// Each critical system as a view shows it.
+/// Each critical system as a view shows it, and the pictures of the ships.
 fn systems(o: &Observation) -> Vec<String> {
-    o.systems.iter().map(|s| format!("{} {:?}", s.name, s.state)).collect()
+    o.systems.iter().map(|s| format!("{} {:?}", s.name, s.state)).chain([format!("{:?}", o.ships)]).collect()
 }
 
 /// Both views of one battle, tick by tick, judged at the end: per field, the

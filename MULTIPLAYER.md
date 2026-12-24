@@ -1265,7 +1265,8 @@ must match before spawning:
   `{"digest": "bfe-play1-sha256-...", "parts": {...}}`,
   `rust/bfe-content-native/src/fingerprint/play.rs`): the same files
   without the archive records, the shared file's text, fonts and pictures,
-  and a world's and an army's pictures, lighting, sky and foliage: what
+  and a world's and an army's pictures, lighting, sky and foliage, and how a
+  world's ground is drawn (its texture axes, rotations, layer slots and bounds): what
   leaves every 2004 world digest unchanged. Names and labels still count
   (the battle interns them); a copy reads them in English where its
   core.lvl has English text, as copies sold in French do. A 2004 battle admits a client
@@ -1274,7 +1275,7 @@ must match before spawning:
   as before; an earlier server ignores `play`, so a copy in another language
   joins servers of this version. A client whose play digest differs is told
   which parts of the battle differ (maps, units and weapons, vehicles, bots,
-  animations) and that preparing again will not help: a disc copy without
+  animations) and to update Battlefront Eternal first: a disc copy without
   the game's update 1.2 plays other numbers than the Steam and GOG copies.
 - Auto-updating clients does not update community servers. Publish coordinated
   client/server releases, show upgrade status in the server menu, and reject

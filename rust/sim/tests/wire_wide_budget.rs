@@ -221,6 +221,7 @@ fn a_mission_at_its_fullest_fits_beside_a_crowded_battle() {
     let records = [state(1, mission::MATCH_BYTES), state(1, mission::TIMER_BYTES), state(64usize.div_ceil(mission::PERSONAL_SLOTS), mission::PERSONAL_BYTES),
         state(64usize.div_ceil(mission::PERSONAL_SLOTS), mission::DEPLOYMENTS_BYTES),
         state(64usize.div_ceil(mission::PERSONAL_SLOTS), mission::CLASSES_BYTES),
+        state(1, mission::SHIPS_BYTES),
         state(mission::OBJECTIVE_FIELDS, mission::OBJECTIVES_BYTES), Producer { schema: mission::SYSTEM_SCHEMA, count: mission::SYSTEMS, largest: mission::SYSTEM_BYTES }];
     let mut encoder = Encoder::with_capacity(1024, Capacity::FULL);
     let mut keyframe = |producers: &[Producer]| {

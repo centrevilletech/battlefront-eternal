@@ -751,6 +751,7 @@ impl EventDriven {
                 if bots.resolve_due(table) {
                     if let Some(objects) = world.rule_objects() {
                         bots.resolve(table, &self.objects, objects, s);
+                        if let Some(script) = self.handler.script() { bots.see_systems(&script.host().critical_systems, objects, s); }
                     }
                 }
                 world.ai_goal_pass(s, bots, table, dt);
