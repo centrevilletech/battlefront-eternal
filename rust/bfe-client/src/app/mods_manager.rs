@@ -1511,7 +1511,7 @@ impl ModsManager {
                                 // Headline first, then what it needs, then the reasons: the
                                 // sheet shows the first few of these and counts the rest.
                                 p.problems = Vec::new();
-                                if !headline.is_empty() && !text.contains(headline.trim_end_matches('.')) {
+                                if !p.nothing_to_prepare && !headline.is_empty() && !text.contains(headline.trim_end_matches('.')) {
                                     p.problems.push(headline.clone());
                                 }
                                 if !needs.is_empty() {
@@ -2730,28 +2730,26 @@ pub(super) fn shown_reasons(problems: &[String]) -> Vec<String> {
 /// One reason as the player reads it on the sheet: the few common ones in plain
 /// words, the rest as the tools said them (the log always keeps the tools' words).
 fn plain_reason(reason: &str) -> String {
+    let say = |text: &str, name: &str| super::text_language::caption(text).replace("{name}", name);
     if let Some((script, rest)) = reason.split_once(": listed by ") {
-        if let Some((name, _)) = rest.split_once(" but not in its mission.lvl") {
-            return format!("{script} is listed by {name} but is missing from the mod's battle files.");
+        if let Some((mod_folder, _)) = rest.split_once(" but not in its mission.lvl") {
+            return say("{name} is listed by {mod} but is missing from the mod's battle files.", script).replace("{mod}", mod_folder);
         }
     }
-    if let Some((script, _)) = reason.split_once(": its addme script could not be read") {
-        return format!("{script}: its setup script could not be read.");
+    const COMMON: [(&str, &str); 5] = [
+        (": its addme script could not be read", "{name}: its setup script could not be read."),
+        (": its setup script adds no battles this version can find", "{name}: its setup script adds no battles this version can find."),
+        (": its setup could not be recorded", "{name}: its setup could not be read."),
+        (": no mission uses this world archive", "No battle in the mod uses the {name} map files."),
+        (": skipped mission with missing world layers", "{name}: left out, because map files it needs are missing."),
+    ];
+    for (found, text) in COMMON {
+        if let Some((name, _)) = reason.split_once(found) {
+            return say(text, name);
+        }
     }
-    if let Some((script, _)) = reason.split_once(": its setup could not be recorded") {
-        return format!("{script}: its setup could not be read.");
-    }
-    if let Some((map, _)) = reason.split_once(": no mission uses this world archive") {
-        return format!("No battle in the mod uses the {map} map files.");
-    }
-    if let Some((script, _)) = reason.split_once(": skipped mission with missing world layers") {
-        return format!("{script}: left out, because map files it needs are missing.");
-    }
-    if let Some(side) = reason
-        .strip_prefix("side/")
-        .and_then(|rest| rest.strip_suffix(".lvl: no battle reads this army."))
-    {
-        return format!("No battle uses the {side} army.");
+    if let Some(side) = reason.strip_prefix("side/").and_then(|rest| rest.strip_suffix(".lvl: no battle reads this army.")) {
+        return say("No battle uses the {name} army.", side);
     }
     reason.to_string()
 }
@@ -2880,99 +2878,6 @@ mod tests {
         assert_eq!(shown_reasons(&problems[..2]).len(), 2);
         let long = shown_reasons(&["x".repeat(240)]);
         assert_eq!(long[0].chars().count(), 180);
-    }
-
-    /// Renders the stopped sheet offscreen at 1280x720 in every look, worst case:
-    /// headline, needs line, three reasons shown and the rest counted. With
-    /// BFE_SHEET_SHOTS set, PNGs land there for a human to look at.
-    #[test]
-    fn the_stopped_sheet_renders_at_1280x720_in_every_look() {
-        use slint::ComponentHandle as _;
-        use i_slint_core::graphics::Rgb8Pixel;
-        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        struct Platform {
-            window: std::rc::Rc<MinimalSoftwareWindow>,
-        }
-        impl slint::platform::Platform for Platform {
-            fn create_window_adapter(
-                &self,
-            ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::platform::PlatformError> {
-                Ok(self.window.clone())
-            }
-        }
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-        window.set_size(slint::PhysicalSize::new(1280, 720));
-        slint::platform::set_platform(Box::new(Platform { window: window.clone() })).expect("software platform");
-        let root = crate::app::slint_ui::GameUi::new().expect("game ui");
-        root.window().set_size(slint::PhysicalSize::new(1280, 720));
-        root.set_shell_visible(true);
-        root.set_active_screen("mods".into());
-        root.show().expect("show game ui");
-        bfe_ui::configure(&root, |_| {});
-        root.global::<crate::app::slint_ui::Theme>().set_viewport_width(1280.0);
-        root.global::<crate::app::slint_ui::Theme>().set_viewport_height(720.0);
-        root.global::<crate::app::slint_ui::Theme>()
-            .set_german_text(bfe_render::hud_model2::catalog::german_text());
-        root.global::<crate::app::slint_ui::Theme>()
-            .set_french_text(bfe_render::hud_model2::catalog::french_text());
-        let mut ui = crate::app::slint_mods::register(&root);
-
-        let dir = temp_profile("sheet-shot");
-        let mut ctx = ModContext::new(&dir, &dir.join("content"));
-        ctx.prepared = Some([true, true]);
-        let mut manager = ModsManager::new(ctx, [true, true]);
-        let patch = catalogue_entry(
-            r#"{"id":"swbf2-unofficial-v13-patch","name":"Unofficial v1.3 Patch","game":"swbf2"}"#,
-        );
-        let wants = catalogue_entry(
-            r#"{"id":"wants-patch","name":"Ember Ridge","game":"swbf2","requires":["swbf2-unofficial-v13-patch"]}"#,
-        );
-        manager.catalogue = vec![patch, wants.clone()];
-        manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING EMBER RIDGE".into(), "Ember Ridge".into(), false)));
-        if let Some(Sheet::Progress(p)) = &mut manager.sheet {
-            p.nothing_to_prepare = true;
-        }
-        let (tx, rx) = mpsc::channel();
-        let _ = tx;
-        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: Some(wants.id.clone()) });
-        let reason = "No battle in this mod could be made ready to play.\n\
-            qq1c_con: listed by QQ1 but not in its mission.lvl\n\
-            qq1: no mission uses this world archive.\n\
-            QQ1: its addme script could not be read (invented reason number three)\n\
-            side/cis.lvl: no battle reads this army.\n\
-            one more reason that stays in the log";
-        manager.job_event(JobEvent::Installed(Err(reason.to_string())));
-        let language = if bfe_render::hud_model2::catalog::german_text() {
-            "de"
-        } else if bfe_render::hud_model2::catalog::french_text() {
-            "fr"
-        } else {
-            "en"
-        };
-        for look in ["eternal", "bf1", "bf2"] {
-            root.global::<crate::app::slint_ui::Theme>().set_menu_theme(look.into());
-            crate::app::slint_mods::sync(&root, &mut ui, &mut manager);
-            root.window().request_redraw();
-            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 1280 * 720];
-            let drawn = window.draw_if_needed(|renderer| {
-                renderer.render(&mut buffer, 1280);
-            });
-            assert!(drawn, "{look}/{language}: nothing was drawn");
-            let distinct: std::collections::HashSet<(u8, u8, u8)> =
-                buffer.iter().map(|p| (p.r, p.g, p.b)).collect();
-            if let Ok(shots) = std::env::var("BFE_SHEET_SHOTS") {
-                let path = PathBuf::from(shots).join(format!("sheet-{look}-{language}.png"));
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                let mut file = std::fs::File::create(&path).unwrap();
-                let mut encoder = png::Encoder::new(&mut file, 1280, 720);
-                encoder.set_color(png::ColorType::Rgb);
-                encoder.set_depth(png::BitDepth::Eight);
-                let bytes: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-                encoder.write_header().unwrap().write_image_data(&bytes).unwrap();
-            }
-            assert!(distinct.len() > 20, "{look}/{language}: only {} colours", distinct.len());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

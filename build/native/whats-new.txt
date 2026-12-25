@@ -4,9 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: With Enhanced AI, half of the marines in Space Assault board the enemy ship, destroy its guns and attack its systems. The others guard their own ship.
-New: The menus can now be shown in French or German. Choose the text language in Options.
-New: Online Space Assault now shows both ships and the state of their systems at the top right, as Instant Action does.
-Fixed: Bots in Space Assault crowded into one room beside the enemy hangar and stopped fighting.
-Fixed: Soldiers who deployed at a transport in an enemy hangar could stand inside the floor and get stuck.
-Fixed: Online games of the 2004 Battlefront refused some players with a message that their maps differed.
+New: Battlefront II mods can now add their own eras, modes and battles to the game's own maps. Find them in Instant Action after you install the mod.
+New: When a mod can't be installed, the game now lists the reasons and what to do next.
+New: Two mods that add battles to the same map can now be on together.
+Fixed: Some Battlefront II mods would not install, or installed with battles missing. If you already have one, open Mods → Installed and choose Prepare Again.
+Fixed: A mod kept old error notes after you prepared it again and it worked.
