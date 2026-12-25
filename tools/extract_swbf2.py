@@ -2388,7 +2388,8 @@ def write_skin_cloth(data, sections, model, skeleton, stem, texture_id):
 
 
 def selected_side_classes(data, sections, requests, catalog):
-    """Expand package-only requests for both actor export and the mission's effect walk."""
+    """Expand package-only requests for both actor export and the mission's effect walk. Each class of such a
+    package is recorded as the package's, one requested by its own name too: a mission may ask for either."""
     selected = list(dict.fromkeys(requests))
     via_package = {}
 
@@ -2406,9 +2407,10 @@ def selected_side_classes(data, sections, requests, catalog):
         if span is None or zero_swbf2.resolve_class("entc", request, catalog) is not None:
             continue
         for name in zero_swbf2.read_all_classes(data, [span])["entc"]:
-            if name not in selected and playable(name):
-                selected.append(name)
-                via_package[name] = request.lower()
+            if playable(name):
+                via_package.setdefault(name, request.lower())
+                if name not in selected:
+                    selected.append(name)
     return selected, via_package
 
 

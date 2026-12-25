@@ -77,7 +77,7 @@ RECEIPT = ".prepare-mod.json"
 # (world_plans), and a replaced space sky prepares the space maps again; and v1.3 extra eras/modes/missions,
 # scoped per-addon sides, companion interface HUD/audio config.
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
-RECEIPT_VERSION = 8
+RECEIPT_VERSION = 9
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -118,6 +118,13 @@ def library_units(base, side):
     return {name.lower() for name in units} if isinstance(units, dict) else set()
 
 
+def library_lacks(base, side, names):
+    """Whether the library's prepared army holds not all of `names`: a class of it, or a package its run asked
+    for too (one that brings classes of other names, or models alone, is no class of the army itself)."""
+    have = library_units(base, side).union(library_requested_units(base, side))
+    return not have or not have.issuperset(filter(None, map(clean_unit_name, names)))
+
+
 def extended_game_sides(base, manifests):
     """The game's armies `manifests` ask for a class the library prepared none of (lower case)."""
     asked = {}
@@ -130,8 +137,7 @@ def extended_game_sides(base, manifests):
             match = re.fullmatch(r"side/([^/]+)\.lvl", path.lower())
             if match:
                 asked.setdefault(match[1], set()).update(filter(None, map(clean_unit_name, args[1:])))
-    return {side for side, names in asked.items()
-            if names - library_units(base, side) - set(library_requested_units(base, side))}
+    return {side for side, names in asked.items() if names and library_lacks(base, side, names)}
 
 
 def clean_unit_name(name):
@@ -197,6 +203,24 @@ def unread_sides(replaced, base, *needed):
     Preparing one would write files nothing loads."""
     return sorted(side for side in replaced
                   if not library_requested_units(base, side) and not any(side in names for names in needed))
+
+
+def sides_to_prepare(base, addon, game, own, replaced):
+    """The armies this run prepares, each with the names it asks for, and the replaced ones no battle
+    reads. `addon` and `game` are what the add-ons' missions and the changed ones of the game ask for. An
+    army that is not the add-ons' own (`own`) stands in for the library's in every battle, so it is only
+    prepared when replaced or when the library lacks a name, and then keeps all the library's names."""
+    unread = unread_sides(replaced, base, addon, game)
+    wanted = replaced.difference(unread)
+    for asked in (addon, game):
+        wanted |= {side for side, names in asked.items()
+                   if side in own or side in replaced or library_lacks(base, side, names)}
+    found = {}
+    for side in sorted(wanted):
+        kept = [] if side in own and side not in replaced else library_requested_units(base, side)
+        asked = [clean_unit_name(name) for name in [*addon.get(side, []), *game.get(side, [])]]
+        found[side] = list(dict.fromkeys(filter(None, [*kept, *asked])))
+    return found, unread
 
 
 def all_library_sides(base):
@@ -1412,26 +1436,9 @@ def prepare_mod(args):
 
         # Sides to prepare: add-on sides + replaced sides + sides needing new classes from changed/added missions.
         replaced_sides = set(plan["sides"]) if plan else set()
-        prepare_sides = {}
-        for side, names in sides.items():
-            have = library_units(base, side)
-            if side in own or side in replaced_sides or not have or any(n.lower() not in have for n in names):
-                prepare_sides[side] = list(names)
-        unread = unread_sides(replaced_sides, base, sides, extra_needed_sides)
+        prepare_sides, unread = sides_to_prepare(base, sides, extra_needed_sides, own, replaced_sides)
         for side in unread:
             problems.append(f"side/{side}.lvl: no battle reads this army.")
-        for side in sorted(replaced_sides - set(unread)):
-            units = prepare_sides.setdefault(side, [])
-            for name in library_requested_units(base, side):
-                if name not in units:
-                    units.append(name)
-        for side, names in extra_needed_sides.items():
-            have = library_units(base, side) | set(library_requested_units(base, side))
-            if side in prepare_sides or not have or any(n.lower() not in have for n in names):
-                units = prepare_sides.setdefault(side, list(library_requested_units(base, side)))
-                for name in names:
-                    if name.lower() not in units:
-                        units.append(name.lower())
 
         addon_core_archives = [
             (f"addon/{a.name}/core.lvl", core)
@@ -1576,7 +1583,7 @@ def prepare_mod(args):
                 else:
                     for side in fp_target_sides:
                         units = library_units(PUBLIC, side) or library_units(base, side)
-                        wanted = sides.get(side) or prepare_sides.get(side) or sorted(units)
+                        wanted = prepare_sides.get(side) or sides.get(side) or sorted(units)
                         kept = [n for n in dict.fromkeys(n.lower() for n in wanted) if n in units]
                         if kept:
                             flags += ["--side", side, *[x for n in kept for x in ("--unit", n)]]

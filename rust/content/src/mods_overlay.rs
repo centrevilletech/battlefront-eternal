@@ -1134,7 +1134,8 @@ impl ApplyFiles<'_> {
 
     /// Lays the manifests of the battle's map of the library: the one of the layer whose world plays
     /// as it is (the library's where it has none), then over it, in load order, what each layer
-    /// adding missions brings that differs from the library's ([`merge_map_manifest`]).
+    /// adding missions brings that differs from the library's ([`merge_map_manifest`]). Of an entry
+    /// both change, the later layer's stays.
     fn lay_map_manifests(&mut self) -> Result<(), String> {
         for (lower, manifest) in std::mem::take(&mut self.map_manifests) {
             let dest = self.work_family.join(&manifest.rel);
@@ -1146,7 +1147,10 @@ impl ApplyFiles<'_> {
                 laid = true;
             }
             for (index, src) in &manifest.added {
-                match merge_map_manifest(src, &dest, &library, manifest.by_entry, lower.ends_with("/map.json"))? {
+                // The world's layer comes later than this one: what it changed too stays its own, as
+                // the files of both (a mission's scripts) are the later layer's.
+                let later = manifest.base.as_ref().filter(|(world, _)| index < world).map(|(_, base)| base.as_path());
+                match merge_map_manifest(src, &dest, &library, later, manifest.by_entry, lower.ends_with("/map.json"))? {
                     Laid::Nothing => {}
                     Laid::Merged => laid = true,
                     Laid::Whole => {
@@ -2014,7 +2018,7 @@ fn cache_key(
         }
     }
     format!(
-        "v9|family={}|map={}|base={}|stamp={}|layers={}",
+        "v10|family={}|map={}|base={}|stamp={}|layers={}",
         family.as_str(),
         map,
         base_canon.display(),
@@ -2569,13 +2573,22 @@ fn read_ordered(path: &Path) -> Option<JsValue> {
 /// the library's adds nothing: what a made-over map left out of the library's stays out. The records of
 /// a map's preparation ([`MAP_RECORD_KEYS`]) stay the composed one's. Every object keeps its order
 /// ([`crate::json::write`]): the play reads some in order (the first spawn path of a map without
-/// command posts). Laid whole when one of them is no JSON object.
-fn merge_map_manifest(src: &Path, dest: &Path, library: &Path, by_entry: ByEntry, map_json: bool) -> Result<Laid, String> {
+/// command posts). An entry the manifest at `later` (that of a later layer) changed as well is
+/// left to it. Laid whole when one of them is no JSON object.
+fn merge_map_manifest(
+    src: &Path,
+    dest: &Path,
+    library: &Path,
+    later: Option<&Path>,
+    by_entry: ByEntry,
+    map_json: bool,
+) -> Result<Laid, String> {
     let (Some(JsValue::Object(over)), Some(JsValue::Object(stock)), Some(JsValue::Object(composed))) =
         (read_ordered(src), read_ordered(library), read_ordered(dest))
     else {
         return Ok(Laid::Whole);
     };
+    let later = later.and_then(read_ordered);
     let mut out: JsObject = (*composed).clone();
     let mut changed = false;
     for (key, value) in over.entries() {
@@ -2593,9 +2606,12 @@ fn merge_map_manifest(src: &Path, dest: &Path, library: &Path, by_entry: ByEntry
         match (value, out.get(key)) {
             (JsValue::Object(more), Some(JsValue::Object(have))) if entries => {
                 let library = theirs.and_then(JsValue::as_object);
+                let later = later.as_ref().and_then(|later| later.get(key)).and_then(JsValue::as_object);
                 let mut have = (**have).clone();
                 for (name, entry) in more.entries() {
-                    if library.and_then(|library| library.get(name)).is_some_and(|theirs| crate::json::same(theirs, entry)) {
+                    let theirs = library.and_then(|library| library.get(name));
+                    let same = |other: &JsValue| theirs.is_some_and(|theirs| crate::json::same(theirs, other));
+                    if same(entry) || later.and_then(|later| later.get(name)).is_some_and(|value| !same(value)) {
                         continue;
                     }
                     have.set(Rc::from(name), entry.clone());
