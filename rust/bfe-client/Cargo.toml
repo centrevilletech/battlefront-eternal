@@ -81,6 +81,8 @@ bfe-script = { path = "../bfe-script" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
+# The stopped-sheet render test draws offscreen; production keeps its own renderer.
+slint = { workspace = true, features = ["renderer-software"] }
 bfe-test-alloc = { path = "../bfe-test-alloc" }
 # Scratch folders for the wgpu texture and map tests.
 tempfile = "3"

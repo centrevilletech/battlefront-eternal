@@ -1028,9 +1028,25 @@ def prepare_mod(args):
             problems.extend(left_out)
 
         if add_ons and not rows and not replaces:
-            emit("error", message="No battle in this mod could be made ready to play.", problems=problems)
+            if not problems:
+                single, multi = ADDON_LISTS
+                for add_on in add_ons:
+                    try:
+                        listing = read_addon_listing(add_on.script)
+                        lists = listing["lists"]
+                        listed = list_missions({**addon_tables, single: lists.get(single) or [],
+                                                multi: lists.get(multi) or []})
+                    except (OSError, ValueError, RuntimeError):
+                        listed = []
+                    if listed:
+                        problems.append(f"{add_on.name}: its setup script lists {len(listed)} "
+                                        f"battle{'s' if len(listed) != 1 else ''}, but none could be used here.")
+                    else:
+                        problems.append(f"{add_on.name}: its setup script adds no battles this version can find.")
+            emit("error", message="No battle in this mod could be made ready to play.", problems=problems,
+                 nothingToPrepare=True)
             save(receipt_path, {"version": RECEIPT_VERSION, "swbf2Version": PREPARED_VERSION, "complete": False,
-                                "missions": [], "problems": problems, "family": SWBF2})
+                                "missions": [], "problems": problems, "family": SWBF2, "nothingToPrepare": True})
             return 1
 
         # Each mission's setup, read from its own add-on's mission.lvl, then the worlds the missions of each
@@ -1496,9 +1512,12 @@ def prepare_mod(args):
             steps.append(step("strings", "core", "Extra text tables", 1, True, run_strings, after=after_keys))
 
         if not steps:
-            emit("error", message="Nothing in this mod could be made ready to play.", problems=problems)
+            if not problems:
+                problems.append("Nothing in its files could be prepared by this version.")
+            emit("error", message="Nothing in this mod could be made ready to play.", problems=problems,
+                 nothingToPrepare=True)
             save(receipt_path, {"version": RECEIPT_VERSION, "swbf2Version": PREPARED_VERSION, "complete": False,
-                                "missions": [], "problems": problems, "family": SWBF2})
+                                "missions": [], "problems": problems, "family": SWBF2, "nothingToPrepare": True})
             return 1
 
         emit("plan", total=sum(s[3] for s in steps), steps=[
