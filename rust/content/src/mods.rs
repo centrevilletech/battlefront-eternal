@@ -3079,7 +3079,8 @@ mod tests {
         made_over.replaces = vec![ModReplacement { kind: ModKind::Map, target: "qq1/qq1.lvl".into() }];
         made_over.missions = vec![invented_mission("qq1", "ra", "con", "Quarry")];
         let mut own: Vec<(&str, &str)> = manifests.iter().copied().zip(MADEOVER).collect();
-        own.extend([("maps/qq1/geom.bin", "MADEOVER_GEOM"), ("maps/qq1/textures/rock_hd.png", "HD")]);
+        own.extend([("maps/qq1/geom.bin", "MADEOVER_GEOM"), ("maps/qq1/textures/rock_hd.png", "HD"),
+            ("maps/qq1/scripts/gcw-con.json", "MADEOVER")]);
         add_root_mod(&mods_dir, &made_over, &lib2, &own);
         // An earlier mod making the map over too: another sky, world files of its own.
         let older_map = LIB_MAP.replace("stock_sky", "older_sky");
@@ -3153,6 +3154,21 @@ mod tests {
             for id in ["swbf2/qq1:cw:con", "swbf2/qq1:ra:con", "swbf2/qq1:xa:con"] {
                 assert!(ids.contains(&id), "{id}: {ids:?}, {order:?}");
             }
+        }
+
+        // Of a battle of the game's that both change, the later mod's record and its script go together.
+        let mut remake = invented_record("remake", GameFamily::Swbf2, vec![ModKind::Map]);
+        remake.addon_dirs = vec!["addon/remake".into()];
+        remake.missions = vec![invented_mission("qq1", "gcw", "con", "Quarry")];
+        let remade = LIB_MAP.replace(r#""qq1g_con":{"layers":["qq1_ctf"]}"#, r#""qq1g_con":{"layers":[]}"#);
+        add_root_mod(&mods_dir, &remake, &lib2, &[("maps/qq1/map.json", &remade), ("maps/qq1/scripts/gcw-con.json", "REMAKE")]);
+        for (order, script, layers) in [
+            (["remake", "made-over"], "MADEOVER", serde_json::json!(["qq1_con"])),
+            (["made-over", "remake"], "REMAKE", serde_json::json!([])),
+        ] {
+            let c = compose(&order);
+            assert_eq!(text_of(&c, "maps/qq1/scripts/gcw-con.json"), script, "{order:?}");
+            assert_eq!(json(&c.join("maps/qq1/map.json"))["missions"]["qq1g_con"]["layers"], layers, "{order:?}");
         }
 
         // Of two mods making the map over, the later one's world plays whole: nothing of the

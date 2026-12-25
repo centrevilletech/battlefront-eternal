@@ -308,7 +308,9 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    effects and army steps for them. A mission's `dc:` files are the add-on's;
    an army it reads with `dc:` is the add-on's own even when one of the game's
    has the same name. An army of the game's that the library already holds
-   with every class the mod's missions ask for is not prepared again. An add-on
+   with every class and package the mod's missions ask for is not prepared
+   again. One that is stands in for the library's in every battle, so it is
+   prepared with all the names the library asked for as well. An add-on
    with battles on the game's maps names its armies `<add-on>__<army>`, and takes a copy
    (`<add-on>__game_<army>`) of one of the game's it asks more classes of: the
    game's battles and another mod's on the same map read their own;

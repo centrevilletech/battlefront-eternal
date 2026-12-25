@@ -739,6 +739,17 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertEqual(props["GeometryName"], "Relay_Mesh")
             self.assertIn(model, json.loads((out / "sides/crew/weapons.json").read_text())["models"])
 
+    def test_a_class_asked_for_by_name_and_by_its_package_stays_the_packages(self):
+        from extract_swbf2 import selected_side_classes
+        pack = _make_entc("reed_scout", "soldier", []) + _make_entc("reed_elder", "soldier", [])
+        data = ucfb(chunk(b"lvl_", struct.pack("<II", fnv1a("reed_pack"), 0) + pack))
+        sections = zero_swbf2.package_sections(data, ["reed_pack"])
+        catalog = zero_swbf2.class_catalog([(data, sections)])
+        for asked in (["reed_pack"], ["reed_scout", "reed_pack", "reed_elder"], ["reed_pack", "reed_scout"]):
+            names, packages = selected_side_classes(data, sections, asked, catalog)
+            self.assertEqual(set(names), {"reed_pack", "reed_scout", "reed_elder"})
+            self.assertEqual(packages, {"reed_scout": "reed_pack", "reed_elder": "reed_pack"})
+
     def test_soldier_loadout_channels_default_to_primary_and_clamp_above_one(self):
         from extract_swbf2 import _loadout_swbf2
 

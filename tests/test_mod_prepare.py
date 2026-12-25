@@ -861,6 +861,27 @@ class Folder(unittest.TestCase):
             replaced = {"qrk", "zzz", "yyy"}
             self.assertEqual(zero_mod2.unread_sides(replaced, base, {"yyy": ["yyy_inf"]}, {}), ["zzz"])
 
+    def test_an_army_of_the_game_stays_whole_when_a_mod_asks_for_a_few_of_its_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            touch(base / "sides/qrk/units.json", b'{"requested": ["qrk_dome", "qrk_guard", "qrk_scout"], "units": '
+                                                 b'{"qrk_guard": {}, "qrk_scout": {}}}')
+            touch(base / "sides/zul/units.json", b'{"requested": ["zul_pack"], "units": {"zul_elder": {"package": "zul_pack"}}}')
+
+            def sides(addon, game=None, own=(), replaced=()):
+                return zero_mod2.sides_to_prepare(base, addon, game or {}, set(own), set(replaced))[0]
+
+            # A package of models the library asked for is no class of the army, but nothing is missing.
+            self.assertEqual(sides({"qrk": ["QRK_Dome", "qrk_guard"], "zul": ["zul_pack", "zul_elder"]}), {})
+            self.assertEqual(sides({}, {"qrk": ["qrk_dome"]}), {})
+            whole = ["qrk_dome", "qrk_guard", "qrk_scout"]
+            for asked in ({"addon": {"qrk": ["qrk_new", "qrk_dome"]}}, {"addon": {}, "game": {"qrk": ["qrk_new"]}}):
+                self.assertEqual(sides(**asked), {"qrk": [*whole, "qrk_new"]})
+            self.assertEqual(sides({"qrk": ["qrk_guard"]}, replaced=["qrk"]), {"qrk": whole})
+            self.assertEqual(sides({"qrk": ["qrk_guard"], "new": ["new_one"]}, own=["qrk", "new"]),
+                             {"qrk": ["qrk_guard"], "new": ["new_one"]})
+            self.assertEqual(sides({"new": []}), {"new": []})
+
     def test_names_come_from_the_text_tables(self):
         locl = {fnv1a("mapname.name.gld"): "Glade Ridge", fnv1a("modename.name.con"): "Conquest"}
         self.assertEqual(zero_mod2.map_name(locl, "gld"), "Glade Ridge")
