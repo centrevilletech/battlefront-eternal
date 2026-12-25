@@ -4,4 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: Battlefront II mods can add their own eras, modes and battles to the game's own maps. Find them in Instant Action after you install the mod.
 Fixed: Battlefront II mods with sound options could stop partway through installing when the system's temporary folder is on another drive. If that happened, prepare the mod again.
