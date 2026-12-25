@@ -137,9 +137,6 @@ pub enum ProfileAnswer {
     Global { name: String, value: RecordedValue },
     /// A host function that records its call and returns `value`.
     Call { name: String, value: RecordedValue },
-    /// A global set to a new empty table before the chunk runs: the lists an
-    /// add-on's `addme` script appends its maps to exist before it runs.
-    Table { name: String },
 }
 
 /// Result of [`scan_archive`]: the host functions the archive's scripts call, and
@@ -362,6 +359,8 @@ struct RecorderHost<'a> {
     total_string_bytes: usize,
     next_audio_stream_handle: u32,
     present_files: Option<BTreeSet<String>>,
+    /// Archives searched after `archive` for a script another one runs ([`record_addon`]).
+    libraries: Vec<&'a ScriptArchive<'a>>,
 }
 
 /// Record the setup manifest of `script_name` from `archive` using the default
@@ -437,6 +436,7 @@ pub fn record_manifest_with_config(
         total_string_bytes: 0,
         next_audio_stream_handle: 0,
         present_files: options.present_files,
+        libraries: Vec::new(),
     };
 
     let scan = match &options.scan {
@@ -537,6 +537,7 @@ pub fn record_globals(
         total_string_bytes: 0,
         next_audio_stream_handle: 0,
         present_files: options.present_files,
+        libraries: Vec::new(),
     };
     let scan = match &options.scan {
         Some(scan) => std::rc::Rc::clone(scan),
@@ -571,6 +572,204 @@ pub fn record_globals(
         out.push((name.clone(), recorded));
     }
     Ok(out)
+}
+
+/// The shell script that declares the mission lists, and the one a patched shell runs before it.
+const SHELL_LISTS: &str = "missionlist";
+const SHELL_LISTS_BEFORE: &str = "ifs_era_handler";
+/// The function a patched shell gives add-ons to extend an entry of a mission list.
+const ADD_MODES: &str = "AddNewGameModes";
+/// The functions a patched shell gives add-ons to read its tables, with the table each returns.
+const SHELL_TABLES: [(&str, &str); 4] = [
+    ("custom_GetSPMissionList", "sp_missionselect_listbox_contents"),
+    ("custom_GetMPMissionList", "mp_missionselect_listbox_contents"),
+    ("custom_GetGMapModes", "gMapModes"),
+    ("custom_GetGMapEras", "gMapEras"),
+];
+
+/// What [`record_addon`] saw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddonRecord {
+    /// The add-on's own calls (never the shell's or an earlier add-on's), as a manifest.
+    pub manifest: Manifest,
+    /// The lists as the add-on found them, and as it left them.
+    pub before: Vec<(String, RecordedValue)>,
+    pub after: Vec<(String, RecordedValue)>,
+    /// The error that stopped the script. What it did before that stands, as in the game.
+    pub error: Option<String>,
+}
+
+/// Run an add-on's `addme` script as the shell does: after `shell` declares its mission lists
+/// (`lists`, empty without a shell) and the first script of each `earlier` add-on has run, with
+/// `libraries` holding the other scripts it may run.
+/// A script none of them holds is passed over (an unresolved query).
+/// A script error stops the add-on and is reported beside what it did. An exceeded limit or a
+/// chunk that does not load is an error of the whole recording.
+pub fn record_addon(
+    addon: &ScriptArchive<'_>,
+    script_name: &str,
+    shell: Option<&ScriptArchive<'_>>,
+    earlier: &[&ScriptArchive<'_>],
+    libraries: &[&ScriptArchive<'_>],
+    lists: &[&str],
+    options: RecorderOptions,
+) -> Result<AddonRecord, ScriptError> {
+    let entry = addon
+        .get(script_name)
+        .ok_or_else(|| ScriptError::runtime(format!("script '{script_name}' not found in archive")))?;
+    let chunk_limits = recorder_chunk_limits(&options.vm_limits);
+    let scan = scan_archive(addon, chunk_limits);
+    let mut functions: BTreeSet<String> = scan.host_functions.iter().cloned().collect();
+    for archive in shell.iter().chain(earlier) {
+        functions.extend(archive_host_functions(archive, chunk_limits));
+    }
+    let functions: Vec<String> = functions.into_iter().collect();
+    let mut host = RecorderHost {
+        archive: addon,
+        profile: options.profile,
+        current_phase: "shell".to_string(),
+        loaded_scripts: Vec::new(),
+        calls: Vec::new(),
+        unresolved_queries: Vec::new(),
+        limits: options.recorder_limits,
+        total_nodes: 0,
+        total_string_bytes: 0,
+        next_audio_stream_handle: 0,
+        present_files: options.present_files,
+        libraries: shell.into_iter().chain(libraries.iter().copied()).collect(),
+    };
+    let mut vm: Vm<RecorderHost<'_>> = Vm::with_limits(options.vm_limits)?;
+    vm.set_output_sink(OutputSink::Discard);
+    vm.open_stdlib()?;
+    vm.register_fn(ADD_MODES, host_add_game_modes)?;
+    install_profile_bindings(&mut vm, options.profile, &options.answers, &functions, &options.extra_host_functions)?;
+    // An add-on that calls these without a test needs them. One that tests for them has a way without.
+    for (name, table) in SHELL_TABLES.iter().filter(|(name, _)| scan.host_functions.iter().any(|f| f == name)) {
+        let table = Value::String(vm.intern_str(table)?);
+        vm.with_temp_roots(&[table], |vm| {
+            let read = Value::NativeFn(vm.create_native_fn_with_upval_slice(host_shell_table, &[table])?);
+            vm.with_temp_roots(&[read], |vm| vm.set_global(name, read))
+        })?;
+    }
+    let mut results = Vec::new();
+    if let Some(shell) = shell {
+        for (name, needed) in [(SHELL_LISTS_BEFORE, false), (SHELL_LISTS, true)] {
+            match shell.get(name) {
+                Some(script) => {
+                    let chunk = vm.load_chunk_bytes(script.body)?;
+                    vm.call_into(&mut host, Value::Closure(chunk), &[], &mut results)?;
+                }
+                None if needed => {
+                    return Err(ScriptError::runtime(format!("the shell holds no '{name}' script")));
+                }
+                None => {}
+            }
+        }
+    }
+    for name in lists {
+        if table_filled(&mut vm, name)? {
+            continue;
+        }
+        // A patched shell can keep its list under a name of its own until its menu opens.
+        let own = format!("custom_{name}");
+        let list = if table_filled(&mut vm, &own)? {
+            vm.get_global(&own)?
+        } else {
+            Value::Table(vm.create_table()?)
+        };
+        vm.with_temp_roots(&[list], |vm| vm.set_global(name, list))?;
+    }
+    for script in earlier.iter().filter_map(|archive| archive.scripts().first()) {
+        let chunk = vm.load_chunk_bytes(script.body)?;
+        match vm.call_into(&mut host, Value::Closure(chunk), &[], &mut results) {
+            Err(error) if !error.is_catchable() => return Err(error),
+            _ => {}
+        }
+    }
+    let before = snapshot_globals(&mut vm, lists, options.recorder_limits)?;
+    host.calls.clear();
+    host.unresolved_queries.clear();
+    host.loaded_scripts = vec![entry.name.clone()];
+    (host.total_nodes, host.total_string_bytes) = (0, 0);
+    host.current_phase = "chunk".to_string();
+    let chunk = vm.load_chunk_bytes(entry.body)?;
+    let error = match vm.call_into(&mut host, Value::Closure(chunk), &[], &mut results) {
+        Ok(()) => None,
+        Err(error) if error.is_catchable() => Some(error.to_string()),
+        Err(error) => return Err(error),
+    };
+    let after = snapshot_globals(&mut vm, lists, options.recorder_limits)?;
+    let mut probed_globals = Vec::new();
+    for name in scan.tested_by_script.get(&entry.name).into_iter().flatten() {
+        if vm.get_global(name)?.is_nil() {
+            probed_globals.push(name.clone());
+        }
+    }
+    let manifest = Manifest {
+        schema: MANIFEST_SCHEMA_VERSION,
+        profile: host.profile.as_str().to_string(),
+        script: entry.name.clone(),
+        loaded_scripts: host.loaded_scripts,
+        phases: vec!["chunk".to_string()],
+        unresolved_queries: host.unresolved_queries,
+        probed_globals,
+        skipped_scripts: scan.skipped,
+        calls: host.calls,
+    };
+    Ok(AddonRecord { manifest, before, after, error })
+}
+
+/// Whether a global is a table with something in it.
+fn table_filled(vm: &mut Vm<RecorderHost<'_>>, name: &str) -> Result<bool, ScriptError> {
+    match vm.get_global(name)? {
+        Value::Table(table) => Ok(!vm.table_entries(table)?.is_empty()),
+        _ => Ok(false),
+    }
+}
+
+/// The named globals, within the limits of one recording.
+fn snapshot_globals(
+    vm: &mut Vm<RecorderHost<'_>>,
+    names: &[&str],
+    limits: RecorderLimits,
+) -> Result<Vec<(String, RecordedValue)>, ScriptError> {
+    let (mut nodes, mut bytes) = (0usize, 0usize);
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let value = vm.get_global(name)?;
+        out.push((name.to_string(), snapshot_value_bounded(vm, value, limits, &mut nodes, &mut bytes)?));
+    }
+    Ok(out)
+}
+
+/// One of [`SHELL_TABLES`]: the table its name stands for.
+fn host_shell_table(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(), ScriptError> {
+    let Value::String(name) = ctx.upvalue(0) else { return Ok(()) };
+    let name = ctx.vm().string_latin1_unchecked(name);
+    let table = ctx.vm_mut().get_global(&name)?;
+    ctx.push_return(table)
+}
+
+/// `AddNewGameModes(list, pattern, flags)`: every entry of `list` for the map named by `pattern`
+/// (its `mapluafile`) takes the flags. Anything else changes nothing.
+fn host_add_game_modes(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(), ScriptError> {
+    push_recorded_call(ctx, ADD_MODES.to_string())?;
+    let (Value::Table(list), Value::String(pattern), Value::Table(flags)) = (ctx.arg(0), ctx.arg(1), ctx.arg(2)) else {
+        return Ok(());
+    };
+    let vm = ctx.vm_mut();
+    let pattern = vm.string_latin1_unchecked(pattern);
+    let flags = vm.table_entries(flags)?;
+    for (_, entry) in vm.table_entries(list)? {
+        let Value::Table(entry) = entry else { continue };
+        let Value::String(name) = vm.table_get_str(entry, "mapluafile")? else { continue };
+        if vm.string_latin1_unchecked(name).eq_ignore_ascii_case(&pattern) {
+            for &(key, value) in &flags {
+                vm.table_raw_set(entry, key, value)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Serialize named values (as from [`record_globals`]) to one pretty-printed
@@ -642,10 +841,6 @@ fn install_profile_bindings(
             ProfileAnswer::Global { name, value } => {
                 let v = answer_value(vm, value)?;
                 vm.with_temp_roots(&[v], |vm| vm.set_global(name, v))?;
-            }
-            ProfileAnswer::Table { name } => {
-                let table = Value::Table(vm.create_table()?);
-                vm.with_temp_roots(&[table], |vm| vm.set_global(name, table))?;
             }
             ProfileAnswer::Call { name, value } => {
                 let name_v = Value::String(vm.intern_str(name)?);
@@ -952,27 +1147,30 @@ fn push_recorded_call(
     Ok(call_index)
 }
 
+/// `ScriptCB_DoFile`, as the game runs it: a script nobody holds is passed over (and listed as
+/// unresolved), one that ran before does not run again, and an error ends the script it is in while
+/// what it did stands and the script that asked for it goes on. It returns nothing.
 fn host_dofile(ctx: &mut CallCtx<'_, RecorderHost<'_>>) -> Result<(), ScriptError> {
     let sid = ctx.check_string_id(0)?;
     let req_name = ctx.vm().string_latin1_unchecked(sid);
+    let call_index = push_recorded_call(ctx, "ScriptCB_DoFile".to_string())?;
 
-    push_recorded_call(ctx, "ScriptCB_DoFile".to_string())?;
-
-    let script = ctx.host().archive.get(&req_name).ok_or_else(|| {
-        ScriptError::runtime(format!(
-            "ScriptCB_DoFile: script '{req_name}' not found in archive"
-        ))
-    })?;
+    let host = ctx.host();
+    let Some(script) = host.archive.get(&req_name).or_else(|| host.libraries.iter().find_map(|a| a.get(&req_name))) else {
+        let (phase, name) = (host.current_phase.clone(), "ScriptCB_DoFile".to_string());
+        let expected_results = ctx.expected_results();
+        ctx.host_mut().unresolved_queries.push(UnresolvedQuery { phase, name, call_index, expected_results });
+        return Ok(());
+    };
     let canonical = script.name.clone();
     let body = script.body;
+    let ran = host.loaded_scripts.contains(&canonical);
     ctx.host_mut().loaded_scripts.push(canonical);
-
-    let cl = ctx.vm_mut().load_chunk_bytes(body)?;
-    let mut out = Vec::new();
-    ctx.call_into(Value::Closure(cl), &[], &mut out)?;
-    for v in out {
-        ctx.push_return(v)?;
+    if ran {
+        return Ok(());
     }
+    let chunk = ctx.vm_mut().load_chunk_bytes(body)?;
+    ctx.pcall_into(Value::Closure(chunk), &[], &mut Vec::new())?.ok();
     Ok(())
 }
 

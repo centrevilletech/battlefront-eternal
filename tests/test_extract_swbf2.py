@@ -213,10 +213,10 @@ class ExtractSwbf2Tests(unittest.TestCase):
         regions = [{"name": "XXX"}, {"name": "GateCapture"}]
         with mock.patch("builtins.print") as log:
             _mod_capture_regions("test", posts, regions, [layer])
-        self.assertEqual([p["captureRegion"] for p in posts], [None, "xxx", "GateCapture", "Missing", "wild_xxx"])
+        self.assertEqual([p["captureRegion"] for p in posts], [None, "xxx", "GateCapture", None, "wild_xxx"])
         self.assertEqual([p["captureRegion"] for p in layer["commandPosts"]], [None, "hillCapture", None])
         self.assertEqual(posts[0]["properties"], [["CaptureRegion", "gate_xxx"]])
-        self.assertEqual(log.call_count, 5)
+        self.assertEqual(log.call_count, 6)
 
     def test_mod_animation_keeps_valid_bindings_and_reports_a_broken_duplicate(self):
         from extract_swbf2 import _omit_unresolved_duplicate_bindings

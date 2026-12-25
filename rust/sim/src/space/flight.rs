@@ -1378,7 +1378,7 @@ pub(crate) fn validate_combat_content(content: &bfe_content::content::Content) -
         let mut slots = 0usize;
         for pad in data.map_admission.placed.iter().filter(|p|p.base.eq_ignore_ascii_case("vehiclespawn")) {
             let raw=placed_prop_ci(&pad.properties,"SpawnCount","88923ff7").unwrap_or("1");
-            let n=raw.trim().parse::<f64>().ok().filter(|&n|numeric_count(n,1,super::PROVISIONAL_PAD_MAX_SPAWN_COUNT as usize))
+            let n=raw.trim().parse::<f64>().ok().filter(|&n|numeric_count(n,0,super::PROVISIONAL_PAD_MAX_SPAWN_COUNT as usize))
                 .ok_or_else(||format!("{}: invalid SpawnCount",pad.name))?;
             slots+=n as usize;
             if slots>super::MAX_PREPARED_FIGHTERS { return Err("too many space fighter slots".into()); }

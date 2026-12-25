@@ -894,6 +894,9 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
             )
         }
         Some(Sheet::Progress(p)) => {
+            if matches!(p.outcome, Some(Err(_))) {
+                warnings = super::mods_manager::shown_reasons(&p.problems);
+            }
             for (i, label) in p.steps.iter().enumerate() {
                 let state = match &p.outcome {
                     Some(Err(_)) if i == p.current => 3,

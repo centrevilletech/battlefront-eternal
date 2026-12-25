@@ -273,6 +273,11 @@ pub(super) struct Progress {
     pub indeterminate: bool,
     pub detail: String,
     pub eta: Option<f64>,
+    /// Why a preparation stopped, one reason per entry: the first few are shown on the
+    /// sheet, the whole list is in the session log (it goes with a bug report).
+    pub problems: Vec<String>,
+    /// The tools found nothing to prepare (their marker through the progress reports).
+    pub nothing_to_prepare: bool,
     /// `Some(Ok(name))` when installed, `Some(Err(reason))` when it stopped.
     pub outcome: Option<Result<String, String>>,
     pub cancelling: bool,
@@ -295,6 +300,8 @@ impl Progress {
             indeterminate: true,
             detail: String::new(),
             eta: None,
+            problems: Vec::new(),
+            nothing_to_prepare: false,
             outcome: None,
             cancelling: false,
             installed_id: None,
@@ -314,6 +321,7 @@ impl Progress {
     }
 
     fn apply(&mut self, p: &ModInstallProgress) {
+        self.nothing_to_prepare |= p.nothing_to_prepare;
         let step = self.step_of(p.phase);
         if step >= self.current || (p.phase == ModInstallPhase::Downloading && p.done_bytes <= 0.0) {
             self.current = step;
@@ -382,6 +390,8 @@ struct Job {
     cancel: CancelToken,
     /// The catalogue id being installed, for its card's state.
     catalogue_id: Option<String>,
+    /// The installed mod this job prepares: it stays installed when the job stops.
+    prepares: Option<String>,
 }
 
 /// What looking at a file found, with what is known of it from elsewhere.
@@ -1398,7 +1408,7 @@ impl ModsManager {
                 }
             }
             JobEvent::Installed(result) => {
-                self.job = None;
+                let (catalogue_id, prepares) = self.job.take().map_or((None, None), |job| (job.catalogue_id, job.prepares));
                 match result {
                     Ok(installed) => {
                         let id = installed.record.id.clone();
@@ -1457,11 +1467,66 @@ impl ModsManager {
                             self.join = None;
                             self.sheet = None;
                             self.status = Some(("Cancelled. Nothing was installed.".to_string(), false));
-                        } else if let Some(Sheet::Progress(p)) = &mut self.sheet {
-                            p.title = "INSTALL STOPPED".to_string();
-                            p.outcome = Some(Err(plain_failure(&reason)));
-                            p.indeterminate = false;
-                            p.eta = None;
+                        } else {
+                            let (headline, problems) = split_failure(&reason);
+                            // The whole list goes in the session log, which a bug report sends.
+                            eprintln!("mod install stopped: {headline}");
+                            for problem in &problems {
+                                eprintln!("mod install stopped: {problem}");
+                            }
+                            self.reload();
+                            let kept = self
+                                .installed
+                                .iter()
+                                .find(|m| {
+                                    prepares.as_ref() == Some(&m.record.id) || m.record.problems.iter().any(|p| {
+                                        p.strip_prefix("Preparation: ")
+                                            .is_some_and(|rest| rest.lines().next().map(str::trim) == Some(headline.as_str()))
+                                    })
+                                })
+                                .cloned();
+                            let needs: Vec<String> = match &kept {
+                                Some(m) => m
+                                    .missing_requires
+                                    .iter()
+                                    .map(|id| {
+                                        self.catalogue
+                                            .iter()
+                                            .find(|e| e.id == *id)
+                                            .map_or_else(|| id.clone(), entry_display_name)
+                                    })
+                                    .collect(),
+                                None => catalogue_id
+                                    .as_ref()
+                                    .and_then(|id| self.catalogue.iter().find(|e| e.id == *id).cloned())
+                                    .map(|entry| {
+                                        self.missing_requirements(&entry)
+                                            .iter()
+                                            .map(entry_display_name)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            };
+                            if let Some(Sheet::Progress(p)) = &mut self.sheet {
+                                p.title = "INSTALL STOPPED".to_string();
+                                let text = failure_text(&headline, kept.is_some(), p.nothing_to_prepare);
+                                // Headline first, then what it needs, then the reasons: the
+                                // sheet shows the first few of these and counts the rest.
+                                p.problems = Vec::new();
+                                if !p.nothing_to_prepare && !headline.is_empty() && !text.contains(headline.trim_end_matches('.')) {
+                                    p.problems.push(headline.clone());
+                                }
+                                if !needs.is_empty() {
+                                    p.problems.push(
+                                        super::text_language::caption("It needs {names} first.")
+                                            .replace("{names}", &needs.join(", ")),
+                                    );
+                                }
+                                p.problems.extend(problems);
+                                p.outcome = Some(Err(text));
+                                p.indeterminate = false;
+                                p.eta = None;
+                            }
                         }
                         self.reload();
                     }
@@ -1653,7 +1718,7 @@ impl ModsManager {
             let result = inspect_mod(&ctx, Source::Path(path), meta, catalogue_entry, found);
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
         self.status = Some(("Looking inside...".to_string(), false));
     }
 
@@ -1704,7 +1769,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
     }
 
     fn start_install(
@@ -1744,7 +1809,7 @@ impl ModsManager {
             }
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id });
+        self.job = Some(Job { rx, cancel, catalogue_id, prepares: None });
         self.status = None;
     }
 
@@ -1778,7 +1843,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: Some(id) });
+        self.job = Some(Job { rx, cancel, catalogue_id: Some(id), prepares: None });
     }
 
     /// Prepares or rebuilds an installed mod from the retained source.
@@ -1793,6 +1858,7 @@ impl ModsManager {
             return;
         }
         let m = (selected.record.id.clone(), selected.record.name.clone());
+        let id = m.0.clone();
         let mut progress = Progress::new(format!("PREPARING {}", m.1.to_uppercase()), m.1.clone(), false);
         progress.current = 2;
         self.sheet = Some(Sheet::Progress(progress));
@@ -1807,7 +1873,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: Some(id) });
     }
 
     /// The server the player chose needs mods: ask before anything is downloaded.
@@ -1912,7 +1978,7 @@ impl ModsManager {
             }
             let _ = tx.send(JobEvent::Installed(last.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
     }
 
     /// Whether the selected installed mod needs preparing before it can be played.
@@ -2625,15 +2691,84 @@ impl Drop for ModsManager {
     }
 }
 
-/// A failure as the player reads it, with what to do next.
-fn plain_failure(reason: &str) -> String {
-    let lower = reason.to_ascii_lowercase();
+/// A failure as the tools and the installer report it: its headline and the reasons
+/// after it, one per line (a leading "Preparation: " of the record is not the player's).
+fn split_failure(reason: &str) -> (String, Vec<String>) {
+    let mut lines = reason.lines().map(str::trim).filter(|line| !line.is_empty());
+    let headline = lines.next().unwrap_or_default();
+    let headline = headline.strip_prefix("Preparation: ").unwrap_or(headline).to_string();
+    (headline, lines.map(str::to_string).collect())
+}
+
+/// How many lines the stopped sheet shows (headline, needs, then reasons); the whole
+/// list is in the session log.
+const FAILURE_REASONS_SHOWN: usize = 5;
+
+/// The reasons shown on the stopped sheet: the first few, each cut short, with a last
+/// line saying where the rest is when there are more.
+pub(super) fn shown_reasons(problems: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = problems
+        .iter()
+        .take(FAILURE_REASONS_SHOWN)
+        .map(|problem| {
+            let problem = plain_reason(problem);
+            if problem.chars().count() > 180 {
+                format!("{}...", problem.chars().take(177).collect::<String>())
+            } else {
+                problem
+            }
+        })
+        .collect();
+    if problems.len() > shown.len() {
+        shown.push(
+            super::text_language::caption(
+                "And {n} more in the log. Send a bug report from the main menu to include them.",
+            )
+            .replace("{n}", &(problems.len() - FAILURE_REASONS_SHOWN).to_string()),
+        );
+    }
+    shown
+}
+
+/// One reason as the player reads it on the sheet: the few common ones in plain
+/// words, the rest as the tools said them (the log always keeps the tools' words).
+fn plain_reason(reason: &str) -> String {
+    let say = |text: &str, name: &str| super::text_language::caption(text).replace("{name}", name);
+    if let Some((script, rest)) = reason.split_once(": listed by ") {
+        if let Some((mod_folder, _)) = rest.split_once(" but not in its mission.lvl") {
+            return say("{name} is listed by {mod} but is missing from the mod's battle files.", script).replace("{mod}", mod_folder);
+        }
+    }
+    const COMMON: [(&str, &str); 5] = [
+        (": its addme script could not be read", "{name}: its setup script could not be read."),
+        (": its setup script adds no battles this version can find", "{name}: its setup script adds no battles this version can find."),
+        (": its setup could not be recorded", "{name}: its setup could not be read."),
+        (": no mission uses this world archive", "No battle in the mod uses the {name} map files."),
+        (": skipped mission with missing world layers", "{name}: left out, because map files it needs are missing."),
+    ];
+    for (found, text) in COMMON {
+        if let Some((name, _)) = reason.split_once(found) {
+            return say(text, name);
+        }
+    }
+    if let Some(side) = reason.strip_prefix("side/").and_then(|rest| rest.strip_suffix(".lvl: no battle reads this army.")) {
+        return say("No battle uses the {name} army.", side);
+    }
+    reason.to_string()
+}
+
+/// A failure as the player reads it: what happened and what to do next, saying whether
+/// the mod is still installed. The reasons themselves are on the sheet under it.
+fn failure_text(headline: &str, kept: bool, nothing: bool) -> String {
+    let lower = headline.to_ascii_lowercase();
     if lower.contains("disk") && (lower.contains("space") || lower.contains("full")) {
-        format!("{reason} Free some space on this drive and try again. Nothing was installed.")
-    } else if reason.ends_with('.') {
-        format!("{reason} Nothing was installed.")
-    } else {
-        format!("{reason}. Nothing was installed.")
+        return format!("{headline} Free some space on this drive and try again. Nothing was installed.");
+    }
+    match (nothing, kept) {
+        (true, false) => "Nothing in this mod could be made ready to play, so nothing was installed. Check that you have the complete mod, install anything it needs first, then add it again.".to_string(),
+        (true, true) => "Nothing in this mod could be made ready to play. The mod stays installed: install anything it needs first and choose PREPARE again, or remove it in the Installed tab.".to_string(),
+        (false, true) => "This stopped before it finished. The mod stays installed: choose PREPARE again in the Installed tab, or remove it there. If it stops again, send a bug report from the main menu: these details go with it.".to_string(),
+        (false, false) => "This stopped before it finished and nothing was installed. Try again, and if it stops again, send a bug report from the main menu: these details go with it.".to_string(),
     }
 }
 
@@ -2704,6 +2839,48 @@ mod tests {
             ModReplacement { kind: ModKind::Side, target: "side/imp.lvl".into() },
         ];
         assert_eq!(replaces_line(&reps), "Sides: rep, imp");
+    }
+
+    #[test]
+    fn a_stopped_install_says_what_happened_what_next_and_shows_only_a_few_reasons() {
+        let reason = "Preparation: No battle in this mod could be made ready to play.\nqq1c_con: listed by QQ1 but not in its mission.lvl\nqq1: no mission uses this world archive.\nextra one\nextra two";
+        let (headline, problems) = split_failure(reason);
+        assert_eq!(headline, "No battle in this mod could be made ready to play.");
+        assert_eq!(problems.len(), 4);
+        assert_eq!(
+            failure_text(&headline, false, true),
+            "Nothing in this mod could be made ready to play, so nothing was installed. Check that you have the complete mod, install anything it needs first, then add it again."
+        );
+        assert!(failure_text(&headline, true, true).contains("The mod stays installed"));
+        // The marker, not the wording, chooses the text: any headline with it reads the same.
+        assert!(failure_text("Wording changed completely", false, true).contains("nothing was installed"));
+        assert!(failure_text(&headline, false, false).contains("This stopped before it finished"));
+        assert!(failure_text("The tools stopped", true, false).contains("choose PREPARE again"));
+        assert!(failure_text("The tools stopped", false, false).contains("nothing was installed"));
+        assert!(failure_text("No space left on disk", false, false).contains("Free some space"));
+
+        assert_eq!(
+            plain_reason("qq1c_con: listed by QQ1 but not in its mission.lvl"),
+            "qq1c_con is listed by QQ1 but is missing from the mod's battle files."
+        );
+        assert_eq!(plain_reason("qq1: no mission uses this world archive."), "No battle in the mod uses the qq1 map files.");
+        assert_eq!(
+            plain_reason("QQ1: its addme script could not be read (invented)"),
+            "QQ1: its setup script could not be read."
+        );
+        assert_eq!(plain_reason("side/cis.lvl: no battle reads this army."), "No battle uses the cis army.");
+        assert_eq!(plain_reason("something else entirely"), "something else entirely");
+
+        let shown = shown_reasons(&problems);
+        assert_eq!(shown.len(), problems.len(), "{shown:?}");
+        assert_eq!(shown[0], "qq1c_con is listed by QQ1 but is missing from the mod's battle files.");
+        let many: Vec<String> = (0..7).map(|n| format!("reason {n}")).collect();
+        let shown = shown_reasons(&many);
+        assert_eq!(shown.len(), FAILURE_REASONS_SHOWN + 1, "{shown:?}");
+        assert!(shown.last().unwrap().contains("And 2 more in the log"), "{shown:?}");
+        assert_eq!(shown_reasons(&problems[..2]).len(), 2);
+        let long = shown_reasons(&["x".repeat(240)]);
+        assert_eq!(long[0].chars().count(), 180);
     }
 
     #[test]
@@ -3011,6 +3188,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_prepare_of_an_installed_mod_says_that_the_mod_stays() {
+        let dir = temp_profile("prepare-stopped");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        for (prepares, says) in [(Some("ember-ridge".to_string()), "The mod stays installed"), (None, "nothing was installed")] {
+            manager.sheet = Some(Sheet::Progress(Progress::new("PREPARING".into(), "Ember Ridge".into(), false)));
+            let (_tx, rx) = mpsc::channel();
+            manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares });
+            manager.job_event(JobEvent::Installed(Err("The add-on scripts have no game data to prepare.".into())));
+            assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.outcome.as_ref().is_some_and(|o| o.as_ref().is_err_and(|text| text.contains(says)))));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_later_package_part_keeps_a_disabled_mod_off() {
         let dir = temp_profile("part-update");
         let ctx = ModContext::new(&dir, &dir.join("content"));
@@ -3037,7 +3230,7 @@ mod tests {
         assert!(manager.then.is_none());
         manager.then = Some(entry);
         let (tx, rx) = mpsc::channel();
-        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None });
+        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares: None });
         drop(tx);
         manager.poll();
         assert!(manager.then.is_none() && manager.job.is_none());

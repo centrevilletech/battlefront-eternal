@@ -309,6 +309,9 @@ pub struct ModInstallProgress {
     pub phase: ModInstallPhase,
     pub phase_label: String,
     pub detail: String,
+    /// The preparation tools found nothing to prepare (their own marker, not the wording).
+    #[serde(default)]
+    pub nothing_to_prepare: bool,
     #[serde(serialize_with = "bfe_content::mods::serialize_whole_f64")]
     pub done_bytes: f64,
     #[serde(serialize_with = "bfe_content::mods::serialize_whole_f64")]
@@ -334,6 +337,7 @@ impl ModInstallProgress {
             phase,
             phase_label: label.to_string(),
             detail: detail.to_string(),
+            nothing_to_prepare: false,
             done_bytes: 0.0,
             total_bytes: 0.0,
             fraction: 0.0,
@@ -997,7 +1001,14 @@ impl ModContext {
                     }
                     Err(err)
                 }
-                Err(_) => {
+                Err(err) => {
+                    // The tools looked and found nothing that can be played: a new mod
+                    // like that leaves nothing behind. An update keeps its files, and
+                    // every other failure keeps the install for the next try.
+                    if new_mod && self.nothing_playable(&record) {
+                        let _ = self.remove_mod(&mod_id);
+                        return Err(err);
+                    }
                     let record = read_mod_record(&self.mods_dir.join(&mod_id))?;
                     Ok(self.installed(record, None))
                 }
@@ -1013,6 +1024,19 @@ impl ModContext {
             .position(|id| id == &mod_id)
             .and_then(|i| u32::try_from(i).ok());
         Ok(self.installed(record, order))
+    }
+
+    /// Whether the tools' record of `record`'s last preparation carries their own
+    /// "found nothing to prepare" marker. Mid-run records never carry it, so a run
+    /// that stopped halfway (a full disk, a crash, one failed step) never counts.
+    fn nothing_playable(&self, record: &ModRecord) -> bool {
+        let generation = self.current_generation(record.game);
+        let work = self.mods_dir.join(&record.id).join("prepared").join(format!("{generation}.work"));
+        let output = bfe_content::layout::family_dir(&work, record.game);
+        match prepare::read_receipt(&output) {
+            Ok((_, _, _, nothing)) => nothing,
+            Err(_) => false,
+        }
     }
 
     /// Installs the parts of a package published as several downloads (`files`: each with
@@ -1334,6 +1358,7 @@ impl ModContext {
             .iter()
             .map(|dir| mod_dir.join("source").join(dir).to_string_lossy().into_owned())
             .collect();
+        let previous_generation = record.prepared_generation;
         let mut candidate = record.clone();
         candidate.options = options::detect_mod_options(&source_dir, family)?;
         let replaces_file = if has_replaces {
@@ -1403,8 +1428,22 @@ impl ModContext {
                 on_progress(&prepare::report(mod_id, &progress, Instant::now()));
             }
         });
+        // The tools' reasons ride with their headline, one per line, so the screen and the
+        // record can show why nothing could be prepared (the full list stays in the receipt).
+        let detailed_error = |headline: String| -> String {
+            let mut all: Vec<String> = progress.problems.clone();
+            if let Ok((_, _, receipt_problems, _)) = prepare::read_receipt(&output) {
+                for problem in receipt_problems {
+                    let problem = problem.trim().to_string();
+                    if !problem.is_empty() && problem != headline && !all.contains(&problem) {
+                        all.push(problem);
+                    }
+                }
+            }
+            if all.is_empty() { headline } else { format!("{headline}\n{}", all.join("\n")) }
+        };
         let outcome = ran.and_then(|(status, tail)| {
-            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned());
+            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned()).map(detailed_error);
             if !status.success() {
                 return Err(reported_error().unwrap_or_else(|| match tail.last() {
                     Some(line) => format!("The preparation tools stopped ({status}). {line}"),
@@ -1430,7 +1469,11 @@ impl ModContext {
                 write_mod_record(&mod_dir, &record)?;
                 (ModInstallPhase::Failed, "Preparation failed")
             };
-            on_progress(&ModInstallProgress::new(mod_id, phase, label, &err));
+            let mut report = ModInstallProgress::new(mod_id, phase, label, &err);
+            // The tools' own marker, from their event or their record: never the wording.
+            report.nothing_to_prepare = progress.nothing_to_prepare
+                || prepare::read_receipt(&output).map(|receipt| receipt.3).unwrap_or(false);
+            on_progress(&report);
             return Err(err);
         }
         if let Some(file) = &replaces_file {
@@ -1445,6 +1488,15 @@ impl ModContext {
         // other files in so its missions play directly from it, while a pure replacement mod
         // keeps only its own delta files for ordered overlay composition.
         record.problems.retain(|p| !p.starts_with(PREPARATION_FAILED));
+        // The last finished run's notes go with it: only this run's notes (added by
+        // prepared_record next) and the notes from inspecting the package stay.
+        if let Some(old_generation) = previous_generation {
+            let old_output =
+                bfe_content::layout::family_dir(&prepared_root.join(old_generation.to_string()), record.game);
+            if let Ok((_, _, old_problems, _)) = prepare::read_receipt(&old_output) {
+                record.problems.retain(|p| !old_problems.contains(p));
+            }
+        }
         // The files the mod plays with, so a server and a player match on them however each
         // installed it: from an archive or a folder, wrapped or not, under any id.
         record.content_sha256 = None;
@@ -4374,6 +4426,128 @@ echo '@@{"event":"finished"}'
         assert_eq!(err, CANCELLED_MSG);
         assert!(begun.elapsed().as_secs() < 20, "the stand-in was stopped");
         assert!(!ctx.mods_dir.join("slow").exists(), "a cancelled install leaves nothing");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_mod_with_nothing_playable_leaves_nothing_behind() {
+        let root = temp("nothing-playable");
+        let ctx = preparation_context(&root);
+        let tool = root.join("res/toolchain/python/bin/python3");
+        crate::test_programs::write(&tool, br#"#!/bin/sh
+out="$BFE_CONTENT_DIR"
+mkdir -p "$out"
+printf '{"complete": false, "nothingToPrepare": true, "problems": ["qq1c_con: listed by QQ1 but not in its mission.lvl", "qq1: no mission uses this world archive."], "missions": []}' > "$out/.prepare-mod.json"
+echo '@@{"event":"error","message":"No battle in this mod could be made ready to play.","problems":["qq1c_con: listed by QQ1 but not in its mission.lvl","qq1: no mission uses this world archive."],"nothingToPrepare":true}'
+exit 1
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let id = ctx.inspect_source(&archive).unwrap().suggested_id;
+        let mut reports = Vec::new();
+        let err = ctx
+            .install_from_path(&archive, None, &CancelToken::new(), |p| reports.push((p.phase, p.nothing_to_prepare)))
+            .unwrap_err();
+        assert!(reports.contains(&(ModInstallPhase::Failed, true)), "{reports:?}");
+        assert!(err.starts_with("No battle in this mod could be made ready to play."), "{err}");
+        assert!(err.contains("qq1c_con: listed by QQ1 but not in its mission.lvl"), "{err}");
+        assert!(err.contains("qq1: no mission uses this world archive."), "{err}");
+        assert!(!ctx.mods_dir.join(&id).exists(), "the failed install is gone");
+        assert!(ctx.list_installed().unwrap().is_empty());
+        assert!(
+            fs::read_dir(&ctx.mods_dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
+            "no staging folder is left"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_stops_halfway_with_notes_keeps_the_mod() {
+        let root = temp("halfway");
+        let ctx = preparation_context(&root);
+        let tool = root.join("res/toolchain/python/bin/python3");
+        // A normal run's mid-run record: not complete, no missions yet, a harmless
+        // note, and no "found nothing" marker. A retry could finish this run.
+        crate::test_programs::write(&tool, br#"#!/bin/sh
+out="$BFE_CONTENT_DIR"
+mkdir -p "$out"
+printf '{"complete": false, "problems": ["ingame.lvl: holds no HUD definitions; the game interface is kept."], "missions": []}' > "$out/.prepare-mod.json"
+echo '@@{"event":"error","message":"The preparation tools stopped.","problems":["ingame.lvl: holds no HUD definitions; the game interface is kept."]}'
+exit 1
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let mut reports = Vec::new();
+        let kept = ctx
+            .install_from_path(&archive, None, &CancelToken::new(), |p| reports.push((p.phase, p.nothing_to_prepare)))
+            .unwrap();
+        assert!(!kept.prepared_ready);
+        assert!(kept.dir.is_dir(), "a halfway run keeps the mod for the next try");
+        assert!(reports.contains(&(ModInstallPhase::Failed, false)), "{reports:?}");
+        assert!(
+            kept.record.problems.iter().any(|p| p.starts_with("Preparation: The preparation tools stopped.")),
+            "{:?}",
+            kept.record.problems
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_nothing_with_no_reasons_still_leaves_nothing_behind() {
+        let root = temp("nothing-no-reasons");
+        let ctx = preparation_context(&root);
+        let tool = root.join("res/toolchain/python/bin/python3");
+        crate::test_programs::write(&tool, br#"#!/bin/sh
+out="$BFE_CONTENT_DIR"
+mkdir -p "$out"
+printf '{"complete": false, "nothingToPrepare": true, "problems": [], "missions": []}' > "$out/.prepare-mod.json"
+echo '@@{"event":"error","message":"No battle in this mod could be made ready to play.","problems":[],"nothingToPrepare":true}'
+exit 1
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let id = ctx.inspect_source(&archive).unwrap().suggested_id;
+        let err = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap_err();
+        assert_eq!(err, "No battle in this mod could be made ready to play.");
+        assert!(!ctx.mods_dir.join(&id).exists(), "the marked install is gone even with no reasons");
+        assert!(ctx.list_installed().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_successful_prepare_again_keeps_only_its_own_notes() {
+        let root = temp("fresh-notes");
+        let ctx = preparation_context(&root);
+        let note_file = root.join("note.txt");
+        fs::write(&note_file, "qq1c_con: its setup could not be recorded (first try)").unwrap();
+        let tool = root.join("res/toolchain/python/bin/python3");
+        let script = format!(
+            "#!/bin/sh\nout=\"$BFE_CONTENT_DIR\"\nmkdir -p \"$out/maps/qq1\"\nnote=$(cat \"{}\")\nprintf '{{\"complete\": true, \"family\": \"swbf2\", \"overlayFiles\": [], \"problems\": [\"%s\"], \"missions\": [{{\"id\": \"qq1c_con\", \"map\": \"qq1\", \"era\": \"cw\", \"mode\": \"con\", \"script\": \"qq1c_con\", \"online\": true, \"mapName\": \"Quarry\", \"plays\": true}}]}}' \"$note\" > \"$out/.prepare-mod.json\"\necho x > \"$out/maps/qq1/map.json\"\nexit 0\n",
+            note_file.display()
+        );
+        crate::test_programs::write(&tool, script.as_bytes());
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let installed = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap();
+        assert!(installed.prepared_ready, "{:?}", installed.record.problems);
+        assert!(
+            installed.record.problems.iter().any(|p| p.contains("could not be recorded")),
+            "{:?}",
+            installed.record.problems
+        );
+        fs::write(&note_file, "A note from the second run.").unwrap();
+        let again = ctx.prepare_mod(&installed.record.id, &CancelToken::new(), |_| {}).unwrap();
+        assert!(again.prepared_ready, "{:?}", again.record.problems);
+        assert!(again.record.problems.iter().any(|p| p == "A note from the second run."), "{:?}", again.record.problems);
+        assert!(
+            !again.record.problems.iter().any(|p| p.contains("could not be recorded")),
+            "the first run's notes are gone: {:?}",
+            again.record.problems
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

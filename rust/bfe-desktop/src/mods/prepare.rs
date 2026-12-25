@@ -45,6 +45,10 @@ pub(crate) struct RunProgress {
     first_start: Option<Instant>,
     pub(crate) label: String,
     pub(crate) error: Option<String>,
+    /// The tools found nothing to prepare (their error event's own marker).
+    pub(crate) nothing_to_prepare: bool,
+    /// The reasons the tools collected with their error (their `problems`), in their order.
+    pub(crate) problems: Vec<String>,
     pub(crate) failures: Vec<String>,
 }
 
@@ -101,6 +105,13 @@ impl RunProgress {
             }
             Some("error") => {
                 self.error = Some(text("message"));
+                self.nothing_to_prepare = event.get("nothingToPrepare").and_then(Value::as_bool).unwrap_or(false);
+                for problem in event.get("problems").and_then(Value::as_array).into_iter().flatten() {
+                    let Some(problem) = problem.as_str().map(str::trim).filter(|p| !p.is_empty()) else { continue };
+                    if !self.problems.iter().any(|p| p == problem) {
+                        self.problems.push(problem.to_string());
+                    }
+                }
                 true
             }
             _ => false,
@@ -171,14 +182,19 @@ struct ReceiptMission {
 struct Receipt {
     #[serde(default)]
     complete: bool,
+    /// The tools found nothing to prepare (their early return): the only run a new
+    /// install is removed for, never guessed from the other fields.
+    #[serde(default)]
+    nothing_to_prepare: bool,
     #[serde(default)]
     missions: Vec<ReceiptMission>,
     #[serde(default)]
     problems: Vec<String>,
 }
 
-/// What a finished run says: whether it is complete, the missions ready to play and the problems found.
-pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<String>), String> {
+/// What a finished run says: whether it is complete, the missions ready to play, the
+/// problems found, and whether the tools found nothing to prepare at all.
+pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<String>, bool), String> {
     let path = dir.join(RECEIPT);
     let bytes = bfe_content::files::read_file(&path, 16 * 1024 * 1024)
         .map_err(|e| format!("The preparation left no record ({}): {e}", path.display()))?;
@@ -203,7 +219,7 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
             singleplayer: m.singleplayer.unwrap_or(true),
         })
         .collect();
-    Ok((receipt.complete, missions, receipt.problems))
+    Ok((receipt.complete, missions, receipt.problems, receipt.nothing_to_prepare))
 }
 
 /// The SHA-256 of a prepared folder (each file's path, size and SHA-256, in path order; the
@@ -804,6 +820,7 @@ pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModI
         phase: ModInstallPhase::Preparing,
         phase_label: "Preparing the mod".to_string(),
         detail: progress.label.clone(),
+        nothing_to_prepare: progress.nothing_to_prepare,
         done_bytes: 0.0,
         total_bytes: 0.0,
         fraction: progress.fraction(),
@@ -815,7 +832,7 @@ pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModI
 pub(crate) fn prepared_record(
     mut record: ModRecord, dir: &Path, generation: u32, progress: impl FnMut(usize, usize),
 ) -> Result<ModRecord, String> {
-    let (_, missions, problems) = read_receipt(dir)?;
+    let (_, missions, problems, _) = read_receipt(dir)?;
     let (hash, bytes) = prepared_digest(dir, progress)?;
     record.missions = missions;
     record.prepared_hash = Some(hash);
@@ -855,6 +872,22 @@ mod tests {
         fs::create_dir_all(base.join("none/data/_lvl_pc")).unwrap();
         assert_eq!(shader_patch_settings(&base.join("none")), None);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_error_event_keeps_its_problems_in_order_without_duplicates() {
+        let mut progress = RunProgress::default();
+        let now = Instant::now();
+        progress.line(
+            r#"@@{"event":"error","message":"No battle in this mod could be made ready to play.","problems":[" qq1c_con: listed but not held ","qq1: no mission uses this world archive.","qq1c_con: listed but not held",7,""],"nothingToPrepare":true}"#,
+            now,
+        );
+        assert!(progress.nothing_to_prepare);
+        assert_eq!(progress.error.as_deref(), Some("No battle in this mod could be made ready to play."));
+        assert_eq!(
+            progress.problems,
+            ["qq1c_con: listed but not held", "qq1: no mission uses this world archive."]
+        );
     }
 
     #[test]
@@ -1042,8 +1075,8 @@ mod tests {
             ]
         });
         fs::write(dir.join(RECEIPT), serde_json::to_vec(&receipt).unwrap()).unwrap();
-        let (complete, missions, problems) = read_receipt(&dir).unwrap();
-        assert!(complete);
+        let (complete, missions, problems, nothing) = read_receipt(&dir).unwrap();
+        assert!(complete && !nothing);
         assert_eq!(missions.len(), 1, "only playable missions whose id matches their fields");
         assert!(missions[0].online && !missions[0].singleplayer);
         assert_eq!((missions[0].map_name.as_str(), missions[0].mode_name.as_str()), ("Quarry", "Conquest"));

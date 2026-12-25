@@ -5,15 +5,17 @@
 //! list <archive.lvl>
 //! manifest [--present-files FILE] [--global NAME=VALUE]... [--answer NAME=VALUE]... <mission.lvl> <script>
 //! globals <archive.lvl> <script> <NAME>...
-//! addon <addme.script>
+//! addon [--shell shell.lvl] [--earlier ADDME]... [--scripts ARCHIVE]... [--present-files FILE] <addme.script>
 //! userscripts <spec.json>
 //! ```
 //!
 //! `globals` runs only the script's top-level chunk and prints the named globals it
 //! set as one JSON object, in the manifest's value encoding.
 //!
-//! `addon` runs an add-on's `addme` script against empty mission lists and prints
-//! `{"calls": <its calls, as a manifest>, "lists": <the lists it filled>}`.
+//! `addon` runs an add-on's `addme` script against the mission lists `--shell` declares (empty
+//! without it) and prints `{"calls": <its calls, as a manifest>, "before": <the lists it found>,
+//! "lists": <the lists as it left them>, "error": <what stopped it, or null>}`. `--earlier`
+//! names an add-on's script that runs before it, and `--scripts` an archive whose scripts it may run.
 //!
 //! `--global` sets a global before the chunk runs; `--answer` makes a host call return
 //! a value (recorded, not listed as unresolved). VALUE is `nil`, `true`, `false`, a
@@ -24,7 +26,7 @@ use std::io::Read;
 
 use crate::archive::{ArchiveLimits, ScriptArchive};
 use crate::recorder::{
-    globals_to_json_bounded, record_globals, record_manifest_with_config, ProfileAnswer,
+    globals_to_json_bounded, record_addon, record_globals, record_manifest_with_config, ProfileAnswer,
     RecordedValue, RecorderLimits, RecorderOptions,
 };
 
@@ -38,7 +40,7 @@ fn print_usage() {
         "  bfe-script-tool globals [--preload SCRIPT]... [--global NAME=VALUE]... [--answer NAME=VALUE]... <archive.lvl> <script> <NAME>..."
     );
     eprintln!(
-        "  bfe-script-tool addon [--global NAME=VALUE]... [--answer NAME=VALUE]... <addme.script>"
+        "  bfe-script-tool addon [--shell SHELL.LVL] [--earlier ADDME]... [--scripts ARCHIVE]... [--present-files FILE] [--global NAME=VALUE]... [--answer NAME=VALUE]... <addme.script>"
     );
     eprintln!("  bfe-script-tool userscripts <spec.json>");
 }
@@ -233,8 +235,10 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The shell's lists an add-on's `addme` script appends its maps to.
-const ADDON_LISTS: [&str; 2] = ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents"];
+/// The shell's tables an add-on's `addme` script extends: Instant Action's and multiplayer's
+/// mission lists, and the modes and eras their entries name.
+const ADDON_LISTS: [&str; 4] =
+    ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents", "gMapModes", "gMapEras"];
 
 /// `NAME=VALUE` with VALUE `nil`, `true`, `false`, a number, or text.
 fn parse_answer(arg: &str) -> Result<(String, RecordedValue), String> {
@@ -337,7 +341,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "addon" => {
-            let (mut base_options, positional) = parse_recorder_flags(&args[1..])?;
+            let (mut shell_path, mut earlier_paths, mut library_paths, mut rest) =
+                (None, Vec::new(), Vec::new(), Vec::new());
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--shell" => shell_path = Some(it.next().ok_or("`--shell` expects an archive")?),
+                    "--earlier" => earlier_paths.push(it.next().ok_or("`--earlier` expects an addme script")?),
+                    "--scripts" => library_paths.push(it.next().ok_or("`--scripts` expects an archive")?),
+                    _ => rest.push(arg.clone()),
+                }
+            }
+            let (options, positional) = parse_recorder_flags(&rest)?;
             if positional.len() != 1 {
                 print_usage();
                 return Err("`addon` expects one argument: <addme.script>".to_string());
@@ -350,21 +365,34 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .first()
                 .map(|s| s.name.clone())
                 .ok_or_else(|| format!("'{}' holds no script", positional[0]))?;
-            for name in ADDON_LISTS {
-                base_options.answers.insert(0, ProfileAnswer::Table { name: name.to_string() });
-            }
-            let manifest = record_manifest_with_config(&archive, &script, base_options.clone())
-                .map_err(|e| format!("failed to run '{script}': {e}"))?;
-            let names: Vec<String> = ADDON_LISTS.iter().map(|s| s.to_string()).collect();
-            let values = record_globals(&archive, &script, &names, base_options)
+            let files = shell_path
+                .iter()
+                .chain(&earlier_paths)
+                .chain(&library_paths)
+                .map(|path| read_bounded_file(path, archive_limits.max_input_bytes))
+                .collect::<Result<Vec<_>, _>>()?;
+            let archives = files
+                .iter()
+                .map(|data| ScriptArchive::parse_with_limits(data, archive_limits).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let archives: Vec<&ScriptArchive<'_>> = archives.iter().collect();
+            let (shell, others) = archives.split_at(usize::from(shell_path.is_some()));
+            let (earlier, libraries) = others.split_at(earlier_paths.len());
+            let shell = shell.first().copied();
+            let record = record_addon(&archive, &script, shell, earlier, libraries, &ADDON_LISTS, options)
                 .map_err(|e| format!("failed to run '{script}': {e}"))?;
             let limit = recorder_limits.max_output_bytes;
-            let manifest = manifest
+            let manifest = record
+                .manifest
                 .to_json_pretty_bounded(limit)
                 .map_err(|e| format!("failed to serialize the calls of '{script}': {e}"))?;
-            let lists = globals_to_json_bounded(&values, limit)
-                .map_err(|e| format!("failed to serialize the lists of '{script}': {e}"))?;
-            println!("{{\"calls\": {manifest}, \"lists\": {lists}}}");
+            let lists = |values| {
+                globals_to_json_bounded(values, limit)
+                    .map_err(|e| format!("failed to serialize the lists of '{script}': {e}"))
+            };
+            let (before, after) = (lists(&record.before)?, lists(&record.after)?);
+            let error = serde_json::json!(record.error);
+            println!("{{\"calls\": {manifest}, \"before\": {before}, \"lists\": {after}, \"error\": {error}}}");
             Ok(())
         }
         "userscripts" => {

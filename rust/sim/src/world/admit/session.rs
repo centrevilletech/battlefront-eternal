@@ -330,7 +330,7 @@ fn space_producers(battle: &Battle) -> Vec<crate::wire::bounds::Producer> {
                 .map(|obj| {
                     crate::space::flight::placed_prop_ci(&obj.properties, "SpawnCount", "88923ff7")
                         .and_then(|v| v.trim().parse::<f64>().ok())
-                        .filter(|v| v.is_finite() && *v >= 1.0)
+                        .filter(|v| v.is_finite() && (*v == 0.0 || *v >= 1.0))
                         .map(|v| v as usize)
                         .unwrap_or(1)
                 })

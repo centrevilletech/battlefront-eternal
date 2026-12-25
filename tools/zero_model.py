@@ -247,8 +247,10 @@ def apply_bone(m, p):
 def bind_bones(skeleton):
     names = skeleton["names"]
     indices = {name: i for i, name in enumerate(names)}
+    # A mod's model can hold several joints without a name: nothing looks them up, but they are not one joint.
+    apart = [name if name or i == names.index("") else f"unnamed_{i}" for i, name in enumerate(names)]
     return [{"name": name, "parent": indices.get(parent, -1) if parent and parent != name else -1,
-             "local": local} for name, parent, local in zip(names, skeleton["parents"], skeleton["local"])]
+             "local": local} for name, parent, local in zip(apart, skeleton["parents"], skeleton["local"])]
 
 
 def apply_bone_n(m, n):

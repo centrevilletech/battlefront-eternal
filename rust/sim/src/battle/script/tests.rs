@@ -486,6 +486,21 @@ fn space_objects_properties_and_real_building_kills() {
     assert!(inspector.snapshot().diagnostics.errors.is_empty());
 }
 
+/// The game runs each `ScriptCB_DoFile` script protected: the roster stops on an error, and the match
+/// that asked for it still sets its battle up and scores it.
+#[test]
+fn an_error_in_a_helper_script_does_not_end_the_mission() {
+    let broken: &[u8] = include_bytes!("../../../../bfe-script/tests/lua/31_addon_extends.luac");
+    let chunk = |name: &str, bytes: &[u8]| ScriptChunk { name: name.to_string(), bytes: bytes.into() };
+    let chain = ScriptChain::new("01_arena_match", vec![chunk("01_arena_match", FIXTURE_ARENA_MATCH), chunk("01_arena_roster", broken)]);
+    let mut w = synthetic_world();
+    let (setup, telemetry, inspector) = admit_test_script(&mut w, chain, ScriptRulesConfig::default(), "eli", Some(3), Vec::new());
+    assert_eq!(setup.world_extents, Some(420.0));
+    assert!(!telemetry.read().faulted);
+    let errors = inspector.snapshot().diagnostics.errors;
+    assert!(errors.iter().any(|e| e.kind == DiagnosticKind::RuntimeError && e.message.starts_with("01_arena_roster: ")), "{errors:?}");
+}
+
 #[test]
 fn unbound_strict_vs_permissive_and_error_isolation() {
     let chain = ScriptChain::new(

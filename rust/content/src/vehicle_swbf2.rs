@@ -99,6 +99,11 @@ pub fn pad_team(obj: &crate::map::PlacedObject, world: &Value) -> i32 {
     team
 }
 
+/// Whether a pad's `SpawnCount` is zero: an add-on's way to leave the pad in place without a vehicle.
+fn empty_pad(obj: &crate::map::PlacedObject) -> bool {
+    property(&obj.properties, "SpawnCount").and_then(|s| s.trim().parse::<f64>().ok()) == Some(0.0)
+}
+
 /// Pick a loaded flyer for the pad owner, using the same team roles as
 /// ground pads. Resolve each candidate before committing a fighter slot.
 pub fn space_pad<T>(
@@ -106,7 +111,7 @@ pub fn space_pad<T>(
     world: &Value,
     resolve: impl Fn(&str) -> Option<T>,
 ) -> Option<(T, u32, i32)> {
-    if !obj.base.eq_ignore_ascii_case("vehiclespawn") { return None; }
+    if !obj.base.eq_ignore_ascii_case("vehiclespawn") || empty_pad(obj) { return None; }
     let team = pad_team(obj, world);
     let faction = |id: i32| {
         let key = id.to_string();
@@ -1145,7 +1150,7 @@ pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
     let mut banks: HashMap<String, Option<Rc<Bank>>> = HashMap::new();
     let expc = admission.map_classes.as_ref().and_then(|c| c.get("expc"));
     let mut spawns: Vec<Value> = Vec::new();
-    for placed in admission.placed.iter().filter(|p| p.base.eq_ignore_ascii_case("vehiclespawn")) {
+    for placed in admission.placed.iter().filter(|p| p.base.eq_ignore_ascii_case("vehiclespawn") && !empty_pad(p)) {
         let mut choices: Vec<(Rc<str>, Value)> = Vec::new();
         for (index, team) in [1_u32, 2].into_iter().enumerate() {
             let Some(faction) = setup.factions[index].as_deref() else { continue };

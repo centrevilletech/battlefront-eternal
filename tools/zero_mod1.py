@@ -434,9 +434,21 @@ def prepare_mod(args):
         maps, addon_problems = mod_maps(add_ons, stock, scripts, roots, game=active_lvl_pc) if add_ons else ({}, [])
         problems.extend(addon_problems)
         if add_ons and not maps and not replaces:
-            emit("error", message="The mod offers no map this engine can prepare.", problems=problems)
+            if not problems:
+                for add_on in add_ons:
+                    try:
+                        listed = zero_addon.add_on_maps(add_on)
+                    except (OSError, ValueError, IndexError, struct.error):
+                        listed = []
+                    if listed:
+                        problems.append(f"{add_on.folder.name}: its setup script lists {len(listed)} "
+                                        f"battle{'s' if len(listed) != 1 else ''}, but none could be used here.")
+                    else:
+                        problems.append(f"{add_on.folder.name}: its setup script adds no battles this version can find.")
+            emit("error", message="No battle in this mod could be made ready to play.", problems=problems,
+                 nothingToPrepare=True)
             save(receipt_path, {"version": RECEIPT_VERSION, "complete": False, "missions": [], "problems": problems,
-                                "family": SWBF1})
+                                "family": SWBF1, "nothingToPrepare": True})
             return 1
 
         own, stock_reads = set(), set()
@@ -604,9 +616,12 @@ def prepare_mod(args):
                               lambda: run_mod_tool("zero_environment.py", *[e["id"] for e in entries]), after=("map:", "side:")))
 
         if not steps:
-            emit("error", message="The mod offers no map or replacement this engine can prepare.", problems=problems)
+            if not problems:
+                problems.append("Nothing in its files could be prepared by this version.")
+            emit("error", message="Nothing in this mod could be made ready to play.", problems=problems,
+                 nothingToPrepare=True)
             save(receipt_path, {"version": RECEIPT_VERSION, "complete": False, "missions": [], "problems": problems,
-                                "family": SWBF1})
+                                "family": SWBF1, "nothingToPrepare": True})
             return 1
 
         emit("plan", total=sum(s[3] for s in steps), steps=[

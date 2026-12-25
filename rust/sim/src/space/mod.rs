@@ -6622,6 +6622,7 @@ pub(crate) mod tests {
             make_pad(0, "pad_left", "alpha_fighter", "2", [-10.0, 2.0, 5.0]),
             make_pad(1, "pad_right", "alpha_fighter", "3", [10.0, 2.0, 5.0]),
             make_pad(2, "pad_bomber", "beta_bomber", "1", [0.0, 2.0, 20.0]),
+            make_pad(3, "pad_left_empty", "alpha_fighter", "0", [0.0, 2.0, 30.0]),
         ];
 
         let mut collision = CollisionOwner::new();
