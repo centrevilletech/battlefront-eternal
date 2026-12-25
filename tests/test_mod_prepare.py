@@ -820,6 +820,37 @@ class AudioChoices(unittest.TestCase):
                 options._prepare_audio_groups([backup], tmp, replaces, base, game, mod, None, {}, None, 1, other, print)
                 self.assertEqual(other["clone-voice-over"], receipt["clone-voice-over"])
 
+    def test_option_sounds_are_prepared_with_the_system_temporary_folder_on_another_drive(self):
+        import errno
+        import zero_mod_options as options
+        rename = Path.replace
+
+        def extract(tool, map_id, *args, env):
+            touch(Path(env["BFE_CONTENT_DIR"]) / f"audio/{map_id}/bank.bin", b"pack")
+            touch(Path(env["BFE_CONTENT_DIR"]) / "audio/index.json", b"{}")
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            system, public = Path(tmp) / "system", Path(tmp) / "mod"
+            system.mkdir()
+
+            def across_drives(source, target):
+                if source.is_relative_to(system) != Path(target).is_relative_to(system):
+                    raise OSError(errno.EXDEV, "Invalid cross-device link")
+                return rename(source, target)
+
+            dest = public / ".options/sound-effects/original"
+            with mock.patch.object(tempfile, "tempdir", str(system)), \
+                    mock.patch.object(Path, "replace", across_drives), \
+                    mock.patch("prepare.run_tool", extract), \
+                    mock.patch.object(options, "build_virtual_game", return_value=(Path(tmp) / "game", None)):
+                self.assertTrue(options._prepare_audio_subset(
+                    {"qq1"}, {}, dest, public, Path(tmp) / "game", Path(tmp) / "base", None, {}, None,
+                    {"qq1": [{"script": "qq1c_con"}]}, 1))
+            self.assertEqual([p.relative_to(public).as_posix() for p in public.rglob("*") if p.is_file()],
+                             [".options/sound-effects/original/audio/qq1/bank.bin"])
+            self.assertEqual(list((public / ".locks").iterdir()), [])
+
 
 class Folder(unittest.TestCase):
     def test_files_the_library_holds_byte_for_byte_are_left_to_it(self):

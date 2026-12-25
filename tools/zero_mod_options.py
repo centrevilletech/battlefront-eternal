@@ -400,6 +400,7 @@ def _prepare_audio_subset(
     map_ids,
     override_replaces,
     dest_dir,
+    public_dir,
     game_lvl_pc,
     base,
     prof,
@@ -416,7 +417,11 @@ def _prepare_audio_subset(
     rmtree(dest_dir, ignore_errors=True)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="bfe-opt-audio-") as tmp_raw:
+    # The finished files are renamed into the mod's folder, so they are made on its drive: the system's
+    # temporary folder is often another one.
+    locks = public_dir / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="audio-", dir=locks) as tmp_raw:
         scratch = Path(tmp_raw)
         virt_root, _ = build_virtual_game(game_lvl_pc, override_replaces, prof, scratch)
 
@@ -609,6 +614,7 @@ def _prepare_audio_groups(
                         maps_for_vo,
                         merged,
                         public_dir / rel_cross,
+                        public_dir,
                         game_lvl_pc,
                         base,
                         prof,
@@ -634,6 +640,7 @@ def _prepare_audio_groups(
                         maps_for_vo,
                         {**replaces, **overrides},
                         out_dir,
+                        public_dir,
                         game_lvl_pc,
                         base,
                         prof,
@@ -683,6 +690,7 @@ def _prepare_audio_groups(
                         fixed_maps,
                         {**replaces, "sound/common.bnk": alt_common},
                         public_dir / rel_sub,
+                        public_dir,
                         game_lvl_pc,
                         base,
                         prof,
@@ -701,6 +709,7 @@ def _prepare_audio_groups(
                         cross_vo_maps,
                         {**replaces, "sound/common.bnk": alt_common},
                         public_dir / rel_cross,
+                        public_dir,
                         game_lvl_pc,
                         base,
                         prof,
@@ -724,6 +733,7 @@ def _prepare_audio_groups(
                     all_maps,
                     {**replaces, "sound/common.bnk": alt_common},
                     public_dir / rel_sub,
+                    public_dir,
                     game_lvl_pc,
                     base,
                     prof,
