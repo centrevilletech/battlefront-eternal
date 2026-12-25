@@ -404,6 +404,7 @@ gives the steps what the game would have loaded:
   holds keeps its usual animations.
 - A command post naming a capture region the map never places cannot be
   captured.
+- A vehicle pad whose `SpawnCount` is zero stays empty.
 - A surface whose texture no archive the missions read holds (Ancient Research
   Facility borrows two of the game's Kamino and Hoth textures without loading
   those worlds) is drawn untextured by the game; the run gives it a plain white
