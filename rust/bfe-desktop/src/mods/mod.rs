@@ -1443,7 +1443,7 @@ impl ModContext {
             if all.is_empty() { headline } else { format!("{headline}\n{}", all.join("\n")) }
         };
         let outcome = ran.and_then(|(status, tail)| {
-            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned()).map(&detailed_error);
+            let reported_error = || progress.error.clone().or_else(|| progress.failures.first().cloned()).map(detailed_error);
             if !status.success() {
                 return Err(reported_error().unwrap_or_else(|| match tail.last() {
                     Some(line) => format!("The preparation tools stopped ({status}). {line}"),
