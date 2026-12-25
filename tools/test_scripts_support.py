@@ -1,5 +1,6 @@
 """Synthetic unit tests for 2005 extended mission lists, addon path handling, and mod preparation helpers."""
 
+import json
 import os
 import struct
 import sys
@@ -115,6 +116,77 @@ class ExtendedMissionListTests(unittest.TestCase):
         era_letters = {e["subst"] for e in ext["gMapEras"]}
         self.assertIn("k", era_letters)
         self.assertIn("1", era_letters)
+
+
+class AddonMissionTests(unittest.TestCase):
+    """The missions of an add-on whose addme script extends the game's own list (zero_mod2.addon_missions)."""
+
+    STOCK = {"mapluafile": "cor1%s_%s", "era_c": 1, "mode_con_c": 1}
+
+    def missions(self, listing, held, game_scripts=("cor1c_con",)):
+        base = {"gMapModes": [{"key": "mode_con", "subst": "con"}, {"key": "mode_ctf", "subst": "ctf"}],
+                "gMapEras": [{"key": "era_c", "subst": "c"}]}
+        lists = zero_mod2.ADDON_LISTS
+        listing = {"calls": {"calls": listing.get("calls", [])}, "error": listing.get("error"),
+                   "before": {name: [self.STOCK, {**self.STOCK, "mapluafile": "dag1%s_%s"}] for name in lists},
+                   "lists": {name: listing["after"] for name in lists}}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder, "Data", "_LVL_PC")
+            root.mkdir(parents=True)
+            (root / "mission.lvl").write_bytes(b"missions")
+            add_on = zero_addon.AddOn("qqx", Path(folder), root, Path(folder, "addme.script"))
+            with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
+                    mock.patch("zero_scripts2.script_index", return_value={name: b"" for name in held}):
+                return zero_mod2.addon_missions(add_on, base, set(game_scripts))
+
+    def test_a_changed_entry_offers_only_what_the_add_on_put_in_it(self):
+        after = [{**self.STOCK, "era_x": 1, "mode_con_x": 1, "mode_ctf_c": 1,
+                  "change": {"era_x": {"name": "An invented legion"}}},
+                 {**self.STOCK, "mapluafile": "dag1%s_%s"}]
+        rows, problems = self.missions({"after": after}, ["cor1c_con", "cor1c_ctf", "cor1x_con", "dag1c_con"])
+        self.assertEqual([(r["script"], r["map"]) for r in rows], [("cor1c_ctf", "cor1"), ("cor1x_con", "cor1")])
+        self.assertEqual(rows[1]["eraName"], "An invented legion")
+        self.assertTrue(all(row["extends"] for row in rows))
+        self.assertEqual(problems, [])
+
+    def test_an_added_entry_keeps_its_missions_and_a_missing_one_is_named(self):
+        # An entry of its own for a stock map, whose first mission takes the name of one of the game's.
+        after = [self.STOCK, {**self.STOCK, "mapluafile": "dag1%s_%s"}, {**self.STOCK, "era_x": 1, "mode_con_x": 1}]
+        listing = {"after": after, "error": "stopped"}
+        rows, problems = self.missions(listing, ["cor1c_con"])
+        self.assertEqual([r["script"] for r in rows], ["cor1c_con"])
+        self.assertEqual(len(problems), 2)
+        self.assertIn("stopped early", problems[0])
+        self.assertIn("cor1x_con", problems[1])
+        self.assertEqual(self.missions({"after": after}, ["cor1x_con"])[0][0]["script"], "cor1x_con")
+
+    def test_only_declared_missions_are_offered(self):
+        after = [{**self.STOCK, "mode_con_x": 1, "mode_ctf_x": 1, "era_x": 1}, {**self.STOCK, "mapluafile": "dag1%s_%s"}]
+        calls = [{"name": "AddDownloadableContent", "args": ["COR", "COR1x_con", 4]}]
+        rows, _ = self.missions({"after": after, "calls": calls}, ["cor1x_con", "cor1x_ctf"])
+        self.assertEqual([r["script"] for r in rows], ["cor1x_con"])
+
+    def test_a_declared_mission_needs_no_entry_of_the_add_ons(self):
+        after = [self.STOCK, {**self.STOCK, "mapluafile": "dag1%s_%s"}]
+        names = ["cor1c_con", "dag1g_c", "qqq1c_con", "cor1c_absent"]
+        calls = [{"name": "AddDownloadableContent", "args": ["COR", name, 4]} for name in names]
+        # Its own version of a battle the game lists, and one of a mode only a patched shell lists.
+        rows, problems = self.missions({"after": after, "calls": calls}, [*names[:3], "dag1c_con"])
+        self.assertEqual([(r["script"], r["map"], r["era"], r["mode"]) for r in rows],
+                         [("cor1c_con", "cor1", "cw", "con"), ("dag1g_c", "dag1", "gcw", "c")])
+        self.assertTrue(all(row["extends"] for row in rows))
+        self.assertEqual(problems, [])
+        # What it only carries stays the game's.
+        self.assertEqual(self.missions({"after": after}, names)[0], [])
+
+
+    def test_a_map_split_from_the_games_is_named_for_the_add_on_that_extends_it(self):
+        def suffix(**row):
+            return zero_mod2._own_map_suffix("x", [((row, None, None, None), [])])
+
+        # Two mods extending one map keep a map each. A battle of an entry of its own keeps the plain name.
+        self.assertEqual([suffix(addOn="abc", extends=True), suffix(addOn="abc"), suffix()], ["xabc", "x", "x"])
+        self.assertRegex(suffix(addOn="an add-on", extends=True), "^x[0-9a-f]{8}$")
 
 
 class AddonPathAndManifestTests(unittest.TestCase):
@@ -352,6 +424,32 @@ class ModAssetToleranceTests(unittest.TestCase):
         )
         self.assertEqual(bounds[0], [-100.0, -20.0, -100.0])
         self.assertEqual(bounds[1], [100.0, 20.0, 100.0])
+
+
+class LostBankTests(unittest.TestCase):
+    """A mod's soldier that names an animation bank nothing its missions read holds (extract_swbf2)."""
+
+    def test_only_a_bank_nobody_holds_is_left_out(self):
+        import extract_swbf2
+        props = [("AnimationName", "gone"), ("MaxHealth", "1"), ("AnimationName", "Own"), ("AnimationName", "human")]
+        with tempfile.TemporaryDirectory() as folder:
+            index = Path(folder, "common", "anim_banks.json")
+            with mock.patch.object(extract_swbf2, "PUBLIC", Path(folder)), \
+                    mock.patch.dict("os.environ", {"BFE_BASE_CONTENT": folder}):
+                self.assertIsNone(extract_swbf2.common_bank_names())
+                index.parent.mkdir()
+                index.write_text(json.dumps({"banks": {"human_0": {}, "human_12": {}}}), encoding="utf-8")
+                loaded = extract_swbf2.common_bank_names() | {"own"}
+        self.assertEqual(extract_swbf2.without_lost_banks(props, loaded), props[1:])
+
+    def test_a_soldier_only_another_archive_describes_is_not_loaded(self):
+        from extract_swbf2 import lent_without_body
+        hero = {"name": "Hero", "engineBase": "soldier", "props": []}
+        body = {"names": ["hp_weapons"], "parents": [""], "local": [None]}
+        self.assertTrue(lent_without_body(hero, set(), None, None))
+        self.assertTrue(lent_without_body(hero, set(), {"names": ["head"], "parents": [""], "local": [None]}, None))
+        self.assertFalse(lent_without_body(hero, {"hero"}, None, None))
+        self.assertFalse(lent_without_body(hero, set(), body, None))
 
 
 if __name__ == "__main__":

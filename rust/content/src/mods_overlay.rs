@@ -2014,7 +2014,7 @@ fn cache_key(
         }
     }
     format!(
-        "v8|family={}|map={}|base={}|stamp={}|layers={}",
+        "v9|family={}|map={}|base={}|stamp={}|layers={}",
         family.as_str(),
         map,
         base_canon.display(),
@@ -2536,14 +2536,18 @@ fn makes_map_over(root: &Path, files: &[String], base_family: &Path, map: &str) 
     })
 }
 
+/// Keys of a map's manifest that only record its preparation, which no battle reads: the stamp of the
+/// vehicles list and the classes whose parents were not found (an add-on's classes give its own).
+const MAP_RECORD_KEYS: [&str; 2] = ["vehiclePackSha256", "unresolvedParents"];
+
 /// Whether the map's manifest at `src` differs from the library's at `library` in the world: a key
-/// other than what mods adding missions add ([`MAP_ENTRY_KEYS`]) and the stamp of the vehicles list
-/// that is changed, added or left out. So when either is no JSON object.
+/// other than what mods adding missions add ([`MAP_ENTRY_KEYS`]) and the records of its preparation
+/// ([`MAP_RECORD_KEYS`]) that is changed, added or left out. So when either is no JSON object.
 fn map_world_differs(src: &Path, library: &Path) -> bool {
     let (Some(JsValue::Object(over)), Some(JsValue::Object(stock))) = (read_ordered(src), read_ordered(library)) else {
         return true;
     };
-    let world = |key: &str| !MAP_ENTRY_KEYS.contains(&key) && key != "vehiclePackSha256";
+    let world = |key: &str| !MAP_ENTRY_KEYS.contains(&key) && !MAP_RECORD_KEYS.contains(&key);
     over.entries().any(|(key, value)| world(key) && stock.get(key).is_none_or(|theirs| !crate::json::same(theirs, value)))
         || stock.entries().any(|(key, _)| world(key) && !over.has(key))
 }
@@ -2562,9 +2566,8 @@ fn read_ordered(path: &Path) -> Option<JsValue> {
 /// what of it differs from the library's at `library`: the keys `by_entry` names entry by entry
 /// (each entry whole), every other key whole, so each is the last layer's whose value differs
 /// from the library's (a mod adding missions has the library's world). An entry or key it has as
-/// the library's adds nothing: what a made-over map left out of the library's stays out. A map's
-/// `vehiclePackSha256`, the tools' stamp of the vehicles list they prepared (no battle reads it),
-/// stays the composed one's: a mod's stamps its own list, which is merged. Every object keeps its order
+/// the library's adds nothing: what a made-over map left out of the library's stays out. The records of
+/// a map's preparation ([`MAP_RECORD_KEYS`]) stay the composed one's. Every object keeps its order
 /// ([`crate::json::write`]): the play reads some in order (the first spawn path of a map without
 /// command posts). Laid whole when one of them is no JSON object.
 fn merge_map_manifest(src: &Path, dest: &Path, library: &Path, by_entry: ByEntry, map_json: bool) -> Result<Laid, String> {
@@ -2576,7 +2579,7 @@ fn merge_map_manifest(src: &Path, dest: &Path, library: &Path, by_entry: ByEntry
     let mut out: JsObject = (*composed).clone();
     let mut changed = false;
     for (key, value) in over.entries() {
-        if map_json && key == "vehiclePackSha256" {
+        if map_json && MAP_RECORD_KEYS.contains(&key) {
             continue;
         }
         let theirs = stock.get(key);

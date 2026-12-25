@@ -312,19 +312,27 @@ def read_script_globals(archive, script_name, names, tool=None, *, preload=(), a
     return values
 
 
-def read_addon_listing(addme_script, tool=None, *, answers=(("ScriptCB_IsFileExist", "0"),), globals_=()):
+def read_addon_listing(addme_script, tool=None, *, shell=None, earlier=(), scripts=(), present_files=None):
     """Run `bfe-script-tool addon [flags] <addme.script>`: the calls an add-on's addme script makes
-    (AddDownloadableContent) and the shell's mission lists it fills, as
-    {"calls": manifest, "lists": {list name: entries}}. Raises like read_mission_manifest."""
+    (AddDownloadableContent), and the shell's mission lists before and after it ran, as
+    {"calls": manifest, "before": {name: entries}, "lists": {name: entries}, "error": what stopped it}.
+    `shell` is the shell.lvl declaring the lists (empty lists without one), `earlier` the addme scripts the
+    game runs before it, `scripts` the archives whose scripts it may run and `present_files` a JSON file of
+    the paths it can find. Raises like read_mission_manifest."""
     exe = Path(tool) if tool is not None else script_tool()
     if exe is None or not exe.exists():
         raise FileNotFoundError(
             "BFE_SCRIPT_TOOL is not set or does not exist; reading an add-on requires bfe-script-tool"
         )
     prefix = script_tool_args() if tool is None else []
-    flags = _recorder_flag_args(answers=answers, globals_=globals_)
+    command = [str(exe), *prefix, "addon", *_recorder_flag_args(globals_=(("gPlatformStr", "PC"),))]
+    given = [("--shell", shell), *(("--earlier", path) for path in earlier), *(("--scripts", path) for path in scripts),
+             ("--present-files", present_files)]
+    for flag, path in given:
+        if path:
+            command = [*command, flag, str(path)]
     try:
-        run = subprocess.run([str(exe), *prefix, "addon", *flags, str(addme_script)],
+        run = subprocess.run([*command, str(addme_script)],
                              capture_output=True, text=True, encoding="utf-8", errors="replace",
                              timeout=RECORDER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:

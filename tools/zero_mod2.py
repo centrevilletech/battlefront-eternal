@@ -32,10 +32,12 @@ import json
 import mmap
 import os
 import re
+import struct
 import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import zero_addon
@@ -45,7 +47,7 @@ import zero_mod_sound
 from zero_family import SWBF2, read_addon_listing, read_mission_manifest, read_script_globals
 from zero_family import profile as zero_family_profile
 from zero_locl import languages as locl_languages
-from zero_mission2 import (LIST_GLOBALS, MISSION_LIST, PREPARED_VERSION, SKY_ARCHIVE, list_missions,
+from zero_mission2 import (LIST_GLOBALS, MISSION_LIST, PREPARED_VERSION, SKY_ARCHIVE, _table_rows, list_missions,
                            listed_missions, mission_archive, mission_assets, read_mission_list_tables,
                            with_extended_tables)
 from zero_mod_options import (
@@ -81,6 +83,8 @@ SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
 POST_EFFECTS = "common/post-effects.json"
 ADDON_LISTS = LIST_GLOBALS[:2]
+# The largest archive beside an add-on's missions looked through for scripts its addme script runs.
+MAX_SCRIPT_ARCHIVE = 64 * 1024 * 1024
 NON_WORLD_DIRS = frozenset({"side", "sound", "load", "movies", "fpm", "common", "shell"})
 
 
@@ -112,6 +116,22 @@ def library_units(base, side):
     except (OSError, ValueError, AttributeError):
         return set()
     return {name.lower() for name in units} if isinstance(units, dict) else set()
+
+
+def extended_game_sides(base, manifests):
+    """The game's armies `manifests` ask for a class the library prepared none of (lower case)."""
+    asked = {}
+    for manifest in manifests:
+        for call in (manifest or {}).get("calls", []):
+            args = call.get("args") or []
+            if call.get("name", call.get("function")) != "ReadDataFile" or not args or not isinstance(args[0], str):
+                continue
+            path, _ = zero_addon.normalize_addon_path(args[0].split(";", 1)[0])
+            match = re.fullmatch(r"side/([^/]+)\.lvl", path.lower())
+            if match:
+                asked.setdefault(match[1], set()).update(filter(None, map(clean_unit_name, args[1:])))
+    return {side for side, names in asked.items()
+            if names - library_units(base, side) - set(library_requested_units(base, side))}
 
 
 def clean_unit_name(name):
@@ -293,13 +313,106 @@ def changed_stock_maps(stock_lvl_pc, mod_lvl_pc, stock_listed):
     return sorted({row["map"] for row in stock_listed if row["script"] in changed})
 
 
-def addon_missions(add_on, tables, stock_maps=(), stock_scripts=()):
-    """The missions one add-on offers: list_missions rows for the entries its addme script appends,
-    those its mission.lvl holds and (when it declares any) declares with AddDownloadableContent, and
-    the reasons the others are left out. Add-ons that add eras or modes to stock maps are kept."""
+def _patterns(entries):
+    """How many entries each mission name pattern has."""
+    return Counter(str(entry.get("mapluafile")).lower() for entry in entries)
+
+
+def _touched_entries(before, after):
+    """The entries of a mission list an add-on put there: (those it changed, those it added). A changed
+    entry stands for one the shell had, so it still names the game's own missions beside the new ones."""
+    before, left = _table_rows(before), _table_rows(after)
+    room = _patterns(before)
+    for entry in before:
+        if entry in left:
+            left.remove(entry)
+            room[str(entry.get("mapluafile")).lower()] -= 1
+    changed, added = [], []
+    for entry in left:
+        pattern = str(entry.get("mapluafile")).lower()
+        if room[pattern] > 0:
+            room[pattern] -= 1
+            changed.append(entry)
+        else:
+            added.append(entry)
+    return changed, added
+
+
+def _script_archives(root):
+    """The archives in an add-on's own folder, beside its missions, that hold scripts."""
     from zero_scripts2 import script_index
-    listing = read_addon_listing(add_on.script)
-    lists = listing["lists"]
+    found = []
+    for path in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if (path.suffix.lower() == ".lvl" and path.name.lower() != "mission.lvl" and path.is_file()
+                and path.stat().st_size <= MAX_SCRIPT_ARCHIVE):
+            try:
+                if script_index(path.read_bytes()):
+                    found.append(path)
+            except (OSError, ValueError, IndexError, struct.error):
+                continue
+    return found
+
+
+def _addon_files(add_ons, game_files=()):
+    """What an add-on's script can find: the game's files, and each add-on's as it spells them from there."""
+    return sorted({*game_files, *(f"../../addon/{add_on.name}/{path.relative_to(add_on.folder).as_posix()}".lower()
+                                  for add_on in add_ons for path in add_on.folder.rglob("*") if path.is_file())})
+
+
+def _own_modes(modes, entries, wanted):
+    """`modes`, and a mode for each `mode_<name>_<era>` flag no shell we know names whose mission is one of
+    `wanted`: a patched shell can have modes of its own, and the add-on brings a mission for it."""
+    known = {mode.get("key") for mode in modes}
+    found = []
+    for entry in entries:
+        pattern = str(entry.get("mapluafile"))
+        for flag in entry:
+            match = re.fullmatch(r"(mode_([A-Za-z0-9]+))_([A-Za-z0-9])", flag)
+            if not match or not entry[flag] or match[1] in known or pattern.count("%s") != 2 or pattern.count("%") != 2:
+                continue
+            key, subst, era = match.groups()
+            if (pattern % (era, subst)).lower() in wanted:
+                known.add(key)
+                found.append({"key": key, "subst": subst, "showstr": f"modename.name.{subst}",
+                              "descstr": f"modename.description.{subst}"})
+    return [*modes, *found]
+
+
+def _unlisted_missions(scripts, names, entries, touched):
+    """Rows for declared missions no list names, such as one of a mode only a patched shell lists, read from the
+    name: the map's, an era and a mode. A map whose entry the add-on wrote lists what the add-on means it to."""
+    written = {str(entry.get("mapluafile")).lower() for kind in touched for entry in kind}
+    modes = {mode["subst"].lower(): mode["key"] for mode in names["gMapModes"]}
+    made = []
+    for entry in entries:
+        pattern = str(entry.get("mapluafile")).lower()
+        if pattern in written or not pattern.endswith("%s_%s"):
+            continue
+        for script in sorted(scripts):
+            match = re.fullmatch(re.escape(pattern[:-5]) + r"([a-z0-9])_([a-z0-9]+)", script)
+            if match and match[2] in modes:
+                made.append({"mapluafile": pattern, f"era_{match[1]}": 1, f"{modes[match[2]]}_{match[1]}": 1,
+                             **({"change": entry["change"]} if "change" in entry else {})})
+    return list_missions({**names, ADDON_LISTS[0]: made, ADDON_LISTS[1]: []})
+
+
+def addon_missions(add_on, tables, game_scripts=(), *, shell=None, add_ons=(), game_files=()):
+    """The missions one add-on offers, as list_missions rows, and the reasons others are left out. Its addme
+    script runs against the lists `shell` declares, after those of the mod's other `add_ons` before it by name,
+    as the game runs them. Its missions are the ones its mission.lvl holds and it declares with
+    AddDownloadableContent, whether it lists them, the game does (its own version of one of the game's) or no list
+    does. One that declares nothing offers those of the entries it adds, and those it adds to an entry of the
+    game's (`game_scripts` are the missions the game lists and holds). A mission of an entry that is not its own
+    says so (`extends`)."""
+    from zero_scripts2 import script_index
+    add_ons = sorted({a.name: a for a in (*add_ons, add_on)}.values(), key=lambda a: a.name)
+    with tempfile.TemporaryDirectory(prefix="addme-") as folder:
+        present = Path(folder) / "present-files.json"
+        present.write_text(json.dumps(_addon_files(add_ons, game_files)), encoding="utf-8")
+        listing = read_addon_listing(add_on.script, shell=shell, present_files=present,
+                                     earlier=[a.script for a in add_ons if a.name < add_on.name],
+                                     scripts=[path for a in add_ons for path in _script_archives(a.root)])
+    before, lists = listing.get("before") or {}, listing["lists"]
     declared = set()
     for call in (listing.get("calls") or {}).get("calls") or []:
         args = call.get("args") or []
@@ -308,20 +421,36 @@ def addon_missions(add_on, tables, stock_maps=(), stock_scripts=()):
     archive = child(add_on.root, "mission.lvl")
     held = script_index(archive.read_bytes()) if archive else {}
     rows, problems = [], []
+    if listing.get("error"):
+        problems.append(f"{add_on.name}: its addme script stopped early ({listing['error']})")
     # Some add-ons use dedicated scripts for smaller multiplayer battles.
     # Preserve the single-player list's order and labels for shared scripts.
     single, multi = ADDON_LISTS
-    online = lists.get(multi) or []
-    missions = list_missions({**tables, single: lists.get(single) or [], multi: online})
-    for row in missions:
-        if row["script"] not in held:
-            if row["script"] in stock_scripts:
-                continue
-            problems.append(f"{row['script']}: listed by {add_on.name} but not in its mission.lvl")
-        elif declared and row["script"] not in declared:
-            continue
-        else:
-            rows.append({**row, "addOn": add_on.name})
+    touched = {name: _touched_entries(before.get(name), lists.get(name)) for name in ADDON_LISTS}
+    # The add-on may bring modes and eras of its own.
+    names = with_extended_tables({key: _table_rows(lists.get(key)) or tables.get(key) for key in LIST_GLOBALS[2:]})
+    names["gMapModes"] = _own_modes(names["gMapModes"], [e for kinds in touched.values() for k in kinds for e in k],
+                                    declared.intersection(held))
+
+    def missions(entries):
+        return list_missions({**names, **{name: entries(name) for name in ADDON_LISTS}})
+
+    listed = {row["script"] for row in missions(lambda name: _table_rows(before.get(name)))}
+    added = {row["script"] for row in missions(lambda name: touched[name][1])}
+    offered = missions(lambda name: touched[name][1] + touched[name][0])
+    # An add-on's own version of a battle the game lists: it declares it and leaves the list as it is.
+    known = {row["script"] for row in offered}
+    offered += [row for row in missions(lambda name: _table_rows(lists.get(name)))
+                if row["script"] in declared and row["script"] in held and row["script"] not in known]
+    offered += _unlisted_missions(declared.intersection(held) - {row["script"] for row in offered},
+                                  names, _table_rows(lists.get(single)), touched[single])
+    for row in offered:
+        script = row["script"]
+        if script not in held:
+            if script not in listed and script not in game_scripts:
+                problems.append(f"{script}: listed by {add_on.name} but not in its mission.lvl")
+        elif script in declared or (not declared and (script in added or script not in game_scripts)):
+            rows.append({**row, "addOn": add_on.name, **({} if script in added else {"extends": True})})
     return rows, problems
 
 
@@ -501,6 +630,16 @@ def _needs_own_geometry(map_id, archive, members, library, primary, sky, shared)
         return False
 
 
+def _own_map_suffix(letter, members):
+    """What a map split from one of the game's is called after its name: the era's letter, and for battles an
+    add-on gives a map the game lists, the add-on too, so that two mods extending the same map keep both."""
+    add_on = next((row["addOn"] for (row, *_), _ in members if row.get("extends")), None)
+    if add_on is None:
+        return letter
+    plain = re.fullmatch(r"[a-z0-9]{1,8}", add_on)
+    return letter + (add_on if plain else hashlib.sha256(add_on.encode()).hexdigest()[:8])
+
+
 def world_plans(missions, game_lvl_pc, reserved=(), *, library_entries=None):
     """Plan each (row, manifest, add-on root, mission.lvl) before assigning map steps.
     Split distinct worlds, skies and mission archives under unused map ids. Keep the
@@ -533,6 +672,7 @@ def world_plans(missions, game_lvl_pc, reserved=(), *, library_entries=None):
                                 _needs_own_geometry(map_id, archive, members, library, primary, sky, shared)):
                 script = row["script"]
                 letter = script[len(map_id)] if script.startswith(map_id) and len(script) > len(map_id) else "x"
+                letter = _own_map_suffix(letter, members)
                 suffix, n = letter, 2
                 while True:
                     key = map_id[:32 - len(suffix)] + suffix
@@ -714,11 +854,12 @@ def _missing_world_layers(plan, requested, cache):
     return [name for name in requested if available is not None and fnv1a(name) not in available]
 
 
-def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems, all_scopes=None):
+def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems, all_scopes=None, game_scopes=None):
     """Rewrite an add-on mission manifest's ReadDataFile requests so relative add-on paths
     use `dc:`, colliding per-addon sides resolve to their isolated `<addon>__<side>` archives,
     and missing optional dc: archives fall back to stock or are dropped cleanly. Explicit reads of
-    another add-on keep its own side id. Other file types retain their original paths."""
+    another add-on keep its own side id. A game army named in `game_scopes` is read from the add-on's own
+    copy of it. Other file types retain their original paths."""
     new_calls = []
     for call in (manifest or {}).get("calls", []):
         args = call.get("args") or []
@@ -754,6 +895,9 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
                     note = f"{add_on.name}: skipped missing optional archive {raw_path}"
                     if note not in problems:
                         problems.append(note)
+                continue
+            if side in (game_scopes or {}):
+                new_calls.append({**call, "args": [f"dc:SIDE/{game_scopes[side]}.lvl{tail}", *args[1:]]})
                 continue
         elif is_dc and parts:
             if parts[0].lower() not in ("sound", "load") and not child(add_on.root, *parts):
@@ -1003,12 +1147,14 @@ def prepare_mod(args):
         # Read the active mission list (including v1.3 era/mode extensions when shell.lvl is replaced).
         active_tables = stock_tables
         active_listed = stock_listed
+        active_shell = resolve(GAME, shell_archive)
         added_stock_rows = []
         if plan and (plan["shell_lvl"] or plan["mission_lvl"]):
             try:
                 active_tables = read_mission_list_tables(resolve(active_lvl_pc, shell_archive))
                 active_listed = listed_missions(active_lvl_pc, tables=active_tables)
                 added_stock_rows = [row for row in active_listed if row["script"] not in stock_scripts]
+                active_shell = resolve(active_lvl_pc, shell_archive)
             except (OSError, ValueError, RuntimeError) as error:
                 problems.append(f"shell.lvl: could not read extended mission list ({error})")
 
@@ -1016,11 +1162,15 @@ def prepare_mod(args):
         for row in active_listed:
             active_by_map.setdefault(row["map"], []).append(row)
 
+        visible_files = zero_mod_skins.physical_files(active_lvl_pc, zero_mod_skins.flag_groups(options_spec or {}))
         addon_tables = with_extended_tables(active_tables)
+        game_scripts = stock_scripts | {row["script"] for row in active_listed}
         rows = []
         for add_on in add_ons:
             try:
-                found, left_out = addon_missions(add_on, addon_tables, stock_maps, stock_scripts)
+                found, left_out = addon_missions(add_on, addon_tables, game_scripts,
+                                                 shell=active_shell, add_ons=add_ons,
+                                                 game_files=visible_files)
             except (OSError, ValueError, RuntimeError) as error:
                 problems.append(f"{add_on.name}: its addme script could not be read ({error})")
                 continue
@@ -1053,7 +1203,6 @@ def prepare_mod(args):
         # map are fought in (world_plans): a mission may be moved to a map of its own. On the way, the armies
         # each add-on's missions read from its own folder.
         add_on_by_name = {add_on.name: add_on for add_on in add_ons}
-        visible_files = zero_mod_skins.physical_files(active_lvl_pc, zero_mod_skins.flag_groups(options_spec or {}))
         file_index = scratch / "present-files.json"
         file_index.write_text(json.dumps(sorted(visible_files)), encoding="utf-8")
 
@@ -1145,6 +1294,17 @@ def prepare_mod(args):
         os.environ[zero_addon.MOD_SIDE_DIR] = str(joined)
         scoped_by_addon = {}
         own = set()
+        # Battles on a map of the library are played beside the game's and other mods', so the armies they
+        # bring, and the game's they ask more of, are the add-on's by name.
+        extending = {row["addOn"] for row, *_ in read if row.get("extends")}
+        game_scopes = {}
+        for aname in sorted(extending):
+            asked = extended_game_sides(base, [m for row, m, *_ in read if row.get("addOn") == aname])
+            game_scopes[aname] = {side: f"{aname}__game_{side}" for side in sorted(asked)
+                                  if child(active_lvl_pc, prof.side_dir, f"{side}.lvl")}
+            for side, target_side in game_scopes[aname].items():
+                own.add(target_side)
+                _link_or_copy(child(active_lvl_pc, prof.side_dir, f"{side}.lvl"), joined / f"{target_side}.lvl")
         for aname, present in sorted(addon_present_sides.items()):
             add_on = add_on_by_name[aname]
             scoped_by_addon[aname] = {}
@@ -1152,7 +1312,7 @@ def prepare_mod(args):
                 game_archive = child(active_lvl_pc, prof.side_dir, f"{side}.lvl")
                 mine = child(add_on.root, prof.side_dir, f"{side}.lvl")
                 collides = bool(game_archive and game_archive.is_file()) or len(side_owners.get(side, ())) > 1
-                target_side = f"{aname}__{side}" if collides else side
+                target_side = f"{aname}__{side}" if collides or aname in extending else side
                 scoped_by_addon[aname][side] = target_side
                 own.add(target_side)
                 # Keep the explicitly addressed archive intact. The class and model
@@ -1170,7 +1330,8 @@ def prepare_mod(args):
             add_on = add_on_by_name.get(row.get("addOn"))
             if add_on is not None:
                 manifest = _sanitize_addon_manifest(manifest, add_on, active_lvl_pc,
-                                                    scoped_by_addon.get(add_on.name, {}), problems, scoped_by_addon)
+                                                    scoped_by_addon.get(add_on.name, {}), problems, scoped_by_addon,
+                                                    game_scopes.get(add_on.name))
                 manifest = _entity_sides(manifest, add_on, add_on_by_name, joined)
                 if dc_sides(manifest):
                     if archive not in script_choices:

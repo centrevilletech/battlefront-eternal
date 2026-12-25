@@ -352,6 +352,8 @@ fn host_noop(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> 
 // Group 1: Content loading & memory setup
 // ---------------------------------------------------------------------------
 
+/// `ScriptCB_DoFile`, as the game runs it: nothing for a script nobody holds, each script once, and an
+/// error ends the script it is in while the one that asked for it goes on. It returns nothing.
 fn host_dofile(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
@@ -365,24 +367,24 @@ fn host_dofile(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError
                 break;
             }
         }
-        let Some((name, idx)) = found else {
-            let disp = super::adapter::identifier(ctx.vm(), sid)?;
-            return Err(ScriptError::runtime(format!(
-                "ScriptCB_DoFile: script '{disp}' not found"
-            )));
-        };
+        let Some((name, idx)) = found else { return Ok(()) };
         (name, idx)
     };
     let work = ctx.host().chunks[chunk_idx].bytes.len().div_ceil(32) + chunk_idx + 1;
     ctx.charge_work(u32::try_from(work).unwrap_or(u32::MAX))?;
     if ctx.host().setup.loaded_scripts.len() >= 256 { return Err(ScriptError::ResourceLimit("mission chunk trace")); }
-    ctx.host_mut().setup.loaded_scripts.push(canonical);
+    let ran = ctx.host().setup.loaded_scripts.contains(&canonical);
+    ctx.host_mut().setup.loaded_scripts.push(canonical.clone());
+    if ran { return Ok(()); }
     let (vm, host) = ctx.split();
     let cl = host.load_chunk(vm, chunk_idx)?;
-    let mut out = Vec::new();
-    ctx.call_into(ScriptValue::Closure(cl), &[], &mut out)?;
-    for val in out {
-        ctx.push_return(val)?;
+    if let Err(error) = ctx.pcall_into(ScriptValue::Closure(cl), &[], &mut Vec::new())? {
+        let why = match error {
+            ScriptValue::String(id) => super::adapter::identifier(ctx.vm(), id)?,
+            _ => "an error without a message".into(),
+        };
+        let host = ctx.host_mut();
+        host.diagnostics.record_error(host.tick, host.phase, None, DiagnosticKind::RuntimeError, format!("{canonical}: {why}"));
     }
     Ok(())
 }

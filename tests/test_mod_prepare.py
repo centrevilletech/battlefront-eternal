@@ -224,7 +224,7 @@ class Missions(unittest.TestCase):
                 mock.patch.object(zero_mod2, "child", return_value=Path("mission.lvl")), \
                 mock.patch.object(Path, "read_bytes", return_value=b""), \
                 mock.patch("zero_scripts2.script_index", return_value={"bayy_siege": b""}):
-            rows, problems = zero_mod2.addon_missions(addon, zero_mission2.with_extended_tables(self.TABLES), {"bay"})
+            rows, problems = zero_mod2.addon_missions(addon, zero_mission2.with_extended_tables(self.TABLES))
         self.assertEqual(problems, [])
         self.assertEqual(rows[0]["modeDescription"], "Defend the shore")
         locl = {fnv1a("glade.mode"): "High Tide"}
@@ -332,13 +332,13 @@ class Missions(unittest.TestCase):
                 mock.patch.object(zero_mod2, "child", return_value=None), \
                 mock.patch("zero_scripts2.script_index", return_value=held):
             with mock.patch.object(Path, "read_bytes", return_value=b""):
-                rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"}, {"bayc_con"})
+                rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bayc_con"})
         self.assertEqual(rows, [])  # no mission.lvl in the add-on: nothing is held
         with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
                 mock.patch.object(zero_mod2, "child", return_value=Path("mission.lvl")), \
                 mock.patch.object(Path, "read_bytes", return_value=b""), \
                 mock.patch("zero_scripts2.script_index", return_value=held):
-            rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"}, {"bayc_con"})
+            rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bayc_con"})
         self.assertEqual(
             [(r["script"], r["online"], r["addOn"]) for r in rows],
             [("gldc_con", True, "gld"), ("bayg_con", False, "gld")],

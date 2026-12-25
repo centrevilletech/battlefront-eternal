@@ -51,6 +51,11 @@ def lvl(name, *inner):
 
 
 class Swbf2ReaderTests(unittest.TestCase):
+    def test_joints_without_a_name_stay_apart(self):
+        rig = {"names": ["root", "", "hand", ""], "parents": ["", "", "root", ""], "local": [None] * 4}
+        self.assertEqual([(b["name"], b["parent"]) for b in zero_model.bind_bones(rig)],
+                         [("root", -1), ("", -1), ("hand", 0), ("unnamed_3", -1)])
+
     def test_skeleton_placement_and_export_resolve_the_same_forward_parent(self):
         def rig(names, parent):
             data = (chunk(b"INFO", b"body\0" + struct.pack("<H", len(names)))

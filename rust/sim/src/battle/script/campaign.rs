@@ -193,14 +193,22 @@ pub(super) fn force_ai_out_of_vehicles(ctx: &mut ScriptCallCtx<'_, HostState>) -
     Ok(())
 }
 
+/// `SetAIDifficulty(player, enemy [, tier])`: the accuracy steps of one difficulty, or of all three when no
+/// tier the game knows is named.
 pub(super) fn difficulty(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
+    if !(2..=3).contains(&ctx.arg_count()) {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetAIDifficulty");
+        return Ok(());
+    }
     let player = ctx.check_number(0)?;
     let enemy = ctx.check_number(1)?;
-    let tier = check_string(ctx, 2)?;
-    let index = ["easy", "medium", "hard"].iter().position(|t| tier.eq_ignore_ascii_case(t));
-    if let Some(index) = index.filter(|_| player.is_finite() && enemy.is_finite()) {
-        ctx.host_mut().campaign.difficulty[index] = Some((player.into(), enemy.into()));
+    let tier = if ctx.arg_count() == 3 { check_string(ctx, 2)? } else { String::new() };
+    if player.is_finite() && enemy.is_finite() {
+        let named = ["easy", "medium", "hard"].iter().position(|t| tier.eq_ignore_ascii_case(t));
+        for (index, steps) in ctx.host_mut().campaign.difficulty.iter_mut().enumerate() {
+            if named.is_none_or(|n| n == index) { *steps = Some((player.into(), enemy.into())); }
+        }
     } else {
         record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetAIDifficulty");
     }

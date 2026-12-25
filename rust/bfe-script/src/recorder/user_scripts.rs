@@ -336,21 +336,15 @@ pub fn normalize_game_path(path: &str) -> String {
 
 fn replay_dofile(ctx: &mut CallCtx<'_, ReplayHost<'_>>) -> Result<(), ScriptError> {
     let name = string_arg(ctx, 0).ok_or_else(|| ScriptError::runtime("ScriptCB_DoFile: expected a script name"))?;
-    let (canonical, body) = {
-        let host = ctx.host();
-        let found = host
-            .mission
-            .get(&name)
-            .or_else(|| host.users.iter().find_map(|user| user.archive.get(&name)))
-            .ok_or_else(|| ScriptError::runtime(format!("ScriptCB_DoFile: script '{name}' not found")))?;
-        (found.name.clone(), found.body)
-    };
+    let host = ctx.host();
+    let found = host.mission.get(&name).or_else(|| host.users.iter().find_map(|user| user.archive.get(&name)));
+    // As the game runs them: once each, nothing for one nobody holds, and an error ends only that script.
+    let Some((canonical, body)) = found.map(|script| (script.name.clone(), script.body)) else { return Ok(()) };
+    let ran = host.loaded_scripts.contains(&canonical);
     ctx.host_mut().loaded_scripts.push(canonical);
-    let chunk = ctx.vm_mut().load_chunk_bytes(body)?;
-    let mut out = Vec::new();
-    ctx.call_into(Value::Closure(chunk), &[], &mut out)?;
-    for value in out {
-        ctx.push_return(value)?;
+    if !ran {
+        let chunk = ctx.vm_mut().load_chunk_bytes(body)?;
+        ctx.pcall_into(Value::Closure(chunk), &[], &mut Vec::new())?.ok();
     }
     Ok(())
 }

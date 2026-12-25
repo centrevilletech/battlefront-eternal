@@ -76,6 +76,8 @@ pub(super) fn fixture() -> Vec<u8> {
         get(0, 5), load(1, 11), call(0, 1),
         get(0, 6), load(1, 11), abc(2, 2, 0, 0), call(0, 2),
         get(0, 7), load(1, 12), load(2, 13), load(3, 12), call(0, 3),
+        // Two steps set every difficulty, a named one only its own.
+        get(0, 8), load(1, 11), load(2, 12), call(0, 2),
         get(0, 8), load(1, 11), load(2, 14), load(3, 9), call(0, 3),
         abx(34, 0, 0), abx(7, 0, 10), ret,
     ], &["ScriptCB_DoFile", "01_arena_roster", "ConfigureArenaTeams", "SetTeamName", "rep",
@@ -182,7 +184,7 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
     let path = w.sim.store.post.get(north).unwrap().ai.as_ref().unwrap().spawn_path.as_ref().unwrap();
     assert_eq!(path.points, [[0.; 4]]);
     assert!(host.campaign.pending_delay.is_none());
-    assert_eq!(host.campaign.difficulty[2], Some((1., -3.)));
+    assert_eq!(host.campaign.difficulty, [Some((1., 2.)), Some((1., 2.)), Some((1., -3.))]);
     let difficulty = w.ai.battle().unwrap().settings.difficulty.borrow();
     assert_eq!((difficulty.player_skill, difficulty.enemy_skill), (12., 14.));
 }
