@@ -131,6 +131,15 @@ pub enum ScriptHostError {
     Execution { phase: ScriptPhase, error: ScriptError },
 }
 
+/// Why the last mission setup failed, in the script's own words. The player reads only that the
+/// battle could not start; the client's battle log keeps this beside it.
+static SETUP_FAULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Takes the reason the last mission setup failed, if one did since the last call.
+pub fn take_setup_fault() -> Option<String> {
+    SETUP_FAULT.lock().ok()?.take()
+}
+
 fn diagnostic_message(error: &ScriptError) -> std::borrow::Cow<'_, str> {
     match error {
         ScriptError::Runtime(text) => {
@@ -287,6 +296,9 @@ impl ScriptRules {
             .unwrap_or_else(|| format!("{} {phase:?} entry", self.entry_name));
         let detail = format!("mission {:?} failed in {phase:?} at {location}: {:?}", self.entry_name, diagnostic_message(error));
         eprintln!("{detail}");
+        if let Ok(mut fault) = SETUP_FAULT.lock() {
+            *fault = Some(detail.clone());
+        }
         self.host.diagnostics.record_error(self.host.tick, phase, None, events::classify_error(error), detail);
         self.host.setup_failure = Some(Self::startup_message(self.menu_title.as_deref()));
         self.sync_outputs();

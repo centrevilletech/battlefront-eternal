@@ -4263,13 +4263,16 @@ impl StandaloneWindowApp {
                                     Some((family, map)) => format!("{} {map}", family.as_str()),
                                     None => "online join".to_owned(),
                                 };
+                                // A mission whose own script stopped it: the script's reason goes with it.
+                                let reason = bfe_sim::battle::script::take_setup_fault().filter(|_| planned.is_some());
+                                let logged = reason.map_or_else(|| error.clone(), |reason| format!("{error}\nreason: {reason}"));
                                 battle_fault::record(
                                     &self.settings.paths.prepare_log_file.with_file_name(battle_fault::LOG),
                                     &bfe_desktop::prepare::run_header(&root),
                                     &what,
                                     shell.gpu_renderer(),
                                     &self.gpu_driver,
-                                    &error,
+                                    &logged,
                                 );
                                 // Damaged sound files say so in plain words. A battle that stopped while
                                 // loading is named with what happened, never as one this version does not

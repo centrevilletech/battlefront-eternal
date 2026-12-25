@@ -390,6 +390,8 @@ struct Job {
     cancel: CancelToken,
     /// The catalogue id being installed, for its card's state.
     catalogue_id: Option<String>,
+    /// The installed mod this job prepares: it stays installed when the job stops.
+    prepares: Option<String>,
 }
 
 /// What looking at a file found, with what is known of it from elsewhere.
@@ -1406,7 +1408,7 @@ impl ModsManager {
                 }
             }
             JobEvent::Installed(result) => {
-                let catalogue_id = self.job.take().and_then(|job| job.catalogue_id);
+                let (catalogue_id, prepares) = self.job.take().map_or((None, None), |job| (job.catalogue_id, job.prepares));
                 match result {
                     Ok(installed) => {
                         let id = installed.record.id.clone();
@@ -1477,7 +1479,7 @@ impl ModsManager {
                                 .installed
                                 .iter()
                                 .find(|m| {
-                                    m.record.problems.iter().any(|p| {
+                                    prepares.as_ref() == Some(&m.record.id) || m.record.problems.iter().any(|p| {
                                         p.strip_prefix("Preparation: ")
                                             .is_some_and(|rest| rest.lines().next().map(str::trim) == Some(headline.as_str()))
                                     })
@@ -1716,7 +1718,7 @@ impl ModsManager {
             let result = inspect_mod(&ctx, Source::Path(path), meta, catalogue_entry, found);
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
         self.status = Some(("Looking inside...".to_string(), false));
     }
 
@@ -1767,7 +1769,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
     }
 
     fn start_install(
@@ -1807,7 +1809,7 @@ impl ModsManager {
             }
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id });
+        self.job = Some(Job { rx, cancel, catalogue_id, prepares: None });
         self.status = None;
     }
 
@@ -1841,7 +1843,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: Some(id) });
+        self.job = Some(Job { rx, cancel, catalogue_id: Some(id), prepares: None });
     }
 
     /// Prepares or rebuilds an installed mod from the retained source.
@@ -1856,6 +1858,7 @@ impl ModsManager {
             return;
         }
         let m = (selected.record.id.clone(), selected.record.name.clone());
+        let id = m.0.clone();
         let mut progress = Progress::new(format!("PREPARING {}", m.1.to_uppercase()), m.1.clone(), false);
         progress.current = 2;
         self.sheet = Some(Sheet::Progress(progress));
@@ -1870,7 +1873,7 @@ impl ModsManager {
             });
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: Some(id) });
     }
 
     /// The server the player chose needs mods: ask before anything is downloaded.
@@ -1975,7 +1978,7 @@ impl ModsManager {
             }
             let _ = tx.send(JobEvent::Installed(last.map(Box::new)));
         });
-        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
     }
 
     /// Whether the selected installed mod needs preparing before it can be played.
@@ -3185,6 +3188,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_prepare_of_an_installed_mod_says_that_the_mod_stays() {
+        let dir = temp_profile("prepare-stopped");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        for (prepares, says) in [(Some("ember-ridge".to_string()), "The mod stays installed"), (None, "nothing was installed")] {
+            manager.sheet = Some(Sheet::Progress(Progress::new("PREPARING".into(), "Ember Ridge".into(), false)));
+            let (_tx, rx) = mpsc::channel();
+            manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares });
+            manager.job_event(JobEvent::Installed(Err("The add-on scripts have no game data to prepare.".into())));
+            assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.outcome.as_ref().is_some_and(|o| o.as_ref().is_err_and(|text| text.contains(says)))));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_later_package_part_keeps_a_disabled_mod_off() {
         let dir = temp_profile("part-update");
         let ctx = ModContext::new(&dir, &dir.join("content"));
@@ -3211,7 +3230,7 @@ mod tests {
         assert!(manager.then.is_none());
         manager.then = Some(entry);
         let (tx, rx) = mpsc::channel();
-        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None });
+        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares: None });
         drop(tx);
         manager.poll();
         assert!(manager.then.is_none() && manager.job.is_none());
