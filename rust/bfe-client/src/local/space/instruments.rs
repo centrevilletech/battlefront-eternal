@@ -274,7 +274,7 @@ fn target_facts(world: &World, space: &SpaceBattlefield, l: &SpaceLockState) -> 
         }
         SpaceLockTargetKind::Object => {
             let slot = space.buildings.iter().position(|b| b.building_index == index)?;
-            let s = world.space_building_snapshot(index).filter(|s| s.alive && object_life(s.owner.life) == l.target_generation)?;
+            let s = world.space_building_snapshot(index).filter(|s| s.alive && u32::try_from(l.target_generation) == Ok(object_life(s.owner.life)))?;
             Some(CockpitTargetFacts {
                 id: index as u32,
                 life: s.generation,

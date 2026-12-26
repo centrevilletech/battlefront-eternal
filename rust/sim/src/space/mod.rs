@@ -2465,7 +2465,7 @@ impl SpaceBattlefield {
                 self.lock_candidates.push(LockCandidate {
                     kind: SpaceLockTargetKind::Object,
                     index: att.building_index,
-                    generation: targeting::object_life(f3_props::owner_in(world,att.building_index).life),
+                    generation: targeting::object_life(f3_props::owner_in(world,att.building_index).life).into(),
                     team: facts.team,
                     alive: facts.alive,
                     position: att.center,
@@ -3125,7 +3125,7 @@ impl SpaceBattlefield {
                                 .and_then(|slot| {
                                     let att = &self.buildings[slot];
                                     let facts = building_core(world, att.building_index)?;
-                                    (facts.alive && targeting::object_life(f3_props::owner_in(world,att.building_index).life) == proj.lock_generation)
+                                    (facts.alive && u32::try_from(proj.lock_generation) == Ok(targeting::object_life(f3_props::owner_in(world,att.building_index).life)))
                                         .then_some(att.center)
                                 })
                         } else {

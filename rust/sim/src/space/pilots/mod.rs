@@ -2507,7 +2507,7 @@ impl PilotBots {
                     bot.run_from = to_world(&live, bot.run_local_from);
                     bot.run_aim = point;
                     let radius = if bot.run_surface { PROVISIONAL_AIM_RADIUS } else { s.radius };
-                    (point, velocity, true, radius, s.bodies, SpaceLockTargetKind::Object, index, super::targeting::object_life(life), s.shield > 0.0, s.lockable)
+                    (point, velocity, true, radius, s.bodies, SpaceLockTargetKind::Object, index, super::targeting::object_life(life).into(), s.shield > 0.0, s.lockable)
                 }
                 PilotTarget::None => return (Some(self.patrol_dir(f)), 0.0, (false, false, false)),
             };

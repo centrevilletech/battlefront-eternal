@@ -82,8 +82,8 @@ pub fn in_sight(
 }
 
 /// The life of a ship's object as a lock names it, small enough for the wire.
-pub fn object_life(life: f64) -> u64 {
-    u64::from(life as u32)
+pub fn object_life(life: f64) -> u32 {
+    life as u32
 }
 
 fn names(lock: &SpaceLockState, c: &LockCandidate) -> bool {

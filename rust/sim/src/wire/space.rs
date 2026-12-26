@@ -1079,7 +1079,7 @@ pub fn write_own_chair(chair: &OwnChairState, out: &mut Vec<u8>) -> Result<(), &
         },
         weapon_index: t.weapon_idx,
         target_index: usize::from(t.target_idx),
-        target_generation: u64::from(t.target_gen),
+        target_generation: t.target_gen.into(),
         progress: f64::from(t.progress),
         locked: t.locked,
         lost_los_time: f64::from(t.lost_los),

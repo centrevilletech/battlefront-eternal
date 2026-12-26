@@ -39,7 +39,7 @@ impl SpaceBattlefield {
         self.ordnance.slots.iter()
             .filter(move |p| p.active && p.turn_rate > 0.0 && p.lock_kind == kind && p.lock_target == target
                 && (kind != SpaceLockTargetKind::Fighter
-                    || self.fighters.get(target).is_some_and(|f| u64::from(f.generation) == p.lock_generation)))
+                    || self.fighters.get(target).is_some_and(|f| u32::try_from(p.lock_generation) == Ok(f.generation))))
             .map(|p| p.position)
     }
 }
@@ -60,7 +60,7 @@ mod tests {
         let rounds = OrdnanceOwnerState::with_rounds(&[("missile", 1.0)]);
         let mut store = std::mem::take(&mut w.sim.store);
         let space = w.space_mut().unwrap();
-        let generation = u64::from(space.fighters[1].generation);
+        let generation = space.fighters[1].generation.into();
         let missile = SpaceProjectile {
             active: true, kind: SpaceOrdnanceKind::Missile, turn_rate: 1.0, position: [0.0, 10.0, 100.0],
             lock_kind: SpaceLockTargetKind::Fighter, lock_target: 1, lock_generation: generation, ..Default::default()
