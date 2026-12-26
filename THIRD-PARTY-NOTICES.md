@@ -433,6 +433,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `rustls-pki-types` | `1.15.1` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rustls/pki-types> |
 | `rustls-webpki` | `0.103.16` | ISC | The crate authors | <https://github.com/rustls/webpki> |
 | `rustversion` | `1.0.23` | MIT OR Apache-2.0 | David Tolnay &lt;dtolnay@gmail.com&gt; | <https://github.com/dtolnay/rustversion> |
+| `rusty-xinput` | `1.3.0` | Zlib OR Apache-2.0 OR MIT | Lokathor &lt;zefria@gmail.com&gt; | <https://github.com/Lokathor/rusty-xinput> |
 | `same-file` | `1.0.6` | Unlicense/MIT | Andrew Gallant &lt;jamslam@gmail.com&gt; | <https://github.com/BurntSushi/same-file> |
 | `scoped-tls` | `1.0.1` | MIT/Apache-2.0 | Alex Crichton &lt;alex@alexcrichton.com&gt; | <https://github.com/alexcrichton/scoped-tls> |
 | `scoped-tls-hkt` | `0.1.5` | MIT/Apache-2.0 | Diggory Blake &lt;diggsey@googlemail.com&gt; | <https://github.com/Diggsey/scoped-tls-hkt> |
@@ -563,6 +564,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `wgpu-hal` | `30.0.1` | MIT OR Apache-2.0 | gfx-rs developers | <https://github.com/gfx-rs/wgpu> |
 | `wgpu-naga-bridge` | `30.0.1` | MIT OR Apache-2.0 | gfx-rs developers | <https://github.com/gfx-rs/wgpu> |
 | `wgpu-types` | `30.0.1` | MIT OR Apache-2.0 | gfx-rs developers | <https://github.com/gfx-rs/wgpu> |
+| `winapi` | `0.3.9` | MIT/Apache-2.0 | Peter Atashian &lt;retep998@gmail.com&gt; | <https://github.com/retep998/winapi-rs> |
 | `winapi-util` | `0.1.11` | Unlicense OR MIT | Andrew Gallant &lt;jamslam@gmail.com&gt; | <https://github.com/BurntSushi/winapi-util> |
 | `windows` | `0.54.0` | MIT OR Apache-2.0 | Microsoft | <https://github.com/microsoft/windows-rs> |
 | `windows` | `0.62.2` | MIT OR Apache-2.0 | The crate authors | <https://github.com/microsoft/windows-rs> |

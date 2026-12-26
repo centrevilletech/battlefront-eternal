@@ -252,8 +252,8 @@ pub(super) fn hint_texts(profile: &Profile, face: Face) -> Vec<String> {
 }
 
 /// The connected pad in words, for the pages' first row and heading: its own name when it
-/// gives one, else its button layout; then how it is read (`path`: DIRECT or STANDARD, for a
-/// PlayStation pad on Windows).
+/// gives one, else its button layout. Windows also shows XINPUT or, for a
+/// PlayStation controller, DIRECT or STANDARD.
 pub(super) fn device(face: Option<Face>, name: &str, path: Option<&str>) -> String {
     let words = device_words(face, name);
     match path {
@@ -382,6 +382,7 @@ mod tests {
         assert_eq!(named.device, "DUALSENSE WIRELESS CONTROLLER");
         let direct = page(&profile, game, "infantry", Some(Face::PlayStation), "DualSense Wireless Controller", Some("DIRECT"));
         assert_eq!(direct.device, "DUALSENSE WIRELESS CONTROLLER, DIRECT");
+        assert_eq!(device(Some(Face::Xbox), "Flydigi Vader 5 Pro", Some("XINPUT")), "FLYDIGI VADER 5 PRO, XINPUT");
         assert_eq!(page(&profile, game, "infantry", None, "stale", Some("DIRECT")).device, "NONE CONNECTED");
         assert_eq!((shown.buttons[0].glyph.as_str(), shown.buttons[0].action.as_str()), ("A", "JUMP"));
         assert_eq!(rebind(&mut profile, game, seat, 1, Key::East, &dir), Ok(false));

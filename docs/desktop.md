@@ -1139,6 +1139,9 @@ are left to Steam. The directional pad moves menu focus, the bottom face button
 confirms, the right stick moves a pointer and Start pauses a battle. Text
 boxes take letters from the directional pad.
 
+On Windows, a controller that sends no input no longer blocks the one you
+use. For Flydigi controllers, see [PC mode and the XInput indicator](controllers.md#flydigi-controllers-on-windows).
+
 Each game has its own default layout, after its console controls: for
 example, in Battlefront II the left stick click sprints (a ground vehicle
 boosts), the bottom face button brakes a vehicle, West reloads on foot,

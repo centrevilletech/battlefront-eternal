@@ -1,6 +1,5 @@
-//! One controller owns the local seat. gilrs reads the platform's own controller interface
-//! (evdev on Linux, Windows.Gaming.Input, IOKit on macOS), names buttons by their position
-//! through the SDL controller database, and reports hot-plug edges.
+//! One controller owns the local seat. gilrs reads evdev, Windows.Gaming.Input or IOKit
+//! and names buttons by position. Windows can also read PlayStation reports and XInput.
 mod browser;
 pub(crate) mod rumble;
 mod settings;
@@ -8,6 +7,8 @@ mod sony;
 #[cfg(windows)]
 mod sony_hid;
 mod standard;
+#[cfg(any(windows, test))]
+mod xinput;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
 use bfe_battle_ui::scoreboard::ScoreboardPad;
@@ -37,7 +38,10 @@ impl Face {
             Some(0x057e) => Self::Nintendo,
             _ => {
                 let name = name.to_lowercase();
-                if ["xbox", "x-box", "steam"].iter().any(|n| name.contains(n)) {
+                // "Vader 5 Pro Controller" also contains the name of Nintendo's pad.
+                let flydigi_pc = (vendor == Some(0x37d7) || name.contains("flydigi"))
+                    && !name.contains("switch") && !name.contains("nintendo");
+                if flydigi_pc || ["xbox", "x-box", "steam"].iter().any(|n| name.contains(n)) {
                     Self::Xbox
                 } else if ["dualsense", "dualshock", "playstation", "ps4", "ps5"].iter().any(|n| name.contains(n)) {
                     Self::PlayStation
@@ -117,6 +121,7 @@ fn ignored(ignore: Option<&str>, except: Option<&str>, vendor: u16, product: u16
     ignore.is_some_and(listed) || except.is_some_and(|list| !list.trim().is_empty() && !listed(list))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Button(Key, bool),
     Stick(usize, f32),
@@ -135,11 +140,14 @@ impl From<sony::Change> for Input {
 
 /// One seat, one pad: whichever pad holds it, every other pad's events are ignored, so a pad
 /// presented twice (the PlayStation pad itself and a wrapper's or Steam's Xbox-style copy of
-/// it) never acts twice. The two are told apart by USB maker and product: Sony's go to the
-/// report reader on Windows (Direct), every other pad to the standard path.
+/// it) never acts twice. On Windows the first standard device is provisional until used:
+/// a silent interface must not lock a working controller out of the seat.
 struct Devices {
-    gilrs: Gilrs,
+    gilrs: Option<Gilrs>,
     seat: Option<GamepadId>,
+    claimed: bool,
+    #[cfg(windows)]
+    xinput: Option<xinput::Windows>,
     /// A PlayStation pad read from its own reports holds the seat (Windows).
     report_seat: bool,
     /// The player's choice: PlayStation pads read Direct (Windows only).
@@ -155,7 +163,7 @@ struct Devices {
     name: String,
     /// The standard path's guards for the seated pad.
     calibration: standard::Calibration,
-    /// Inputs owed to the seat before the next event (a switch between the two paths).
+    /// Inputs owed to the seat before the next event, including device switches.
     pending: std::collections::VecDeque<Input>,
     ff: Option<rumble::GilrsEffects>,
     ignore: Option<String>,
@@ -164,15 +172,27 @@ struct Devices {
 
 impl Devices {
     fn open(direct: bool) -> Result<Self, String> {
+        let ignore = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok();
+        let except = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok();
+        #[cfg(windows)]
+        let xinput = xinput::Windows::open(ignore.clone(), except.clone());
         // gilrs's own trigger press points; the seat takes triggers from their values
         // (`standard::Calibration`), measured from where each rests.
-        let gilrs = gilrs::GilrsBuilder::new()
-            .set_axis_to_btn(0.5, 0.25)
-            .build()
-            .map_err(|e| e.to_string())?;
+        let gilrs = match gilrs::GilrsBuilder::new().set_axis_to_btn(0.5, 0.25).build() {
+            Ok(gilrs) => Some(gilrs),
+            #[cfg(windows)]
+            Err(error) if xinput.is_some() => {
+                eprintln!("Windows.Gaming.Input unavailable ({error}), listening for XInput");
+                None
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         let mut devices = Self {
             gilrs,
             seat: None,
+            claimed: false,
+            #[cfg(windows)]
+            xinput,
             report_seat: false,
             direct,
             #[cfg(windows)]
@@ -184,15 +204,18 @@ impl Devices {
             calibration: Default::default(),
             pending: Default::default(),
             ff: None,
-            ignore: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok(),
-            except: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok(),
+            ignore,
+            except,
         };
         devices.attach_any();
         Ok(devices)
     }
 
-    /// How the seated pad is read, for the Options pages: Some on Windows for a PlayStation pad.
+    /// How the seated pad is read, for the Options pages.
     fn path(&self) -> Option<&'static str> {
+        if self.on_xinput() {
+            return Some("XINPUT");
+        }
         if !cfg!(windows) || self.face != Face::PlayStation || !self.seated() {
             return None;
         }
@@ -210,10 +233,12 @@ impl Devices {
         if on {
             self.reports = sony_hid::Hid::open();
             self.handed_back.clear();
-            let seated = self.seat.map(|id| self.gilrs.gamepad(id)).map(|g| (g.vendor_id(), g.product_id()));
+            let seated = self.seat.zip(self.gilrs.as_ref()).map(|(id, pads)| pads.gamepad(id))
+                .map(|g| (g.vendor_id(), g.product_id()));
             if let Some((Some(vendor), Some(product))) = seated {
                 if sony::model(vendor, product).is_some() && self.reports.is_some() {
                     self.seat = None;
+                    self.claimed = false;
                     self.clear_ff();
                     self.pending.push_back(Input::Detached);
                 }
@@ -243,7 +268,8 @@ impl Devices {
     /// either in the controller database or with a bottom face button (not a touchpad).
     /// On Windows a PlayStation pad is read from its own reports instead (`sony`).
     fn usable(&self, id: GamepadId) -> bool {
-        let pad = self.gilrs.gamepad(id);
+        let Some(gilrs) = &self.gilrs else { return false };
+        let pad = gilrs.gamepad(id);
         let (vendor, product) = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
         pad.is_connected()
             && !self.report_seat
@@ -288,7 +314,7 @@ impl Devices {
     /// The PlayStation pad's reports, while no other pad holds the seat (Windows).
     #[cfg(windows)]
     fn next_report(&mut self) -> Option<Input> {
-        if self.seat.is_some() {
+        if self.seat.is_some() || self.on_xinput() {
             return None;
         }
         let (ignore, except) = (self.ignore.clone(), self.except.clone());
@@ -307,7 +333,7 @@ impl Devices {
             sony_hid::Event::Change(change) => Some(change.into()),
             sony_hid::Event::Lost(vendor, product) => {
                 // Unplugged, or lost while still plugged in (the standard path still sees it).
-                let present = self.gilrs.gamepads().any(|(_, g)| {
+                let present = self.gilrs.iter().flat_map(Gilrs::gamepads).any(|(_, g)| {
                     g.is_connected() && g.vendor_id() == Some(vendor) && g.product_id() == Some(product)
                 });
                 if present {
@@ -330,7 +356,8 @@ impl Devices {
     /// A pad left: one handed back after it stopped answering gets Direct again next time.
     #[cfg(windows)]
     fn forget_lost(&mut self, id: GamepadId) {
-        let pad = self.gilrs.gamepad(id);
+        let Some(gilrs) = &self.gilrs else { return };
+        let pad = gilrs.gamepad(id);
         let ids = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
         self.handed_back.retain(|&(v, p, retry)| !(retry && (v, p) == ids));
     }
@@ -344,7 +371,36 @@ impl Devices {
     }
 
     fn seated(&self) -> bool {
-        self.seat.is_some() || self.report_seat
+        self.seat.is_some() || self.report_seat || self.on_xinput()
+    }
+
+    #[cfg(windows)]
+    fn on_xinput(&self) -> bool {
+        self.xinput.as_ref().is_some_and(xinput::Windows::active)
+    }
+
+    #[cfg(not(windows))]
+    fn on_xinput(&self) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    fn poll_xinput(&mut self, now: Instant, focused: bool) {
+        let Some(pads) = &mut self.xinput else { return };
+        let was_active = pads.active();
+        let available = focused && !self.claimed && !self.report_seat;
+        if let Some(name) = pads.poll(available, self.seat.is_some(), now, &mut self.pending) {
+            self.seat = None;
+            self.clear_ff();
+            self.face = Face::Xbox;
+            self.name = name.into();
+            eprintln!("Game controller connected: {name} (XInput)");
+        } else if was_active && !pads.active() {
+            self.attach_any();
+            if self.seat.is_some() {
+                self.pending.push_back(Input::Attached);
+            }
+        }
     }
 
     fn clear_ff(&mut self) {
@@ -353,21 +409,17 @@ impl Devices {
         }
     }
 
-    fn sink(&mut self) -> rumble::GilrsSink<'_> {
-        rumble::GilrsSink {
-            gilrs: &mut self.gilrs,
-            seat: self.seat,
-            effects: &mut self.ff,
-        }
-    }
-
     fn shutdown(&mut self) {
+        #[cfg(windows)]
+        self.xinput.take();
         rumble::flush_shutdown(&mut self.ff);
     }
 
     fn attach(&mut self, id: GamepadId) {
         self.clear_ff();
-        let pad = self.gilrs.gamepad(id);
+        let Some(gilrs) = &mut self.gilrs else { return };
+        let pad = gilrs.gamepad(id);
+        self.claimed = false;
         eprintln!("Game controller connected: {}", pad.name());
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.name = pad.name().trim().to_owned();
@@ -386,24 +438,24 @@ impl Devices {
                 Axis::LeftZ, Axis::RightZ].iter().all(|&axis| pad.axis_code(axis).is_some());
         for (button, code) in codes {
             if let Some(code) = code {
-                self.gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
+                gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
             }
         }
         self.seat = Some(id);
     }
 
     fn attach_any(&mut self) {
-        let first = self.gilrs.gamepads().map(|(id, _)| id).find(|&id| self.usable(id));
+        let first = self.gilrs.iter().flat_map(Gilrs::gamepads).map(|(id, _)| id).find(|&id| self.usable(id));
         if let Some(id) = first {
             self.attach(id);
         }
     }
 
-    fn next(&mut self) -> Option<Input> {
+    fn next(&mut self, focused: bool) -> Option<Input> {
         if let Some(input) = self.pending.pop_front() {
             return Some(input);
         }
-        while let Some(gilrs::Event { id, event, .. }) = self.gilrs.next_event() {
+        while let Some(gilrs::Event { id, event, .. }) = self.gilrs.as_mut().and_then(Gilrs::next_event) {
             if matches!(event, EventType::Disconnected) {
                 self.forget_lost(id);
             }
@@ -414,6 +466,7 @@ impl Devices {
                 }
                 EventType::Disconnected if Some(id) == self.seat => {
                     self.seat = None;
+                    self.claimed = false;
                     self.clear_ff();
                     self.attach_any();
                     if self.seat.is_some() {
@@ -421,7 +474,25 @@ impl Devices {
                     }
                     return Some(Input::Detached);
                 }
-                // Every other pad's events are ignored: one seat, one pad.
+                // A second standard pad (including a Switch Pro layout) can
+                // answer first when Windows listed an idle interface first.
+                EventType::ButtonPressed(button, _)
+                    if cfg!(windows) && focused && Some(id) != self.seat && !self.claimed && !self.on_xinput()
+                        && self.usable(id) =>
+                {
+                    let raw = standard::Raw::Button(button, true);
+                    let Some(input) = standard::Calibration::default().input(raw) else { continue };
+                    let replacing = self.seat.is_some();
+                    self.attach(id);
+                    self.claimed = true;
+                    self.pending.push_back(input);
+                    if replacing {
+                        self.pending.push_front(Input::Attached);
+                        return Some(Input::Detached);
+                    }
+                    return Some(Input::Attached);
+                }
+                // Every other pad's events are ignored once the seat is claimed.
                 _ if Some(id) != self.seat => continue,
                 // The triggers' value decides, from their rest (gilrs's own press and release
                 // count from zero, which a trigger read through a raw axis need not rest at).
@@ -434,10 +505,25 @@ impl Devices {
                 _ => continue,
             };
             if let Some(input) = self.calibration.input(raw) {
+                self.claimed |= focused && (matches!(input, Input::Button(_, true))
+                    || matches!(input, Input::Stick(_, v) if v.abs() > 0.55));
                 return Some(input);
             }
         }
         self.next_report()
+    }
+}
+
+impl rumble::RumbleSink for Devices {
+    fn write(&mut self, motors: rumble::Motors) {
+        #[cfg(windows)]
+        if let Some(pads) = self.xinput.as_ref().filter(|pads| pads.active()) {
+            pads.write(motors);
+            return;
+        }
+        if let Some(gilrs) = &mut self.gilrs {
+            rumble::GilrsSink { gilrs, seat: self.seat, effects: &mut self.ff }.write(motors);
+        }
     }
 }
 
@@ -536,7 +622,7 @@ impl Pad {
     pub(super) fn silence(&mut self) {
         self.death_tail_s = 0.0;
         if let Some(devices) = self.devices.as_mut() {
-            self.rumble.silence(&mut devices.sink());
+            self.rumble.silence(devices);
         } else {
             self.rumble.reset();
         }
@@ -582,7 +668,7 @@ impl Pad {
         }
         if own_alive || self.death_tail_s > 0.0 {
             if let Some(devices) = self.devices.as_mut() {
-                self.rumble.sync(&mut devices.sink());
+                self.rumble.sync(devices);
             }
         } else {
             self.silence();
@@ -1052,6 +1138,8 @@ impl StandaloneWindowApp {
         let direct = self.pad.profile.tuning.playstation_direct;
         if let Some(devices) = self.pad.devices.as_mut() {
             devices.set_direct(direct);
+            #[cfg(windows)]
+            devices.poll_xinput(now, self.focused);
         }
         let raw_dt = now
             .duration_since(self.pad.last_frame)
@@ -1069,7 +1157,7 @@ impl StandaloneWindowApp {
         {
             self.show_pad_browser();
         }
-        while let Some(input) = self.pad.devices.as_mut().and_then(Devices::next) {
+        while let Some(input) = self.pad.devices.as_mut().and_then(|d| d.next(self.focused)) {
             match input {
                 Input::Button(key, down) => self.pad_button(key, down, el),
                 Input::Stick(i, v) => {
@@ -1199,7 +1287,7 @@ impl StandaloneWindowApp {
                 .rumble
                 .set_gain(self.pad.profile.tuning.vibration.gain());
             if let Some(devices) = self.pad.devices.as_mut() {
-                self.pad.rumble.sync(&mut devices.sink());
+                self.pad.rumble.sync(devices);
             }
         } else {
             self.pad.rumble.set_gain(0.0);
@@ -1548,6 +1636,10 @@ mod tests {
     fn button_names_follow_the_maker_or_the_name() {
         assert_eq!(Face::of(Some(0x045e), ""), Face::Xbox);
         assert_eq!(Face::of(Some(0x28de), "Steam Deck"), Face::Xbox);
+        assert_eq!(Face::of(Some(0x37d7), "Pro Controller"), Face::Xbox);
+        assert_eq!(Face::of(None, "Flydigi Vader 5 Pro Controller"), Face::Xbox);
+        assert_eq!(Face::of(Some(0x057e), "Flydigi"), Face::Nintendo);
+        assert_eq!(Face::of(Some(0x37d7), "Flydigi Switch Pro Controller"), Face::Nintendo);
         assert_eq!(Face::of(Some(0x054c), "Wireless Controller"), Face::PlayStation);
         assert_eq!(Face::of(Some(0x057e), ""), Face::Nintendo);
         assert_eq!(Face::of(None, "Sony DualSense Wireless Controller"), Face::PlayStation);
