@@ -99,7 +99,9 @@ export component OptionRow inherits Interaction {
     if !root.bare: Text {
         x: Theme.option-padding + root.motion-x;
         y: 0px;
-        width: (root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1;
+        // A long label runs on into the room its value leaves free.
+        width: max((root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1,
+            root.width - 2 * Theme.option-padding - Theme.row-gap - values.preferred-width);
         height: root.height;
         text: root.label.to-uppercase();
         font-family: Theme.font-family;

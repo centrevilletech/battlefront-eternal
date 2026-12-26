@@ -467,11 +467,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         };
         let tickets = count.to_string();
         let (badge_mode, badge_text) = if own {
-            ("own", if bfe_render::hud_model2::catalog::french_text() { "VOTRE CAMP" } else { "YOUR TEAM" })
+            ("own", if bfe_render::hud_model2::catalog::french_text() { "VOTRE CAMP" } else { caption("YOUR TEAM") })
         } else if can_switch {
-            ("switch", if bfe_render::hud_model2::catalog::french_text() { "CHANGER DE CAMP" } else { "SWITCH TEAM" })
+            ("switch", if bfe_render::hud_model2::catalog::french_text() { "CHANGER DE CAMP" } else { caption("SWITCH TEAM") })
         } else {
-            ("auto", "TEAMS: AUTO ASSIGN")
+            ("auto", caption("TEAMS: AUTO ASSIGN"))
         };
         let plate = layout.teams[side];
         let emblem = layout.metrics.emblem();

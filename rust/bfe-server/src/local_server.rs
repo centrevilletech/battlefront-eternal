@@ -156,6 +156,20 @@ struct WorldTickCounters {
 }
 
 impl WorldTickCounters {
+    fn can_retry(&self, context: &bfe_sim::abi::context::Context, error: &str, already_logged: bool) -> bool {
+        if error == "native world refused authoritative tick" {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        if !already_logged || context.is_poisoned() {
+            eprintln!("authoritative world tick failed: {error}");
+        }
+        // A poisoned world rejects every later tick and admission. Exit the
+        // battle loop so BattleReadiness drops and the service replaces it.
+        !context.is_poisoned()
+    }
+
     fn observe(&self, w: &NativeWorldHost, recording: bool) {
         self.recording.store(recording, Ordering::Relaxed);
         if !w.tick.is_multiple_of(60) { return; }
@@ -470,13 +484,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     publication
                 }
                 Err(error) => {
-                    if error == "native world refused authoritative tick" {
-                        world_ticks_c.refused.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        world_ticks_c.errors.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if !world_tick_failed {
-                        eprintln!("authoritative world tick failed: {error}");
+                    if !world_ticks_c.can_retry(&w.context, &error, world_tick_failed) {
+                        break;
                     }
                     world_tick_failed = true;
                     None
@@ -749,13 +758,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     publication
                 }
                 Err(error) => {
-                    if error == "native world refused authoritative tick" {
-                        world_ticks_c.refused.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        world_ticks_c.errors.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if !world_tick_failed {
-                        eprintln!("authoritative world tick failed: {error}");
+                    if !world_ticks_c.can_retry(&w.context, &error, world_tick_failed) {
+                        break;
                     }
                     world_tick_failed = true;
                     None
@@ -1777,6 +1781,18 @@ mod listed_query_capture {
 mod match_start_tests {
     use super::MatchStart;
     use bfe_family::GameFamily::{Swbf1, Swbf2};
+
+    #[test]
+    fn a_caught_simulation_panic_stops_retries_but_a_refused_tick_does_not() {
+        use std::sync::atomic::Ordering;
+        let context = bfe_sim::abi::context::Context::new();
+        let ticks = super::WorldTickCounters::default();
+        assert!(ticks.can_retry(&context, "native world refused authoritative tick", false));
+        let error = context.owned(|_| panic!("test world failure")).unwrap_err();
+        assert!(!ticks.can_retry(&context, &error.to_string(), true));
+        assert_eq!(ticks.refused.load(Ordering::Relaxed), 1);
+        assert_eq!(ticks.errors.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn battle_exit_clears_readiness_during_unwind() {

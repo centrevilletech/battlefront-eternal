@@ -223,6 +223,7 @@ impl Targets for Field {
         i
     }
     fn facts(&mut self, key: usize) -> Facts {
+        assert_ne!(key, 0, "combat has taken the viewer out of the unit store");
         let t = &self.0[key];
         Facts { alive: true, seated: false, exposed: false, health: 100.0, team: t.team, category: t.category, kind: 0.0, position: t.at }
     }
@@ -252,6 +253,12 @@ fn launcher_to(reach: f64, things: Vec<Thing>, current: Option<usize>, complete:
 }
 fn tank(x: f64, z: f64) -> Thing {
     thing(x, z, 6.0, 2.0, VEHICLE)
+}
+#[test]
+fn the_2004_launcher_never_reads_the_firing_unit() {
+    assert_eq!(launcher(vec![], None, false, false), None);
+    assert_eq!(launcher(vec![tank(0.0, 15.0)], None, false, false), Some(1));
+    assert_eq!(launcher(vec![tank(0.0, 15.0)], Some(0), true, true), Some(1));
 }
 #[test]
 fn the_2004_cone_takes_a_hull_by_the_ball_about_it() {

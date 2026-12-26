@@ -4,7 +4,8 @@ import { PageButton, ButtonVariant } from "button.slint";
 import { Motion, MotionClock, MotionRole } from "../motion.slint";
 
 export enum ScreenLayout { regular, options, rows, home, wide }
-// Head, body and foot share the same frame edges. A screen binds its model
+// Head, body and foot share the same frame edges, except BACK, which stays under the
+// brand at the page edge, so it does not move when a page has a narrower body. A screen binds its model
 // and places content in the body; it never recalculates the look's gutters.
 export component ScreenFrame inherits Rectangle {
     in property <string> title;
@@ -93,7 +94,7 @@ export component ScreenFrame inherits Rectangle {
         }
     }
     if root.left-label != "": PageButton {
-        x: (root.width - root.frame-width) / 2;
+        x: Theme.bfe-edge;
         y: root.height - Theme.footer-bottom - self.height;
         label: root.left-label; variant: ButtonVariant.small;
         motion-role: MotionRole.foot;

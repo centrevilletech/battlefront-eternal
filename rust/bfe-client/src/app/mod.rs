@@ -2298,6 +2298,10 @@ impl ApplicationHandler for StandaloneWindowApp {
         if self.window.is_some() {
             return;
         }
+        // From here on, before the graphics driver is asked for anything, this start's lines are on disk.
+        if let Some(logs) = self.settings.paths.prepare_log_file.parent() {
+            crate::client_log::write_to(logs, &bfe_desktop::prepare::run_header(&self.settings.paths.content_root));
+        }
         let init_result = (|| -> Result<(), String> {
             self.fullscreen = self.opts.fullscreen;
             let mut attrs = Window::default_attributes()
@@ -2383,6 +2387,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                 None
             };
             self.settings.adopt_gpu_preset(name, &device_vendor, fill)?;
+            if !bfe_render::driver::second_context(&vendor) {
+                eprintln!("particles: readied in the window's own context (not a second one on this driver)");
+                crate::particle_worker::withhold();
+            }
             crate::resources::Ranges::install_multi_draw(&gl,context.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()),bfe_render::driver::multi_draw_draws(&vendor,limits.without));
             let physical = window.inner_size();
             self.window_size = physical;

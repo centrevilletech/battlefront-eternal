@@ -4,8 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront (2004) vehicles, starfighters and turrets now show their own cockpits and gun sights in first person (V in a starfighter). They are added by themselves after you update.
-Fixed: Moving the mouse up now raises a starfighter's nose, as in the originals. STARFIGHTER INVERT Y turns it over and starts switched off.
-Fixed: The first person or chase view you pick for a vehicle no longer jumps back when you close the pause menu.
-Fixed: Battlefront II cockpits sit where the original has them.
-Fixed: Large mods no longer stop during preparation on Windows with "cannot find the path".
+New: When a battle stops or the game closes by itself, client.log in the log folder now says what it was doing. Send it with your report. The message tells Windows players where that folder is.
+Fixed: Picking the Shock Trooper, or another Battlefront (2004) class with a missile launcher, no longer stops the battle and sends you back to the menu.
+Fixed: Servers no longer keep listing a stopped battle that refuses everyone who joins. They start a new one.
+Fixed: Intel graphics on Windows now draws battles in a simpler way, to avoid a fault in Intel's driver that could close the game.
+Fixed: German menus read better, with missing texts and key names added, and long option labels are no longer cut off. BACK stays in one place between option pages. Thanks to pagea-dev!
