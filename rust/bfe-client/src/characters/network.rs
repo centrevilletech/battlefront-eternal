@@ -631,13 +631,7 @@ impl Clocks {
             }
         }
         if action != Action::Death && action != Action::None {
-            let row = class.tables.sample(&class.animation, &s, 0.).action;
-            let duration = row
-                .into_iter()
-                .flat_map(|r| [r.base, r.lower, r.upper])
-                .flatten()
-                .map(|i| class.animation.clips[i].duration())
-                .fold(0., f64::max);
+            let duration = class.tables.action_duration(&class.animation, weapon, s.crouch, action);
             if s.elapsed >= duration {
                 s.action = Action::None;
             }

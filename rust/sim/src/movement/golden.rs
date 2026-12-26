@@ -402,7 +402,10 @@ fn trace(phase: Phase, count: usize, checkpoint: bool) -> Wide {
         Phase::StickJet => seen.jetted && !body.jet.hover,
         Phase::RampAndWall => seen.on_ramp && seen.stepped && (9.0..10.).contains(&body.position[2]),
         Phase::LowCeiling => seen.blocked_by_ceiling && body.posture == BodyPosture::Stand,
-        Phase::Thrown => seen.thrown && body.air.is_none(),
+        // Down from a throw he lies crouched and held, gets up, and has his legs back.
+        Phase::Thrown => {
+            seen.thrown && seen.crouched && seen.locked && body.lock == 0. && body.posture == BodyPosture::Stand
+        }
     };
     assert!(covered, "missing transition in {phase:?} at {:?} ramp={} step={} posture={:?}", body.position, seen.on_ramp, seen.stepped, body.posture);
     hash.finish()
@@ -420,7 +423,7 @@ fn battlefront_movement_exchange_bits() {
         (Hover, 105, Wide::new(0xf329bfdd, 0x17976dc4)),
         (Jet, 120, Wide::new(0x878e8de7, 0xabe09fcd)),
         (HardLanding, 300, Wide::new(0x5979701c, 0xfeaf1821)),
-        (Thrown, 150, Wide::new(0x64581717, 0xe1071c37)),
+        (Thrown, 400, Wide::new(0xd181d189, 0x5e71d538)),
     ] {
         assert_eq!(trace(phase, ticks, false), golden, "{phase:?}");
     }

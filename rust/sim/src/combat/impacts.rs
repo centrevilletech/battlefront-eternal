@@ -83,6 +83,9 @@ pub struct BlastPacket {
     /// Whether a 2005 blast hurts and pushes the soldier who set it off: the
     /// explosion class does unless it says HurtOwner 0 (a few hero powers).
     pub hurt_owner: bool,
+    /// Whether a 2005 blast moves only the soldiers it kills or finds dead: the explosion class
+    /// does unless it says PushDeadOnly 0. A 2004 blast throws the living too.
+    pub push_dead_only: bool,
 }
 impl BlastPacket {
     // Game.onHitUnit and PlayerCombat.explode distinguish falsy from nullish.
@@ -98,6 +101,7 @@ impl BlastPacket {
             push_inner: def.get("PushRadiusInner").or(0.0),
             push_outer: def.get("PushRadiusOuter").or(0.0),
             hurt_owner: def.get("HurtOwner").is_nullish() || def.get("HurtOwner").num() != 0.0,
+            push_dead_only: def.get("PushDeadOnly").is_nullish() || def.get("PushDeadOnly").num() != 0.0,
         }
     }
 }

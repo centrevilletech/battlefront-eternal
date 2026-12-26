@@ -5,6 +5,7 @@
 //! explosions and hurts do to him, his death and a droid's blowing apart.
 
 use super::impacts::{BlastPacket, HealthScale, ImpactWorld};
+use super::powers::geometry::{self, Footing, Reaction, PUSH_LIFT};
 use super::defs::{WeaponBase, Js, JsObj, WeaponClass, WeaponDefs, K};
 use super::weapons::{arm_into, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, DEG};
 use super::world::{ArcTarget, CombatWorld, DamageInfo, LockPick, Presentation};
@@ -19,6 +20,8 @@ const AIM_REACH: f64 = 60.0;
 const DROIDEKA_REACH: f64 = 512.0;
 const RESPAWN_DELAY: f64 = 4.0;
 const THROWN_SPEED: f64 = 2.0;
+/// Square of the speed along the ground (2 m/s) at which a push knocks him down too.
+const KNOCKED_SPEED_SQ: f64 = 4.0;
 /// The speed a blast that kills a soldier on foot sends his body away from it
 /// (the 2004 game adds it whether or not the explosion pushes).
 const BLAST_DEATH_SPEED: f64 = 5.0;
@@ -1560,6 +1563,15 @@ pub fn explode(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, explosion: &Js, 
     explode_prepared(c, u, defs, &packet, health, position, owner, scale, world);
 }
 
+/// What a blast did to a soldier.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blasted {
+    /// Whether anything of his changed.
+    pub touched: bool,
+    /// Set when a 2005 blast sent him flying or tumbling: his life enters that state.
+    pub reaction: Option<Reaction>,
+}
+
 /// PlayerCombat.explode using immutable numeric content prepared at load.
 /// The live registry calls this form so each victim neither allocates a
 /// health-scale String nor looks up keyed fields on its explosion class.
@@ -1571,14 +1583,14 @@ pub fn explode(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, explosion: &Js, 
 // The unit's lazy hit-shape cache is not invalidated by a blast.
 // The caller owns live-registry traversal and depth-first fan-out ordering.
 pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs,
-    explosion: &BlastPacket, health: HealthScale, position: &Vector3, owner: Attacker, scale: f64, world: &mut W) -> bool {
+    explosion: &BlastPacket, health: HealthScale, position: &Vector3, owner: Attacker, scale: f64, world: &mut W) -> Blasted {
     let facts = &defs.facts[u.class_def.0 as usize];
     let walkerdroid = facts.walkerdroid;
     let was_dead = c.dead;
     // Nothing is left to throw of a droid that went up in pieces, and a
     // droideka's hull never takes the infantry launch impulse.
     if was_dead && (c.blow_apart || walkerdroid) {
-        return false;
+        return Blasted::default();
     }
     let b = body(u);
     let (center, radius, sight_point) = match facts.sphere.filter(|_| walkerdroid) {
@@ -1627,16 +1639,16 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let body_damage = damage * typed;
     let hurts = !was_dead && ((damage.is_finite() && damage > 0.0) || (body_damage.is_finite() && body_damage > 0.0));
     if !(push > 0.0) && !hurts {
-        return false;
+        return Blasted::default();
     }
     // The host's spawn protection: a player's soldier fresh in the battle is not touched by a
     // blast at all (no damage, no push, no roll to blow apart at a later death).
     if world.impact_protected(u) {
-        return false;
+        return Blasted::default();
     }
     // Terrain or a building between the blast and his sight point shields him.
     if world.impact_blocked(position, &sight_point) {
-        return false;
+        return Blasted::default();
     }
     // The owned publisher needs only rows whose values changed. A blast can
     // reach a mounted body or a zero-typed health class without changing it.
@@ -1680,24 +1692,63 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     // Thrown whole, alive or killed by this blast; a droid that blew apart
     // at its death has no body left; droidekas never take the push, nor a
     // rider, nor a living soldier already flying from an earlier one.
-    let flying = b.air == Some(Air::Thrown) && !c.dead;
+    let swbf2 = world.impact_family() == bfe_family::GameFamily::Swbf2;
+    let flying = !swbf2 && b.air == Some(Air::Thrown) && !c.dead;
+    if swbf2 && explosion.push_dead_only && !c.dead {
+        push = 0.0;
+    }
+    let mut reaction = None;
     if push > 0.0 && !rider && !(c.dead && c.blow_apart) && !walkerdroid && !flying {
         if let UnitBody::Soldier(s) = &mut u.soldier {
             let mut velocity = v(s.velocity);
+            if swbf2 {
+                // Half of the speed he had toward the blast is taken before the push is added.
+                let lifted = Vector3 { x: away.x, y: away.y + PUSH_LIFT, z: away.z };
+                let along = velocity.dot(&lifted);
+                if along < 0.0 {
+                    velocity.add_scaled_vector(&lifted, -0.5 * along);
+                }
+                velocity.add_scaled_vector(&lifted, push);
+                s.velocity = a(&velocity);
+                let footing = match s.air {
+                    Some(Air::Thrown) => Footing::Thrown,
+                    Some(Air::Jet) => Footing::Jet,
+                    Some(Air::Jump | Air::Fall) => Footing::Air,
+                    None => Footing::Ground,
+                };
+                reaction = geometry::reaction(footing, s.velocity, push, s.normal)
+                    .filter(|r| matches!(r, Reaction::Thrown | Reaction::Tumble));
+                if let Some(r) = reaction {
+                    let thrown = r == Reaction::Thrown;
+                    s.air = thrown.then_some(Air::Thrown);
+                    if !thrown {
+                        s.posture = Posture::Crouch;
+                    }
+                    s.state_time = 0.0;
+                    s.grounded = !thrown;
+                }
+            } else {
             velocity.add_scaled_vector(&away, push);
             velocity.y += 0.6 * push;
             s.velocity = a(&velocity);
-            if s.velocity[1] > THROWN_SPEED && s.air != Some(Air::Thrown) {
+            // The 2004 game starts the tumble at once for a push along the ground; here he is
+            // thrown low instead, and tumbles or slides when he touches down again.
+            let level = s.velocity[0] * s.velocity[0] + s.velocity[2] * s.velocity[2];
+            if (s.velocity[1] > THROWN_SPEED || level > KNOCKED_SPEED_SQ) && s.air != Some(Air::Thrown) {
                 s.air = Some(Air::Thrown);
+                s.posture = Posture::Stand;
+                s.lock = 0.0;
                 s.state_time = 0.0;
                 s.grounded = false;
+            }
             }
         }
     }
     let velocity = u.velocity();
-    before.0 != c.health.to_bits() || before.1 != c.last_attacker || before.2 != c.dead || before.3 != c.blow_apart
+    let touched = before.0 != c.health.to_bits() || before.1 != c.last_attacker || before.2 != c.dead || before.3 != c.blow_apart
         || before.4.x.to_bits() != velocity.x.to_bits() || before.4.y.to_bits() != velocity.y.to_bits()
-        || before.4.z.to_bits() != velocity.z.to_bits() || before.5 != blast_shield(u)
+        || before.4.z.to_bits() != velocity.z.to_bits() || before.5 != blast_shield(u);
+    Blasted { touched, reaction }
 }
 
 // PlayerCombat.explode can spend a shield without health damage. Compare its
@@ -2490,7 +2541,7 @@ mod tests {
         let mut defs = CombatDefs::default();
         defs.set_class(crate::store::DefId(0), std::rc::Rc::new(JsObj { fields: vec![(std::rc::Rc::from("sphere"), sphere)], def: None }));
         let blast = BlastPacket { hit: HitPacket { damage: 450.0, scales: [1.0; 5], shield: 1.0 }, inner: 4.5, outer: 6.5,
-            push: 0.0, push_inner: 0.0, push_outer: 0.0, hurt_owner: true };
+            push: 0.0, push_inner: 0.0, push_outer: 0.0, hurt_owner: true, push_dead_only: true };
         let taken = |family: GameFamily, posture: Posture| {
             let mut u = Unit { alive: true, soldier: UnitBody::Soldier(Soldier { posture, ..Default::default() }), ..Default::default() };
             let mut c = Combat { health: 10_000.0, max_health: 10_000.0, ..Default::default() };
@@ -2505,6 +2556,20 @@ mod tests {
         // 2004 standing: 5.573 m to a centre 1 m up less half of 1.4626 m = 4.842 m: 373.1.
         let got = taken(GameFamily::Swbf1, Posture::Stand);
         assert!((got - 373.08).abs() < 0.05, "2004 standing: {got}");
+        // A push reaches the survivors of a 2004 blast, but in 2005 only the dead, unless the
+        // explosion says otherwise. The dead fly in both.
+        let pushed = |family: GameFamily, health: f64, push_dead_only: bool| {
+            let blast = BlastPacket { push: 10.0, push_inner: 6.5, push_outer: 6.5, push_dead_only, ..blast };
+            let mut u = Unit { alive: true, soldier: UnitBody::Soldier(Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..Default::default() }), ..Default::default() };
+            let mut c = Combat { health, max_health: health, ..Default::default() };
+            let hit = explode_prepared(&mut c, &mut u, &defs, &blast, HealthScale::Person, &Vector3::new(3.0, 0.1, 0.0), Attacker::Null, 1.0, &mut Stub(family));
+            let UnitBody::Soldier(s) = &u.soldier else { unreachable!() };
+            (c.dead, s.air, hit.reaction)
+        };
+        assert_eq!(pushed(GameFamily::Swbf2, 10_000.0, true), (false, None, None));
+        assert_eq!(pushed(GameFamily::Swbf2, 10_000.0, false), (false, Some(Air::Thrown), Some(Reaction::Thrown)));
+        assert_eq!(pushed(GameFamily::Swbf2, 10.0, true), (true, Some(Air::Thrown), Some(Reaction::Thrown)));
+        assert_eq!(pushed(GameFamily::Swbf1, 10_000.0, true), (false, Some(Air::Thrown), None));
     }
 
     #[test]
@@ -2609,6 +2674,7 @@ mod tests {
                 push_inner: 5.0,
                 push_outer: 10.0,
                 hurt_owner: true,
+                push_dead_only: false,
             };
             explode_prepared(&mut c, &mut s, &defs, &blast, HealthScale::Person, &Vector3::default(), Attacker::Null, 1.0, &mut w);
         }

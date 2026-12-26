@@ -194,8 +194,20 @@ pub fn soldier_swbf2(
             ))
         })
     });
+    input.tables.fling = FLING.map(slot);
     input
 }
+
+/// A throw's other clips, in the order of the animator's `fling` table.
+const FLING: [&str; 7] = [
+    "thrown_flyingleft",
+    "thrown_flyingright",
+    "thrown_flail",
+    "thrown_tumblefront",
+    "thrown_tumbleback",
+    "stand_getupfront",
+    "stand_getupback",
+];
 
 fn soldier_from_tables(
     actor: &Actor,
@@ -320,6 +332,7 @@ fn soldier_from_tables(
                     ))
                 })
             }),
+            fling: FLING.map(|name| id(&format!("human_rifle_{name}"))),
             upper,
         },
         walker: None,
@@ -549,6 +562,7 @@ pub fn walker(actor: &Actor, clips: &Clips, ball_radius: f64, blasters: Vec<usiz
         dive: None,
         jet: None,
         thrown: [[None; 4]; 2],
+        fling: [None; 7],
         upper: vec![(0..clips.list.len()).collect()],
     };
     input.walker = Some(bfe_presentation::unit_content::WalkerInput {

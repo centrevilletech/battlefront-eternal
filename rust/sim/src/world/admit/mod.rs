@@ -907,6 +907,7 @@ mod bot_settings {
             inner: 10.0, outer: 20.0,
             push: 0.0, push_inner: 0.0, push_outer: 0.0,
             hurt_owner: true,
+            push_dead_only: true,
         };
         f3::with_services_in(&mut world, |w, s| {
             f3_props::blast_in(w, packet, three::Vector3::new(0.0, 30.0, 40.0), OrdnanceOwner::Null, s.unwrap());

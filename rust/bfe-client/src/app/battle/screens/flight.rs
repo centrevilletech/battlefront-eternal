@@ -173,6 +173,7 @@ impl FlightMap {
                         current: c[i],
                     })
                 }),
+                range: camera.map_or(0., |c| range(c, t.position)),
                 shielded: false,
                 fading: None,
             }
@@ -284,6 +285,15 @@ fn gauge(previous: f32, current: f32, maximum: f32) -> Gauge {
         value: Sample { previous, current },
         maximum,
     }
+}
+
+/// How far a point is from the camera, in metres.
+pub(super) fn range(camera: &View, [x, y, z]: [f64; 3]) -> f32 {
+    let mut m = Matrix4::default();
+    m.elements.copy_from_slice(&camera.values[16..32]);
+    let mut p = Vector3::new(x, y, z);
+    p.apply_matrix4(&m);
+    p.length() as f32
 }
 
 pub(super) fn bracket(camera: &View, [x, y, z]: [f64; 3], radius: f64) -> Option<[f32; 4]> {

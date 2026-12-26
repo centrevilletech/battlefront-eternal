@@ -40,6 +40,15 @@ pub struct DisplayClip {
     pub idle: bool,
 }
 
+// Tables::fling.
+const FLY_LEFT: usize = 0;
+const FLY_RIGHT: usize = 1;
+const FLAIL: usize = 2;
+const TUMBLE: usize = 3;
+const GET_UP: usize = 5;
+/// How long the pose of the push itself shows before he flails and somersaults (seconds).
+const FLYING: f64 = 0.3;
+
 /// SoldierAnimator's named tables, resolved once by the content host.
 /// An absent clip is NONE, including absent optional transition clips.
 pub struct Tables {
@@ -54,6 +63,8 @@ pub struct Tables {
     pub jet: usize,
     /// Front/back, then flying/bounce/land/rest.
     pub thrown: [[usize; 4]; 2],
+    /// The rest of a throw: FLY_LEFT, FLY_RIGHT, FLAIL, then tumble and get-up, front and back.
+    pub fling: [usize; 7],
     /// [bank][base clip]. Missing bank clips already borrow the base clip.
     pub upper: Vec<Vec<usize>>,
 }
@@ -79,6 +90,8 @@ pub enum Action {
     Thrown,
     ThrownRest,
     ThrownLand,
+    Tumble,
+    GetUp,
     Dead,
     Jump,
     Fall,
@@ -309,6 +322,10 @@ pub struct Animator {
     air_time: f64,
     dive_legs: f64,
     thrown_way: usize,
+    /// The somersault of a throw: its angle and speed in radians, about this axis across his way.
+    somersault: f64,
+    somersault_rate: f64,
+    somersault_axis: [f64; 2],
     upper_bank: usize,
     upper_blend: f64,
     upper_last: Vec<Quaternion>,
@@ -387,6 +404,9 @@ impl Animator {
             air_time: 0.0,
             dive_legs: 0.0,
             thrown_way: 1,
+            somersault: 0.0,
+            somersault_rate: 0.0,
+            somersault_axis: [1.0, 0.0],
             upper_bank: 0,
             upper_blend: 1.0,
             upper_last: rig
@@ -451,7 +471,8 @@ impl Animator {
     /// SoldierAnimator.die marks death even when a class lacks the clip.
     /// A later thrown state can still take priority over that held death.
     pub fn die(&mut self, clip: usize) {
-        if clip != NONE {
+        // A soldier killed in the air or on the ground from a throw tumbles on to his rest.
+        if clip != NONE && !self.flung() {
             self.start(Action::Dead, clip);
         }
         self.died = true;
@@ -545,19 +566,30 @@ impl Animator {
                     clips,
                 );
             }
-            Action::Jet | Action::Thrown => {
+            Action::Jet => {
                 self.legs += wrap(-self.legs) * ease(0.25, dt);
-                self.play(
-                    self.action_clip,
-                    dt,
-                    if self.action == Action::Thrown {
-                        Some(self.action_time)
-                    } else {
-                        None
-                    },
-                    1.0,
-                    clips,
-                );
+                self.play(self.action_clip, dt, None, 1.0, clips);
+            }
+            Action::Thrown => {
+                self.legs += wrap(-self.legs) * ease(0.25, dt);
+                let flails = self.action_clip == t.fling[FLAIL];
+                if flails {
+                    self.somersault = (self.somersault + self.somersault_rate * dt).rem_euclid(core::f64::consts::TAU);
+                }
+                self.play(self.action_clip, dt, (!flails).then_some(self.action_time), 1.0, clips);
+            }
+            Action::Tumble => {
+                // He rolls the way he travels, front or back first, and keeps that heading as he slides.
+                let speed = hypot(left, forward);
+                if speed > 0.1 {
+                    let back = if self.thrown_way == 1 { core::f64::consts::PI } else { 0.0 };
+                    self.legs = wrap(atan2(left, forward) + back);
+                }
+                self.play(self.action_clip, dt, None, scaled_rate(clips, self.action_clip, speed), clips);
+            }
+            Action::GetUp => {
+                self.legs += wrap(-self.legs) * ease(0.1, dt);
+                self.play(self.action_clip, dt, Some(self.action_time), 1.0, clips);
             }
             Action::Loco => {
                 let (gait, legs, rate) = self.pick(left, forward, s.posture, t, clips);
@@ -616,6 +648,13 @@ impl Animator {
         if self.gunning.is_some() {
             rig.tree.node_mut(rig.bones[rig.root_bone]).position = rig.root_bind;
         }
+        if self.action == Action::Thrown && self.somersault != 0.0 && self.gunning.is_none() {
+            let (half, [x, z]) = (self.somersault * 0.5, self.somersault_axis);
+            let turn = Quaternion::new(sin(half) * x, 0.0, sin(half) * z, cos(half));
+            rig.tree.node_mut(rig.bones[rig.root_bone]).with_quaternion(|q| {
+                q.premultiply(&turn);
+            });
+        }
         let seat = self.gunning.and_then(|g| g.seat);
         if let Some(q) = seat {
             rig.tree.node_mut(rig.root).copy_quaternion(&q);
@@ -631,14 +670,14 @@ impl Animator {
         self.seated = seat.is_some();
         if self.gunning.is_none() {
             self.overlay_upper(dt, rig, t, clips);
-            if self.action != Action::Dive {
+            if self.action != Action::Dive && !self.flung() {
                 self.overlay_weapon(dt, rig, clips);
             }
         }
         for &(i, p) in &rig.bind_lengths {
             rig.tree.node_mut(rig.bones[i]).position = p;
         }
-        if self.gunning.is_some() || self.action == Action::Dive {
+        if self.gunning.is_some() || self.action == Action::Dive || self.flung() {
             for (joint, &i) in rig.upper.iter().enumerate() {
                 self.upper_last[joint] = rig.tree.node(rig.bones[i]).quaternion;
             }
@@ -898,30 +937,34 @@ impl Animator {
                 } else {
                     0
                 };
-                self.start(Action::Thrown, first(t.thrown[self.thrown_way][0], t.fall));
+                let ahead = s.velocity.x * sin(s.yaw) + s.velocity.z * cos(s.yaw);
+                let left = s.velocity.x * cos(s.yaw) - s.velocity.z * sin(s.yaw);
+                let side = t.fling[if left > 0.0 { FLY_LEFT } else { FLY_RIGHT }];
+                let flying = if left.abs() > ahead.abs() { side } else { NONE };
+                self.start(Action::Thrown, first(flying, first(t.thrown[self.thrown_way][0], t.fall)));
+                let span = hypot(ahead, left);
+                self.somersault = 0.0;
+                self.somersault_axis = if span > 1e-4 { [ahead.abs() / span, left.abs() / span] } else { [1.0, 0.0] };
+                // Any somersault from 10 radians a second backward to 10 forward.
+                let mix = ((s.velocity.x as f32).to_bits() ^ (s.velocity.z as f32).to_bits().rotate_left(13)).wrapping_mul(0x9e37_79b9);
+                self.somersault_rate = f64::from(mix >> 8) / f64::from(1u32 << 24) * 20.0 - 10.0;
                 self.turn = None;
                 self.weapon = None;
                 self.jetted = false;
+            }
+            if self.action_time > FLYING && t.fling[FLAIL] != NONE {
+                self.set_action(Action::Thrown, t.fling[FLAIL]);
             }
             self.airborne = true;
             self.posture = s.posture;
             return;
         }
-        if self.action == Action::Thrown {
-            let c = t.thrown[self.thrown_way];
-            if self.died {
-                self.start(Action::ThrownRest, first(c[2], first(c[3], t.land_soft)));
-            } else {
-                self.start(Action::ThrownLand, first(c[1], t.land_soft));
-            }
+        if self.flung() {
             self.airborne = false;
-        }
-        if self.action == Action::ThrownRest {
-            let rest = t.thrown[self.thrown_way][3];
-            if rest != NONE && self.action_clip != rest && self.action_time >= 0.25 {
-                self.set_action(Action::ThrownRest, rest);
+            self.posture = s.posture;
+            if self.come_down(airborne, s, t, clips) {
+                return;
             }
-            return;
         }
         if self.action == Action::Dead {
             return;
@@ -983,18 +1026,17 @@ impl Animator {
         }
         if matches!(
             self.action,
-            Action::LandSoft | Action::LandHard | Action::Transition | Action::ThrownLand
+            Action::LandSoft | Action::LandHard | Action::Transition
         ) {
             let moving = hypot(s.velocity.x, s.velocity.z) > 1.0;
-            let bounce = self.action == Action::ThrownLand;
             let duration = if self.action_clip == NONE {
                 0.0
             } else {
                 clips[self.action_clip].duration
             };
-            let done = self.action_time >= if bounce { 0.5 } else { duration };
+            let done = self.action_time >= duration;
             if done
-                || ((self.action == Action::LandSoft || bounce)
+                || (self.action == Action::LandSoft
                     && self.action_time > 0.15
                     && moving)
             {
@@ -1002,6 +1044,65 @@ impl Animator {
             }
         }
     }
+    /// Whether a throw still has him: in the air, tumbling, sliding, getting up or at rest.
+    fn flung(&self) -> bool {
+        matches!(self.action, Action::Thrown | Action::Tumble | Action::ThrownLand | Action::GetUp | Action::ThrownRest)
+    }
+
+    /// A thrown soldier back on the ground: fast he tumbles, then he slides and gets up, or stays
+    /// where he stopped if he is dead. False once he is on his feet.
+    fn come_down(&mut self, airborne: bool, s: &SoldierState, t: &Tables, clips: &[DisplayClip]) -> bool {
+        let speed = hypot(s.velocity.x, s.velocity.z);
+        // The battle holds him crouched while he tumbles and slides.
+        let down = self.died || (!airborne && s.posture == 1);
+        if self.action == Action::Thrown {
+            if t.fling[FLAIL] != NONE && self.action_clip == t.fling[FLAIL] {
+                self.thrown_way = usize::from(self.somersault > core::f64::consts::PI);
+            }
+            if down && speed > 3.0 && t.fling[TUMBLE + self.thrown_way] != NONE {
+                self.start(Action::Tumble, t.fling[TUMBLE + self.thrown_way]);
+            } else {
+                let c = t.thrown[self.thrown_way];
+                let pose = if self.action_time >= 0.5 { first(c[1], c[2]) } else { first(c[2], c[1]) };
+                self.start(Action::ThrownLand, first(pose, t.land_soft));
+            }
+        }
+        if self.action == Action::Tumble && down
+            && (self.action_time > 2.5 || (self.action_time > 0.5 && speed < 4.0))
+        {
+            // Halfway through a roll he lies on his other side.
+            let duration = clips[self.action_clip].duration;
+            let rolled = self.layers.last().map_or(0.0, |l| if duration > 0.0 { (l.time / duration).rem_euclid(1.0) } else { 0.0 });
+            if rolled > 0.4 && rolled < 0.9 {
+                self.thrown_way = 1 - self.thrown_way;
+                self.legs = wrap(self.legs + core::f64::consts::PI);
+            }
+            self.start(Action::ThrownLand, first(t.thrown[self.thrown_way][2], t.land_soft));
+        }
+        if self.died {
+            if self.action == Action::GetUp
+                || (self.action == Action::ThrownLand && (self.action_time > 1.0 || (self.action_time > 0.25 && speed < 0.6)))
+            {
+                let c = t.thrown[self.thrown_way];
+                self.start(Action::ThrownRest, first(c[3], first(c[2], t.land_soft)));
+            }
+            return true;
+        }
+        if down {
+            return true;
+        }
+        if self.action != Action::GetUp && !airborne && t.fling[GET_UP + self.thrown_way] != NONE {
+            self.start(Action::GetUp, t.fling[GET_UP + self.thrown_way]);
+        }
+        if self.action == Action::GetUp && !airborne && self.action_time < clips[self.action_clip].duration {
+            return true;
+        }
+        self.action = Action::Loco;
+        self.gait = IDLE;
+        self.turn = None;
+        false
+    }
+
     /// SoldierAnimator.start restarts the action clock. setAction below
     /// deliberately preserves it for jump/fall and thrown/rest continuation.
     pub fn start(&mut self, action: Action, clip: usize) {

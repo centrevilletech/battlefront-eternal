@@ -38,6 +38,8 @@ pub struct TableInput {
     pub dive: Option<usize>,
     pub jet: Option<usize>,
     pub thrown: [[Option<usize>; 4]; 2],
+    #[serde(default)]
+    pub fling: [Option<usize>; 7],
     pub upper: Vec<Vec<usize>>,
 }
 #[derive(Deserialize)]
@@ -107,6 +109,7 @@ impl Input {
                 dive: resolve(t.dive),
                 jet: resolve(t.jet),
                 thrown: t.thrown.map(|row| row.map(resolve)),
+                fling: t.fling.map(resolve),
                 upper: t.upper,
             },
         }

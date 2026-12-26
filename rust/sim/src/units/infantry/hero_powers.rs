@@ -56,6 +56,12 @@ fn enter_tumble(w: &mut World, key: LifeKey, ground_only: bool) {
     }
 }
 
+/// A 2005 blast sent him flying or tumbling over the ground, dead or alive.
+pub(crate) fn blast_reaction(w: &mut World, unit: Ref<crate::gen::Unit>, reaction: powers::geometry::Reaction) {
+    let Some(key) = w.sim.store.unit.get(unit).map(|u| LifeKey::of(unit, u)) else { return };
+    enter_tumble(w, key, reaction == powers::geometry::Reaction::Tumble);
+}
+
 impl PowerHost for Host {
     fn footing(&mut self, w: &World, key: LifeKey) -> Option<Footing> {
         let l = life(w, key)?;

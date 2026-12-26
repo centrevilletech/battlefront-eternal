@@ -30,7 +30,7 @@ fn replica_hit_shapes_follow_native_mount_and_hold_frames(){
  let names=[("DummyRoot",-1),("bone_root",0),("bone_pelvis",1),("bone_neck",2),("bone_head",3),("bone_l_thigh",2),("bone_l_calf",5),("bone_l_foot",6),("bone_r_thigh",2),("bone_r_calf",8),("bone_r_foot",9)];
  let bones=names.iter().map(|(name,parent)|Bone{name:(*name).into(),parent:*parent,pose:[0.0,0.2,0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0]}).collect();
  let clip=ClipInput{frames:2,fps:30.0,root_motion:false,tracks:(0..11).collect(),data:(0..22).flat_map(|_|[0.0,0.0,0.0,1.0,0.0,0.2,0.0]).collect(),duration:1.0/30.0,speed:0.0,idle:true};
- let mut units=Units::new();let content=units.load(Input{bones,clips:vec![clip],tables:TableInput{sets:[[Some(0);9];3],alert:[Some(0);9],transitions:[[Some(0);3];3],jump:None,fall:None,land_soft:None,land_hard:None,dive:None,jet:None,thrown:[[None;4];2],upper:vec![]},walker:None});
+ let mut units=Units::new();let content=units.load(Input{bones,clips:vec![clip],tables:TableInput{sets:[[Some(0);9];3],alert:[Some(0);9],transitions:[[Some(0);3];3],jump:None,fall:None,land_soft:None,land_hard:None,dive:None,jet:None,thrown:[[None;4];2],fling:[None;7],upper:vec![]},walker:None});
  let identity=Matrix4::default().elements;units.actor(content,&[identity;11]);
  let vehicles=Rc::new(RefCell::new(Vehicles::default()));let props=Rc::new(RefCell::new(Props::default()));units.rider_sources.bind(&vehicles,&props);
  vehicles.borrow_mut().rig(1);let mut frame=Matrix4::default();frame.elements[12]=7.0;

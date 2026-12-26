@@ -112,6 +112,8 @@ fn subject(row: &mission::Body) -> Subject {
 
 /// The distance to which the game draws a name whole (metres; the program's 20).
 const NAME_NEAR: f64 = 20.;
+/// The radius a launcher's locked target is bounded by where only its aim point is known (metres).
+const LOCK_RADIUS: f64 = 2.5;
 
 /// Where a point of the battle is on the window (0 to 1 across and down) and how far it is from
 /// the camera; none behind the camera or off the picture, where the game draws no name.
@@ -646,6 +648,7 @@ pub(super) fn observed<R>(
             let current = camera.and_then(|c| super::flight::bracket(c, l.now.center, l.now.radius));
             let previous =
                 camera.and_then(|c| super::flight::bracket(c, l.before.center, l.before.radius));
+            let range = camera.map_or(0., |c| super::flight::range(c, l.now.center));
             Target {
                 subject: Subject {
                     id: l.life.slot,
@@ -662,6 +665,7 @@ pub(super) fn observed<R>(
                         current: c[i],
                     })
                 }),
+                range,
                 shielded: false,
                 fading: None,
             }
@@ -693,6 +697,7 @@ pub(super) fn observed<R>(
                 lock: Lock::None,
                 progress: Gauge::default(),
                 bracket: None,
+                range: 0.,
                 shielded: false,
                 fading: None,
             })
@@ -712,10 +717,34 @@ pub(super) fn observed<R>(
                 lock: Lock::None,
                 progress: Gauge::default(),
                 bracket: None,
+                range: 0.,
                 shielded: shown.shielded,
                 fading: None,
             })
         });
+    // A rocket launcher's lock, on foot or in a ground vehicle's seat, wears the game's corners too.
+    let mut target = target;
+    if let Some((lock, camera)) = hud.lock_target.filter(|_| phase == Phase::Playing).zip(camera) {
+        let subject = Subject { id: lock.key.0, generation: lock.key.1 };
+        let shown = target.get_or_insert(Target {
+            subject,
+            team: 0,
+            name: Caption::Literal(""),
+            health: None,
+            lock: Lock::None,
+            progress: Gauge::default(),
+            bracket: None,
+            range: 0.,
+            shielded: false,
+            fading: None,
+        });
+        if shown.lock == Lock::None && (shown.subject.id, shown.subject.generation) == lock.key {
+            shown.lock = if lock.progress >= 1. { Lock::Locked } else { Lock::Acquiring };
+            shown.progress = gauge(lock.progress as f32, lock.progress as f32, 1.);
+            shown.bracket = super::flight::bracket(camera, lock.point, LOCK_RADIUS).map(|b| b.map(Sample::steady));
+            shown.range = super::flight::range(camera, lock.point);
+        }
+    }
     let aim = Aim {
         position: Some([hud.reticle_at[0] as f32, hud.reticle_at[1] as f32]),
         visible: hud.reticle_visible,
@@ -886,6 +915,9 @@ pub(super) fn observed<R>(
                 target.lock == Lock::Locked && (l.life.slot, l.life.generation) == (target.subject.id, target.subject.generation)
             })?;
             Some(([(l.before.center, l.before.radius), (l.now.center, l.now.radius)], fraction))
+        }).or_else(|| {
+            let l = hud.lock_target.filter(|l| target.lock != Lock::None && l.key == (target.subject.id, target.subject.generation))?;
+            Some(([(l.point, LOCK_RADIUS); 2], fraction))
         });
         if let Some((bounds, f)) = bounds {
             target.bracket = frame.target(bounds, f).map(|r| r.map(Sample::steady));

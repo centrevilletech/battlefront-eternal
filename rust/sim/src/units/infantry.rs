@@ -11,6 +11,7 @@ pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed
 pub mod contact;
 pub mod hero_audio;
 mod hero_powers;
+pub(crate) use hero_powers::blast_reaction;
 use crate::{
     combat::combo::{self, ComboInput, ComboMachine, ComboState, WeaponMeleeSpec},
     gen::{MoveInput, Soldier},

@@ -197,6 +197,22 @@ const JET_LOW_SPEED: f64 = 0.7;
 const CEILING_BAND: f64 = 5.0;
 const CEILING_PUSH: f64 = 10.0;
 const PRONE_PITCH: f64 = 0.4;
+// A 2004 soldier who lands from a blast tumbles on when he is fast, slides until
+// he is slow, then gets up. He is down while he is crouched and held by one of
+// these two values, which no ordinary hold reaches; they never run out by themselves.
+const TUMBLE_HOLD: f64 = 64.0;
+const SLIDE_HOLD: f64 = 32.0;
+const DOWN_HOLD: f64 = 16.0;
+const TUMBLE_LAND_SPEED_SQ: f64 = 36.0;
+const TUMBLE_MAYBE_SPEED_SQ: f64 = 9.0;
+const TUMBLE_CHANCE: f64 = 0.7;
+const TUMBLE_LEAST: f64 = 0.5;
+const TUMBLE_MOST: f64 = 2.5;
+const TUMBLE_SLOW_SQ: f64 = 16.0;
+const SLIDE_MOST: f64 = 1.0;
+const SLIDE_SLOW_SQ: f64 = 0.36;
+/// The length of the 2004 game's get-up from the ground (58 frames at 30 a second).
+const GET_UP: f64 = 57.0 / 30.0;
 const LOCKED_BRAKE: f64 = 1.7;
 
 /// MODES: the stick scale per posture and the brake factor.
@@ -211,6 +227,8 @@ const STAND_MODE: Mode = Mode { forward: 1.0, strafe: 1.0, turn: 1.0, brake: 1.2
 const CROUCH_MODE: Mode = Mode { forward: 0.7, strafe: 0.6, turn: 1.0, brake: 1.0 };
 const PRONE_MODE: Mode = Mode { forward: 0.3, strafe: 0.2, turn: 0.5, brake: 1.0 };
 const AIR_MODE: Mode = Mode { forward: 0.2, strafe: 0.2, turn: 0.5, brake: 0.0 };
+const TUMBLE_MODE: Mode = Mode { forward: 0.0, strafe: 0.0, turn: 0.1, brake: 0.2 };
+const SLIDE_MODE: Mode = Mode { forward: 0.0, strafe: 0.0, turn: 0.1, brake: 0.4 };
 const JET_MODE: Mode = Mode { forward: 1.0, strafe: 1.0, turn: 1.0, brake: 0.3 };
 const DIVE_MODE: Mode = Mode { forward: 0.1, strafe: 1.7, turn: 0.6, brake: 1.0 };
 
@@ -536,11 +554,48 @@ impl Mover {
         if self.dive != 0.0 && !self.dive.is_nan() {
             return DIVE_MODE;
         }
+        if self.is_down() {
+            return if self.lock > SLIDE_HOLD { TUMBLE_MODE } else { SLIDE_MODE };
+        }
         match self.posture {
             Posture::Stand => STAND_MODE,
             Posture::Crouch => CROUCH_MODE,
             Posture::Prone => PRONE_MODE,
         }
+    }
+
+    /// Whether a 2004 soldier lies tumbling or sliding after a blast threw him.
+    fn is_down(&self) -> bool {
+        self.lock > DOWN_HOLD && self.air == Air::None && self.posture == Posture::Crouch
+    }
+
+    /// The tumble and the slide after a throw, up to the get-up.
+    fn tick_down(&mut self) {
+        let speed_sq = self.velocity.length_sq();
+        if self.lock > SLIDE_HOLD {
+            let slide = self.state_time > TUMBLE_MOST || (self.state_time > TUMBLE_LEAST && speed_sq < TUMBLE_SLOW_SQ);
+            self.lock = if slide { SLIDE_HOLD } else { TUMBLE_HOLD };
+            if slide {
+                self.state_time = 0.0;
+            }
+        } else if self.grounded && (speed_sq < SLIDE_SLOW_SQ || self.state_time > SLIDE_MOST) {
+            self.posture = Posture::Stand;
+            self.state_time = 0.0;
+            self.lock = GET_UP;
+        } else {
+            self.lock = SLIDE_HOLD;
+        }
+    }
+
+    /// He comes down from a blast: fast he tumbles on, slow he slides.
+    fn land_thrown(&mut self) {
+        let speed_sq = self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z;
+        let tumbles = speed_sq > TUMBLE_LAND_SPEED_SQ
+            || (speed_sq > TUMBLE_MAYBE_SPEED_SQ && swbf2::velocity_draw(self.velocity) < TUMBLE_CHANCE);
+        self.air = Air::None;
+        self.posture = Posture::Crouch;
+        self.state_time = 0.0;
+        self.lock = if tumbles { TUMBLE_HOLD } else { SLIDE_HOLD };
     }
 
     fn pitch_range(&self) -> [f64; 2] {
@@ -624,8 +679,14 @@ impl Mover {
                     self.ceiling(dt);
                     let can_jet = (self.air == Air::Jump || self.air == Air::Fall) && (self.state_time <= LAND_LOCK || !self.grounded);
                     if !(input.jump && can_jet && self.start_jet(input, trig)) && self.state_time > LAND_LOCK && self.grounded {
-                        self.land();
+                        if self.air == Air::Thrown {
+                            self.land_thrown();
+                        } else {
+                            self.land();
+                        }
                     }
+                } else if self.is_down() {
+                    self.tick_down();
                 } else if self.dive != 0.0 && !self.dive.is_nan() {
                     if self.state_time > self.dive_time {
                         self.dive = 0.0;

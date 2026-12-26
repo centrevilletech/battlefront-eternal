@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(f3_props::melee_facts_in(&mut world, 2).position.x, -30.);
         let packet = BlastPacket {
             hit: HitPacket { damage: 25., shield: 1., scales: [1.; 5] },
-            inner: 3., outer: 5., push: 0., push_inner: 0., push_outer: 0., hurt_owner: true,
+            inner: 3., outer: 5., push: 0., push_inner: 0., push_outer: 0., hurt_owner: true, push_dead_only: true,
         };
         let blast = |world: &mut World, x| f3::with_services_in(world, |w, s| {
             f3_props::blast_in(w, packet, three::Vector3::new(x, 0., 0.), crate::gen::OrdnanceOwner::Null, s.unwrap());

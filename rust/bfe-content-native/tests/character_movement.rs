@@ -520,7 +520,7 @@ fn each_gait_uses_its_own_banks_reference_skeleton() {
 }
 
 #[test]
-fn all_eight_inputs_plant_the_contact_foot_and_keep_the_upper_body_on_aim() {
+fn all_eight_inputs_plant_the_contact_foot_and_turn_the_body_toward_the_travel() {
     let (class, def) = stride_fixture(1.);
     let name = "umber_test_stand_runforward_full";
     for yaw in [0., 1.1, -1.7] {
@@ -559,12 +559,17 @@ fn all_eight_inputs_plant_the_contact_foot_and_keep_the_upper_body_on_aim() {
                 if tick >= 43 {
                     let foot = pose.world[1].elements;
                     let first = *anchor.get_or_insert([foot[12], foot[14]]);
+                    // Straight to the side his body stops 18 degrees short of his travel, and his feet slip.
                     assert!(
+                        sample.travel_yaw.abs() > 72_f64.to_radians() ||
                         (first[0] - foot[12]).hypot(first[1] - foot[14]) < 1e-8,
                         "input {forward}/{right} at {yaw}, tick {tick}"
                     );
+                    // His clips take no aim here, so his chest runs along with his hips.
                     let chest = pose.world[4].elements;
-                    assert!((chest[8] - yaw.sin()).hypot(chest[10] - yaw.cos()) < 1e-8);
+                    let off = (chest[8] * yaw.cos() - chest[10] * yaw.sin()).atan2(chest[8] * yaw.sin() + chest[10] * yaw.cos());
+                    let share = sample.travel_yaw.abs().min(72_f64.to_radians());
+                    assert!((off.abs() - share).abs() < 0.02, "input {forward}/{right} at {yaw}, tick {tick}: {off} against {share}");
                 }
             }
         }

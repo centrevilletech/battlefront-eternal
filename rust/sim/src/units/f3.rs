@@ -1663,6 +1663,7 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
     let explosion = (command.action == F3Action::Explode).then(|| cm::blast_packet_in(&mut world_ctx.combat, command.index));
     let health_scale = world_ctx.units.state.as_ref().expect("prepared unit service").health[reference.slot as usize];
     let mut world = cm::JsWorld::with_services_in(world_ctx, reference, &unit, &combat,recon);
+    let mut reaction = None;
     match command.action {
         F3Action::Damage => {
             let info = DamageInfo {
@@ -1695,7 +1696,7 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
         F3Action::Explode => {
             let explosion = explosion.expect("explosion command packet");
             let p = command.vector;
-            cb::explode_prepared(
+            reaction = cb::explode_prepared(
                 &mut combat,
                 &mut unit,
                 &defs,
@@ -1705,12 +1706,16 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
                 command.attacker,
                 command.value,
                 &mut world,
-            );
+            )
+            .reaction;
         }
         _ => unreachable!(),
     }
     world.finish();
     cm::put_in(world_ctx, reference, unit, combat);
+    if let Some(reaction) = reaction {
+        crate::units::infantry::blast_reaction(world_ctx, reference, reaction);
+    }
 }
 
 // UnitFactory.acquire pops the last free body of this class. A pooled corpse

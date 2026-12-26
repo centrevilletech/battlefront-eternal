@@ -194,7 +194,7 @@ impl Blast<'_, '_> {
         let mut world = super::module::JsWorld::with_services_in(self.w, reference, &unit, &combat,self.recon.as_mut().map(crate::units::f3::WorldServices::reborrow));
         // Taking combat out keeps the current victim available to recursive
         // services only after JsWorld's explicit commit barrier.
-        let touched = super::combat::explode_prepared(
+        let blasted = super::combat::explode_prepared(
             &mut combat,
             &mut unit,
             &defs,
@@ -209,7 +209,10 @@ impl Blast<'_, '_> {
         super::module::put_in(self.w, reference, unit, combat);
         // An out-of-reach or occluded body has no changed publication. This
         // avoids turning one area command into another all-unit copy-out.
-        if touched {
+        if let Some(reaction) = blasted.reaction {
+            crate::units::infantry::blast_reaction(self.w, reference, reaction);
+        }
+        if blasted.touched {
             f3::changed_in(self.w, reference);
         }
     }

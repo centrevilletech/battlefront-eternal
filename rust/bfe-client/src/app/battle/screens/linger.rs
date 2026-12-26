@@ -64,6 +64,7 @@ impl TargetMemory {
             lock: held.lock,
             progress: Gauge::default(),
             bracket: None,
+            range: 0.,
             shielded: held.shielded,
             fading: Some(left * left * (3. - 2. * left)),
         })
@@ -83,6 +84,7 @@ mod tests {
             lock: Lock::None,
             progress: Gauge::default(),
             bracket: None,
+            range: 0.,
             shielded: true,
             fading: None,
         }
