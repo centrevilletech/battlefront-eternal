@@ -1570,7 +1570,7 @@ export component OnlineNoticeModal inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
     }
 
-    OfferDialog {
+    dialog := OfferDialog {
         opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
@@ -1592,7 +1592,8 @@ export component OnlineNoticeModal inherits Rectangle {
             variant: ButtonVariant.dialog;
             dialog-font-size: 16px;
             focus-ring-color: Theme.notice-focus-ring;
-            width: 253px;
+            // Gives way when the accept button's label needs more room.
+            width: min(253px, dialog.width - 2 * dialog.pad-x - dialog.button-spacing - accept.width);
             height: 48px;
             highlighted: MpModel.notice-selected == 0;
             disabled: MpModel.notice-busy;
@@ -1600,12 +1601,12 @@ export component OnlineNoticeModal inherits Rectangle {
             activated => { MpModel.notice-decline(); }
         }
 
-        PageButton {
+        accept := PageButton {
             label: Theme.localized("ACCEPT AND CONTINUE");
             variant: ButtonVariant.accept;
             dialog-font-size: 16px;
             focus-ring-color: Theme.notice-focus-ring;
-            width: 253px;
+            width: max(253px, self.preferred-width);
             height: 48px;
             highlighted: MpModel.notice-selected == 1;
             disabled: MpModel.notice-busy;
