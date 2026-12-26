@@ -264,6 +264,7 @@ pub(crate) fn lock_pick_in(world_ctx: &mut crate::world::owner::World,
         .store
         .units
         .by_id(weapon.lock_target_id as u32)
+        .filter(|&key| key != Member::Unit(viewer))
         .filter(|&key| life_in(world_ctx, key) == weapon.lock_generation && (Sensors { w: world_ctx }).facts(key).alive);
     // Definitions cannot change while a weapon is being updated.
     let rule = &service.lock;

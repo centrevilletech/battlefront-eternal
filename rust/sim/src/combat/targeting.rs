@@ -126,8 +126,13 @@ pub fn lock_pick_swbf1<W: Targets>(
     let finished = complete && rule.off_angle > 0.0;
     // One candidate against the best so far: its score and whether it can be locked.
     let look = |world: &mut W, key: W::Key, cone: f64, best: Option<(W::Key, f64, bool)>| -> Option<(W::Key, f64, bool)> {
+        // The firing unit is still in registry order, but combat holds its
+        // row outside the store. Reject it before asking the sensors for it.
+        if key == viewer {
+            return None;
+        }
         let facts = world.facts(key);
-        if key == viewer || !facts.alive || facts.seated || facts.health <= 0.0 || facts.kind == 10.0 {
+        if !facts.alive || facts.seated || facts.health <= 0.0 || facts.kind == 10.0 {
             return None;
         }
         let allowed = allowed(rule, &facts, world.relation(team, facts.team));
