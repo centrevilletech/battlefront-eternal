@@ -69,6 +69,7 @@ pub mod turrets;
 pub mod weather;
 
 pub mod cameras;
+pub(crate) mod seat_cockpit;
 
 pub mod hull_replay;
 

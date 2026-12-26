@@ -47,6 +47,8 @@ pub struct Cameras {
     /// This frame's scale for first-person arms' projection: the one that
     /// undoes the on-foot scale while they keep their own angle.
     pub arms_scale: f64,
+    /// The hull and the turret the player sits in this frame.
+    pub mounted: [Option<usize>; 2],
     killer: Option<(u32, u32, i32)>,
     killer_tick: f64,
 }
@@ -198,6 +200,7 @@ impl Cameras {
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
             arms_scale: 1.0,
+            mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
         })
@@ -508,6 +511,7 @@ impl Cameras {
         let turret = lease
             .filter(|_| receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET)
             .and_then(|lease| turrets.camera(lease.0 as f64, lease.1 as f64, x));
+        self.mounted = [hull, turret];
         if let Some(eye) = rider_eye.filter(|_| hull.is_some()) {
             x[f::VEHICLE_HAS_EYE] = 1.;
             x[f::VEHICLE_EYE..f::VEHICLE_EYE + 3].copy_from_slice(&eye);
@@ -851,6 +855,7 @@ mod mounted_tests {
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
             arms_scale: 1.0,
+            mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
         }

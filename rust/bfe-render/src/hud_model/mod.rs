@@ -261,6 +261,8 @@ pub struct HudModel {
     expanded: bool,
     prompt: f64,
     prompt_age: f64,
+    /// A cockpit is drawn over the view: the prompt stands above its instruments.
+    pub in_cockpit: bool,
     radar: Vec<RadarState>,
     radar_icons: Vec<radar::Icon>,
 }
@@ -316,6 +318,7 @@ impl HudModel {
             expanded: false,
             prompt: 0.,
             prompt_age: 0.,
+            in_cockpit: false,
             radar: vec![RadarState::default(); MAX_UNITS + 1],
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),

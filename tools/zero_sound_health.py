@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 
-from zero_paths import atomic_write
+from zero_paths import atomic_write, plain
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -42,7 +42,7 @@ def extraction_status(main):
 
 def record_path(root):
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    key = hashlib.sha256(os.fsencode(os.path.normcase(str(root.resolve())))).hexdigest()
+    key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
     return cache / "battlefront-eternal" / "sound" / (key + ".json")
 
 

@@ -1,7 +1,9 @@
 """Checkpoints for interrupted 2005 mod preparation. Only unpruned work can resume."""
 
 import hashlib
+from pathlib import Path
 
+from zero_paths import plain
 from zero_retry import rmtree, unlink
 
 
@@ -16,7 +18,7 @@ def digest(path):
 def input_files(base, add_ons, replaces):
     """Fingerprint payloads even when unpacking preserves size and modification time."""
     library = base / ".prepare-swbf2.json"
-    rows = [(base.resolve().as_posix(), library.stat().st_mtime_ns, digest(library))] if library.is_file() else []
+    rows = [(Path(plain(base.resolve())).as_posix(), library.stat().st_mtime_ns, digest(library))] if library.is_file() else []
     for path in sorted((base / "sides").glob("*/units.json")):
         rows.append((path.relative_to(base).as_posix(), digest(path)))
     for target, path in sorted(replaces.items()):
@@ -53,7 +55,7 @@ def check_destination(root, receipt):
             continue
         if path.name == "audio" and path.is_dir() and all(p.name == "enhanced" for p in path.iterdir()):
             continue
-        raise ValueError(f"Use a dedicated mod output folder. Unrecognized existing files in {root}.")
+        raise ValueError(f"Use a dedicated mod output folder. Unrecognized existing files in {plain(root)}.")
 
 
 def matches(root, outputs):

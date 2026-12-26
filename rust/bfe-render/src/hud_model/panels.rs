@@ -430,7 +430,8 @@ impl HudModel {
     // PC game never shows): white gamefont_small at 80%, centred across the
     // screen in the band from 80% to 95% of its height, fading in over half a
     // second; the key bound to the flight action first, as the controls
-    // screen names it (keyName(action), set by the game).
+    // screen names it (keyName(action), set by the game). Looking out of a
+    // cockpit it stands between the reticle and the instruments.
     pub(super) fn flight_prompt(&mut self) {
         let id = self.prompt_line() as usize;
         if id == 0 {
@@ -438,7 +439,7 @@ impl HudModel {
         }
         let age = if self.prompt == id as f64 { self.prompt_age } else { 0. };
         let fade = (age / 0.5).min(1.);
-        let at = self.at(0.5, 0.875, false);
+        let at = self.at(0.5, if self.in_cockpit { 0.63 } else { 0.875 }, false);
         if self.batch.track_anchors && fade > 0. {
             self.visor_prompt_strip(at, id, fade);
         }

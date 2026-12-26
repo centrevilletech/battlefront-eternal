@@ -113,15 +113,20 @@ ALLOWED = {
         "a fresh receipt records this machine's absolute game folder; a "
         "resumed one keeps the spelling it recorded, compared only by "
         "same-file when resuming on the same machine",
-    ("zero_paths", "root = str(install_root(game))"):
-        "the install folder taken out of a message shown to the player "
-        "(paths from GameData on); never recorded",
     ("zero_paths", 'os.environ["BFE_GAME_DIR"] = str(parent)'):
         "a child-process environment value naming a folder on this "
         "machine in its own spelling",
     ("zero_paths", 'os.environ["BFE_CONTENT_DIR"] = str(PUBLIC)'):
         "a child-process environment value naming a folder on this "
         "machine in its own spelling",
+    ("zero_mod_skins", '"archive": str(path)'):
+        "a script archive's place on this machine, handed to the recorder in "
+        "a work file deleted with the run",
+    ("zero_paths", "text = str(path)"):
+        "plain() takes Windows' long spelling off a path, for a comparison on "
+        "this machine or a message; never recorded",
+    ("zero_paths", "return short if len(short) < 260 else str(path)"):
+        "the file name in another program's command line; never recorded",
     ("zero_shell", "missing = [str(p) for p in paths.values()"):
         "install paths printed in a missing-file diagnostic only",
     ("zero_sky", "key = (str(path),"):

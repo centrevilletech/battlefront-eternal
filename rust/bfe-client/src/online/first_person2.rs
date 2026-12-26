@@ -23,7 +23,7 @@ use bfe_presentation::{
     cameras::motion::Keys as MotionKeys,
     network_layout::{net_kind as k, net_record as r},
 };
-use bfe_render::{instances as draw, view};
+use bfe_render::instances as draw;
 use bfe_sim::movement::soldier::swbf2::RollDirection;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -164,7 +164,7 @@ struct PreparedWeapon {
 /// CPU-only prepared 2005 first-person package ready to cross to the GL thread.
 #[derive(Default)]
 pub struct Prepared {
-    cockpits: cockpits::Cockpits<PreparedPart>,
+    cockpits: Cockpits<Vec<PreparedPart>>,
     anims: Vec<f32>,
     banks: Vec<Bank>,
     rigs: Vec<PreparedRig>,
@@ -180,6 +180,7 @@ pub struct Prepared {
 // ------------------------------------------------------------------- parsing
 
 mod cockpits;
+use super::seat_cockpit::{self, begin_parts, blended_part, canonical, Cockpits};
 mod limits;
 use observations::release_delays;
 use limits::Budget;
@@ -1003,7 +1004,7 @@ impl Prepared {
 
         // Only the selected seats need their namespaced cockpit textures.
         let requested = cockpits::requests(&content.content.battle);
-        let mut cockpits = cockpits::Cockpits::default();
+        let mut cockpits = Cockpits::default();
         // All active cockpits together share one bounded allowance. Keep
         // infantry geometry and textures within their existing budget.
         let mut cockpit_budget = Budget::new();
@@ -1038,7 +1039,7 @@ impl Prepared {
         for (rig_id, rentry) in rigs_obj {
             let seats = if rentry["kind"].as_str() == Some("cockpit") {
                 let source = rentry["source"].as_str().ok_or("first-person: cockpit missing source")?;
-                let Some(seats) = requested.get(&cockpits::canonical(source)) else { continue };
+                let Some(seats) = requested.get(&canonical(source)) else { continue };
                 Some(seats)
             } else {
                 None
@@ -1069,7 +1070,10 @@ impl Prepared {
                 }
                 let mut parts = parse_parts(&rig_doc, &vert_bytes, &idx_bytes, &textures, &[])?;
                 budget.bind_reflections(&mut content.textures, &manifest, &mut parts)?;
-                cockpits.bind(seats, parts);
+                if !parts.is_empty() {
+                    let points: Vec<_> = parts.iter().flat_map(|part| seat_cockpit::points(&part.geometry)).collect();
+                    cockpits.bind(seats, &points, parts);
+                }
                 continue;
             }
             let bank_name = rentry["bank"].as_str().ok_or("first-person: rig missing bank")?.to_ascii_lowercase();
@@ -1347,7 +1351,7 @@ impl Prepared {
         };
 
         Ok(Views {
-            cockpits: self.cockpits.admit(bridge, textures).await?,
+            cockpits: cockpits::admit(self.cockpits, bridge, textures).await?,
             anims: self.anims,
             banks: self.banks,
             rigs,
@@ -2092,7 +2096,7 @@ use observations::{Pose, Poses};
 
 /// Live 2005 first-person view manager (zero per-frame heap allocations once warm).
 pub struct Views {
-    cockpits: cockpits::Cockpits<(Row, bool)>,
+    cockpits: Cockpits<Vec<(Row, bool)>>,
     anims: Vec<f32>,
     banks: Vec<Bank>,
     rigs: Vec<RigGpu>,
@@ -2611,17 +2615,7 @@ impl Views {
         if cockpit.is_none() && !self.is_visible() {
             return (0, 0);
         }
-        // Strip any trailing blended rigid entries from a prior draw of the same frame.
-        let mut existing_draws = (bridge.r.view.input[view::IN_DRAWS] as usize).min(view::MAX_DRAWS);
-        while existing_draws > 0 {
-            let at = view::IN_FIRST_DRAW + (existing_draws - 1) * view::DRAW;
-            if bridge.r.view.input[at + view::D_PROGRAM] == -1.0 {
-                existing_draws -= 1;
-            } else {
-                break;
-            }
-        }
-        bridge.r.view.input[view::IN_DRAWS] = existing_draws as f64;
+        begin_parts(bridge);
 
         let rig = self.active_class.filter(|_| cockpit.is_none()).map(|b| &self.rigs[b.rig]);
         let mut records = 0usize;
@@ -2647,14 +2641,7 @@ impl Views {
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
             records += 1;
             if blended {
-                let draws = bridge.r.view.input[view::IN_DRAWS] as usize;
-                if draws < view::MAX_DRAWS {
-                    let dst = &mut bridge.r.view.input[view::IN_FIRST_DRAW + draws * view::DRAW..][..view::DRAW];
-                    dst.fill(0.0);
-                    dst[view::D_PROGRAM] = -1.0;
-                    dst[view::D_GEOMETRY] = blended_idx as f64;
-                    bridge.r.view.input[view::IN_DRAWS] = (draws + 1) as f64;
-                }
+                blended_part(bridge, blended_idx);
                 blended_idx += 1;
             }
         };

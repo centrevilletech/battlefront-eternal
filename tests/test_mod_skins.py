@@ -278,7 +278,8 @@ class SetsOfChoicesAreSizedFirst(unittest.TestCase):
                                                      {"id": "army=red", "present": ["red.txt"]}])
         self.assertEqual([len(s["missions"]) for s in specs], [skins.MISSION_BATCH, 3])
         self.assertEqual([m["campaign"] for s in specs for m in s["missions"]].count(True), 1)
-        self.assertNotIn("\\", specs[0]["userScripts"][0]["archive"])
+        # The recorder opens it, so it keeps this machine's own spelling: a long Windows path takes no other.
+        self.assertEqual(specs[0]["userScripts"][0]["archive"], str(Path(temp) / "user_script_9.lvl"))
 
 
 class FailedReplaysAreNeverChanges(unittest.TestCase):

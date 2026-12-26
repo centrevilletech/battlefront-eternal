@@ -143,7 +143,7 @@ legs. The two eyes share the same pose. Turning your head moves the view
 independently of the shoulders. The arms follow the game's animation.
 This uses compatible humanoid models with the expected joints. Models
 without that rig keep their original first-person pieces. Vehicle views
-use the available game assets, which can omit the cockpit interior.
+draw the seat's own cockpit or gun sight where the game has one.
 
 Each eye gets its own render targets and reconstruction history. FSR is the
 optional device upscaler on OpenXR. Both eyes use the built-in temporal path

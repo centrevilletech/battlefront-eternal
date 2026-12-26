@@ -73,8 +73,8 @@ A run of it that cannot start (the 2005 mission recorder missing) leaves the
 record as it was, and an optional step that fails is tried again by a later run.
 --additions runs none of the steps: it adds to content already prepared the
 files that were added since and that one quick tool makes (the 2004 end of
-battle's picture and either game's list of its maps' suns, which the common
-step writes in a new preparation), and leaves the preparation's record as it is.
+battle's picture and cockpits, and either game's list of its maps' suns, which
+the common step writes in a new preparation), and leaves the preparation's record as it is.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -119,7 +119,7 @@ import zero_language
 import zero_memory
 from zero_outputs2 import same_or_moved
 from zero_addon import add_ons, missions
-from zero_paths import GAME, PUBLIC, install_dir, install_root, resolve, shown_from_install, write_text_lf
+from zero_paths import GAME, PUBLIC, install_dir, install_root, plain, resolve, shown_from_install, write_text_lf
 from zero_retry import replace, rmtree
 
 TOOLS = Path(__file__).resolve().parent
@@ -364,7 +364,7 @@ def plainly(error, during):
     and why, and what to do. Never empty and never a bare exception name alone."""
     path = getattr(error, "filename", None)
     reason = (getattr(error, "strerror", None) or str(error).strip() or type(error).__name__).rstrip(".")
-    ours = path is not None and str(path).startswith(str(PUBLIC))
+    ours = path is not None and plain(path).startswith(plain(PUBLIC))
     shown = shown_from_install(str(path), GAME) if path is not None else None
     if shown and shown in reason:
         shown = None
@@ -1495,7 +1495,7 @@ def drive_kind(path):
     try:
         if sys.platform == "win32":
             import ctypes
-            root = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+            root = os.path.splitdrive(plain(os.path.abspath(path)))[0] + "\\"
             kinds = {2: "removable", 3: "fixed", 4: "network", 5: "optical", 6: "RAM disk"}
             return kinds.get(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)))
         if sys.platform.startswith("linux"):
@@ -1572,7 +1572,7 @@ def main():
             origin = destination_origin(PUBLIC, client_handover=client_holds_initial_lock)
         except (OSError, ValueError) as error:
             if isinstance(error, PayloadReadError) and existing_writer(PUBLIC / ".prepare.lock"):
-                emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+                emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
                 return 3
             emit("error", message=str(error))
             return 2
@@ -1604,10 +1604,10 @@ def main():
     try:
         lock = hold_lock(PUBLIC / ".prepare.lock")
     except HandoverUnconfirmed as error:
-        emit("error", message=f"The preparation lock handed over for {PUBLIC} could not be confirmed: {error}")
+        emit("error", message=f"The preparation lock handed over for {plain(PUBLIC)} could not be confirmed: {error}")
         return 2
     if lock is None:
-        emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+        emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
         return 3
     # Each texture is encoded once a run, whichever step meets it first (tools/ktx2.py shared_copies).
     texture_copies = PUBLIC / ".locks" / "ktx2"
@@ -1645,8 +1645,9 @@ def main():
 def add_missing(prof):
     """--additions: what content prepared by an earlier version lacks and one tool adds by itself, in
     seconds, with nothing else run and the preparation's record left as it is: the picture the 2004 game
-    ends a battle with (tools/zero_end_picture.py) and, for either game, the list of the suns its maps
-    draw in the sky (tools/zero_sun.py). Content that has them, or none yet, is left alone."""
+    ends a battle with (tools/zero_end_picture.py), the cockpits its vehicles and turrets show in first
+    person (tools/zero_cockpits.py) and, for either game, the list of the suns its maps draw in the sky
+    (tools/zero_sun.py). Content that has them, or none yet, is left alone."""
     from zero_end_picture import FILE
     from zero_sun import FILE as SUNS
     if not (PUBLIC / "common" / "common.json").is_file():
@@ -1658,6 +1659,11 @@ def add_missing(prof):
             emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
             return 2
         tools.append("zero_end_picture.py")
+    if prof.id != zero_family.SWBF2 and not (PUBLIC / "common" / "cockpits" / "cockpits.json").is_file():
+        if not GAME.is_dir():
+            emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
+            return 2
+        tools.append("zero_cockpits.py")
     if not (PUBLIC / SUNS).is_file():
         if not GAME.is_dir():
             emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
@@ -1666,7 +1672,7 @@ def add_missing(prof):
     if tools:
         lock = hold_lock(PUBLIC / ".prepare.lock")
         if lock is None:
-            emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+            emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
             return 3
         try:
             for tool in tools:
@@ -1689,7 +1695,7 @@ def prepare_mod_folder(args, prof):
     PUBLIC.mkdir(parents=True, exist_ok=True)
     lock = hold_lock(PUBLIC / ".prepare.lock")
     if lock is None:
-        emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+        emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
         return 3
     try:
         if prof.id == zero_family.SWBF2:

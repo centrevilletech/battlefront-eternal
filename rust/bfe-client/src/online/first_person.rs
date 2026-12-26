@@ -1,9 +1,9 @@
 //! FirstPersonView's cold rig and rigid-part admission. Units owns its pose,
 //! clip selection and held model; the renderer's view phase owns the depth
 //! clear and separate lens. No native animation controller is introduced.
-use super::{models::Model, receiver::Receiver, replay::Replay};
+use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Cockpits, Seat}};
 use crate::render_bridge::Bridge;
-use bfe_content::{defs::Defs, Value};
+use bfe_content::Value;
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::{
     layout::{unit_command as c, unit_command_kind as kind, unit_frame as f, unit_header as h, unit_node as n, unit_weapon as w},
@@ -13,6 +13,7 @@ use bfe_presentation::{
 };
 
 mod admission;
+pub mod cockpits;
 // FirstPersonView resource identity is the source rig, not its class id.
 // Classes which share a rig also share immutable geometry and clip data.
 // A separate numeric view handle retains mutable clip and attachment clocks;
@@ -27,6 +28,7 @@ struct Resource {
 pub struct Prepared {
     resources: Vec<Resource>,
     pub nodes: usize,
+    cockpits: Cockpits<String>,
 }
 struct View {
     id: usize,
@@ -50,6 +52,8 @@ pub struct Views {
     pub frames: u64,
     /// FirstPersonView.light: the player's light, its sun seen from the gun.
     pub look: [f64; 4],
+    /// The view of the vehicle's or turret's seat the player holds.
+    cockpits: Cockpits<Vec<Model>>,
 }
 impl Prepared {
     pub fn new(content: &mut BattleContent) -> Result<Self, String> {
@@ -105,7 +109,8 @@ impl Prepared {
             nodes += input.bones.len() + 1;
             resources.push(Resource { source: base.clone(), input, model: format!("{base}/{model}"), classes: vec![id as usize] });
         }
-        Ok(Self { resources, nodes })
+        let cockpits = cockpits::prepare(content);
+        Ok(Self { resources, nodes, cockpits })
     }
     pub async fn admit(self, content: &BattleContent, bridge: &mut Bridge, textures: &[u32], units: &mut Units) -> Result<Views, String> {
         let mut views = Vec::new();
@@ -134,6 +139,7 @@ impl Prepared {
             }).map(|i| i + 1);
             views.push(View { id, hand, wrist, parts, classes: resource.classes });
         }
+        let cockpits = cockpits::admit_or_none(self.cockpits, content, bridge, textures).await;
         let defs = content.defs()?;
         let mut weapons = Vec::new();
         let mut banks = Vec::new();
@@ -164,10 +170,19 @@ impl Prepared {
                 *slot = Some(id);
             }
         }
-        Ok(Views { views, weapons, banks, thrown, by_id, active: None, enabled: false, frames: 0, look: [1., 0., 0., 1.] })
+        Ok(Views { views, weapons, banks, thrown, by_id, active: None, enabled: false, frames: 0, look: [1., 0., 0., 1.], cockpits })
     }
 }
 impl Views {
+    /// The seat the player looks out of, none on foot or in the chase view, and the camera's place.
+    pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64) {
+        self.cockpits.select(seat, camera, wide, dt);
+    }
+
+    pub(crate) fn cockpit_active(&self) -> bool {
+        self.cockpits.current().is_some()
+    }
+
     /// The definition of a registry weapon in the grenade bank.
     fn grenade_bank(&self, registry: usize) -> Option<usize> {
         self.by_id.get(registry).copied().flatten().filter(|&index| self.banks.get(index).is_some_and(|bank| bank == "grenade"))
@@ -331,6 +346,9 @@ impl Views {
     // copies prepared model rows. They cannot consume the world pass's live
     // hull budget or overwrite a later transparent effect's instance data.
     pub fn append(&self, units: &Units, bridge: &mut Bridge) -> (usize, usize) {
+        if let Some(drawn) = cockpits::append(&self.cockpits, bridge, self.look) {
+            return drawn;
+        }
         let Some(index) = self.active else {
             return (0, 0);
         };

@@ -7,6 +7,7 @@ BFE_CONTENT_DIR moves the output, public/ by default, to another folder
 (the desktop app's game data folder). The desktop app sets both.
 """
 
+import ntpath
 import os
 import stat
 from contextlib import contextmanager
@@ -22,6 +23,42 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (Path(os.environ["BFE_GAME_DIR"]) if os.environ.get("BFE_GAME_DIR") else ROOT.joinpath(*PROFILE.default_install_subpath)) / "GameData"
 GAME = INSTALL.joinpath(*PROFILE.data_subpath)
 PUBLIC = Path(os.environ["BFE_CONTENT_DIR"]) if os.environ.get("BFE_CONTENT_DIR") else ROOT / "public"
+
+
+# The longest name a preparation writes below its content folder: a texture of the 2005 interface's catalogue
+# (common/hud/ingame/, a folder of 64 digits, the name and what a file being written adds to it) inside a step's
+# own work folder. A mod's player choices and its replaced game files go further.
+DEEPEST_NAME = 230 if os.environ.get("BFE_BASE_CONTENT") else 180
+EXTENDED = "\\\\?\\"
+
+
+def extended(path, windows=os.name == "nt"):
+    """The content folder `path` in the spelling Windows allows past 259 characters (two backslashes, a question
+    mark, a backslash) when a file below it could be that long, else as given. A mod is prepared several folders
+    deep in the player's application data; Windows, unless its long path setting is on, then answers "path not
+    found". What is made from the folder (Path / name, a helper's environment) keeps the spelling. Compare it with
+    another path only through `plain`."""
+    if not windows:
+        return path
+    full = ntpath.normpath(str(path))
+    if full.startswith((EXTENDED, "\\\\.\\")) or not (ntpath.isabs(full) and ntpath.splitdrive(full)[0]) or len(full) + 1 + DEEPEST_NAME < 260:
+        return path
+    return type(path)(EXTENDED + ("UNC" + full[1:] if full.startswith("\\\\") else full))
+
+
+def plain(path):
+    """`path` without the spelling `extended` gives, for a comparison or a message."""
+    text = str(path)
+    if text.startswith(EXTENDED + "UNC\\"):
+        return "\\\\" + text[len(EXTENDED) + 4:]
+    return text.removeprefix(EXTENDED)
+
+
+def for_program(path):
+    """`path` as another program (ffmpeg, the texture encoder) is handed it: the everyday spelling wherever Windows
+    takes it, for not every program knows the long one."""
+    short = plain(path)
+    return short if len(short) < 260 else str(path)
 
 
 class Mapped:
@@ -271,7 +308,7 @@ def install_root(game):
 
 def shown_from_install(text, game):
     """text with the install root's own path taken out of it, for the player (paths from GameData on)."""
-    root = str(install_root(game))
+    root, text = plain(install_root(game)), text.replace(EXTENDED + "UNC\\", "\\\\").replace(EXTENDED, "")
     return text.replace(root if root.endswith(os.sep) else root + os.sep, "")
 
 
@@ -315,11 +352,13 @@ if FAMILY == zero_family.SWBF2:
     if os.environ.get("BFE_GAME_DIR"):
         os.environ["BFE_GAME_DIR"] = str(parent)
     if os.environ.get("BFE_CONTENT_DIR"):
-        PUBLIC = PUBLIC.absolute()
+        PUBLIC = extended(PUBLIC.absolute())
         os.environ["BFE_CONTENT_DIR"] = str(PUBLIC)
     INSTALL, GAME = resolve_game_layout(parent, PROFILE)
-elif not GAME.exists():
-    INSTALL, GAME = resolve_game_layout(INSTALL.parent, PROFILE)
+else:
+    if not GAME.exists():
+        INSTALL, GAME = resolve_game_layout(INSTALL.parent, PROFILE)
+    PUBLIC = extended(PUBLIC.absolute() if os.name == "nt" else PUBLIC)
 
 
 @contextmanager

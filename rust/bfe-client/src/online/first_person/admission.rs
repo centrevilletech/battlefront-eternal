@@ -5,6 +5,7 @@ impl Prepared {
         Self {
             resources: Vec::new(),
             nodes: 0,
+            cockpits: Default::default(),
         }
     }
 }

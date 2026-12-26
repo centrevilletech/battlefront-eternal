@@ -82,7 +82,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from zero_family import is_swbf2  # noqa: E402
-from zero_paths import PUBLIC as _PUBLIC, read_archive, write_text_lf  # noqa: E402
+from zero_paths import PUBLIC as _PUBLIC, for_program, read_archive, write_text_lf  # noqa: E402
 from zero_retry import replace  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 OUT = PUBLIC / "enhanced"
@@ -974,7 +974,7 @@ def write_flac(path, y):
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{uuid.uuid4().hex}.part")
     try:
-        sf.write(str(part), np.clip(np.asarray(y).T, -1, 1), RATE, subtype="PCM_24", format="FLAC")
+        sf.write(for_program(part), np.clip(np.asarray(y).T, -1, 1), RATE, subtype="PCM_24", format="FLAC")
         with part.open("rb+") as handle:
             os.fsync(handle.fileno())
         replace(part, path)
@@ -1020,7 +1020,7 @@ def write_opus_from(path, channels, frames, chunk):
     try:
         # The interleaved 32-bit samples go in a few seconds at a time: the same bytes as one
         # whole copy of the stream, without holding two more copies of it.
-        with subprocess.Popen([*cmd, str(part)], stdin=subprocess.PIPE) as encoder:
+        with subprocess.Popen([*cmd, for_program(part)], stdin=subprocess.PIPE) as encoder:
             try:
                 for start in range(0, frames, OPUS_CHUNK):
                     piece = np.clip(np.asarray(chunk(start, min(frames, start + OPUS_CHUNK)), dtype=np.float32), -1, 1)
@@ -1456,7 +1456,7 @@ def complete_opus(path, frames, *, accept_decodable=False):
                 return True
             # Older manifests can disagree with the end granule of a complete encode.
             return accept_decodable and subprocess.run(
-                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
+                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", for_program(path), "-f", "null", "-"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0
         pos = end
         seq += 1

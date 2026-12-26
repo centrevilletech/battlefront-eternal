@@ -3527,6 +3527,16 @@ impl Scene {
                 resources.hulls.hidden = None;
             }
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
+            let seat = (!fixed && !piloting && receiver.own.alive && receiver.own.remote.is_none())
+                .then(|| resources.cameras.mounted_view(&resources.hulls, &resources.turrets)).flatten();
+            resources.first_person.select_cockpit(seat, &world, 1. / camera.snapshot().values[0], camera_dt);
+            if resources.first_person.cockpit_active() {
+                // The vehicle around the eye is not drawn behind its own cockpit, whether its crew shows or not.
+                resources.cameras.arms_scale = 1.;
+                let [hull, turret] = resources.cameras.mounted;
+                resources.hulls.hidden = hull;
+                resources.turrets.hidden = turret;
+            }
             resources.first_person.enabled = resources.cameras.eye_view && !piloting && self.spectator.is_none();
             if let Some(characters) = &mut self.characters {
                 let scale = resources.shot_aim.borrow().classes.get(receiver.own.class)
@@ -3623,6 +3633,10 @@ impl Scene {
         if let Some(online) = &mut self.online {
             online.hud.set_use_key(&mut self.bridge, key);
         }
+    }
+    /// Whether the player looks out of a seat's cockpit or gun sight.
+    pub(crate) fn in_cockpit(&self) -> bool {
+        self.online.as_deref().is_some_and(|online| self.infantry.cockpit_active(online))
     }
     pub fn set_flight_hud_key(&mut self, key: &str) {
         if let Some(online) = &mut self.online {
@@ -3881,7 +3895,7 @@ impl Scene {
             if use_lamps {
                 self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
             }
-            bridge.actors.cockpit = self.infantry.cockpit_active();
+            bridge.actors.cockpit = self.infantry.cockpit_active(online);
             bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms_scale);
             bridge.actors.append_view_effects(&bridge.r.view.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
         }
@@ -4247,7 +4261,7 @@ impl Scene {
                 let arms = online.cameras.arms_scale;
                 let top = 0.3 / (view.values[5] * arms);
                 let right = 0.3 / (view.values[0] * arms);
-                if self.infantry.cockpit_active() {
+                if self.infantry.cockpit_active(online) {
                     // Hull windows and wings can extend well beyond the arms' far plane.
                     projection.elements.copy_from_slice(&view.values[..16]);
                 } else {

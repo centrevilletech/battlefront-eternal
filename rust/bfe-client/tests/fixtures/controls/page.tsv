@@ -58,7 +58,7 @@ TEAM CHAT:	TEAM CHAT:	Y	true
 PAUSE MENU:	PAUSE MENU:	ESC	true
 options-controls	starfighter	STARFIGHTER
 flightSensitivity	STARFIGHTER SENSITIVITY	1.0
-flightInvertY	STARFIGHTER INVERT Y	OFF
+invertFlightY	STARFIGHTER INVERT Y	OFF
 flightResponseCurve	STARFIGHTER RESPONSE	1.4
 throttle	THROTTLE:	W	false
 brake	BRAKE:	S	false

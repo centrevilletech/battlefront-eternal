@@ -66,7 +66,7 @@ from zero_mod_replace import (_link_or_copy, build_virtual_game, extra_languages
                               localized_table, merge_extra_strings,
                               no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps,
                               user_script_has_effect, write_interface_scripts_config, write_user_scripts)
-from zero_paths import GAME, PUBLIC, child, resolve
+from zero_paths import GAME, PUBLIC, child, extended, plain, resolve
 from zero_retry import replace, rmtree
 
 RECEIPT = ".prepare-mod.json"
@@ -92,7 +92,7 @@ def base_library():
     raw = os.environ.get("BFE_BASE_CONTENT", "").strip()
     if not raw:
         raise ValueError("BFE_BASE_CONTENT does not name the prepared library")
-    return Path(raw)
+    return extended(Path(raw).absolute())
 
 
 def check_base_version(base):
@@ -1110,7 +1110,8 @@ def prepare_mod(args):
 
     base = base_library()
     check_base_version(base)
-    if PUBLIC.resolve() == base.resolve() or PUBLIC.resolve() in base.resolve().parents:
+    own, library = (Path(plain(folder.resolve())) for folder in (PUBLIC, base))
+    if own == library or own in library.parents:
         raise ValueError("A mod needs its own output folder outside the game library.")
     PUBLIC.mkdir(parents=True, exist_ok=True)
     receipt_path = PUBLIC / RECEIPT
@@ -1546,10 +1547,11 @@ def prepare_mod(args):
             # Every mission the mod's list offers (a replaced shell.lvl's added ones too), each
             # with whether it is a campaign mission (the scripts may ask IsCampaign()).
             skin_missions = scratch / "skins-missions.json"
+            # The recorder opens the archives: their own spelling, which a long Windows path must keep.
             skin_missions.write_text(json.dumps(
-                [{"key": row["script"].lower(), "archive": active_mission_lvl.as_posix(), "script": row["script"],
+                [{"key": row["script"].lower(), "archive": str(active_mission_lvl), "script": row["script"],
                   "campaign": row.get("mode") == "c"} for row in active_listed]
-                + [{"key": row["script"].lower(), "archive": Path(mission_archive(row["map"])).as_posix(),
+                + [{"key": row["script"].lower(), "archive": str(mission_archive(row["map"])),
                     "script": row["script"], "campaign": row.get("mode") == "c", "addOn": row.get("addOn"),
                     "scopedSides": scoped_by_addon.get(row.get("addOn"), {}),
                     "localOnlySides": [side for side in scoped_by_addon.get(row.get("addOn"), {})

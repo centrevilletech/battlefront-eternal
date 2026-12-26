@@ -4,9 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II, press the lock key (Q) to mark a target, on foot, in vehicles and in ships. Press again for the next one, hold to let go.
-New: Battlefront II shows an arrow toward a marked target that is off screen, a target panel for pilots, and a mark on your homing rockets.
-New: Battlefront II pilots and gunners get a warning when a missile is chasing them.
-New: Rocket launchers in both games now play their tone while they lock on.
-Fixed: Battlefront II launchers and hero powers lock on by the original rules, and missiles build up speed and turning as in the original.
-Fixed: In the first game, launchers lock on more easily to large targets nearby, as they did in 2004.
+New: Battlefront (2004) vehicles, starfighters and turrets now show their own cockpits and gun sights in first person (V in a starfighter). They are added by themselves after you update.
+Fixed: Moving the mouse up now raises a starfighter's nose, as in the originals. STARFIGHTER INVERT Y turns it over and starts switched off.
+Fixed: The first person or chase view you pick for a vehicle no longer jumps back when you close the pause menu.
+Fixed: Battlefront II cockpits sit where the original has them.
+Fixed: Large mods no longer stop during preparation on Windows with "cannot find the path".

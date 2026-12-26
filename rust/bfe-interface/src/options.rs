@@ -801,11 +801,12 @@ pub static OPTIONS: [OptionSpec; 80] = [
         0.1,
         SliderFormat::OneDecimal,
     ),
-    // 5. `flightInvertY`: inverts vertical pitch mouse/stick input when piloting a starfighter.
-    // Default: `false` (`OFF` / `ON`); flips vertical pitch steering in starfighters.
+    // 5. `invertFlightY`: inverts the mouse's pitch when piloting a starfighter.
+    // Default: `false` (`OFF` / `ON`): mouse up raises the nose, as in both games; `true` lowers it.
+    // Named anew when the default direction was put right: the old `flightInvertY` meant the opposite.
     // Displayed as the second top row on the `STARFIGHTER` tab of `CONTROL OPTIONS`.
     OptionSpec::toggle(
-        "flightInvertY",
+        "invertFlightY",
         "controls",
         "STARFIGHTER INVERT Y",
         None,
@@ -1665,7 +1666,7 @@ pub const OPTION_KEYS: [&str; 80] = [
     "keyBindings",
     "flightBindings",
     "flightSensitivity",
-    "flightInvertY",
+    "invertFlightY",
     "flightResponseCurve",
     // 7..13: Game rules, Instant Action bots, battle size, stats line, and 60 Hz tick rate.
     "friendlyFire",

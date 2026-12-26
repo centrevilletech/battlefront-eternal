@@ -184,7 +184,7 @@ def replay(missions, scripts, configurations, work, label, span=(0., 1.)):
     runs = []
     for at in range(0, len(missions), MISSION_BATCH):
         spec = {
-            "userScripts": [{"archive": Path(path).as_posix(), "script": name} for name, path in scripts],
+            "userScripts": [{"archive": str(path), "script": name} for name, path in scripts],
             "record": ["SetClassProperty", "SetAIVehicleNotifyRadius"],
             "missions": [{"id": m["key"], "archive": m["archive"], "script": m["script"],
                           "campaign": bool(m.get("campaign"))} for m in missions[at:at + MISSION_BATCH]],

@@ -679,7 +679,7 @@ pub const DEFAULTS: [SettingDefault; 82] = [
     // 31. Starfighter steering sensitivity multiplier (`0.2..3.0`).
     SettingDefault::n("flightSensitivity", 1.0),
     // 32. Starfighter vertical pitch axis inversion.
-    SettingDefault::b("flightInvertY", false),
+    SettingDefault::b("invertFlightY", false),
     // 33. Starfighter steering response curve exponent (`1.0..3.0`).
     SettingDefault::n("flightResponseCurve", 1.35),
     // 34. Starfighter cockpit first-person camera preference.

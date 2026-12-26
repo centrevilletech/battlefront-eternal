@@ -3200,15 +3200,24 @@ impl StandaloneWindowApp {
             if let Some(page) = ["game", "video", "audio", "controls", "controller"].get(row) {
                 shell.open_battle_options(page, battle.authority.family(), battle.first_person(), settings);
                 battle.options_open = true;
+                battle.options_viewpoint = battle.first_person();
             }
         }
         if battle.options_open {
-            let viewpoint = shell.options_ctrl.context.viewpoint;
+            let chosen = shell.options_ctrl.context.viewpoint.filter(|first| *first != battle.options_viewpoint);
+            if let Some(first) = chosen {
+                battle.set_first_person(first);
+                // Aboard a craft the choice is STARFIGHTER COCKPIT VIEW's too, as the perspective key's is.
+                if battle.authority.receiver().uses_flight_controls() {
+                    shell.options_ctrl.settings.set("flightFirstPerson", first);
+                    shell.options_ctrl.refresh_active_screen();
+                }
+            }
+            // Another row (STARFIGHTER COCKPIT VIEW) may have moved the camera: VIEWPOINT then shows the new view.
+            battle.options_viewpoint = battle.first_person();
+            shell.options_ctrl.show_viewpoint(battle.options_viewpoint);
             if shell.finish_battle_options(None) {
                 battle.options_open = false;
-            }
-            if let Some(first) = viewpoint {
-                battle.set_first_person(first);
             }
         }
         if let Some(ui) = ui.as_mut() {

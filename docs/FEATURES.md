@@ -57,7 +57,7 @@ Amazon, or retail PC install/disc).
 - Take the experimental [wgpu renderer](modern-renderer.md) out of experimental:
   wider hardware and headset testing, and the remaining map and effect coverage.
 - Galactic Conquest, single-player campaigns and Battlefront II split screen.
-- First-person vehicle cockpits, Intel Mac builds, signed Windows installers,
+- Intel Mac builds, signed Windows installers,
   SteamCMD server acquisition, server-data bundles, TURN over TCP/TLS, and
   leaderboards.
 

@@ -60,7 +60,7 @@
     "private_bounds": 1,
     "private_interfaces": 4,
     "unused_assignments": 1,
-    "unused_imports": 3,
+    "unused_imports": 2,
     "unused_mut": 7
   },
   "bfe-content-native": {

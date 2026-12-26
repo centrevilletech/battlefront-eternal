@@ -83,6 +83,9 @@ class Additions(unittest.TestCase):
     def run_additions(self, family=zero_family.SWBF1):
         def tool(script, *args, **kwargs):
             self.ran.append(script)
+            if script == "zero_cockpits.py":
+                write(self.content / "common/cockpits/cockpits.json", b"{}")
+                return prepare.Ran(True)
             if script == "zero_sun.py":
                 zero_sun.write_suns(self.game, self.content)
                 return prepare.Ran(True)
@@ -99,14 +102,14 @@ class Additions(unittest.TestCase):
                                   lambda *a, **k: common(self.game, family=zero_family.SWBF1)):
             return prepare.add_missing(zero_family.profile(family))
 
-    def test_adds_the_picture_and_the_suns_once_and_leaves_the_record(self):
+    def test_adds_the_picture_the_cockpits_and_the_suns_once_and_leaves_the_record(self):
         self.assertEqual(self.run_additions(), 0)
-        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_sun.py"])
+        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_cockpits.py", "zero_sun.py"])
         self.assertTrue((self.content / zero_end_picture.FILE).is_file())
         self.assertEqual(json.loads((self.content / zero_sun.FILE).read_text()), {"maps": {}, "version": zero_sun.VERSION})
         self.assertEqual((self.content / ".prepare.json").read_bytes(), self.record)
         self.assertEqual(self.run_additions(), 0)
-        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_sun.py"], "nothing runs once both are there")
+        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_cockpits.py", "zero_sun.py"], "nothing runs once all are there")
         self.assertEqual(self.events, ["finished", "finished"])
 
     def test_the_second_game_gets_its_suns_alone_and_an_unprepared_folder_nothing(self):
