@@ -208,8 +208,6 @@ pub struct PowerDef {
     pub trigger: Trigger,
     pub cost: Cost,
     pub effect: Effect,
-    /// `LockOnRange`: reach of an on-foot lock while this power is selected.
-    pub lock_range: f64,
     /// `FireAnim`: offhand animation slot (0 = FIRE, 1 = FIRE2).
     pub fire_anim: u8,
     /// `InstantPlayFireAnim`: start the caster animation on press instead of at emission.
@@ -389,12 +387,6 @@ fn area(reader: &Reader<'_>, weapon: &Value) -> Result<Effect, PowerDefError> {
     }))
 }
 
-/// `LockOnRange` of any weapon record, 0 when it has none.
-pub fn lock_range(weapon: &Value) -> Result<f64, PowerDefError> {
-    let reader = Reader { name: weapon.get("class").and_then(Value::as_str).unwrap_or("") };
-    reader.nonnegative(reader.number(weapon, "LockOnRange", Some(0.0))?)
-}
-
 /// Whether a secondary weapon of `base` firing ordnance of `ordnance` is a
 /// power: an area effect weapon, or a gun firing an emitter. The one rule the
 /// power kits, the battle's trigger dispatch and the player's own prediction
@@ -463,7 +455,6 @@ pub fn from_weapon(weapon: &Value) -> Result<Option<PowerDef>, PowerDefError> {
         trigger,
         cost: Cost { energy, on_press, rate, rounds },
         effect,
-        lock_range: reader.nonnegative(reader.number(weapon, "LockOnRange", Some(0.0))?)?,
         fire_anim,
         instant_anim,
         soldier_anim,

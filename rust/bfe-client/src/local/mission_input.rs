@@ -106,6 +106,7 @@ fn read_rows(reader: impl BufRead) -> Result<Vec<Frame>, String> {
                 hold_to_block: flags & 16 != 0,
                 offhand_pressed: flags & 32 != 0,
                 lock_pressed: false,
+                lock_held: false,
                 block_pressed: flags & 8 != 0,
                 melee_held,
                 melee_pressed,

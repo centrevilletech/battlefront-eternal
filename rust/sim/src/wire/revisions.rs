@@ -110,6 +110,10 @@ pub const OWN_MELEE: Kind = 38;
 /// Active offense, defense and health regeneration on soldier lives, from
 /// medals, power-ups and auras. Optional display state (`store_world::buffs`).
 pub const BUFFS: Kind = 39;
+/// The distance of the nearest missile guiding on the craft or vehicle a player flies or mans a gun
+/// of, carried only in his own datagram (`BNO1` personal fields, schema `0x0228`,
+/// `wire::missile_warning`) and only while such a missile flies.
+pub const MISSILE_WARNING: Kind = 40;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +126,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
-        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS => Some(Writer::Server),
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS | MISSILE_WARNING => Some(Writer::Server),
         _ => None,
     }
 }
@@ -180,6 +184,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
     Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
+    Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -213,6 +218,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
     Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
+    Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes, in a battle in Space
@@ -250,6 +256,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
     Support { kind: BUFFS, min: super::store_world::buffs::REVISION, max: super::store_world::buffs::REVISION },
+    Support { kind: MISSILE_WARNING, min: super::missile_warning::REVISION, max: super::missile_warning::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -804,6 +811,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (TURRET_AIM, super::turret_aim::REVISION) => super::turret_aim::decode(payload).map(drop).ok_or(RECORD),
+            (MISSILE_WARNING, super::missile_warning::REVISION) if id == 0 => super::missile_warning::decode(payload).map(drop).ok_or(RECORD),
             // A hero's own combo state, keyed like his soldier's display.
             (OWN_MELEE, super::own_melee::REVISION) => {
                 if !id.checked_sub(100_000).is_some_and(|slot| (slot as usize) < super::records::SLOT_COUNT) {

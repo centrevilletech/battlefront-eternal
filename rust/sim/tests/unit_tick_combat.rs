@@ -51,7 +51,7 @@ impl CombatWorld for World {
     fn lock_on(&mut self,_:&Vector3,_:&Vector3,_:u32,_:&Weapon,_:Option<RepairTarget>,_:bool,_:f64)->Option<RepairTarget> {None}
     fn lock_key(&mut self,_:Option<RepairTarget>)->StrId {StrId(0)}
     fn repair(&mut self,_:u32,_:Option<RepairTarget>,_:f64,_:&mut Unit,_:&mut Combat)->bool {false}
-    fn lock_pick(&mut self,_:u32,_:&Weapon,_:&Vector3,_:&Vector3)->LockPick {LockPick::Nothing}
+    fn lock_pick(&mut self,_:u32,_:&Weapon,_:&Vector3,_:&Vector3,_:bool)->LockPick {LockPick::Nothing}
     fn fire_round(&mut self,from:&Vector3,dir:&Vector3,_:&Shot,_:bool,_:Option<(f64,f64)>,_:&mut Unit,_:&mut Combat) {self.fired.push((*from,*dir));}
     fn dispense(&mut self,_:u32,_:f64,_:&Vector3,_:&Vector3,_:f64,_:f64,_:&mut Unit,_:&mut Combat)->bool {false}
     fn melee_strike(&mut self,_:&mut Unit,_:&mut Combat) {}

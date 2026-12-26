@@ -63,7 +63,7 @@ uses the game's existing play-session pointer capture.
 | Immelmann | Caps Lock |
 | Hold roll lock | Z or middle mouse |
 | Take off / land | Space |
-| Target lock / release | Q or Mouse 4 |
+| Target lock (Battlefront II: next target / hold to release) | Q or Mouse 4 |
 | Primary / secondary | Left / right mouse |
 | Cockpit / chase | V; profile remembers choice |
 | Enter / exit | E; in flight E bails out |
@@ -140,22 +140,45 @@ drain 25/s, recharge 12/s; tricks cost 30, shared cooldown 1 s, input window
 .3 s. Barrel roll .6 s with 12 m lateral displacement; loop 1.8 s; Immelmann
 1.5 s. The view blends .25 s between chase and cockpit.
 
-In Battlefront I, keeping an enemy in a pilot missile's sights automatically
-starts acquisition. Its weapon defines target categories, range, acquisition
-and release angles, and dwell. The LAAT/i can track infantry and vehicles
-at up to 250 m. Its weapon omits the angles and time, so it uses the fighter
-launchers' 6°/10° and 1 s defaults. The X-wing and TIE bomber track vehicles
-within 150 m. The lock key releases a track and resets its progress.
+In Battlefront I each of a craft's weapons finds its own target, by the same
+search a soldier's launcher uses ([weapon targeting](weapon-targeting.md)),
+in every seat that has one. There is no lock key: a launcher locks whatever
+stays in its cone, by its own range, angles, time and target flags. The X-wing,
+TIE bomber and Jedi starfighter track vehicles within 150 m and lock in 1 s, the
+cloud car's gunner within 175 m in 3.5 s. The LAAT/i's missiles come from a plain
+weapon, not a launcher: they home at once on the enemy under the crosshair,
+soldier or vehicle, up to 250 m, and show no lock.
+In Battlefront II craft over a ground map the pilot asks for a lock by key.
 The general flight targeting defaults are 1600 m, 15°/25° and 1 s, with
-.3 s grace for lost sight. Missiles use proportional navigation gain 3.5, speed 180 m/s,
-turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°. A powered roll exceeding
-8 rad/s inside 300 m breaks seeker tracking; tracking loss is irreversible.
+.3 s grace for lost sight. A Battlefront I craft's missile is an ordinary one: it flies at its
+ordnance's own speed, for its own life, and turns toward its target at its own turn rate, as the
+original's does. Missiles from Battlefront II craft over a ground map use proportional navigation
+gain 3.5, speed 180 m/s, turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°. A powered roll
+exceeding 8 rad/s inside 300 m breaks seeker tracking; tracking loss is irreversible.
 This is the port's own counterplay tuning.
 
-In Battlefront II space battles, a rolling fighter can evade an incoming
-missile while the pilot keeps a completed lock. The target still has to
-remain visible, within range and ahead. The weapon's normal release cone
-applies again when the roll ends.
+In Battlefront II space battles nothing is locked by itself. Each seat of a
+craft, and each chair that works a ship's gun, holds one target
+(`rust/sim/src/space/targeting.rs`):
+
+- A press of the lock key picks the enemy under the sight, or else one that is
+  near and near the aim. A pilot can pick any way round; a gunner's target has
+  to be near the sight. Quick presses go round all of them, and holding the key
+  for .3 s lets the target go.
+- The target is kept wherever the seat aims, until it is gone or has been out of
+  sight or range for 10 s (2 s for a gunner). The ranges are the ones the seat's
+  first weapon states, 20 km for the fighters.
+- A launcher locks on that target by itself, while it is loaded, sees the target
+  and has it within 26 degrees of the aim. Outside that the lock starts over.
+  Stinger missiles take .1 s, torpedoes 3 s. A shot uses the lock up. Missiles
+  lock on craft only, not on the ships' systems, which a seat can still hold.
+- A missile speeds up from its own launch speed, reaches its full turn rate after
+  a second and follows its target until one of them is gone. It steers at the
+  middle of the craft. While the craft flips (a loop or an Immelmann) it steers
+  10 m below it. For as long as the craft rolls it steers 17 m beside it, on the
+  side it slides away from, so a roll at the right moment throws it off.
+
+Bots keep their own rule for the locks of their weapons.
 
 ## Movement
 
@@ -597,7 +620,7 @@ not an imported capital-ship playthrough.
 | 9 | Collisions | A thin wall is hit by the sweep; glancing contact damages without killing, head-on destroys |
 | 10 | Boundaries | Ceiling, ground edge and space bounds warn and recover gradually |
 | 11 | Landing | Lands at speed on flat ground, a pad and in a space map's zone, and from 120 m up; a space map refuses outside its zones |
-| 12 | Lock/missiles | Explicit lock, dwell, LOS grace; at 250 m and full throttle (X-wing speeds), straight flight is hit and barrel and Immelmann evade |
+| 12 | Lock/missiles | Explicit lock, dwell, LOS grace; at 250 m and full throttle (X-wing speeds), straight flight is hit and barrel and Immelmann evade (Battlefront II craft over a ground map) |
 | 13 | Views | .25 s cockpit blend, near plane .03 m, chase pulls inside wall obstruction |
 | 14 | Frame rates | Identical position, quaternion and power at 30/60/144 fps |
 

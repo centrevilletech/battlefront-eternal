@@ -196,6 +196,14 @@ pub(crate) fn wire_turret_in(units:&super::owner::Units, battle:&crate::battle::
     Some((index, entry.member?, entry.frame(battle), entry.target_team))
 }
 
+/// A standing turret as a missile's target: its id, its life and where it is.
+pub(crate) fn turret_target_in(units:&super::owner::Units, battle:&crate::battle::owner::BattleOwner, store:&Store, reference: Ref<Turret>) -> Option<(f64, f64, [f64; 3])> {
+    let (index, member, frame, _) = wire_turret_in(units, battle, store, reference)?;
+    let mut position = Vector3::default();
+    position.set_from_matrix_position(&f3::props_read(units).entries[index].settings.matrix);
+    Some((super::registry::target_id(member) as f64, frame.target_generation.filter(|_| frame.alive())?, a(position)))
+}
+
 // LiveObjects construction gives each collision look its own body identity.
 // Precompute reverse indices now so struck never searches the building list.
 fn bind(slots: &mut Vec<Option<usize>>, slot: u32, index: usize) {
@@ -287,6 +295,12 @@ pub fn f3_building_in(world_ctx: &mut crate::world::owner::World) {
         };
         f3::prepare_prop_target_in(&mut world_ctx.units, fact);
     }
+}
+/// The life of the building or turret registered as `id`, while it stands.
+pub(crate) fn living_in(units: &super::owner::Units, battle: &crate::battle::owner::BattleOwner, id: u32) -> Option<f64> {
+    let props = f3::props_read(units);
+    let frame = props.entries[(*props.member_slots.get(id as usize)?)?].frame(battle);
+    frame.alive().then(|| frame.target_generation.unwrap_or(0.0))
 }
 /// Every registered target's facts for an observer (its registry id,
 /// whether it stands, its team, its position and its life), by id.

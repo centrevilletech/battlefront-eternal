@@ -50,11 +50,17 @@ fn charge_services_keep_base_bank_and_channel_with_level_lock_masks() {
     let def = json(r#"{"channel":1,"AnimationBank":"pistol","LockOnAngle":3,"TargetAll":0,"TargetDroid":1,"charges":[{"AnimationBank":"rifle","channel":9,"LockOffAngle":0,"LockOnRange":"30"}]}"#);
     let levels = units::weapon_levels(&def).expect("levels");
     let mut names = Vec::new();
-    let row = units::weapon_service(&def,&levels[1],Some(DefId(9)),None,|n| {names.push(n.to_owned());StrId(names.len() as u32)},false);
+    let row = units::weapon_service(&def,&levels[1],Some(DefId(9)),None,|n| {names.push(n.to_owned());StrId(names.len() as u32)},false,false);
     assert_eq!(row.channel,1.0); assert_eq!(names,["pistol",""]);
     assert_eq!(row.lock.off_angle,3.0); assert_eq!(row.lock.range,30.0); assert_eq!(row.lock.category_mask,4);
     let ai = units::lock_rule(&json(r#"{"TargetAll":0,"TargetEnemy":0,"ai":{"relationMask":-1}}"#));
     assert_eq!(ai.relation_mask,u32::MAX); assert_eq!(ai.category_mask,0xffff_ff9f);
+    // How far a player marks with it: its own distances, each alone, or the game's.
+    assert_eq!((ai.mark_range,ai.mark_keep_range),(100.0,110.0));
+    let far = units::lock_rule(&json(r#"{"TargetLockMaxDistance":"250","TargetLockMaxDistanceLose":"300"}"#));
+    assert_eq!((far.mark_range,far.mark_keep_range),(250.0,300.0));
+    let near = units::lock_rule(&json(r#"{"TargetLockMaxDistance":"0"}"#));
+    assert_eq!((near.mark_range,near.mark_keep_range),(0.0,110.0));
 }
 
 #[test]
@@ -293,4 +299,30 @@ fn each_recon_class_is_searched_for_once_however_many_bodies_are_prepared() {
     assert_eq!(cx.definitions.recon_walks,2,"one search a recon class, not one a body");
     // The keys a class was published under never change with later bodies.
     assert!(keys.windows(2).all(|w|w[1].starts_with(&w[0])));
+}
+
+#[test]
+fn the_later_of_the_two_cone_properties_sets_a_2004_lock_cone() {
+    let cone = |properties: &[(&'static str, f64)]| units::swbf1_lock_cone(properties.iter().copied());
+    assert_eq!(cone(&[("LockOnAngle", 6.0), ("LockTime", 1.0)]), 6.0);
+    assert!((cone(&[("AutoAimSize", 1.0)]) - 4.125).abs() < 0.001);
+    assert_eq!(cone(&[("AutoAimSize", 1.0), ("LockOnAngle", 6.0)]), 6.0);
+    assert!(cone(&[("LockOnAngle", 6.0), ("AutoAimSize", 0.1)]) < 0.5);
+}
+
+#[test]
+fn a_2004_weapon_without_a_release_cone_has_none() {
+    let def = json(r#"{"LockOnRange":"150","AutoAimSize":"1.0","TargetVehicle":1}"#);
+    let (first, second) = (units::swbf1_lock_rule(&def), units::lock_rule(&def));
+    assert!((first.on_angle - 4.125).abs() < 0.001 && first.off_angle == 0.0);
+    assert_eq!((first.range, first.relation_mask, first.category_mask), (150.0, second.relation_mask, second.category_mask));
+    assert_eq!((second.on_angle, second.off_angle), (0.0, 0.0), "the 2005 rule is as it was");
+    let launcher = json(r#"{"LockOnAngle":6,"LockOffAngle":10}"#);
+    assert_eq!((units::swbf1_lock_rule(&launcher).on_angle, units::swbf1_lock_rule(&launcher).off_angle), (6.0, 10.0));
+    assert_eq!(units::lock_rule(&json(r#"{"LockOnAngle":6}"#)).off_angle, 6.0);
+    // Its search goes as far as its rounds, and no less far than it locks.
+    let search = |text: &str| units::swbf1_lock_rule(&json(text)).search_range;
+    assert_eq!(search(r#"{"LockOnRange":"150","ordnance":{"Velocity":"50","LifeSpan":"8"}}"#), 400.0);
+    assert_eq!(search(r#"{"LockOnRange":"150","ordnance":{"Velocity":"10","LifeSpan":"8"}}"#), 150.0);
+    assert_eq!(search(r#"{"LockOnRange":"150","ReticleRange":300,"ordnance":{"Velocity":"50","LifeSpan":"8"}}"#), 300.0);
 }

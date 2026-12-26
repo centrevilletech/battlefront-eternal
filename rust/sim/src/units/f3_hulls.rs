@@ -229,6 +229,11 @@ pub(crate) fn battle_member_in(units: &mut super::owner::Units, s: &Store, key: 
     Some(crate::battle::world::Member { alive: v.alive, position: v.position, ..Default::default() })
 
 }
+/// The life of the hull registered as `id`, while it lives.
+pub(crate) fn living_in(units: &super::owner::Units, s: &Store, id: u32) -> Option<f64> {
+    let r = (*units.hulls.as_ref()?.members.get(id as usize)?)?;
+    s.vehicle.get(r).filter(|v| v.alive).map(|v| v.target_generation)
+}
 // repairLockKey is an object's construction index, independent of its life.
 pub(crate) fn lock_key_in(units: &super::owner::Units, r: Ref<Vehicle>) -> StrId { binding(units.hulls.as_ref().expect("prepared unit service"), r).key }
 pub(crate) fn count_in(sim: &crate::abi::Sim) -> usize { sim.store.vehicles.vehicles.len() }

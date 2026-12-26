@@ -65,6 +65,10 @@ impl Bodies {
         let row = &self.rows[*self.bound.get(&key)?];
         Some((row.kernel, row.bounds))
     }
+    /// Every hull's body.
+    pub fn kernels(&self) -> Vec<u32> {
+        self.rows.iter().map(|row| row.kernel).collect()
+    }
     pub fn colliders(&self) -> impl Iterator<Item = (u32, Collider)> + '_ {
         self.rows.iter().map(|row| (row.body, Collider { kernel: row.kernel, local_bounds: row.bounds, walls: vec![], springs: vec![] }))
     }

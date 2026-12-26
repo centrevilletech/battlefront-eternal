@@ -57,6 +57,8 @@ pub struct DroidekaBody {
     caches: [GatherCache; 2],
     gathered: Gathered,
     pub swbf2_state: Swbf2DroidekaState,
+    /// The player's lock control since the last tick: pressed, and still down.
+    pub lock_control: (bool, bool),
 }
 
 impl DroidekaBody {
@@ -74,7 +76,7 @@ impl DroidekaBody {
         // while loading, without observing or invalidating a live gather.
         gathered.prepare_dense(collision, world, 16);
         let swbf2_state = Swbf2DroidekaState::full(class.def.swbf2.as_ref());
-        Self { def: class.def, clips: class.clips.clone(), caches, gathered, swbf2_state }
+        Self { def: class.def, clips: class.clips.clone(), caches, gathered, swbf2_state, lock_control: (false, false) }
     }
 
     /// The body's native tick needs its clips. The gun rig is still posed

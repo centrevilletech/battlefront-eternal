@@ -2507,7 +2507,7 @@ impl PilotBots {
                     bot.run_from = to_world(&live, bot.run_local_from);
                     bot.run_aim = point;
                     let radius = if bot.run_surface { PROVISIONAL_AIM_RADIUS } else { s.radius };
-                    (point, velocity, true, radius, s.bodies, SpaceLockTargetKind::Object, index, life.to_bits(), s.shield > 0.0, s.lockable)
+                    (point, velocity, true, radius, s.bodies, SpaceLockTargetKind::Object, index, super::targeting::object_life(life).into(), s.shield > 0.0, s.lockable)
                 }
                 PilotTarget::None => return (Some(self.patrol_dir(f)), 0.0, (false, false, false)),
             };
@@ -2618,7 +2618,7 @@ impl PilotBots {
                     if let Some(held) = space.fighters[f.id].weapon_locks.get(index) {
                         let ours = held.kind == lock_kind && held.target_index == lock_index && held.target_generation == lock_gen;
                         lock = in_lock_range && dot(desired, f.forward) > v8math::cos(w.lock_on_angle_deg.to_radians());
-                        if ours && held.locked && !bot.salvo_down {
+                        if ours && held.locked && !held.spent && !bot.salvo_down {
                             want_secondary = true;
                         }
                     }

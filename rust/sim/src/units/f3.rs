@@ -904,6 +904,8 @@ pub fn f3_weapon_services_in(world_ctx: &mut crate::world::owner::World, weapon:
                 relation_mask: row.lock.relation_mask,
                 category_mask: row.lock.category_mask,
             },
+            mark: [row.lock.mark_range, row.lock.mark_keep_range],
+            search: row.lock.search_range,
         }));
     }
     let all = &mut world_ctx.units.state.as_mut().expect("prepared unit service").services;
@@ -925,6 +927,7 @@ pub(crate) type SoldierPhase = fn(&mut crate::world::owner::World, u32, f64, f64
 pub fn f3_step_in(world_ctx: &mut crate::world::owner::World, count: u32, dt: f64, level: f64, tick: f64) -> u32 {
     let result = (world_ctx.battle.soldier_phase)(world_ctx, count, dt, level, tick);
     if result != 0 && world_ctx.units.infantry.is_some() {
+        super::target_lock::pass(world_ctx);
         super::infantry::powers_pass(world_ctx);
         super::infantry::contact::finish_tick(world_ctx, tick as u32);
     }

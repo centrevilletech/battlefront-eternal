@@ -70,6 +70,9 @@ pub fn state_len(bytes: &[u8]) -> Option<usize> {
 /// The bytes of a power lock in the soldier's own correction, after his
 /// movement state: the target's unit slot (u16) and life (u32).
 pub const LOCK_BYTES: usize = 6;
+/// Set in the slot of a target that is no soldier (a vehicle, turret or
+/// building): the rest is its target id. No soldier's slot reaches it.
+pub const TARGET_ID: u16 = 0x8000;
 
 /// Appends the soldier's power lock target, if one holds.
 pub fn write_lock(lock: Option<(u16, u32)>, out: &mut Vec<u8>) {

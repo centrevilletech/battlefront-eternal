@@ -418,9 +418,8 @@ impl World {
         }
     }
 
-    /// The living target currently locked by the local on-foot player in a 2005 battle.
+    /// The living soldier the local player on foot has marked in a 2005 battle.
     pub fn screen_local_lock(&self) -> Option<LockedTarget> {
-        let powers = crate::combat::powers::powers_in(self)?;
         let store = &self.sim.store;
         let (caster_ref, caster) = store.units.list.iter().find_map(|member| {
             let Member::Unit(r) = *member else { return None };
@@ -428,7 +427,7 @@ impl World {
             (u.human && u.alive && !u.dead && !u.combat.dead && !u.removed && u.seat.is_none())
                 .then_some((r, u))
         })?;
-        let target_key = powers.lock(crate::combat::powers::LifeKey::of(caster_ref, caster))?;
+        let target_key = crate::units::target_lock::marked_soldier_in(self, caster_ref.slot, caster.generation)?;
         let target_ref = target_key.reference();
         let target = target_key
             .unit(store)
@@ -478,46 +477,9 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::powers::{self, Forward, LifeKey, NoHost};
+    use crate::combat::powers::LifeKey;
     use crate::gen::{Member, Unit, UnitBody};
-    use crate::movement::soldier::swbf2::{ControlSpeed, State, Tuning};
     use crate::units::f3;
-
-    fn test_tuning() -> Tuning {
-        let row = ControlSpeed {
-            forward: 1.0,
-            strafe: 1.0,
-            turn: 1.0,
-        };
-        Tuning {
- recover_from_tumble: false,
- getup_front_seconds: crate::movement::soldier::swbf2::DEFAULT_GETUP_FRONT_SECONDS,
- getup_back_seconds: crate::movement::soldier::swbf2::DEFAULT_GETUP_BACK_SECONDS,
-            stand: row,
-            crouch: row,
-            sprint: row,
-            jump: row,
-            jet: row,
-            jetpack: None,
-            roll: row,
-            tumble: row,
-            sprint_accelerate_time: 0.3,
-            energy_capacity: 100.0,
-            energy_floor: 0.0,
-            energy_restore: 10.0,
-            energy_restore_idle: 10.0,
-            energy_drain_sprint: 10.0,
-            energy_min_sprint: 5.0,
-            energy_cost_jump: 0.0,
-            energy_cost_jump_sprint: None,
-            energy_cost_roll: 10.0,
-            jump_height: 2.0,
-            jump_forward_speed_factor: 1.0,
-            jump_strafe_speed_factor: 1.0,
-            roll_speed_factor: 1.0,
-            roll_frames: 12,
-        }
-    }
 
     fn soldier(team: f64, human: bool, pos: [f64; 3], health: f64) -> Unit {
         let mut u = Unit {
@@ -559,47 +521,18 @@ mod tests {
         let bot = spawn(&mut w, soldier(1.0, false, [0.5, 0.0, 0.0], 1000.0));
         let enemy = spawn(&mut w, soldier(2.0, false, [0.0, 0.0, 10.0], 750.0));
 
-        let class_record = bfe_content::json::parse(
-            r#"{"class":"inv_duelist","weapons":[{"class":"inv_blade","base":"melee","slot":1,"LockOnRange":"35"}]}"#,
-        )
-        .unwrap();
-        powers::install_in(&mut w, 8, [("inv_duelist", &class_record)], |_| None).unwrap();
-        let kit = powers::powers_in(&w).unwrap().kit_of("inv_duelist").unwrap();
-        let t = test_tuning();
-        let mut energy = State::new(&t);
+        crate::units::target_lock::reserve_in(&mut w, 8);
+        // Hand each player a weapon that locks on soldiers.
+        let press = |w: &mut World, who: LifeKey| crate::units::target_lock::step_for_test(w, who.reference(), 1, true, true);
 
         assert!(w.screen_local_lock().is_none());
 
-        // A bot taking a lock must never show on the local player's HUD.
-        powers::forward_in(
-            &mut w,
-            &mut NoHost,
-            bot.reference(),
-            kit,
-            Forward {
-                lock_pressed: true,
-                bot: true,
-                ..Forward::default()
-            },
-            &mut energy,
-            &t,
-        );
-        assert!(powers::powers_in(&w).unwrap().lock(bot) == Some(enemy));
+        // Another soldier's mark never shows on the local player's HUD.
+        press(&mut w, bot);
+        assert!(crate::units::target_lock::marked_soldier_in(&w, bot.slot, bot.life) == Some(enemy));
         assert!(w.screen_local_lock().is_none());
 
-        // The local human pressing lock acquires the enemy ahead.
-        powers::forward_in(
-            &mut w,
-            &mut NoHost,
-            human.reference(),
-            kit,
-            Forward {
-                lock_pressed: true,
-                ..Forward::default()
-            },
-            &mut energy,
-            &t,
-        );
+        press(&mut w, human);
         let expected_life = identity(enemy.reference(), enemy.unit(&w.sim.store).unwrap());
         let locked = w.screen_local_lock().expect("human lock observed");
         assert_eq!(locked.life, expected_life);
@@ -615,19 +548,10 @@ mod tests {
         human.unit_mut(&mut w.sim.store).unwrap().seat = None;
         assert!(w.screen_local_lock().is_some());
 
-        // Pressing lock again releases it.
-        powers::forward_in(
-            &mut w,
-            &mut NoHost,
-            human.reference(),
-            kit,
-            Forward {
-                lock_pressed: true,
-                ..Forward::default()
-            },
-            &mut energy,
-            &t,
-        );
+        // Holding the lock control lets go.
+        for _ in 0..19 {
+            crate::units::target_lock::step_for_test(&mut w, human.reference(), 1, false, true);
+        }
         assert!(w.screen_local_lock().is_none());
     }
 

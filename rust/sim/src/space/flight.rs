@@ -40,6 +40,10 @@ pub const PROVISIONAL_SPACE_EJECT_KILLS_PILOT: bool = true;
 /// without expiring (metres, ground plane).
 pub const PROVISIONAL_HOME_RADIUS: f64 = 2.5;
 
+/// How far off a flipping craft the missiles that home on it steer.
+const FLIP_DODGE_M: f64 = 10.0;
+/// The same for a rolling one.
+const ROLL_DODGE_M: f64 = 17.0;
 /// Provisional trick cooldown between consecutive maneuvers (seconds).
 pub const PROVISIONAL_TRICK_COOLDOWN: f64 = 0.5;
 
@@ -207,7 +211,8 @@ pub struct SpacePilotInput {
     pub fire_primary: bool,
     /// Fire secondary weapon channel (1).
     pub fire_secondary: bool,
-    /// Request or cycle missile lock-on.
+    /// The lock key's level: a player's press picks the next target and a long
+    /// hold lets it go; a bot asks for a lock with it.
     pub lock_target: bool,
     /// Profile weapon index selected in this seat. Without a selection each fire
     /// channel uses its first mounted weapon.
@@ -281,7 +286,19 @@ pub struct SpaceWeaponSpec {
     pub life_span: f64,
     pub gravity: f64,
     pub turn_rate: f64,
+    /// A missile leaves at `launch_speed` and gains `acceleration` a second up
+    /// to `velocity`.
+    pub launch_speed: f64,
+    pub acceleration: f64,
+    /// A missile's wobble: how fast its direction wanders and the most it
+    /// turns a second.
+    pub waver_rate: f64,
     pub waver_turn: f64,
+    /// Whether the weapon is a launcher, whose missiles lock for a player.
+    pub launcher: bool,
+    /// What a player's target may be (`TargetVehicle`, `TargetBuilding`).
+    pub targets_vehicle: bool,
+    pub targets_building: bool,
     /// Whether a beam goes on behind the craft and soldiers it strikes.
     pub pass_through: bool,
     pub max_damage: f64,
@@ -369,7 +386,13 @@ pub const PROVISIONAL_WEAPON_DEFAULTS: SpaceWeaponSpec = SpaceWeaponSpec {
             life_span: 1.5,
             gravity: 0.0,
             turn_rate: 0.0,
+            launch_speed: 0.1,
+            acceleration: 10_000.0,
+            waver_rate: 0.0,
             waver_turn: 0.0,
+            launcher: false,
+            targets_vehicle: true,
+            targets_building: true,
             pass_through: false,
             max_damage: 250.0,
             final_damage: None,
@@ -761,6 +784,9 @@ pub struct SpaceLockState {
     pub progress: f64,
     pub locked: bool,
     pub lost_los_time: f64,
+    /// A shot has been fired on it: it guides the salvos left of that shot and
+    /// is gone after the last.
+    pub spent: bool,
 }
 
 /// Hangar vehicle spawner pad (`com_item_vehicle_spawn`).
@@ -841,6 +867,8 @@ pub struct SpaceFighter {
     pub weapons: [SpaceWeaponRuntime; MAX_FIGHTER_WEAPONS],
     pub lock: SpaceLockState,
     pub weapon_locks: [SpaceLockState; MAX_FIGHTER_WEAPONS],
+    /// The target each player's seat holds, the pilot's first.
+    pub seat_targets: [super::targeting::SeatTarget; 6],
     pub pending_input: SpacePilotInput,
     /// Hull contacts with solid collision over this craft's life, the
     /// surface normal of the latest one and the collision body it struck
@@ -1293,6 +1321,9 @@ pub fn parse_space_weapon(w: &Value, index: usize) -> SpaceWeaponSpec {
     spec.ai_min_range = v8math::min(spec.max_range, v8math::max(0.0, prop_f64(w, "MinRange", 0.0)));
     spec.ai_optimal_range = v8math::min(spec.max_range, v8math::max(spec.ai_min_range, prop_f64(w, "OptimalRange", spec.max_range * 0.5)));
     let flag = |key: &str, fallback: bool| prop_f64(w, key, if fallback { 1.0 } else { 0.0 }) != 0.0;
+    spec.launcher = w.get("base").and_then(Value::as_str).is_some_and(|b| b.eq_ignore_ascii_case("launcher"));
+    spec.targets_vehicle = flag("TargetVehicle", true);
+    spec.targets_building = flag("TargetBuilding", true);
     spec.ai_targets_person = flag("AITargetPerson", PROVISIONAL_AI_TARGETS[0]);
     spec.ai_targets_vehicle = flag("AITargetVehicle", PROVISIONAL_AI_TARGETS[1]);
     spec.ai_targets_building = flag("AITargetBuilding", PROVISIONAL_AI_TARGETS[2]);
@@ -1331,7 +1362,10 @@ pub fn parse_space_weapon(w: &Value, index: usize) -> SpaceWeaponSpec {
         // Only a shell falls: a bolt's or a missile's Gravity is never read.
         spec.gravity = if base == "shell" { SHELL_GRAVITY * prop_f64(ord, "Gravity", 1.0) } else { 0.0 };
         spec.turn_rate = v8math::max(0.0, prop_f64(ord, "TurnRate", 0.0));
+        spec.waver_rate = v8math::max(0.0, prop_f64(ord, "WaverRate", 0.0));
         spec.waver_turn = v8math::max(0.0, prop_f64(ord, "WaverTurn", 0.0));
+        spec.launch_speed = v8math::max(0.0, prop_f64(ord, "MinSpeed", PROVISIONAL_WEAPON_DEFAULTS.launch_speed));
+        spec.acceleration = v8math::max(0.0, prop_f64(ord, "Acceleration", PROVISIONAL_WEAPON_DEFAULTS.acceleration));
         spec.pass_through = base == "beam" && prop_f64(ord, "PassThrough", 0.0) != 0.0;
         spec.max_damage = v8math::max(0.0, prop_f64(ord, "MaxDamage", prop_f64(ord, "Damage", PROVISIONAL_WEAPON_DEFAULTS.max_damage)));
         let fin = prop_f64(ord, "DamageFinalDamage", f64::NAN);
@@ -2302,8 +2336,9 @@ impl SpaceFighter {
         }
     }
 
-    /// Returns the lock state of the active selected weapon for `seat`, or
-    /// `SpaceLockState::default()` when no selected mount holds a lock.
+    /// The lock of `seat`'s selected weapons, or the default when none has a
+    /// target. Of two weapons on one target the one whose lock is further
+    /// along counts, then the later one.
     pub fn selected_lock(
         &self,
         weapons: &[SpaceWeaponSpec],
@@ -2319,6 +2354,7 @@ impl SpaceFighter {
         {
             if Self::weapon_selected(weapons, seat, selected_weapon, i)
                 && lock.kind != SpaceLockTargetKind::None
+                && lock.progress >= active.progress
             {
                 active = *lock;
             }
@@ -2499,6 +2535,7 @@ impl SpaceFighter {
             weapons,
             lock: SpaceLockState::default(),
             weapon_locks: [SpaceLockState::default(); MAX_FIGHTER_WEAPONS],
+            seat_targets: Default::default(),
             pending_input: SpacePilotInput::default(),
             contacts: 0,
             contact_normal: [0.0; 3],
@@ -2513,6 +2550,32 @@ impl SpaceFighter {
         let [x, y, z, radius] = profile.sphere;
         let off = rotate_vec(self.quaternion, [x, y, z]);
         (std::array::from_fn(|k| self.position[k] + off[k]), radius)
+    }
+
+    /// Where a missile that homes on this craft steers: its centre, or, for as
+    /// long as it rolls, a point on the side it slides away from, or, while it
+    /// flips, a point below the way it held itself before the flip.
+    pub fn homing_point(&self) -> [f64; 3] {
+        let slide = match self.trick {
+            SpaceTrick::BarrelRight => ROLL_DODGE_M,
+            SpaceTrick::BarrelLeft => -ROLL_DODGE_M,
+            _ => 0.0,
+        };
+        if slide != 0.0 {
+            return std::array::from_fn(|i| self.position[i] - self.trick_axis_right[i] * slide);
+        }
+        let flips = match self.trick {
+            SpaceTrick::Loop => true,
+            SpaceTrick::Immelmann => self.trick_progress < PI,
+            _ => false,
+        };
+        if !flips {
+            return self.position;
+        }
+        let mut before = to_q(self.quaternion);
+        before.multiply(&quat_from_axis_angle([1.0, 0.0, 0.0], self.trick_progress));
+        let up = rotate_vec(from_q(&before), [0.0, 1.0, 0.0]);
+        std::array::from_fn(|i| self.position[i] - up[i] * FLIP_DODGE_M)
     }
 
     pub fn forward(&self) -> [f64; 3] {
@@ -2560,11 +2623,6 @@ impl SpaceFighter {
 
     pub fn occupied(&self) -> bool {
         self.pilot.is_some() || self.gunners.iter().any(Option::is_some)
-    }
-
-    /// True while performing an evasive barrel roll (breaks incoming missile locks).
-    pub fn evading_missiles(&self) -> bool {
-        matches!(self.trick, SpaceTrick::BarrelLeft | SpaceTrick::BarrelRight)
     }
 
     pub fn recompute_matrix(&mut self) {
@@ -3511,7 +3569,9 @@ impl SpaceFighter {
             m.small(lock.weapon_index); m.small(lock.kind as u8);
             m.count(lock.target_index); m.le(lock.target_generation.to_le_bytes());
             m.bits(lock.progress); m.small(lock.locked); m.bits(lock.lost_los_time);
+            m.small(lock.spent);
         }
+        for target in &self.seat_targets { target.digest(&mut m); }
         for w in &self.weapons {
             m.bits(w.clock.cooldown);
             m.small(w.clock.salvos);
@@ -4226,11 +4286,11 @@ mod tests {
         assert!(fighter.airspeed > profile.max_speed + 20.0);
         assert!(fighter.energy < profile.energy_bar - 20.0);
 
-        // Execute barrel roll trick and verify missile-evade flag + energy spend.
+        // A barrel roll spends energy.
         let energy_before = fighter.energy;
         fighter.pending_input = SpacePilotInput { throttle: 0.0, trick_roll: 1, ..Default::default() };
         fighter.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
-        assert!(fighter.evading_missiles());
+        assert_eq!(fighter.trick, SpaceTrick::BarrelRight);
         assert!(fighter.energy < energy_before - 10.0);
 
         // Finish barrel roll.
@@ -5166,6 +5226,29 @@ mod tests {
             for (round, want) in rounds.slots.iter().zip(expected) {
                 assert!(round.position.iter().zip(want).all(|(a,b)| (a-b).abs() < 1e-8), "{:?} != {want:?}", round.position);
             }
+        }
+    }
+
+    #[test]
+    fn missiles_steer_below_a_craft_while_it_flips_and_beside_it_while_it_rolls() {
+        let pad = SpaceVehiclePad {
+            name: "pad".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0; 3], yaw: 0.0,
+            matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 15.0,
+            expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 5.0, floor_y: 0.0,
+        };
+        let mut f = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &synthetic_fighter_profile(), 0.0, None, None);
+        f.position = [5.0, 100.0, 0.0];
+        f.trick_axis_right = [1.0, 0.0, 0.0];
+        // A roll to the right slides right: the missile steers to the left.
+        for (trick, progress, side, down) in [
+            (SpaceTrick::None, 0.0, 0.0, 0.0), (SpaceTrick::BarrelLeft, 2.0, 17.0, 0.0), (SpaceTrick::BarrelRight, 6.0, -17.0, 0.0),
+            (SpaceTrick::Loop, 2.0, 0.0, 10.0), (SpaceTrick::Immelmann, 1.0, 0.0, 10.0), (SpaceTrick::Immelmann, 4.0, 0.0, 0.0),
+        ] {
+            f.trick = trick;
+            f.trick_progress = progress;
+            f.quaternion = if down > 0.0 { from_q(&quat_from_axis_angle([1.0, 0.0, 0.0], -progress)) } else { [0.0, 0.0, 0.0, 1.0] };
+            let at = f.homing_point();
+            assert!((at[0] - 5.0 - side).abs() < 1e-9 && (at[1] - 100.0 + down).abs() < 1e-9 && at[2].abs() < 1e-9, "{trick:?} {at:?}");
         }
     }
 

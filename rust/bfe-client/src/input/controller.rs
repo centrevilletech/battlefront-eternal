@@ -521,6 +521,10 @@ impl Controller {
                     if tap {
                         flight.actions |= 1 << action as u8;
                     }
+                    if action == FlightAction::TargetLock && pilot {
+                        extra.target_lock |= tap;
+                        extra.target_lock_held |= down || tap;
+                    }
                     if action == FlightAction::Takeoff && down {
                         cmd.held |= 1 << Held::Space as u8;
                     }
@@ -552,6 +556,7 @@ impl Controller {
                 }
                 Binding::Lock => {
                     extra.target_lock |= tap;
+                    extra.target_lock_held |= down || tap;
                     None
                 }
                 Binding::Squad => {

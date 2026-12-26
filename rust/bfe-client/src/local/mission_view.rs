@@ -167,18 +167,13 @@ pub(crate) struct Slot {
 pub(crate) struct LockedPose {
     pub center: [f64; 3],
     pub radius: f64,
-    pub health: f32,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Locked {
     pub life: LifeId,
-    pub team: u8,
-    pub participant: Option<Participant>,
-    pub class: Option<u16>,
     pub before: LockedPose,
     pub now: LockedPose,
-    pub max_health: f32,
 }
 
 pub(crate) fn next_lock_before(
@@ -731,21 +726,9 @@ impl History {
             let now = LockedPose {
                 center: t.center,
                 radius: t.radius,
-                health: t.health as f32,
             };
             let before = next_lock_before(&mut self.previous_lock, t.life, tick as u32, now);
-            let participant = world
-                .screen_character(t.life)
-                .and_then(|slot| out.roster.get(slot).copied().flatten());
-            Locked {
-                life: t.life,
-                team: t.team,
-                participant,
-                class: t.class,
-                before,
-                now,
-                max_health: t.max_health as f32,
-            }
+            Locked { life: t.life, before, now }
         });
         if out.locked.is_none() {
             self.previous_lock = None;
@@ -919,23 +902,19 @@ mod tests {
         let p0 = LockedPose {
             center: [1.0, 1.0, 8.0],
             radius: 1.4,
-            health: 100.0,
         };
         let p1 = LockedPose {
             center: [2.0, 1.0, 9.0],
             radius: 1.4,
-            health: 90.0,
         };
         let p2 = LockedPose {
             center: [5.0, 1.0, 12.0],
             radius: 1.4,
-            health: 80.0,
         };
         let b0 = next_lock_before(&mut previous, first_life, 10, p0);
         assert_eq!(b0.center, p0.center);
         let b1 = next_lock_before(&mut previous, first_life, 11, p1);
         assert_eq!(b1.center, p0.center);
-        assert_eq!(b1.health, 100.0);
         // Non-consecutive tick resets interpolation.
         let b2 = next_lock_before(&mut previous, first_life, 13, p2);
         assert_eq!(b2.center, p2.center);
@@ -947,7 +926,6 @@ mod tests {
         assert_eq!(b_max.center, p0.center);
         let b_wrap = next_lock_before(&mut previous, first_life, 0, p1);
         assert_eq!(b_wrap.center, p0.center);
-        assert_eq!(b_wrap.health, 100.0);
         // Non-consecutive jump across the u32 wrap resets interpolation.
         let _ = next_lock_before(&mut previous, first_life, u32::MAX, p0);
         let b_skip = next_lock_before(&mut previous, first_life, 1, p2);

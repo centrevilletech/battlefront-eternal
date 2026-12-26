@@ -424,6 +424,13 @@ fn current(c: &mut Combat, defs: &CombatDefs, channel: usize) -> Option<usize> {
     arsenal(c).current(&defs.weapons, channel)
 }
 
+/// The weapon selected in a channel, for a reader that changes nothing.
+pub(crate) fn in_hand(c: &Combat, defs: &CombatDefs, channel: usize) -> Option<usize> {
+    let selected = c.selected[channel];
+    if !(selected >= 0.0) { return None; }
+    (0..c.weapons.len()).filter(|&i| c.weapons[i].in_channel(&defs.weapons, channel as f64)).nth(selected as usize)
+}
+
 /// The class of the weapon at `i`.
 // PlayerCombat reads the selected weapon's prepared class handle.
 // Charge levels can change independently of the base class.
@@ -891,7 +898,8 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             continue;
         }
         // The cone runs from the gun through the point under the reticle.
-        match world.lock_pick(i as u32, &c.weapons[i], &v(c.origin), &v(c.shot_dir)) {
+        let held = if channel == 0 { input.primary.held } else { input.secondary.held };
+        match world.lock_pick(i as u32, &c.weapons[i], &v(c.origin), &v(c.shot_dir), held) {
             LockPick::Nothing => c.weapons[i].clear_lock(),
             LockPick::None => c.weapons[i].update_lock(class, dt, None),
             LockPick::Unit { id, generation, alive } => {
@@ -2055,7 +2063,7 @@ mod tests {
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
             fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
@@ -2247,7 +2255,7 @@ mod tests {
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
             fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
@@ -2395,7 +2403,7 @@ mod tests {
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
             fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
@@ -2469,7 +2477,7 @@ mod tests {
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {
                 self.fired += 1;
             }
@@ -2712,7 +2720,7 @@ mod tests {
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
             fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { self.0 }
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
@@ -3000,7 +3008,7 @@ mod rearm_tests {
         fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &crate::gen::Weapon, _: Option<crate::gen::RepairTarget>, _: bool, _: f64) -> Option<crate::gen::RepairTarget> { None }
         fn lock_key(&mut self, _: Option<crate::gen::RepairTarget>) -> crate::store::StrId { crate::store::StrId(0) }
         fn repair(&mut self, _: u32, _: Option<crate::gen::RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
-        fn lock_pick(&mut self, _: u32, _: &crate::gen::Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+        fn lock_pick(&mut self, _: u32, _: &crate::gen::Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
         fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
         fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
         fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}

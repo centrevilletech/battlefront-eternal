@@ -8,7 +8,7 @@ use crate::local::{
     flight_view::OwnSpaceOverride,
     space::{
         instruments::{
-            Cockpit, CockpitInput, CockpitLockInput, CockpitTargetFacts, CockpitWeaponInput,
+            Cockpit, CockpitInput, CockpitLockInput, CockpitTargetFacts, CockpitWeaponInput, GunInput,
             ContactName, Names,
         },
         Aim, Chair, Counts, Destruction, Frame, History, Hull, Moving, Pose,
@@ -449,6 +449,12 @@ impl OnlineSpace {
         (unit_slot as usize) < self.seated.len() && self.seated[unit_slot as usize]
     }
 
+    /// The radius of the sphere round the model of the craft class with this name hash.
+    pub(crate) fn craft_radius(&self, class: u32) -> Option<f64> {
+        let at = self.meta.profile_hashes.iter().position(|hash| *hash == class)?;
+        self.meta.data.profiles.get(at).map(|profile| profile.sphere[3]).filter(|radius| *radius > 0.)
+    }
+
     /// Each live craft as the latest record has it: its slot, profile, whether it rests landed, place and rotation.
     pub(crate) fn live_craft(&self) -> impl Iterator<Item = (usize, usize, bool, [f64; 3], [f64; 4])> + '_ {
         self.fighters.iter().enumerate().filter_map(|(slot, craft)| {
@@ -836,7 +842,7 @@ impl OnlineSpace {
                     .turrets_by_building
                     .get(&usize::from(c.turret_building))
                     .map(|t| t.chair);
-                (None, chair, None, None, None)
+                (None, chair, self.gun_from_own(c, own_team, mission), None, None)
             }
             None => (None, None, None, None, None),
         }
@@ -907,61 +913,96 @@ impl OnlineSpace {
                 weapons: &weapon_inputs[..wcount],
                 lock,
             },
-            |kind, idx| match kind {
-                SpaceLockTargetKind::Fighter => {
-                    let f = self.fighters.get(idx).and_then(Option::as_ref)?;
-                    if f.health <= 0.0 || (f.generation & 0xffff) != (lock_gen & 0xffff) {
-                        return None;
-                    }
-                    let p = self.meta.data.profiles.get(f.profile)?;
-                    Some(CockpitTargetFacts {
-                        id: idx as u32,
-                        life: f.generation,
-                        team: f.team,
-                        name: ContactName::Craft(f.profile),
-                        hp: f.health as f32,
-                        max_hp: f.max_health as f32,
-                        position: f.pose.position,
-                        radius: (p.bounds_max[0] - p.bounds_min[0]).abs() * 0.5,
-                    })
+            |kind, idx| self.target_facts(kind, idx, lock_gen, mission),
+        )
+    }
+
+    /// What a held target is now, from the last word on that craft or object.
+    fn target_facts(&self, kind: SpaceLockTargetKind, idx: usize, lock_gen: u32, mission: Option<&Mission>) -> Option<CockpitTargetFacts> {
+        match kind {
+            SpaceLockTargetKind::Fighter => {
+                let f = self.fighters.get(idx).and_then(Option::as_ref)?;
+                if f.health <= 0.0 || (f.generation & 0xffff) != (lock_gen & 0xffff) {
+                    return None;
                 }
-                SpaceLockTargetKind::Object => {
-                    let slot = *self.meta.building_by_index.get(&idx)?;
-                    let b = &self.meta.data.buildings[slot];
-                    if let Some(sys) = mission.and_then(|m| m.system_for_building(idx)) {
-                        if !sys.state.alive {
-                            return None;
-                        }
-                        let [hp, max_hp] = sys.state.health?;
-                        return Some(CockpitTargetFacts {
-                            id: idx as u32,
-                            life: lock_gen,
-                            team: sys.state.team,
-                            name: ContactName::Building(slot),
-                            hp,
-                            max_hp,
-                            position: b.center,
-                            radius: b.radius,
-                        });
-                    }
-                    let state = self.building_states.get(slot).and_then(|s| *s)?;
-                    if !state.alive {
+                let p = self.meta.data.profiles.get(f.profile)?;
+                Some(CockpitTargetFacts {
+                    id: idx as u32,
+                    life: f.generation,
+                    team: f.team,
+                    name: ContactName::Craft(f.profile),
+                    hp: f.health as f32,
+                    max_hp: f.max_health as f32,
+                    position: f.pose.position,
+                    radius: (p.bounds_max[0] - p.bounds_min[0]).abs() * 0.5,
+                })
+            }
+            SpaceLockTargetKind::Object => {
+                let slot = *self.meta.building_by_index.get(&idx)?;
+                let b = &self.meta.data.buildings[slot];
+                if let Some(sys) = mission.and_then(|m| m.system_for_building(idx)) {
+                    if !sys.state.alive {
                         return None;
                     }
-                    Some(CockpitTargetFacts {
+                    let [hp, max_hp] = sys.state.health?;
+                    return Some(CockpitTargetFacts {
                         id: idx as u32,
                         life: lock_gen,
-                        team: state.team,
+                        team: sys.state.team,
                         name: ContactName::Building(slot),
-                        hp: state.health,
-                        max_hp: state.max_health,
+                        hp,
+                        max_hp,
                         position: b.center,
                         radius: b.radius,
-                    })
+                    });
                 }
-                SpaceLockTargetKind::None => None,
+                let state = self.building_states.get(slot).and_then(|s| *s)?;
+                if !state.alive {
+                    return None;
+                }
+                Some(CockpitTargetFacts {
+                    id: idx as u32,
+                    life: lock_gen,
+                    team: state.team,
+                    name: ContactName::Building(slot),
+                    hp: state.health,
+                    max_hp: state.max_health,
+                    position: b.center,
+                    radius: b.radius,
+                })
+            }
+            SpaceLockTargetKind::None => None,
+        }
+    }
+
+    /// The gun an own chair works, as `Cockpit::read` gives a local one.
+    fn gun_from_own(&self, own: &OwnChairState, own_team: u8, mission: Option<&Mission>) -> Option<Cockpit> {
+        let building = usize::from(own.turret_building);
+        let slot = *self.meta.building_by_index.get(&building)?;
+        let gun = self.target_facts(SpaceLockTargetKind::Object, building, 0, mission);
+        let target = own.target.as_ref().and_then(|t| {
+            let kind = match t.kind {
+                1 => SpaceLockTargetKind::Fighter,
+                2 => SpaceLockTargetKind::Object,
+                _ => return None,
+            };
+            self.target_facts(kind, usize::from(t.target_idx), t.target_gen, mission)
+        });
+        Some(Cockpit::gun(
+            GunInput {
+                slot,
+                building,
+                generation: 0,
+                team: own_team,
+                hull: gun.map_or(0., |g| g.hp),
+                hull_max: gun.map_or(0., |g| g.max_hp),
+                weapon: &self.meta.data.buildings[slot].turret.as_ref()?.weapon,
+                heat: f64::from(own.heat),
+                overheated: own.overheated,
+                cooldown: f64::from(own.cooldown),
             },
-        )
+            target,
+        ))
     }
 
     /// Immediately updates the latest published frame's own mount/chair/cockpit when a `0x91`
@@ -2376,6 +2417,7 @@ mod tests {
                     heat: 0.0,
                     overheated: false,
                     shots_fired: 0,
+                    target: None,
                 },
             ));
             if queue.len() > 12 {
@@ -2659,11 +2701,13 @@ mod tests {
             progress: 1.0,
             locked: false,
             lost_los_time: 0.0,
+            ..Default::default()
         };
         let mut own_buf = Vec::new();
         write_own_pilot(&f, profile, 0, Some(1), [0.; 2], false, [0.; 2], false, &bfe_sim::space::local::DoubleTapDetector::default(), &mut own_buf).unwrap();
         online.receive_own(&own_buf, 1, 10).unwrap();
         online.publish_snapshot(10, 1, Some(&mission), &mut history);
+        assert_eq!(history.latest().unwrap().cockpit.unwrap().target.unwrap().launcher, None, "no launcher in this seat");
         let target = history.latest().unwrap().cockpit.unwrap().target.expect("ship-object target");
         assert_eq!(target.team, 2);
         assert_eq!((target.hp, target.max_hp), (450.0, 1200.0));
@@ -2714,6 +2758,7 @@ mod tests {
             progress: 2.0,
             locked: true,
             lost_los_time: 0.0,
+            ..Default::default()
         };
         own_buf.clear();
         write_own_pilot(&f, profile, 0, Some(1), [0.; 2], false, [0.; 2], false, &bfe_sim::space::local::DoubleTapDetector::default(), &mut own_buf).unwrap();

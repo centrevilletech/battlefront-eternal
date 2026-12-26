@@ -522,46 +522,28 @@ mod robustness_tests {
     use super::*;
 
     #[test]
-    fn pilot_rockets_acquire_only_their_allowed_targets_without_a_keypress() {
+    fn a_craft_shares_one_lock_in_2005_and_none_in_2004() {
         let mut collision = Collision::new(0, None);
         let mut state = State::default();
         let map = MapRules::from_json(&bfe_content::json::parse("{}").unwrap(), -100.0);
         let environment = Environment::default();
-        let enemy = Member { id: 2., generation: Some(7.), team: Some(2.), alive: true,
-            unit: true, point: Vector3::new(0., 0., 110.), ..Default::default() };
-        let targets = [
-            Member { id: 1., team: Some(1.), ..enemy },
-            enemy,
-            Member { id: 3., unit: false, body: Some(9), point: Vector3::new(3., 0., 130.), ..enemy },
-        ];
+        let targets = [Member { id: 2., generation: Some(7.), team: Some(2.), alive: true,
+            unit: true, point: Vector3::new(0., 0., 110.), ..Default::default() }];
         let mut world = World { collision: &mut collision, state: &mut state, map: &map,
             environment: &environment, tunings: Tunings::default(), members: &targets,
             teams: &[Some(1.), Some(2.)], relations: &[1., -1., -1., 1.], body: u32::MAX };
-        for (weapon, expected) in [
-            (r#"{"base":"weapon","LockOnRange":250,"ordnance":{"base":"missile"}}"#, 2.),
-            (r#"{"base":"launcher","LockOnRange":150,"TargetPerson":0,"TargetDroid":0,"TargetAnimal":0,
-                  "LockOnAngle":6,"LockOffAngle":10,"LockTime":1,"ordnance":{"base":"missile"}}"#, 3.),
-            (r#"{"base":"cannon","LockOnRange":80,"ordnance":{"base":"bolt"}}"#, -1.),
-        ] {
-            let json = format!(r#"{{"seats":[{{"weapons":[{{"def":{weapon}}}]}}]}}"#);
-            let def = bfe_content::json::parse(&json).unwrap();
+        let def = bfe_content::json::parse(r#"{"seats":[{"weapons":[{"def":{"base":"launcher",
+            "LockOnRange":150,"LockOnAngle":6,"LockTime":1,"ordnance":{"base":"missile"}}}]}]}"#).unwrap();
+        for (family, target) in [(bfe_family::GameFamily::Swbf1, -1.), (bfe_family::GameFamily::Swbf2, 2.)] {
             let mut h = Hull { driver: true, flying: true, alive: true, ..Hull::default() };
-            h.flight.config = crate::flight::Config::of(&def);
+            h.flight.config = crate::flight::Config::for_family(&def, family);
             h.flight.team = Some(1.);
             h.flight.state = Some(crate::flight::FlightState::Flying);
             h.flight.lock_id = -1.;
-            for _ in 0..59 { h.update_flight_target(&mut world, STEP, false); }
-            assert_eq!(h.flyer_shot_target().unwrap().target_id, -1.);
-            h.update_flight_target(&mut world, STEP, false);
-            assert_eq!(h.flyer_shot_target().unwrap().target_id, expected);
-            if expected >= 0. {
-                assert_eq!(h.flyer_shot_target().unwrap().target_generation, 7.);
-                h.update_flight_target(&mut world, STEP, true);
-                assert_eq!(h.flight.lock_id, -1.);
-                h.position.z = -300.;
-                h.update_flight_target(&mut world, STEP, false);
-                assert_eq!(h.flight.lock_id, -1.);
-            }
+            for tick in 0..90 { h.update_flight_target(&mut world, STEP, tick == 0); }
+            assert_eq!(h.flyer_shot_target().unwrap().target_id, target);
+            // The prediction must not lay an empty craft lock over the weapons' own.
+            assert_eq!(h.flight.lock.is_some(), target >= 0.);
         }
     }
 

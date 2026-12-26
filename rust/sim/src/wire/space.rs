@@ -19,7 +19,7 @@ use super::mission::Offer;
 use super::revisions::{body_schema, field_schema, FIGHTER, FRIGATES, ORDNANCE, SPACE_PROPS};
 use super::PositionBounds;
 use crate::space::flight::{
-    SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLandingPermission, SpaceLockState,
+    SpaceLockTargetKind, SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLandingPermission, SpaceLockState,
     SpaceOrdnanceKind, SpacePilotInput, SpaceTrick,
 };
 use crate::space::local::{CarriedTaps, DoubleTapDetector, PilotControls};
@@ -366,6 +366,7 @@ pub fn quantize_pilot_controls(c: PilotControls) -> PilotControls {
             trick_flip,
             ..Default::default()
         },
+        used: c.used,
     }
 }
 
@@ -473,6 +474,7 @@ pub fn read_pilot_entries_into(
                     trick_flip,
                     ..Default::default()
                 },
+                used: false,
             },
         };
     }
@@ -832,6 +834,8 @@ pub struct OwnChairState {
     pub heat: f32,
     pub overheated: bool,
     pub shots_fired: u16,
+    /// The target its operator holds.
+    pub target: Option<OwnLockState>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -987,6 +991,26 @@ fn read_taps(r: &mut Reader<'_>) -> Result<DoubleTapDetector, &'static str> {
     Ok(DoubleTapDetector::resumed(carried))
 }
 
+fn read_own_lock(r: &mut Reader<'_>) -> Result<Option<OwnLockState>, &'static str> {
+    let kind = r.u8()?;
+    if kind > 2 {
+        return Err(INVALID);
+    }
+    if kind == 0 {
+        return Ok(None);
+    }
+    let weapon_idx = r.u8()?;
+    let target_idx = r.u16()?;
+    let target_gen = r.u32()?;
+    let progress = r.f32()?;
+    let locked = r.u8()?;
+    let lost_los = r.f32()?;
+    if weapon_idx >= 5 || locked > 1 || progress < 0.0 || lost_los < 0.0 {
+        return Err(INVALID);
+    }
+    Ok(Some(OwnLockState { kind, weapon_idx, target_idx, target_gen, progress, locked: locked == 1, lost_los }))
+}
+
 fn write_own_lock(lock: &SpaceLockState, out: &mut Vec<u8>) -> Result<(), &'static str> {
     let kind = lock.kind as u8;
     out.push(kind);
@@ -1044,7 +1068,23 @@ pub fn write_own_chair(chair: &OwnChairState, out: &mut Vec<u8>) -> Result<(), &
     out.extend(chair.heat.to_le_bytes());
     out.push(u8::from(chair.overheated));
     out.extend(chair.shots_fired.to_le_bytes());
-    Ok(())
+    // Only an operator with a target sends one: the record of a client without
+    // the lock key in its chairs stays as it was.
+    let Some(t) = &chair.target else { return Ok(()) };
+    write_own_lock(&SpaceLockState {
+        kind: match t.kind {
+            1 => SpaceLockTargetKind::Fighter,
+            2 => SpaceLockTargetKind::Object,
+            _ => return Err(INVALID),
+        },
+        weapon_index: t.weapon_idx,
+        target_index: usize::from(t.target_idx),
+        target_generation: t.target_gen.into(),
+        progress: f64::from(t.progress),
+        locked: t.locked,
+        lost_los_time: f64::from(t.lost_los),
+        ..Default::default()
+    }, out)
 }
 
 /// Restores a [`SpaceFighter`] from an authoritative `0x91` [`OwnPilotState`]
@@ -1219,32 +1259,7 @@ pub fn read_own_body(body: &[u8]) -> Result<OwnSpaceBody, &'static str> {
                     shots_fired,
                 };
             }
-            let lock_kind = r.u8()?;
-            if lock_kind > 2 {
-                return Err(INVALID);
-            }
-            let lock = if lock_kind != 0 {
-                let weapon_idx = r.u8()?;
-                let target_idx = r.u16()?;
-                let target_gen = r.u32()?;
-                let progress = r.f32()?;
-                let locked = r.u8()?;
-                let lost_los = r.f32()?;
-                if weapon_idx >= 5 || locked > 1 {
-                    return Err(INVALID);
-                }
-                Some(OwnLockState {
-                    kind: lock_kind,
-                    weapon_idx,
-                    target_idx,
-                    target_gen,
-                    progress,
-                    locked: locked == 1,
-                    lost_los,
-                })
-            } else {
-                None
-            };
+            let lock = read_own_lock(&mut r)?;
             r.end()?;
             Ok(OwnSpaceBody::Pilot(OwnPilotState {
                 is_gunner: mode == 1,
@@ -1308,6 +1323,7 @@ pub fn read_own_body(body: &[u8]) -> Result<OwnSpaceBody, &'static str> {
             if overheated > 1 {
                 return Err(INVALID);
             }
+            let target = if r.0.is_empty() { None } else { Some(read_own_lock(&mut r)?.ok_or(INVALID)?) };
             r.end()?;
             Ok(OwnSpaceBody::Chair(OwnChairState {
                 chair_building,
@@ -1320,6 +1336,7 @@ pub fn read_own_body(body: &[u8]) -> Result<OwnSpaceBody, &'static str> {
                 heat,
                 overheated: overheated == 1,
                 shots_fired,
+                target,
             }))
         }
         _ => Err(INVALID),
@@ -2226,6 +2243,12 @@ pub(crate) fn write_own_space_body(
                 heat: gun.heat as f32,
                 overheated: gun.overheated,
                 shots_fired: gun.shots_fired as u16,
+                target: space.chair_target(receipt.chair).filter(|t| t.kind != SpaceLockTargetKind::None).map(|t| OwnLockState {
+                    kind: t.kind as u8,
+                    target_idx: t.target_index.min(usize::from(u16::MAX)) as u16,
+                    target_gen: t.target_generation as u32,
+                    ..Default::default()
+                }),
             };
             out.clear();
             write_own_chair(&chair, out)?;
@@ -2238,7 +2261,6 @@ pub(crate) fn write_own_space_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::space::flight::SpaceLockTargetKind;
     use crate::space::flight::SpaceVehiclePad;
 
     #[test]
@@ -2279,6 +2301,7 @@ mod tests {
                 trick_flip: 2,
                 ..Default::default()
             },
+            used: false,
         };
         let mut bytes = Vec::new();
         write_pilot_entries(&[PilotEntry { sequence: 42, controls: c }], &mut bytes).unwrap();
@@ -2439,16 +2462,21 @@ mod tests {
             heat: 0.3,
             overheated: false,
             shots_fired: 7,
+            target: Some(OwnLockState { kind: 1, target_idx: 9, target_gen: 3, ..Default::default() }),
         };
         let mut raw = Vec::new();
         write_own_chair(&chair, &mut raw).unwrap();
         let (rev, body) = super::super::revisions::split_revision(&raw).unwrap();
         assert_eq!(rev, REVISION);
         assert_eq!(read_own_body(body).unwrap(), OwnSpaceBody::Chair(chair));
+        let mut without = Vec::new();
+        write_own_chair(&OwnChairState { target: None, ..chair }, &mut without).unwrap();
+        assert_eq!(without[..], raw[..without.len()]);
+        assert_eq!(read_own_body(&without[2..]).unwrap(), OwnSpaceBody::Chair(OwnChairState { target: None, ..chair }));
 
         // Corrupt overheated flag to 2 -> rejected
-        let mut bad = raw.clone();
-        bad[raw.len() - 3] = 2;
+        let mut bad = without.clone();
+        bad[without.len() - 3] = 2;
         assert!(read_own_body(&bad[2..]).is_err());
 
         // Pilot with trick + lock + 2 weapons
@@ -2490,6 +2518,7 @@ mod tests {
             progress: 0.8,
             locked: false,
             lost_los_time: 0.0,
+            ..Default::default()
         };
         fighter.lock = fighter.weapon_locks[1];
         let mut pbuf = Vec::new();
@@ -2520,6 +2549,13 @@ mod tests {
         let mut bad_lock = body.to_vec();
         bad_lock[lock_kind_offset] = 3;
         assert!(read_own_body(&bad_lock).is_err());
+
+        // Reject a negative lock progress or time out of sight.
+        for (offset, name) in [(8, "progress"), (13, "time out of sight")] {
+            let mut bad_time = body.to_vec();
+            bad_time[lock_kind_offset + offset..][..4].copy_from_slice(&(-1.0f32).to_le_bytes());
+            assert!(read_own_body(&bad_time).is_err(), "{name}");
+        }
 
         // Reject non-unit quaternion
         let mut badq = body.to_vec();

@@ -12,7 +12,7 @@ pub const SPRINT_CODE: &str = "ShiftLeft";
 /// What a 2005 soldier holds that no released command carries, each with the
 /// wire code that stands for it on foot, whatever key the player bound.
 /// The roll's level uses the game's second roll key.
-pub const SOLDIER_CODES: [&str; 4] = ["KeyC", "KeyR", "KeyB", "Numpad1"];
+pub const SOLDIER_CODES: [&str; 5] = ["KeyC", "KeyR", "KeyB", "Numpad1", "KeyQ"];
 
 /// What a 2005 soldier holds or taps beyond his command, for the authority's
 /// combat; nothing here predicts it.
@@ -24,8 +24,10 @@ pub struct SoldierInput {
     pub reload: bool,
     /// His setting: block lasts as long as its control is held.
     pub hold_to_block: bool,
-    /// The power lock key went down since the last command.
+    /// The target lock key went down since the last command.
     pub lock_pressed: bool,
+    /// The target lock key is down: held, it lets the marked target go.
+    pub lock_held: bool,
     /// The roll button is down (or was tapped since the last command): the
     /// game reads this level on every tick a soldier could roll.
     pub roll: bool,
@@ -33,8 +35,8 @@ pub struct SoldierInput {
 
 impl SoldierInput {
     /// The levels, in the order of [`SOLDIER_CODES`].
-    pub fn held(self) -> [bool; 4] {
-        [self.crouch, self.reload, self.hold_to_block, self.roll]
+    pub fn held(self) -> [bool; 5] {
+        [self.crouch, self.reload, self.hold_to_block, self.roll, self.lock_held]
     }
 }
 
@@ -137,7 +139,7 @@ mod tests {
             assert!(inputs.codes().contains(code) && !others.contains(code) && !SOLDIER_CODES[..at].contains(code), "{code}");
         }
         let held = SoldierInput { crouch: true, hold_to_block: true, ..Default::default() }.held();
-        assert_eq!(held, [true, false, true, false]);
+        assert_eq!(held, [true, false, true, false, false]);
         assert_eq!(inputs.action_bits(true), 0xffff);
         assert_eq!(inputs.action_bits(false), 0x7fff);
     }

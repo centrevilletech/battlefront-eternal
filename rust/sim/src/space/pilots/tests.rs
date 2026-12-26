@@ -1178,6 +1178,7 @@ fn chair_scene(weapon: SpaceWeaponSpec) -> (Box<World>, usize) {
         occupant: None,
         seat: None,
         feet: None,
+        ..Default::default()
     };
     // The gun at the origin, its chair 40 m away; an enemy craft north behind a wall.
     let craft = [(0, 2, [0.0, 0.0, 120.0])];
@@ -2744,6 +2745,7 @@ fn a_free_bot_routes_up_a_ramp_to_a_barrier_ringed_chair_within_notify_radius_wi
         occupant: None,
         seat: None,
         feet: None,
+        ..Default::default()
     };
 
     add_synthetic_building(&mut w, 0, 1.0, 300.0, [0.0, 50.0, 0.0], [None; 3], false);

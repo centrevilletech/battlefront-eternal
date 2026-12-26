@@ -254,7 +254,10 @@
       "onAngle": "f64",
       "offAngle": "f64",
       "relationMask": "u32",
-      "categoryMask": "u32"
+      "categoryMask": "u32",
+      "markRange": "f64",
+      "markKeepRange": "f64",
+      "searchRange": "f64"
     },
     "F3WeaponService": {
       "ordnance": "def:ordnance|null",

@@ -206,6 +206,19 @@ impl Cameras {
     pub fn killer(&self) -> Option<(u32, u32)> {
         self.killer.map(|(id, generation, _)| (id, generation))
     }
+    /// Whether something solid stands between the camera and a target of this radius. The
+    /// player's own craft and the target itself do not count.
+    pub(crate) fn covered(&self, view: &crate::scene::View, target: [f64; 3], radius: f64) -> bool {
+        let eye: [f64; 3] = std::array::from_fn(|i| view.values[32 + i]);
+        let d: [f64; 3] = std::array::from_fn(|i| target[i] - eye[i]);
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let far = length - radius.max(1.);
+        if !far.is_finite() || far <= 0. {
+            return false;
+        }
+        let ray = bfe_sim::collision::Ray { ox: eye[0], oy: eye[1], oz: eye[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
+        self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::ORDNANCE).is_some()
+    }
     /// The headset owns its field of view. Carry over only the current
     /// optical magnification, without the desktop aspect or camera preset.
     pub(crate) fn sight_zoom(&self) -> f64 {

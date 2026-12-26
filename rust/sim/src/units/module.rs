@@ -57,6 +57,12 @@ pub(crate) fn droideka_energy_in(units: &super::owner::Units, slot: u32) -> Opti
     Some((dk.swbf2_state.energy, bar))
 }
 
+/// A 2005 droideka player's lock control since the last tick.
+pub(super) fn take_droideka_lock_control_in(units: &mut super::owner::Units, slot: u32) -> (bool, bool) {
+    units.phase.as_mut().and_then(|p| p.droidekas.get_mut(slot as usize)).and_then(Option::as_mut)
+        .map_or((false, false), |dk| (std::mem::take(&mut dk.lock_control.0), dk.lock_control.1))
+}
+
 /// Sets a 2005 droideka's energy to `share` of its capacity, and stops any ball sprint.
 pub(crate) fn set_droideka_energy_in(units: &mut super::owner::Units, slot: u32, share: f64) -> bool {
     let Some(dk) = units.phase.as_mut().and_then(|p| p.droidekas.get_mut(slot as usize)).and_then(Option::as_mut) else {
@@ -432,6 +438,9 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                             if shadow.swbf2_life == unit.generation {
                                 shadow.swbf2.take_into(&mut controls);
                             }
+                        }
+                        if let Some(dk) = self.droideka.as_mut() {
+                            dk.lock_control = (dk.lock_control.0 | controls.lock_pressed, controls.lock_held);
                         }
                         controls.sprint
                     } else {

@@ -242,8 +242,8 @@ const ONLINE_MAX_LEAD: f64 = 24.;
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
 // (SOLDIER_CODES) follow.
-const KEYS: [&str; 15] = ["KeyW", "KeyS", "KeyD", "KeyA", "NumpadMultiply", "NumpadDivide", "Mouse0", "Mouse2", "Space",
-    "ShiftLeft", "KeyZ", "KeyC", "KeyR", "KeyB", "Numpad1"];
+const KEYS: [&str; 16] = ["KeyW", "KeyS", "KeyD", "KeyA", "NumpadMultiply", "NumpadDivide", "Mouse0", "Mouse2", "Space",
+    "ShiftLeft", "KeyZ", "KeyC", "KeyR", "KeyB", "Numpad1", "KeyQ"];
 const FLIGHT_KEYS: [(ClientFlightHeld, u32); 2] = [(ClientFlightHeld::Boost, 9), (ClientFlightHeld::RollLock, 10)];
 // ClientCommand.actions bit order (ClientAction).
 const ACTIONS: [&str; 16] = crate::generated_input::ClientAction::NAMES;
@@ -898,6 +898,7 @@ impl Sender {
         self.invert = c.invert.unwrap_or(false);
         self.first_person = c.first_person.unwrap_or(false);
         self.sequence = self.sequence.wrapping_add(1).max(1);
+        let seat_held = crate::local::space::SeatHeld { eject: self.use_held, lock: self.soldier.lock_held };
         let flying = receiver.uses_flight_controls();
         let mut held = c.held & 0x1ff;
         if flying {
@@ -905,6 +906,10 @@ impl Sender {
                 if flight.held & (1 << flag as u8) != 0 {
                     held |= 1 << bit;
                 }
+            }
+            // The lock control's level marks targets from every seat.
+            if self.soldier.lock_held {
+                held |= 1 << foot_bit("KeyQ");
             }
         } else {
             // A 2005 soldier's sprint and block holds.
@@ -946,7 +951,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
-        self.history.push_with_use(c, look, flight, self.use_held, tick, receiver.own.generation, self.sequence as f64);
+        self.history.push_with_seat(c, look, flight, seat_held, tick, receiver.own.generation, self.sequence as f64);
         let mut x = [0.; 512];
         let mut at = 0;
         for n in [receiver.epoch, receiver.own.generation, self.sequence as f64, tick] {
@@ -1006,7 +1011,7 @@ impl Sender {
                 p.of(bfe_sim::wire::revisions::PILOT)
                     == bfe_sim::wire::revisions::Use::Revision(bfe_sim::wire::space::REVISION)
             })
-            .then(|| crate::local::space::controls(c, look, flight, self.use_held));
+            .then(|| crate::local::space::controls(c, look, flight, seat_held));
         let state = State {
             sequence: self.sequence as f64,
             tick,
@@ -1041,8 +1046,8 @@ impl Sender {
                 self.edge(0., tick)[e::ACTION] = action as f64;
             }
         }
-        // A hero's power lock press on foot: the server takes the lock (or lets
-        // it go) and names its target in his own correction.
+        // A soldier's target lock press on foot: the server marks the target
+        // and names it in his own correction.
         if let Some(lock) = self.inputs.lock_action().filter(|_| self.soldier.lock_pressed && !flying && receiver.own.mount.is_none()) {
             self.edge(0., tick)[e::ACTION] = lock as f64;
         }
@@ -1118,6 +1123,7 @@ impl Sender {
             hold_to_block: on_foot && self.soldier.hold_to_block,
             offhand_pressed,
             lock_pressed: on_foot && self.soldier.lock_pressed,
+            lock_held: on_foot && self.soldier.lock_held,
             melee_held,
             melee_pressed,
         };
@@ -3020,18 +3026,18 @@ mod tests {
             (sender.edges[..sender.edge_count].iter().map(|row| row[e::ACTION]).collect::<Vec<_>>(), codes)
         };
         let tap = SoldierInput { block_pressed: true, ..Default::default() };
-        let held = SoldierInput { crouch: true, reload: true, hold_to_block: true, ..Default::default() };
-        assert_eq!(step(&mut sender, &receiver, false, held), (vec![], vec!["KeyC", "KeyR", "KeyB"]));
+        let held = SoldierInput { crouch: true, reload: true, hold_to_block: true, lock_held: true, ..Default::default() };
+        assert_eq!(step(&mut sender, &receiver, false, held), (vec![], vec!["KeyC", "KeyR", "KeyB", "KeyQ"]));
         assert_eq!(step(&mut sender, &receiver, false, tap), (vec![press, release], vec![]));
         assert_eq!(step(&mut sender, &receiver, true, tap), (vec![press], vec![]));
         assert_eq!(step(&mut sender, &receiver, true, Default::default()), (vec![], vec![]));
         assert_eq!(step(&mut sender, &receiver, true, tap), (vec![release, press], vec![]));
         assert_eq!(step(&mut sender, &receiver, false, tap), (vec![release, press, release], vec![]));
         assert_eq!(step(&mut sender, &receiver, false, Default::default()), (vec![], vec![]));
-        // Flying they stay home, and a held block is let go.
+        // Flying only the lock control's level goes, and a held block is let go.
         assert_eq!(step(&mut sender, &receiver, true, held).0, vec![press]);
         receiver.own.flight = Some(0);
-        assert_eq!(step(&mut sender, &receiver, true, SoldierInput { block_pressed: true, ..held }), (vec![release], vec![]));
+        assert_eq!(step(&mut sender, &receiver, true, SoldierInput { block_pressed: true, ..held }), (vec![release], vec!["KeyQ"]));
         receiver.own.flight = None;
         let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf1));
         assert_eq!(step(&mut sender, &receiver, true, SoldierInput { block_pressed: true, ..held }), (vec![], vec![]));

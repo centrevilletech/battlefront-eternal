@@ -715,6 +715,7 @@ mod tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: start_energy,
             power_thrust: 1.0,

@@ -617,8 +617,8 @@ impl CombatWorld for JsWorld<'_, '_> {
         return done;
     }
 
-    fn lock_pick(&mut self, _weapon: u32, launcher: &Weapon, origin: &Vector3, dir: &Vector3) -> LockPick {
-        return crate::units::f3_sensors::lock_pick_in(self.w, self.r, self.team, launcher, origin, dir);
+    fn lock_pick(&mut self, _weapon: u32, launcher: &Weapon, origin: &Vector3, dir: &Vector3, held: bool) -> LockPick {
+        return crate::units::f3_sensors::lock_pick_in(self.w, self.r, self.life, self.team, launcher, origin, dir, held);
     }
 
     fn fire_round(&mut self, from: &Vector3, dir: &Vector3, shot: &Shot, _bind: bool, _selected: Option<(f64, f64)>, unit: &mut Unit, combat: &mut Combat) {

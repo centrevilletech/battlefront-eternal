@@ -94,8 +94,10 @@ object before it contributes a circle. The map draws posts, units, post
 flashes, labels, then the player.
 
 The reticle considers up to 300 live candidates in range, allowing
-off-axis distance `d <= r + t*LockOnAngleRadians`. It ranks `16*d*d+t`, with
-valid lockable targets taking priority. Target relation/category masks
+off-axis distance `d <= r + t*LockOnAngleRadians`. It ranks `16*d*d+t`. In 2004
+battles soldiers are met before hulls and a target that cannot be locked wins on a
+lower score, unless a lockable one already leads; in 2005 battles valid lockable
+targets take priority. Target relation/category masks
 reuse the Classic weapon module. An ineligible lock target may still colour
 the reticle. Friendly is green, hostile (including locals) red, everything
 else blue; weapon dimming is retained. A lock marker has a circle and a

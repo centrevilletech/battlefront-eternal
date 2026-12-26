@@ -74,7 +74,7 @@ pub(super) fn draw(
         reticle(
             p,
             body.map(|b| b.reticle).or(seat_reticle).unwrap_or(""),
-            v.target.as_ref(),
+            v.locked.as_ref(),
             &v.aim,
             at,
             v.tick,
@@ -95,12 +95,23 @@ pub(super) fn draw(
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
     if let Some(target) = &v.target {
-        let opacity = memory.panel.opacity(target.lock, target.fading, v.tick, f);
-        let craft = v.vehicle.is_some_and(|seat| seat.ground.is_none());
-        target_info(p, target, v.team, (v.tick, f), craft, opacity);
+        let opacity = memory.panel.opacity(target.fading, v.tick, f);
+        target_info(p, target, v.team, f, opacity);
     } else {
         memory.panel = TargetPanel::Hidden;
     }
+    let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
+    // A craft that flies and a ship's gun chair read far targets on their own scale; a ground
+    // hull's seat does not. The lock panel is theirs too.
+    let ship = flying || v.vehicle.is_some_and(|seat| seat.ground.is_none());
+    if let Some(target) = &v.locked {
+        if ship {
+            lock_panel(p, target, v.team, (v.tick, f), &mut memory.heading);
+        }
+        lock_marks(p, target, v.team, (v.tick, f), flying, ship);
+        homing_marks(p, &v.homing);
+    }
+    memory.missile.draw(p, v.missile.filter(|_| v.vehicle.is_some()), v.tick, f);
     if let Some(vehicle) = v.vehicle.as_ref() {
         super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
     } else if let Some(body) = body {
@@ -557,6 +568,10 @@ pub(super) struct Memory {
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
     panel: TargetPanel,
+    /// The pulse of the lock panel's up or down arrow.
+    heading: Pulse,
+    /// The incoming missile's warning.
+    missile: MissileWarning,
     /// The two team counters' bleed pulses, by counter.
     pub(super) bleed: [Pulse; 2],
     /// The weapon's overheat warning's pulse.
@@ -1790,11 +1805,7 @@ enum TargetPanel {
 }
 
 impl TargetPanel {
-    fn opacity(&mut self, lock: Lock, fading: Option<f32>, tick: u32, f: f32) -> f32 {
-        if lock != Lock::None {
-            *self = Self::Steady;
-            return fading.unwrap_or(1.);
-        }
+    fn opacity(&mut self, fading: Option<f32>, tick: u32, f: f32) -> f32 {
         if matches!(self, Self::Hidden) && fading.is_none() {
             *self = Self::Entering(tick);
         }
@@ -1817,65 +1828,185 @@ impl TargetPanel {
 }
 
 /// How far a lock's corners stand from the target's centre and how large each is drawn, in the
-/// authored corner's sizes: by distance from 100 m to 10 km on foot and in ground vehicles, and
-/// from 200 m to 1.7 km in aircraft and starfighters.
-fn bracket_scale(range: f64, craft: bool) -> (f64, f64) {
-    if craft {
+/// authored corner's sizes. A flying craft and a ship's gun go by the distance from 200 m to 1.7 km;
+/// everyone else by the target's own distances.
+fn bracket_scale(range: f64, ship: bool, person: bool) -> (f64, f64) {
+    if ship {
         let far = ((range - 200.) / 1500.).clamp(0., 1.);
         let stand = 1.5 + (0.1 - 1.5) * far;
         (stand, stand.clamp(0.9, 1.4))
     } else {
-        (3. * (1. - ((range - 100.) / 9900.).clamp(0., 1.)), 1.2)
+        (3. * (1. - mark_distance(range, person)), 1.2)
     }
 }
 
-/// The target's name and health at the top centre, or, once locked, the lock-on group at the
-/// lower right; the four corners of a lock around the target on screen. A shielded target's bar
-/// gives its shield, with the "Shield" line under it. Once the reticle has left the target the
-/// panel keeps its last name and bar, the bar in the neutral colour, and fades out.
-fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f32), craft: bool, opacity: f32) {
-    let first = p.surface.batch_mut().count;
-    let locked = t.lock != Lock::None;
+/// Where a target stands between the distances its marks are largest and smallest at: 20 m and
+/// 100 m for a vehicle, craft or gun, nought and 15 m for a soldier, hero or droideka.
+fn mark_distance(range: f64, person: bool) -> f64 {
+    let (near, far) = if person { (0., 15.) } else { (20., 100.) };
+    ((range - near) / (far - near)).clamp(0., 1.)
+}
+
+/// A soldier's, hero's or droideka's lock marks do not show from this far (metres).
+const PERSON_MARKS: f32 = 500.;
+
+/// The target's name and health at the top centre. A shielded target's bar gives its shield, with
+/// the "Shield" line under it. Once the reticle has left the target the panel keeps its last name
+/// and bar, the bar in the neutral colour, and fades out.
+fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f32) {
     if opacity <= 0. {
         return;
     }
+    let first = p.surface.batch_mut().count;
     let layout = &p.catalog.layout;
-    let key = if locked {
-        "player1.lockOnClassName"
-    } else {
-        "player1.weapon1.target.className"
-    };
-    if let Some(w) = layout.binding("text", key) {
+    if let Some(w) = layout.binding("text", "player1.weapon1.target.className") {
         p.place(w.pin);
         let color = faded(w.color, opacity);
         let name = t.name.resolve(p.catalog);
-        if locked || !super::paint::native_caption(p, w, color, format_args!("{name}"), None) {
+        if !super::paint::native_caption(p, w, color, format_args!("{name}"), None) {
             p.game_label(w, w.at, color, t.name);
         }
     }
-    if t.shielded && !locked {
+    if t.shielded {
         if let Some(w) = layout.binding("text", "player1.weapon1.target.shieldName") {
             p.place(w.pin);
             p.game_label(w, w.at, faded(w.color, opacity), Caption::Key(SHIELD_NAME));
         }
     }
     if let Some(health) = t.health {
-        let key = if locked {
-            "player1.lockOnHealthFraction"
-        } else {
-            "player1.weapon1.target.healthFraction"
-        };
-        let color = if t.fading.is_some() || t.team == 0 { NEUTRAL } else { team_color(t.team == team) };
-        faded_gauge(p, key, health, f, Some(color), opacity);
+        let color = if t.fading.is_some() { NEUTRAL } else { side_color(t.team, team) };
+        faded_gauge(p, "player1.weapon1.target.healthFraction", health, f, Some(color), opacity);
     }
     p.mark_instrument(first, Instrument::Target);
-    let Some(bounds) = t.bracket.filter(|_| locked) else {
+}
+
+/// The other team's colour, the player's own, or the neutral one for a target of no team.
+fn side_color(of: u8, team: u8) -> Color {
+    if of == 0 { NEUTRAL } else { team_color(of == team) }
+}
+
+/// The lock-on group at the lower right, in a craft or at a ship's gun: what is locked, who flies
+/// it, its health (or its shield while that is up), its distance in metres, an arrow when it lies
+/// well above or below, and a badge while it carries a flag.
+fn lock_panel(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f32), heading: &mut Pulse) {
+    let first = p.surface.batch_mut().count;
+    let layout = &p.catalog.layout;
+    if let Some(w) = layout.binding("text", "player1.lockOnClassName") {
+        p.place(w.pin);
+        p.game_label(w, w.at, w.color, t.name);
+    }
+    if !t.pilot.resolve(p.catalog).is_empty() {
+        if let Some(w) = layout.binding("text", "player1.lockOnName") {
+            p.place(w.pin);
+            p.game_label(w, w.at, w.color, t.pilot);
+        }
+    }
+    let side = side_color(t.team, team);
+    if let Some(health) = t.health {
+        faded_gauge(p, "player1.lockOnHealthFraction", health, f, Some(side), 1.);
+    }
+    if let Some((w, metres)) = layout.binding("text", "player1.lockOnDistance").zip(t.distance) {
+        p.place(w.pin);
+        p.game_text(w, w.at, w.color, format_args!("{metres:.0}"));
+    }
+    if t.flag {
+        if let Some(w) = layout.named("player1lockon.flag") {
+            p.place(w.pin);
+            p.icon(w.rect, &w.bitmap, w.color);
+        }
+    }
+    let arrow = layout.named("player1lockon.directionIconGroup").zip(layout.named("player1lockon.directionIcon"));
+    match (t.above, arrow) {
+        (Some(above), Some((group, w))) => {
+            let mix = heading.mix(group.pulse, None, tick, f, group.change_rate);
+            let color = pulsed(group, [side[0], side[1], side[2], w.color[3]], mix);
+            p.place(w.pin);
+            let [hw, hh] = [w.rect[2], w.rect[3]].map(|v| v.abs() / 2.);
+            let turn = if above { 0. } else { std::f64::consts::PI };
+            let local = rotate_z(translate(p.matrix, w.at[0], w.at[1], 0.), turn);
+            p.projected_image(local, [-hw, -hh, hw, hh], p.art(&w.bitmap), UV, color, 0);
+        }
+        _ => heading.hide(tick),
+    }
+    p.mark_instrument(first, Instrument::Target);
+}
+
+/// Each launcher's mark on its way to a lock: it closes to half its size over the first half of
+/// the time, turns half a circle over the second, and goes red once the lock is complete.
+fn homing_marks(p: &mut Painter<'_>, homing: &[Option<super::Homing>; 2]) {
+    for (mark, name) in homing.iter().zip(["player1weapon1lockon", "player1weapon2lockon"]) {
+        let layout = &p.catalog.layout;
+        let Some(mark) = mark else { continue };
+        let Some(w) = layout.named(name).and_then(|group| layout.child(group, "Model3D")) else { continue };
+        let progress = f64::from(mark.progress.clamp(0., 1.));
+        let grow = 1. - progress.min(0.5);
+        let turn = (progress - 0.5).max(0.) * std::f64::consts::TAU;
+        let color = layout.color(&w.tint, progress, w.color);
+        p.place(CENTRE);
+        let at = p.viewport_point(mark.at.map(f64::from));
+        p.model_posed(&w.mesh, at, w.scale, color, grow, turn);
+    }
+}
+
+/// The warning that a homing missile is after the player's craft or gun, with the missile's
+/// distance: it fades in, pulses while the missile follows and fades out once it does not.
+#[derive(Clone, Copy, Debug, Default)]
+struct MissileWarning {
+    since: Option<u32>,
+    lost: Option<(u32, f32)>,
+    pulse: Pulse,
+}
+
+impl MissileWarning {
+    fn draw(&mut self, p: &mut Painter<'_>, missile: Option<f32>, tick: u32, f: f32) {
+        let layout = &p.catalog.layout;
+        let Some(line) = layout.binding("text", "player1.missileLock") else { return };
+        let seconds = |from: u32| f64::from(age_ticks(from.min(tick), tick, f)) / 60.;
+        let part = |age: f64, whole: f64| if whole > 0. { (age / whole).clamp(0., 1.) } else { 1. };
+        let (metres, opacity) = if let Some(metres) = missile {
+            let since = *self.since.get_or_insert(tick);
+            self.lost = Some((tick, metres));
+            (metres, part(seconds(since), line.fade[0]))
+        } else {
+            self.since = None;
+            let Some((at, metres)) = self.lost else { return };
+            let left = 1. - part(seconds(at), line.fade[2]);
+            if left <= 0. {
+                self.lost = None;
+                self.pulse.hide(tick);
+                return;
+            }
+            (metres, left)
+        };
+        let mix = self.pulse.mix(line.pulse, None, tick, f, line.change_rate);
+        let ink = |w: &Widget| faded(pulsed(w, w.color, mix), opacity as f32);
+        p.place(line.pin);
+        p.game_label(line, line.at, ink(line), Caption::Key(&line.text));
+        if let Some(w) = layout.binding("text", "player1.missileLockDistance") {
+            p.place(w.pin);
+            p.game_text(w, w.at, ink(w), format_args!("{metres:.0}"));
+        }
+    }
+}
+
+/// The four corners of a lock around the target on the screen, or the arrow towards it.
+fn lock_marks(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f32), flying: bool, ship: bool) {
+    if t.person && t.range >= PERSON_MARKS {
+        return;
+    }
+    let layout = &p.catalog.layout;
+    let bearing = t.bearing.filter(|_| !p.surface.batch_mut().track_anchors);
+    let covered = bearing.is_some_and(|b| b.covered);
+    if let Some(at) = bearing.and_then(|b| b.arrow(flying)) {
+        lock_arrow(p, at, covered, t, team);
+        return;
+    }
+    let Some(bounds) = t.bracket else {
         return;
     };
-    let Some(art) = layout
-        .named("LockedOnScreen")
-        .filter(|art| p.art(&art.bitmap) != 0)
-    else {
+    let hidden = layout.named("LockedOnScreenBehind").filter(|art| covered && p.art(&art.bitmap) != 0);
+    let covered = hidden.is_some();
+    let Some(art) = hidden.or_else(|| layout.named("LockedOnScreen").filter(|art| p.art(&art.bitmap) != 0)) else {
         return;
     };
     p.place(CENTRE);
@@ -1893,7 +2024,7 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f
         [r, b] = p.viewport_point([right.min(1.), bottom.min(1.)]);
         (w, h) = (w0.min((r - l) / 2.), h0.min((b - t0) / 2.));
     } else {
-        let (stand, corner) = bracket_scale(f64::from(t.range), craft);
+        let (stand, corner) = bracket_scale(f64::from(t.range), ship, t.person);
         let [x, y] = p.viewport_point([(left + right) / 2., (top + bottom) / 2.]);
         (w, h) = (w0 * corner, h0 * corner);
         (l, r) = (x - w0 * stand - w, x + w0 * stand + w);
@@ -1905,10 +2036,12 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f
     } else {
         art.color
     };
-    // They pulse to white and back once a second.
+    // They pulse once a second: to white and back, or to a dark grey while the target is behind cover.
     let beat = (f64::from(tick % 60) + f64::from(f)) / 60.;
     let own = (beat - 0.5).abs() * 2.;
-    let tint = std::array::from_fn(|i| if i < 3 { tint[i] * own + 1. - own } else { tint[3] });
+    let peak = if covered { 64. / 255. } else { 1. };
+    let alpha = if covered { 1. } else { tint[3] };
+    let tint = std::array::from_fn(|i| if i < 3 { tint[i] * own + peak * (1. - own) } else { alpha });
     let first = p.surface.batch_mut().count;
     for (x, dx) in [(l, 1.), (r, -1.)] {
         for (y, dy) in [(t0, 1.), (b, -1.)] {
@@ -1934,6 +2067,25 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f
         (art.rect[2] * p.matrix[0]).abs() / PLANE[0],
         (art.rect[3] * p.matrix[5]).abs() / PLANE[1],
     ]));
+}
+
+/// The arrow at the edge of the screen towards a locked target the view does not hold: solid, or
+/// the outlined one while the target is behind cover. It turns towards the target as the game
+/// turns it: by the shares of the screen's width and height, whatever the screen's shape.
+fn lock_arrow(p: &mut Painter<'_>, [x, y]: [f64; 2], covered: bool, t: &Target<'_>, team: u8) {
+    let layout = &p.catalog.layout;
+    let hidden = layout.named("LockedOffScreenBehind").filter(|art| covered && p.art(&art.bitmap) != 0);
+    let Some(art) = hidden.or_else(|| layout.named("LockedOffScreen").filter(|art| p.art(&art.bitmap) != 0)) else {
+        return;
+    };
+    p.place(CENTRE);
+    let [px, py] = p.viewport_point([(x + 1.) / 2., (y + 1.) / 2.]);
+    // A little smaller for a far target.
+    let scale = 1.6 - 0.2 * mark_distance(f64::from(t.range), t.person);
+    let [hw, hh] = [art.rect[2], art.rect[3]].map(|v| v.abs() * scale / 2.);
+    let tint = if t.team == team { [0., 0., 1., art.color[3]] } else { art.color };
+    let local = rotate_z(translate(p.matrix, px, py, 0.), x.atan2(-y));
+    p.projected_image(local, [-hw, -hh, hw, hh], p.art(&art.bitmap), UV, tint, 0);
 }
 
 /// Glyphs one kill message or notice may hold: two player names at their longest and the
@@ -2261,15 +2413,13 @@ mod arrival_tests {
     }
 
     #[test]
-    fn a_short_contact_leaves_from_its_arrival_strength_and_does_not_dim_a_lock() {
+    fn a_short_contact_leaves_from_its_arrival_strength() {
         let mut panel = TargetPanel::Hidden;
-        let first = panel.opacity(Lock::None, None, 9, 0.);
-        let halfway = panel.opacity(Lock::None, None, 12, 0.);
+        let first = panel.opacity(None, 9, 0.);
+        let halfway = panel.opacity(None, 12, 0.);
         assert!(first >= 0.75 && first < halfway && halfway < 1.);
-        assert_eq!(panel.opacity(Lock::None, Some(1.), 12, 0.), halfway);
-        assert_eq!(panel.opacity(Lock::None, Some(0.5), 42, 0.), halfway * 0.5);
-        assert_eq!(panel.opacity(Lock::None, None, 43, 0.), 1.);
-        panel = TargetPanel::Hidden;
-        assert_eq!(panel.opacity(Lock::Locked, None, 50, 0.), 1.);
+        assert_eq!(panel.opacity(Some(1.), 12, 0.), halfway);
+        assert_eq!(panel.opacity(Some(0.5), 42, 0.), halfway * 0.5);
+        assert_eq!(panel.opacity(None, 43, 0.), 1.);
     }
 }

@@ -1,6 +1,6 @@
 //! The powers of a 2005 battle in the live world. A battle installs them
-//! once; the soldier phase forwards each life's offhand trigger and lock
-//! button once per fixed tick; one call per tick then runs the timers.
+//! once; the soldier phase forwards each life's offhand trigger
+//! once per fixed tick; one call per tick then runs the timers.
 //!
 //! Damage goes through the battle's own per-target damage service, so team
 //! damage, death, credit and publication follow the same rules as every other
@@ -11,7 +11,6 @@ use super::cast::{PowerInput, PowerKit, PowerState, PowerStep, Request, MAX_POWE
 use super::def::{self, Aura, Area, Cone, Effect, PowerDef, PowerDefError, MAX_AREA_TARGETS};
 use super::effects::{EffectTable, Held};
 use super::geometry::{self, AimFrame, Footing, Nearest, Reaction};
-use super::lock::{LockCandidate, LockState};
 use crate::combat::combo::deflect::{angle_in_range_deg, relative_horizontal_angle_deg};
 use crate::combat::combo::{zero_fnv1a_lower, DeflectDef};
 use super::key::LifeKey;
@@ -133,12 +132,12 @@ pub trait PowerHost {
 pub struct NoHost;
 impl PowerHost for NoHost {}
 
-/// The trigger and lock button of one life on this tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The trigger of one life on this tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Forward {
     pub power: PowerInput,
-    /// The lock button went down on this tick.
-    pub lock_pressed: bool,
+    /// The soldier this life has marked: an area power takes it first.
+    pub prefer: Option<LifeKey>,
     /// The life is a bot: its powers follow the provisional bot rule.
     pub bot: bool,
 }
@@ -227,7 +226,7 @@ struct LifeRow {
     kit: u16,
     state: PowerState,
     anim: AnimState,
-    lock: LockState,
+    prefer: Option<LifeKey>,
     held: [Option<LifeKey>; MAX_AREA_TARGETS as usize],
     bot_wait: u32,
 }
@@ -412,20 +411,11 @@ impl Caster {
     }
 }
 
-fn caster_of(w: &World, reference: Ref<Unit>, lock: Option<LifeKey>) -> Option<Caster> {
+fn caster_of(w: &World, reference: Ref<Unit>) -> Option<Caster> {
     let u = w.sim.store.unit.get(reference)?;
     let UnitBody::Soldier(s) = &u.soldier else { return None };
     let origin = crate::combat::live::origin(u, &u.combat);
-    let (mut yaw, mut pitch) = (s.aim_yaw, s.aim_pitch);
-    // A locked soldier aims its powers at the target it holds.
-    if let Some(target) = lock.and_then(|k| k.unit(&w.sim.store).map(|t| (k, t))).filter(|(_, t)| alive(t)).map(|(k, t)| body_of(k.reference(), t)) {
-        let d = om::sub(target.center, origin);
-        let flat = v8math::hypot(d[0], d[2]);
-        if flat > 1e-6 || v8math::abs(d[1]) > 1e-6 {
-            yaw = v8math::atan2(d[0], d[2]);
-            pitch = v8math::atan2(d[1], flat);
-        }
-    }
+    let (yaw, pitch) = (s.aim_yaw, s.aim_pitch);
     Some(Caster { key: LifeKey::of(reference, u), reference, origin, yaw, pitch, team: u.team })
 }
 
@@ -451,8 +441,6 @@ impl Powers {
         for (name, record) in classes {
             let mut kit = PowerKit::default();
             for weapon in record.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
-                // Any weapon may give the lock its reach; an unreadable one gives none.
-                kit.lock_range = v8math::max(kit.lock_range, def::lock_range(weapon).unwrap_or(0.0));
                 // A blade that names an explosion sets it off from its combo.
                 if weapon.get("base").and_then(Value::as_str) == Some("melee") {
                     if let Some(blast) = weapon.get("ExplosionName").and_then(Value::as_str).filter(|n| !n.is_empty()) {
@@ -567,11 +555,6 @@ impl Powers {
         }
     }
 
-    /// The target a life holds locked.
-    pub fn lock(&self, life: LifeKey) -> Option<LifeKey> {
-        self.row(life).and_then(|r| r.lock.target)
-    }
-
     /// The cast pose a life shows: its power's weapon class hash, its fire slot, the
     /// ticks since the pose began and whether the power is held.
     pub fn cast_pose(&self, life: LifeKey) -> Option<(u32, u8, u32, bool)> {
@@ -632,14 +615,14 @@ impl Powers {
                 kit,
                 state: PowerState::new(&kit_def),
                 anim: AnimState::default(),
-                lock: LockState::default(),
+                prefer: None,
                 held: [None; MAX_AREA_TARGETS as usize],
                 bot_wait: 0,
             });
         }
         let mut row = slot.unwrap();
         row.state.sync_loaded(&kit_def, &u.combat.weapons);
-        self.update_lock(w, &mut row, &kit_def, input);
+        row.prefer = input.prefer;
         let power_input = if input.bot { self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning) } else { input.power };
         let before = row.state;
         let step = row.state.step(&kit_def, power_input, can_act, energy, tuning);
@@ -797,57 +780,9 @@ impl Powers {
         }
     }
 
-    fn update_lock(&mut self, w: &mut World, row: &mut LifeRow, kit: &PowerKit, input: Forward) {
-        if let Some(target) = row.lock.target {
-            let caster = caster_of(w, row.life.reference(), None);
-            let target_body = target.unit(&w.sim.store).filter(|t| alive(t)).map(|t| body_of(target.reference(), t));
-            match (caster, target_body) {
-                (Some(c), Some(t)) => {
-                    let seen = !blocked(w, c.origin, t.center);
-                    row.lock.keep(om::distance_to(c.origin, t.center), seen);
-                }
-                _ => row.lock.clear(),
-            }
-        }
-        if !input.lock_pressed {
-            return;
-        }
-        if row.lock.target.is_some() {
-            row.lock.clear();
-            return;
-        }
-        let Some(c) = caster_of(w, row.life.reference(), None) else { return };
-        // The selected power's own reach while its trigger is down, else the class's longest.
-        let selected = input.power.selected.filter(|_| input.power.held || input.power.pressed);
-        let range = selected.and_then(|i| kit.get(i)).map(|d| d.lock_range).filter(|r| *r > 0.0).unwrap_or(kit.lock_range);
-        let axis = c.axis();
-        let mut near: Nearest<LockCandidate, MAX_CANDIDATES> = Nearest::default();
-        live_bodies(w, c.reference, |b, _| {
-            if !enemy(c.team, b.team) {
-                return;
-            }
-            let d = om::sub(b.center, c.origin);
-            let distance = om::length(d);
-            if distance > 1e-6 && distance <= range {
-                near.insert(distance, LockCandidate { life: b.key, distance, alignment: om::dot(om::divide(d, distance), axis) });
-            }
-        });
-        let mut seen: Nearest<LockCandidate, MAX_CANDIDATES> = Nearest::default();
-        for (key, candidate) in near.iter() {
-            let Some(t) = candidate.life.unit(&w.sim.store) else { continue };
-            let center = body_of(candidate.life.reference(), t).center;
-            if !blocked(w, c.origin, center) {
-                seen.insert(key, candidate);
-            }
-        }
-        if let Some(best) = LockState::choose(range, seen.iter().map(|(_, c)| c)) {
-            row.lock.take(best.life, range);
-        }
-    }
-
     /// Fire a cone at the bodies in it, nearest first.
     fn strike(&mut self, w: &mut World, host: &mut dyn PowerHost, row: &LifeRow, def: &PowerDef, cone: &Cone, bot: bool) {
-        let Some(c) = caster_of(w, row.life.reference(), row.lock.target) else { return };
+        let Some(c) = caster_of(w, row.life.reference()) else { return };
         let axis = c.axis();
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
         let mut count = 0usize;
@@ -988,7 +923,7 @@ impl Powers {
 
     /// Give an aura's modifiers to everyone it accepts within its radius.
     fn give(&mut self, w: &mut World, row: &LifeRow, def: &PowerDef, aura: &Aura, bot: bool) {
-        let Some(c) = caster_of(w, row.life.reference(), None) else { return };
+        let Some(c) = caster_of(w, row.life.reference()) else { return };
         let Some(feet) = w.sim.store.unit.get(c.reference).map(|u| u.position()).map(|p| [p.x, p.y, p.z]) else { return };
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
         live_bodies(w, c.reference, |b, _| {
@@ -1028,7 +963,7 @@ impl Powers {
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
         live_bodies(w, c.reference, |b, _| {
             if let Some(mut key) = geometry::in_ray(area, c.origin, &frame, b.center, b.radius) {
-                // The held lock is preferred over every other target in the area.
+                // The marked target is preferred over every other target in the area.
                 if prefer == Some(b.key) {
                     key *= 1e-4;
                 }
@@ -1041,8 +976,8 @@ impl Powers {
     /// Pick the targets an area weapon will hold. Returns how many.
     fn acquire(&mut self, w: &mut World, row: &mut LifeRow, area: &Area) -> usize {
         row.held = [None; MAX_AREA_TARGETS as usize];
-        let Some(c) = caster_of(w, row.life.reference(), None) else { return 0 };
-        let near = Self::ray_order(w, &c, area, row.lock.target);
+        let Some(c) = caster_of(w, row.life.reference()) else { return 0 };
+        let near = Self::ray_order(w, &c, area, row.prefer);
         let mut n = 0usize;
         for (_, b) in near.iter() {
             if n >= usize::from(area.max_targets) {
@@ -1059,7 +994,7 @@ impl Powers {
     /// Hold, hurt and recheck each held target for one tick. Returns how many remain.
     #[allow(clippy::too_many_arguments)]
     fn sustain(&mut self, w: &mut World, host: &mut dyn PowerHost, row: &mut LifeRow, def: &PowerDef, area: &Area, recheck: bool, announce: bool, bot: bool) -> usize {
-        let Some(c) = caster_of(w, row.life.reference(), None) else { return 0 };
+        let Some(c) = caster_of(w, row.life.reference()) else { return 0 };
         let frame = AimFrame::from_angles(c.yaw, c.pitch);
         let mut left = 0usize;
         for i in 0..row.held.len() {
@@ -1128,7 +1063,7 @@ impl Powers {
             return PowerInput::default();
         }
         row.bot_wait = BOT_AURA_CHECK_TICKS;
-        let Some(c) = caster_of(w, row.life.reference(), row.lock.target) else { return PowerInput::default() };
+        let Some(c) = caster_of(w, row.life.reference()) else { return PowerInput::default() };
         for (index, def) in kit.iter() {
             let Effect::Aura(aura) = def.effect else { continue };
             if !Self::affordable(def, &row.state, index, energy, tuning) {
@@ -1144,7 +1079,7 @@ impl Powers {
     /// Whether an enemy the caster can see stands inside `cone` as the caster
     /// aims it: the reach, cone and sight test of a strike, enemies only.
     fn enemy_in_reach(w: &mut World, row: &LifeRow, cone: &Cone) -> bool {
-        let Some(c) = caster_of(w, row.life.reference(), row.lock.target) else { return false };
+        let Some(c) = caster_of(w, row.life.reference()) else { return false };
         let axis = c.axis();
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
         live_bodies(w, c.reference, |b, _| {
@@ -1318,7 +1253,7 @@ pub fn effects_in(w: &World) -> &EffectTable {
     &w.combat.power_effects
 }
 
-/// Forward one life's trigger and lock button for this tick. `energy` and
+/// Forward one life's trigger for this tick. `energy` and
 /// `tuning` are the life's stamina account and class, as its movement uses them.
 #[allow(clippy::too_many_arguments)]
 pub fn forward_in(w: &mut World, host: &mut dyn PowerHost, caster: Ref<Unit>, kit: u16, input: Forward, energy: &mut swbf2::State, tuning: &swbf2::Tuning) -> PowerStep {
@@ -1354,7 +1289,7 @@ pub(crate) fn damage_scale_in(w: &World, attacker: Attacker, victim: LifeKey) ->
 }
 
 /// Ensure the per-life storage has room for `slots`. It only grows: every
-/// running wind-up, hold, lock and modifier is kept as it was.
+/// running wind-up, hold and modifier is kept as it was.
 pub fn reserve_in(w: &mut World, slots: usize) {
     if let Some(p) = w.combat.powers.as_mut() {
         if p.lives.len() < slots {

@@ -439,7 +439,11 @@ pub struct DroidekaState {
     pub vectors: [[f64; 3]; 3],
     pub shield: Option<f64>,
     pub last_gun: Option<[f64; 2]>,
+    /// A 2005 player's marked target (`movement::soldier::swbf2::body`).
+    pub lock: Option<(u16, u32)>,
 }
+/// Set in the flags of a droideka body its player's marked target follows.
+pub const DROIDEKA_LOCK: u8 = 64;
 impl DroidekaState {
     pub fn words(&self) -> Vec<f64> {
         let mut out = vec![self.mode as f64, self.flags as f64];
@@ -453,22 +457,29 @@ impl DroidekaState {
         if let Some(last) = self.last_gun {
             out.extend(last);
         }
+        if let Some((target, life)) = self.lock {
+            out.extend([f64::from(target), f64::from(life)]);
+        }
         out
     }
 }
 pub fn decode_droideka(bytes: Option<&[u8]>) -> Result<DroidekaState> {
+    use crate::movement::soldier::swbf2::body;
     let bytes = bytes
         .filter(|b| b.len() >= 170)
         .ok_or("invalid droideka state length")?;
     let mode = bytes[0];
     let flags = bytes[1];
     if mode > 13
-        || flags > 63
+        || flags > 127
         || flags & 16 != 0 && flags & 8 == 0
         || bytes.len() != 170 + usize::from(flags & 8 != 0) * 8 + usize::from(flags & 32 != 0) * 16
+            + usize::from(flags & DROIDEKA_LOCK != 0) * body::LOCK_BYTES
     {
         return Err("invalid droideka state");
     }
+    let (bytes, tail) = bytes.split_at(if flags & DROIDEKA_LOCK != 0 { bytes.len() - body::LOCK_BYTES } else { bytes.len() });
+    let lock = body::read_lock(tail)?;
     let mut r = Reader { bytes, at: 2 };
     let numbers = r.vector("nonfinite droideka state")?;
     let vectors = [
@@ -499,6 +510,7 @@ pub fn decode_droideka(bytes: Option<&[u8]>) -> Result<DroidekaState> {
         vectors,
         shield,
         last_gun,
+        lock,
     })
 }
 
@@ -722,6 +734,8 @@ pub struct MountedFixed {
     pub mode: u8, pub id: u32, pub generation: u32, pub index: u8, pub flags: u8,
     pub values: [f64; 6], pub value_count: usize,
     pub weapons: [MountedWeapon; 2], pub weapon_count: usize,
+    /// The target a 2005 driver or pilot marks, and its life.
+    pub mark: Option<(u16, u32)>,
 }
 pub fn decode_mounted(bytes: Option<&[u8]>) -> Result<MountedState> {
     let v = decode_mounted_fixed(bytes)?;
@@ -786,9 +800,8 @@ pub fn decode_mounted_fixed(bytes: Option<&[u8]>) -> Result<MountedFixed> {
         };
         r.at += length;
     }
-    if r.at != bytes.len() {
-        return Err("invalid mounted control length");
-    }
+    let mark = crate::movement::soldier::swbf2::body::read_lock(&bytes[r.at..])
+        .map_err(|_| "invalid mounted control length")?;
     Ok(MountedFixed {
         mode,
         id,
@@ -797,6 +810,7 @@ pub fn decode_mounted_fixed(bytes: Option<&[u8]>) -> Result<MountedFixed> {
         flags,
         values, value_count,
         weapons, weapon_count: count as usize,
+        mark,
     })
 }
 

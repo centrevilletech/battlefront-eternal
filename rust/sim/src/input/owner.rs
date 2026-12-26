@@ -176,6 +176,11 @@ impl Mailbox {
         extra.current.roll = false;
         sample
     }
+    /// This tick's lock control for this life: pressed (reading it spends the press), and down.
+    pub(crate) fn lock_control(&mut self, life: crate::units::infantry::contact::LifeId) -> (bool, bool) {
+        self.infantry.as_mut().filter(|x| x.life == Some(life))
+            .map_or((false, false), |extra| (std::mem::take(&mut extra.current.lock_pressed), extra.current.lock_held))
+    }
     fn consumed(&mut self,entry:&ImEntry) {
         if let Some(extra) = &mut self.infantry {
             extra.consume_infantry(entry.sequence);
@@ -207,6 +212,7 @@ impl Mailbox {
             extra.current.roll = false;
             extra.current.block_pressed = false;
             extra.current.offhand_pressed = false;
+            extra.current.lock_pressed = false;
             extra.current.melee_pressed = 0;
         }
         if let Some(extra) = &mut self.pilot {
@@ -367,6 +373,13 @@ mod tests {
         let next = mailbox.infantry_controls(life);
         assert_eq!((next.melee_pressed,next.lock_pressed),(0,false));
         assert!(!mailbox.infantry_controls(LifeId {generation: 6, ..life}).block_pressed);
+        // A press nobody read, as in a craft of a Space battle, is gone with the next tick.
+        let entry = ImEntry {sequence: 3., generation: 5., ..Default::default()};
+        mailbox.state.queue.push(entry.clone());
+        mailbox.queue_infantry(3., life, Controls {lock_pressed: true, ..Default::default()});
+        mailbox.consumed(&entry);
+        mailbox.take_command(2., 5., &mut strings);
+        assert!(!mailbox.lock_control(life).0);
     }
 
     #[test]

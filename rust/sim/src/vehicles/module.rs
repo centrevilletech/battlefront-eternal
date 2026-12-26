@@ -974,16 +974,6 @@ impl FlightWorld for JsWorld<'_, '_> {
             }
     }
 
-    fn missile_eligible(&mut self, i: usize, categories: u32) -> bool {
-        if crate::units::f3::active_in(&self.world_ctx.units) {
-            let member = crate::units::f3_fleet::key_in(&self.world_ctx.sim, i);
-            let facts = crate::units::f3_fleet::target_in(self.world_ctx, member, None, false, false);
-            return facts.eligible && categories & (1 << facts.category) != 0;
-        }
-        let m = self.member(i);
-        categories & (if m.unit { 7 } else if m.body.is_some() { 8 } else { 16 }) != 0
-    }
-
     fn relation(&mut self, a: Team, b: Team) -> f64 { let world_ctx = &mut *self.world_ctx;
             if crate::units::f3::active_in(&world_ctx.units) { return crate::units::f3::relation_in(&world_ctx.units, a.unwrap_or(0.0),b.unwrap_or(0.0)); }
             let teams = &world_ctx.fleet.teams;
@@ -1203,53 +1193,6 @@ impl Fleet {
 #[cfg(test)]
 mod robustness_tests {
     use super::*;
-
-    #[test]
-    #[ignore = "requires prepared Battlefront I content"]
-    fn stock_pilot_missiles_acquire_in_the_live_registry() {
-        use crate::world::admit::{admit, Options};
-        let root = std::env::var("BFE_CONTENT_DIR").unwrap();
-        let files = bfe_content::files::DirFiles::new(root, bfe_family::GameFamily::Swbf1);
-        for (map, side, name, damage_scale) in [
-            ("geo1", "rep", "rep_fly_gunship", 2.5),
-            ("bes1", "imp", "imp_fly_tiebomber", 1.5),
-            ("bes1", "all", "all_fly_xwing", 1.5),
-        ] {
-            let mut owner = crate::world::owner::World::new();
-            let opts = Options { map: map.into(), side: side.into(), seed: 1, ..Default::default() };
-            admit(&mut owner, &files, &opts).unwrap();
-            let (index, id) = owner.sim.store.vehicles.vehicles.iter().copied().enumerate().find(|&(_, r)| {
-                let v = owner.sim.store.vehicle.get(r).unwrap();
-                v.alive && crate::world::admit::string_text(&owner, v.name) == name
-            }).expect("stock aircraft on pad");
-            let mut hull = load_flyer_in(&mut owner, id, index);
-            let missile = hull.flight.config.missile.expect("loaded missile profile");
-            assert_eq!(hull.flight.config.collision.unwrap().1[0], damage_scale);
-            hull.driver = true;
-            hull.seat_index = 0;
-            hull.flight.state = Some(crate::flight::FlightState::Flying);
-            let mut world = JsWorld::new_in(&mut owner, id.slot);
-            // Approach a real enemy hull from directly overhead, with no
-            // key press. The other hull may be parked under a canopy.
-            let mut found = false;
-            for i in 0..world.member_count() {
-                let target = world.member(i);
-                if !target.alive || target.body.is_none() || target.own
-                    || world.relation(hull.flight.team, target.team) >= 0.0 { continue; }
-                hull.position = world.aim_point(i);
-                hull.position.y += 80.;
-                hull.quaternion.set_from_axis_angle(&Vector3::new(1., 0., 0.), std::f64::consts::FRAC_PI_2);
-                for _ in 0..(missile.dwell * 60.).ceil() as usize {
-                    hull.update_flight_target(&mut world, 1. / 60., false);
-                }
-                if hull.flyer_shot_target().unwrap().target_id == target.id {
-                    found = true;
-                    break;
-                }
-            }
-            assert!(found, "{name} failed to acquire a visible enemy hull");
-        }
-    }
 
     #[test]
     fn a_ground_boost_follows_the_current_driver_after_promotion() {

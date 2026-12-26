@@ -30,6 +30,9 @@ pub(super) fn view() -> BattleView<'static> {
         vehicle: None,
         aim: Aim::default(),
         target: None,
+        locked: None,
+        homing: [None; 2],
+        missile: None,
         contacts: &[],
         systems: &[],
         objectives: &[],
@@ -314,7 +317,7 @@ fn equipment_change_uses_the_authored_fades_and_unlimited_ammo_art() {
 
 #[test]
 fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
-    let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["feed"],"children":[{"name":"Rect","values":[490,100]},{"name":"EventText","values":["player1.message"]}]},{"name":"group","values":["player1spaceassaultgroup"],"children":[{"name":"Rect","values":[180,120]}]},{"name":"BarBitmap","values":["health"],"children":[{"name":"EventValue","values":["player1.lockOnHealthFraction"]},{"name":"Bitmap","values":["ink"]},{"name":"Rect","values":[76,5]}]},{"name":"Model3D","values":["player1reticule_shape"],"children":[{"name":"Mesh","values":["sight"]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["feed"],"children":[{"name":"Rect","values":[490,100]},{"name":"EventText","values":["player1.message"]}]},{"name":"group","values":["player1spaceassaultgroup"],"children":[{"name":"Rect","values":[180,120]}]},{"name":"BarBitmap","values":["health"],"children":[{"name":"EventValue","values":["player1.lockOnHealthFraction"]},{"name":"Bitmap","values":["ink"]},{"name":"Rect","values":[76,5]}]},{"name":"BarBitmap","values":["held"],"children":[{"name":"EventValue","values":["player1.weapon1.target.healthFraction"]},{"name":"Bitmap","values":["ink"]},{"name":"Rect","values":[70,5]}]},{"name":"Model3D","values":["player1reticule_shape"],"children":[{"name":"Mesh","values":["sight"]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
     cat.bounds.insert("sight".into(), [-0.4, -0.4, 0.4, 0.4]);
@@ -349,7 +352,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         slots: [None, None],
         reticle: "needle",
     });
-    v.target = Some(Target {
+    v.locked = Some(Target {
         subject: Subject::default(),
         team: 12,
         name: caption,
@@ -357,10 +360,12 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         lock: Lock::Locked,
         progress: health,
         bracket: Some([0.35, 0.4, 0.6, 0.7].map(Sample::steady)),
-        range: 0.,
         shielded: false,
         fading: None,
+        ..Target::default()
     });
+    // On foot the bar is what the reticle is on; in a craft the locked target has its own.
+    v.target = v.locked.map(|t| Target { lock: Lock::None, ..t });
     let scores: Vec<_> = (0..64)
         .map(|i| ScoreRow {
             player: i,
@@ -984,7 +989,7 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
     assert_eq!(quads(&surface, solid), 0);
 
     // On-foot lock (progress.maximum == 0): 4 corner bracket quads and no solid progress strip.
-    v.target = Some(Target {
+    v.locked = Some(Target {
         subject: Subject {
             id: 4,
             generation: 1,
@@ -996,8 +1001,10 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
         progress: Gauge::default(),
         bracket: Some([0.42, 0.36, 0.58, 0.64].map(Sample::steady)),
         range: 0.,
+        bearing: None,
         shielded: false,
         fading: None,
+        ..Target::default()
     });
     surface.batch.begin();
     screens.draw(&mut surface, &v, [1280., 720.], 0.5);
@@ -1005,7 +1012,7 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
     assert_eq!(quads(&surface, solid), 0);
 
     // A missile lock draws the same four corners: the definition has no progress strip.
-    v.target.as_mut().unwrap().progress = Gauge {
+    v.locked.as_mut().unwrap().progress = Gauge {
         value: Sample::steady(1.),
         maximum: 1.,
     };
@@ -1013,6 +1020,79 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
     screens.draw(&mut surface, &v, [1280., 720.], 0.5);
     assert_eq!(quads(&surface, 931), 4);
     assert_eq!(quads(&surface, solid), 0);
+}
+
+// Off the screen the lock is one arrow at the edge that points to the target; behind cover the
+// corners and the arrow take their own pictures. In a headset the corners stay.
+#[test]
+fn a_lock_off_the_screen_is_an_arrow_at_the_edge_and_one_behind_cover_has_its_own_pictures() {
+    let entry = |name: &str, picture: &str| {
+        format!(r#"{{"name":"Bitmap","values":["{name}"],"children":[{{"name":"Bitmap","values":["{picture}"]}},{{"name":"BitmapRect","values":[40,30]}},{{"name":"color","values":[210,70,90]}}]}}"#)
+    };
+    let tree = format!(
+        r#"{{"file":"1playerhud","entries":[{},{},{},{}]}}"#,
+        entry("LockedOnScreen", "leaf"), entry("LockedOnScreenBehind", "husk"),
+        entry("LockedOffScreen", "thorn"), entry("LockedOffScreenBehind", "twig"),
+    );
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(tree.as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let mut screens = Screens::new(cat);
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.extend([("leaf".into(), 951), ("husk".into(), 952), ("thorn".into(), 953), ("twig".into(), 954)]);
+    let mut v = view();
+    let size = [1024., 768.];
+    let mut draw = |at: [f32; 2], facing: f32, covered: bool, tracked: bool| {
+        v.locked = Some(Target {
+            subject: Subject::default(),
+            team: 12,
+            name: Caption::Literal(""),
+            health: None,
+            lock: Lock::Locked,
+            bracket: Some([0.4, 0.4, 0.6, 0.6].map(Sample::steady)),
+            range: 100.,
+            bearing: Some(Bearing { at, facing, rise: 0., covered }),
+            shielded: false,
+            fading: None,
+            ..Target::default()
+        });
+        surface.batch.begin();
+        surface.batch.track_anchors = tracked;
+        screens.draw(&mut surface, &v, size, 0.);
+        let found: Vec<(u32, usize)> = surface.batch.draws.iter().filter(|d| (951..=954).contains(&d.texture)).map(|d| (d.texture, d.count / 6)).collect();
+        let quad = surface.batch.draws.iter().find(|d| d.texture >= 953 && d.texture <= 954).map(|d| d.first / 6);
+        // The picture's four corners in window halves from the centre, right and down.
+        let corners = quad.map(|q| std::array::from_fn::<[f32; 2], 4, _>(|i| {
+            let p = &surface.batch.position[q * 12 + i * 3..];
+            [p[0] / 512., -p[1] / 384.]
+        }));
+        (found, corners)
+    };
+    assert_eq!(draw([0.3, 0.3], 0.9, false, false).0, [(951, 4)]);
+    assert_eq!(draw([0.3, 0.3], 0.9, true, false).0, [(952, 4)]);
+    let (art, corners) = draw([3., 0.6], 0.4, false, false);
+    assert_eq!(art, [(953, 1)]);
+    let middle = corners.unwrap().iter().fold([0.; 2], |m, c| [m[0] + c[0] / 4., m[1] + c[1] / 4.]);
+    assert!((middle[0] - 0.9).abs() < 1e-3 && (middle[1] - 0.18).abs() < 1e-3, "{middle:?}");
+    assert_eq!(draw([3., 0.6], 0.4, true, false).0, [(954, 1)]);
+    // To the right the picture has turned a quarter: its top edge stands furthest right.
+    let right = draw([2., 0.], 0.4, false, false).1.unwrap();
+    assert!((right[0][0] - right[2][0]).abs() < 1e-3 && right[0][0] > 0.9, "{right:?}");
+    assert!(draw([3., 0.6], 0.4, false, true).0.iter().all(|&(art, _)| art == 951));
+}
+
+#[test]
+fn an_edge_arrow_keeps_to_the_line_of_the_target_and_to_the_sides_for_a_player_on_foot() {
+    let arrow = |at, facing, craft| Bearing { at, facing, rise: 0., covered: false }.arrow(craft);
+    let near = |a: Option<[f64; 2]>, b: [f64; 2]| a.is_some_and(|a| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    assert!(arrow([0.89, -0.5], 0.5, true).is_none());
+    assert!(near(arrow([1.8, -0.9], 0.5, true), [0.9, -0.45]));
+    // In the middle but behind the view: still an arrow.
+    assert!(near(arrow([0.1, 0.4], -0.5, true), [0.225, 0.9]));
+    // On foot the same target is drawn to the side.
+    assert!(near(arrow([0.1, 0.4], -0.5, false), [0.9, 0.27]));
+    // Half way between the two rules at half the angle.
+    assert!(near(arrow([1., -2.3], 0.1, false), [0.9 / 1.3, -0.9]));
+    assert!(near(arrow([0., 0.], -1., true), [0., 0.9]));
 }
 
 #[test]
@@ -1386,4 +1466,163 @@ fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
         screens.draw_page_chat(&mut surface, size, &events, tick, 0.5, None);
         assert_eq!(letters(&surface), live);
     }
+}
+
+fn lock_target(range: f32) -> Target<'static> {
+    Target {
+        team: 12,
+        name: Caption::Literal("Thistle"),
+        lock: Lock::Locked,
+        bracket: Some([0.48, 0.48, 0.52, 0.52].map(Sample::steady)),
+        range,
+        ..Target::default()
+    }
+}
+
+fn space_gun() -> Vehicle<'static> {
+    Vehicle {
+        subject: Subject::default(),
+        seat: Seat::Gunner,
+        map_pose: None,
+        hull: Gauge::default(),
+        speed: Gauge::default(),
+        boost: None,
+        slots: [None, None],
+        landing: None,
+        flight: Flight::None,
+        ground: None,
+    }
+}
+
+// On the ground the corners close in over the target's own distances: a vehicle's from 20 m to
+// 100 m, a soldier's within 15 m, whose marks are gone from 500 m.
+#[test]
+fn a_locks_corners_close_in_by_the_targets_own_distances() {
+    let tree = br#"{"file":"1playerhud","entries":[{"name":"Bitmap","values":["LockedOnScreen"],"children":[
+        {"name":"Bitmap","values":["leaf"]},{"name":"BitmapRect","values":[20,20]}]}]}"#;
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(tree.as_slice(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let mut screens = Screens::new(cat);
+    let mut v = view();
+    let mut width = |range: f32, person: bool| {
+        let mut surface = OwnedUiSurface::default();
+        surface.textures.insert("leaf".into(), 951);
+        v.locked = Some(Target { person, ..lock_target(range) });
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let xs: Vec<f32> = surface.batch.draws.iter().filter(|d| d.texture == 951)
+            .flat_map(|d| d.first / 6..(d.first + d.count) / 6)
+            .flat_map(|q| (0..4).map(move |i| q * 12 + i * 3))
+            .map(|i| surface.batch.position[i]).collect();
+        xs.iter().copied().reduce(f32::max).zip(xs.iter().copied().reduce(f32::min)).map(|(a, b)| a - b)
+    };
+    let corners = 2. * 20. * 1.2;
+    let near = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-3);
+    assert!(near(width(12., false), corners + 2. * 20. * 3.));
+    assert!(near(width(60., false), corners + 2. * 20. * 1.5));
+    assert!(near(width(140., false), corners));
+    assert!(near(width(7.5, true), corners + 2. * 20. * 1.5));
+    assert!(near(width(40., true), corners));
+    assert_eq!(width(501., true), None);
+}
+
+// The panel at the lower right belongs to craft and ships' guns; on foot the lock has its corners
+// only, and what the reticle is on keeps its own panel beside them.
+#[test]
+fn the_lock_panel_shows_only_in_the_air_with_its_distance_arrow_and_badge() {
+    let tree = br#"{"file":"1playerhud","entries":[
+        {"name":"BarBitmap","values":["low"],"children":[{"name":"Bitmap","values":["slab"]},{"name":"BitmapRect","values":[90,8]},
+            {"name":"EventValue","values":["player1.lockOnHealthFraction"]}]},
+        {"name":"Bitmap","values":["player1lockon.flag"],"children":[{"name":"Bitmap","values":["pennon"]},{"name":"BitmapRect","values":[30,30]}]},
+        {"name":"group","values":["player1lockon.directionIconGroup"],"children":[{"name":"position","values":[300,300]},
+            {"name":"Bitmap","values":["player1lockon.directionIcon"],"children":[{"name":"Bitmap","values":["sprig"]},{"name":"BitmapRect","values":[10,10,"Center","Center"]}]}]}
+        ]}"#;
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(tree.as_slice(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let mut screens = Screens::new(cat);
+    let mut v = view();
+    let full = Gauge { value: Sample::steady(1.), maximum: 1. };
+    let mut draw = |vehicle: Option<Vehicle<'static>>, above: Option<bool>, flag: bool| {
+        let mut surface = OwnedUiSurface::default();
+        surface.textures.extend([("slab".into(), 961), ("pennon".into(), 962), ("sprig".into(), 963)]);
+        v.vehicle = vehicle;
+        v.locked = Some(Target { health: Some(full), above, flag, ..lock_target(30.) });
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let shown = [961, 962, 963].map(|t| surface.batch.draws.iter().any(|d| d.texture == t));
+        let top = surface.batch.draws.iter().find(|d| d.texture == 963).map(|d| surface.batch.position[d.first / 6 * 12 + 1]);
+        (shown, top)
+    };
+    assert_eq!(draw(None, Some(true), true).0, [false; 3]);
+    assert_eq!(draw(Some(space_gun()), None, false).0, [true, false, false]);
+    let (shown, up) = draw(Some(space_gun()), Some(true), true);
+    assert_eq!(shown, [true; 3]);
+    let down = draw(Some(space_gun()), Some(false), true).1;
+    assert!((up.unwrap() - down.unwrap() - 10.).abs() < 1e-3, "{up:?} {down:?}");
+}
+
+// A launcher's mark halves over the first half of its lock and turns half a circle over the
+// second, red at the end.
+#[test]
+fn a_homing_mark_closes_then_turns_and_ends_red() {
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"group","values":["player1weapon1lockon"],"children":[
+            {"name":"Model3D","values":["burr"],"children":[{"name":"Mesh","values":["burr_mesh"]},{"name":"EventColor","values":["player1.weapon1.chargeColor"]}]}]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[{"name":"TransformNumberColor","values":["burr"],"children":[
+            {"name":"NumberColor","values":[0,255,255,255]},{"name":"NumberColor","values":[0.99,255,255,255]},{"name":"NumberColor","values":[1,255,0,0]},
+            {"name":"EventInput","values":["player1.weapon1.heat"]},{"name":"EventOutput","values":["player1.weapon1.chargeColor"]}]}]}"#.as_slice(),
+    ).unwrap();
+    cat.meshes.insert("burr_mesh".into(), "burr_icon".into());
+    cat.bounds.insert("burr_icon".into(), [-1., -1., 1., 1.]);
+    let mut screens = Screens::new(cat);
+    let mut v = view();
+    v.locked = Some(lock_target(30.));
+    let mut draw = |progress: f32| {
+        let mut surface = OwnedUiSurface::default();
+        surface.textures.insert("burr_icon".into(), 971);
+        v.homing[0] = Some(Homing { at: [0.5, 0.5], progress });
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let q = surface.batch.draws.iter().find(|d| d.texture == 971).unwrap().first / 6;
+        let corner = [surface.batch.position[q * 12], surface.batch.position[q * 12 + 1]];
+        (corner, surface.batch.tint[q * 16 + 1])
+    };
+    let (open, white) = draw(0.);
+    let (half, _) = draw(0.5);
+    let (turned, _) = draw(0.75);
+    let (done, green) = draw(1.);
+    assert!((half[0] - open[0] * 0.5).abs() < 1e-3);
+    assert!((turned[0] + turned[1].signum() * half[0].abs()).abs() < 1e-2 || (turned[0] - half[0]).abs() > 1e-2);
+    assert!((done[0] + half[0]).abs() < 1e-3 && (done[1] + half[1]).abs() < 1e-3);
+    assert_eq!((white, green), (1., 0.));
+}
+
+// The missile warning fades in over its time, fades out after the missile, and is for craft and guns.
+#[test]
+fn a_missile_warning_comes_and_goes_with_the_missile() {
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"text","values":["alarm"],"children":[{"name":"EventEnable","values":["player1.missileLock"]},
+            {"name":"text","values":["Bee"]},{"name":"TextFont","values":["gamefont_tiny"]},{"name":"FadeInTime","values":[0.5]},{"name":"FadeOutTime","values":[1]}]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    ).unwrap();
+    let mut screens = Screens::new(cat);
+    let mut v = view();
+    let mut draw = |tick: u32, missile: Option<f32>, vehicle: Option<Vehicle<'static>>| {
+        let mut surface = OwnedUiSurface::default();
+        for glyph in surface.fonts[0].glyphs.values_mut() {
+            glyph.page = 981;
+            glyph.advance = 6.;
+        }
+        v.tick = tick;
+        v.missile = missile;
+        v.vehicle = vehicle;
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        surface.batch.draws.iter().find(|d| d.texture == 981).map(|d| surface.batch.tint[d.first / 6 * 16 + 3])
+    };
+    assert_eq!(draw(100, Some(80.), None), None);
+    draw(200, Some(80.), Some(space_gun()));
+    let rising = draw(215, Some(70.), Some(space_gun())).unwrap();
+    let full = draw(230, Some(60.), Some(space_gun())).unwrap();
+    let falling = draw(260, None, Some(space_gun())).unwrap();
+    assert!((rising - full / 2.).abs() < 0.02 && (falling - full / 2.).abs() < 0.02, "{rising} {full} {falling}");
+    assert_eq!(draw(291, None, Some(space_gun())), None);
 }

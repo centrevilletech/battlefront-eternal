@@ -373,11 +373,19 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
             }
             triggers = Some(before);
         }
+        // In a seat the control's level alone marks and lets go.
+        let lock_down = p.controls.has(extra.lock_held) || p.controls.held_in_take(extra.lock_held);
+        if !on_foot {
+            crate::units::target_lock::seat_control_in(w, unit.slot, life, lock_down && !shadow.swbf2.lock_held, lock_down);
+        }
+        // A soldier's own press, taken in a seat too, so it does not wait for him to leave.
+        let lock_pressed = p.controls.take(extra.target_lock) && on_foot;
         shadow.swbf2 = super::owner::Swbf2Intent { sprint: on_foot && p.controls.has(extra.sprint), block,
             block_pressed: on_foot && pressed, block_released: released, roll: on_foot && roll,
             melee_held, melee_pressed, offhand_held: false, offhand_pressed: false,
             hold_to_block: on_foot && p.controls.has(extra.hold_to_block),
-            lock_pressed: on_foot && p.controls.take(extra.target_lock) };
+            lock_pressed,
+            lock_held: if on_foot { p.controls.has(extra.lock_held) } else { lock_down } };
         shadow.swbf2_life = life;
     }
     let mut facts = NetworkFacts { shots: [None, None],
@@ -580,7 +588,7 @@ mod tests {
             }
             let key = players.admit(Player::new(0, 0., 4)).unwrap();
             let mut s = |text: &str| world.sim.strings.intern_str(text);
-            let down = [s("KeyW"), s("ShiftLeft")];
+            let down = [s("KeyW"), s("ShiftLeft"), s("KeyQ")];
             let presses = [s("prone"), s("roll"), s("blockPress"), s("targetLock")];
             let p = players.pool.get_mut(key).unwrap();
             assert!(p.controls.accept(1., 1., 0., &down, &presses));
@@ -588,7 +596,7 @@ mod tests {
             let shadow = &players.shadows[unit.slot as usize];
             let intent = shadow.intent.clone().unwrap();
             if family == GameFamily::Swbf2 {
-                assert_eq!(shadow.swbf2, Swbf2Intent { sprint: true, block: true, block_pressed: true, block_released: false, roll: true, melee_held: crate::combat::combo::ComboButton::Sprint.bit(), melee_pressed: crate::combat::combo::ComboButton::Sprint.bit(), offhand_held: false, offhand_pressed: false, hold_to_block: false, lock_pressed: true });
+                assert_eq!(shadow.swbf2, Swbf2Intent { sprint: true, block: true, block_pressed: true, block_released: false, roll: true, melee_held: crate::combat::combo::ComboButton::Sprint.bit(), melee_pressed: crate::combat::combo::ComboButton::Sprint.bit(), offhand_held: false, offhand_pressed: false, hold_to_block: false, lock_pressed: true, lock_held: true });
                 assert!(!intent.prone);
                 // Block stays held without a held code until its release edge.
                 let release = [s2(&mut world, "blockRelease")];
@@ -608,6 +616,32 @@ mod tests {
             }
             assert_eq!(intent.forward, 1.0);
         }
+    }
+
+    // A lock press that arrives in a seat is spent there, and a key held in the seat is that life's.
+    #[test]
+    fn a_lock_press_taken_in_a_seat_does_not_wait_for_the_player_to_leave() {
+        use crate::players::{commands::{apply, Command}, owner::{Player, Players, Swbf2Names}};
+        let mut world = crate::world::owner::World::new();
+        world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let unit = world.sim.store.unit.insert(crate::gen::Unit::default());
+        let lease = world.sim.store.seat_lease.insert(crate::gen::SeatLease { unit: Some(unit), ..Default::default() });
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut world.sim.strings));
+        let key = players.admit(Player::new(0, 0., 4)).unwrap();
+        let press = s2(&mut world, "targetLock");
+        let mut step = |world: &mut crate::world::owner::World, sequence: f64, presses: &[crate::store::StrId]| {
+            assert!(players.pool.get_mut(key).unwrap().controls.accept(1., sequence, 0., &[], presses));
+            apply(world, &mut players, key, unit, &Command::default(), &[], sequence, 1., 0.);
+            players.shadows[unit.slot as usize].swbf2.lock_pressed
+        };
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(lease);
+        assert!(!step(&mut world, 1., &[press]));
+        world.sim.store.unit.get_mut(unit).unwrap().seat = None;
+        assert!(!step(&mut world, 2., &[]));
+        assert!(step(&mut world, 3., &[press]));
     }
 
     // The roll button's level asks for the roll on every command that holds

@@ -211,6 +211,19 @@ pub struct SpaceTerminalState {
     pub seat: Option<[f64; 3]>,
     /// Where the operator stood when he took the chair: he leaves it there.
     pub feet: Option<[f64; 3]>,
+    /// His lock key, and the target it picked for the gun.
+    pub lock_held: bool,
+    pub target: super::targeting::SeatTarget,
+}
+
+impl SpaceTerminalState {
+    /// Puts `occupant` in the chair, or empties it, and gives back who sat
+    /// there. His lock key and target go with him.
+    pub(super) fn seat_player(&mut self, occupant: Option<SpacePilotId>) -> Option<SpacePilotId> {
+        self.lock_held = false;
+        self.target = Default::default();
+        std::mem::replace(&mut self.occupant, occupant)
+    }
 }
 
 /// A chair's `PilotPosition` node in its model's frame, from the vehicle pack.
@@ -356,6 +369,10 @@ impl SpaceBuildingAttachment {
             if let Some(aim) = t.pending_remote_aim { for n in aim { m.bits(n); } }
             for n in [t.kick.value, t.kick.cool_down, t.pending_remote_spread_scale.unwrap_or(-1.0)] { m.bits(n); }
             m.small(t.kick.spun);
+        }
+        if let Some(t) = self.terminal.as_ref().filter(|t| t.occupant.is_some()) {
+            m.small(t.lock_held);
+            t.target.digest(&mut m);
         }
         m.finish()
     }
@@ -1134,6 +1151,7 @@ pub fn build_space_attachments_and_doors(
                 occupant: None,
                 seat: vehicle_pack.filter(|_| shown).and_then(|pack| chair_seat(pack, &obj.class)),
                 feet: None,
+                ..Default::default()
             })
         } else {
             None
@@ -1615,6 +1633,11 @@ pub fn step_turret_fire(
             life_span: spec.life_span,
             gravity: spec.gravity,
             turn_rate: spec.turn_rate,
+            top_speed: 0.0,
+            acceleration: 0.0,
+            waver_rate: 0.0,
+            waver_turn: 0.0,
+            waver_phase: [0.0; 2],
             lock_kind: SpaceLockTargetKind::None,
             lock_target: 0,
             lock_generation: 0,

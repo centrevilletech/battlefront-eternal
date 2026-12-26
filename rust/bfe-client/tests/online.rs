@@ -379,6 +379,7 @@ fn online_space_receive_publish_and_predict_allocate_nothing() {
             heat: 0.0,
             overheated: false,
             shots_fired: 0,
+            target: None,
         },
         &mut own_chair_payload,
     )

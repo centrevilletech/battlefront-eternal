@@ -23,6 +23,7 @@ pub mod combat;
 pub mod flight;
 pub mod passages;
 pub mod pilots;
+pub mod targeting;
 pub(crate) mod door_animation;
 mod door_skin;
 pub use door_skin::SpaceDoorSkin;
@@ -31,6 +32,7 @@ pub mod objects;
 pub mod local;
 pub mod observations;
 pub mod world_anim;
+mod warning;
 
 use bfe_wide::Wide;
 use self::digest::Fnv;
@@ -1444,6 +1446,108 @@ impl SpaceBattlefield {
         }
     }
 
+    /// The targets and locks of one craft's weapons, after their shots of this
+    /// tick. A player's seat holds one target for all of its weapons; a bot's
+    /// weapon finds its own. No lock is built while a shot is under way or the
+    /// weapon reloads.
+    fn step_locks(&mut self, idx: usize, weapons: usize, enabled: bool, dt: f64, collision: &mut CollisionOwner) {
+        let (coll_world, candidates) = (self.collision_world, &self.lock_candidates);
+        let f = &mut self.fighters[idx];
+        let specs = &self.profiles[f.profile_index].weapons;
+        let (generation, nose) = (f.generation, f.forward());
+        let mut views = [None; 6];
+        for (seat, view) in views.iter_mut().enumerate() {
+            let input = f.seat_input(seat as u8);
+            let first = (0..weapons).find(|&i| SpaceFighter::weapon_selected(specs, seat as u8, input.weapon_index, i));
+            let player = f.occupant(seat as u8).is_some_and(|p| p.is_human);
+            let Some(spec) = first.map(|i| &specs[i]).filter(|_| player && f.state != SpaceFlightState::Landed) else {
+                f.seat_targets[seat] = Default::default();
+                continue;
+            };
+            let v = targeting::SeatView {
+                position: f.position,
+                aim: if seat == 0 { nose } else { input.aim.unwrap_or(nose) },
+                team: f.team,
+                body: f.kernel_body,
+                range: if spec.targets_vehicle { spec.target_lock_max_distance } else { 0.0 },
+                lose_range: spec.target_lock_max_distance_lose,
+                cone: if seat == 0 { targeting::PILOT_CONE } else { targeting::GUNNER_CONE },
+                grace: if seat == 0 { targeting::PILOT_GRACE } else { targeting::GUNNER_GRACE },
+            };
+            f.seat_targets[seat].step(input.lock_target, &v, dt, candidates, collision, coll_world);
+            *view = Some(v);
+        }
+        let mut changed = [None; flight::MAX_FIGHTER_WEAPONS];
+        for i in 0..weapons {
+            let (spec, prev) = (&specs[i], f.weapon_locks[i]);
+            let (selected, held) = f.weapon_trigger(specs, i);
+            let (seat, rt) = (usize::from(spec.seat), f.weapons[i]);
+            let ready = rt.reload_timer <= 0.0 && !rt.overheated && rt.clock.done();
+            let lock = &mut f.weapon_locks[i];
+            if !enabled || !selected {
+                *lock = Default::default();
+            } else if !(prev.spent && prev.locked && rt.clock.salvos > 0) {
+                if prev.spent {
+                    *lock = Default::default();
+                }
+                if let Some(view) = views.get(seat).and_then(Option::as_ref) {
+                    let target = f.seat_targets[seat].find(candidates);
+                    targeting::step_player_lock(lock, i as u8, target, view, spec, ready, dt, collision, coll_world);
+                } else if ready {
+                    let aim = if seat == 0 { nose } else { f.seat_input(spec.seat).aim.unwrap_or(nose) };
+                    let request = held || f.seat_input(spec.seat).lock_target;
+                    update_fighter_lock_on(&mut f.weapon_locks[i], i as u8, f.position, aim, f.team, f.kernel_body, spec, dt,
+                        request, candidates, collision, coll_world);
+                } else {
+                    *lock = Default::default();
+                }
+            }
+            let now = f.weapon_locks[i];
+            if (now.locked, now.kind, now.target_index, now.target_generation)
+                != (prev.locked, prev.kind, prev.target_index, prev.target_generation) {
+                changed[i] = Some(now);
+            }
+        }
+        f.lock = if enabled && f.pilot.is_some() { f.selected_lock(specs, 0, f.pending_input.weapon_index) } else { Default::default() };
+        for (i, lock) in changed.into_iter().enumerate() {
+            if let Some(lock) = lock {
+                self.push_event(SpaceEvent::LockChanged {
+                    fighter: idx, generation, target_generation: lock.target_generation, weapon_index: i as u8,
+                    kind: lock.kind, target_index: lock.target_index, locked: lock.locked,
+                });
+            }
+        }
+    }
+
+    /// The targets of the players in the remote guns' chairs: each looks along
+    /// its gun's barrel, at what that gun may hit.
+    fn step_chair_targets(&mut self, dt: f64, world: &mut World) {
+        for at in 0..self.buildings.len() {
+            let Some(chair) = self.buildings[at].terminal.as_ref() else { continue };
+            let seat = chair.occupant.filter(|p| p.is_human).and_then(|p| {
+                let gun = &self.buildings[self.building_slot_by_index.get(chair.remote_turret?).copied().flatten()?];
+                let turret = gun.turret.as_ref()?;
+                let facts = building_core(world, gun.building_index).filter(|b| b.alive)?;
+                let spec = &turret.weapon;
+                Some((chair.lock_held, targeting::SeatView {
+                    position: gun.center,
+                    aim: objects::barrel_direction(turret, &gun.matrix),
+                    team: p.team,
+                    body: gun.active_body(&facts),
+                    range: if spec.targets_vehicle { spec.target_lock_max_distance } else { 0.0 },
+                    lose_range: spec.target_lock_max_distance_lose,
+                    cone: targeting::GUNNER_CONE,
+                    grace: targeting::GUNNER_GRACE,
+                }))
+            });
+            let Some(chair) = self.buildings[at].terminal.as_mut() else { continue };
+            match seat {
+                Some((key, view)) => chair.target.step(key, &view, dt, &self.lock_candidates, &mut world.collision, self.collision_world),
+                None => chair.target = Default::default(),
+            }
+        }
+    }
+
     #[inline]
     fn record_impact(&mut self, impact: SpaceImpact) {
         if self.impacts.len() < self.impacts.capacity() {
@@ -1726,6 +1830,11 @@ impl SpaceBattlefield {
             life_span: 2.0,
             gravity: 0.0,
             turn_rate: 0.0,
+            top_speed: 0.0,
+            acceleration: 0.0,
+            waver_rate: 0.0,
+            waver_turn: 0.0,
+            waver_phase: [0.0; 2],
             lock_kind: SpaceLockTargetKind::None,
             lock_target: 0,
             lock_generation: 0,
@@ -2270,7 +2379,7 @@ impl SpaceBattlefield {
                     });
                 }
                 if !facts.alive {
-                    if let Some(ref mut chair) = self.buildings[att_idx].terminal { chair.occupant = None; }
+                    if let Some(ref mut chair) = self.buildings[att_idx].terminal { chair.seat_player(None); }
                     if let Some(ref mut t) = self.buildings[att_idx].turret {
                         t.remote_operator = None;
                         t.pending_remote_fire = false;
@@ -2335,7 +2444,6 @@ impl SpaceBattlefield {
                 generation: u64::from(f.generation),
                 team: f.team,
                 alive: f.alive,
-                evading: matches!(f.trick, SpaceTrick::BarrelLeft | SpaceTrick::BarrelRight),
                 position: f.position,
                 kernel_body: f.kernel_body,
             });
@@ -2357,10 +2465,9 @@ impl SpaceBattlefield {
                 self.lock_candidates.push(LockCandidate {
                     kind: SpaceLockTargetKind::Object,
                     index: att.building_index,
-                    generation: f3_props::owner_in(world,att.building_index).life.to_bits(),
+                    generation: targeting::object_life(f3_props::owner_in(world,att.building_index).life).into(),
                     team: facts.team,
                     alive: facts.alive,
-                    evading: false,
                     position: att.center,
                     kernel_body: att.active_body(&facts),
                 });
@@ -2446,7 +2553,6 @@ impl SpaceBattlefield {
 
             if self.fighters[idx].alive && self.fighters[idx].occupied() {
                 let pos = self.fighters[idx].position;
-                let team = self.fighters[idx].team;
                 let body = self.fighters[idx].kernel_body;
                 let weapon_limit = self.profiles[profile_idx]
                     .weapons
@@ -2461,22 +2567,8 @@ impl SpaceBattlefield {
                     let (selected, held) = self.fighters[idx].weapon_trigger(specs, widx);
                     let fwd = if seat == 0 { self.fighters[idx].forward() }
                         else { input.aim.unwrap_or_else(|| self.fighters[idx].forward()) };
-                    let prev = self.fighters[idx].weapon_locks[widx];
-                    if notice.weapons_enabled && spec.lock_on_range > 0.0 && selected {
-                        update_fighter_lock_on(&mut self.fighters[idx].weapon_locks[widx], widx as u8,
-                            pos, fwd, team, body, spec, dt, held || input.lock_target, &self.lock_candidates,
-                            &mut world.collision, self.collision_world);
-                    } else { self.fighters[idx].weapon_locks[widx] = Default::default(); }
-                    let current = self.fighters[idx].weapon_locks[widx];
-                    if selected && seat == 0 && (input.weapon_index.is_some() || spec.lock_on_range > 0.0) {
-                        self.fighters[idx].lock = current;
-                    }
-                    if current.locked != prev.locked || current.kind != prev.kind || current.target_index != prev.target_index || current.target_generation != prev.target_generation {
-                        self.push_event(SpaceEvent::LockChanged {fighter: idx, generation: self.fighters[idx].generation, target_generation: current.target_generation, weapon_index: widx as u8, kind: current.kind,
-                            target_index: current.target_index, locked: current.locked});
-                    }
                     // Flight has already idled every gun in a hangar, including
-                    // a gunner's delayed salvos. Publish lost locks, then stop.
+                    // a gunner's delayed salvos.
                     if !notice.weapons_enabled {
                         continue;
                     }
@@ -2518,6 +2610,8 @@ impl SpaceBattlefield {
                         });
                     }
                 }
+                // Between shots every weapon works on its lock.
+                self.step_locks(idx, weapon_limit, notice.weapons_enabled, dt, &mut world.collision);
             }
         }
 
@@ -2864,6 +2958,8 @@ impl SpaceBattlefield {
             }
         }
 
+        self.step_chair_targets(dt, world);
+
         // What soldiers' shots did to craft since the last step.
         for i in 0..self.pending_hits.len() {
             let hit = self.pending_hits[i];
@@ -3018,10 +3114,7 @@ impl SpaceBattlefield {
             if proj.lock_kind != SpaceLockTargetKind::None && proj.turn_rate > 0.0 {
                 let live_target = match proj.lock_kind {
                     SpaceLockTargetKind::Fighter => self.fighters.get(proj.lock_target).and_then(|f| {
-                        let evading =
-                            matches!(f.trick, SpaceTrick::BarrelLeft | SpaceTrick::BarrelRight);
-                        (f.alive && u64::from(f.generation) == proj.lock_generation && !evading)
-                            .then_some(f.position)
+                        (f.alive && u64::from(f.generation) == proj.lock_generation).then(|| f.homing_point())
                     }),
                     SpaceLockTargetKind::Object => {
                         if f3_active {
@@ -3032,7 +3125,7 @@ impl SpaceBattlefield {
                                 .and_then(|slot| {
                                     let att = &self.buildings[slot];
                                     let facts = building_core(world, att.building_index)?;
-                                    (facts.alive && f3_props::owner_in(world,att.building_index).life.to_bits() == proj.lock_generation)
+                                    (facts.alive && u32::try_from(proj.lock_generation) == Ok(targeting::object_life(f3_props::owner_in(world,att.building_index).life)))
                                         .then_some(att.center)
                                 })
                         } else {
@@ -3042,16 +3135,16 @@ impl SpaceBattlefield {
                     SpaceLockTargetKind::None => None,
                 };
                 if let Some(target_pos) = live_target {
-                    steer_homing_velocity(
-                        proj.position,
-                        &mut proj.velocity,
-                        target_pos,
-                        proj.turn_rate,
-                        dt,
-                    );
+                    // A missile turns fully only a second after its launch.
+                    steer_homing_velocity(proj.position, &mut proj.velocity, target_pos,
+                        proj.turn_rate * v8math::min(1.0, proj.age), dt);
                 } else {
                     proj.lock_kind = SpaceLockTargetKind::None;
                 }
+            }
+
+            if proj.kind == SpaceOrdnanceKind::Missile {
+                combat::fly_missile(&mut proj, dt, &mut self.rng);
             }
 
             if proj.gravity != 0.0 && proj.kind != SpaceOrdnanceKind::Beam {
@@ -3482,7 +3575,7 @@ pub(crate) fn step_world_in(world: &mut World, dt: f64) {
                 }
             }
             if let Some(t) = &mut attachment.terminal {
-                if t.occupant.is_some_and(|p| !crate::combat::owners::alive(&world.sim.store, p.owner)) { t.occupant = None; }
+                if t.occupant.is_some_and(|p| !crate::combat::owners::alive(&world.sim.store, p.owner)) { t.seat_player(None); }
             }
         }
     }
@@ -4205,6 +4298,13 @@ impl World {
             && self.space_set_remote_turret_input(seat.turret, direction, trigger, spread_scale)
     }
 
+    /// The lock key of a player in a chair: it picks a target for his gun.
+    pub fn space_hold_terminal_lock(&mut self, seat: SpaceTerminalSeat, held: bool) {
+        if !self.current_terminal_seat(seat) { return; }
+        let chair = self.space.as_deref_mut().and_then(|s| s.buildings.iter_mut().find(|b| b.building_index == seat.chair));
+        if let Some(chair) = chair.and_then(|b| b.terminal.as_mut()) { chair.lock_held = held; }
+    }
+
     pub fn space_leave_terminal(&mut self, seat: SpaceTerminalSeat) -> bool {
         self.current_terminal_seat(seat) && self.space_exit_remote_terminal(seat.chair)
     }
@@ -4260,7 +4360,7 @@ impl World {
             .find(|b| b.building_index == terminal_building_index)
         {
             if let Some(term) = term_att.terminal.as_mut() {
-                term.occupant = Some(pilot);
+                term.seat_player(Some(pilot));
             }
         }
         Some(turret_bidx)
@@ -4279,7 +4379,7 @@ impl World {
             .and_then(|att| {
                 let seated = chair_seat_world(att).is_some();
                 let term = att.terminal.as_mut()?;
-                let pilot = term.occupant.take()?;
+                let pilot = term.seat_player(None)?;
                 let feet = term.feet.take();
                 left = feet.filter(|_| seated).map(|feet| (pilot.owner, feet));
                 term.remote_turret
@@ -5267,6 +5367,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_player_on_foot_marks_an_enemy_craft_and_his_missile_follows_it() {
+        use crate::units::{f3_sensors, target_lock::{self, Target, CRAFT_ID}};
+        const VEHICLES: u32 = 1 << 3;
+        // A friend's craft on the line, an enemy's behind it, and another
+        // enemy's beside them.
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(1, [0.0, 0.0, 20.0]), (2, [0.0, 0.0, 40.0]), (2, [15.0, 0.0, 40.0])], true, |_| vec![]);
+        name_craft(&mut w);
+        let player = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+        w.sim.store.unit.get_mut(player).unwrap().human = true;
+        prepare_synthetic_tail(&mut w);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        target_lock::reserve_in(&mut w, 8);
+        let life = w.sim.store.unit.get(player).unwrap().generation;
+        let mark = |w: &World| target_lock::marked_in(w, player.slot, life).map(|(key, _)| key);
+        target_lock::step_for_test(&mut w, player, VEHICLES, true, true);
+        assert_eq!(mark(&w), Some(Target::Craft(2)), "the one in the open, not the one behind a friend's craft");
+        // Parked or flying is the same.
+        w.space_mut().unwrap().fighters[2].state = SpaceFlightState::Landed;
+        target_lock::step_for_test(&mut w, player, VEHICLES, false, false);
+        assert_eq!(mark(&w), Some(Target::Craft(2)));
+        // A launcher takes it, and its missile finds its middle.
+        let rule = crate::combat::targeting::Lock { range: 0.0, on_angle: 0.0, off_angle: 0.0, relation_mask: 1, category_mask: VEHICLES };
+        let (from, along) = (three::Vector3::new(0.0, 0.0, -20.0), three::Vector3::new(0.2425, 0.0, 0.9701));
+        assert_eq!(target_lock::launcher_target_in(&mut w, player, life, 1.0, &rule, &from, &along), Some(Target::Craft(2)));
+        let (id, generation) = (f64::from(CRAFT_ID + 2), f64::from(w.space().unwrap().fighters[2].generation));
+        let middle = { let craft = &w.space().unwrap().fighters[2]; target_lock::craft_center_in(&w, craft) };
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation), Some(middle));
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation + 1.0), None, "the next craft in its place");
+        // A roll to the left moves where the missile steers to the right, not the mark.
+        w.space_mut().unwrap().fighters[2].trick = SpaceTrick::BarrelLeft;
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation), Some([middle[0] + 17.0, middle[1], middle[2]]));
+        target_lock::step_for_test(&mut w, player, VEHICLES, false, false);
+        assert_eq!(mark(&w), Some(Target::Craft(2)));
+        // No target for a weapon against soldiers, nor once it is lost.
+        w.space_mut().unwrap().fighters[2].alive = false;
+        target_lock::step_for_test(&mut w, player, VEHICLES, false, false);
+        assert_eq!(mark(&w), None);
+        w.space_mut().unwrap().fighters[2].alive = true;
+        target_lock::step_for_test(&mut w, player, 1, true, true);
+        assert_eq!(mark(&w), None);
+    }
+
+    #[test]
+    fn a_marked_soldier_who_boards_a_craft_hands_the_mark_to_it() {
+        use crate::units::target_lock::{self, Target};
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [10.0, 0.0, 20.0])], true, |_| vec![]);
+        name_craft(&mut w);
+        let player = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+        let enemy = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 10.0]);
+        for r in [player, enemy] {
+            if !w.sim.store.units.list.contains(&Member::Unit(r)) { w.sim.store.units.list.push(Member::Unit(r)); }
+        }
+        prepare_synthetic_tail(&mut w);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        target_lock::reserve_in(&mut w, 8);
+        let life = w.sim.store.unit.get(player).unwrap().generation;
+        let step = |w: &mut World, pressed| {
+            target_lock::step_for_test(w, player, 1 | 1 << 3, pressed, false);
+            target_lock::marked_in(w, player.slot, life).map(|(key, _)| key)
+        };
+        assert_eq!(step(&mut w, true), Some(Target::Member(Member::Unit(enemy))));
+        let key = w.space_unit_key(enemy).unwrap();
+        let owner = w.space_launch_owner(&key).unwrap();
+        w.space_mut().unwrap().fighters[0].pilot = Some(SpacePilotId { owner, team: 2, is_human: false, repair_capable: false });
+        assert_eq!(step(&mut w, false), Some(Target::Craft(0)));
+    }
+
+    #[test]
     fn a_soldiers_shot_hurts_the_craft_it_strikes_and_a_lost_craft_loses_its_crew() {
         // An enemy craft with a soldier at its controls, a friend's, and a wall.
         let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0]), (1, [40.0, 0.0, 20.0])], true, |_| vec![]);
@@ -5773,7 +5941,7 @@ pub(crate) mod tests {
     /// A wall across z = 100 (2 m wide and high), empty craft (team, place) in
     /// flight, with bodies of their own (boxes 4 m wide) or without, and ship
     /// objects. Friendly fire is off.
-    fn round_scene(mut profile: SpaceFlightProfile, craft: &[(i32, [f64; 3])], bodies: bool, objects: impl FnOnce(&mut World) -> Vec<SpaceBuildingAttachment>) -> Box<World> {
+    pub(crate) fn round_scene(mut profile: SpaceFlightProfile, craft: &[(i32, [f64; 3])], bodies: bool, objects: impl FnOnce(&mut World) -> Vec<SpaceBuildingAttachment>) -> Box<World> {
         let (mut w, coll_world) = make_synthetic_f3_world();
         w.sim.calls.result(crate::gen::F3ImpactRules::WORDS, |r, h| crate::gen::F3ImpactRules { friendly_fire: false }.put(r, h));
         f3::f3_impact_rules_in(&mut w);
@@ -6167,6 +6335,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_players_lock_guides_one_shot_of_missiles_that_a_roll_throws_off() {
+        let missile = SpaceWeaponSpec {
+            channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.5, lock_on_range: 100.0,
+            shot_delay: 0.5, salvo_count: 2, salvo_delay: 0.1, salvo_delay_max: 0.1, rounds_per_clip: 6, reload_time: 4.0,
+            velocity: 350.0, launch_speed: 300.0, acceleration: 100.0, turn_rate: 1.75, life_span: 5.0,
+            ..Default::default()
+        };
+        let profile = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec::default(), missile], ..Default::default() };
+        let mut w = round_scene(profile, &[(1, [0.0, 100.0, 0.0]), (2, [200.0, 100.0, 900.0])], false, |_| vec![]);
+        let u = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+        let owner = w.space_launch_owner(&w.space_unit_key(u).unwrap()).unwrap();
+        let tick = |w: &mut World, lock_target: bool, fire_secondary: bool| {
+            let f = &mut w.space_mut().unwrap().fighters;
+            f[0].pilot = Some(SpacePilotId { owner, team: 1, is_human: true, repair_capable: false });
+            f[0].pending_input = SpacePilotInput { lock_target, fire_secondary, ..Default::default() };
+            // Both craft hold their places; the enemy rolls without end.
+            for (f, at) in f.iter_mut().zip([[0.0, 100.0, 0.0], [200.0, 100.0, 900.0]]) { f.position = at; }
+            f[1].trick = SpaceTrick::BarrelRight;
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+        };
+        // Holding the trigger finds no target; the round flies straight.
+        tick(&mut w, false, true);
+        let round = *w.space().unwrap().ordnance.slots.iter().find(|p| p.active).unwrap();
+        assert_eq!(round.lock_kind, SpaceLockTargetKind::None);
+        for _ in 0..60 { tick(&mut w, false, false); }
+        assert_eq!(w.space().unwrap().fighters[0].lock.kind, SpaceLockTargetKind::None);
+        // A press takes the enemy, past the weapon's own lock range, and the lock builds by itself.
+        tick(&mut w, true, false);
+        for _ in 0..40 { tick(&mut w, false, false); }
+        assert!(w.space().unwrap().fighters[0].lock.locked);
+        let homing = |w: &World| w.space().unwrap().ordnance.slots.iter()
+            .filter(|p| p.active && p.lock_kind == SpaceLockTargetKind::Fighter && p.lock_target == 1).count();
+        for _ in 0..12 { tick(&mut w, false, true); }
+        assert_eq!(homing(&w), 2, "both salvos of the shot are guided");
+        // The trigger held into the next shot fires before a new lock is built.
+        for _ in 0..30 { tick(&mut w, false, true); }
+        let f = &w.space().unwrap().fighters[0];
+        assert!(f.weapons[1].shots_fired > 4 && !f.lock.locked);
+        assert_eq!((homing(&w), f.lock.target_index), (2, 1), "the target stays");
+        let mut least: f64 = 1e9;
+        for _ in 0..150 {
+            tick(&mut w, false, false);
+            for p in w.space().unwrap().ordnance.slots.iter().filter(|p| p.active && p.lock_kind != SpaceLockTargetKind::None) {
+                least = v8math::min(least, v8math::hypot3(p.position[0] - 200.0, p.position[1] - 100.0, p.position[2] - 900.0));
+            }
+        }
+        assert!((12.0..20.0).contains(&least), "passed {least} m from the rolling craft");
+    }
+
+    #[test]
+    fn a_new_mark_shows_at_once_after_the_last_salvo_of_a_locked_shot() {
+        let missile = SpaceWeaponSpec {
+            channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.5, lock_on_range: 100.0,
+            shot_delay: 2.0, salvo_count: 2, salvo_delay: 0.2, salvo_delay_max: 0.2, rounds_per_clip: 6, reload_time: 4.0,
+            velocity: 350.0, turn_rate: 1.75, life_span: 5.0, ..Default::default()
+        };
+        let profile = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec::default(), missile], ..Default::default() };
+        let places = [[0.0, 100.0, 0.0], [0.0, 100.0, 900.0], [200.0, 100.0, 900.0]];
+        let mut w = round_scene(profile, &[(1, places[0]), (2, places[1]), (2, places[2])], false, |_| vec![]);
+        let u = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+        let owner = w.space_launch_owner(&w.space_unit_key(u).unwrap()).unwrap();
+        let tick = |w: &mut World, lock_target: bool, fire_secondary: bool| {
+            let f = &mut w.space_mut().unwrap().fighters;
+            f[0].pilot = Some(SpacePilotId { owner, team: 1, is_human: true, repair_capable: false });
+            f[0].pending_input = SpacePilotInput { lock_target, fire_secondary, ..Default::default() };
+            for (f, at) in f.iter_mut().zip(places) { f.position = at; }
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            let f = &w.space().unwrap().fighters[0];
+            (f.lock.target_index, f.lock.locked, f.weapons[1].clock)
+        };
+        tick(&mut w, true, false);
+        for _ in 0..40 { tick(&mut w, false, false); }
+        let (target, locked, clock) = tick(&mut w, false, true);
+        assert!(target == 1 && locked && clock.salvos == 1, "held for the salvo still to come");
+        let (target, locked, _) = tick(&mut w, true, true);
+        assert!(target == 1 && locked, "which follows the craft it was fired at");
+        for _ in 0..15 { tick(&mut w, false, true); }
+        let (target, locked, clock) = tick(&mut w, false, true);
+        assert!(target == 2 && !locked && clock.salvos == 0 && !clock.done(), "the new mark, long before the next shot");
+        let guided = w.space().unwrap().ordnance.slots.iter().filter(|p| p.active && p.lock_target == 1 && p.lock_kind != SpaceLockTargetKind::None);
+        assert_eq!(guided.count(), 2);
+    }
+
+    #[test]
     fn landing_regions_inhibit_every_seat_and_cancel_pending_salvos() {
         let gun = SpaceWeaponSpec {
             rounds_per_clip: 8, heat_per_shot: 0.1, salvo_count: 3,
@@ -6207,7 +6459,7 @@ pub(crate) mod tests {
         assert_eq!(f.weapons[0].shots_fired, 1);
         assert_eq!(f.weapons[2].shots_fired, 1);
         assert!(f.weapons[1].clock.salvos > 0);
-        assert!(f.weapon_locks[1].progress > 0.0);
+        assert_eq!((f.seat_targets[0].current.kind, f.weapon_locks[0].target_index), (SpaceLockTargetKind::Fighter, 1));
         assert_eq!(w.space().unwrap().ordnance.active_count(), 2);
         assert_eq!(w.space_add_landing_region("Bay"), Some(0));
         assert!(w.space().unwrap().bounds.landing_zones[0].floor_y.is_none());
@@ -6489,6 +6741,7 @@ pub(crate) mod tests {
                 occupant: None,
                 seat: None,
                 feet: None,
+                ..Default::default()
             }),
         };
 
@@ -6581,6 +6834,44 @@ pub(crate) mod tests {
         assert!(w.space().unwrap().buildings[2].turret.as_ref().unwrap().shots_fired > 0);
         assert!(w.space_leave_terminal(next));
         assert!(!w.space_control_terminal(next, [0.,0.,1.], true));
+
+        // His lock key takes the enemy his gun points at, and leaving the chair lets it go.
+        w.space_set_building_property(0, ObjectProperty::Team(2.0)).unwrap();
+        w.space_mut().unwrap().buildings[0].lock_on_enabled = true;
+        let seat = w.space_board_terminal(&key, 3).unwrap();
+        let held = |w: &World| w.space().unwrap().chair_target(3).map(|t| (t.kind, t.target_index));
+        let run = |w: &mut World, dir: [f64; 3], key: bool| {
+            for _ in 0..60 {
+                assert!(w.space_control_terminal(seat, dir, false));
+                w.space_hold_terminal_lock(seat, key);
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                if key { break; }
+            }
+        };
+        run(&mut w, [1.0, 0.0, 0.0], false);
+        run(&mut w, [1.0, 0.0, 0.0], true);
+        assert_eq!(held(&w), Some((SpaceLockTargetKind::None, 0)), "nothing near the sight");
+        run(&mut w, [-1.0, 0.0, 0.0], false);
+        run(&mut w, [-1.0, 0.0, 0.0], true);
+        assert_eq!(held(&w), Some((SpaceLockTargetKind::Object, 0)));
+        run(&mut w, [1.0, 0.0, 0.0], false);
+        assert_eq!(held(&w), Some((SpaceLockTargetKind::Object, 0)), "kept wherever the gun turns");
+        // The key still down as he gets up, and the next in the chair on the same tick.
+        w.space_hold_terminal_lock(seat, true);
+        assert!(w.space_leave_terminal(seat));
+        assert_eq!(held(&w), Some((SpaceLockTargetKind::None, 0)));
+        let next = w.space_board_terminal(&w.space_unit_key(second).unwrap(), 3).unwrap();
+        for _ in 0..30 {
+            assert!(w.space_control_terminal(next, [-1.0, 0.0, 0.0], false));
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+        }
+        assert_eq!(held(&w), Some((SpaceLockTargetKind::None, 0)), "he pressed nothing");
+        // Death gives the chair up the same way.
+        w.space_hold_terminal_lock(next, true);
+        w.sim.store.unit.get_mut(second).unwrap().alive = false;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let chair = w.space().unwrap().buildings.iter().find(|b| b.building_index == 3).unwrap().terminal.as_ref().unwrap();
+        assert!(chair.occupant.is_none() && !chair.lock_held);
     }
 
     #[test]
@@ -7163,6 +7454,7 @@ pub(crate) mod tests {
                 occupant: None,
                 seat: None,
                 feet: None,
+                ..Default::default()
             }),
         };
         w.space = Some(Box::new(SpaceBattlefield::from_parts(

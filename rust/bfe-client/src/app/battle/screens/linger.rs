@@ -62,11 +62,9 @@ impl TargetMemory {
             name: if held.key { Caption::Key(&self.name) } else { Caption::Literal(&self.name) },
             health: held.health,
             lock: held.lock,
-            progress: Gauge::default(),
-            bracket: None,
-            range: 0.,
             shielded: held.shielded,
             fading: Some(left * left * (3. - 2. * left)),
+            ..Target::default()
         })
     }
 }
@@ -82,11 +80,9 @@ mod tests {
             name: Caption::Literal(name),
             health: Some(Gauge { value: Sample { previous: 4., current: 6. }, maximum: 8. }),
             lock: Lock::None,
-            progress: Gauge::default(),
-            bracket: None,
-            range: 0.,
             shielded: true,
             fading: None,
+            ..Target::default()
         }
     }
 

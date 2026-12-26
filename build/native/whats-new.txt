@@ -4,8 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II rocket launchers show lock brackets on their target, and the brackets on distant starfighters are large enough to see.
-New: In the first game, soldiers thrown by a blast now flail, tumble, slide and get back up as they did in 2004.
-Fixed: Battlefront II explosions threw heroes and other survivors into the air. Ordinary blasts now throw only the soldiers they kill.
-Fixed: Battlefront II soldiers running sideways twisted at the waist. The whole body turns now, as in the original.
-Fixed: Battlefront II reload animations now last as long as the reload itself.
+New: In Battlefront II, press the lock key (Q) to mark a target, on foot, in vehicles and in ships. Press again for the next one, hold to let go.
+New: Battlefront II shows an arrow toward a marked target that is off screen, a target panel for pilots, and a mark on your homing rockets.
+New: Battlefront II pilots and gunners get a warning when a missile is chasing them.
+New: Rocket launchers in both games now play their tone while they lock on.
+Fixed: Battlefront II launchers and hero powers lock on by the original rules, and missiles build up speed and turning as in the original.
+Fixed: In the first game, launchers lock on more easily to large targets nearby, as they did in 2004.

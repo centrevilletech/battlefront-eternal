@@ -23,7 +23,7 @@
 //!
 //! Decomposition publishes position, quaternion and scale together. Treating
 
-use super::targeting::{span, BoxVolume, Volume};
+use super::targeting::{score_swbf1, span, BoxVolume, Volume};
 use crate::gen::{PageTargetFrame as F, PageTargetRow as R, VehicleMissilePolicy as P};
 use three::{Matrix4, Quaternion, Vector3};
 use v8math::max;
@@ -52,6 +52,9 @@ fn volume(r: &R) -> Volume {
     }
 }
 pub struct Query {
+    /// Search as the 2004 game does (`targeting::lock_pick_swbf1`): soldiers first, every
+    /// target a ball, and the score alone choosing between a lockable target and another.
+    pub first_game: bool,
     pub utility: [f64; F::WORDS],
     pub volume: [f64; R::WORDS],
     pub name: [u8; 128],
@@ -66,6 +69,7 @@ pub struct Query {
 impl Query {
     pub fn new() -> Self {
         Self {
+            first_game: false,
             utility: [0.0; F::WORDS],
             volume: [0.0; R::WORDS],
             name: [0; 128],
@@ -156,12 +160,40 @@ impl Query {
         if direction.length_sq() == 0.0 {
             return -1;
         }
-        while self.at < (f.count as usize).min(TARGETS) {
-            let i = self.at;
+        let count = (f.count as usize).min(TARGETS);
+        while self.at < if self.first_game { 2 * count } else { count } {
+            let i = self.at % count;
+            let large = self.at >= count;
             self.at += 1;
             let r = R::take(&self.rows[i * R::WORDS..], &[]);
-            if !r.eligible {
+            if !r.eligible || self.first_game && large != (r.hull || r.category > 2) {
                 continue;
+            }
+            let bit = if r.relation < 0.0 {
+                1
+            } else if r.relation > 0.0 {
+                4
+            } else {
+                2
+            };
+            let allowed = f.relation_mask & bit != 0
+                && f.category_mask & (1u32.checked_shl(r.category).unwrap_or(0)) != 0;
+            if self.first_game {
+                let center = vector(r.point);
+                let Some(score) = score_swbf1(&origin, &direction, &center, r.radius, f.angle, f.far) else { continue };
+                self.accepted += 1;
+                if self.accepted > 300 {
+                    break;
+                }
+                if self.best.is_some_and(|(_, locked, best, _)| locked && !allowed || best <= score) {
+                    continue;
+                }
+                let lockable = allowed && center.distance_to(&origin) <= f.lock_range + r.radius;
+                self.pending = Some((i, lockable, score, score));
+                f.index = i as i32;
+                f.point = r.point;
+                self.write(&f);
+                return i as i32;
             }
             let mut delta = vector(r.point);
             delta.sub(&origin);
@@ -186,16 +218,7 @@ impl Query {
             } {
                 continue;
             }
-            let bit = if r.relation < 0.0 {
-                1
-            } else if r.relation > 0.0 {
-                4
-            } else {
-                2
-            };
-            let lockable = t <= f.lock_range
-                && f.relation_mask & bit != 0
-                && f.category_mask & (1u32.checked_shl(r.category).unwrap_or(0)) != 0;
+            let lockable = t <= f.lock_range && allowed;
             let score = 16.0 * d2 + t;
             if let Some((_, locked, best, _)) = self.best {
                 if locked && !lockable || locked == lockable && best <= score {
@@ -329,6 +352,41 @@ mod tests {
         assert_eq!(f.best, 0);
         assert_eq!(f.distance, 3.0);
         assert!(!f.lockable);
+    }
+    /// The 2004 reticle's search over (x, z, radius, relation, category), all in sight.
+    fn swbf1_pick(rows: &[(f64, f64, f64, f64, u32)]) -> (i32, bool) {
+        let mut q = Query::new();
+        q.first_game = true;
+        q.write(&F {
+            direction: [0.0, 0.0, 1.0],
+            far: 175.0,
+            yaw: 6.0,
+            lock_range: 175.0,
+            relation_mask: 1,
+            category_mask: 1 << 3,
+            count: rows.len() as u32,
+            ..Default::default()
+        });
+        for (i, &(x, z, radius, relation, category)) in rows.iter().enumerate() {
+            let point = [x, 0.0, z];
+            R { alive: true, health: 100.0, point, center: point, radius, box_radius: radius, relation, category, hull: category == 3, ..Default::default() }
+                .put(&mut q.rows[i * R::WORDS..], &mut Vec::new());
+        }
+        q.begin();
+        while q.resume(true) >= 0 {}
+        let f = F::take(&q.frame, &[]);
+        (f.best, f.lockable)
+    }
+    #[test]
+    fn the_2004_reticle_names_what_the_launcher_would_find() {
+        // The hull's ball about its middle, not its box, meets the cone.
+        assert_eq!(swbf1_pick(&[(7.5, 15.0, 6.0, -1.0, 3)]), (0, true));
+        assert_eq!(swbf1_pick(&[(7.7, 15.0, 6.0, -1.0, 3)]), (-1, false));
+        // A soldier nearer the line stands before the hull behind him, wherever he is listed.
+        assert_eq!(swbf1_pick(&[(0.0, 40.0, 6.0, -1.0, 3), (0.0, 10.0, 0.9, 1.0, 0)]), (1, false));
+        assert_eq!(swbf1_pick(&[(1.8, 10.0, 0.9, 1.0, 0), (0.0, 40.0, 6.0, -1.0, 3)]), (1, true));
+        // Once a lockable hull leads, a nearer hull that cannot be locked is passed over.
+        assert_eq!(swbf1_pick(&[(0.0, 40.0, 6.0, -1.0, 3), (0.0, 20.0, 6.0, 1.0, 3)]), (0, true));
     }
     #[test]
     fn oversized_target_block_stops_after_three_hundred_forward_candidates() {

@@ -465,7 +465,8 @@ fn actions_follow_the_2005_actor_while_a_button_is_held() {
     assert_eq!(flight.held, flight.default_held);
     assert_eq!(cmd.actions, 0);
     assert!(view.map && view.perspective);
-    assert_eq!(extra, Default::default());
+    // A pilot's lock control, pressed and down, marks targets as a soldier's does.
+    assert_eq!(extra, bfe_client::input::Swbf2Actions { target_lock: true, target_lock_held: true, ..Default::default() });
 
     input.clear();
     Jedi.rebind(&mut settings, "holds.block", Some("WheelDown"));

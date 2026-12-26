@@ -1,6 +1,7 @@
 //! GameAudio facts feed the shared control runtime. One bounded producer and
 //! the device callback exchange native command batches; the callback alone
 //! owns Output, voice cursors, mixer timelines and partially consumed quanta.
+use crate::local::space::instruments::ContactName;
 use super::{receiver::Receiver, replay::Collision, sound_data::Prepared};
 use audio::{output::Output, FRAMES};
 use audio_control::{layout::*, runtime::Runtime, Collision as SoundCollision, Hit, Point};
@@ -359,6 +360,8 @@ pub struct Sound {
     announced_hero_defeats: Vec<(f64, f64)>,
     pilots: super::index::Index,
     own_weapons: [u32; 2],
+    /// The 2005 target his own weapons had on the last frame (its source, id and life).
+    own_target: Option<(TargetKind, u32, u32)>,
     spins: Vec<Spin>,
     reloads: Vec<(u32, u32)>,
     pub batches: u64,
@@ -481,6 +484,7 @@ impl Sound {
             announced_hero_defeats: Vec::with_capacity(64),
             pilots: super::index::Index::new(512),
             own_weapons: [0; 2],
+            own_target: None,
             spins: Vec::with_capacity(audio_control::swbf2::vehicles::MAX_CHAINGUNS),
             reloads: Vec::with_capacity(32),
             batches: 0,
@@ -663,6 +667,24 @@ impl Sound {
     // Core-bank names and bus names resolve in the shared control runtime.
     pub fn interface(&mut self, name: &str) {
         self.ui_event(event_kind::INTERFACE, name, 0., 0.);
+    }
+
+    // The 2005 game answers every new target, picked or switched to, on foot and
+    // in a craft, with one interface sound. Losing one is silent.
+    fn target_sound(&mut self, receiver: &Receiver) {
+        if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2 {
+            return;
+        }
+        let craft = receiver.space.as_ref().and_then(|history| history.latest()?.cockpit);
+        let target = match craft {
+            Some(cockpit) => cockpit.target.map(|t| (TargetKind::of(t.name), t.id, t.life)),
+            None => receiver.own.power_lock.map(|(id, life)| (TargetKind::Marked, u32::from(id), life)),
+        }
+        .filter(|_| receiver.own.alive);
+        if target.is_some() && target != self.own_target {
+            self.interface("0x6a942216");
+        }
+        self.own_target = target;
     }
 
     fn fade_bus(&mut self, name: &str, value: f64, seconds: f64) {
@@ -1194,6 +1216,7 @@ impl Sound {
         // A paused window keeps the newest bounded tail without reserving.
         if self.epoch != receiver.epoch {
             self.epoch = receiver.epoch;
+            self.own_target = None;
             self.saber_contact = 0;
             self.hero_power_seq = 0;
             for slot in &mut self.hero_saber_tracks {
@@ -1244,6 +1267,7 @@ impl Sound {
                 row.fill(0.);
             }
         }
+        self.target_sound(receiver);
         if let Some(events) = receiver.contacts.as_deref() {
             use audio_control::engine::NONE;
             use audio_control::swbf2::saber::SaberEvent;
@@ -2026,6 +2050,11 @@ impl Sound {
                 row[weapon::FIRING] = state.firing as u8 as f64;
                 row[weapon::HEAT] = if state.overheated { state.heat } else { 0. };
                 row[weapon::HELD] = if state.charging { state.held } else { 0. };
+                if let Some(held) = lock_tone(row[weapon::LOCK_TIME], &state) {
+                    row[weapon::CHARGING] = 1.;
+                    row[weapon::HELD] = held;
+                    row[weapon::MAX_PRESSED] = row[weapon::LOCK_TIME];
+                }
                 row[weapon::WAIT] = state.wait;
                 row[weapon::EMPTY] = (!state.bottomless && state.clip <= 0.) as u8 as f64;
                 runtime.phase.observe_weapon(&row);
@@ -2492,7 +2521,7 @@ impl Sound {
                 if new.weapon_changed[ch] == Some(new.tick) {
                     if let Some(cockpit) = new.cockpit {
                         if let Some(w) = cockpit.weapons[ch] {
-                            if cockpit.slot < MAX_SPACE_HULLS && w.index < 5 {
+                            if new.chair.is_none() && cockpit.slot < MAX_SPACE_HULLS && w.index < 5 {
                                 hull_changed[cockpit.slot] |= 1u8 << w.index;
                             }
                         }
@@ -3434,6 +3463,65 @@ fn submit_requests(runtime: &mut Runtime, assets: &super::stream_assets::Assets,
                     *refused += 1;
                 }
             }
+        }
+    }
+}
+
+/// Which numbering a target's id is from. A Space battle numbers its craft and
+/// its ships' systems apart, so the id alone does not tell one from the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TargetKind {
+    Marked,
+    Craft,
+    System,
+}
+
+impl TargetKind {
+    fn of(name: ContactName) -> Self {
+        match name {
+            ContactName::Craft(_) => Self::Craft,
+            ContactName::Building(_) => Self::System,
+        }
+    }
+}
+
+// Both games play a launcher's charge sound to its own player from the moment
+// it has a target, through the lock and for as long as the lock holds, and
+// stop it on the shot, the reload or the loss of the target. The seconds so
+// far (up to `lock_time`) set its pitch.
+fn lock_tone(lock_time: f64, state: &bfe_sim::gen::Weapon) -> Option<f64> {
+    let locking = lock_time > 0. && state.lock_target_id >= 0. && state.reload_left <= 0. && state.wait <= 0. && !state.busy();
+    locking.then_some(state.lock_elapsed)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::lock_tone;
+    use bfe_sim::gen::Weapon;
+
+    // Craft 0 and ship system 0, both in their first life, are two targets.
+    #[test]
+    fn a_craft_and_a_ship_system_of_one_number_are_different_targets() {
+        use super::{ContactName, TargetKind};
+        assert_ne!((TargetKind::of(ContactName::Craft(0)), 0, 1), (TargetKind::of(ContactName::Building(0)), 0, 1));
+        assert_eq!(TargetKind::of(ContactName::Craft(0)), TargetKind::of(ContactName::Craft(3)));
+    }
+
+    #[test]
+    fn a_launcher_sounds_from_its_target_through_its_lock_until_it_fires() {
+        let mut gun = Weapon { lock_target_id: -1., throw_time: -1., ..Default::default() };
+        assert_eq!(lock_tone(1.5, &gun), None);
+        gun.lock_target_id = 4.;
+        assert_eq!(lock_tone(0., &gun), None);
+        assert_eq!(lock_tone(1.5, &gun), Some(0.));
+        (gun.lock_elapsed, gun.lock_complete) = (1.5, true);
+        assert_eq!(lock_tone(1.5, &gun), Some(1.5));
+        for stop in [|g: &mut Weapon| g.firing = true, |g: &mut Weapon| g.wait = 0.2, |g: &mut Weapon| g.reload_left = 2.,
+            |g: &mut Weapon| g.lock_target_id = -1.]
+        {
+            let mut other = gun.clone();
+            stop(&mut other);
+            assert_eq!(lock_tone(1.5, &other), None);
         }
     }
 }
@@ -4851,6 +4939,25 @@ mod batch_tests {
         view.score.target = None;
         sound.swbf2_mission_voices(&view);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.mode_score_progress, None);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_new_2005_target_sounds_once_and_losing_it_is_silent() {
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "target");
+        let mut heard = |target: Option<(u16, u32)>| {
+            receiver.own.power_lock = target;
+            let before = sound.pending_effects.len();
+            sound.target_sound(&receiver);
+            sound.pending_effects.len() - before
+        };
+        // Taken, kept, switched, the next life in the same slot, lost, taken again.
+        let steps = [Some((4, 1)), Some((4, 1)), Some((5, 1)), Some((5, 2)), None, Some((5, 2))];
+        assert_eq!(steps.map(&mut heard), [1, 0, 1, 1, 0, 1]);
+        receiver.own.alive = false;
+        sound.target_sound(&receiver);
+        assert_eq!(sound.own_target, None);
         drop(sound);
         let _ = std::fs::remove_file(path);
     }

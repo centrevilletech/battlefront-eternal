@@ -24,6 +24,8 @@ pub struct Swbf2Actions {
     pub melee_held: u8,
     pub melee_pressed: u8,
     pub target_lock: bool,
+    /// The lock control's level (down now, or tapped since the last sample).
+    pub target_lock_held: bool,
     pub boost: bool,
     pub zoom_in: bool,
     pub zoom_out: bool,
@@ -58,6 +60,7 @@ impl Swbf2Actions {
             reload: held(ComboButton::Reload),
             hold_to_block,
             lock_pressed: self.target_lock,
+            lock_held: self.target_lock_held,
             roll: self.roll_held,
         }
     }
@@ -498,7 +501,9 @@ impl Swbf2Input {
             // The game reads the roll button's down state on every tick a soldier could roll: a level, sent
             // with the held codes every tick, never as an edge.
             roll_held: on_foot && (held(Roll) || pressed(Roll)),
-            target_lock: pressed(GroundLock),
+            target_lock: pressed(GroundLock) || pressed(PilotLock),
+            // Down now, or tapped since the last sample: in a seat the level alone marks.
+            target_lock_held: held(GroundLock) || held(PilotLock) || pressed(GroundLock) || pressed(PilotLock),
             boost: boost_out,
             zoom_in: held(ZoomIn),
             zoom_out: held(ZoomOut),
@@ -712,6 +717,29 @@ mod sprint_tests {
     fn step(input: &mut BattleInput, tick: &mut u32) -> (BattleCommands, Swbf2Actions) {
         *tick += 1;
         input.sample_battle(*tick, 1, true, 1.0, 1.0, false)
+    }
+
+    // The level alone marks from a seat, so a tap that came and went between two samples is down for one.
+    #[test]
+    fn a_lock_tap_between_samples_is_held_for_one_sample_in_every_seat() {
+        for context in [ControlContext::Infantry, ControlContext::Vehicle, ControlContext::Turret, ControlContext::Starfighter] {
+            let mut input = swbf2_input(context);
+            let mut tick = 0;
+            let mut sample = |input: &mut BattleInput| {
+                let extra = step(input, &mut tick).1;
+                (extra.target_lock, extra.target_lock_held)
+            };
+            assert_eq!(sample(&mut input), (false, false), "{context:?}");
+            input.key(KeyCode::KeyQ, true);
+            input.key(KeyCode::KeyQ, false);
+            assert_eq!(sample(&mut input), (true, true), "{context:?}");
+            assert_eq!(sample(&mut input), (false, false), "{context:?}: once");
+            input.key(KeyCode::KeyQ, true);
+            assert_eq!(sample(&mut input), (true, true), "{context:?}");
+            for _ in 0..30 { assert_eq!(sample(&mut input), (false, true), "{context:?}: a hold is one press"); }
+            input.key(KeyCode::KeyQ, false);
+            assert_eq!(sample(&mut input), (false, false), "{context:?}");
+        }
     }
 
     #[test]

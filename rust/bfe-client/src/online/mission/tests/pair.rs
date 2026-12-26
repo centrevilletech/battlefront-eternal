@@ -269,18 +269,16 @@ fn shared(o: &Observation, seen: Option<Seen>) -> BTreeMap<&'static str, String>
     f.insert("notices", format!("{:?}", notices(o, seen)));
     // The hit marker: the tick of his last hit and whether it was critical.
     f.insert("hit_marker", format!("{:?}", o.hit_marker));
-    // His power lock: whom, on which team, as which participant and class,
-    // and the size of its sphere (its place and health are set against each
-    // other within a margin, `lock`; how far it was a tick before is the
+    // His power lock: whom, and the size of its sphere (its place is set against
+    // the other within a margin, `lock`; how far it was a tick before is the
     // local view's alone, the wire's state is every third tick).
-    f.insert("locked", format!("{:?}", o.locked.map(|l| (l.life.slot, l.life.generation, l.team,
-        l.participant.map(|p| (p.slot, p.human && attached(p.slot), p.class)), l.class, l.now.radius))));
+    f.insert("locked", format!("{:?}", o.locked.map(|l| (l.life.slot, l.life.generation, l.now.radius))));
     f
 }
 
-/// Where a view draws his power lock and the health it shows on it.
-fn lock(o: &Observation) -> Option<([f64; 3], f32)> {
-    o.locked.map(|l| (l.now.center, l.now.health))
+/// Where a view draws his power lock.
+fn lock(o: &Observation) -> Option<[f64; 3]> {
+    o.locked.map(|l| l.now.center)
 }
 
 /// Where two views disagree about the bodies on the battlefield, if they do:
@@ -343,7 +341,7 @@ struct Local {
     notices: Vec<(u32, String)>,
     bodies: Vec<Body>,
     systems: Vec<String>,
-    lock: Option<([f64; 3], f32)>,
+    lock: Option<[f64; 3]>,
 }
 
 /// What the online view showed at one tick of the server, and the tick of
@@ -355,7 +353,7 @@ struct Online {
     bodies: Vec<Body>,
     systems: Vec<String>,
     roster: bool,
-    lock: Option<([f64; 3], f32)>,
+    lock: Option<[f64; 3]>,
 }
 
 /// Each critical system as a view shows it, and the pictures of the ships.
@@ -416,10 +414,9 @@ impl Judge {
                 || online.systems.iter().enumerate().any(|(i, system)| !shown.iter().any(|l| l.systems.get(i) == Some(system))) {
                 differ.entry("systems").or_default().push((online.at, format!("{:?}", then.systems), format!("{:?}", online.systems)));
             }
-            // His lock drawn within 5 cm of the same place, with the same
-            // health to half a point.
-            let near = |(a, h): ([f64; 3], f32), (b, g): ([f64; 3], f32)| {
-                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() <= 0.05 && (h - g).abs() <= 0.5
+            // His lock drawn within 5 cm of the same place.
+            let near = |a: [f64; 3], b: [f64; 3]| {
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() <= 0.05
             };
             let alike = match (then.lock, online.lock) {
                 (Some(a), Some(b)) => near(a, b),
@@ -718,8 +715,7 @@ fn scripted_max_health_follows_own_body_and_power_lock_until_respawn() {
         let body = view.bodies.iter().find(|b| b.life.slot == slot).unwrap();
         assert_eq!((body.now.health, body.max_health), (2000., 4000.));
     }
-    let locked = view.locked.unwrap();
-    assert_eq!((locked.now.health, locked.max_health), (2000., 4000.));
+    assert_eq!(view.locked.unwrap().life.generation, 2);
 
     // Reuse the target's slot without a fresh override. The test panel
     // supplies a class maximum of one for every class.
@@ -728,7 +724,7 @@ fn scripted_max_health_follows_own_body_and_power_lock_until_respawn() {
     receiver.observe_mission(&pair.panel, &pair.replay);
     let view = receiver.mission_view.as_deref().unwrap();
     assert_eq!(view.bodies.iter().find(|b| b.life.slot == 44).unwrap().max_health, 1.);
-    assert_eq!(view.locked.unwrap().max_health, 1.);
+    assert_eq!(view.locked.unwrap().life.generation, 3);
 }
 
 #[test]

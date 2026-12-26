@@ -58,6 +58,111 @@ pub trait Targets {
     fn volume(&mut self, key: Self::Key) -> Volume;
     fn relation(&self, team: f64, other: f64) -> f64;
     fn sight(&mut self, from: &Vector3, to: &Vector3, target: Self::Key) -> bool;
+    /// Whether the 2004 game sees `target` from `from`: only the ground, scenery and buildings
+    /// hide it, and the line ends the target's own radius short of it.
+    fn sight_swbf1(&mut self, from: &Vector3, volume: &Volume, target: Self::Key) -> bool {
+        self.sight(from, &volume.center, target)
+    }
+    /// Whether the 2004 game's search meets this target after the soldiers, as it does hulls
+    /// and buildings (its search goes from small things to large).
+    fn large(&self, _target: Self::Key) -> bool {
+        false
+    }
+}
+
+/// The 2004 game's cone test, the same for every kind of target: a ball half its box's
+/// diagonal about its middle, ahead within `range` and off the line of aim by no more than
+/// the cone's width there and the ball itself. The score favours what is near the line first,
+/// then what is near; the lowest wins.
+pub fn score_swbf1(origin: &Vector3, view: &Vector3, center: &Vector3, radius: f64, slope: f64, range: f64) -> Option<f64> {
+    let mut toward = *center;
+    toward.sub(origin);
+    let t = toward.dot(view);
+    if !(t >= 0.0 && t <= range + radius) {
+        return None;
+    }
+    toward.add_scaled_vector(view, -t);
+    let off = toward.length_sq();
+    let reach = t * slope + radius;
+    (off <= reach * reach).then_some(16.0 * off + t)
+}
+
+/// A volume as the 2004 cone test takes it.
+fn ball_swbf1(volume: &Volume) -> (Vector3, f64) {
+    let Some(b) = volume.hull else { return (volume.center, v8math::max(0.0, volume.radius)) };
+    let mut center = b.min;
+    center.add(&b.max).multiply_scalar(0.5);
+    center.apply_matrix4(&b.matrix);
+    (center, b.min.distance_to(&b.max) * 0.5)
+}
+
+/// What a person's launcher is on in the 2004 game. A finished lock holds inside the release
+/// cone, whatever else is there. Otherwise every unit in view competes, soldiers first, on the
+/// score alone: one the weapon cannot lock still wins the search when it stands nearer the line
+/// of aim, and then there is no lock. Only once the best is lockable do the others drop out.
+/// With the trigger held, an unfinished lock's own cone opens by 45 degrees. The search goes
+/// out to `reach`, the longer of the weapon's own range and its lock range, so what stands
+/// past the lock range is a rival too.
+#[allow(clippy::too_many_arguments)]
+pub fn lock_pick_swbf1<W: Targets>(
+    world: &mut W,
+    rule: &Lock,
+    reach: f64,
+    origin: &Vector3,
+    direction: &Vector3,
+    viewer: W::Key,
+    team: f64,
+    current: Option<W::Key>,
+    complete: bool,
+    held: bool,
+) -> Option<W::Key> {
+    let mut view = *direction;
+    view.normalize();
+    if rule.range.is_nan() || rule.range <= 0.0 || view.length_sq() == 0.0 {
+        return None;
+    }
+    let slope = |degrees: f64| if degrees > 0.0 { degrees * std::f64::consts::PI / 180.0 } else { 0.0 };
+    let on = slope(rule.on_angle);
+    let finished = complete && rule.off_angle > 0.0;
+    // One candidate against the best so far: its score and whether it can be locked.
+    let look = |world: &mut W, key: W::Key, cone: f64, best: Option<(W::Key, f64, bool)>| -> Option<(W::Key, f64, bool)> {
+        let facts = world.facts(key);
+        if key == viewer || !facts.alive || facts.seated || facts.health <= 0.0 || facts.kind == 10.0 {
+            return None;
+        }
+        let allowed = allowed(rule, &facts, world.relation(team, facts.team));
+        if !allowed && best.is_some_and(|(_, _, lockable)| lockable) {
+            return None;
+        }
+        let volume = world.volume(key);
+        let (center, radius) = ball_swbf1(&volume);
+        let score = score_swbf1(origin, &view, &center, radius, cone, reach)?;
+        if best.is_some_and(|(_, lowest, _)| score >= lowest) {
+            return None;
+        }
+        if !world.sight_swbf1(origin, &Volume { center, radius, hull: None }, key) {
+            return None;
+        }
+        Some((key, score, allowed && center.distance_to(origin) <= rule.range + radius))
+    };
+    let mut best = None;
+    if let Some(key) = current {
+        let cone = if finished { slope(rule.off_angle) } else if held { on + std::f64::consts::FRAC_PI_4 } else { on };
+        best = look(world, key, cone, None);
+        // One that got past the lock range is let go before another is looked for.
+        if let Some((_, _, lockable)) = best.filter(|_| finished) {
+            return lockable.then_some(key);
+        }
+    }
+    for large in [false, true] {
+        for index in 0..world.count() {
+            let key = world.key(index);
+            if world.large(key) == large && Some(key) != current {
+                best = look(world, key, on, best).or(best);
+            }
+        }
+    }
+    best.and_then(|(key, _, lockable)| lockable.then_some(key))
 }
 
 // lockSpan enumerates each local box corner by the same three bits.

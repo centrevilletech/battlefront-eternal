@@ -19,6 +19,14 @@ fn text(v: Option<&Value>) -> &str {
 fn first(v: Option<&Value>) -> Option<&Value> {
     v.and_then(|v| if let Some(a) = v.as_array() { a.first() } else { Some(v) })
 }
+/// How long a missile launcher takes to lock, or 0 for any other weapon: its
+/// charge sound plays while it locks and while the lock holds.
+pub(super) fn lock_time(record: &Value) -> f64 {
+    let missile = text(record.get("base")) == "launcher"
+        && text(record.get("ordnance").and_then(|o| o.get("base"))) == "missile";
+    if missile { bfe_content::odf::num(record.get("LockTime"), 0.).max(0.) } else { 0. }
+}
+
 pub(super) fn hash(s: &str) -> u32 {
     s.encode_utf16().fold(0x811c9dc5u32, |h, c| (h ^ ((c as u32 & 255) | 32)).wrapping_mul(0x1000193))
 }
@@ -1091,6 +1099,7 @@ impl Prepared {
             row[weapon::MAX_PRESSED] = bfe_content::odf::num(record.get("MaxPressedTime"), 1.);
             row[weapon::SHOT_DELAY] = bfe_content::odf::num(record.get("ShotDelay"), 0.);
             row[weapon::LAUNCHER] = (text(record.get("base")) == "launcher") as u8 as f64;
+            row[weapon::LOCK_TIME] = lock_time(record);
             row[weapon::STRIKE] = record.get("strike").is_some_and(Value::truthy) as u8 as f64;
             row[weapon::ZOOM_FIRST_PERSON] = record.get("ZoomFirstPerson").is_some_and(Value::truthy) as u8 as f64;
             prediction_weapons.push((row, bfe_content::odf::num(record.get("channel"), 0.) as usize));

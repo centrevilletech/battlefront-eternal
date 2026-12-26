@@ -11,11 +11,19 @@ use bfe_sim::space::{
 };
 use three::{Matrix4, Quaternion, Vector3};
 
+/// The seat controls a command does not carry: the eject and the target lock
+/// controls, while they are down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeatHeld {
+    pub eject: bool,
+    pub lock: bool,
+}
+
 pub(crate) fn controls(
     command: &ClientCommand,
     look: &ClientLook,
     flight: &ClientFlightCommand,
-    eject_held: bool,
+    seat_held: SeatHeld,
 ) -> PilotControls {
     let held = |key: ClientFlightHeld| flight.held & (1 << key as u8) != 0;
     let action = |key: ClientFlightAction| flight.actions & (1 << key as u8) != 0;
@@ -38,6 +46,7 @@ pub(crate) fn controls(
     // Turret look uses the device's ground sensitivity and inversion.
     let scale = command.mouse_scale / 2048.;
     PilotControls {
+        used: false,
         turret_look: [-look.x * scale, look.y * scale * if command.invert == Some(true) {1.} else {-1.}],
         turret_turn: f64::from(i8::from(fire(ClientHeld::TurnLeft)) - i8::from(fire(ClientHeld::TurnRight))),
         cycle_weapon: i8::from(command.actions & (1 << ClientAction::NextPrimary as u8) != 0)
@@ -67,7 +76,7 @@ pub(crate) fn controls(
             roll,
             roll_lock: held(ClientFlightHeld::RollLock),
             boost: held(ClientFlightHeld::Boost) || flight.pad_buttons & (1 << 11) != 0,
-            eject_held,
+            eject_held: seat_held.eject,
             takeoff_or_land: action(ClientFlightAction::Takeoff),
             trick_roll: if action(ClientFlightAction::Trick) {
                 if roll > 0.1 {
@@ -87,7 +96,7 @@ pub(crate) fn controls(
             },
             fire_primary: fire(ClientHeld::Primary) || command.primary_count > 0,
             fire_secondary: fire(ClientHeld::Secondary) || command.secondary_count > 0,
-            lock_target: action(ClientFlightAction::TargetLock),
+            lock_target: seat_held.lock || action(ClientFlightAction::TargetLock),
             ..Default::default()
         },
     }
@@ -482,14 +491,12 @@ impl Frame {
         self.own_rocket = steered.map(|p| [p.previous_position, p.position, p.velocity]);
         self.rocket_out_of_bounds = steered.and_then(|p| out_of_bounds_left(p.guided_out_of_bounds));
         self.fighter_lock = pilot.and_then(|f| {
-            let lock = space.profiles[f.profile_index].weapons.iter().enumerate()
-                .filter(|(_,w)| w.seat == seat)
-                .filter_map(|(i,_)| f.weapon_locks.get(i).copied())
-                .find(|l| l.kind == bfe_sim::space::flight::SpaceLockTargetKind::Fighter)?;
+            let weapons = &space.profiles[f.profile_index].weapons;
+            let lock = f.selected_lock(weapons, seat, f.seat_input(seat).weapon_index);
             if lock.kind != bfe_sim::space::flight::SpaceLockTargetKind::Fighter {
                 return None;
             }
-            let weapon = space.profiles[f.profile_index].weapons.get(lock.weapon_index as usize)?;
+            let weapon = weapons.get(lock.weapon_index as usize)?;
             let progress = if lock.locked {
                 1.
             } else if weapon.lock_time > 0. {

@@ -1,6 +1,6 @@
 # Dedicated server fair play
 
-Use matching `bfe-sim-55` clients and servers. Application protocol 5, the
+Use matching `bfe-sim-56` clients and servers. Application protocol 5, the
 input tables and the correction format stay the same. Both games change how the dedicated server resolves
 actions and what each client receives. Offline play retains its deterministic rules.
 

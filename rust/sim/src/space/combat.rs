@@ -13,7 +13,8 @@ use super::flight::{
     SpaceLockTargetKind, SpaceOrdnanceKind, SpaceWeaponSpec,
     PROVISIONAL_MIN_SHOT_INTERVAL,
 };
-use crate::collision::{CollisionOwner, Ray, MISS};
+use super::targeting::in_sight;
+use crate::collision::CollisionOwner;
 use three::{Quaternion, Vector3};
 
 const PI: f64 = std::f64::consts::PI;
@@ -42,6 +43,10 @@ pub const PROVISIONAL_WARMUP_DECAY_RATE: f64 = 2.0;
 
 /// Provisional pilot steering turn rate for in-flight guided rockets (rad/s).
 pub const PROVISIONAL_GUIDED_TURN_RATE: f64 = 2.2;
+
+/// A missile that accelerates no faster than this (m/s^2) leaves at its least
+/// speed; any other is at full speed at once.
+pub const MISSILE_SLOW_START: f64 = 9000.0;
 
 /// Provisional speed acceleration/deceleration rate for boosted guided rockets (m/s^2).
 pub const PROVISIONAL_GUIDED_ACCEL: f64 = 180.0;
@@ -306,13 +311,12 @@ pub struct LockCandidate {
     pub generation: u64,
     pub team: i32,
     pub alive: bool,
-    pub evading: bool,
     pub position: [f64; 3],
     pub kernel_body: Option<u32>,
 }
 
-/// Updates a starfighter's lock-on state for `weapon_index` / `weapon` over
-/// one tick `dt`. Works for any lock-capable weapon (`lock_on_range > 0.0`),
+/// Updates the lock of a bot's `weapon_index` / `weapon` over one tick `dt`
+/// (a player's is `targeting::step_player_lock`). Works for any lock-capable weapon (`lock_on_range > 0.0`),
 /// not only missiles. Zero allocations.
 #[allow(clippy::too_many_arguments)]
 pub fn update_fighter_lock_on(
@@ -344,39 +348,11 @@ pub fn update_fighter_lock_on(
     let acquire_cos = v8math::cos(weapon.lock_on_angle_deg * PI / 180.0);
     let retain_cos = v8math::cos(weapon.lock_off_angle_deg * PI / 180.0);
     let lose_dist = v8math::max(max_acquire_dist, weapon.target_lock_max_distance_lose);
-    let ignore = shooter_body.map_or(-1, |k| k as i32);
 
     let mut check_los = |target: &LockCandidate, dir: [f64; 3], dist: f64| -> bool {
-        if dist <= PROVISIONAL_LOCK_LOS_NEAR_M {
-            return true;
-        }
-        let hit = collision.ray_hit(
-            collision_world as u32,
-            Ray {
-                ox: shooter_pos[0],
-                oy: shooter_pos[1],
-                oz: shooter_pos[2],
-                dx: dir[0],
-                dy: dir[1],
-                dz: dir[2],
-            },
-            dist - PROVISIONAL_LOCK_LOS_SHORT_M,
-            ignore,
-        );
-        match hit {
-            None => true,
-            Some((code, h)) => {
-                if code == MISS || target.kernel_body == Some(code as u32) {
-                    true
-                } else {
-                    h.distance >= dist - PROVISIONAL_LOCK_LOS_TARGET_TOL_M
-                }
-            }
-        }
+        in_sight(collision, collision_world, shooter_pos, shooter_body, target, dir, dist)
     };
 
-    // Evasion affects acquisition and the seeker of an incoming missile.
-    // It does not invalidate a pilot's track on the same living craft.
     let mut current: Option<&LockCandidate> = if lock.kind != SpaceLockTargetKind::None {
         candidates.iter().find(|c| {
             c.kind == lock.kind
@@ -402,11 +378,7 @@ pub fn update_fighter_lock_on(
             shooter_fwd
         };
         let cos_ang = dir[0] * shooter_fwd[0] + dir[1] * shooter_fwd[1] + dir[2] * shooter_fwd[2];
-        // A close roll can travel outside the release cone for longer
-        // than the usual grace. Keep a completed track through the roll
-        // while the target remains visible, in range and ahead.
-        let tracking_roll = lock.locked && target.evading && cos_ang > 0.0;
-        if in_range && (cos_ang >= retain_cos || tracking_roll) && check_los(target, dir, dist) {
+        if in_range && cos_ang >= retain_cos && check_los(target, dir, dist) {
             lock.lost_los_time = 0.0;
             lock.progress += dt;
             if lock.progress >= weapon.lock_time {
@@ -427,7 +399,7 @@ pub fn update_fighter_lock_on(
     if current.is_none() && request_lock {
         let mut best: Option<(&LockCandidate, f64)> = None;
         for c in candidates {
-            if !c.alive || c.evading || c.team == 0 || c.team == shooter_team {
+            if !c.alive || c.team == 0 || c.team == shooter_team {
                 continue;
             }
             let dx = c.position[0] - shooter_pos[0];
@@ -703,6 +675,12 @@ pub struct SpaceProjectile {
     pub life_span: f64,
     pub gravity: f64,
     pub turn_rate: f64,
+    /// A missile's full speed, how fast it gains it, and its wobble.
+    pub top_speed: f64,
+    pub acceleration: f64,
+    pub waver_rate: f64,
+    pub waver_turn: f64,
+    pub waver_phase: [f64; 2],
     pub lock_kind: SpaceLockTargetKind,
     pub lock_target: usize,
     pub lock_generation: u64,
@@ -757,6 +735,11 @@ impl Default for SpaceProjectile {
             life_span: 0.0,
             gravity: 0.0,
             turn_rate: 0.0,
+            top_speed: 0.0,
+            acceleration: 0.0,
+            waver_rate: 0.0,
+            waver_turn: 0.0,
+            waver_phase: [0.0; 2],
             lock_kind: SpaceLockTargetKind::None,
             lock_target: 0,
             lock_generation: 0,
@@ -941,6 +924,7 @@ impl SpaceOrdnancePool {
             if let Some(owner) = p.owner_unit { m.small(owner.slot); m.small(owner.gen); }
             for n in p.previous_position.into_iter().chain(p.scales).chain([
                 p.base_damage,p.final_damage.unwrap_or(0.0),p.life_span,p.shield_scale,p.gravity,p.turn_rate,
+                p.top_speed,p.acceleration,p.waver_rate,p.waver_turn,p.waver_phase[0],p.waver_phase[1],
                 p.guided_damage,p.guided_damage_boost,
                 p.guided_cruise_speed,p.guided_boost_speed,p.damage_transition_delay,p.damage_transition_period]) { m.bits(n); }
             for blast in [p.blast, p.expire_blast, p.guided_blast_boost] {
@@ -1101,12 +1085,12 @@ pub fn try_fire_fighter_weapon(
     let f_id = fighter.id;
     let f_team = fighter.team;
     let f_body = fighter.kernel_body;
-    let f_lock = fighter.weapon_locks[weapon_idx];
     // Only a bot's skill scales its kick: a player's is always 1.
     let scale = match pilot {
         Some(p) if !p.is_human => fighter.seat_input(spec.seat).spread_scale.filter(|s| s.is_finite()).unwrap_or(1.0),
         _ => 1.0,
     };
+    let lock = &mut fighter.weapon_locks[weapon_idx];
     let rt = &mut fighter.weapons[weapon_idx];
     rt.trigger_was_held = trigger_held;
     if !trigger_held {
@@ -1155,7 +1139,16 @@ pub fn try_fire_fighter_weapon(
             if may_start && !loaded && starting_shot {
                 rt.reload_timer = spec.reload_time;
             }
-            if !rt.clock.due(spec, may_start && loaded, &mut left) {
+            let between = rt.clock.salvos == 0;
+            let due = rt.clock.due(spec, may_start && loaded, &mut left);
+            if between && rt.clock.salvos > 0 {
+                // A new shot: a lock guides the whole of one shot, and only one.
+                if lock.spent {
+                    *lock = SpaceLockState::default();
+                }
+                lock.spent = true;
+            }
+            if !due {
                 break;
             }
             if barrage && starting_shot && rt.barrage_remaining == 0 {
@@ -1211,11 +1204,15 @@ pub fn try_fire_fighter_weapon(
         last_origin = origin;
         last_dir = shot_dir;
 
+        let missile = spec.ordnance_kind == SpaceOrdnanceKind::Missile;
         let speed = if spec.guided_missile && guided_boost {
             spec.guided_boost_speed
+        } else if missile && spec.acceleration <= MISSILE_SLOW_START {
+            v8math::min(spec.velocity, spec.launch_speed)
         } else {
             spec.velocity
         };
+        let f_lock = *lock;
         let can_home = f_lock.locked
             && (spec.ordnance_kind == SpaceOrdnanceKind::Missile
                 || (spec.lock_on_range > 0.0 && f_lock.weapon_index as usize == weapon_idx));
@@ -1247,6 +1244,15 @@ pub fn try_fire_fighter_weapon(
             life_span: spec.life_span,
             gravity: spec.gravity,
             turn_rate: spec.turn_rate,
+            top_speed: spec.velocity,
+            acceleration: if missile { spec.acceleration } else { 0.0 },
+            waver_rate: spec.waver_rate,
+            waver_turn: spec.waver_turn,
+            waver_phase: if missile && spec.waver_turn > 0.0 {
+                [rng.next_unit() * 2.0 * PI, rng.next_unit() * 2.0 * PI]
+            } else {
+                [0.0; 2]
+            },
             lock_kind,
             lock_target,
             lock_generation: lock_gen,
@@ -1321,6 +1327,11 @@ pub fn plant_boarding_timebomb(
         life_span: v8math::max(PROVISIONAL_MIN_BOMB_FUSE, fuse_s),
         gravity: 0.0,
         turn_rate: 0.0,
+        top_speed: 0.0,
+        acceleration: 0.0,
+        waver_rate: 0.0,
+        waver_turn: 0.0,
+        waver_phase: [0.0; 2],
         lock_kind: SpaceLockTargetKind::None,
         lock_target: 0,
         lock_generation: 0,
@@ -1375,25 +1386,53 @@ pub fn steer_homing_velocity(
     }
     let cur = [vel[0] / speed, vel[1] / speed, vel[2] / speed];
     let desired = [dx / dist, dy / dist, dz / dist];
-    let dot = v8math::min(
-        1.0,
-        v8math::max(-1.0, cur[0] * desired[0] + cur[1] * desired[1] + cur[2] * desired[2]),
-    );
-    let angle = v8math::acos(dot);
-    if angle < 1e-6 {
+    let axis = cross(cur, desired);
+    let sine = v8math::hypot3(axis[0], axis[1], axis[2]);
+    if sine < 1e-4 {
         return;
     }
-    let max_turn = turn_rate * dt;
-    let frac = v8math::min(1.0, max_turn / angle);
-    let bx = cur[0] + (desired[0] - cur[0]) * frac;
-    let by = cur[1] + (desired[1] - cur[1]) * frac;
-    let bz = cur[2] + (desired[2] - cur[2]) * frac;
-    let blen = v8math::hypot3(bx, by, bz);
-    if blen > 1e-6 {
-        vel[0] = (bx / blen) * speed;
-        vel[1] = (by / blen) * speed;
-        vel[2] = (bz / blen) * speed;
+    *vel = turned(cur, axis.map(|v| v / sine), v8math::min(turn_rate * dt, sine)).map(|v| v * speed);
+}
+
+/// `dir` turned by `angle` about the unit `axis`.
+fn turned(dir: [f64; 3], axis: [f64; 3], angle: f64) -> [f64; 3] {
+    let q = quat_from_axis_angle(axis, angle);
+    let mut out = Vector3::new(dir[0], dir[1], dir[2]);
+    out.apply_quaternion(&q).normalize();
+    [out.x, out.y, out.z]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// One tick of a missile's own flight after its homing: the wobble, which
+/// grows over its first second as its turning does, then its speed.
+pub fn fly_missile(proj: &mut SpaceProjectile, dt: f64, rng: &mut SpaceRng) {
+    let v = proj.velocity;
+    let speed = v8math::hypot3(v[0], v[1], v[2]);
+    if speed < 1e-6 {
+        return;
     }
+    let mut dir = v.map(|n| n / speed);
+    let waver = proj.waver_turn * v8math::min(1.0, proj.age);
+    if waver > 0.0 {
+        let side = cross([0.0, 1.0, 0.0], dir);
+        let length = v8math::hypot3(side[0], side[1], side[2]);
+        let side = if length > 1e-6 { side.map(|n| n / length) } else { [1.0, 0.0, 0.0] };
+        let up = cross(dir, side);
+        let (a, b) = (v8math::cos(proj.waver_phase[0]), v8math::cos(proj.waver_phase[1]));
+        let axis: [f64; 3] = std::array::from_fn(|i| side[i] * a + up[i] * b);
+        let size = v8math::hypot3(axis[0], axis[1], axis[2]);
+        if size > 1e-4 {
+            dir = turned(dir, axis.map(|n| n / size), waver * dt * size);
+        }
+        for phase in &mut proj.waver_phase {
+            *phase += rng.next_unit() * proj.waver_rate * dt * 2.0;
+        }
+    }
+    let speed = if proj.top_speed > 0.0 { v8math::min(proj.top_speed, speed + proj.acceleration * dt) } else { speed };
+    proj.velocity = dir.map(|n| n * speed);
 }
 
 #[cfg(test)]
@@ -1410,7 +1449,7 @@ mod tests {
         assert!((spec.auto_aim_size - 0.144).abs() < 1e-12);
         let at = |degrees: f64| {
             let a = degrees * PI / 180.0;
-            LockCandidate { kind: SpaceLockTargetKind::Fighter, index: 0, generation: 1, team: 2, alive: true, evading: false,
+            LockCandidate { kind: SpaceLockTargetKind::Fighter, index: 0, generation: 1, team: 2, alive: true,
                 position: [1000.0 * v8math::sin(a), 0.0, 1000.0 * v8math::cos(a)], kernel_body: None }
         };
         let pulled = |degrees: f64| apply_auto_aim([0.0; 3], [0.0, 0.0, 1.0], spec.auto_aim_size, 2000.0, 1, &[at(degrees)]) != [0.0, 0.0, 1.0];
@@ -1623,7 +1662,46 @@ mod tests {
     }
 
     #[test]
-    fn lock_on_supports_non_missile_weapons_and_tracks_through_barrel_roll() {
+    fn a_missile_gains_speed_and_wobbles_without_falling() {
+        let round = SpaceProjectile {
+            kind: SpaceOrdnanceKind::Missile, velocity: [0.0, 0.0, 300.0], top_speed: 350.0, acceleration: 100.0, ..Default::default()
+        };
+        let mut rng = SpaceRng::new(Wide::from_u32(7));
+        let mut flown = round;
+        for tick in 1..=60 {
+            flown.age = f64::from(tick) / 60.0;
+            fly_missile(&mut flown, 1.0 / 60.0, &mut rng);
+            let speed = v8math::hypot3(flown.velocity[0], flown.velocity[1], flown.velocity[2]);
+            assert!((speed - v8math::min(350.0, 300.0 + 100.0 * flown.age)).abs() < 1e-6);
+        }
+        assert_eq!((flown.velocity[0], flown.velocity[1]), (0.0, 0.0));
+        let mut wild = SpaceProjectile { waver_turn: 0.25, waver_rate: 2.0, ..round };
+        let mut most = 0.0;
+        for tick in 1..=120 {
+            wild.age = f64::from(tick) / 60.0;
+            let before = wild.velocity;
+            fly_missile(&mut wild, 1.0 / 60.0, &mut rng);
+            let c = cross(before, wild.velocity);
+            let sine = v8math::hypot3(c[0], c[1], c[2])
+                / (v8math::hypot3(before[0], before[1], before[2]) * v8math::hypot3(wild.velocity[0], wild.velocity[1], wild.velocity[2]));
+            most = v8math::max(most, sine);
+        }
+        // Two waves of a quarter radian a second at right angles, at most.
+        assert!(most > 0.001 && most < 0.25 * core::f64::consts::SQRT_2 / 60.0 + 1e-6, "{most}");
+    }
+
+    #[test]
+    fn a_homing_missile_turns_by_its_rate_and_not_past_the_target() {
+        let mut v = [0.0, 0.0, 100.0];
+        steer_homing_velocity([0.0; 3], &mut v, [500.0, 0.0, 0.0], 1.75, 1.0 / 60.0);
+        assert!((v8math::atan2(v[0], v[2]) - 1.75 / 60.0).abs() < 1e-9 && v[0] > 0.0);
+        let mut v = [0.0, 0.0, 100.0];
+        steer_homing_velocity([0.0; 3], &mut v, [0.1, 0.0, 100.0], 1.75, 1.0 / 60.0);
+        assert!((v8math::atan2(v[0], v[2]) - 0.001).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bots_lock_takes_objects_and_craft_and_drops_outside_its_cone() {
         let mut coll = CollisionOwner::new();
         let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
         let empty_pos = coll.positions(&[]);
@@ -1647,7 +1725,6 @@ mod tests {
             generation: 1,
             team: 2,
             alive: true,
-            evading: false,
             position: [0.0, 0.0, 300.0],
             kernel_body: None,
         }];
@@ -1679,7 +1756,6 @@ mod tests {
             generation: 1,
             team: 2,
             alive: true,
-            evading: false,
             position: [0.0, 0.0, 250.0],
             kernel_body: None,
         }];
@@ -1707,22 +1783,11 @@ mod tests {
                 1.0 / 60.0, request, std::slice::from_ref(target), &mut coll, world_id,
             );
         };
-        fighter_target[0].evading = true;
-        fighter_target[0].position = [20.0, 0.0, 60.0];
-        for _ in 0..60 {
-            track(&mut lock, &fighter_target[0], false);
-            assert!(lock.locked);
-            assert_eq!((lock.target_index, lock.target_generation), (3, 1));
-        }
         let mut departed = lock;
-        fighter_target[0].evading = false;
+        fighter_target[0].position = [20.0, 0.0, 60.0];
         for _ in 0..60 { track(&mut departed, &fighter_target[0], false); }
         assert!(!departed.locked);
-        fighter_target[0].evading = true;
         fighter_target[0].position = [0.0, 0.0, 60.0];
-        let mut fresh = SpaceLockState::default();
-        track(&mut fresh, &fighter_target[0], true);
-        assert_eq!(fresh.kind, SpaceLockTargetKind::None);
         fighter_target[0].generation += 1;
         track(&mut lock, &fighter_target[0], false);
         assert!(!lock.locked);

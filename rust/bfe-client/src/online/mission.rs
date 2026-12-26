@@ -605,7 +605,7 @@ impl Mission {
         self.mark_hits(receiver, tick, |a, b| hud.hit_relation(a, b));
         out.hit_marker = self.hit;
         out.hurt_at = self.hurt_at;
-        self.lock(receiver, hud, tick, out);
+        self.lock(receiver, tick, out);
         self.set_own_leaving(self.own_soldier_leaving(receiver, tick));
         out.leaving = leaving(receiver.own.alive, self.own_leaving, receiver.space_online.as_deref().and_then(|space| space.own_body.as_ref()));
         out.enterable_mount = None;
@@ -766,9 +766,8 @@ impl Mission {
     }
 
     // A hero's power lock, as his own correction names its target, drawn on
-    // that soldier's replicated row with his posture's blast sphere, current
-    // health and the maximum for this life.
-    fn lock(&mut self, receiver: &Receiver, hud: &impl Panel, tick: u32, out: &mut Observation) {
+    // that soldier's replicated row with his posture's blast sphere.
+    fn lock(&mut self, receiver: &Receiver, tick: u32, out: &mut Observation) {
         use crate::local::mission_view::{next_lock_before, Locked, LockedPose};
         out.locked = receiver.own.power_lock.filter(|_| receiver.own.alive).and_then(|(slot, life)| {
             let row = receiver.active().find(|row| row[r::KIND] == f64::from(k::SOLDIER)
@@ -778,20 +777,10 @@ impl Mission {
             let now = LockedPose {
                 center: [row[r::POSITION], row[r::POSITION + 1] + middle, row[r::POSITION + 2]],
                 radius,
-                health: row[r::HEALTH] as f32,
             };
             let life = LifeId { slot: u32::from(slot), slab: 0, generation: life };
             let before = next_lock_before(&mut self.previous_lock, life, tick, now);
-            let class = row[r::CLASS_ID] as usize;
-            Some(Locked {
-                life,
-                team: row[r::TEAM] as u8,
-                participant: hud.unit_slot(life.slot, life.generation).and_then(|at| out.roster.get(at).copied().flatten()),
-                class: u16::try_from(class).ok().filter(|id| *id != 0),
-                before,
-                now,
-                max_health: hud.unit_max_health(receiver, (life.slot, life.generation), class) as f32,
-            })
+            Some(Locked { life, before, now })
         });
         if out.locked.is_none() {
             self.previous_lock = None;

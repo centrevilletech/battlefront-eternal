@@ -328,11 +328,23 @@ pub struct LockTarget {
     pub point: [f64; 3],
     /// How far the lock is taken: 1 once it holds.
     pub progress: f64,
+    /// The trigger of the weapon that takes it.
+    pub channel: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lock {
     key: (u32, u32),
     progress: f64,
+}
+/// Whether a weapon's bar shows its lock. The 2004 game's does only while a launcher takes it: a
+/// cannon that homes keeps its heat there, and a launcher at its reload shows that.
+fn lock_bar(first_game: bool, lock: Option<Lock>, weapon: &bfe_sim::gen::Weapon) -> bool {
+    if first_game { lock.is_some() } else { weapon.lock_target_id >= 0. }
+}
+/// The angle of a 2004 weapon's eight lock ticks. One without a reticle picture shows its spread
+/// alone, with neither the ticks nor the diamond.
+fn swbf1_lock_ring(row: &[f64; W::WORDS]) -> f64 {
+    if row[W::RETICLE] == 0. { 0. } else { row[W::LOCK_OFF_ANGLE] }
 }
 fn weapon_lock(row: &[f64; W::WORDS], weapon: &bfe_sim::gen::Weapon) -> Option<Lock> {
     if row[W::LOCK] == 0. || weapon.lock_target_id < 0. || weapon.reload_left > 0. || weapon.busy() || weapon.wait > 0. {
@@ -482,6 +494,7 @@ pub struct Prepared {
     team_names: [String; 8],
     reticles: Vec<super::hud_target::Reticle>,
     target_classes: Vec<super::hud_target::Class>,
+    craft_classes: Vec<(u32, usize)>,
     target_icons: Vec<u32>,
     turrets: Vec<(usize, [f64; 3], f64)>,
     shield_max: Vec<f64>,
@@ -563,6 +576,9 @@ pub struct Hud {
     pub hover_target: Option<super::hud_target::Hovered>,
     /// The target a hand or ground vehicle weapon takes or holds a lock on, where it is drawn.
     pub lock_target: Option<LockTarget>,
+    /// The enemy a 2005 player has marked, on foot or in a seat, whether or not a launcher
+    /// works on it (`lock_target` is the launcher's).
+    pub marked: Option<super::hud_target::Marked>,
     pub(crate) aimed_building: Option<usize>,
     feed: super::hud_feed::Feed,
     team_names: [String; 8],
@@ -584,6 +600,12 @@ pub struct Hud {
     no_enter: Vec<bool>,
     enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
     corrected: u64,
+    /// Each class of the battle by its name's hash: a Space craft's record
+    /// has the hash.
+    craft_classes: Vec<(u32, usize)>,
+    /// The Space craft the player has marked or a launcher locks on, and
+    /// where it is drawn this frame.
+    craft: Option<((u32, u32), [f64; 3])>,
     // The score the HUD was last given.
     score: Option<[f64; 4]>,
     // Each class's MaxShield (0 without a shield) and the shield bar's icon.
@@ -634,6 +656,7 @@ impl Prepared {
             feed: super::hud_feed::Tables::new(&defs, &bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)),
             reticles: vec![],
             target_classes: vec![],
+            craft_classes: vec![],
             target_icons: vec![],
             turrets: vec![],
             shield_max: vec![],
@@ -907,6 +930,9 @@ impl Prepared {
         // an enemy of that class shows by (enemyHealth).
         result.target_classes = vec![super::hud_target::Class { scale: 1., category: 0 }; defs.registry.classes.len() + 1];
         result.target_icons = vec![0; defs.registry.classes.len() + 1];
+        if content.family == bfe_family::GameFamily::Swbf2 {
+            result.craft_classes = defs.registry.classes.iter().enumerate().map(|(i, name)| (audio_control::swbf2::zero_hash(name), i + 1)).collect();
+        }
         // What a repair weapon can lock among the live buildings, by the
         // building's place among them (a lock and a state record both name
         // it so): its MaxHealth (a Building's is unbounded without one) and
@@ -1070,27 +1096,23 @@ impl Prepared {
         let definitions = defs
             .weapons
             .iter()
-            .map(|w| (&w.record, None, false))
+            .map(|w| (&w.record, None))
             .chain(
                 defs.vehicles
                     .iter()
-                    .flat_map(|v| v.seats.iter().enumerate().flat_map(move |(seat, s)| {
-                        let pilot = seat == 0 && v.record.get("base").and_then(bfe_content::Value::as_str) == Some("flyer");
-                        s.weapons.iter().enumerate().filter_map(move |(channel, w)| {
-                            w.get("def").map(|def| (def, Some(channel), pilot))
-                        })
-                    })),
+                    .flat_map(|v| &v.seats)
+                    .flat_map(|s| s.weapons.iter().enumerate().filter_map(|(channel, w)| w.get("def").map(|def| (def, Some(channel))))),
             )
             .chain(
                 defs.props
                     .iter()
                     .filter(|p| p.base.map(|n| defs.names.text(n)) == Some("armedbuilding"))
-                    .filter_map(|p| p.record.get("weapon").map(|def| (def, Some(0), false))),
+                    .filter_map(|p| p.record.get("weapon").map(|def| (def, Some(0)))),
             );
         let family = content.content.battle.family;
         // Vehicle.current indexes its seat weapons by trigger channel; the
         // nested weapon definition only supplies the common firing constants.
-        for (index, (weapon, mounted_channel, pilot)) in definitions.enumerate() {
+        for (index, (weapon, mounted_channel)) in definitions.enumerate() {
             if family == bfe_family::GameFamily::Swbf2 {
                 result.loadouts.push(super::mission::Loadout::of(weapon));
             }
@@ -1109,12 +1131,8 @@ impl Prepared {
             for (at, value) in fields.stats {
                 row[at] = value;
             }
-            if pilot && family == bfe_family::GameFamily::Swbf1 {
-                if let Some(seeker) = bfe_sim::flight::config::PilotMissile::read(weapon) {
-                    row[W::LOCK] = 1.;
-                    row[W::LOCK_TIME] = seeker.dwell;
-                    row[W::LOCK_OFF_ANGLE] = seeker.retain;
-                }
+            if family == bfe_family::GameFamily::Swbf1 {
+                row[W::LOCK_OFF_ANGLE] = swbf1_lock_ring(&row);
             }
             result.reticles.push(super::hud_target::Reticle::new_for_family(family, weapon));
             result.weapons.push(Weapon {
@@ -1350,6 +1368,7 @@ impl Prepared {
             reticle_relation: 4.,
             hover_target: None,
             lock_target: None,
+            marked: None,
             aimed_building: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
@@ -1366,6 +1385,8 @@ impl Prepared {
             no_enter: self.no_enter,
             enterable_mount: None,
             corrected: 0,
+            craft_classes: self.craft_classes,
+            craft: None,
             score: None,
             shield_max: self.shield_max,
             shield_icon: self.shield_icon,
@@ -2203,7 +2224,7 @@ impl Hud {
                 row[W::RESERVE] = weapon.reserve;
                 row[W::WAIT] = weapon.wait;
                 row[W::KICK] = weapon.kick;
-                row[W::LOCK] = (weapon.lock_target_id >= 0.) as u8 as f64;
+                row[W::LOCK] = lock_bar(reticle.first_game, self.locks[channel], &weapon) as u8 as f64;
                 row[W::LOCK_TARGET] = weapon.lock_target_id;
                 row[W::LOCK_ELAPSED] = weapon.lock_elapsed;
                 for panel in [channel, channel + 2] {
@@ -2253,6 +2274,10 @@ impl Hud {
     // and the seat's view in a vehicle or turret; None hides nothing, the
     // dead and the unspawned simply have no target.
     pub fn target(&mut self, bridge: &mut Bridge, receiver: &Receiver, prediction: &Replay, ray: Option<([f64; 3], [f64; 3])>) {
+        // A marked craft moves between two corrections.
+        let mark = receiver.own.power_lock.map(super::hud_target::marked_key);
+        self.craft = mark.into_iter().chain(self.locks.iter().flatten().map(|lock| lock.key))
+            .find_map(|key| Some((key, super::hud_target::craft_point(receiver, key)?)));
         if self.corrected == receiver.corrections {
             return;
         }
@@ -2290,6 +2315,14 @@ impl Hud {
         x[H::TARGET_RELATION] = found.as_ref().map_or(4., |found| found.relations[0]);
         x[H::SECOND_RELATION] = found.as_ref().map_or(4., |found| found.relations[1]);
         self.reticle_relation = x[H::TARGET_RELATION];
+        self.marked = found.as_ref().and(receiver.own.power_lock).and_then(|mark| {
+            let key = super::hud_target::marked_key(mark);
+            if let Some(marked) = super::hud_target::marked_craft(receiver, &self.radar, &self.craft_classes, key) {
+                return Some(marked);
+            }
+            let (target, point, radius) = self.targets.unit(key)?;
+            Some(super::hud_target::Marked { target, point, radius, max_health: self.target_max_health(receiver, target) })
+        });
         self.hover_target = found.and_then(|found| found.hover);
         if let Some(target) = self.hover_target.filter(|h| h.relation == 2.) {
             let (fill, icon) = self.enemy_bar(receiver, target);
@@ -2322,6 +2355,14 @@ impl Hud {
         // camera. Acquisition remains the weapon simulation's clock.
         x[H::MARKER] = 0.;
         self.lock_target = None;
+        let drawn = self.craft;
+        let craft = |key| drawn.filter(|(of, _)| *of == key).map(|(_, point)| point);
+        // A marked vehicle moves with its drawn hull between two corrections.
+        if let Some(marked) = &mut self.marked {
+            if let Some(point) = hulls.aim_point(marked.target.key).or_else(|| craft(marked.target.key)) {
+                marked.point = point;
+            }
+        }
         // Flight copies a shared target to both trigger rows. Prefer the
         // actual seeker over a primary cannon carrying the same target ID.
         let channel = if self.locks[1].is_some() && self.locks[0].is_none() {
@@ -2337,8 +2378,10 @@ impl Hud {
         // left (or not reached yet) is not drawn.
         let cone = x[hud_model::WEAPONS + (channel + 2) * W::WORDS + W::LOCK_OFF_ANGLE];
         if let Some(lock) = self.locks[channel].filter(|_| x[H::RETICLE] != 0.) {
-            let target = hulls.aim_point(lock.key).or_else(|| self.targets.point(lock.key));
-            let inside = |target: [f64; 3]| point.is_none_or(|aim| cone <= 0. || off_aim(view, aim.point, target).is_some_and(|angle| angle <= cone));
+            let target = hulls.aim_point(lock.key).or_else(|| self.targets.point(lock.key)).or_else(|| craft(lock.key));
+            // His own cone counts the target's whole ball, so a hull close by keeps its diamond.
+            let radius = if self.aimed[channel].is_some_and(|a| a.reticle.first_game) { self.targets.radius(lock.key).unwrap_or(0.) } else { 0. };
+            let inside = |target: [f64; 3]| point.is_none_or(|aim| cone <= 0. || off_aim(view, aim.point, target, radius).is_some_and(|angle| angle <= cone));
             if let Some(point) = target.filter(|&target| inside(target)) {
                 let mut inverse = Matrix4::default(); inverse.elements.copy_from_slice(&view.values[16..32]);
                 let mut projection = Matrix4::default(); projection.elements.copy_from_slice(&view.values[..16]);
@@ -2346,7 +2389,7 @@ impl Hud {
                 p.apply_matrix4(&inverse).apply_matrix4(&projection);
                 if (-1. ..=1.).contains(&p.z) {
                     self.sight.lock = Some(point);
-                    self.lock_target = Some(LockTarget { key: lock.key, point, progress: lock.progress });
+                    self.lock_target = Some(LockTarget { key: lock.key, point, progress: lock.progress, channel });
                     x[H::MARKER] = 1.;
                     x[H::MARKER_X] = (p.x + 1.) / 2.;
                     x[H::MARKER_Y] = (1. - p.y) / 2.;
@@ -2473,8 +2516,9 @@ fn second_look(low: bool, jetting: bool) -> f64 {
 
 // The angle, in degrees, between two points as seen from the drawn camera:
 // how far a locked target stands from the aim point under the reticle.
+// A target's own ball, `radius` about it, counts as the 2004 game's cone counts it.
 // None when either is behind the camera.
-fn off_aim(view: &crate::scene::View, aim: [f64; 3], target: [f64; 3]) -> Option<f64> {
+fn off_aim(view: &crate::scene::View, aim: [f64; 3], target: [f64; 3], radius: f64) -> Option<f64> {
     let mut inverse = three::Matrix4::default();
     inverse.elements.copy_from_slice(&view.values[16..32]);
     let mut a = three::Vector3::new(aim[0], aim[1], aim[2]);
@@ -2484,7 +2528,15 @@ fn off_aim(view: &crate::scene::View, aim: [f64; 3], target: [f64; 3]) -> Option
     if a.z >= 0. || t.z >= 0. {
         return None;
     }
-    Some(a.angle_to(&t).to_degrees())
+    if radius <= 0. {
+        return Some(a.angle_to(&t).to_degrees());
+    }
+    let (length, angle) = (t.length(), a.angle_to(&t));
+    let along = length * angle.cos();
+    if along <= 0. {
+        return (length <= radius).then_some(0.);
+    }
+    Some(((length * angle.sin() - radius).max(0.) / along).to_degrees())
 }
 
 // Anchors are screen fractions, independent of the HUD's virtual height.
@@ -2963,6 +3015,26 @@ mod tests {
     }
 
     #[test]
+    fn a_2004_bar_shows_only_a_launchers_lock_and_no_ring_without_a_reticle() {
+        let mut row = [0.; W::WORDS];
+        row[W::LOCK_TIME] = 1.;
+        row[W::LOCK_OFF_ANGLE] = 10.;
+        let mut weapon = bfe_sim::gen::Weapon { lock_target_id: 7., throw_time: -1., ..Default::default() };
+        let shown = |row: &[f64; W::WORDS], weapon: &bfe_sim::gen::Weapon| {
+            [true, false].map(|first| lock_bar(first, weapon_lock(row, weapon), weapon))
+        };
+        // A cannon whose rounds home, then a launcher taking its lock, then at its reload.
+        assert_eq!(shown(&row, &weapon), [false, true]);
+        row[W::LOCK] = 1.;
+        assert_eq!(shown(&row, &weapon), [true, true]);
+        weapon.reload_left = 2.;
+        assert_eq!(shown(&row, &weapon), [false, true]);
+        assert_eq!(swbf1_lock_ring(&row), 0.);
+        row[W::RETICLE] = 3.;
+        assert_eq!(swbf1_lock_ring(&row), 10.);
+    }
+
+    #[test]
     fn raster_hud_upgrades_pixels_without_scaling_layout_and_falls_back() {
         let root = std::env::temp_dir().join(format!("bfe-hud-atlas-{}", std::process::id()));
         std::fs::create_dir_all(root.join("common/raster-hud")).unwrap();
@@ -3024,11 +3096,16 @@ mod tests {
         let aim = [0., 0., -1024.];
         // 5 m beside a target 100 m out: about 2.9 degrees, inside a 10
         // degree release cone; 30 m beside it: about 16.7 degrees, outside.
-        let near = off_aim(&view, aim, [5., 0., -100.]).unwrap();
-        let far = off_aim(&view, aim, [30., 0., -100.]).unwrap();
+        let near = off_aim(&view, aim, [5., 0., -100.], 0.).unwrap();
+        let far = off_aim(&view, aim, [30., 0., -100.], 0.).unwrap();
         assert!((near - 2.862).abs() < 0.01, "{near}");
         assert!((far - 16.699).abs() < 0.01, "{far}");
-        assert_eq!(off_aim(&view, aim, [0., 0., 10.]), None);
+        assert_eq!(off_aim(&view, aim, [0., 0., 10.], 0.), None);
+        // The 2004 cone reaches a hull 7 m about its middle: beside it by 9 m at 15 m out the
+        // ball starts 2 m off the line, 2/15 of a radian as that cone widens; the line through the ball is 0.
+        let hull = off_aim(&view, aim, [9., 0., -15.], 7.).unwrap();
+        assert!((hull - 7.639).abs() < 0.01, "{hull}");
+        assert_eq!(off_aim(&view, aim, [5., 0., -15.], 7.), Some(0.));
     }
 
     #[test]
@@ -3136,11 +3213,24 @@ fn read_hud_weapon_fields_released(d: &serde_json::Value, mounted_channel: Optio
     }
 }
 
+/// Degrees off the aim at which a soldier's 2005 launcher loses its lock (a
+/// cosine of 0.9).
+const HAND_LOCK_ANGLE: f64 = 25.841_932_763_167_126;
+
 fn read_hud_weapon_fields_swbf2(d: &serde_json::Value, mounted_channel: Option<usize>) -> HudWeaponFields {
     let scope_name = d["ScopeTexture"].as_str().unwrap_or("").to_ascii_lowercase();
     let sniper_scope = json_num(&d["SniperScope"]) != 0.;
     let zoom_first_person = json_num(&d["ZoomFirstPerson"]) != 0.;
-    let stats = HUD_WEAPON_STAT_KEYS.map(|(at, key)| (at, json_num(&d[key])));
+    let mut stats = HUD_WEAPON_STAT_KEYS.map(|(at, key)| (at, json_num(&d[key])));
+    // A soldier's 2005 launcher keeps its lock inside one fixed cone; the
+    // angles in its data are the bots'.
+    if mounted_channel.is_none() {
+        for (at, value) in &mut stats {
+            if *at == W::LOCK_OFF_ANGLE {
+                *value = HAND_LOCK_ANGLE;
+            }
+        }
+    }
     let channel = mounted_channel
         .unwrap_or_else(|| json_num(&d["channel"]).max(0.) as usize)
         .min(1);
@@ -3277,6 +3367,13 @@ mod heading_tests {
         assert!(swbf2.sniper_scope);
         assert_eq!(swbf2.stats[5].1, 0.75);
         assert_eq!(swbf2.channel, 1);
+        // Only a soldier's launcher locks inside the fixed cone.
+        let cone = |mounted| {
+            let fields = super::read_hud_weapon_fields_swbf2(&serde_json::json!({ "LockOffAngle": "10" }), mounted);
+            fields.stats.iter().find(|(at, _)| *at == super::W::LOCK_OFF_ANGLE).unwrap().1
+        };
+        assert!((cone(None).to_radians().cos() - 0.9).abs() < 1e-12);
+        assert_eq!(cone(Some(0)), 10.);
     }
 
     #[test]
@@ -3419,6 +3516,7 @@ mod heading_tests {
             reticle_relation: 0.,
             hover_target: None,
             lock_target: None,
+            marked: None,
             aimed_building: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),
@@ -3435,6 +3533,8 @@ mod heading_tests {
             no_enter: Vec::new(),
             enterable_mount: None,
             corrected: 0,
+            craft_classes: Vec::new(),
+            craft: None,
             score: None,
             shield_max: Vec::new(),
             shield_icon: 0,

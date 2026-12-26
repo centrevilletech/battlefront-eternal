@@ -42,7 +42,7 @@ pub fn repairs(def: &Definition, target: &Target, team: f64) -> bool {
     let Some(kind) = target.health_type else { return false };
     let amount = &def.repair[kind.index()];
     if !amount.truthy() { return false; }
-    if kind == Health::Vehicle && (zero(&def.target_vehicle) || !target.alive || target.team != team && zero(&def.target_enemy)) { return false; }
+    if kind == Health::Vehicle && (zero(&def.target_vehicle) || !target.alive || target.team != team && target.team != 0.0 && zero(&def.target_enemy)) { return false; }
     if amount.num() > 0.0 && target.health >= target.max_health { return false; }
     if target.team == 0.0 { !zero(&def.target_neutral) } else if target.team != team { !zero(&def.target_enemy) } else { !zero(&def.target_friendly) }
 }
@@ -130,5 +130,31 @@ impl Queries {
             let candidate = 16.0 * miss * miss + t; if candidate < score { score = candidate; best = Some(index); }
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A 2004 tool takes no enemies: its own side's and an unclaimed vehicle are repaired, the
+    // latter unless its class refuses neutral targets.
+    #[test]
+    fn a_tool_repairs_an_unclaimed_vehicle_and_never_an_enemy_one() {
+        let tool = |neutral: f64, enemy: f64| Definition {
+            repair: std::array::from_fn(|_| Field::Num(10.0)),
+            target_vehicle: Field::Num(1.0), target_neutral: Field::Num(neutral), target_enemy: Field::Num(enemy),
+            target_friendly: Field::Num(1.0), range: Field::Num(5.0), angle: Field::Num(10.0), shield_scale: Field::Num(0.0),
+            explosion: ExplosionDef { damage: Field::Undefined, damage_radius_inner: Field::Undefined,
+                damage_radius_outer: Field::Undefined, scales: Default::default() },
+        };
+        let hull = |team: f64| Target {
+            alive: true, state: None, health_type: Some(Health::Vehicle), health: 50.0, max_health: 100.0, team,
+            body: None, gunner: false, position: Vector3::new(0.0, 0.0, 0.0), matrix: Matrix4::default(),
+        };
+        let repaired = |def: &Definition| [1.0, 0.0, 2.0].map(|team| repairs(def, &hull(team), 1.0));
+        assert_eq!(repaired(&tool(1.0, 0.0)), [true, true, false]);
+        assert_eq!(repaired(&tool(0.0, 0.0)), [true, false, false]);
+        assert_eq!(repaired(&tool(1.0, 1.0)), [true, true, true]);
     }
 }

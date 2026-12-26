@@ -141,26 +141,8 @@ impl Hull {
         None
     }
 
-    /// A pilot can acquire a missile target simply by keeping the nose
-    /// on it. Search independently of easy-mode aim assist and skip crew
-    /// members hidden inside vehicles. Registry order breaks exact ties.
-    fn missile_target<W: FlightWorld>(&self, w: &mut W, t: &Tuning, nose: &Vector3, categories: u32) -> Option<usize> {
-        let mut best = None;
-        let mut score = f64::NEG_INFINITY;
-        for i in 0..w.member_count() {
-            let Some((dot, sight)) = self.in_cone(w, t, nose, i, t.lock_cone) else { continue };
-            if dot <= score || !w.missile_eligible(i, categories) { continue; }
-            let m = w.member(i);
-            if self.clear(w, &m, &sight) {
-                score = dot;
-                best = Some(i);
-            }
-        }
-        best
-    }
-
-    /// Pilot targeting runs after movement and before either trigger.
-    /// Bots and craft without a missile retain explicit acquisition.
+    /// Pilot targeting runs after movement and before either trigger. A
+    /// 2004 craft only takes its assist target here: its weapons lock.
     pub fn update_flight_target<W: FlightWorld>(&mut self, w: &mut W, dt: f64, press: bool) {
         let t = w.tuning(self.flight.class);
         let mut nose = Vector3::new(0.0, 0.0, 1.0);
@@ -171,26 +153,22 @@ impl Hull {
                 self.flight.assist_id = w.member(i).id;
             }
         }
-        let piloted = self.driver && self.seat_index == 0
-            || self.seats.first().and_then(|seat| seat.lease).is_some_and(|lease| lease.human || lease.network_human);
-        let auto = self.flight.config.missile.filter(|_| piloted && self.alive && self.flight.state == Some(super::FlightState::Flying));
-        let mut t = t;
-        if let Some(missile) = auto {
-            t.lock_range = missile.range;
-            t.lock_cone = missile.acquire;
-            t.retain_cone = missile.retain;
-            t.lock_dwell = missile.dwell;
+        if self.flight.config.weapon_locks {
+            self.flight.lock_id = -1.0;
+            self.flight.lock_generation = -1.0;
+            self.flight.lock_timer = 0.0;
+            self.flight.lost_los = 0.0;
+            self.flight.lock_state = LockState::None;
+            self.flight.lock = None;
+            return;
         }
         let mut current = w.member_by_id(self.flight.lock_id);
-        if press || (current.is_none() && auto.is_some()) {
+        if press {
             if current.is_some() {
                 self.flight.lock_id = -1.0;
                 current = None;
             } else {
-                current = match auto {
-                    Some(missile) => self.missile_target(w, &t, &nose, missile.categories),
-                    None => self.best_target(w, &t, &nose, t.lock_cone),
-                };
+                current = self.best_target(w, &t, &nose, t.lock_cone);
                 self.flight.lock_id = -1.0;
                 if let Some(i) = current {
                     let m = w.member(i);
@@ -203,10 +181,7 @@ impl Hull {
         }
         if let Some(i) = current {
             let m = w.member(i);
-            let invalid = auto.is_some_and(|missile| m.own
-                || w.relation(self.flight.team, m.team) >= 0.0
-                || !w.missile_eligible(i, missile.categories));
-            if !m.alive || invalid || m.generation.unwrap_or(0.0) != self.flight.lock_generation {
+            if !m.alive || m.generation.unwrap_or(0.0) != self.flight.lock_generation {
                 current = None;
                 self.flight.lock_id = -1.0;
             }
@@ -224,8 +199,7 @@ impl Hull {
             }
         }
         self.flight.lock_state = match current {
-            Some(_) if self.flight.lock_timer >= t.lock_dwell
-                || (auto.is_some() && self.flight.lock_timer + 1e-9 >= t.lock_dwell) => LockState::Locked,
+            Some(_) if self.flight.lock_timer >= t.lock_dwell => LockState::Locked,
             Some(_) => LockState::Locking,
             None => LockState::None,
         };
