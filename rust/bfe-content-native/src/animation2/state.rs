@@ -529,6 +529,8 @@ struct Weapon {
     melee: bool,
     has_alert: bool,
     shot_delay: f64,
+    /// The weapon's `ReloadTime`: its reload clip plays in exactly this long, as in the 2005 game.
+    reload_time: f64,
     offhand_weapon: bool,
     fire_anim: u8,
     instant_anim: bool,
@@ -574,6 +576,10 @@ pub struct Sample {
 /// A hit starts at half weight and fades out over an eighth of a second.
 const HIT_OVERLAY_WEIGHT: f64 = 0.5;
 pub const HIT_OVERLAY_SECONDS: f64 = 0.125;
+/// The longest of a row's clips, in seconds.
+fn row_seconds(c: &Character, row: Row) -> f64 {
+    [row.base, row.lower, row.upper].into_iter().flatten().map(|i| c.clips[i].duration()).fold(0., f64::max)
+}
 fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
 }
@@ -705,6 +711,10 @@ impl Tables {
             let shot_delay = number(w, "ShotDelay")
                 .or_else(|| prop(w, "ShotDelay")?.parse().ok())
                 .filter(|v| *v > 0.)
+                .unwrap_or(0.);
+            let reload_time = number(w, "ReloadTime")
+                .or_else(|| prop(w, "ReloadTime")?.parse().ok())
+                .filter(|v| v.is_finite() && *v > 0.)
                 .unwrap_or(0.);
             let mut motions = Vec::new();
             // All strings and CRC lookups end here. A display sample only indexes rows.
@@ -1000,6 +1010,7 @@ impl Tables {
                 melee,
                 has_alert,
                 shot_delay,
+                reload_time,
                 offhand_weapon,
                 fire_anim,
                 instant_anim,
@@ -1115,12 +1126,9 @@ impl Tables {
             action,
             ..Default::default()
         };
-        let row = self.sample(c, &probe, 0.).action;
-        row.into_iter()
-            .flat_map(|r| [r.base, r.lower, r.upper])
-            .flatten()
-            .map(|i| c.clips[i].duration())
-            .fold(0., f64::max)
+        let clip = self.sample(c, &probe, 0.).action.map_or(0., |row| row_seconds(c, row));
+        let reload = self.weapons.get(weapon).unwrap_or(&self.weapons[0]).reload_time;
+        if action == Action::Reload && clip > 0. && reload > 0. { reload } else { clip }
     }
     pub(super) fn blend_time(&self, weapon: usize, old: Row, new: Row) -> f64 {
         let transitions = &self
@@ -1596,7 +1604,15 @@ impl Tables {
             gait_clock,
             combo_action,
             tumble_turn: None,
-            action_time: if combo_action { s.anim_time } else { s.elapsed },
+            action_time: if combo_action {
+                s.anim_time
+            } else if s.action == Action::Reload && w.reload_time > 0. {
+                // The clip is played faster or slower to last as long as the weapon's own reload.
+                let clip = action.map_or(0., |row| row_seconds(c, row));
+                s.elapsed * clip / w.reload_time
+            } else {
+                s.elapsed
+            },
             overlay,
         }
     }
@@ -1649,6 +1665,7 @@ pub(super) mod blend_tests {
                 melee: false,
                 has_alert: true,
                 shot_delay: 0.,
+                reload_time: 0.,
                 offhand_weapon: false,
                 fire_anim: 0,
                 instant_anim: false,
@@ -1915,6 +1932,7 @@ pub(super) mod blend_tests {
                 melee: false,
                 has_alert: true,
                 shot_delay: 0.,
+                reload_time: 0.,
                 offhand_weapon: false,
                 fire_anim: 0,
                 instant_anim: false,
@@ -2333,10 +2351,15 @@ pub(super) mod blend_tests {
         let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
         let archive = Archive::new(&meta, &bytes).unwrap();
-        let def = json::parse(&j!({ "MaxSpeed": 7.0, "weapons": [{ "AnimationBank": "rifle" }] }).to_string()).unwrap();
+        let def = json::parse(&j!({ "MaxSpeed": 7.0, "weapons": [{ "AnimationBank": "rifle", "ReloadTime": 0.5 }] }).to_string()).unwrap();
         let machines = json::parse("{}").unwrap();
         let character = Character::bind("trooper", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
         let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &machines).unwrap();
+
+        // The tenth of a second of reload clip lasts the weapon's half-second reload.
+        let reload = State { action: Action::Reload, elapsed: 0.25, ..Default::default() };
+        assert!((tables.sample(&character, &reload, 0.).action_time - 0.05).abs() < 1e-9);
+        assert_eq!(tables.action_duration(&character, 0, false, Action::Reload), 0.5);
 
         let running_fire = State {
             weapon: 0,

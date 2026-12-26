@@ -274,6 +274,9 @@ pub struct Target<'a> {
     pub progress: Gauge,
     /// Projected left, top, right, bottom in viewport fractions. None behind the camera.
     pub bracket: Option<[Sample; 4]>,
+    /// How far the target is from the camera (metres): the lock's corners stand closer around a far one.
+    #[serde(default)]
+    pub range: f32,
     /// The target's shield is up: the bar gives the shield, with the game's "Shield" line under it.
     #[serde(default)]
     pub shielded: bool,

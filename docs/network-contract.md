@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-54`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-55`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,12 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Blasts and falls.** Revision `bfe-sim-55` changes how explosions move soldiers, as
+the original games do. In 2005 battles an ordinary explosion throws only the soldiers
+it kills or finds dead. In 2004 battles a thrown soldier who lands tumbles or slides
+crouched, then gets up, and cannot act until he stands. Server and client predict
+this alike, so update both together.
 
 **Capital ships online.** Revision `bfe-sim-54` sends the pictures of the two
 capital ships and which mark shows each critical system, so an online Space

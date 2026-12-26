@@ -96,7 +96,8 @@ pub(super) fn draw(
     }
     if let Some(target) = &v.target {
         let opacity = memory.panel.opacity(target.lock, target.fading, v.tick, f);
-        target_info(p, target, v.team, f, opacity);
+        let craft = v.vehicle.is_some_and(|seat| seat.ground.is_none());
+        target_info(p, target, v.team, (v.tick, f), craft, opacity);
     } else {
         memory.panel = TargetPanel::Hidden;
     }
@@ -1815,11 +1816,24 @@ impl TargetPanel {
     }
 }
 
+/// How far a lock's corners stand from the target's centre and how large each is drawn, in the
+/// authored corner's sizes: by distance from 100 m to 10 km on foot and in ground vehicles, and
+/// from 200 m to 1.7 km in aircraft and starfighters.
+fn bracket_scale(range: f64, craft: bool) -> (f64, f64) {
+    if craft {
+        let far = ((range - 200.) / 1500.).clamp(0., 1.);
+        let stand = 1.5 + (0.1 - 1.5) * far;
+        (stand, stand.clamp(0.9, 1.4))
+    } else {
+        (3. * (1. - ((range - 100.) / 9900.).clamp(0., 1.)), 1.2)
+    }
+}
+
 /// The target's name and health at the top centre, or, once locked, the lock-on group at the
 /// lower right; the four corners of a lock around the target on screen. A shielded target's bar
 /// gives its shield, with the "Shield" line under it. Once the reticle has left the target the
 /// panel keeps its last name and bar, the bar in the neutral colour, and fades out.
-fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f32) {
+fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f32), craft: bool, opacity: f32) {
     let first = p.surface.batch_mut().count;
     let locked = t.lock != Lock::None;
     if opacity <= 0. {
@@ -1869,22 +1883,38 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f
     if right <= left || bottom <= top || left >= 1. || top >= 1. || right <= 0. || bottom <= 0. {
         return;
     }
-    let [l, t0] = p.viewport_point([left.max(0.), top.max(0.)]);
-    let [r, b] = p.viewport_point([right.min(1.), bottom.min(1.)]);
+    // Both eyes of a headset place the corners from the target's own bounds. On a screen their
+    // size is the game's: it follows the distance alone, so a far target's lock stays easy to see.
+    let tracked = p.surface.batch_mut().track_anchors;
+    let [w0, h0] = [art.rect[2].abs(), art.rect[3].abs()];
+    let (l, t0, r, b, w, h);
+    if tracked {
+        [l, t0] = p.viewport_point([left.max(0.), top.max(0.)]);
+        [r, b] = p.viewport_point([right.min(1.), bottom.min(1.)]);
+        (w, h) = (w0.min((r - l) / 2.), h0.min((b - t0) / 2.));
+    } else {
+        let (stand, corner) = bracket_scale(f64::from(t.range), craft);
+        let [x, y] = p.viewport_point([(left + right) / 2., (top + bottom) / 2.]);
+        (w, h) = (w0 * corner, h0 * corner);
+        (l, r) = (x - w0 * stand - w, x + w0 * stand + w);
+        (t0, b) = (y - h0 * stand - h, y + h0 * stand + h);
+    }
     // The game tints the corners blue around a friendly target.
     let tint = if t.team == team {
         [0., 0., 1., art.color[3]]
     } else {
         art.color
     };
+    // They pulse to white and back once a second.
+    let beat = (f64::from(tick % 60) + f64::from(f)) / 60.;
+    let own = (beat - 0.5).abs() * 2.;
+    let tint = std::array::from_fn(|i| if i < 3 { tint[i] * own + 1. - own } else { tint[3] });
     let first = p.surface.batch_mut().count;
     for (x, dx) in [(l, 1.), (r, -1.)] {
         for (y, dy) in [(t0, 1.), (b, -1.)] {
             let [u0, v0, u1, v1] = art.uv;
             let (u0, u1) = if dx > 0. { (u0, u1) } else { (u1, u0) };
             let (v0, v1) = if dy > 0. { (v0, v1) } else { (v1, v0) };
-            let w = art.rect[2].abs().min((r - l) / 2.);
-            let h = art.rect[3].abs().min((b - t0) / 2.);
             // Enhanced: a corner that shows its whole picture is drawn from its sharp picture.
             let whole = (u1 - u0).abs() == 1. && (v1 - v0).abs() == 1.;
             let texture = match if whole { p.sharp_art(&art.bitmap, w, h) } else { 0 } {

@@ -73,6 +73,7 @@ fn tables() -> TableInput {
         dive: Some(0),
         jet: Some(0),
         thrown: [[Some(0); 4]; 2],
+        fling: [Some(0); 7],
         upper: vec![vec![0]],
     }
 }

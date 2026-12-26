@@ -326,6 +326,11 @@ pub struct Tumble {
     pub dead: bool,
 }
 
+/// A draw in 0..1 from a velocity: the server and the predicting client draw alike.
+pub(super) fn velocity_draw(velocity: V3) -> f64 {
+    deterministic_unit((velocity.x as f32).to_bits().rotate_left(17) ^ (velocity.z as f32).to_bits().rotate_right(11))
+}
+
 fn deterministic_unit(mut x: u32) -> f64 {
     x = x.wrapping_add(0x9e37_79b9);
     x = (x ^ (x >> 16)).wrapping_mul(0x7feb_352d);

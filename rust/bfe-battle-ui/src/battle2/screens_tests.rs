@@ -357,6 +357,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         lock: Lock::Locked,
         progress: health,
         bracket: Some([0.35, 0.4, 0.6, 0.7].map(Sample::steady)),
+        range: 0.,
         shielded: false,
         fading: None,
     });
@@ -994,6 +995,7 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
         lock: Lock::Locked,
         progress: Gauge::default(),
         bracket: Some([0.42, 0.36, 0.58, 0.64].map(Sample::steady)),
+        range: 0.,
         shielded: false,
         fading: None,
     });

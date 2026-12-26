@@ -321,6 +321,14 @@ struct Weapon {
     sniper_scope: bool,
     zoom_first_person: bool,
 }
+/// A weapon's lock as this frame draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockTarget {
+    pub key: (u32, u32),
+    pub point: [f64; 3],
+    /// How far the lock is taken: 1 once it holds.
+    pub progress: f64,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lock {
     key: (u32, u32),
@@ -553,6 +561,8 @@ pub struct Hud {
     pub reticle_visible: bool,
     pub reticle_relation: f64,
     pub hover_target: Option<super::hud_target::Hovered>,
+    /// The target a hand or ground vehicle weapon takes or holds a lock on, where it is drawn.
+    pub lock_target: Option<LockTarget>,
     pub(crate) aimed_building: Option<usize>,
     feed: super::hud_feed::Feed,
     team_names: [String; 8],
@@ -1339,6 +1349,7 @@ impl Prepared {
             reticle_visible: true,
             reticle_relation: 4.,
             hover_target: None,
+            lock_target: None,
             aimed_building: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
@@ -2310,6 +2321,7 @@ impl Hud {
         // presentWeaponLock follows the target's drawn pose and this frame's
         // camera. Acquisition remains the weapon simulation's clock.
         x[H::MARKER] = 0.;
+        self.lock_target = None;
         // Flight copies a shared target to both trigger rows. Prefer the
         // actual seeker over a primary cannon carrying the same target ID.
         let channel = if self.locks[1].is_some() && self.locks[0].is_none() {
@@ -2334,6 +2346,7 @@ impl Hud {
                 p.apply_matrix4(&inverse).apply_matrix4(&projection);
                 if (-1. ..=1.).contains(&p.z) {
                     self.sight.lock = Some(point);
+                    self.lock_target = Some(LockTarget { key: lock.key, point, progress: lock.progress });
                     x[H::MARKER] = 1.;
                     x[H::MARKER_X] = (p.x + 1.) / 2.;
                     x[H::MARKER_Y] = (1. - p.y) / 2.;
@@ -3405,6 +3418,7 @@ mod heading_tests {
             reticle_visible: false,
             reticle_relation: 0.,
             hover_target: None,
+            lock_target: None,
             aimed_building: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),

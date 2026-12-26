@@ -696,6 +696,7 @@ fn groups_keep_their_size_and_follow_their_screen_edge_at_any_aspect() {
         lock: Lock::None,
         progress: full,
         bracket: None,
+        range: 0.,
         shielded: false,
         fading: None,
     };
@@ -781,6 +782,7 @@ fn a_bar_draws_its_backing_and_takes_the_team_colour_through_its_group_tint() {
         lock: Lock::None,
         progress: Gauge::default(),
         bracket: None,
+        range: 0.,
         shielded: false,
         fading: None,
     });
@@ -864,6 +866,7 @@ fn a_lost_or_neutral_target_bar_is_neutral_and_a_lost_one_fades_and_a_shield_add
         lock: Lock::None,
         progress: Gauge::default(),
         bracket: None,
+        range: 0.,
         shielded,
         fading,
     };

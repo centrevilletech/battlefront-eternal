@@ -10,6 +10,11 @@ use three::{Matrix4, Quaternion, Vector3};
 const HISTORY: usize = 16;
 /// Maximum torso aim pitch, matching the authored 0.7 * pi/2 vertical limit.
 const MAX_AIM_PITCH: f64 = 0.7 * std::f64::consts::FRAC_PI_2;
+/// How far the whole body turns from the aim toward its travel, in radians (72 degrees).
+const MAX_TRAVEL_TURN: f64 = 0.8 * std::f64::consts::FRAC_PI_2;
+/// How far the spine turns back toward the aim from there (36 degrees): a soldier running to the
+/// side leads with his shoulder, as in the 2005 game, his chest between his travel and his aim.
+const MAX_WAIST_TURN: f64 = 0.4 * std::f64::consts::FRAC_PI_2;
 /// How long after its jump clip starts the 2005 game draws a soldier leaving the ground (seconds): its animator starts
 /// the clip as soon as an update has entered the jump, the take-off moves him only in the next update (0.05 s), and
 /// the drawn time sits 0 to 1/3 of the way into an update at 60 frames a second, so 0.033 to 0.05 s; the middle.
@@ -131,6 +136,8 @@ pub struct Player {
     take_off: Option<TakeOff>,
     steering: [f64; HISTORY],
     body_turn: [f64; HISTORY],
+    /// Where the chest faces from the aim.
+    chest: [f64; HISTORY],
     aim_weights: [[f64; 2]; HISTORY],
     aim_from: [f64; 2],
     pub trail: bool,
@@ -510,7 +517,7 @@ impl Player {
             && self.fallback.is_none()
             && (sample.action.is_none() || upper_action)
         {
-            sample.travel_yaw + dive
+            sample.travel_yaw.clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN) + dive
         } else {
             0.
         };
@@ -529,6 +536,14 @@ impl Player {
                 toward(self.steering[self.newest], travel),
                 toward(self.body_turn[self.newest], dive),
             )
+        };
+        // The chest follows the hips more slowly than they turn, and no farther from them than the waist gives.
+        let faced = yaw + (body - yaw).clamp(-MAX_WAIST_TURN, MAX_WAIST_TURN);
+        let chest = if previous.is_some() && sample.tumble_turn.is_none() {
+            let old = self.chest[self.newest];
+            old + (faced - old) * (1. - 0.85_f64.powf(30. * advance))
+        } else {
+            faced
         };
         self.newest = (self.newest + 1) % HISTORY;
         self.count = (self.count + 1).min(HISTORY);
@@ -575,6 +590,7 @@ impl Player {
         self.clips[self.newest] = clip_sample;
         self.steering[self.newest] = yaw;
         self.body_turn[self.newest] = body;
+        self.chest[self.newest] = chest;
         self.aim_weights[self.newest] = aim_weights;
         let start = self.newest * pose.next.len();
         let shown = &mut pose.history[start..start + pose.next.len()];
@@ -793,10 +809,13 @@ impl Player {
         // A combo state's turn toward the stick turns the body above the hips with the swing.
         let w0 = self.states[left].swing_turn;
         let wdelta = (self.states[right].swing_turn - w0).sin().atan2((self.states[right].swing_turn - w0).cos());
-        let body = b0 + a * bdelta + w0 + a * wdelta;
-        let hip_limit = 72_f64.to_radians();
+        let swing = w0 + a * wdelta;
+        let c0 = self.chest[left];
+        let chest = c0 + a * (self.chest[right] - c0).sin().atan2((self.chest[right] - c0).cos());
+        let faces = b0 + a * bdelta + swing;
+        // The hips follow a swing only past what the body above them can turn.
         let hips = if rig.thighs.iter().all(Option::is_some) {
-            body + (travel - body).clamp(-hip_limit, hip_limit)
+            faces + (travel - faces).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN)
         } else {
             travel
         };
@@ -806,8 +825,7 @@ impl Player {
             m
         };
         let lower = turn(hips);
-        let upper = turn(body - hips);
-        let foot = turn(travel - hips);
+        let upper = turn(if swing != 0. { faces - hips } else { 0. });
         let torso_weight = self.aim_weights[left][0]
             + a * (self.aim_weights[right][0] - self.aim_weights[left][0]);
         let head_weight = self.aim_weights[left][1]
@@ -827,6 +845,8 @@ impl Player {
         } else {
             0.
         };
+        // The turn back toward the aim is spread over the same joints as its pitch.
+        let waist = if swing == 0. && state.seat.is_none() && state.seat_clip.is_none() { chest - travel } else { 0. };
         // The joints show a clip that replaced the last one within a tick from the frame that first sees it.
         let lower_a = if a > 0. && self.replaced_within_tick(left, right) { 1. } else { a };
         let upper_a = if a > 0. && self.upper_replaced_within_tick(left, right) { 1. } else { lower_a };
@@ -854,22 +874,24 @@ impl Player {
             } else {
                 m
             };
-            if travel != 0. || body != 0. {
+            if hips != 0. || swing != 0. {
                 let model = &mut pose.model_space[i];
                 if j.parent.is_none() {
                     model.premultiply(&lower);
                 }
-                let steering = if Some(i) == rig.torso {
-                    Some(&upper)
-                } else if rig.thighs.contains(&Some(i)) {
-                    Some(&foot)
-                } else {
-                    None
-                };
-                if let Some(turn) = steering {
+                if Some(i) == rig.torso {
                     let e = &model.elements;
                     let pivot = Vector3::new(e[12], e[13], e[14]);
-                    model.premultiply(turn).set_position_v3(&pivot);
+                    model.premultiply(&upper).set_position_v3(&pivot);
+                }
+            }
+            if waist != 0. {
+                let share = waist * (torso_weight * rig.aim_share(i) + head_weight * rig.head_aim_share(i));
+                if share != 0. {
+                    let model = &mut pose.model_space[i];
+                    let e = &model.elements;
+                    let pivot = Vector3::new(e[12], e[13], e[14]);
+                    model.premultiply(&turn(share)).set_position_v3(&pivot);
                 }
             }
             if torso_pitch != 0. || head_pitch != 0. {
@@ -2319,6 +2341,27 @@ mod jump_tests {
             model: String::new(),
             animation,
             tables,
+        }
+    }
+
+    #[test]
+    fn sideways_the_body_turns_72_degrees_and_the_spine_gives_36_back() {
+        let class = spine_aim_fixture();
+        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, class.animation.rig.joints.len());
+        let mut player = Player::default();
+        for tick in 1..200 {
+            let state = State { tick, action: Action::Fire, velocity: [6., 0., 0.1], ..Default::default() };
+            player.publish(&class, state, &mut pose);
+        }
+        player.place_at(&class, 199., false, &mut pose);
+        let faces = |joint: usize| {
+            let e = &pose.world[joint].elements;
+            e[8].atan2(e[10]).to_degrees()
+        };
+        // Hips, the three spine joints (an eighth, three eighths and half of the way back), chest.
+        for (joint, want) in [(1, 72.), (2, 67.5), (3, 54.), (4, 36.)] {
+            assert!((faces(joint).abs() - want).abs() < 0.5, "joint {joint}: {} for {want}", faces(joint));
         }
     }
 
