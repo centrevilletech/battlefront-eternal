@@ -20,9 +20,9 @@ export component ReplayBrowserPage inherits Rectangle {
         padding-top: max(12px, parent.height * 0.06);
         padding-bottom: max(12px, parent.height * 0.04);
         spacing: 6px;
-        Text { text: Theme.french-text ? "REDIFFUSIONS" : "REPLAYS"; color: white; font-size: 32px; font-weight: 700; }
+        Text { text: Theme.french-text ? "REDIFFUSIONS" : Theme.localized("REPLAYS"); color: white; font-size: 32px; font-weight: 700; }
         if root.entries.length == 0: Text {
-            text: Theme.french-text ? "Aucune bataille enregistrée. Activez l’enregistrement pour conserver votre prochaine bataille." : "No saved battles. Turn on recording to save your next battle.";
+            text: Theme.french-text ? "Aucune bataille enregistrée. Activez l’enregistrement pour conserver votre prochaine bataille." : Theme.localized("No saved battles. Turn on recording to save your next battle.");
             color: white; font-size: 16px; vertical-alignment: center;
         }
         for entry[index] in root.entries: Rectangle {
@@ -46,7 +46,7 @@ export component ReplayBrowserPage inherits Rectangle {
         }
         Rectangle { vertical-stretch: 1; }
         if root.note != "": Text { text: root.note; color: #ffba84; font-size: 13px; }
-        if root.pages > 1: Text { text: "Page " + root.page + " / " + root.pages; color: white; font-size: 14px; }
+        if root.pages > 1: Text { text: Theme.localized("Page") + " " + root.page + " / " + root.pages; color: white; font-size: 14px; }
         HorizontalLayout {
             spacing: 6px;
             for label[i] in [root.recording ? "Recording: on" : "Recording: off", "Previous", "Next", "Refresh", "Back"]: PageButton {

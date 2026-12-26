@@ -5,6 +5,61 @@
 //! and routes UI callbacks back to the existing shell state machine.
 use super::text_language::caption;
 
+/// The server page's labels that carry a number, in German.
+fn german_count(text: &str) -> Option<String> {
+    let number = |v: &str| v.parse::<u32>().is_ok();
+    let between = |start: &str, end: &str| text.strip_prefix(start)?.strip_suffix(end).filter(|v| number(v));
+    if let Some((count, total)) = text.split_once(" OF ").filter(|(a, b)| number(a) && number(b)) {
+        return Some(format!("{count} VON {total}"));
+    }
+    if let Some(n) = between("", " BATTLES") { return Some(format!("{n} GEFECHTE")); }
+    if let Some(n) = between("", " BATTLE") { return Some(format!("{n} GEFECHT")); }
+    if let Some(n) = between("SPAWN PROTECTION ", " S") { return Some(format!("EINSTIEGSSCHUTZ: {n} S")); }
+    if let Some(n) = between("SPAWN WAVES ", " S") { return Some(format!("EINSTIEGSWELLEN: {n} S")); }
+    if let Some(n) = between("OLDER SERVER (SIM ", ")") { return Some(format!("ÄLTERER SERVER (SIM {n})")); }
+    between("UPDATE TO JOIN (SIM ", ")").map(|n| format!("UPDATE ERFORDERLICH (SIM {n})"))
+}
+
+#[cfg(test)]
+#[test]
+fn german_server_labels_keep_their_numbers() {
+    for (english, german) in [
+        ("12 OF 64", "12 VON 64"), ("1 BATTLE", "1 GEFECHT"), ("5 BATTLES", "5 GEFECHTE"),
+        ("SPAWN PROTECTION 5 S", "EINSTIEGSSCHUTZ: 5 S"), ("SPAWN WAVES 10 S", "EINSTIEGSWELLEN: 10 S"),
+        ("OLDER SERVER (SIM 30)", "ÄLTERER SERVER (SIM 30)"), ("UPDATE TO JOIN (SIM 32)", "UPDATE ERFORDERLICH (SIM 32)"),
+    ] {
+        assert_eq!(german_count(english).as_deref(), Some(german));
+    }
+    assert_eq!(german_count("BATTLE OF HOTH"), None);
+}
+
+/// A paragraph of the online notice, in German.
+fn german_notice(text: &str) -> Option<String> {
+    if let Some(operator) = text.strip_prefix("Online services are operated by ").and_then(|v| v.strip_suffix('.')) {
+        return Some(format!("Die Onlinedienste werden von {operator} betrieben."));
+    }
+    if let Some(url) = text.strip_prefix("Accept to contact ").and_then(|v| v.strip_suffix(". Your choice is saved on this computer.")) {
+        return Some(format!("Mit deiner Zustimmung wird {url} kontaktiert. Deine Auswahl wird auf diesem Computer gespeichert."));
+    }
+    (text == "The service sees your IP address and public player ID. Standard browser pings also share your IP with servers. Change this in Online Options. Relays forward encrypted game traffic. Servers marked REPORT CLIPS can share short movement recordings with moderators. Reports are kept for 30 days.")
+        .then(|| "Der Dienst sieht deine IP-Adresse und deine öffentliche Spieler-ID. Die normalen Ping-Messungen der Serverliste teilen deine IP-Adresse auch den Servern mit. Das kannst du in den Online-Optionen ändern. Relays leiten verschlüsselte Spieldaten weiter. Server mit der Kennzeichnung REPORT CLIPS können kurze Bewegungsaufzeichnungen an Moderatoren weitergeben. Meldungen werden 30 Tage aufbewahrt.".into())
+}
+
+fn notice_paragraph(text: &str) -> SharedString {
+    let german = bfe_render::hud_model2::catalog::german_text().then(|| german_notice(text)).flatten();
+    german.unwrap_or_else(|| text.into()).into()
+}
+
+#[cfg(test)]
+#[test]
+fn every_paragraph_of_the_online_notice_has_its_german() {
+    let PopupState::OnlineNotice { message, .. } = bfe_shell::screens::ShellApp::online_notice_for("https://online.example") else { panic!("not the notice") };
+    let german: Vec<String> = message.split("\n\n").skip(1).map(|p| german_notice(p).unwrap_or_else(|| panic!("no German for: {p}"))).collect();
+    assert_eq!(german.len(), 3);
+    assert!(german[0].contains(bfe_shell::screens::ONLINE_NOTICE_OPERATOR));
+    assert!(german[2].contains("https://online.example"));
+}
+
 pub(super) fn browser_label(text: &str) -> SharedString {
     if bfe_render::hud_model2::catalog::german_text() {
         if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
@@ -20,7 +75,13 @@ pub(super) fn browser_label(text: &str) -> SharedString {
         }
         let upper = text.to_uppercase();
         let translated = caption(&upper);
-        return if translated != upper { translated.into() } else { caption(text).into() };
+        if translated != upper { return translated.into(); }
+        if let Some(label) = german_count(&upper) { return label.into(); }
+        if let Some((map, mode)) = upper.split_once(", ") {
+            let (map_de, mode_de) = (caption(map), caption(mode));
+            if map_de != map || mode_de != mode { return format!("{map_de}, {mode_de}").into(); }
+        }
+        return caption(text).into();
     }
     if !bfe_render::hud_model2::catalog::french_text() { return text.into(); }
     if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
@@ -747,7 +808,7 @@ impl SlintHost {
                 let paras: Vec<SharedString> = message
                     .split("\n\n")
                     .skip(1)
-                    .map(SharedString::from)
+                    .map(notice_paragraph)
                     .collect();
                 (true, if *selected_accept { 1 } else { 0 }, Some(paras))
             }

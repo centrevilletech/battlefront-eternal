@@ -30,8 +30,34 @@ pub(super) fn caption(text: &str) -> &str {
         .map_or(text, String::as_str)
 }
 
+/// A key's name as German keyboards print it.
+fn german_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "SPACE" => "LEERTASTE",
+        "UP" => "PFEIL HOCH",
+        "DOWN" => "PFEIL RUNTER",
+        "LEFT" => "PFEIL LINKS",
+        "RIGHT" => "PFEIL RECHTS",
+        "MOUSE" => "MAUS",
+        "MOUSE X AXIS" => "MAUS-X-ACHSE",
+        "MOUSE Y AXIS" => "MAUS-Y-ACHSE",
+        "ENTER" | "RETURN" => "EINGABE",
+        "KP_ENTER" => "NUM EINGABE",
+        "SHIFT" => "UMSCHALT",
+        "CONTROL" => "STRG",
+        "BACKSPACE" => "RÜCKTASTE",
+        "INSERT" => "EINFG",
+        "DELETE" => "ENTF",
+        "HOME" => "POS1",
+        "END" => "ENDE",
+        "PAGEUP" | "PAGE UP" => "BILD AUF",
+        "PAGEDOWN" | "PAGE DOWN" => "BILD AB",
+        _ => return None,
+    })
+}
+
 pub(super) fn binding_keys(keys: &str) -> String {
-    if bfe_render::hud_model2::catalog::german_text() { return keys.split(", ").map(|key| match key { "SPACE" => "LEERTASTE", key if key.len() == 1 => key, key => caption(key) }).collect::<Vec<_>>().join(", "); }
+    if bfe_render::hud_model2::catalog::german_text() { return keys.split(", ").map(|key| german_key(key).unwrap_or_else(|| if key.len() == 1 { key } else { caption(key) })).collect::<Vec<_>>().join(", "); }
     if !bfe_render::hud_model2::catalog::french_text() { return keys.to_owned(); }
     keys.split(", ").map(|key| match key {
         "UP" => "FLÈCHE HAUT",
@@ -66,4 +92,17 @@ pub(super) fn binding_keys(keys: &str) -> String {
         other if other.len() == 1 => other,
         other => caption(other),
     }).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn german_keys_carry_their_german_names() {
+        assert_eq!(german_key("CONTROL"), Some("STRG"));
+        assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));
+        assert_eq!(german_key("LEFT"), Some("PFEIL LINKS"));
+        assert_eq!(german_key("W"), None, "a letter is its own name");
+    }
 }
