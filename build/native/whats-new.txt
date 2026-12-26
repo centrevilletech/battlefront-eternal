@@ -1,5 +1,10 @@
 # The headlines of the next release, one per line, in words a player understands.
-# Prefix each line with "New: When a battle stops or the game closes by itself, client.log in the log folder now says what it was doing. Send it with your report. The message tells Windows players where that folder is.
+# Prefix each line with "New:" for new features or "Fixed:" for bug fixes (up to four of each,
+# 200 characters per line). Lines with neither prefix are treated as New so older files still work.
+# The game shows them once after it updates (What's new), in the update notice, and in Options,
+# UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
+# not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: When a battle stops or the game closes by itself, client.log in the log folder now says what it was doing. Send it with your report. The message tells Windows players where that folder is.
 Fixed: Picking the Shock Trooper, or another Battlefront (2004) class with a missile launcher, no longer stops the battle and sends you back to the menu.
 Fixed: Servers no longer keep listing a stopped battle that refuses everyone who joins. They start a new one.
 Fixed: Intel graphics on Windows now draws battles in a simpler way, to avoid a fault in Intel's driver that could close the game.
