@@ -1,12 +1,13 @@
-//! Files added to prepared content since it was prepared: the picture a 2004 battle ends with,
-//! and each game's list of the suns its maps draw in the sky. A new preparation writes them;
+//! Files added to prepared content since it was prepared: the picture a 2004 battle ends with, the
+//! cockpits the 2004 vehicles and turrets show in first person, and each game's list of the suns its maps draw in the sky. A new preparation writes them;
 //! content prepared before gets them here, by one run of the tools a game that takes seconds and
 //! runs no preparation step (`prepare.py --additions`), at a low priority while the player is in
 //! the menus, at most once a start. Without them (no installation to read, or the run failed)
-//! the game plays as before: the result is shown in words and the sky has no sun.
+//! the game plays as before: the result is shown in words, the sky has no sun and a cockpit view
+//! shows the world alone.
 
 use super::settings::AppSettingsStore;
-use crate::online::hud::END_PICTURE;
+use crate::online::{first_person::cockpits::FILE as COCKPITS, hud::END_PICTURE};
 use crate::sun_host::FILE as SUNS;
 use bfe_desktop::prepare::PrepareSession;
 use bfe_family::GameFamily;
@@ -17,7 +18,7 @@ const LOG: &str = "additions.log";
 
 /// Whether `content` is prepared 2004 content without a file added since.
 pub fn due(content: &Path) -> bool {
-    super::startup::is_usable_content_dir(content) && !(content.join(END_PICTURE).is_file() && content.join(SUNS).is_file())
+    super::startup::is_usable_content_dir(content) && ![END_PICTURE, SUNS, COCKPITS].iter().all(|file| content.join(file).is_file())
 }
 
 /// The 2005 game's content inside the library `content`, when it is prepared and lacks a file
@@ -50,11 +51,10 @@ impl Additions {
             }
             // Its end is sent once the tools have exited.
             let Some(ended) = ended else { return true };
+            let there = |file: &str| if folder.join(file).is_file() { "there" } else { "not there" };
             eprintln!(
-                "content additions: {ended} in {}: end of battle picture {}, suns {}",
-                folder.display(),
-                if folder.join(END_PICTURE).is_file() { "there" } else { "not there" },
-                if folder.join(SUNS).is_file() { "there" } else { "not there" }
+                "content additions: {ended} in {}: end of battle picture {}, suns {}, cockpits {}",
+                folder.display(), there(END_PICTURE), there(SUNS), there(COCKPITS)
             );
             self.session = None;
         }
@@ -115,6 +115,9 @@ mod tests {
         std::fs::write(dir.join(END_PICTURE), "picture").unwrap();
         assert!(due(&dir), "the suns are still to add");
         std::fs::write(dir.join(SUNS), "{}").unwrap();
+        assert!(due(&dir), "the cockpits are still to add");
+        std::fs::create_dir_all(dir.join("common/cockpits")).unwrap();
+        std::fs::write(dir.join(COCKPITS), "{}").unwrap();
         assert!(!due(&dir));
         assert!(due_swbf2(&dir).is_none(), "no 2005 content in this library");
         let _ = std::fs::remove_dir_all(&dir);

@@ -98,7 +98,7 @@ def side_archive(side):
     return zero_addon.side_archive(side, GAME)
 
 
-def first_person_archive(name):
+def first_person_archive(name, game=GAME):
     """The FPM archive a class's FirstPerson names ("all\\alltroop" is
     FPM/ALL/alltroop.lvl): the ODFs spell the folder in either case and the
     game's loader folds it, so each part matches any case on disk."""
@@ -106,7 +106,7 @@ def first_person_archive(name):
     if not parts:
         return None
     parts[-1] = parts[-1] if parts[-1].lower().endswith(".lvl") else parts[-1] + ".lvl"
-    path = resolve(GAME, zero_family.profile().fpm_dir)
+    path = resolve(game, zero_family.profile().fpm_dir)
     for part in parts:
         exact = path / part
         if not exact.exists():
@@ -2504,6 +2504,10 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     write_end_picture(common, PUBLIC)
     # The sun each map draws in its sky, from the maps' own archives.
     write_suns(GAME, PUBLIC)
+    # The cockpits and sights of the vehicles' and turrets' seats.
+    if zero_family.current() != zero_family.SWBF2:
+        from zero_cockpits import write_cockpits
+        write_cockpits(GAME, PUBLIC)
     try:
         from upscale_hud import convert as upscale_hud
     except ImportError:

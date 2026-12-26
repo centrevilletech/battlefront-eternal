@@ -63,7 +63,7 @@ from zero_spawn_screen import display_text
 from zero_texture import decode_texture, safe_name
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, install_root, resolve, write_text_lf  # noqa: E402
+from zero_paths import GAME, for_program, install_root, resolve, write_text_lf  # noqa: E402
 from zero_retry import replace  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
@@ -824,7 +824,7 @@ def encode_audio(path, pcm, rate, channels, codec):
     args = ["-c:a", "libopus", "-b:a", OPUS_RATE, "-vbr", "on", "-application", "audio"] if codec == "opus" \
         else ["-c:a", "flac", "-compression_level", "8"]
     subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(rate),
-                    "-ac", str(channels), "-i", "pipe:0", *args, str(path)], input=bytes(pcm), check=True)
+                    "-ac", str(channels), "-i", "pipe:0", *args, for_program(path)], input=bytes(pcm), check=True)
 
 
 def interleave(channels):

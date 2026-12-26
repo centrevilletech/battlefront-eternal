@@ -120,6 +120,14 @@ impl OptionsController {
         screen
     }
 
+    /// The battle camera's view as it is now, for the VIEWPOINT row: the page is drawn again only when it changed.
+    pub fn show_viewpoint(&mut self, first_person: bool) {
+        if self.context.viewpoint.is_some_and(|shown| shown != first_person) {
+            self.context.viewpoint = Some(first_person);
+            self.refresh_active_screen();
+        }
+    }
+
     pub fn refresh_active_screen(&mut self) {
         if !self.game_selector || self.stack.top().is_none_or(|top| top.id != "options-controls") {
             return self.refresh_released_screen();

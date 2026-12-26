@@ -279,7 +279,7 @@ impl Scene {
                 resources.cameras.arms_scale = 1.;
             }
             if let Some(state) = &mut self.infantry.second {
-                state.arms.select_cockpit(cockpit, world);
+                state.arms.select_cockpit(cockpit, &world, 1. / camera.snapshot().values[0], camera_dt);
             }
             resources.first_person.enabled =
                 resources.cameras.eye_view && !piloting && self.spectator.is_none();

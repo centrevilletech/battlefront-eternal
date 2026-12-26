@@ -262,6 +262,11 @@ fn headset_prompt_backs_only_visible_glyphs_and_keeps_the_fade_and_anchor() {
     let text = h.batch.position[..24].to_vec();
     let tint = h.batch.tint[..32].to_vec();
     assert_eq!(tint[3], 0.4);
+    h.in_cockpit = true;
+    publish(&mut h);
+    let raised = h.batch.position[1] - text[1];
+    h.in_cockpit = false;
+    assert!((raised - 0.245 * 768.).abs() < 1., "above a cockpit's instruments: {raised}");
     h.batch.track_anchors = true;
     publish(&mut h);
     assert_eq!(h.batch.draws.len(), 2);

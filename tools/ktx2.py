@@ -37,7 +37,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import PUBLIC, write_text_lf  # noqa: E402
+from zero_paths import PUBLIC, for_program, write_text_lf  # noqa: E402
 from zero_retry import replace  # noqa: E402
 CACHE = Path.home() / ".cache" / "bf-tools"
 MANIFEST = "ktx2.json"
@@ -350,7 +350,7 @@ def encode_or_copy(encoder, job, temporary, shared):
         replace(temporary, job.target)
         job.copied = True
         return job, job.target.stat().st_size, None
-    command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
+    command = [encoder.path, "create", *FLAGS, "--threads", "1", for_program(job.png), for_program(temporary)]
     try:
         # The encoder may name a file in the system's code page: a message, never a reason to stop.
         run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")

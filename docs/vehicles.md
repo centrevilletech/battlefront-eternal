@@ -50,7 +50,8 @@ for drawing.
 Mouse X/Y drive a clamped, recentering virtual stick. The stick turns and
 pitches the craft about its own axes; the craft turns flat, its frame level
 and its drawn hull leaning into the turn. Starfighter sensitivity,
-invert-Y and response curve are independent from infantry settings. The controls
+invert-Y and response curve are independent from infantry settings. As in both
+games, moving the mouse up raises the nose; STARFIGHTER INVERT Y turns that over. The controls
 menu rebinds flight keys, mouse buttons and seat-wheel directions. Pointer lock
 uses the game's existing play-session pointer capture.
 
@@ -371,7 +372,8 @@ it.
 
 The port's own, for what its flight model needs, in the place and look of
 the original's tool tips (white `gamefont_small` at 80%, centred in the
-band from 80% to 95% down the screen; the PC game never shows a tool tip):
+band from 80% to 95% down the screen, or above the instruments at 63% while
+a cockpit is drawn; the PC game never shows a tool tip):
 landed, the takeoff key and the original's `game.tooltips.flyertakeoff`
 (SPACE TO TAKE OFF); low over ground the craft can settle on, the key and TO
 LAND (the key lands it anywhere); a lift or descent held up, TAKEOFF PATH
@@ -472,6 +474,16 @@ the protected riders aboard that particular vehicle. This keeps the rear
 gunner out of the snowspeeder pilot's view. Open seats such as a roof gun
 stay visible. Switching to chase view shows the crew again immediately,
 even between network snapshots. Seat poses and hit detection keep running.
+
+The seat's own `FirstPerson` model (cockpit, viewfinder, scope or camera frame)
+is drawn over the view in both games, moved 1.5 m down and 1.5 m ahead in the
+view's frame (a 2005 flyer's 1.7 m ahead). It follows the view's turn at
+`CockpitTension` a second, so it lags a little in a turn. A model that closes
+the whole 4:3 picture (a viewfinder, a walker's window) is widened to reach the
+edges of a wider window. Two small movements of
+the originals are not drawn: a walker's cockpit nodding with its steps, and a
+2005 flyer's sliding closer with its speed. VIEWPOINT in the pause menu and the
+perspective key change the same view, and each shows what the other chose.
 
 - What is struck (`Vehicle.exposedSeat`, `SeatLease.exposed`,
   `Unit.updateSpheres`): his body as his seat poses it, from the same clip
@@ -635,8 +647,8 @@ hull health.
 The collision engine exposes rays rather than a spherecast. Hull translation
 uses 27 continuous swept samples across its bounds; chase clearance uses five
 rays. Very thin geometry between samples and rotation-only wing strikes remain
-limitations. Cockpit view hides the exterior because separate cockpit meshes
-are not imported. Landing gear is drawn from each craft's takeoff clip (see
+limitations. Cockpit view hides the exterior and draws the seat's own cockpit,
+gun sight or camera frame (the `FirstPerson` of its section) in its place. Landing gear is drawn from each craft's takeoff clip (see
 [Landing gear](#landing-gear)). Transport spawn
 selection is available to friendly human players through the normal spawn UI.
 

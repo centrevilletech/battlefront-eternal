@@ -681,14 +681,14 @@ pub fn bindings_look_for_tab(surface_height: f64, flying: bool) -> ListLook {
 ///
 /// Shows `mouseSensitivity` and `invertMouse` on `INFANTRY`, those and `turretTurnAssist` on
 /// `VEHICLE` (the 2005 game keeps Mouse Turn Assist with the turret controls), or
-/// `flightSensitivity`, `flightInvertY`, and `flightResponseCurve` on `STARFIGHTER`.
+/// `flightSensitivity`, `invertFlightY`, and `flightResponseCurve` on `STARFIGHTER`.
 fn build_controls_top_items(
     tab: &str,
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> Vec<OptionsItem> {
     let keys: &[&str] = match tab {
-        "starfighter" => &["flightSensitivity", "flightInvertY", "flightResponseCurve"],
+        "starfighter" => &["flightSensitivity", "invertFlightY", "flightResponseCurve"],
         "vehicle" => &["mouseSensitivity", "invertMouse", "turretTurnAssist"],
         _ => &["mouseSensitivity", "invertMouse"],
     };
@@ -1578,6 +1578,21 @@ mod tests {
         let mut ctrl = OptionsController::new(Settings::new(), paused);
         ctrl.open_page("online");
         assert_eq!(ctrl.stack.top().unwrap().id, "options");
+    }
+
+    // The cockpit row moves a flying camera, and VIEWPOINT then shows the camera's view, not the one it opened with.
+    #[test]
+    fn the_viewpoint_row_follows_the_battle_camera() {
+        let ctx = OptionsContext { in_battle: true, viewpoint: Some(false), ..Default::default() };
+        let mut ctrl = OptionsController::new(Settings::new(), ctx);
+        ctrl.open_page("game");
+        let shown = |ctrl: &OptionsController| match ctrl.stack.top().and_then(|top| top.widget("rows")) {
+            Some(Widget::Options(rows)) => rows.items[0].value_text.clone(),
+            _ => panic!("no rows"),
+        };
+        assert_eq!(shown(&ctrl), "3RD PERSON");
+        ctrl.show_viewpoint(true);
+        assert_eq!((shown(&ctrl), ctrl.context.viewpoint), ("1ST PERSON".to_string(), Some(true)));
     }
 
     // Verifies that all four option sub-pages build with expected row counts and navigate back with Escape.

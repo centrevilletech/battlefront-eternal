@@ -589,7 +589,7 @@ Planned work, not built yet:
 - **Battlefront II:** the missions and differences listed under its maps,
   Galactic Conquest, the campaign and split screen.
 - **Battlefront (2004):** Galactic Conquest and the Historical Campaign.
-- **Everything else:** vehicle cockpits in first person, an Intel Mac build,
+- **Everything else:** an Intel Mac build,
   signed Windows installers, easier dedicated server setup (SteamCMD
   acquisition and server-data bundles) and leaderboards.
 

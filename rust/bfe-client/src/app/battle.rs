@@ -1766,6 +1766,8 @@ pub struct BattleController {
     pub pause_menu: PauseMenu,
     /// True while an option page (opened from the pause menu's OPTIONS) is drawn over the paused battle.
     pub(super) options_open: bool,
+    /// The VIEWPOINT the open option page last showed: only a change of that row moves the camera.
+    pub(super) options_viewpoint: bool,
     /// The pause menu's bug report sheet: the player's message and its send.
     pub(super) bug: super::bug_report::BugSheet,
     /// The bug report sheet was up on the last frame.
@@ -2581,6 +2583,7 @@ impl BattleController {
             scoreboard_ctrl,
             pause_menu,
             options_open: false,
+            options_viewpoint: false,
             bug: Default::default(),
             bug_sheet_up: false,
             pause_page,
@@ -3231,7 +3234,7 @@ impl BattleController {
         } else {
             1.35
         };
-        self.input.device.flight_invert = settings.interface.get_bool("flightInvertY");
+        self.input.device.flight_invert = flight_invert(&settings.interface);
         self.death_classic = settings.interface.get_string("deathCamera") == "classic";
         self.lens = bfe_presentation::cameras::lens::Lens::from_settings(
             settings.interface.get_f64("fieldOfView"),
@@ -4461,6 +4464,7 @@ impl BattleController {
         // A 2004 soldier who may change unit at the post he faces: the prompt in the tool-tip line.
         let post_change = self.authority.family() == GameFamily::Swbf1 && !self.is_overlay_open() && self.change_unit_post().is_some();
         self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
+        self.scene.bridge.hud_model.in_cockpit = self.scene.in_cockpit();
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
             self.update_stats_line(graphics);
@@ -5777,6 +5781,13 @@ fn dom_code_to_keycode(code: &str) -> Option<KeyCode> {
     crate::input::dom_code_to_keycode(code)
 }
 
+/// The flight command's `invert`. Both games raise the nose when the mouse moves up, as their view does on foot. The
+/// flag, which every server and recording reads, means the other direction when it is off: so it is on unless the
+/// player inverts.
+fn flight_invert(settings: &bfe_interface::Settings) -> bool {
+    !settings.get_bool("invertFlightY")
+}
+
 // HudInput.facts in src/hud-input.js rewrites layer facts every frame. A
 // closed spawn screen releases its battlefield map so HudModel draws the
 // bottom-left minimap. Online and Instant Action share this boundary.
@@ -6919,5 +6930,28 @@ mod boundary_tests {
         assert_eq!(super::swbf2_mission_side("gcw", Some("1")).unwrap(), "all");
         assert_eq!(super::swbf2_mission_side("gcw", Some("2")).unwrap(), "imp");
         assert!(super::swbf2_mission_side("cw", Some("3")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod flight_direction {
+    /// The mouse moved up (a negative count) as a craft's stick takes it: positive raises the nose.
+    fn stick_for_mouse_up(settings: &bfe_interface::Settings) -> f64 {
+        let mut craft = bfe_sim::gen::Vehicle { flying: true, stick_x: Some(0.), stick_y: Some(0.), ..Default::default() };
+        craft.seats.push(Default::default());
+        let scales = bfe_sim::seats::boarding::LookScales { scale: 1., invert: false, flight_scale: 1., flight_invert: super::flight_invert(settings) };
+        bfe_sim::seats::boarding::seat_look(&mut craft, 0, 0., -10., &scales);
+        craft.stick_y.unwrap()
+    }
+
+    #[test]
+    fn the_mouse_moved_up_raises_the_nose_until_the_player_inverts_it() {
+        let mut settings = bfe_interface::Settings::default();
+        assert!(stick_for_mouse_up(&settings) > 0.);
+        // The setting's old name, whose direction was the other one, is no longer read.
+        settings.set("flightInvertY", true);
+        assert!(stick_for_mouse_up(&settings) > 0.);
+        settings.set("invertFlightY", true);
+        assert!(stick_for_mouse_up(&settings) < 0.);
     }
 }

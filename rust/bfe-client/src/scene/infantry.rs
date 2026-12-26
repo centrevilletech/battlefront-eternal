@@ -69,8 +69,8 @@ pub(crate) struct Admission {
 }
 
 impl Admission {
-    pub(super) fn cockpit_active(&self) -> bool {
-        self.second.as_ref().is_some_and(|state| state.arms.cockpit_active())
+    pub(super) fn cockpit_active(&self, online: &Replicas) -> bool {
+        self.second.as_ref().map_or(online.first_person.cockpit_active(), |state| state.arms.cockpit_active())
     }
 
     /// This runs between the world and arms uploads. It can reuse record
