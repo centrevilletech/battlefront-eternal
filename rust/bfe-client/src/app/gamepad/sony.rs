@@ -27,7 +27,8 @@ pub(super) fn model(vendor: u16, product: u16) -> Option<Model> {
     }
 }
 
-/// One reading: buttons held, sticks (-1 to 1, right and down positive) and triggers (0 to 1).
+/// One reading from a PlayStation report or XInput: buttons held, sticks (-1 to 1,
+/// right and down positive) and triggers (0 to 1).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct State {
     pub held: u32,
@@ -140,7 +141,7 @@ impl TriggerGate {
     }
 }
 
-/// One PlayStation pad's reports turned into the seat's button and stick changes.
+/// A pad's successive readings turned into the seat's button and stick changes.
 #[derive(Default)]
 pub(super) struct Reader {
     held: u32,

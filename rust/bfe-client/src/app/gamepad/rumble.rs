@@ -18,9 +18,9 @@ pub(crate) const MAX_PULSE_SECS: f32 = 0.60;
 const MAX_PULSES: usize = 16;
 /// While a pulse stays active, refresh the hardware safety backstop this often.
 const REFRESH_SECS: f32 = 0.12;
-/// Bounded backstop length uploaded to gilrs (must exceed `REFRESH_SECS` plus one
+/// Motor backstop for XInput and gilrs (must exceed `REFRESH_SECS` plus one
 /// 50 ms gilrs FF server tick, and must never be `Repeat::Infinitely`).
-const SAFETY_BACKSTOP_MS: u32 = 300;
+pub(super) const SAFETY_BACKSTOP_MS: u32 = 300;
 /// Base magnitude for gilrs strong/weak handles. Chosen below `u16::MAX` so even
 /// light rumble (~1% motor power) stays above gilrs's 0.05 attenuation cutoff
 /// while full strength scales cleanly up to `u16::MAX`.

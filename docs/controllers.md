@@ -90,6 +90,17 @@ triggers; LS and RS a click of the left and right stick.
 
 The menus work with the pad too: the D-pad moves, the confirm button selects, the opposite face button goes back, the right stick moves a pointer for anything else, and text boxes take letters from the D-pad.
 
+## Flydigi controllers on Windows
+
+For a Vader 5 Pro or Apex 5, select **PC (XInput)** mode and connect the controller by USB or
+its wireless receiver. With the game window in focus, press **A** or move the D-pad. The game
+can use the working controller even when Windows lists another, silent interface first.
+
+If the game needs to read the controller through XInput directly, **Options > Controller Options**
+shows **XINPUT** after its name. Some receivers identify themselves as a generic Xbox controller.
+The same controls work in the menus and in both games. To switch pads, disconnect the one in use
+and press a button on the other.
+
 ## Nintendo Switch Pro Controller and platform notes
 
 Buttons follow physical position on every platform, and the interface shows Nintendo glyphs (`B`, `A`, `Y`, `X`, `L`, `R`, `ZL`, `ZR`, `−`, `+`):

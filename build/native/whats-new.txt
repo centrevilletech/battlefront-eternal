@@ -4,8 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: When a battle stops or the game closes by itself, client.log in the log folder now says what it was doing. Send it with your report. The message tells Windows players where that folder is.
-Fixed: Picking the Shock Trooper, or another Battlefront (2004) class with a missile launcher, no longer stops the battle and sends you back to the menu.
-Fixed: Servers no longer keep listing a stopped battle that refuses everyone who joins. They start a new one.
-Fixed: Intel graphics on Windows now draws battles in a simpler way, to avoid a fault in Intel's driver that could close the game.
-Fixed: German menus read better, with missing texts and key names added, and long option labels are no longer cut off. BACK stays in one place between option pages. Thanks to pagea-dev!
+New: Controller Options on Windows now shows XINPUT beside the controller name when the game reads it directly through XInput.
+Fixed: Flydigi Vader 5 Pro and Apex 5 controllers in PC (XInput) mode now work in the menus and both games when Windows lists an idle device first.
