@@ -3,3 +3,4 @@
 Fixed: Picking the Shock Trooper, or another Battlefront (2004) class with a missile launcher, no longer stops the battle and sends you back to the menu.
 Fixed: Servers no longer keep listing a stopped battle that refuses everyone who joins. They start a new one.
 Fixed: Intel graphics on Windows now draws battles in a simpler way, to avoid a fault in Intel's driver that could close the game.
+Fixed: German menus read better, with missing texts and key names added, and long option labels are no longer cut off. BACK stays in one place between option pages. Thanks to pagea-dev!

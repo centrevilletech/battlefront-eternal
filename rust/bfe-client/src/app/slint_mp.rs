@@ -33,6 +33,14 @@ fn german_server_labels_keep_their_numbers() {
     assert_eq!(german_count("BATTLE OF HOTH"), None);
 }
 
+/// A battle's title with its mode after it ("CORUSCANT, CONQUEST"), in German. The titles are in
+/// capitals: a sentence with a comma in it is a description and stays as it is.
+fn german_battle_title(text: &str) -> Option<String> {
+    let (map, mode) = text.rsplit_once(", ").filter(|_| text == text.to_uppercase())?;
+    let (map_de, mode_de) = (caption(map), caption(mode));
+    (map_de != map || mode_de != mode).then(|| format!("{map_de}, {mode_de}"))
+}
+
 /// A paragraph of the online notice, in German.
 fn german_notice(text: &str) -> Option<String> {
     if let Some(operator) = text.strip_prefix("Online services are operated by ").and_then(|v| v.strip_suffix('.')) {
@@ -77,11 +85,7 @@ pub(super) fn browser_label(text: &str) -> SharedString {
         let translated = caption(&upper);
         if translated != upper { return translated.into(); }
         if let Some(label) = german_count(&upper) { return label.into(); }
-        if let Some((map, mode)) = upper.split_once(", ") {
-            let (map_de, mode_de) = (caption(map), caption(mode));
-            if map_de != map || mode_de != mode { return format!("{map_de}, {mode_de}").into(); }
-        }
-        return caption(text).into();
+        return german_battle_title(text).unwrap_or_else(|| caption(text).into()).into();
     }
     if !bfe_render::hud_model2::catalog::french_text() { return text.into(); }
     if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
