@@ -2387,6 +2387,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                 None
             };
             self.settings.adopt_gpu_preset(name, &device_vendor, fill)?;
+            if !bfe_render::driver::second_context(&vendor) {
+                eprintln!("particles: readied in the window's own context (not a second one on this driver)");
+                crate::particle_worker::withhold();
+            }
             crate::resources::Ranges::install_multi_draw(&gl,context.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()),bfe_render::driver::multi_draw_draws(&vendor,limits.without));
             let physical = window.inner_size();
             self.window_size = physical;

@@ -26,6 +26,12 @@ pub fn install(context: &Rc<PossiblyCurrentContext>) {
     DISPLAY_CONTEXT.with(|slot| slot.replace(Rc::downgrade(context)));
 }
 
+/// This driver gets no second context (`bfe_render::driver::second_context`): with no window
+/// context registered `precache` does nothing, and the warm-up on the window's own still runs.
+pub(crate) fn withhold() {
+    DISPLAY_CONTEXT.with(|slot| slot.replace(Weak::new()));
+}
+
 // The driver accepts an opaque sharing handle on another thread. This wrapper
 // exposes only that name. The window context stays current on its own thread
 // and alive until the worker has joined, including cancellation.
