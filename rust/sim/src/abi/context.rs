@@ -160,13 +160,16 @@ impl Context {
     /// Disposal wins over poisoning: a closed world reports Disposed.
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.live()?;
-        if self.0.poisoned.get() {
+        if self.is_poisoned() {
             return Err(Error::new(ErrorKind::Poisoned, "context poisoned"));
         }
         Ok(())
     }
     /// A panic that escaped an owning entry may have left the world half
     /// stepped. Every later entry fails Poisoned; dispose still succeeds.
+    pub fn is_poisoned(&self) -> bool {
+        self.0.poisoned.get()
+    }
     pub(crate) fn poison(&self) {
         self.0.poisoned.set(true);
     }
