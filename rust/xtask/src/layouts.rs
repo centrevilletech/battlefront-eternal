@@ -583,7 +583,7 @@ pub fn audio_control_schema(root: &Path, check: bool) -> Result<(), String> {
         ("ENTRY", "id weight interval interval_dev"),
         ("BUS", "gain parent target amount lead_in lead_out"),
         ("EMITTER", "id kind class x y z vx vy vz health max_health alive removed mode air posture dive grounded foot0 foot1 foot2 shield selected0 selected1 zoom zoom_step first_person mounted firing_primary firing_secondary generation flight piloted speed_limit collision_drop life countdown salvo flying walk_phase walk_blend"),
-        ("WEAPON", "id owner class selected reloading overheated charging firing heat threshold held max_pressed wait shot_delay empty launcher strike zoom_first_person ordinal"),
+        ("WEAPON", "id owner class selected reloading overheated charging firing heat threshold held max_pressed wait shot_delay empty launcher strike zoom_first_person ordinal lock_time"),
         ("POST", "id class x y z active team contested progress neutralize building_alive ambient1 ambient2 info11 info12 info21 info22 capture11 capture12 capture21 capture22 lost11 lost12 lost21 lost22 present"),
         ("ITEM", "id class x y z mine landed gone life span present mine_base landing_source"),
         ("TURRET", "id class owner x y z held alive yaw pitch yaw_top pitch_top present"),
