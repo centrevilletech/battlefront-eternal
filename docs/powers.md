@@ -141,18 +141,13 @@ and lightning by default) reaches friends, pull does not, an aura reaches only
 friends, and an aimed ray takes whoever is first along the aim. A push is not
 damage: it moves the teammates it reaches whatever the team damage setting.
 
-### The on-foot target lock
+### The marked target
 
-The lock button picks the enemy best aligned with the aim within reach (a
-cone of 30 degrees either side), in sight; a second press lets it go. The
-reach is the selected power's `LockOnRange`, or else the longest
-`LockOnRange` among all the character's weapons, so a character without
-powers locks too. The lock lapses when the target dies, moves past 1.25 times
-the range or stays out of sight for a second. While locked, a cone power
-aims at the locked target. An aimed ray (a choke) keeps the soldier's own
-aim; among the bodies inside its wedge it takes the locked target first. The
-cone, the keep range, the second out of sight and the reach without a
-selected power are provisional until a capture measures the 2005 game's own.
+A player's marked target ([weapon-targeting.md](weapon-targeting.md),
+"Battlefront II: the marked target") matters to one power only. An aimed ray
+(a choke) keeps the soldier's own aim, and among the bodies inside its wedge
+it takes the marked one first. A push, a pull, lightning, a blade and a saber
+throw go where the soldier aims, whoever is marked.
 
 ### Bots
 

@@ -48,8 +48,8 @@ pub const NEXT: [[f64; 8]; 14] = [
     [13.0, 13.0, 12.0, 12.0, 12.0, 12.0, 4.0, 12.0],
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0],
 ];
-const FOLD: f64 = 11.0;
-const BALL: f64 = 12.0;
+pub(super) const FOLD: f64 = 11.0;
+pub(super) const BALL: f64 = 12.0;
 const DEATH: f64 = 3.0;
 const DEAD: f64 = 4.0;
 /// A turn clip brings the legs round 30 degrees.

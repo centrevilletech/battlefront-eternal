@@ -1230,6 +1230,7 @@ struct RawPredictionWeapon {
     max_pressed: f64,
     shot_delay: f64,
     launcher: f64,
+    lock_time: f64,
     strike: f64,
     zoom_first_person: f64,
     channel: usize,
@@ -1507,6 +1508,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
             max_pressed: bfe_content::odf::num(record.get("MaxPressedTime"), 1.),
             shot_delay: bfe_content::odf::num(record.get("ShotDelay"), 0.),
             launcher: (text(record.get("base")) == "launcher") as u8 as f64,
+            lock_time: super::sound_data::lock_time(record),
             strike: record.get("strike").is_some_and(Value::truthy) as u8 as f64,
             zoom_first_person: parse_zoom_first_person(record.get("ZoomFirstPerson")) as u8 as f64,
             channel: bfe_content::odf::num(record.get("channel"), 0.) as usize,
@@ -3059,6 +3061,7 @@ impl SoundInputs {
                 row[weapon::MAX_PRESSED] = w.max_pressed;
                 row[weapon::SHOT_DELAY] = w.shot_delay;
                 row[weapon::LAUNCHER] = w.launcher;
+                row[weapon::LOCK_TIME] = w.lock_time;
                 row[weapon::STRIKE] = w.strike;
                 row[weapon::ZOOM_FIRST_PERSON] = w.zoom_first_person;
                 (row, w.channel)

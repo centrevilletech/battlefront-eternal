@@ -31,6 +31,9 @@ pub struct PilotControls {
     pub flight: SpacePilotInput,
     /// Relative flight stick displacement since the previous command.
     pub mouse: [f64; 2],
+    /// A tick has already used these controls, so a lock key down in them is no
+    /// longer a press that a later command must keep.
+    pub used: bool,
 }
 
 impl PilotControls {
@@ -39,11 +42,11 @@ impl PilotControls {
         self.cycle_weapon = 0;
         self.terminal_cycle = 0;
         self.flight.takeoff_or_land = false;
-        self.flight.lock_target = false;
         self.flight.trick_roll = 0;
         self.flight.trick_flip = 0;
         self.mouse = [0.; 2];
         self.turret_look = [0.; 2];
+        self.used = true;
     }
 
     /// Keep the presses and movement of an earlier command consumed in the
@@ -57,7 +60,7 @@ impl PilotControls {
             self.terminal_cycle = previous.terminal_cycle;
         }
         self.flight.takeoff_or_land |= previous.flight.takeoff_or_land;
-        self.flight.lock_target |= previous.flight.lock_target;
+        self.flight.lock_target |= previous.flight.lock_target && !previous.used;
         if self.flight.trick_roll == 0 {
             self.flight.trick_roll = previous.flight.trick_roll;
         }
@@ -708,7 +711,11 @@ mod tests {
         assert!(last.use_pressed && last.flight.takeoff_or_land && last.flight.lock_target);
         last.clear_edges();
         assert_eq!(last.mouse, [0.; 2]);
-        assert!(!last.use_pressed && !last.flight.takeoff_or_land && !last.flight.lock_target);
+        assert!(!last.use_pressed && !last.flight.takeoff_or_land);
+        assert!(last.flight.lock_target, "the lock key is a level, like a trigger");
+        let mut up = PilotControls::default();
+        up.carry_edges(last);
+        assert!(!up.flight.lock_target, "and the next command lets it go");
         assert_eq!(last.flight.throttle, -1.);
     }
 

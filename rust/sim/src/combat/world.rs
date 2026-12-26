@@ -169,8 +169,8 @@ pub trait CombatWorld: WeaponDraws {
 
     /// lockPick(weapon, origin, dir): what a launcher locks onto.
     /// (`launcher`: the weapon at `weapon` as it is now: its level and its
-    /// lock, which the pick reads.)
-    fn lock_pick(&mut self, weapon: u32, launcher: &Weapon, origin: &Vector3, dir: &Vector3) -> LockPick;
+    /// lock, which the pick reads; `held`: whether its trigger is down.)
+    fn lock_pick(&mut self, weapon: u32, launcher: &Weapon, origin: &Vector3, dir: &Vector3, held: bool) -> LockPick;
 
     // ---- What he fires.
     /// fireRound(def, from, dir, shot, bind, selected): Ordnance.fire with

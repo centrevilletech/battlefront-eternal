@@ -154,6 +154,7 @@ pub(crate) fn pass(w: &mut World) {
                     .then_some((hash, fa))
             })
         }).flatten();
+        let prefer = crate::units::target_lock::marked_soldier_in(w, r.slot, key.life);
         let Some(i) = w.units.infantry.as_mut() else { return };
         let tick = i.tick as u32;
         let Some(Some(l)) = i.lives.get_mut(r.slot as usize) else { continue };
@@ -181,7 +182,7 @@ pub(crate) fn pass(w: &mut World) {
         let Some(kit) = i.power_kits.get(l.class).copied().flatten() else { continue };
         let tuning = i.classes[l.class].tuning;
         let mut state = l.movement;
-        let mut input = Forward { power: l.power_input, lock_pressed: std::mem::take(&mut l.lock_pressed), bot: !human };
+        let mut input = Forward { power: l.power_input, prefer, bot: !human };
         l.power_input.pressed = false;
         let before = l.energy_before;
         if std::mem::take(&mut l.blast_pending) {
@@ -488,6 +489,7 @@ mod tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
@@ -648,6 +650,7 @@ mod tumble_tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
@@ -887,6 +890,7 @@ mod tumble_tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,

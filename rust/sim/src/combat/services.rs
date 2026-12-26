@@ -13,6 +13,11 @@ pub struct WeaponService {
     pub item: Option<DefId>,
     pub channel: f64,
     pub lock: super::targeting::Lock,
+    /// How far a 2005 player with it in hand marks a target, and how far the
+    /// target stays marked (`units::target_lock`).
+    pub mark: [f64; 2],
+    /// How far a 2004 person's launcher looks for targets (`targeting::lock_pick_swbf1`).
+    pub search: f64,
     // Text ids are installed by the content loader before a phase begins.
     // Presentation never interns a bank or lightning name in a weapon loop.
     pub bank: StrId,

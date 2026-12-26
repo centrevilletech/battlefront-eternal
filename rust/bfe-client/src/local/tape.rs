@@ -97,6 +97,7 @@ pub fn encode(message: &WorldMessage, out: &mut impl Write) -> io::Result<Option
                         c.hold_to_block,
                         c.offhand_pressed,
                         c.lock_pressed,
+                        c.lock_held,
                     ]),
                     c.melee_held,
                     c.melee_pressed,
@@ -214,6 +215,7 @@ pub fn decode(kind: u8, mut input: &[u8]) -> io::Result<WorldMessage> {
                     hold_to_block: bit(v, 4),
                     offhand_pressed: bit(v, 5),
                     lock_pressed: bit(v, 6),
+                    lock_held: bit(v, 7),
                     melee_held,
                     melee_pressed,
                 })
@@ -263,6 +265,7 @@ pub fn decode(kind: u8, mut input: &[u8]) -> io::Result<WorldMessage> {
                     turret_turn,
                     mouse,
                     flight: f,
+                    used: false,
                 })
             } else {
                 None

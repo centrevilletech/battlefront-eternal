@@ -1,6 +1,6 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
 use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
-use bfe_battle_ui::battle2::{BattleView, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
+use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
 
@@ -14,8 +14,10 @@ pub(super) struct Cockpit<'a> {
     pub(super) fraction: f32,
     /// The seat's instruments, or none on foot (the critical systems show either way).
     vehicle: Option<Vehicle<'a>>,
-    target: Option<Target<'a>>,
+    locked: Option<Target<'a>>,
     pub(super) bounds: Option<crate::graphics::eye_hud::Bounds>,
+    /// The channel of the seat's launcher that takes a lock on the target.
+    pub(super) launcher: Option<u8>,
     contacts: arrayvec::ArrayVec<Contact<'a>, { bfe_sim::space::MAX_PREPARED_FIGHTERS }>,
     systems: arrayvec::ArrayVec<System<'a>, { bfe_sim::battle::script::state::MAX_CRITICAL_SYSTEMS }>,
     /// The craft the player sits in, or the rocket he steers from it, is outside the
@@ -34,7 +36,7 @@ impl Cockpit<'_> {
             Some(vehicle) => BattleView {
                 body: None,
                 vehicle: Some(vehicle),
-                target: self.target.or(mission.target),
+                locked: self.locked.or(mission.locked),
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
                 leaving: mission.leaving || self.leaving,
@@ -63,8 +65,9 @@ impl FlightMap {
             return Some(Cockpit {
                 fraction: alpha as f32,
                 vehicle: None,
-                target: None,
+                locked: None,
                 bounds: None,
+                launcher: None,
                 contacts: arrayvec::ArrayVec::new(),
                 systems,
                 leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some(),
@@ -139,7 +142,7 @@ impl FlightMap {
             Some(craft_slot(w, prev, caption(&equipment.label, catalog), &equipment.icon, frame.weapon_changed[channel]))
         });
         let mut bounds = None;
-        let target = now.target.map(|t| {
+        let locked = now.target.map(|t| {
             let prev = old
                 .target
                 .filter(|p| (p.id, p.life, p.name) == (t.id, t.life, t.name))
@@ -166,7 +169,8 @@ impl FlightMap {
                 } else {
                     Lock::Acquiring
                 },
-                progress: gauge(prev.fraction, t.fraction, 1.),
+                // Without a launcher the target is only held.
+                progress: if t.launcher.is_some() { gauge(prev.fraction, t.fraction, 1.) } else { Gauge::default() },
                 bracket: current.map(|c| {
                     std::array::from_fn(|i| Sample {
                         previous: previous.unwrap_or(c)[i],
@@ -174,8 +178,7 @@ impl FlightMap {
                     })
                 }),
                 range: camera.map_or(0., |c| range(c, t.position)),
-                shielded: false,
-                fading: None,
+                ..Target::default()
             }
         });
         let vehicle = Vehicle {
@@ -200,7 +203,7 @@ impl FlightMap {
             },
             ground: None,
         };
-        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), target, bounds, contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
+        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), locked, bounds, launcher: now.target.and_then(|t| t.launcher), contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
     }
 }
 
@@ -296,6 +299,26 @@ pub(super) fn range(camera: &View, [x, y, z]: [f64; 3]) -> f32 {
     p.length() as f32
 }
 
+/// Which way a point lies from the camera, for the lock's corners and edge arrow.
+pub(super) fn bearing(camera: &View, [x, y, z]: [f64; 3], covered: bool) -> Option<Bearing> {
+    let mut m = Matrix4::default();
+    m.elements.copy_from_slice(&camera.values[16..32]);
+    let mut p = Vector3::new(x, y, z);
+    p.apply_matrix4(&m);
+    let length = p.length();
+    if !length.is_finite() || length < 1e-6 {
+        return None;
+    }
+    // The camera looks down its negative z. Behind it, the distance keeps each side its own.
+    let depth = p.z.abs().max(1e-6);
+    Some(Bearing {
+        at: [p.x * camera.values[0] / depth, -p.y * camera.values[5] / depth].map(|v| v as f32),
+        facing: (-p.z / length) as f32,
+        rise: (p.y / length) as f32,
+        covered,
+    })
+}
+
 pub(super) fn bracket(camera: &View, [x, y, z]: [f64; 3], radius: f64) -> Option<[f32; 4]> {
     let mut m = Matrix4::default();
     m.elements.copy_from_slice(&camera.values[16..32]);
@@ -364,6 +387,13 @@ mod tests {
             Some([0.25, 0.25, 0.75, 0.75])
         );
         assert_eq!(bracket(&camera, [0., 0., 4.], 2.), None);
+        // Behind the camera a target keeps its own side: right and above stay right and above.
+        let behind = bearing(&camera, [3., 1., 2.], false).unwrap();
+        assert_eq!(behind.at, [1.5, -0.5]);
+        assert!(behind.facing < 0.);
+        let ahead = bearing(&camera, [1., -1., -4.], true).unwrap();
+        assert_eq!((ahead.at, ahead.covered), ([0.25, 0.25], true));
+        assert!(ahead.facing > 0.9);
     }
 }
 

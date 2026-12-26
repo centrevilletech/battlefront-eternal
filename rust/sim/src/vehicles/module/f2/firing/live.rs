@@ -10,6 +10,7 @@ use crate::gen::*;
 use crate::store::{Ref, StrId};
 use crate::store::Slab;
 use crate::flight::FlightWorld;
+use crate::world::admit::rows::units::swbf1_lock_cone;
 use crate::store::block::Block;
 use crate::store::calls::Calls;
 use crate::vehicles::{Hull, VehicleWorld};
@@ -25,6 +26,10 @@ struct Mounted {
     class: Option<WeaponClass>,
     random:Option<crate::ai::random::SharedRandom>,
     missile_lock: bool,
+    /// A 2004 weapon that is no launcher but fires missiles: each homes on what is in its sight.
+    homes: bool,
+    /// How far the 2004 search looks for this weapon.
+    reach: f64,
     lock_angles: Vec<[f64; 2]>,
     keys: WeaponGeometry,
     input: FfWeaponInput,
@@ -114,6 +119,7 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
         craft.leg_names.push(leg.name);
         craft.legs.push(TowLeg { name: String::new(), thigh: leg.thigh.as_ref().map(vec), calf: leg.calf.as_ref().map(vec), foot: leg.foot.as_ref().map(vec) });
     }
+    let first_game = world_ctx.movement.family() == bfe_family::GameFamily::Swbf1;
     let defs = crate::combat::module::defs_in(&mut world_ctx.combat);
     for seat in a.seats {
         let mut refs = Vec::new();
@@ -121,14 +127,20 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
             let class = defs.weapons.class(birth.state.def).clone();
             // hasMissileLock uses immutable definition fields. Resolve it
             // once, alongside the model's fire points and lock cone angles.
-            let missile_lock = class.base().get(K::Base).is_str("launcher") && class.base().get(K::Ordnance).get("base").is_str("missile");
+            let (launcher, missile) = (class.base().get(K::Base).is_str("launcher"), class.base().get(K::Ordnance).get("base").is_str("missile"));
+            let (missile_lock, homes) = (launcher && missile, first_game && !launcher && missile);
+            let reach = {
+                let (d, o) = (class.base(), class.base().get(K::Ordnance));
+                let flight = o.get("Velocity").or(0.0) * o.get("LifeSpan").or(0.0);
+                v8math::max(d.field("ReticleRange").or(flight), d.get(K::LockOnRange).or(0.0))
+            };
             let keys = WeaponGeometry { weapon_node: node(birth.weapon_node), fallback_node: node(birth.fallback_node),
                 direction_nodes: birth.direction_nodes.iter().map(|&n| node(n)).collect(), outside_limits: birth.outside.clone() };
-            let lock_angles = class.levels.iter().map(|d| { let on = d.field("LockOnAngle").or(0.0); [on, d.field("LockOffAngle").or(on)] }).collect();
+            let lock_angles = class.levels.iter().map(|d| { let on = if first_game { swbf1_lock_cone(d.obj.fields.iter().map(|(k, v)| (&**k, v.or(0.0)))) } else { d.field("LockOnAngle").or(0.0) }; [on, d.field("LockOffAngle").or(if first_game { 0.0 } else { on })] }).collect();
             // A new mount starts with human view acquisition, like reset_life.
             // Zero is a real registry target: the enclosing tick protects native
             // hints and would otherwise reject its first foreign view input.
-            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted { random:None, lock_angles, state: birth.state.clone(), birth, class: Some(class), missile_lock, keys, input: FfWeaponInput {target:-2,..Default::default()}, shots: Vec::with_capacity(32), dirty: true, random_binding:u32::MAX, fired: 0 });
+            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted { random:None, lock_angles, state: birth.state.clone(), birth, class: Some(class), missile_lock, homes, reach, keys, input: FfWeaponInput {target:-2,..Default::default()}, shots: Vec::with_capacity(32), dirty: true, random_binding:u32::MAX, fired: 0 });
             refs.push(r);
         }
         craft.seats.push(refs);
@@ -294,7 +306,7 @@ fn geometry_in<R>(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, r
 // uses a bot hint directly, while human acquisition and
 // retention search actual target volumes. Keep the translated seat eye as the
 // origin; using the hull root changes both range and the visible lock cone.
-fn lock_pick_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, class: &WeaponClass, w: &Weapon, seat: usize, target: i32, masks: (u32, u32), angles: [f64; 2]) -> Option<LockTarget> {
+fn lock_pick_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, class: &WeaponClass, w: &Weapon, seat: usize, target: i32, (masks, angles, ball): ((u32, u32), [f64; 2], BallView)) -> Option<LockTarget> {
     let (origin, direction) = geometry_in(world_ctx, r, |h, _| {
         let origin = h.seat_eye(seat);
         let mut direction = h.reticle_ray(seat, &origin); direction.normalize();
@@ -309,8 +321,12 @@ fn lock_pick_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, cla
         if !facts.alive || !allowed(masks.0,masks.1,facts.relation,facts.category) { return None; }
         return Some(target_key_in(world_ctx, target as usize, facts.alive));
     }
-    pick_view(&mut HullQuery(world_ctx, r), LockView { range, on, off, relations: masks.0, categories: masks.1,
-        complete: w.lock_complete, id: w.lock_target_id, generation: w.lock_generation }, &origin, &direction)
+    let view = LockView { range, on, off, relations: masks.0, categories: masks.1,
+        complete: w.lock_complete, id: w.lock_target_id, generation: w.lock_generation };
+    if world_ctx.movement.family() == bfe_family::GameFamily::Swbf1 && f3::active_in(&world_ctx.units) {
+        return pick_ball(&mut HullQuery(world_ctx, r), view, ball, &origin, &direction);
+    }
+    pick_view(&mut HullQuery(world_ctx, r), view, &origin, &direction)
 }
 // The shared lock search asks lazy foreign shapes only as candidates survive
 // filters. Registry keys stay frozen for this phase, while eligibility, bounds
@@ -334,6 +350,27 @@ impl LockQuery for HullQuery<'_> {
             if length < 1e-6 { return true; }
             let ignore = world_ctx.sim.store.vehicle.get(self.1).unwrap().body.slot;
             !JsWorld::new_in(world_ctx, self.1.slot).cast(origin,sight.divide_scalar(length),length,Some(ignore)).is_some_and(|h| h.body != body || h.body.is_none())
+    }
+}
+impl BallQuery for HullQuery<'_> {
+    fn clear_ball(&mut self, origin: &Vector3, aim: &Vector3, radius: f64, body: Option<u32>) -> bool { let world_ctx = &mut *self.0;
+            let mut direction = *aim; direction.sub(origin);
+            let mut left = direction.length() - radius;
+            direction.normalize();
+            let solid = f3::collision_world_in(&world_ctx.units);
+            let (mut at, mut passed) = (*origin, Some(world_ctx.sim.store.vehicle.get(self.1).unwrap().body));
+            // Go on from where the line meets a hull.
+            for _ in 0..16 {
+                if left < 1e-6 { return true; }
+                let Some(hit) = crate::units::native::ordnance_cast_in(world_ctx, solid, v3(&at), v3(&direction), left, passed, false, false) else { return true };
+                let Some(met) = hit.body else { return false };
+                if body == Some(met.slot) { return true; }
+                if crate::units::f3_hulls::hull_of_in(world_ctx, met).is_none() { return false; }
+                passed = Some(met);
+                at.add_scaled_vector(&direction, hit.distance);
+                left -= hit.distance;
+            }
+            true
     }
 }
 
@@ -371,12 +408,14 @@ pub(crate) fn weapon_census_in(world_ctx: &crate::world::owner::World, slot: u32
 // than sending a second legacy lock stream over the same state.
 pub(crate) fn flight_locks_in(world_ctx: &mut crate::world::owner::World) {
     // updateFlightTarget leaves lock progress on every mounted weapon,
-    // including weapons in unoccupied seats.
+    // including weapons in unoccupied seats. A 2004 weapon keeps its own
+    // target instead, and only while the craft flies.
+    let first_game = world_ctx.movement.family() == bfe_family::GameFamily::Swbf1;
     let n = world_ctx.sim.store.vehicles.vehicles.len();
     for i in 0..n {
         let r = world_ctx.sim.store.vehicles.vehicles[i];
         let v = world_ctx.sim.store.vehicle.get(r).unwrap();
-        if !v.flying { continue; }
+        if !v.flying || first_game && v.flight_state == Some(FlightState::Flying) { continue; }
         let (id, generation, elapsed, complete) = (v.flight_lock_id.unwrap_or(-1.0), v.flight_lock_generation.unwrap_or(-1.0), v.flight_lock_timer.unwrap_or(0.0), v.flight_lock_state == Some(firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).locked));
         let state = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings);
         let c = state.crafts[r.slot as usize].as_ref().unwrap();
@@ -427,10 +466,10 @@ fn fire_seat_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, sea
     // the slab across imports. Restore it before emitting any resulting round.
     let random=firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().random.clone();
     let binding=firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().random_binding;
-    let (mut w, class, input, mut shots, tow, missile_lock, masks, angles) = {
+    let (mut w, class, input, mut shots, tow, missile_lock, homes, reach, masks, angles) = {
         let m = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get_mut(wr).unwrap();
         let angles = m.lock_angles[m.state.level as usize];
-        (std::mem::take(&mut m.state), m.class.take().unwrap(), std::mem::take(&mut m.input), std::mem::take(&mut m.shots), m.birth.tow, m.missile_lock, (m.birth.relation_mask, m.birth.category_mask), angles)
+        (std::mem::take(&mut m.state), m.class.take().unwrap(), std::mem::take(&mut m.input), std::mem::take(&mut m.shots), m.birth.tow, m.missile_lock, m.homes, m.reach, (m.birth.relation_mask, m.birth.category_mask), angles)
     };
     let (mut pressed, mut held, mut reload) = (false, false, false);
     if let Some(lr) = world_ctx.sim.store.vehicle.get(r).unwrap().seats[seat].lease {
@@ -439,13 +478,16 @@ fn fire_seat_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, sea
         if let Some(pressed) = l.input.pressed.get_mut(weapon) { *pressed = false; }
         if pressed { super::super::live_seats::changed_lease_in(world_ctx, lr); }
     }
+    let ball = BallView { reach, held: held || pressed };
     let v = world_ctx.sim.store.vehicle.get(r).unwrap();
-    if v.flying {
+    if v.flying && world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         w.lock_target_id = v.flight_lock_id.unwrap_or(-1.0); w.lock_generation = v.flight_lock_generation.unwrap_or(-1.0);
         w.lock_elapsed = v.flight_lock_timer.unwrap_or(0.0); w.lock_complete = v.flight_lock_state == Some(firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).locked);
     } else if missile_lock {
-        let picked = lock_pick_in(world_ctx, r, &class, &w, seat, input.target, masks, angles);
+        let picked = lock_pick_in(world_ctx, r, &class, &w, seat, input.target, (masks, angles, ball));
         w.update_lock(&class, dt, picked);
+    } else if homes {
+        w.aim_lock(lock_pick_in(world_ctx, r, &class, &w, seat, input.target, (masks, angles, ball)));
     }
     let suppressed = tow && world_ctx.sim.store.vehicle.get(r).unwrap().tow_target >= 0.0;
     let mut draws = Draws { units:&mut world_ctx.units,hull: r, seat: seat as u32, weapon: weapon as u32, random, binding, faults: 0, fault: "" };
@@ -485,11 +527,11 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
     spread(yaw, pitch, &mut direction, &mut Vector3::default());
     let v = world_ctx.sim.store.vehicle.get(r).unwrap();
     let flying = v.flying;
-    if flying {
+    if flying && world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         target_id = if v.flight_lock_state == Some(firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).locked) { v.flight_lock_id.unwrap_or(-1.0) } else { -1.0 };
         target_generation = v.flight_lock_generation.unwrap_or(-1.0);
-        if seat == 0 { assist_in(world_ctx, r, &muzzle, &mut direction); }
     }
+    if flying && seat == 0 { assist_in(world_ctx, r, &muzzle, &mut direction); }
     let (owner, body, life, class) = {
         let v = world_ctx.sim.store.vehicle.get(r).unwrap();
         let owner = match v.seat_leases[seat].unit { crate::store::Nullable::Value(u) => OrdnanceOwner::Unit(u), _ => OrdnanceOwner::Vehicle(r) };
@@ -507,7 +549,7 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
     };
     if tow { launch_tow_in(world_ctx, r, seat, weapon, wr, &muzzle, &direction); }
     else if let Some(def) = ordnance {
-        let flight = flying.then_some((firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).class_names[class.unwrap_or_default() as usize], config.missile_lifetime, config.missile_speed));
+        let flight = flying_missiles(world_ctx.movement.family(), flying).then_some((firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).class_names[class.unwrap_or_default() as usize], config.missile_lifetime, config.missile_speed));
         fire_round_in(world_ctx, def, v3(&muzzle), v3(&direction), owner, Some(body), emitter, channel, target_id, target_generation,
             flight, services);
     }
@@ -528,6 +570,12 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         let events = 0;
         import_f2_fired(&FfFired { shot: event, events });
     }
+}
+
+/// Whether a hull's missiles fly by its class's flight tuning. A 2004 craft's missile is
+/// an ordinary one, with its ordnance's own speed, life and turn.
+fn flying_missiles(family: bfe_family::GameFamily, flying: bool) -> bool {
+    flying && family == bfe_family::GameFamily::Swbf2
 }
 
 /// Shared Ordnance.fire seam for hulls and stationary crews. Beam emitters
@@ -635,7 +683,7 @@ fn tow_aim_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat:
 }
 
 /// Vehicles.launchTow: the harpoon must hit an enemy command walker's leg.
-/// A bot's body hit retries toward the nearest leg, with the original range.
+/// A bot's body hit retries toward the nearest leg, with the original range; a person's glances off.
 // Vehicles.launchTow first considers the body actually hit, then assistance.
 // Attach both canonical endpoints before publishing an event; an immediate
 // release or reciprocal blast must observe the new relationship.
@@ -645,7 +693,11 @@ fn launch_tow_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, se
     let Some(hit) = JsWorld::new_in(world_ctx, r.slot).cast(origin, direction, range, Some(body)) else { return false };
     let Some(target) = hit_hull_in(world_ctx, hit.body).filter(|&t| command_walker_in(world_ctx, t, r, true)) else { return false };
     let mut leg = leg_hit_in(world_ctx, target, &hit.point);
-    if leg.is_none() {
+    let person = match world_ctx.sim.store.vehicle.get(r).unwrap().seat_leases[seat].unit {
+        crate::store::Nullable::Value(u) => world_ctx.sim.store.unit.get(u).is_some_and(|u| u.human),
+        _ => false,
+    };
+    if leg.is_none() && !person {
         if let Some(mut p) = leg_near_in(world_ctx, target, origin) {
             p.sub(origin); let far = p.length();
             if far > 1e-3 {
@@ -1082,6 +1134,21 @@ impl State {
     }
 }
 
+/// A seat's eye, the line of its reticle and the kinds of target its first weapon may lock on
+/// (none without a weapon); nothing for a hull without a craft or pose.
+pub(crate) fn seat_line_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: usize) -> Option<(Vector3, Vector3, u32)> {
+    let st = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings);
+    let craft = st.crafts.get(r.slot as usize)?.as_ref().filter(|c| c.id == r)?;
+    let weapon = craft.seats.get(seat)?.first().and_then(|w| st.weapons.get(*w));
+    let categories = weapon.map_or(0, |w| w.birth.category_mask);
+    world_ctx.fleet.poses.get(r.slot as usize)?.as_ref()?;
+    Some(geometry_in(world_ctx, r, |h, _| {
+        let eye = h.seat_eye(seat);
+        let mut aim = h.reticle_ray(seat, &eye); aim.normalize();
+        (eye, aim, categories)
+    }))
+}
+
 /// Mounted lock acquisition shares the cooked bot masks after cold loading.
 /// Updating policy must not respawn mounted rows or replace spread streams.
 pub(crate) fn refresh_weapon_masks_in(world_ctx: &mut crate::world::owner::World, table:&crate::ai::combat::weapons_ai::WeaponAiTable) {
@@ -1094,3 +1161,114 @@ pub(crate) fn refresh_weapon_masks_in(world_ctx: &mut crate::world::owner::World
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bfe_family::GameFamily;
+
+    #[test]
+    fn a_2004_craft_launches_an_ordinary_missile() {
+        assert!(!flying_missiles(GameFamily::Swbf1, true));
+        assert!(flying_missiles(GameFamily::Swbf2, true));
+        assert!(!flying_missiles(GameFamily::Swbf2, false));
+    }
+
+    #[test]
+    fn a_weapon_that_is_no_launcher_homes_at_once() {
+        let mut weapon = Weapon { lock_target_id: -1., ..Default::default() };
+        weapon.aim_lock(Some(LockTarget { id: 4., generation: 2., alive: true }));
+        assert!(weapon.lock_complete && weapon.lock_target_id == 4. && weapon.lock_generation == 2.);
+        weapon.aim_lock(Some(LockTarget { id: 4., generation: 2., alive: false }));
+        assert!(!weapon.lock_complete && weapon.lock_target_id == -1.);
+    }
+
+    /// A harpoon into an AT-AT's body beside its legs: a person's glances off, a bot's finds a leg.
+    #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+    fn a_persons_harpoon_holds_only_a_leg() {
+        use crate::world::admit::{admit, string_text, Options};
+        let root = std::env::var("BFE_CONTENT_DIR").unwrap();
+        let files = bfe_content::files::DirFiles::new(root, GameFamily::Swbf1);
+        let mut world = crate::world::owner::World::new();
+        admit(&mut world, &files, &Options { map: "hot1".into(), side: "all".into(), seed: 1, ..Default::default() }).unwrap();
+        let list = world.sim.store.vehicles.vehicles.clone();
+        let find = |world: &crate::world::owner::World, name: &str| list.iter().copied().find(|&r| {
+            let v = world.sim.store.vehicle.get(r).unwrap();
+            v.alive && string_text(world, v.name) == name
+        }).unwrap();
+        let (speeder, walker) = (find(&world, "all_fly_snowspeeder"), find(&world, "imp_walk_atat"));
+        let top = world.fleet.firing.as_ref().unwrap().crafts[walker.slot as usize].as_ref().unwrap().leg_top;
+        let v = world.sim.store.vehicle.get(walker).unwrap();
+        let frame = Matrix4 { elements: v.matrix };
+        let at = |x: f64, y: f64| { let mut p = Vector3::new(x, y, v.center[2]); p.apply_matrix4(&frame); p };
+        let height = (top + v.bounds_max[1]) / 2.;
+        let (from, to) = (at(v.bounds_max[0] + 30., height), at(0., height));
+        let mut direction = to; direction.sub(&from).normalize();
+        let wr = world.fleet.firing.as_ref().unwrap().crafts[speeder.slot as usize].as_ref().unwrap().seats[1][0];
+        let gunner = world.sim.store.units.list.iter().find_map(|m| match m { crate::gen::Member::Unit(u) => Some(*u), _ => None }).unwrap();
+        world.sim.store.vehicle.get_mut(speeder).unwrap().seat_leases[1].unit = crate::store::Nullable::Value(gunner);
+        for (human, held) in [(true, false), (false, true)] {
+            world.sim.store.unit.get_mut(gunner).unwrap().human = human;
+            assert_eq!(launch_tow_in(&mut world, speeder, 1, 0, wr, &from, &direction), held, "human {human}");
+        }
+    }
+
+    /// Each stock 2004 craft missile, from a craft flown nose down at an enemy hull: how long
+    /// its own weapon takes to lock, and the speed and life of the missile it launches.
+    #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+    fn stock_2004_craft_missiles_lock_and_fly_as_authored() {
+        use crate::world::admit::{admit, string_text, Options};
+        let root = std::env::var("BFE_CONTENT_DIR").unwrap();
+        let files = bfe_content::files::DirFiles::new(root, GameFamily::Swbf1);
+        for (map, side, name, seat, slot, lock, speed, life) in [
+            ("geo1", "rep", "rep_fly_gunship", 0, 1, 0., 120., 5.),
+            ("bes1", "imp", "imp_fly_tiebomber", 0, 1, 1., 130., 6.),
+            ("bes1", "all", "all_fly_xwing", 0, 1, 1., 130., 6.),
+            ("kas1", "cis", "cis_fly_maf", 0, 1, 1.5, 110., 6.),
+            ("kas1", "rep", "rep_fly_jedifighter", 0, 1, 1., 130., 6.),
+        ] {
+            let mut world = crate::world::owner::World::new();
+            admit(&mut world, &files, &Options { map: map.into(), side: side.into(), seed: 1, ..Default::default() }).unwrap();
+            let list = world.sim.store.vehicles.vehicles.clone();
+            let &craft = list.iter().find(|&&r| {
+                let v = world.sim.store.vehicle.get(r).unwrap();
+                v.alive && string_text(&world, v.name) == name
+            }).unwrap_or_else(|| panic!("{map} {name}: not on a pad"));
+            let weapon = world.fleet.firing.as_ref().unwrap().crafts[craft.slot as usize].as_ref().unwrap().seats[seat][slot];
+            let mut locked = None;
+            for &enemy in &list {
+                let v = world.sim.store.vehicle.get(enemy).unwrap();
+                if !v.alive || enemy == craft || v.team == world.sim.store.vehicle.get(craft).unwrap().team { continue; }
+                let mut center = vec(&v.center);
+                center.apply_matrix4(&Matrix4 { elements: v.matrix });
+                let turn = std::f64::consts::FRAC_PI_4;
+                let v = world.sim.store.vehicle.get_mut(craft).unwrap();
+                v.flight_state = Some(FlightState::Flying);
+                v.position = [center.x, center.y + 80., center.z];
+                v.quaternion = [v8math::sin(turn), 0., 0., v8math::cos(turn)];
+                let mut matrix = Matrix4::default();
+                matrix.compose(&vec(&v.position), &three::Quaternion::new(v.quaternion[0], 0., 0., v.quaternion[3]), &Vector3::new(1., 1., 1.));
+                v.matrix = matrix.elements;
+                // The crosshair is on the middle of the hull.
+                world.fleet.poses[craft.slot as usize].as_mut().unwrap().pose.seats[seat].target = Some(center);
+                for tick in 1..=240 {
+                    fire_seat_in(&mut world, craft, seat, slot, 1. / 60., 0., None);
+                    if world.fleet.firing.as_ref().unwrap().weapons.get(weapon).unwrap().state.lock_complete { locked = Some(tick); break; }
+                }
+                if locked.is_some() { break; }
+            }
+            let ticks = locked.unwrap_or_else(|| panic!("{name} locked nothing"));
+            assert!((ticks as f64 / 60. - lock).abs() < 0.05, "{name} locked in {ticks} ticks");
+            let state = world.fleet.firing.as_ref().unwrap().weapons.get(weapon).unwrap().state.clone();
+            emit_in(&mut world, craft, seat, slot, weapon, 0., 0., 0., state.lock_target_id, state.lock_generation, 0., None);
+            let round = *world.sim.store.ordnance.rounds.last().unwrap();
+            let round = world.sim.store.round.get(round).unwrap();
+            let flown = vec(&round.velocity).length();
+            println!("{map} {name}: locked in {ticks} ticks, {flown} m/s for {} s at {:?}", round.life, round.target_id);
+            assert!((flown - speed).abs() < 1e-6 && (round.life - life).abs() < 1e-6);
+            assert_eq!(round.target_id, Some(state.lock_target_id));
+        }
+    }
+}

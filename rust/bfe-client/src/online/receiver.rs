@@ -71,6 +71,9 @@ pub struct Own {
     /// every correction, from that datagram's record or, when it sent none (unchanged), from its
     /// baseline's; none on a keyframe without it, on its removal, or when its baseline is unknown.
     pub hero_combo: Option<(f64, u32, u32, bfe_sim::wire::own_melee::OwnMelee)>,
+    /// How far away the nearest missile is that guides on the 2005 craft or vehicle he flies or mans
+    /// a gun of, in metres, as of his newest correction (record kind 40).
+    pub missile: Option<f32>,
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
@@ -516,6 +519,12 @@ pub(crate) fn seat_lease(row: &[f64; r::STRIDE]) -> Option<(u32, u32, usize)> {
     ))
 }
 
+/// Whether an own correction names the target its player marked, beside his seat or after his droideka.
+fn names_mark(bytes: &[u8], head: &bfe_sim::prediction::corrections::OwnPlayerHeader) -> bool {
+    bfe_sim::prediction::corrections::own_mounted(bytes).ok().flatten().is_some_and(|mount| mount.mark.is_some())
+        || head.body_schema == 10 && head.vehicle_id == 0 && decode_droideka(head.body.get(bytes)).is_ok_and(|body| body.lock.is_some())
+}
+
 impl Receiver {
     /// Only the scripted suffix of this scene can change by this field. On
     /// removal or a new epoch the same placements start with the built look.
@@ -773,6 +782,10 @@ impl Receiver {
                     self.fault = Some("invalid own correction");
                     return;
                 };
+                if self.control_family == bfe_family::GameFamily::Swbf1 && names_mark(bytes, &head) {
+                    self.fault = Some("a marked target in a Battlefront battle");
+                    return;
+                }
                 let Some(checkpoint) = self.checkpoint.get_mut(..bytes.len()) else {
                     self.fault = Some("invalid own correction length");
                     return;
@@ -1056,6 +1069,7 @@ impl Receiver {
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
             self.own.hero_combo = None;
+            self.own.missile = None;
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -1167,9 +1181,9 @@ impl Receiver {
                             self.own.turret_ask = Some((tick, id, ask));
                         }
                     }
-                    // A hero's own combo state travels only in his own datagram: it is read whole from the session
-                    // after this loop, never from the changes that reach here.
-                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA && shared_snapshot {
+                    // A hero's own combo state and a missile warning travel only in his own datagram: they are read whole
+                    // from the session after this loop, never from the changes that reach here.
+                    if kind == k::SUMMARY && [bfe_sim::wire::own_melee::SCHEMA, bfe_sim::wire::missile_warning::SCHEMA].contains(&row[r::SCHEMA]) && shared_snapshot {
                         self.fault = Some("a Battlefront II record this match does not carry");
                         return;
                     }
@@ -1269,6 +1283,10 @@ impl Receiver {
                     self.fault = Some("invalid own correction");
                     return;
                 };
+                if self.control_family == bfe_family::GameFamily::Swbf1 && names_mark(bytes, &head) {
+                    self.fault = Some("a marked target in a Battlefront battle");
+                    return;
+                }
                 // A 2005 match commits a combat checkpoint only with the own
                 // correction of its epoch, tick, unit and life.
                 self.combat_parts.accept(bfe_sim::wire::checkpoint::Anchor { epoch: self.epoch as u16, tick: row[r::TICK] as u32,
@@ -1287,6 +1305,7 @@ impl Receiver {
                         k::VEHICLE
                     }
                 });
+                let seat_mark = mount.as_ref().and_then(|mount| mount.mark);
                 self.own.mount = mount.map(|mount| (mount.id, mount.generation, mount.index as usize));
                 self.own.turret_ask = None;
                 self.own.remote = None;
@@ -1351,7 +1370,8 @@ impl Receiver {
                 self.own.zoom_step = head.zoom_step;
                 self.own.shield = None;
                 self.own.shield_on = false;
-                self.own.power_lock = None;
+                // A driver's record names his marked target beside his seat, any other's with his body.
+                self.own.power_lock = seat_mark;
                 use bfe_sim::movement::soldier::swbf2::body as swbf2_body;
                 if head.body_schema == 6 || head.body_schema == swbf2_body::SCHEMA {
                     // A 2005 soldier's body holds the same compact body after its revision.
@@ -1416,6 +1436,7 @@ impl Receiver {
                         self.own.walker_gun = body.numbers[11];
                         self.own.shield = body.shield;
                         self.own.shield_on = body.flags & 16 != 0;
+                        self.own.power_lock = body.lock;
                         self.own.posture = (body.mode >= 11) as usize;
                         self.own.air = 0;
                         self.own.dive = 0.;
@@ -1559,6 +1580,8 @@ impl Receiver {
                 let (life, bytes) = owner.own_field(bfe_sim::wire::own_melee::SCHEMA as u16, id)?;
                 bfe_sim::wire::own_melee::OwnMelee::decode(bytes).map(|record| (tick, id, life, record))
             });
+            self.own.missile = owner.own_field(bfe_sim::wire::missile_warning::SCHEMA as u16, 0)
+                .and_then(|(_, bytes)| bfe_sim::wire::missile_warning::decode(bytes));
         }
         for at in 0..(owner.header[h::SEATS] as usize).min(owner.leases.seats.len()) {
             let lease = owner.leases.seats[at] as usize;
@@ -2034,6 +2057,11 @@ impl Receiver {
     /// His own combo state (record kind 38) with the tick it stands at, when the own datagram of his newest
     /// correction carried it (or kept it from its baseline) for the soldier, life and tick of that correction and
     /// he is alive: none otherwise, so a record never outlives its correction, his life or his slot.
+    /// How far away the nearest missile after this player's own craft or vehicle is, in metres, while
+    /// the 2005 game shows its warning: none on foot, for a rider without a gun, and in the 2004 game.
+    pub fn missile_warning(&self) -> Option<f32> {
+        self.own.missile.filter(|_| self.own.alive && !self.spectator)
+    }
     pub fn swbf2_own_melee(&self) -> Option<(f64, bfe_sim::wire::own_melee::OwnMelee)> {
         let (tick, id, life, record) = self.own.hero_combo?;
         let slot = id.checked_sub(bfe_sim::wire::melee::ID_BASE as u32)?;
@@ -3030,6 +3058,54 @@ mod tests {
         );
     }
 
+    // Only a 2005 player marks a target: a 2004 battle's own correction that names one, with his seat
+    // or with his droideka, is refused whole.
+    #[test]
+    fn a_marked_target_is_refused_in_a_2004_battle() {
+        use bfe_family::GameFamily;
+        use bfe_sim::{
+            combat::defs::WeaponDefs,
+            gen::{Droideka, Soldier, Unit, UnitBody, WireField, WireOwn, WireStoreName, WireStoreSetup},
+            store::Strings,
+            wire::{codec::own_datagram, store_capture::Capture as Maps, store_own::{Capture, Facts}},
+        };
+        let mut strings = Strings::new();
+        let class = strings.intern_str("synthetic_driver");
+        let setup = WireStoreSetup {
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
+        };
+        let maps = Maps::new(&setup, &strings).unwrap();
+        let defs = WeaponDefs::default();
+        let packet = |droideka: bool, mark: Option<(u16, u32)>| -> Vec<u8> {
+            let mut cap = Capture::new(&defs);
+            let body = if droideka { UnitBody::Droideka(Droideka::default()) } else { UnitBody::Soldier(Soldier { normal: [0., 1., 0.], ..Default::default() }) };
+            let schema = if droideka { cap.walker_swbf2(&body, mark).unwrap() } else {
+                cap.mount(2, 5., 2., 1., &[0.; 2], 0, &[], &defs).unwrap();
+                cap.mounted_mark(mark).unwrap();
+                cap.foot(&body).unwrap()
+            };
+            let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
+            unit.combat.health = 100.;
+            cap.envelope(&unit, schema, (0., 0.), 1., 1., &maps, &defs, &Facts::default(), None).unwrap();
+            own_datagram(&WireOwn {
+                epoch: 1., tick: 1., interval: 1., baseline_tick: 0., ack_input: 1., own_parts: 1.,
+                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: cap.payload.value.clone() }),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        for (family, droideka, mark) in [GameFamily::Swbf1, GameFamily::Swbf2].into_iter()
+            .flat_map(|f| [(f, false, None), (f, true, None), (f, false, Some((0x8029, 7))), (f, true, Some((12, 3)))]) {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.registry, receiver.welcomed, receiver.control_family) = (true, true, family);
+            receiver.message(false, &packet(droideka, mark), 16.);
+            let refused = family == GameFamily::Swbf1 && mark.is_some();
+            assert_eq!(receiver.fault.is_some(), refused, "{family:?} {droideka} {mark:?}: {:?}", receiver.fault);
+            if droideka { assert_eq!(receiver.own.power_lock, mark.filter(|_| !refused)); }
+        }
+    }
+
     // The own correction's compact soldier prefix is the released one in both games: a flag byte above the
     // two released bits is refused whole, and the receiver keeps the pose it had.
     #[test]
@@ -3311,6 +3387,34 @@ mod tests {
         }
         assert_eq!(new_client.fault, None);
         assert_eq!(new_client.own.turret_ask, None);
+
+        // A missile warning comes, moves with the missile and ends with its field; an unchanged
+        // datagram's comes from its baseline.
+        let warn = |tick: f64, metres: f32| {
+            let mut payload = Vec::new();
+            bfe_sim::wire::missile_warning::encode_into(metres, &mut payload);
+            WireField { id: 0., schema: bfe_sim::wire::missile_warning::SCHEMA, generation: tick, payload }
+        };
+        let mut warned = Receiver::new(serde_json::Value::Null);
+        warned.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), classes.clone())));
+        (warned.registry, warned.welcomed, warned.swbf2_plan) = (true, true, Some(new_plan.clone()));
+        for part in encoder.encode(&empty_snap(1., 3.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            warned.message(false, part, 150.);
+        }
+        let first = warn(3., 240.);
+        warned.message(false, &own_pkt(1., 3., vec![first.clone()], vec![]), 150.);
+        assert_eq!((warned.fault, warned.own.alive, warned.missile_warning()), (None, true, Some(240.)));
+        warned.message(false, &own_pkt(1., 6., vec![warn(6., 180.)], vec![first.clone()]), 300.);
+        assert_eq!(warned.missile_warning(), Some(180.));
+        warned.message(false, &own_pkt(1., 9., vec![first.clone()], vec![first.clone()]), 450.);
+        assert_eq!(warned.missile_warning(), Some(240.));
+        warned.message(false, &own_pkt(1., 12., vec![], vec![first.clone()]), 600.);
+        assert_eq!((warned.fault, warned.missile_warning()), (None, None));
+        // It is his alone: the shared snapshot never carries one.
+        for part in encoder.encode(&WireSnapshot { tick: 15., epoch: 1., slots: vec![], world: vec![first] }, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            warned.message(false, part, 750.);
+        }
+        assert!(warned.fault.is_some());
 
         // A shared BNS1 snapshot carrying TURRET_AIM is refused.
         let mut shared_check = Receiver::new(serde_json::Value::Null);

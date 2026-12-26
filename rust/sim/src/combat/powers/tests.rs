@@ -5,7 +5,6 @@ use super::cast::{PowerInput, PowerKit, PowerState, Request, HOLD_RECHECK_TICKS}
 use super::def::{from_weapon, Effect, PowerDef};
 use super::effects::{EffectTable, HOLD_RELEASE_TICKS};
 use super::geometry::{self, AimFrame, Footing, Nearest, Reaction};
-use super::lock::{LockCandidate, LockState, PROVISIONAL_LOCK_UNSEEN_TICKS};
 use super::key::LifeKey;
 use crate::movement::soldier::swbf2::{ControlSpeed, State, Tuning};
 use bfe_content::{json, Value};
@@ -98,7 +97,7 @@ fn records_become_cones_auras_and_held_areas_with_their_authored_numbers() {
     let Effect::Cone(cone) = shove.effect else { panic!("cone") };
     assert_eq!((shove.trigger.windup, shove.trigger.recovery, shove.trigger.single), (15, 24, true));
     assert_eq!((shove.cost.energy, shove.cost.on_press, shove.cost.rounds), (30.0, false, None));
-    assert_eq!((cone.length, cone.max_targets, cone.push, shove.lock_range), (12.0, 3, 9.0, 40.0));
+    assert_eq!((cone.length, cone.max_targets, cone.push), (12.0, 3, 9.0));
     assert!((cone.cos_half - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
     assert!(!cone.relations.friends && cone.relations.enemies, "an unset key keeps its default");
 
@@ -611,25 +610,6 @@ fn modifiers_refresh_only_when_longer_scale_damage_and_lapse() {
 }
 
 #[test]
-fn a_lock_takes_the_best_aligned_enemy_in_range_and_lapses_out_of_sight() {
-    let near = LockCandidate { life: key(1, 1.0), distance: 6.0, alignment: 0.95 };
-    let aligned = LockCandidate { life: key(2, 1.0), distance: 20.0, alignment: 0.99 };
-    let wide = LockCandidate { life: key(3, 1.0), distance: 3.0, alignment: 0.5 };
-    let far = LockCandidate { life: key(4, 1.0), distance: 50.0, alignment: 1.0 };
-    let chosen = LockState::choose(40.0, [near, aligned, wide, far].into_iter());
-    assert_eq!(chosen.map(|c| c.life.slot), Some(2));
-    let mut lock = LockState::default();
-    lock.take(key(2, 1.0), 40.0);
-    assert!(lock.keep(45.0, true));
-    assert!(!lock.keep(51.0, true), "past the keep range");
-    lock.take(key(2, 1.0), 40.0);
-    for _ in 0..PROVISIONAL_LOCK_UNSEEN_TICKS {
-        assert!(lock.keep(10.0, false));
-    }
-    assert!(!lock.keep(10.0, false));
-}
-
-#[test]
 fn nearest_lists_keep_order_capacity_and_insertion_ties() {
     let mut n: Nearest<u8, 3> = Nearest::default();
     for (k, v) in [(5.0, 1), (2.0, 2), (5.0, 3), (9.0, 4), (1.0, 5)] {
@@ -917,7 +897,7 @@ mod live {
         let mut energy = State::new(&t);
         for tick in 0..60u32 {
             let selected = (tick / 20) as u8;
-            let input = Forward { power: PowerInput { selected: Some(selected), pressed: tick % 20 == 0, held: true }, lock_pressed: false, bot: true };
+            let input = Forward { power: PowerInput { selected: Some(selected), pressed: tick % 20 == 0, held: true }, bot: true, prefer: None };
             world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, input, &mut energy, &t);
             world::finish_tick_in(&mut a.w, 1.0 / 60.0);
         }
@@ -930,7 +910,7 @@ mod live {
         let kit = world::powers_in(&idle_bot.w).unwrap().kit_of("inv_hero").unwrap();
         let mut energy = State::new(&t);
         for _ in 0..60u32 {
-            let input = Forward { power: PowerInput::default(), lock_pressed: false, bot: true };
+            let input = Forward { power: PowerInput::default(), bot: true, prefer: None };
             world::forward_in(&mut idle_bot.w, &mut host, idle_bot.caster.reference(), kit, input, &mut energy, &t);
             world::finish_tick_in(&mut idle_bot.w, 1.0 / 60.0);
         }
@@ -941,7 +921,7 @@ mod live {
         let mut energy = State::new(&t);
         energy.energy = 12.0;
         for tick in 0..120u32 {
-            let input = Forward { power: PowerInput { selected: Some(0), pressed: tick == 0, held: true }, lock_pressed: false, bot: true };
+            let input = Forward { power: PowerInput { selected: Some(0), pressed: tick == 0, held: true }, bot: true, prefer: None };
             world::forward_in(&mut triggered.w, &mut host, triggered.caster.reference(), kit, input, &mut energy, &t);
             world::finish_tick_in(&mut triggered.w, 1.0 / 60.0);
             energy.recover(25.0 / 60.0, &t);
@@ -961,7 +941,7 @@ mod live {
         for tick in 0..60u32 {
             // The weapon AI holds the trigger on the cone, then its selection moves to the area power.
             let selected = if tick < 5 { 0 } else { 1 };
-            let input = Forward { power: PowerInput { selected: Some(selected), pressed: tick == 0 || tick == 5, held: true }, lock_pressed: false, bot: true };
+            let input = Forward { power: PowerInput { selected: Some(selected), pressed: tick == 0 || tick == 5, held: true }, bot: true, prefer: None };
             world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, input, &mut energy, &t);
             world::finish_tick_in(&mut a.w, 1.0 / 60.0);
         }
@@ -993,7 +973,7 @@ mod live {
             for tick in 0..140u32 {
                 let enemy = a.others[0];
                 place(&mut a, enemy, path(tick));
-                let input = Forward { power: PowerInput { selected: Some(0), pressed: tick == 0, held: true }, lock_pressed: false, bot };
+                let input = Forward { power: PowerInput { selected: Some(0), pressed: tick == 0, held: true }, bot, prefer: None };
                 world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, input, &mut energy, &t);
                 world::finish_tick_in(&mut a.w, 1.0 / 60.0);
                 let log = world::powers_in(&a.w).unwrap().log();
@@ -1068,7 +1048,7 @@ mod live {
         let kit = world::powers_in(&single.w).unwrap().kit_of("inv_hero").unwrap();
         let mut energy = State::new(&t);
         for _ in 0..30 {
-            let input = Forward { power: PowerInput { selected: Some(0), pressed: false, held: true }, lock_pressed: false, bot: false };
+            let input = Forward { power: PowerInput { selected: Some(0), pressed: false, held: true }, bot: false, prefer: None };
             world::forward_in(&mut single.w, &mut host, single.caster.reference(), kit, input, &mut energy, &t);
             world::finish_tick_in(&mut single.w, 1.0 / 60.0);
         }
@@ -1082,7 +1062,7 @@ mod live {
         let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
         let mut energy = State::new(&t);
         energy.energy = 10.0;
-        let held_only = Forward { power: PowerInput { selected: Some(0), pressed: false, held: true }, lock_pressed: false, bot: false };
+        let held_only = Forward { power: PowerInput { selected: Some(0), pressed: false, held: true }, bot: false, prefer: None };
         // Cast 1 starts from idle with pressed=false, held=true and overdraws stamina into exhaustion.
         for _ in 0..25 {
             world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, held_only, &mut energy, &t);
@@ -1124,7 +1104,7 @@ mod live {
         ]);
         let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
         let mut energy = State::new(&t);
-        let input = Forward { power: PowerInput::default(), lock_pressed: false, bot: true };
+        let input = Forward { power: PowerInput::default(), bot: true, prefer: None };
         world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, input, &mut energy, &t);
         world::finish_tick_in(&mut a.w, 1.0 / 60.0);
         assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().active().is_none());
@@ -1174,7 +1154,6 @@ mod live {
                 }
                 eat(Wide::from_u32(r.held.map_or(0, |held| u32::from(held.left))));
             }
-            eat(Wide::from_u32(p.lock(*k).map_or(0, |l| l.slot + 1)));
         }
         for e in energies {
             eat(Wide::from_f64_bits(e.energy));
@@ -1219,7 +1198,7 @@ mod live {
         for tick in 0..600u32 {
             let a = PowerInput { selected: Some(((tick / 90) % 3) as u8), pressed: tick % 90 == 5, held: tick % 90 < 30 };
             let b = PowerInput { selected: Some(if tick < 300 { 0 } else { 1 }), pressed: tick == 10 || tick == 320, held: (10..200).contains(&tick) || (320..420).contains(&tick) };
-            world::forward_in(&mut w, &mut host, keys[0].reference(), ka, Forward { power: a, lock_pressed: tick == 2, bot: false }, &mut ea, &t);
+            world::forward_in(&mut w, &mut host, keys[0].reference(), ka, Forward { power: a, bot: false, ..Forward::default() }, &mut ea, &t);
             world::forward_in(&mut w, &mut host, keys[1].reference(), kb, Forward { power: b, ..Forward::default() }, &mut eb, &t);
             world::finish_tick_in(&mut w, 1.0 / 60.0);
             ea.recover(7.0 / 60.0, &t);
@@ -1379,23 +1358,30 @@ mod live {
         assert!(out.is_empty(), "each buff is published once");
     }
 
+    // The marked target is only a choke's preference: a cone goes where its
+    // caster aims, whoever is marked.
     #[test]
-    fn a_character_without_powers_locks_with_the_longest_reach_of_its_weapons() {
-        let carbine = r#"{"class":"inv_carbine","base":"cannon","slot":1,"channel":0,"LockOnRange":"30","ordnance":{"base":"bolt"}}"#;
-        let mut a = arena(&hero(&[carbine]), soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![
-            soldier(2.0, [0.5, 0.0, 40.0], 0.0),
-            soldier(2.0, [3.0, 0.0, 20.0], 0.0),
-        ]);
-        let p = world::powers_in(&a.w).unwrap();
-        let kit = p.kit_of("inv_hero").expect("a kit for the lock alone");
-        assert_eq!(p.kit(kit).unwrap().iter().count(), 0);
-        let t = tuning(100.0);
-        let mut energy = State::new(&t);
-        let press = Forward { lock_pressed: true, ..Forward::default() };
-        world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, press, &mut energy, &t);
-        assert_eq!(world::powers_in(&a.w).unwrap().lock(a.caster), Some(a.others[1]), "the enemy past 30 m is out of reach");
-        world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, press, &mut energy, &t);
-        assert_eq!(world::powers_in(&a.w).unwrap().lock(a.caster), None, "a second press lets go");
+    fn a_choke_takes_the_marked_target_first_and_a_cone_keeps_its_casters_aim() {
+        let class = hero(&[&SHOVE.replace(r#""ConeAngle":"90""#, r#""ConeAngle":"20""#), &GRIP.replace(r#""MaxTargets":"6""#, r#""MaxTargets":"1""#)]);
+        for mark in [None, Some(1)] {
+            let mut a = arena(&class, soldier(1.0, [0.0; 3], 0.0), vec![soldier(2.0, [0.0, 0.0, 5.0], 0.0), soldier(2.0, [2.0, 0.0, 6.0], 0.0)]);
+            let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+            let t = tuning(400.0);
+            let mut energy = State::new(&t);
+            let prefer = mark.map(|i: usize| a.others[i]);
+            for selected in [1, 0] {
+                for tick in 0..30 {
+                    let input = Forward { power: PowerInput { selected: Some(selected), pressed: tick == 0, held: true }, prefer, bot: false };
+                    world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, input, &mut energy, &t);
+                    if selected == 1 && tick == 20 {
+                        assert_eq!(world::powers_in(&a.w).unwrap().held_targets(a.caster), [a.others[mark.unwrap_or(0)]]);
+                    }
+                }
+                idle(&mut a, kit, 90, &mut energy, &t);
+            }
+            assert!(velocity(&a.w, a.others[0]).0[2] > 0.0, "the soldier ahead is pushed");
+            assert_eq!(velocity(&a.w, a.others[1]).0, [0.0; 3], "the marked one beside the cone is not");
+        }
     }
 
     fn health(w: &crate::world::owner::World, k: LifeKey) -> f64 {

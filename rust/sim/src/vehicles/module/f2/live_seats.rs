@@ -1604,6 +1604,17 @@ pub(crate) fn beam_pose_in(world_ctx: &mut crate::world::owner::World, r: Ref<Se
     let mut dir = Vector3::default(); t.muzzle(false, Some(&mut dir)); *direction = v3(&dir);
 }
 
+/// A turret gunner's eye, the line he aims along, the kinds of target his gun may lock on (none
+/// without a weapon) and the turret's own body.
+pub(crate) fn turret_line_in(fleet: &mut super::super::Fleet, r: Ref<Turret>) -> Option<(Vector3, Vector3, u32, Option<Ref<Body>>)> {
+    let st = fleet.seats.as_mut()?;
+    let t = st.owner.crews.turrets.iter_mut().find(|t| t.turret == r)?;
+    let weapon = st.weapons.get(t.index).and_then(Option::as_ref);
+    let categories = weapon.and_then(|w| w.locks.get(w.state.level as usize)).map_or(0, |lock| lock.category_mask);
+    let (yaw, pitch) = (t.yaw, t.pitch);
+    Some((t.eye_point(yaw, pitch), t.view_direction(yaw, pitch), categories, t.desc.body))
+}
+
 /// lockPick, preserving lazy shape and sight queries.
 fn turret_lock_in(world_ctx: &mut crate::world::owner::World, turret: usize, origin: &Vector3, direction: &Vector3, lease: Ref<SeatLease>,native_hint:Option<F2TurretHint>) -> Option<LockTarget> {
     let w = seats_state(&mut world_ctx.fleet.seats).weapons[turret].as_ref().unwrap();

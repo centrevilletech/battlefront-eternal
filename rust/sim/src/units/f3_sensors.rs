@@ -1,6 +1,6 @@
 //! Registry-backed CombatWorld sensors (heroes.js and
 //! runtime/hit-history.js). Flags are read before lazy geometry is observed.
-use super::{f3, registry, shapes::v3};
+use super::{f3, registry, shapes::v3, target_lock::Target};
 use crate::combat::{
     history,
     targeting::{self, BoxVolume, Facts, Targets, Volume},
@@ -95,6 +95,49 @@ impl Targets for Sensors<'_> {
         f3::relation_in(&self.w.units, a, b)
     }
     fn sight(&mut self, from: &Vector3, to: &Vector3, target: Member) -> bool {
+        self.sight_past(from, to, target, None)
+    }
+    fn sight_swbf1(&mut self, from: &Vector3, volume: &Volume, target: Member) -> bool {
+        let (mut end, mut own) = (volume.center, None);
+        if !matches!(target, Member::Unit(_)) {
+            let f = f3::target_in(self.w, registry::target_id(target)).unwrap();
+            (end, own) = (v3(f.aim), f.body);
+        }
+        let mut dir = end;
+        dir.sub(from);
+        let mut left = dir.length() - volume.radius;
+        if left < 1e-6 {
+            return true;
+        }
+        dir.normalize();
+        // Hulls hide nothing: go on from where the line meets one.
+        let (mut at, mut passed) = (*from, None);
+        for _ in 0..16 {
+            let world = f3::collision_world_in(&self.w.units);
+            let Some(hit) = super::native::ordnance_cast_in(self.w, world, a3(at), a3(dir), left, passed, false, false) else { return true };
+            let Some(body) = hit.body else { return false };
+            if own == Some(body) {
+                return true;
+            }
+            if super::f3_hulls::hull_of_in(self.w, body).is_none() {
+                return false;
+            }
+            passed = Some(body);
+            at.add_scaled_vector(&dir, hit.distance);
+            left -= hit.distance;
+            if left < 1e-6 {
+                return true;
+            }
+        }
+        true
+    }
+    fn large(&self, target: Member) -> bool {
+        !matches!(target, Member::Unit(_))
+    }
+}
+impl Sensors<'_> {
+    /// `sight` from inside the body `own`, which never blocks it.
+    pub(crate) fn sight_past(&mut self, from: &Vector3, to: &Vector3, target: Member, own: Option<Ref<crate::gen::Body>>) -> bool {
         // lockPick uses a target's aimPoint when present. A collision with the
         // candidate's own hull/building is clear; other moving bodies occlude.
         let mut end = *to;
@@ -113,7 +156,7 @@ impl Targets for Sensors<'_> {
             a3(*from),
             a3(dir),
             span,
-            None,
+            own,
             false,
             false,
         );
@@ -209,10 +252,12 @@ impl history::World for Sensors<'_> {
 /// argument frame because its Unit is temporarily out of the slab during combat.
 pub(crate) fn lock_pick_in(world_ctx: &mut crate::world::owner::World,
     viewer: Ref<Unit>,
+    life: f64,
     team: f64,
     weapon: &crate::gen::Weapon,
     origin: &Vector3,
     direction: &Vector3,
+    held: bool,
 ) -> crate::combat::world::LockPick {
     let service = f3::weapon_service_in(&world_ctx.units, weapon.def, weapon.level);
     let current = world_ctx.sim
@@ -223,17 +268,31 @@ pub(crate) fn lock_pick_in(world_ctx: &mut crate::world::owner::World,
     // Definitions cannot change while a weapon is being updated.
     let rule = &service.lock;
     let bot_target = f3::bot_target_in(&world_ctx.units, viewer.slot);
-    let picked = targeting::lock_pick(
-        &mut (Sensors { w: world_ctx }),
-        rule,
-        origin,
-        direction,
-        Member::Unit(viewer),
-        team,
-        current,
-        weapon.lock_complete,
-        bot_target,
-    );
+    // A player's 2005 launcher never looks for a target of its own: it works
+    // on the one he marked with his lock control.
+    if bot_target.is_none() && world_ctx.units.infantry.is_some() {
+        let marked = super::target_lock::launcher_target_in(world_ctx, viewer, life, team, rule, origin, direction);
+        return marked.map_or(crate::combat::world::LockPick::None, |target| match target {
+            Target::Member(member) => picked_in(world_ctx, Some(member)),
+            // Only a living craft is picked.
+            Target::Craft(_) => crate::combat::world::LockPick::Unit {
+                id: f64::from(target.id()),
+                generation: crate::units::target_lock::marked_in(world_ctx, viewer.slot, life).map_or(-1.0, |(_, life)| life),
+                alive: true,
+            },
+        });
+    }
+    let first_game = world_ctx.movement.family() == bfe_family::GameFamily::Swbf1;
+    let mut sensors = Sensors { w: world_ctx };
+    let viewer = Member::Unit(viewer);
+    let picked = if first_game && bot_target.is_none() {
+        targeting::lock_pick_swbf1(&mut sensors, rule, service.search, origin, direction, viewer, team, current, weapon.lock_complete, held)
+    } else {
+        targeting::lock_pick(&mut sensors, rule, origin, direction, viewer, team, current, weapon.lock_complete, bot_target)
+    };
+    picked_in(world_ctx, picked)
+}
+fn picked_in(world_ctx: &mut crate::world::owner::World, picked: Option<Member>) -> crate::combat::world::LockPick {
     picked.map_or(crate::combat::world::LockPick::None, |key| {
         crate::combat::world::LockPick::Unit {
             id: registry::target_id(key) as f64,
@@ -242,7 +301,7 @@ pub(crate) fn lock_pick_in(world_ctx: &mut crate::world::owner::World,
         }
     })
 }
-fn life_in(world_ctx: &mut crate::world::owner::World, key: Member) -> f64 {
+pub(super) fn life_in(world_ctx: &mut crate::world::owner::World, key: Member) -> f64 {
     match key {
         Member::Unit(r) => world_ctx.sim.store.unit.get(r).map_or(0.0, |u| u.generation),
         _ => f3::target_in(world_ctx, registry::target_id(key)).map_or(0.0, |f| f.life),
@@ -846,9 +905,19 @@ fn missile_member_in(world_ctx: &mut crate::world::owner::World, id: f64, genera
     ((Sensors { w: world_ctx }).facts(member).alive && life_in(world_ctx, member) == generation).then_some(member)
 }
 
+/// Where a rocket steers for a craft: its middle, moved as a fighter's missile sees it moved
+/// while the craft does a trick (`SpaceFighter::homing_point`).
+fn craft_homing_in(world_ctx: &crate::world::owner::World, craft: &crate::space::flight::SpaceFighter) -> [f64; 3] {
+    let (middle, point) = (super::target_lock::craft_center_in(world_ctx, craft), craft.homing_point());
+    std::array::from_fn(|i| middle[i] + point[i] - craft.position[i])
+}
+
 /// missileTarget uses aimPoint: a Unit observes its lazy
 /// sphere here. Prop aim points are already facts from the phase boundary.
 pub(crate) fn missile_target_in(world_ctx: &mut crate::world::owner::World, id: f64, generation: f64) -> Option<[f64;3]> {
+    if let Some(craft) = super::target_lock::craft_in(world_ctx, id, generation) {
+        return Some(craft_homing_in(world_ctx, craft));
+    }
     let member = missile_member_in(world_ctx, id,generation)?;
     Some(match member {
         Member::Unit(_) => a3((Sensors { w: world_ctx }).volume(member).center),
@@ -858,20 +927,25 @@ pub(crate) fn missile_target_in(world_ctx: &mut crate::world::owner::World, id: 
 
 /// navigateMissile uses target.position, not aimPoint.
 /// It does not refresh shapes. An invalid life retains its target id; only
-/// the seeker's cone or roll break changes it to minus one.
+/// the seeker's cone or a flyer's roll break changes it to minus one.
 pub(crate) fn navigate_missile_in(world_ctx: &mut crate::world::owner::World,
     position: [f64;3], velocity: &mut [f64;3], class: Option<crate::store::StrId>,
     id: f64, generation: f64, dt: f64,
 ) -> f64 {
-    let Some(member) = missile_member_in(world_ctx, id,generation) else { return id };
+    let craft = super::target_lock::craft_in(world_ctx, id, generation).map(|f| (craft_homing_in(world_ctx, f), f.velocity));
+    let member = missile_member_in(world_ctx, id,generation);
     let target = match member {
-        Member::Unit(r) => {
+        None => {
+            let Some((position, velocity)) = craft else { return id };
+            crate::flight::targeting::MissileTarget { position: v3(position), velocity: Some(v3(velocity)), roll_rate: 0.0 }
+        }
+        Some(Member::Unit(r)) => {
             let unit = world_ctx.sim.store.unit.get(r).unwrap();
             crate::flight::targeting::MissileTarget {
                 position:unit.position(), velocity:Some(unit.velocity()), roll_rate:0.0,
             }
         }
-        _ => {
+        Some(member) => {
             let fact = f3::target_in(world_ctx, registry::target_id(member)).unwrap();
             crate::flight::targeting::MissileTarget {
                 position:v3(fact.position), velocity:Some(v3(fact.velocity)), roll_rate:fact.roll_rate,
@@ -1276,5 +1350,68 @@ mod shield_bubble {
         w.movement.select_family(bfe_family::GameFamily::Swbf1).unwrap();
         super::arc_targets_in(&mut w, shooter, 1.0, true, &mut out, &mut victims, &auth);
         assert_eq!(out.len(), 0, "the 2004 game does not acquire portable turrets");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 2004 search asks the battle's own answers, not the trait's: a hull comes after the soldiers.
+    #[test]
+    fn a_hull_is_met_after_the_soldiers() {
+        let mut w = crate::world::owner::World::new();
+        let sensors = Sensors { w: &mut w };
+        assert!(Targets::large(&sensors, Member::VehicleTarget(Ref::new(0, 1))));
+        assert!(!Targets::large(&sensors, Member::Unit(Ref::new(0, 1))));
+    }
+
+    /// Every pair of hulls on a stock map, seen along the line through both: the nearer one never
+    /// hides the farther, while the ground and buildings do.
+    #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+    fn stock_2004_hulls_do_not_hide_a_target_and_the_map_does() {
+        use crate::world::admit::{admit, Options};
+        let root = std::env::var("BFE_CONTENT_DIR").unwrap();
+        let files = bfe_content::files::DirFiles::new(root, bfe_family::GameFamily::Swbf1);
+        let (mut through, mut hidden) = (0, 0);
+        for (map, side) in [("geo1", "rep"), ("rhn1", "imp"), ("hot1", "imp")] {
+            let mut world = crate::world::owner::World::new();
+            admit(&mut world, &files, &Options { map: map.into(), side: side.into(), seed: 1, ..Default::default() }).unwrap();
+            let mut sensors = Sensors { w: &mut world };
+            let hulls: Vec<_> = (0..sensors.count()).map(|i| sensors.key(i)).filter(|k| matches!(k, Member::VehicleTarget(_))).collect();
+            for &near in &hulls {
+                for &far in hulls.iter().filter(|&&far| far != near) {
+                    let (a, b) = (sensors.volume(near), sensors.volume(far));
+                    let end = v3(f3::target_in(sensors.w, registry::target_id(far)).unwrap().aim);
+                    let mut back = a.center;
+                    back.sub(&end);
+                    let apart = back.length();
+                    if apart <= a.radius + b.radius {
+                        continue;
+                    }
+                    back.normalize();
+                    let mut from = a.center;
+                    from.add_scaled_vector(&back, a.radius + 2.0);
+                    let toward = [-back.x, -back.y, -back.z];
+                    let short = apart + a.radius + 2.0 - b.radius;
+                    let map_hides = {
+                        let id = f3::collision_world_in(&sensors.w.units);
+                        super::super::native::ordnance_cast_in(sensors.w, id, a3(from), toward, short, None, true, false).is_some()
+                    };
+                    // Asked as the search asks it.
+                    let seen = Targets::sight_swbf1(&mut sensors, &from, &b, far);
+                    assert!(Targets::large(&sensors, far));
+                    if map_hides {
+                        hidden += 1;
+                        assert!(!seen, "{map}: seen through the map");
+                    } else if seen && !sensors.sight(&from, &b.center, far) {
+                        through += 1;
+                    }
+                }
+            }
+        }
+        println!("{through} seen past a hull, {hidden} hidden by the map");
+        assert!(through > 0 && hidden > 0);
     }
 }

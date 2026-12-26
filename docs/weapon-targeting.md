@@ -46,25 +46,92 @@ assets are included here.
   the later of the two keys wins. While the channel's trigger is held, a not
   yet locked current target is kept in `LockOnAngle + 45` degrees.
 
+The rules above are Battlefront's (2004). Battlefront II replaced the
+launcher's search with the player's own choice, below.
+
+## Battlefront II: the marked target
+
+In Battlefront II (2005) no player's launcher looks for a target. The
+player, a soldier or a droideka or in a seat, marks one enemy with the lock
+control, whatever he holds, and his weapon works on that one
+(`units::target_lock`).
+
+- **A press marks** the best placed enemy: alive, in sight, within 100 m (the
+  weapon's `TargetLockMaxDistance`, when it has one) and about 37 degrees of
+  the aim (cosine 0.8). The nearest wins, but one within about 11 degrees of the aim (cosine 0.98) comes before any other, and one
+  within about 4 (cosine 0.998) before those. A further press takes the next
+  enemy not shown yet; when all had their turn it starts over. Once a target
+  has been marked for half a second, the next press compares all others again.
+- **Holding** the control for more than 0.3 seconds lets the target go.
+- **What can be marked** follows the target flags of the weapon in hand
+  (person, animal, droid, vehicle, building). A rocket launcher marks vehicles
+  only; most guns mark soldiers, heroes among them. Only enemies are marked,
+  never a neutral or a friend.
+- **The mark ends** when the target dies, changes sides or is no target for
+  the weapon now in hand, or after two seconds in a row out of sight, past
+  110 m (the weapon's `TargetLockMaxDistanceLose`) or behind the player
+  (cosine below 0.1). A soldier who boards a vehicle or a craft hands the mark
+  to it. A droideka loses its mark as it folds up and marks nothing while it
+  rolls.
+- **In a seat** of a vehicle, walker, turret or craft the same control marks for
+  the seat's first weapon, from the seat's own sight line, and boarding keeps a
+  mark that weapon allows. Drivers and gunners keep a mark at any angle. A pilot
+  marks enemies all around him and keeps one ten seconds out of sight or range.
+  No stock vehicle weapon of a ground battle locks: there the mark only tells
+  the player about his target. Space battles have their own ranges and
+  launchers ([vehicles.md](vehicles.md)).
+- **In a Space battle** a player on foot marks enemy craft too, parked or
+  flying, by the same rules, and his launcher's rockets follow them. As with a
+  fighter's missile, a barrel roll moves the point the rocket steers for 17 m to
+  the side the craft slides away from, and a loop moves it 10 m down.
+- **A missile launcher** locks by itself on the marked target while that is
+  within about 26 degrees of its line (cosine 0.9) and in sight. The lock takes
+  `LockTime` and starts over when either fails or the target changes. A rocket
+  fired before then flies straight. `LockOnRange`, `LockOnAngle` and
+  `LockOffAngle` play no part for these launchers.
+- **The battle screens** read the mark from the player's own record, in local
+  and online battles alike: `Hud::marked` is the target, `Hud::lock_target`
+  the launcher's lock on it, with its progress and its trigger.
+- Zooming changes nothing. Bots do not mark: their launchers take the target
+  their controller chose, as in Battlefront.
+
+A repair tool needs no mark: it works on what the player aims at.
+
+The original has an option that marks the first enemy a player hits. It is a
+setting of the player's profile, off by default, and counts only outside
+multiplayer. It is not reproduced.
+
 ## The lock cone (port)
 
-The radius term means the original's launcher takes a hull well off the
-reticle at short range. Measured headless on Rhen Var Harbor with the ARC
-trooper's missile launcher against an AAT (bounding radius 6.66 m): at
-15 m it locked with the reticle 30 degrees off the AAT's centre, 8 degrees
-clear of its hull; at 30 m, 15 degrees; at 120 m, 5 degrees. The port
-requires the hull itself inside the cone. `lockSpan` measures the smallest
-angle between the reticle line and any point of the target: a vehicle is
-its collision box in its own frame (0 when the line runs into it, else the
-nearest direction along its edges), anything else its bounding sphere.
-Acquisition needs that angle within `LockOnAngle`, a completed lock is kept
-within `LockOffAngle`, and the nearest point must lie within `LockOnRange`
-and be in sight. Among candidates the one nearest the line wins, then the
-nearer. With that rule, at 15 m the AAT locks while the reticle is on its
-flank (20 degrees off its centre) and not at 30 degrees; at 30 m it locks
-at 10 degrees and not at 15. The 45-degree held-trigger widening is not
-reproduced. The reticle's colour and the enemy health bar keep the
-original's cone (`findReticleTarget`).
+**A person's launcher in 2004**, on foot or in the seat of a vehicle or craft,
+uses the original's search with the cone test and score above
+(`targeting::lock_pick_swbf1` on foot):
+
+- A finished lock is kept inside `LockOffAngle`, whatever else is in view.
+  An unfinished one is kept inside `LockOnAngle`, opened by 45 degrees while
+  its trigger is held, but a target with a lower score still takes it.
+- Every living unit in view competes, soldiers before hulls and buildings.
+  One the weapon cannot lock wins the search on a lower score like any other,
+  and then there is no lock: a soldier of either side in front of a tank
+  prevents a new lock on it. Once the leader is lockable, the others drop out.
+- The search goes out to the longer of the weapon's own range (its rounds'
+  speed times their life) and `LockOnRange`. What stands past `LockOnRange`
+  cannot be locked, but it still competes and can prevent a lock.
+- Only the ground, scenery and buildings hide a target. Vehicles and soldiers
+  never do. The sight line ends one target radius short of the target.
+- The ball about a hull is generous close by: a tank 6.66 m in radius locks
+  from 15 m with the reticle 30 degrees off its centre, as in the original.
+
+The reticle's colour, the enemy health bar and the lock diamond use the same
+test in 2004 battles.
+
+**Everything else** (2005 battles, and turrets in both games) takes the hull
+itself: `span` measures the smallest angle between the reticle line and
+any point of the target (a vehicle is its collision box in its own frame,
+anything else its bounding sphere). Acquisition needs that angle within
+`LockOnAngle`, a completed lock is kept within `LockOffAngle`, and the
+nearest point must lie within `LockOnRange` and be in sight. Among candidates
+the one nearest the line wins, then the nearer.
 
 The cone runs along the reticle line, from the weapon's origin through the
 point under the crosshair: a soldier's `shotDir`, a vehicle seat's
@@ -130,7 +197,8 @@ so it is visible before firing, and the enemy health panel follows channel
 `cargo test --locked --workspace` checks the overrides, extracted ground
 launchers, moving-target guidance, target generation loss, HUD channel
 selection, and the vehicle constructor plus player and AI firing paths.
-Aircraft retain their existing flight targeting system.
+Battlefront I aircraft use the same per-weapon search; Battlefront II ones over a ground map
+keep the shared flight lock (docs/vehicles.md).
 
 `cargo test --locked --workspace` checks projectile guidance and all four
 infantry launcher schedules when local extracts exist. The synthetic frozen

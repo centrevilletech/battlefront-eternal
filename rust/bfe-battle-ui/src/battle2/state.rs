@@ -263,6 +263,61 @@ pub struct GroundSeat<'a> {
     pub reticle: &'a str,
 }
 
+/// A launcher's lock on its way: the mark that closes on the target while the weapon homes in.
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Homing {
+    /// Where the shot would meet the target, as a point of the whole window (0 to 1 across and
+    /// down).
+    pub at: [f32; 2],
+    /// 0 when the weapon starts on the target, 1 once its lock is complete.
+    pub progress: f32,
+}
+
+fn nobody<'a>() -> Caption<'a> {
+    Caption::Literal("")
+}
+
+/// Which way a locked target lies from the view.
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Bearing {
+    /// Right and down from the centre of the screen, in halves of its width and height. Past 1
+    /// it is off the screen; behind the camera it keeps the side the target is on.
+    pub at: [f32; 2],
+    /// The cosine of the angle between the view and the target: not above 0 behind the camera.
+    pub facing: f32,
+    /// How far up the view the target lies: the cosine of its angle to straight up.
+    pub rise: f32,
+    /// Something stands between the view and the target.
+    pub covered: bool,
+}
+
+impl Bearing {
+    /// How far from the centre a lock's corners may go before the arrow at the edge takes over.
+    const EDGE: f64 = 0.9;
+
+    /// The arrow's place once the target is off the screen, by the 2005 game's rule: on the line
+    /// to the target, at nine tenths of the way to the nearer edge. For a player who is not flying
+    /// a craft, a target well to the side or behind is drawn towards the sides, not above or below.
+    pub fn arrow(&self, craft: bool) -> Option<[f64; 2]> {
+        let [x, mut y] = self.at.map(f64::from);
+        let facing = f64::from(self.facing);
+        if !craft && facing < 0.2 && y.abs() > 0.3 * x.abs() {
+            let level = 0.3 * x.abs();
+            let kept = level + (y.abs() - level) * (facing / 0.2).max(0.);
+            y = kept.copysign(y);
+        }
+        let reach = x.abs().max(y.abs());
+        if facing > 0. && reach <= Self::EDGE {
+            return None;
+        }
+        // Dead behind, with no side to point to.
+        if reach < 1e-6 {
+            return Some([0., Self::EDGE]);
+        }
+        Some([x, y].map(|v| v * Self::EDGE / reach))
+    }
+}
+
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub struct Target<'a> {
@@ -277,6 +332,25 @@ pub struct Target<'a> {
     /// How far the target is from the camera (metres): the lock's corners stand closer around a far one.
     #[serde(default)]
     pub range: f32,
+    /// Which way the target lies from the view, on or off the screen. None in a headset, whose
+    /// corners follow the target's own bounds.
+    #[serde(default)]
+    pub bearing: Option<Bearing>,
+    /// A soldier, hero or droideka: its lock marks grow with their own, much shorter distances.
+    #[serde(default)]
+    pub person: bool,
+    /// Who sits in a locked craft, under its name (empty when nobody does).
+    #[serde(default = "nobody")]
+    pub pilot: Caption<'a>,
+    /// How far a locked target is from the player (metres), for the lock panel.
+    #[serde(default)]
+    pub distance: Option<f32>,
+    /// The locked target lies well above (true) or below (false) the player.
+    #[serde(default)]
+    pub above: Option<bool>,
+    /// The locked target carries a flag.
+    #[serde(default)]
+    pub flag: bool,
     /// The target's shield is up: the bar gives the shield, with the game's "Shield" line under it.
     #[serde(default)]
     pub shielded: bool,
@@ -286,6 +360,29 @@ pub struct Target<'a> {
     pub fading: Option<f32>,
 }
 
+
+impl Default for Target<'_> {
+    fn default() -> Self {
+        Self {
+            subject: Subject::default(),
+            team: 0,
+            name: nobody(),
+            health: None,
+            lock: Lock::None,
+            progress: Gauge::default(),
+            bracket: None,
+            range: 0.,
+            bearing: None,
+            person: false,
+            pilot: nobody(),
+            distance: None,
+            above: None,
+            flag: false,
+            shielded: false,
+            fading: None,
+        }
+    }
+}
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub struct Contact<'a> {
@@ -554,7 +651,15 @@ pub struct BattleView<'a> {
     pub hurt_at: Option<u32>,
     pub vehicle: Option<Vehicle<'a>>,
     pub aim: Aim<'a>,
+    /// What the reticle is on: the panel at the top centre.
     pub target: Option<Target<'a>>,
+    /// The target the player has locked, wherever it is: its corners or edge arrow, and in the air
+    /// the panel at the lower right.
+    pub locked: Option<Target<'a>>,
+    /// The seat's two weapons' homing marks, for launchers on a locked target.
+    pub homing: [Option<Homing>; 2],
+    /// A homing missile is after the player's craft or gun: how far away it is, in metres.
+    pub missile: Option<f32>,
     pub contacts: &'a [Contact<'a>],
     pub systems: &'a [System<'a>],
     pub objectives: &'a [Objective<'a>],

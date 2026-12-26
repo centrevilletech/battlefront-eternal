@@ -18,9 +18,6 @@ pub struct PowerKit {
     pub blast: Option<super::def::Blast>,
     /// Case-folded FNV-1a of the blade that names that explosion.
     pub blast_weapon: u32,
-    /// The largest `LockOnRange` among all the class's weapons: the reach of
-    /// the on-foot lock while no power with its own range is selected.
-    pub lock_range: f64,
 }
 
 impl PowerKit {
@@ -37,7 +34,7 @@ impl PowerKit {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.powers.iter().all(Option::is_none) && self.blast.is_none() && !(self.lock_range > 0.0)
+        self.powers.iter().all(Option::is_none) && self.blast.is_none()
     }
 
     /// The kit index of the power in weapon `slot`.

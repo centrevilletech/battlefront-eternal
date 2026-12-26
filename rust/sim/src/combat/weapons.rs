@@ -306,6 +306,16 @@ impl Weapon {
         self.lock_complete = duration > 0.0 && self.lock_elapsed >= duration - EPSILON;
     }
 
+    /// What a 2004 weapon that is no launcher homes on: whatever its sight is on now, at once.
+    pub fn aim_lock(&mut self, target: Option<LockTarget>) {
+        self.clear_lock();
+        if let Some(t) = target.filter(|t| t.alive) {
+            self.lock_target_id = t.id;
+            self.lock_generation = t.generation;
+            self.lock_complete = true;
+        }
+    }
+
     /// startReload().
     pub fn start_reload(&mut self, class: &WeaponClass) -> bool {
         if self.bottomless || self.clip >= 1.0 || self.reloading() {

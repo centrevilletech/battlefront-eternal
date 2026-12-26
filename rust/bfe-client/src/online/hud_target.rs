@@ -38,6 +38,8 @@ pub struct Reticle {
     lock_range: f64,
     relation_mask: u32,
     category_mask: u32,
+    /// The 2004 game's search and sight line.
+    pub first_game: bool,
 }
 
 impl Reticle {
@@ -58,8 +60,8 @@ impl Reticle {
         // weaponAI's masks as admission reads them: the definition's own ai
         // record, else its Target flags (the AI's registered record for the
         // weapon's class is not consulted here).
-        let lock = bfe_sim::world::admit::rows::units::lock_rule(def);
-        Self { far, angle: lock.on_angle, lock_range: lock.range, relation_mask: lock.relation_mask, category_mask: lock.category_mask }
+        let lock = bfe_sim::world::admit::rows::units::swbf1_lock_rule(def);
+        Self { far, angle: lock.on_angle, lock_range: lock.range, relation_mask: lock.relation_mask, category_mask: lock.category_mask, first_game: true }
     }
 
     pub fn new_for_family(family: bfe_family::GameFamily, def: &Value) -> Self {
@@ -83,7 +85,7 @@ impl Reticle {
             or(or(or(or(flight, range), cone), number(def.get("LockOnRange"))), 0.)
         };
         let lock = bfe_sim::world::admit::rows::units::lock_rule(def);
-        Self { far, angle: lock.on_angle, lock_range: lock.range, relation_mask: lock.relation_mask, category_mask: lock.category_mask }
+        Self { far, angle: lock.on_angle, lock_range: lock.range, relation_mask: lock.relation_mask, category_mask: lock.category_mask, first_game: false }
     }
 }
 
@@ -166,6 +168,9 @@ pub fn turret_sphere(model_box: Option<&Value>, matrix: &[f64; 16]) -> ([f64; 3]
     ([center.x, center.y, center.z], radius)
 }
 
+/// A craft's reach where its model's size is not known: a small fighter's.
+const CRAFT_RADIUS: f64 = 5.;
+
 /// A weapon's reticle and its kept lock, for one channel.
 #[derive(Clone, Copy)]
 pub struct Aimed {
@@ -182,6 +187,59 @@ pub struct Hovered {
     pub team: u8,
     pub health: f64,
     pub relation: f64,
+}
+
+/// The target a 2005 player on foot or in a ground seat has marked with his lock control, of any
+/// kind: a soldier, a vehicle, a turret or a craft of a Space battle (its
+/// key's id is `CRAFT_ID` and the craft's place in the battle). Local and online battles both fill
+/// it from the player's own record, from the tick the target is marked.
+#[derive(Clone, Copy, Debug)]
+pub struct Marked {
+    /// Who it is, its class, team, health and relation, as for a hovered unit.
+    pub target: Hovered,
+    /// Its middle, and how far it reaches from there.
+    pub point: [f64; 3],
+    pub radius: f64,
+    pub max_health: Option<f64>,
+}
+
+/// The record a mark in the player's own body names: a soldier by his unit
+/// slot, any other target by its id under the high bit.
+pub fn marked_key((id, life): (u16, u32)) -> (u32, u32) {
+    (u32::from(id & !bfe_sim::movement::soldier::swbf2::body::TARGET_ID), life)
+}
+
+/// The craft of a Space battle `key` names, as it is drawn now, and how far the
+/// frame is between its two poses.
+fn craft(receiver: &Receiver, key: (u32, u32)) -> Option<(&crate::local::space::Hull, f64)> {
+    let slot = key.0.checked_sub(bfe_sim::units::target_lock::CRAFT_ID)? as usize;
+    let (frame, alpha) = receiver.space.as_ref()?.sample(receiver.clock.shown)?;
+    // Its record has the low half of its life's number.
+    let hull = frame.hulls.iter().find(|hull| hull.id == slot && (hull.generation ^ key.1) & 0xffff == 0 && hull.health > 0.)?;
+    Some((hull, alpha))
+}
+
+pub(super) fn craft_point(receiver: &Receiver, key: (u32, u32)) -> Option<[f64; 3]> {
+    let (hull, alpha) = craft(receiver, key)?;
+    let (from, to) = (hull.previous.position, hull.current.position);
+    Some(std::array::from_fn(|i| from[i] + alpha * (to[i] - from[i])))
+}
+
+/// The marked craft `key` names, for the player's team; `classes` finds its
+/// class in the battle by its name's hash.
+pub(super) fn marked_craft(receiver: &Receiver, teams: &Teams, classes: &[(u32, usize)], key: (u32, u32)) -> Option<Marked> {
+    let (hull, _) = craft(receiver, key)?;
+    let radius = receiver.space_online.as_ref().and_then(|space| space.craft_radius(hull.class));
+    let target = Hovered {
+        key,
+        kind: k::VEHICLE,
+        source: classes.iter().find(|(hash, _)| *hash == hull.class).map_or(0, |class| class.1),
+        team: hull.team,
+        health: hull.health,
+        relation: super::hud_feed::relation_code(teams.relation(receiver.own.team, usize::from(hull.team))),
+    };
+    Some(Marked { target, point: craft_point(receiver, key)?, radius: radius.unwrap_or(CRAFT_RADIUS),
+        max_health: Some(hull.max_health).filter(|max| max.is_finite() && *max > 0.) })
 }
 
 /// Each channel's relation code for the reticle (1 friendly, 2 enemy,
@@ -206,6 +264,19 @@ struct Sight {
     key: (u32, u32),
 }
 
+impl Sight {
+    fn hovered(&self) -> Hovered {
+        Hovered {
+            key: self.key,
+            kind: self.kind,
+            source: self.source,
+            team: self.team,
+            health: self.health,
+            relation: super::hud_feed::relation_code(self.relation),
+        }
+    }
+}
+
 pub struct Targets {
     query: Box<Query>,
     classes: Vec<Class>,
@@ -225,9 +296,22 @@ impl Targets {
     pub(super) fn turrets(&self) -> &[(usize, [f64; 3], f64)] {
         &self.turrets
     }
-    pub fn point(&self, key: (u32, u32)) -> Option<[f64; 3]> {
+    /// The living unit `key` names, its middle and its radius.
+    pub fn unit(&self, key: (u32, u32)) -> Option<(Hovered, [f64; 3], f64)> {
         let index = self.sights.iter().position(|s| s.key == key && s.alive && s.health > 0.)?;
-        Some(R::take(&self.query.rows[index * R::WORDS..][..R::WORDS], &[]).point)
+        let row = R::take(&self.query.rows[index * R::WORDS..][..R::WORDS], &[]);
+        Some((self.sights[index].hovered(), row.point, row.radius))
+    }
+    pub fn point(&self, key: (u32, u32)) -> Option<[f64; 3]> {
+        Some(self.row(key)?.point)
+    }
+    /// The radius of the ball a target is to a weapon's cone.
+    pub fn radius(&self, key: (u32, u32)) -> Option<f64> {
+        Some(self.row(key)?.radius)
+    }
+    fn row(&self, key: (u32, u32)) -> Option<R> {
+        let index = self.sights.iter().position(|s| s.key == key && s.alive && s.health > 0.)?;
+        Some(R::take(&self.query.rows[index * R::WORDS..][..R::WORDS], &[]))
     }
 
     /// updateTargetHud for a living player. `ray`: where the search starts
@@ -254,19 +338,12 @@ impl Targets {
             let kept = self.sights.iter().position(|sight| {
                 sight.key.0 as f64 == aimed.lock.0 && sight.key.1 as f64 == aimed.lock.1 && sight.alive
             });
-            let Some(target) = kept.or_else(|| self.search(collision, world, ray, &aimed.reticle)) else { continue };
+            let Some(target) = kept.or_else(|| self.search(bodies, collision, world, ray, &aimed.reticle)) else { continue };
             let sight = self.sights[target];
             let code = super::hud_feed::relation_code(sight.relation);
             found.relations[channel] = code;
             if channel == 0 {
-                found.hover = Some(Hovered {
-                    key: sight.key,
-                    kind: sight.kind,
-                    source: sight.source,
-                    team: sight.team,
-                    health: sight.health,
-                    relation: code,
-                });
+                found.hover = Some(sight.hovered());
             }
         }
         found
@@ -394,7 +471,7 @@ impl Targets {
     // findReticleTarget for one weapon: the query proposes each candidate
     // that would beat the best so far, and reticleLos answers whether the
     // way to it is clear.
-    fn search(&mut self, collision: &mut CollisionOwner, world: u32, ray: ([f64; 3], [f64; 3]), reticle: &Reticle) -> Option<usize> {
+    fn search(&mut self, bodies: &Bodies, collision: &mut CollisionOwner, world: u32, ray: ([f64; 3], [f64; 3]), reticle: &Reticle) -> Option<usize> {
         F {
             origin: ray.0,
             direction: ray.1,
@@ -408,7 +485,9 @@ impl Targets {
             ..Default::default()
         }
         .put(&mut self.query.frame, &mut Vec::new());
+        self.query.first_game = reticle.first_game;
         self.query.begin();
+        let hulls = if reticle.first_game { bodies.kernels() } else { Vec::new() };
         let mut visible = false;
         loop {
             let candidate = self.query.resume(visible);
@@ -416,10 +495,27 @@ impl Targets {
                 break;
             }
             let point = F::take(&self.query.frame, &[]).point;
-            visible = clear(collision, world, ray.0, point, &self.sights[candidate as usize]);
+            visible = if reticle.first_game {
+                let row = R::take(&self.query.rows[candidate as usize * R::WORDS..][..R::WORDS], &[]);
+                clear_swbf1(&hulls, collision, world, ray.0, point, row.radius)
+            } else {
+                clear(collision, world, ray.0, point, &self.sights[candidate as usize])
+            };
         }
         usize::try_from(F::take(&self.query.frame, &[]).best).ok()
     }
+}
+
+// The 2004 game's sight line: only the ground, scenery and buildings hide a target, never a
+// hull, and the line ends the target's radius short of its middle.
+fn clear_swbf1(hulls: &[u32], collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3], radius: f64) -> bool {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if length - radius < 1e-6 {
+        return true;
+    }
+    let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
+    collision.ray_hit_ignoring(world, ray, length - radius, hulls, bfe_content::collision::mask::ORDNANCE).is_none()
 }
 
 // reticleLos: nothing between the eye and the point, or the
@@ -457,6 +553,10 @@ mod tests {
         assert_eq!(launcher.category_mask & 1, 0);
         assert_eq!(Reticle::new(&def(r#"{"ReticleRange":-5,"LockOnRange":150}"#)).far, 0.);
         assert_eq!(Reticle::new(&def("{}")).far, 0.);
+        // An ordinary 2004 weapon's own aim size opens the cone that colours its reticle.
+        let blaster = def(r#"{"ReticleRange":200,"AutoAimSize":"1.0"}"#);
+        assert!((Reticle::new(&blaster).angle - 4.125).abs() < 0.001);
+        assert_eq!(Reticle::new_for_family(bfe_family::GameFamily::Swbf2, &blaster).angle, 0.);
         // 2004 emitters without Velocity/LifeSpan keep LockOnRange even when ConeLength or Range is set.
         let arc_2004 = def(r#"{"ordnance":{"ConeLength":30},"LockOnRange":64}"#);
         assert_eq!(Reticle::new(&arc_2004).far, 64.);
@@ -486,6 +586,71 @@ mod tests {
         let (center, radius) = turret_sphere(Some(&def("[[0,0,0],[2,4,4]]")), &matrix);
         assert_eq!((center, radius), ([11., 2., 2.], 3.));
         assert_eq!(turret_sphere(None, &matrix), ([10., 1., 0.], 1.));
+    }
+
+    #[test]
+    fn a_mark_names_a_soldier_by_slot_and_anything_else_by_id() {
+        assert_eq!(marked_key((7, 3)), (7, 3));
+        assert_eq!(marked_key((0x8000 | 41, 2)), (41, 2));
+    }
+
+    // The wall stands at z = 0 and a hull at z = 5, seen from z = 10.
+    #[test]
+    fn a_2004_sight_line_passes_hulls_and_ends_at_the_targets_ball() {
+        use bfe_content::install::CollisionKernel;
+        let mut collision = Box::new(CollisionOwner::new());
+        let vertices = [-9., -9., 0., 9., -9., 0., 0., 9., 0.];
+        let indices = [0, 2, 1, 0, 1, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let geometry = super::super::collision::Geometry { class: 7, tree, bounds: [-9., -9., 0., 9., 9., 0.], leans: true };
+        let mut bodies = Bodies::new(&mut collision, world, &[geometry], 0);
+        let mut receiver = Box::new(Receiver::new(serde_json::json!({})));
+        receiver.corrections = 1;
+        let row = &mut receiver.own_fact;
+        row[r::KIND] = k::VEHICLE as f64;
+        (row[r::ID], row[r::GENERATION], row[r::CLASS_ID]) = (5., 9., 7.);
+        row[r::POSITION + 2] = 5.;
+        row[r::QUATERNION + 3] = 1.;
+        bodies.frame(&receiver, &mut collision, world);
+        let hulls = bodies.kernels();
+        let from = [0., 0., 10.];
+        assert!(!clear(&mut collision, world, from, [0., 0., 2.], &Sight { body: -1, ..Default::default() }), "the hull is in the way");
+        assert!(clear_swbf1(&hulls, &mut collision, world, from, [0., 0., 2.], 0.5));
+        assert!(!clear_swbf1(&hulls, &mut collision, world, from, [0., 0., -3.], 0.5), "the wall is in the way");
+        assert!(clear_swbf1(&hulls, &mut collision, world, from, [0., 0., -3.], 3.5), "its ball reaches this side");
+    }
+
+    #[test]
+    fn a_marked_craft_is_found_where_it_is_drawn_for_as_long_as_it_lives() {
+        use crate::local::space::{Counts, Frame, History, Hull, Pose};
+        use bfe_sim::units::target_lock::CRAFT_ID;
+        let at = |x: f64| Pose { position: [x, 5., 0.], ..Default::default() };
+        // Its record has the low half of its life's number.
+        let hull = Hull { id: 2, generation: 4, class: 77, team: 2, previous: at(10.), current: at(20.), health: 300., max_health: 400., ..Default::default() };
+        let size = Counts { fighters: 4, ..Default::default() };
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.team = 1;
+        let mut show = |health: f64| {
+            let mut frame = Frame::reserved(size);
+            frame.tick += 10;
+            frame.hulls.push(Hull { health, ..hull });
+            let mut history = History::new(size);
+            history.publish(&mut frame);
+            receiver.space = Some(history);
+            receiver.clock.shown = 9.5;
+            let key = marked_key((0x8000 | (CRAFT_ID + 2) as u16, 0x1_0004));
+            marked_craft(&receiver, &Teams::default(), &[(5, 1), (77, 3)], key)
+        };
+        let marked = show(300.).unwrap();
+        assert_eq!((marked.target.key, marked.target.kind, marked.target.source, marked.target.team), ((CRAFT_ID + 2, 0x1_0004), k::VEHICLE, 3, 2));
+        assert_eq!((marked.point, marked.radius), ([15., 5., 0.], CRAFT_RADIUS));
+        assert_eq!((marked.target.health, marked.max_health), (300., Some(400.)));
+        assert!(show(0.).is_none(), "a wreck");
+        let other = |key| marked_craft(&receiver, &Teams::default(), &[], key).is_none();
+        assert!(other((CRAFT_ID + 2, 5)) && other((CRAFT_ID + 1, 4)) && other((2, 4)));
     }
 
     // A unit's height for its name: the top of its own shapes, by class scale and posture; a

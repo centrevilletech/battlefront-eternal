@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -28,12 +28,12 @@ features will fill in without another protocol change.
 | Sit-out role | Server role, routing and per-peer table cache implemented; the client's join sits out every 2005 battle it does not play (no prepared 2005 game or not that map, or a closed test gate), keeps the loading screen up with the reason, and joins the next battle on its own; driven through a mixed rotation on one port against a real server in both gate states |
 | Combat checkpoint parts | Framing, routing by the match's plan and reassembly anchored to the accepted correction implemented; the combat state it carries is a draft |
 | A scripted battle's mission: match state, HUD timer, personal points, objectives, critical systems, notices and the teams' rosters | Implemented: written by the authority from its script host, checked and stored by every client, read into the same mission view Instant Action's screens read; an end-to-end test has two clients play an invented mission on a real server to its own end |
-| Space Assault records | Implemented: pilot and gunner controls (kind 16), starfighter chunks, seats and own correction body `0x91` (kind 17), world animation clocks (kind 19), live guided ordnance and bursts (kind 20), and Space turrets and proximity doors (kind 21), all revision 1, validated before acknowledgement and driven through the shared Space presentation and prediction path |
+| Space Assault records | Implemented: pilot and gunner controls (kind 16), starfighter chunks, seats and own correction body `0x91` (kind 17; a gun chair's ends with the target its operator holds, when there is one), world animation clocks (kind 19), live guided ordnance and bursts (kind 20), and Space turrets and proximity doors (kind 21), all revision 1, validated before acknowledgement and driven through the shared Space presentation and prediction path |
 
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-55`. This applies to
+`bfe-sim-56`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -173,6 +173,7 @@ shared framing changes.
 | Mission roster | 28 | server | revision 1 | yes | record beside the entity registry |
 | Hero combo record | 38 | server | revision 1 | no | personal field `0x0226` in the hero's own datagram |
 | Soldier buffs | 39 | server | revision 1 | no | world field `0x0227` |
+| Missile warning | 40 | server | revision 1 | no | personal field `0x0228` |
 
 Soldier buffs cover up to four pages of 128 unit slots each. The field id
 is the zero-based page number. After the revision, each active life takes
@@ -423,10 +424,11 @@ The 2004 tables are unchanged: `INPUT_CODES` (104 physical codes) and
 | `roll` | durable action edge, action 21, on the press | 2005 |
 | roll button held | held code 49 (`Numpad1`) while on foot, also for a tap between two commands | 2005 |
 | `blockPress`, `blockRelease` | durable action edges, actions 22 and 23 | 2005 |
-| power lock press on foot | durable action edge, action 20 (`targetLock`) | 2005 |
+| target lock press on foot | durable action edge, action 20 (`targetLock`) | 2005 |
 | sprint | held code 64 (`ShiftLeft`) while on foot | 2005 |
 | crouch, reload held | held codes 2 and 17 (`KeyC`, `KeyR`) while on foot | 2005 |
 | hold-to-block setting on | held code 1 (`KeyB`) while on foot | 2005 |
+| target lock control down | held code 16 (`KeyQ`), on foot and in every seat | 2005 |
 
 `SWBF2_INPUT_CODES` is the same 104 codes and `SWBF2_INPUT_ACTIONS` the 21
 actions plus these three. A 2005 sender translates the bound controls and the
@@ -446,9 +448,10 @@ command was lost, that edge can recover it once the last held sample is more
 than 45 command ticks old. Inside that window the server suppresses the edge
 as a possible duplicate. Repeating an old held set in the absence of a fresh
 command cannot start a roll. A connection that never sends the held code
-rolls on its press edges. A `targetLock` press on foot is a hero's
-power lock: it takes a lock on the enemy nearest his aim, or lets a held one
-go, as the same key does in a local battle; in a seat it stays the vehicle's.
+rolls on its press edges. A `targetLock` press on foot marks the next enemy
+along the soldier's aim, and the same control held (code `KeyQ`) lets it go,
+as in a local battle. In a seat of a ground battle the held code alone does
+both, for a driver, a gunner and a pilot: its rising level is the press.
 A 2004 battle's `targetLock` is a pilot's alone. Block is held from its press edge to its
 release edge, on foot only, so a short press can never be lost to a replaced
 held bitmap and a tap and a hold are told apart identically on both sides.
@@ -458,9 +461,7 @@ starts and ends it, as in a local battle. Hero attacks and Force powers use
 primary and secondary fire, whose combo presses come from the reliable trigger
 edges, so a tap between two commands counts. A combo's held jump is the held
 `Space` code on foot, its sprint, crouch and reload the codes above, with
-crouch, reload and jump presses also from their durable action edges. Lock-on
-on foot stays in the client; if lock-on ever steers the authority it becomes
-a durable edge naming its target's life, in a later input revision.
+crouch, reload and jump presses also from their durable action edges.
 
 Until the 2005 game is released, a change to what its input means is made in
 revision 1 in place: no released build reads it.
@@ -501,11 +502,17 @@ little-endian values:
   elapsed and air time (zero or more), angle, spin rate, heading offset and
   cycle phase.
 
-While the soldier holds a power lock on a living target, a lock tail
-follows the suffix: the target's unit slot (`u16`) and life (`u32`), 6
-bytes. Its length is the only sign of it: the suffix's own length follows
-from its `moves` byte, and a reader takes the 6 bytes after it as the lock
-or refuses any other remainder.
+While the soldier has a living target marked, a lock tail follows the
+suffix: the target (`u16`) and its life (`u32`), 6 bytes. The target is a
+soldier's unit slot, or, with the high bit set, the target id of a vehicle,
+turret or building, or `0x4000` plus the place of a Space battle's craft. A
+reader that knows only soldiers finds none there. Its length is the only sign
+of it: the suffix's own length follows from its `moves` byte, and a reader
+takes the 6 bytes after it as the lock or refuses any other remainder.
+
+A driver or pilot of a ground battle has a hull's body instead, so the same 6
+bytes follow the weapons of his mounted control, again only while a target is
+marked. A gunner or passenger has a soldier's body, with its lock tail.
 
 The suffix is 21 bytes idle and at most 96. It is the whole per-life state
 the soldier step carries between ticks, so a client restores the bits the
@@ -515,6 +522,11 @@ number finite, the ranges above, and only the bytes the flags name; what it
 accepts the writer writes back byte for byte. A whole-correction delta (mode
 1) applies only between payloads of equal length; any length change sends
 the absolute form.
+
+**Droideka body** (own-body schema 10, shared with Battlefront). In a 2005
+battle bit 6 of its flags says that the same 6-byte target follows the body,
+after the shield and the last barrel, while its player has a target marked. A
+2004 server never sets the bit.
 
 **Display field `0x0203`** (kind 3, optional) shows a 2005 soldier to every
 client, keyed by the soldier's id and life. The writer emits revision 2.
@@ -849,6 +861,16 @@ them, and replays the commands the server has not yet taken after the tick,
 as the server will take them. A client without kind 38 skips it; a server
 without it names none and sends none, and its clients reconcile against the
 shared display (kind 5) as before.
+
+**Missile warning, `0x0228`** (kind 40, revision 1, optional): how far away
+the nearest missile is that guides on the craft a player flies, or on the
+craft, vehicle, turret or ship's gun he is the gunner of, in metres. A round
+that cannot turn warns nobody. It is a personal field of his own datagram (`BNO1`)
+only, with ID 0 and the correction's tick as its generation: the revision,
+then the distance as `f32`, 6 bytes. The field is there only while such a
+missile flies, so its removal ends the warning. The driver of a ground
+vehicle and a rider without a gun have none, as in the 2005 game. A client
+without kind 40 skips it and shows no warning.
 
 **Roster points, `0x0207`** (kind 7): reserved; no build writes it yet.
 

@@ -44,6 +44,20 @@ impl OrdnanceOwnerState {
     }
 }
 
+#[cfg(test)]
+impl OrdnanceOwnerState {
+    /// Tests' rounds: each its base and its TurnRate.
+    pub(crate) fn with_rounds(rounds: &[(&str, f64)]) -> Self {
+        let ordnance = rounds.iter().map(|&(base, turn)| super::defs::OrdnanceDef::read(|field| match field {
+            "base" => Field::Str(base.into()),
+            "TurnRate" => Field::Num(turn),
+            _ => Field::Undefined,
+        })).collect();
+        let defs = Defs { ordnance, explosion: vec![], item: vec![], pools: vec![], swbf2_tuning: vec![], turrets: vec![] };
+        Self { defs: Some(defs), ..Self::new() }
+    }
+}
+
 /// Whether `def` is a 2005 portable auto turret item definition.
 pub(crate) fn is_turret_item_in(owner: &OrdnanceOwnerState, def: DefId) -> bool {
     owner.defs.as_ref().is_some_and(|d| d.turret(def).is_some())
@@ -100,6 +114,12 @@ pub(crate) fn ordnance_count_in(owner: &OrdnanceOwnerState) -> usize {
 pub(crate) fn ordnance_damage_velocity_in(owner: &OrdnanceOwnerState, id: DefId) -> Option<(f64, f64)> {
     let def = owner.defs.as_ref()?.ordnance.get(id.0 as usize)?;
     Some((def.damage.or(0.0), def.velocity.or(0.0)))
+}
+
+/// Whether a round of this class is a missile that turns toward its target.
+pub(crate) fn steers_in(owner: &OrdnanceOwnerState, id: DefId) -> bool {
+    owner.defs.as_ref().and_then(|d| d.ordnance.get(id.0 as usize))
+        .is_some_and(|d| d.base.is("missile") && d.turn_rate.or_nullish(1.0) > 0.0)
 }
 
 /// Admitted explosion definitions `(damage, radius_inner, radius_outer)` in id order.

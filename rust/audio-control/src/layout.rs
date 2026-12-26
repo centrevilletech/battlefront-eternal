@@ -189,7 +189,9 @@ pub mod weapon {
     pub const STRIKE: usize = 16;
     pub const ZOOM_FIRST_PERSON: usize = 17;
     pub const ORDINAL: usize = 18;
-    pub const STRIDE: usize = 19;
+    /// How long a launcher takes to lock its target (0 for a weapon that never locks).
+    pub const LOCK_TIME: usize = 19;
+    pub const STRIDE: usize = 20;
 }
 pub mod post {
     pub const ID: usize = 0;

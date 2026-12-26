@@ -69,9 +69,11 @@ pub struct Swbf2Intent {
     /// His setting: block lasts as long as its control is held, instead of a
     /// press starting and ending it.
     pub hold_to_block: bool,
-    /// The power lock key pressed on this tick: it takes a lock on the enemy
-    /// nearest his aim, or lets a held one go.
+    /// The target lock key pressed on this tick: it marks the next enemy
+    /// along his aim.
     pub lock_pressed: bool,
+    /// The target lock key down: held, it lets the marked enemy go.
+    pub lock_held: bool,
 }
 
 impl Swbf2Intent {
@@ -82,6 +84,7 @@ impl Swbf2Intent {
         controls.block |= self.block;
         controls.hold_to_block |= self.hold_to_block;
         controls.melee_held |= self.melee_held;
+        controls.lock_held |= self.lock_held;
         controls.roll |= std::mem::take(&mut self.roll);
         controls.block_pressed |= std::mem::take(&mut self.block_pressed);
         controls.lock_pressed |= std::mem::take(&mut self.lock_pressed);
@@ -149,13 +152,15 @@ pub struct Swbf2Names {
     /// The held code that carries the roll button's level (the game's second roll key).
     pub roll_held: StrId,
     pub target_lock: StrId,
+    /// The held code that carries the target lock key's level.
+    pub lock_held: StrId,
 }
 impl Swbf2Names {
     pub fn new(strings: &mut Strings) -> Self {
         let mut s = |text: &str| strings.intern_str(text);
         Self { sprint: s("ShiftLeft"), crouch: s("KeyC"), reload: s("KeyR"), hold_to_block: s("KeyB"),
             block_press: s("blockPress"), block_release: s("blockRelease"), roll: s("roll"), roll_held: s("Numpad1"),
-            target_lock: s("targetLock") }
+            target_lock: s("targetLock"), lock_held: s("KeyQ") }
     }
 }
 

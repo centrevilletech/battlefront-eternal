@@ -318,6 +318,8 @@ pub(super) fn observed<R>(
     stats_due: bool,
     chat: &[ChatMessage],
     mut eyes: Option<(&mut crate::graphics::eye_hud::Frame, f32)>,
+    fraction: f32,
+    covered: impl FnOnce([f64; 3], f64) -> bool,
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
@@ -631,47 +633,45 @@ pub(super) fn observed<R>(
         .then(|| hud.ground_seat(receiver))
         .flatten();
     let in_hull = ground.is_some();
-    let target = (phase == Phase::Playing && body.is_some() && recon.is_none())
-        .then_some(observed.locked)
-        .flatten()
-        .map(|l| {
-            let label = l
-                .participant
-                .map(name)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    l.class
-                        .and_then(|id| names.classes.get(&id))
-                        .map(String::as_str)
-                })
-                .unwrap_or("");
-            let current = camera.and_then(|c| super::flight::bracket(c, l.now.center, l.now.radius));
-            let previous =
-                camera.and_then(|c| super::flight::bracket(c, l.before.center, l.before.radius));
-            let range = camera.map_or(0., |c| super::flight::range(c, l.now.center));
+    // What the player has marked, wherever it is, or what a launcher on a ground vehicle's seat
+    // is taking its lock on; and how far that lock is taken.
+    let unit_label = |kind: u32, source: usize| {
+        if kind == k::TURRET {
+            names.buildings.get(source).map(String::as_str)
+        } else {
+            u16::try_from(source).ok().and_then(|id| names.class(id))
+        }.unwrap_or("")
+    };
+    let locking = hud.lock_target.filter(|_| phase == Phase::Playing);
+    let locked = hud.marked.filter(|_| phase == Phase::Playing && (body.is_some() || in_hull) && recon.is_none())
+        .map(|m| {
+            let h = m.target;
             Target {
-                subject: Subject {
-                    id: l.life.slot,
-                    generation: l.life.generation,
-                },
-                team: l.team,
-                name: Caption::Literal(label),
-                health: Some(gauge(l.before.health, l.now.health, l.max_health)),
-                lock: Lock::Locked,
-                progress: Gauge::default(),
-                bracket: current.map(|c| {
-                    std::array::from_fn(|i| Sample {
-                        previous: previous.unwrap_or(c)[i],
-                        current: c[i],
-                    })
-                }),
-                range,
-                shielded: false,
-                fading: None,
+                subject: Subject { id: h.key.0, generation: h.key.1 },
+                team: h.team,
+                name: Caption::Literal(unit_label(h.kind, h.source)),
+                person: matches!(h.kind, k::SOLDIER | k::DROIDEKA),
+                health: m.max_health.map(|max| gauge(h.health as f32, h.health as f32, max as f32)),
+                ..held_target(camera, m.point, m.radius)
             }
         })
         .or_else(|| {
-            // On foot, or in a ground hull's seat (the 2005 game names what its reticle is on).
+            locking.map(|l| Target {
+                subject: Subject { id: l.key.0, generation: l.key.1 },
+                ..held_target(camera, l.point, LOCK_RADIUS)
+            })
+        })
+        .map(|t| match locking.filter(|l| l.key == (t.subject.id, t.subject.generation)) {
+            Some(l) => Target {
+                lock: if l.progress >= 1. { Lock::Locked } else { Lock::Acquiring },
+                progress: gauge(l.progress as f32, l.progress as f32, 1.),
+                ..t
+            },
+            None => t,
+        });
+    // On foot, or in a ground hull's seat, the 2005 game names what its reticle is on.
+    let target = Some(())
+        .and_then(|()| {
             if phase != Phase::Playing || (body.is_none() && !in_hull) {
                 return None;
             }
@@ -679,11 +679,7 @@ pub(super) fn observed<R>(
             if h.relation == 4. {
                 return None;
             }
-            let label = if h.kind == bfe_presentation::network_layout::net_kind::TURRET {
-                names.buildings.get(h.source).map(String::as_str)
-            } else {
-                u16::try_from(h.source).ok().and_then(|id| names.class(id))
-            }.unwrap_or("");
+            let label = unit_label(h.kind, h.source);
             let health = hud.target_max_health(receiver, h)
                 .map(|max| gauge(h.health as f32, h.health as f32, max as f32));
             Some(Target {
@@ -695,11 +691,7 @@ pub(super) fn observed<R>(
                 name: Caption::Literal(label),
                 health,
                 lock: Lock::None,
-                progress: Gauge::default(),
-                bracket: None,
-                range: 0.,
-                shielded: false,
-                fading: None,
+                ..Target::default()
             })
         })
         .or_else(|| {
@@ -715,36 +707,10 @@ pub(super) fn observed<R>(
                 name: Caption::Literal(label),
                 health: Some(gauge(shown.value, shown.value, shown.maximum)),
                 lock: Lock::None,
-                progress: Gauge::default(),
-                bracket: None,
-                range: 0.,
                 shielded: shown.shielded,
-                fading: None,
+                ..Target::default()
             })
         });
-    // A rocket launcher's lock, on foot or in a ground vehicle's seat, wears the game's corners too.
-    let mut target = target;
-    if let Some((lock, camera)) = hud.lock_target.filter(|_| phase == Phase::Playing).zip(camera) {
-        let subject = Subject { id: lock.key.0, generation: lock.key.1 };
-        let shown = target.get_or_insert(Target {
-            subject,
-            team: 0,
-            name: Caption::Literal(""),
-            health: None,
-            lock: Lock::None,
-            progress: Gauge::default(),
-            bracket: None,
-            range: 0.,
-            shielded: false,
-            fading: None,
-        });
-        if shown.lock == Lock::None && (shown.subject.id, shown.subject.generation) == lock.key {
-            shown.lock = if lock.progress >= 1. { Lock::Locked } else { Lock::Acquiring };
-            shown.progress = gauge(lock.progress as f32, lock.progress as f32, 1.);
-            shown.bracket = super::flight::bracket(camera, lock.point, LOCK_RADIUS).map(|b| b.map(Sample::steady));
-            shown.range = super::flight::range(camera, lock.point);
-        }
-    }
     let aim = Aim {
         position: Some([hud.reticle_at[0] as f32, hud.reticle_at[1] as f32]),
         visible: hud.reticle_visible,
@@ -891,6 +857,9 @@ pub(super) fn observed<R>(
         vehicle,
         aim,
         target,
+        locked,
+        homing: [None; 2],
+        missile: receiver.missile_warning(),
         contacts: &contacts,
         systems: &systems,
         objectives: &objectives,
@@ -909,21 +878,54 @@ pub(super) fn observed<R>(
     };
     let mounted = cockpit.filter(|_| phase == Phase::Playing);
     let mut shown = mounted.map_or(view, |c| c.view(view));
-    if let (Some((frame, fraction)), Some(target)) = (eyes, shown.target.as_mut()) {
+    if let Some(target) = shown.locked.as_mut() {
         let bounds = mounted.and_then(|c| c.bounds.map(|b| (b, c.fraction))).or_else(|| {
             let l = observed.locked.filter(|l| {
-                target.lock == Lock::Locked && (l.life.slot, l.life.generation) == (target.subject.id, target.subject.generation)
+                (l.life.slot, l.life.generation) == (target.subject.id, target.subject.generation)
             })?;
             Some(([(l.before.center, l.before.radius), (l.now.center, l.now.radius)], fraction))
         }).or_else(|| {
-            let l = hud.lock_target.filter(|l| target.lock != Lock::None && l.key == (target.subject.id, target.subject.generation))?;
+            let m = hud.marked.filter(|m| m.target.key == (target.subject.id, target.subject.generation))?;
+            Some(([(m.point, m.radius); 2], fraction))
+        }).or_else(|| {
+            let l = hud.lock_target.filter(|l| l.key == (target.subject.id, target.subject.generation))?;
             Some(([(l.point, LOCK_RADIUS); 2], fraction))
         });
         if let Some((bounds, f)) = bounds {
-            target.bracket = frame.target(bounds, f).map(|r| r.map(Sample::steady));
+            if let Some((frame, _)) = eyes {
+                target.bracket = frame.target(bounds, f).map(|r| r.map(Sample::steady));
+            } else if let Some(camera) = camera {
+                let [(from, _), (to, radius)] = bounds;
+                let f = f64::from(f.clamp(0., 1.));
+                let at = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * f);
+                target.bearing = super::flight::bearing(camera, at, covered(at, radius));
+            }
+        }
+        // The lock panel's distance and up or down arrow, and the launcher's homing mark: the
+        // window's own, from the camera behind the player's craft, gun or soldier.
+        if camera.is_some() {
+            target.distance = Some(target.range);
+            if let Some(b) = target.bearing {
+                target.above = (b.rise.abs() > 0.2).then_some(b.rise > 0.);
+                if target.progress.maximum > 0. && b.facing > 0. {
+                    let progress = target.progress.fill(fraction);
+                    let channel = mounted.map_or_else(|| hud.lock_target.map(|l| l.channel), |c| c.launcher.map(usize::from)).unwrap_or(0).min(1);
+                    shown.homing[channel] = Some(Homing { at: b.at.map(|v| (v + 1.) / 2.), progress });
+                }
+            }
         }
     }
     consume(&shown)
+}
+
+/// A target the player holds, bounded by `radius` about `point`.
+fn held_target<'a>(camera: Option<&crate::scene::View>, point: [f64; 3], radius: f64) -> Target<'a> {
+    Target {
+        lock: Lock::Acquiring,
+        bracket: camera.and_then(|c| super::flight::bracket(c, point, radius)).map(|b| b.map(Sample::steady)),
+        range: camera.map_or(0., |c| super::flight::range(c, point)),
+        ..Target::default()
+    }
 }
 
 /// Both charts follow the chase camera's pivot. The soldier's observation stays

@@ -184,18 +184,43 @@ pub fn lock_rule(def: &Value) -> F3LockRule {
     // LockOffAngle zero falls back to the on angle. Explicit negative angles
     // and infinities remain truthy Numbers, matching the original || test.
     let on_angle = number_truthy(def,"LockOnAngle",0.0);
-    F3LockRule { range: number_truthy(def,"LockOnRange",0.0), on_angle,
-        off_angle: number_truthy(def,"LockOffAngle",on_angle), relation_mask, category_mask }
+    let [take, keep] = crate::units::target_lock::MARK_RANGE;
+    let range = number_truthy(def,"LockOnRange",0.0);
+    F3LockRule { range, search_range: range, on_angle,
+        off_angle: number_truthy(def,"LockOffAngle",on_angle), relation_mask, category_mask,
+        mark_range: number_or(def,"TargetLockMaxDistance",take), mark_keep_range: number_or(def,"TargetLockMaxDistanceLose",keep) }
+}
+
+/// A 2004 weapon's lock cone in degrees, from its properties in their order: `AutoAimSize`
+/// (0.072 radians a unit) sets the same angle as `LockOnAngle`, so the later one holds.
+pub fn swbf1_lock_cone<'a>(properties: impl Iterator<Item = (&'a str, f64)>) -> f64 {
+    properties.fold(0.0, |cone, (key, value)| match key {
+        "LockOnAngle" => value,
+        "AutoAimSize" => value * 0.072 * 180.0 / std::f64::consts::PI,
+        _ => cone,
+    })
+}
+
+/// `lock_rule` as the 2004 game has it: `AutoAimSize` sets the cone too, and a weapon without
+/// `LockOffAngle` has no release cone (0), so its finished lock competes like a new one. Its
+/// search goes out to the longer of the weapon's range and its lock range.
+pub fn swbf1_lock_rule(def: &Value) -> F3LockRule {
+    let number = |value: &Value| Some(bfe_content::js::to_number(Some(value))).filter(|n| !n.is_nan()).unwrap_or(0.0);
+    let cone = def.as_object().map_or(0.0, |o| swbf1_lock_cone(o.entries().map(|(key, value)| (key, number(value)))));
+    let flight = def.get("ordnance").map_or(0.0, |o| number_truthy(o, "Velocity", 0.0) * number_truthy(o, "LifeSpan", 0.0));
+    let rule = lock_rule(def);
+    F3LockRule { on_angle: cone, off_angle: number_truthy(def, "LockOffAngle", 0.0),
+        search_range: v8math::max(number_truthy(def, "ReticleRange", flight), rule.range), ..rule }
 }
 
 /// F3.prepareWeapons carries level-specific ordnance and item ids, but every
 /// charge level retains the base weapon's channel and animation bank.
 pub fn weapon_service(base: &Value, level: &Value, ordnance: Option<DefId>, item: Option<DefId>,
-    mut intern: impl FnMut(&str) -> StrId, has_lightning: bool) -> F3WeaponService {
+    mut intern: impl FnMut(&str) -> StrId, has_lightning: bool, first_game: bool) -> F3WeaponService {
     let bank = text_truthy(base,"AnimationBank","rifle");
     let lightning = level.get("ordnance").map(|o| text_truthy(o,"LightningEffect","")).unwrap_or("");
     F3WeaponService { ordnance, item, channel: bfe_content::js::to_number(base.get("channel")),
-        lock: lock_rule(level), bank: intern(bank), lightning: intern(lightning),
+        lock: if first_game { swbf1_lock_rule(level) } else { lock_rule(level) }, bank: intern(bank), lightning: intern(lightning),
         has_lightning: !lightning.is_empty() && has_lightning }
 }
 
@@ -442,7 +467,7 @@ impl Weapons {
             let item = level.get("item").filter(|v|!matches!(v,Value::Null)).map(|v|definitions.item(v)).transpose()?;
             let lightning = level.get("ordnance").map(|v|text_truthy(v,"LightningEffect","")).unwrap_or("");
             let has_lightning = !lightning.is_empty() && definitions.has_lightning(lightning);
-            services.push(weapon_service(base,&level,ordnance,item,|s|definitions.intern(s),has_lightning));
+            services.push(weapon_service(base,&level,ordnance,item,|s|definitions.intern(s),has_lightning,!swbf2));
         }
         let weapon = definitions.weapon(base)?;
         let service=Entry::WeaponServices {weapon,levels:services}.encode()?;

@@ -4142,12 +4142,13 @@ impl BattleController {
                     trace_input(&cmd, &flight, &look, self.input.context(), receiver);
                     // A Space battle's pilot controls ride beside the command to the Space seat driver.
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
-                        .then(|| crate::local::space::controls(&cmd, &look, &flight, extra.use_held));
+                        .then(|| crate::local::space::controls(&cmd, &look, &flight,
+                            crate::local::space::SeatHeld { eject: extra.use_held, lock: extra.target_lock_held }));
                     let infantry_controls = (receiver.control_family == GameFamily::Swbf2).then_some(bfe_sim::units::infantry::Controls {
                         sprint: extra.sprint, roll: extra.roll || extra.roll_held, block: extra.block, block_pressed: extra.block_pressed,
                         melee_held: extra.melee_held, melee_pressed: extra.melee_pressed,
                         offhand_pressed: extra.offhand_pressed,
-                        lock_pressed: extra.target_lock,
+                        lock_pressed: extra.target_lock, lock_held: extra.target_lock_held,
                         hold_to_block: settings.player.swbf2_hold_to_block.unwrap_or(false),
                     });
                     sender.local_next_tick(world.latest_tick() + 1.);
@@ -4512,7 +4513,8 @@ impl BattleController {
             let held = replicas.animated.held(receiver.own.id as u32, receiver.own.generation as u32).is_some();
             (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,held,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
-                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0,eyes.as_mut())
+                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0,eyes.as_mut(),
+                |target, radius| replicas.cameras.covered(&view, target, radius))
         } else {false};
         if mission_drawn {
             // The 2005 mission HUD builds its own batch, bypassing HudModel::build.

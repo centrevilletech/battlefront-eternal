@@ -10,6 +10,7 @@ pub(crate) struct Read<'a> {
     pub fleet:&'a crate::vehicles::module::Fleet,
     pub battle:&'a crate::battle::owner::BattleOwner,
     pub combat:&'a crate::combat::module::CombatOwner,
+    pub ordnance:&'a crate::ordnance::module::OrdnanceOwnerState,
     pub collision:&'a mut crate::collision::CollisionOwner,
     pub movement:&'a mut crate::movement::MovementOwner,
     pub space: Option<&'a crate::space::SpaceBattlefield>,
@@ -97,7 +98,7 @@ impl Default for Eligibility { fn default() -> Self { Self { valid: false, posts
 // EntityWorldCapture owns immutable protocol maps alongside reusable rows.
 // Foreign facts have fixed capacities independent of the current roster.
 // Only cold admission can replace definition maps or grow weapon defaults.
-pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, own_turret_ask: Option<(f64, [f64; 2])>, own_hero_combo: Option<super::publisher::HeroCombo>, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
+pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, own_turret_ask: Option<(f64, [f64; 2])>, own_hero_combo: Option<super::publisher::HeroCombo>, own_missile: Option<f32>, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
     /// What a scripted network battle's mission says at the publication being
     /// captured; none in every other battle.
     pub(crate) mission: Option<Box<super::mission::Bank>>,
@@ -332,7 +333,7 @@ impl Source {
     // Its unit may differ from the previous publication after spawn or death.
     // Reset mount/recon scratch before choosing this client's current mode.
     fn own(&mut self, w: &Read<'_>, id: u32, epoch: f64) -> super::codec::Result<(f64, f64)> {
-        self.own_hero_combo = None;
+        self.own_hero_combo = None; self.own_missile = None;
         match w.movement.family() {
             bfe_family::GameFamily::Swbf1 => self.released_own(w, id, epoch),
             bfe_family::GameFamily::Swbf2 => self.swbf2_own(w, id, epoch),
@@ -413,11 +414,25 @@ impl Source {
         Ok((reference.slot as f64, unit.generation))
     }
     fn swbf2_own(&mut self, w: &Read<'_>, id: u32, epoch: f64) -> super::codec::Result<(f64, f64)> {
-        /// The living soldier a hero's power is locked on: his unit slot and life.
-        fn power_lock(w: &Read<'_>, reference: crate::store::Ref<Unit>, unit: &Unit) -> Option<(u16, u32)> {
-            let target = w.combat.powers.as_deref()?.lock(crate::combat::powers::LifeKey::of(reference, unit))?;
-            target.unit(&w.sim.store).filter(|u| u.alive && !u.dead && !u.combat.dead && !u.removed)?;
-            Some((u16::try_from(target.slot).ok()?, target.life as u32))
+        use crate::movement::soldier::swbf2::body::TARGET_ID;
+        /// The living target the player has marked: a soldier's unit slot, or any other target's
+        /// id with the high bit set, and its life.
+        fn marked(w: &Read<'_>, reference: crate::store::Ref<Unit>, unit: &Unit) -> Option<(u16, u32)> {
+            let (target, life) = w.units.target_locks.get(reference.slot as usize)?.target_of(unit.generation)?;
+            use crate::units::target_lock::Target;
+            let Target::Member(crate::gen::Member::Unit(r)) = target else {
+                let living = match target {
+                    Target::Craft(craft) => w.space?.fighters.get(craft).filter(|f| f.alive).map(|f| f64::from(f.generation)),
+                    Target::Member(crate::gen::Member::VehicleTarget(_)) => crate::units::f3_hulls::living_in(w.units, &w.sim.store, target.id()),
+                    Target::Member(_) => crate::units::f3_props::living_in(w.units, w.battle, target.id()),
+                };
+                // It may have died after the tick's marks were stepped.
+                living.filter(|now| *now == life)?;
+                let id = u16::try_from(target.id()).ok().filter(|id| *id < TARGET_ID)?;
+                return Some((id | TARGET_ID, life as u32));
+            };
+            w.sim.store.unit.get(r).filter(|u| u.generation == life && u.alive && !u.dead && !u.combat.dead && !u.removed)?;
+            Some((u16::try_from(r.slot).ok()?, life as u32))
         }
         // His presses still waiting on each trigger: his prediction restores them with his weapons.
         fn waiting(w: &Read<'_>, reference: crate::store::Ref<Unit>, unit: &Unit) -> [bool; 2] {
@@ -456,11 +471,20 @@ impl Source {
                 }
                 crate::vehicles::module::f2::firing::wire_weapons_in(w.fleet,hull, v.target_generation, lease.index as usize,
                     |weapons| self.own.mount(mode, v.target_id, v.target_generation, lease.index, &aim[..count], flags, weapons, defs))?;
+                // A flyer's pilot and the gunner of any vehicle are warned of a missile after it;
+                // a ground vehicle's driver and a rider without a gun are not.
+                let gunner = self.own.mounted.value.get(11 + 8 * count).is_some_and(|weapons| *weapons > 0);
+                if if mode == 4 { v.flying } else { gunner } { self.own_missile = super::missile_warning::on_vehicle(store, w.ordnance, hull); }
                 if mode == 4 { vehicle = Some((hull, v)); }
             } else if let Some(turret) = lease.turret {
                 self.own_turret_ask = crate::vehicles::module::f2::live_seats::wire_own_turret_in(w.fleet,w.units,w.battle,store, turret, &mut self.own, defs)?;
+                self.own_missile = crate::units::f3_props::turret_target_in(w.units, w.battle, store, turret)
+                    .and_then(|(id, life, at)| super::missile_warning::nearest(at, super::missile_warning::after(store, w.ordnance, id, life)));
             } else { return Err("mounted control lease prerequisite missing"); }
         }
+        // A driver's body is his hull's; every other seat's is a soldier's, whose lock tail has the mark.
+        if vehicle.is_some() { self.own.mounted_mark(marked(w, reference, unit))?; }
+        if let Some(space) = w.space { self.own_missile = self.own_missile.or(space.missile_warning(peer.mailbox, store, w.ordnance)); }
         if !foreign.view.profile_found { return Err("binding profile mismatch"); }
         let (schema, mount) = if let Some((reference, v)) = vehicle {
             let seat = v.seats.first().ok_or("pilot lease prerequisite missing")?;
@@ -485,16 +509,16 @@ impl Source {
             } else if matches!(unit.soldier, UnitBody::Soldier(_)) {
                 let (_, state) = w.movement.swbf2.state(reference.slot, unit.generation, unit.class_name)
                     .ok_or("Battlefront II class tuning prerequisite missing")?;
-                (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), power_lock(w, reference, unit))?, (0., 0.))
+                (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), marked(w, reference, unit))?, (0., 0.))
             } else {
-                (self.own.foot(&unit.soldier)?, (0., 0.))
+                (self.own.walker_swbf2(&unit.soldier, marked(w, reference, unit))?, (0., 0.))
             }
         } else if matches!(unit.soldier, UnitBody::Soldier(_)) {
             // A 2005 soldier's life state: his stepped one, or a new life's.
             let (_, state) = w.movement.swbf2.state(reference.slot, unit.generation, unit.class_name)
                 .ok_or("Battlefront II class tuning prerequisite missing")?;
-            (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), power_lock(w, reference, unit))?, (0., 0.))
-        } else { (self.own.foot(&unit.soldier)?, (0., 0.)) };
+            (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), marked(w, reference, unit))?, (0., 0.))
+        } else { (self.own.walker_swbf2(&unit.soldier, marked(w, reference, unit))?, (0., 0.)) };
         let remote = crate::units::f3::recon_ref(w.units).ok_or("canonical entity services unavailable")?.wire_own(store, &F3UnitKey::of(reference, unit), &mut self.own, foreign.recon_aspect)?;
         if remote.is_some() && !self.own.mounted.value.is_empty() { return Err("conflicting own control modes"); }
         let remote = remote.map(|(id, generation, class)| self.capture.remote_id(class).map(|definition| (id as f64, generation as f64, definition))
@@ -542,7 +566,7 @@ pub(crate) fn wire_store_source_create_in(w: &mut crate::world::owner::World) ->
     // Intern those names cold, including the empty message and trick names.
     // No first-seen flight status may allocate during publication.
     let flight_names = ["", "barrel", "loop", "immelmann", "Locking", "Locked", "Takeoff path blocked", "Landing path blocked", "Too fast", "No landing zone", "Press SPACE to land", "Flight ceiling", "Leaving battlefield", ""].map(|n| w.sim.strings.intern_str(n));
-    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, own_turret_ask: None, own_hero_combo: None, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
+    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, own_turret_ask: None, own_hero_combo: None, own_missile: None, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
         names: [setup.unbuilt, setup.built, setup.destroyed, w.sim.strings.intern_str("waiting"), w.sim.strings.intern_str("active")], mission: None, space: None }).unwrap_or(0)
 
 }
@@ -586,7 +610,7 @@ pub(crate) fn wire_store_source_probe_in(w: &mut crate::world::owner::World, sou
 if owner.sources.get(source as usize).is_none() {return None;}
 if owner.shots.get(shots as usize).is_none() {return None;}
 
-    let result = (owner.sources.get_mut(source as usize).unwrap()).capture(&Read {sim:&w.sim,input:&w.input,units:&w.units,fleet:&w.fleet,battle:&w.battle,combat:&w.combat,collision:&mut w.collision,movement:&mut w.movement,space:w.space.as_deref()}, owner.shots.get(shots as usize).unwrap());
+    let result = (owner.sources.get_mut(source as usize).unwrap()).capture(&Read {sim:&w.sim,input:&w.input,units:&w.units,fleet:&w.fleet,battle:&w.battle,combat:&w.combat,ordnance:&w.ordnance,collision:&mut w.collision,movement:&mut w.movement,space:w.space.as_deref()}, owner.shots.get(shots as usize).unwrap());
     let out = match result {
         Ok(()) => WireStoreRecords { records: (owner.sources.get(source as usize).unwrap()).capture.records().to_vec(), ..Default::default() },
         Err(error) => WireStoreRecords { error: Some(w.sim.strings.intern_str(error)), ..Default::default() },
@@ -847,10 +871,12 @@ impl super::publisher::World for PublicationWorld<'_> {
     fn own_with_ask(&mut self, peer: u32, epoch: f64) -> super::codec::Result<super::publisher::OwnCapture<'_>> {
         let (id, generation) = self.source.own(&self.w, peer, epoch)?;
         let (turret_ask, hero_combo) = (self.source.own_turret_ask, self.source.own_hero_combo);
+        let missile = self.source.own_missile;
         Ok(super::publisher::OwnCapture {
             correction: super::publisher::Correction { id, generation, schema: 11., payload: &self.source.own.payload.value },
             turret_ask,
             hero_combo,
+            missile,
         })
     }
     // CombatCapture.drain runs only after shared capture succeeds.
@@ -924,7 +950,7 @@ pub(crate) fn eligible_post_ids(w: &mut crate::world::owner::World, source: u32,
     let source = w.wire.as_deref_mut().unwrap().sources.get_mut(source as usize).unwrap();
     let mut read = Read {
         sim: &w.sim, input: &w.input, units: &w.units, fleet: &w.fleet, battle: &w.battle,
-        combat: &w.combat, collision: &mut w.collision, movement: &mut w.movement, space: w.space.as_deref(),
+        combat: &w.combat, ordnance: &w.ordnance, collision: &mut w.collision, movement: &mut w.movement, space: w.space.as_deref(),
     };
     let index = source.eligibility(&mut read, tick, 1., team).unwrap();
     &source.eligibility[index].posts

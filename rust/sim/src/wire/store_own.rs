@@ -122,13 +122,28 @@ fn arsenal(&mut self, weapon: &Weapon, defs: &WeaponDefs) -> Result<()> {
         // The revision goes ahead of the compact body already written, in place.
         self.body.value.splice(0..0, body::REVISION.to_le_bytes());
         self.body.raw(&suffix[..length])?;
-        let mut tail = [0u8; body::LOCK_BYTES];
+        self.lock(lock)?;
+        Ok(body::SCHEMA)
+    }
+    /// A 2005 droideka's body: the droideka body, then its lock target while
+    /// one holds, which its flags name.
+    pub fn walker_swbf2(&mut self, body: &UnitBody, lock: Option<(u16, u32)>) -> Result<u8> {
+        if !matches!(body, UnitBody::Droideka(_)) { return Err("invalid Battlefront II droideka correction"); }
+        let schema = self.foot(body)?;
+        if lock.is_some() {
+            self.body.value[1] |= crate::prediction::corrections::DROIDEKA_LOCK;
+            self.lock(lock)?;
+        }
+        Ok(schema)
+    }
+    fn lock(&mut self, lock: Option<(u16, u32)>) -> Result<()> {
+        let mut tail = [0u8; crate::movement::soldier::swbf2::body::LOCK_BYTES];
         if let Some((slot, life)) = lock {
             tail[..2].copy_from_slice(&slot.to_le_bytes());
             tail[2..].copy_from_slice(&life.to_le_bytes());
             self.body.raw(&tail)?;
         }
-        Ok(body::SCHEMA)
+        Ok(())
     }
     /// captureGroundCorrection includes nullable seat history. These values
     /// belong to the canonical pose owner, separately from the physics row.
@@ -184,6 +199,15 @@ fn arsenal(&mut self, weapon: &Weapon, defs: &WeaponDefs) -> Result<()> {
             if !barrel.is_finite() || barrel < 0. || barrel.fract() != 0. || barrel > 9007199254740991. { return Err("invalid mounted barrel"); }
             arsenal(weapon, defs, &self.defaults, &mut self.weapon)?;
             out.raw(&barrel.to_le_bytes())?; out.integer(self.weapon.value.len() as f64, 2)?; out.raw(&self.weapon.value)?;
+        }
+        Ok(())
+    }
+    /// The target a 2005 driver or pilot marks (`body::TARGET_ID`), after his
+    /// seat's weapons; nothing follows them without one.
+    pub fn mounted_mark(&mut self, mark: Option<(u16, u32)>) -> Result<()> {
+        if let Some((id, life)) = mark.filter(|_| !self.mounted.value.is_empty()) {
+            self.mounted.raw(&id.to_le_bytes())?;
+            self.mounted.raw(&life.to_le_bytes())?;
         }
         Ok(())
     }
@@ -317,6 +341,28 @@ mod tests {
     use super::*;
     use crate::prediction::corrections::decode_compact_soldier_fixed;
 
+    // A 2005 driver's marked target follows his seat's weapons; a record cut inside it is refused.
+    #[test]
+    fn a_drivers_mark_follows_his_seat_and_reads_back() {
+        use crate::prediction::corrections::decode_mounted_fixed;
+        let defs = WeaponDefs::default();
+        let mut own = Capture::new(&defs);
+        for mark in [None, Some((0x8029, 7)), Some((12, 3))] {
+            own.mount(4, 9., 2., 0., &[], 0, &[], &defs).unwrap();
+            let plain = own.mounted.value.len();
+            own.mounted_mark(mark).unwrap();
+            assert_eq!(own.mounted.value.len(), plain + if mark.is_some() { 6 } else { 0 });
+            assert_eq!(decode_mounted_fixed(Some(&own.mounted.value)).unwrap().mark, mark);
+            if mark.is_some() {
+                for cut in 1..6 { assert!(decode_mounted_fixed(Some(&own.mounted.value[..plain + cut])).is_err()); }
+            }
+        }
+        // On foot there is no seat to add it to.
+        own.mounted.value.clear();
+        own.mounted_mark(Some((1, 1))).unwrap();
+        assert!(own.mounted.value.is_empty());
+    }
+
     // The compact soldier prefix is the released one in both games: its flag byte holds the settled
     // and diving bits and nothing else, so the released decoder and a 2005 body's prefix refuse a byte
     // above 3, the other look and tumble facts of a 2005 soldier travel in his body's suffix.
@@ -347,5 +393,28 @@ mod tests {
                 assert_eq!(crate::movement::soldier::swbf2::body::compact_len(&other), None);
             }
         }
+    }
+
+    // A 2005 droideka player's marked target follows the body its game's 2004 droideka also has.
+    #[test]
+    fn a_droidekas_marked_target_follows_its_body_and_reads_back() {
+        use crate::prediction::corrections::{decode_droideka, DROIDEKA_LOCK};
+        let defs = WeaponDefs::default();
+        let mut cap = Capture::new(&defs);
+        let body = UnitBody::Droideka(crate::gen::Droideka { aim_yaw: 0.5, last_gun: Some(crate::gen::LastGun { index: 1.0, barrel: 0.0 }), ..Default::default() });
+        assert_eq!(cap.foot(&body).unwrap(), 10);
+        let plain = cap.body.value.clone();
+        assert_eq!(cap.walker_swbf2(&body, None).unwrap(), 10);
+        assert_eq!(cap.body.value, plain, "nothing marked, nothing added");
+        for lock in [(7, 3), (0x8000 | 41, 2), (0xc000, 70_000)] {
+            cap.walker_swbf2(&body, Some(lock)).unwrap();
+            let bytes = cap.body.value.clone();
+            assert_eq!(bytes.len(), plain.len() + 6);
+            let read = decode_droideka(Some(&bytes)).unwrap();
+            assert_eq!((read.lock, read.flags, read.last_gun), (Some(lock), DROIDEKA_LOCK | 32, Some([1.0, 0.0])));
+            assert!(decode_droideka(Some(&bytes[..plain.len()])).is_err(), "the mark is missing");
+        }
+        assert_eq!(decode_droideka(Some(&plain)).unwrap().lock, None);
+        assert!(cap.walker_swbf2(&UnitBody::Soldier(Default::default()), None).is_err());
     }
 }

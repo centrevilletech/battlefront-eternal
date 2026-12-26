@@ -42,6 +42,8 @@ pub struct Controls {
     pub hold_to_block: bool,
     pub offhand_pressed: bool,
     pub lock_pressed: bool,
+    /// The lock control is down: held, it lets the marked target go.
+    pub lock_held: bool,
     pub melee_held: u8,
     pub melee_pressed: u8,
 }
@@ -246,6 +248,7 @@ struct Life {
     bot_secondary_held: Option<bool>,
     guard: Option<combo::DeflectDef>,
     lock_pressed: bool,
+    lock_held: bool,
     power_input: crate::combat::powers::PowerInput,
     energy_before: f64,
     power_thrust: f64,
@@ -1193,6 +1196,7 @@ pub(crate) fn admit(
         |name| hero_powers::explosion_record(&explosions, name)) {
         eprintln!("hero powers refused for this battle: {e}");
     }
+    super::target_lock::reserve_in(world, capacity + 1);
     let power_kits = class_names.iter().map(|n| crate::combat::powers::powers_in(world).and_then(|p| p.kit_of(n))).collect::<Vec<_>>();
     world.units.infantry = Some(Box::new(Infantry {
         power_kits,
@@ -1713,6 +1717,15 @@ impl Infantry {
             .map_or([false; 2], |life| life.pending_fire)
     }
 
+    /// His lock control since the last tick: pressed, and still down.
+    pub(super) fn take_lock_control(&mut self, id: u32, generation: f64) -> (bool, bool) {
+        self.lives
+            .get_mut(id as usize)
+            .and_then(Option::as_mut)
+            .filter(|life| life.generation == generation)
+            .map_or((false, false), |life| (std::mem::take(&mut life.lock_pressed), life.lock_held))
+    }
+
     pub(super) fn set_pending_fire(&mut self, id: u32, generation: f64, pending: [bool; 2]) {
         if let Some(life) = self.lives.get_mut(id as usize).and_then(Option::as_mut).filter(|life| life.generation == generation) {
             life.pending_fire = pending;
@@ -1762,6 +1775,7 @@ impl Infantry {
                 bot_secondary_held: None,
                 guard: None,
                 lock_pressed: false,
+                lock_held: false,
                 power_input: Default::default(),
                 energy_before: state.energy,
                 power_thrust: 1.0,
@@ -1821,6 +1835,7 @@ impl Infantry {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: state.energy,
             power_thrust: 1.0,
@@ -1966,6 +1981,7 @@ impl Infantry {
                 bot_secondary_held: None,
                 guard: None,
                 lock_pressed: false,
+                lock_held: false,
                 power_input: Default::default(),
                 energy_before: class.tuning.energy_capacity,
                 power_thrust: 1.0,
@@ -2013,6 +2029,7 @@ impl Infantry {
         };
         life.offhand_pressed = controls.offhand_pressed;
         life.lock_pressed |= controls.lock_pressed;
+        life.lock_held = controls.lock_held;
         life.energy_before = life.movement.energy;
         let thrust = std::mem::replace(&mut life.power_thrust, 1.0);
         let carrying = self.flag_carriers.contains(&id);
@@ -2363,6 +2380,7 @@ mod presentation_tests {
                 bot_secondary_held: None,
                 guard: None,
                 lock_pressed: false,
+                lock_held: false,
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
@@ -2936,6 +2954,7 @@ mod input_tests {
                 bot_secondary_held: None,
                 guard: None,
                 lock_pressed: false,
+                lock_held: false,
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
@@ -2995,6 +3014,7 @@ mod input_tests {
                 bot_secondary_held: None,
                 guard: None,
                 lock_pressed: false,
+                lock_held: false,
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
@@ -3107,6 +3127,7 @@ mod input_tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
@@ -3292,6 +3313,7 @@ mod input_tests {
             bot_secondary_held: None,
             guard: None,
             lock_pressed: false,
+            lock_held: false,
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,

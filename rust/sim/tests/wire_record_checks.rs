@@ -409,7 +409,7 @@ fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients()
         }
         fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
             let turret_ask = if peer == self.gunner_peer { self.ask } else { None };
-            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask, hero_combo: None })
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask, hero_combo: None, missile: None })
         }
         fn events(&mut self, events: &mut Events) { events.begin(); }
         fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
@@ -617,7 +617,7 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
         }
         fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
             let hero_combo = if peer == self.hero_peer { self.combo } else { None };
-            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo })
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo, missile: None })
         }
         fn events(&mut self, events: &mut Events) { events.begin(); }
         fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
@@ -815,7 +815,7 @@ fn a_full_own_datagram_leaves_the_hero_combo_record_out_never_his_correction() {
         }
         fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
             let hero_combo = if peer == 1 { self.combo } else { None };
-            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo })
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo, missile: None })
         }
         fn events(&mut self, events: &mut Events) { events.begin(); }
         fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }

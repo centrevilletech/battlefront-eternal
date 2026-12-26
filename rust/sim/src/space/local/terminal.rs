@@ -30,6 +30,11 @@ fn attachment(space: &SpaceBattlefield, index: usize) -> Option<&SpaceBuildingAt
 }
 
 impl SpaceBattlefield {
+    /// The target the player in chair `chair` holds.
+    pub fn chair_target(&self, chair: usize) -> Option<&crate::space::flight::SpaceLockState> {
+        Some(&attachment(self, chair)?.terminal.as_ref()?.target.current)
+    }
+
     /// The chair a connected player holds and the gun it works.
     pub fn pilot_terminal(&self, player: u32) -> Option<(usize, &SpaceBuildingAttachment)> {
         let seat = self.humans.iter().find(|c| c.player == player)?.terminal?;
@@ -111,6 +116,7 @@ impl Connection {
                     dt,
                 );
                 let direction = chair_aim_direction(seat.aim, &gun.matrix);
+                world.space_hold_terminal_lock(seat.receipt, input.flight.lock_target);
                 if world.space_control_terminal(seat.receipt, direction, input.flight.fire_primary)
                 {
                     self.terminal = Some(seat);

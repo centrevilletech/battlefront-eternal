@@ -1,6 +1,7 @@
 //! ClientPrediction supplies the private viewpoint; snapshot publication stays
 //! authoritative at the server. This host packs the generated frame once and
 //! lends the same prepared collision geometry to movement and display queries.
+use crate::local::space::SeatHeld;
 use super::{input::Sender, receiver::Receiver};
 use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
 use bfe_content_native::BattleContent;
@@ -68,7 +69,7 @@ pub struct History {
     rows: [ClientCommand; COMMANDS],
     looks: [ClientLook; COMMANDS],
     flights: [ClientFlightCommand; COMMANDS],
-    use_held: [bool; COMMANDS],
+    seat_held: [SeatHeld; COMMANDS],
     space_sent: [bool; COMMANDS],
     swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
@@ -95,7 +96,7 @@ impl Default for History {
             rows: std::array::from_fn(|_| ClientCommand::default()),
             looks: std::array::from_fn(|_| ClientLook::default()),
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
-            use_held: [false; COMMANDS],
+            seat_held: [SeatHeld::default(); COMMANDS],
             space_sent: [false; COMMANDS],
             swbf2_controls: [bfe_sim::units::infantry::Controls::default(); COMMANDS],
             at: 0,
@@ -151,7 +152,7 @@ impl History {
                     &self.rows[self.at],
                     &self.looks[self.at],
                     &self.flights[self.at],
-                    self.use_held[self.at],
+                    self.seat_held[self.at],
                 );
             }
             self.at = (self.at + 1) % COMMANDS;
@@ -201,7 +202,7 @@ impl History {
                     row,
                     &self.looks[idx],
                     &self.flights[idx],
-                    self.use_held[idx],
+                    self.seat_held[idx],
                 );
             }
         }
@@ -212,9 +213,9 @@ impl History {
         self.firing && self.firing_generation == generation
     }
     pub fn push(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, tick: f64, generation: f64, sequence: f64) {
-        self.push_with_use(c, look, flight, false, tick, generation, sequence);
+        self.push_with_seat(c, look, flight, SeatHeld::default(), tick, generation, sequence);
     }
-    pub fn push_with_use(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, use_held: bool, tick: f64, generation: f64, sequence: f64) {
+    pub fn push_with_seat(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, seat_held: SeatHeld, tick: f64, generation: f64, sequence: f64) {
         // The command took every count there was: none is loose until the
         // frame says so again, and none can be applied twice.
         self.loose.x = 0.;
@@ -234,7 +235,7 @@ impl History {
         self.rows[at].sent = true;
         self.looks[at] = look.clone();
         self.flights[at] = flight.clone();
-        self.use_held[at] = use_held;
+        self.seat_held[at] = seat_held;
         self.space_sent[at] = false;
         self.swbf2_controls[at] = bfe_sim::units::infantry::Controls::default();
         self.count += 1;
@@ -287,7 +288,7 @@ impl History {
                         row,
                         &self.looks[idx],
                         &self.flights[idx],
-                        self.use_held[idx],
+                        self.seat_held[idx],
                     ),
                 )
             })

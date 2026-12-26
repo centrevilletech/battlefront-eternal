@@ -34,8 +34,9 @@ pub type TurretAsk = (f64, [f64; 2]);
 /// A 2005 saber hero's `(soldier id, life, combo state)` for his own datagram (record kind 38).
 pub type HeroCombo = (f64, f64, super::own_melee::OwnMelee);
 /// Own correction paired with an optional manned 2005 turret's asked aim and an optional saber
-/// hero's own combo state (never both: a hero in a seat has no combo state).
-pub struct OwnCapture<'a> { pub correction: Correction<'a>, pub turret_ask: Option<TurretAsk>, pub hero_combo: Option<HeroCombo> }
+/// hero's own combo state (never both: a hero in a seat has no combo state), with the distance of
+/// the nearest missile after his 2005 craft or vehicle.
+pub struct OwnCapture<'a> { pub correction: Correction<'a>, pub turret_ask: Option<TurretAsk>, pub hero_combo: Option<HeroCombo>, pub missile: Option<f32> }
 /// The source owns canonical records. Implementations supply only retained
 /// borrows; neither an actor facade nor a host callback is invoked here.
 pub trait World {
@@ -49,7 +50,7 @@ pub trait World {
     /// when the player is manning one, and a living, unseated saber hero's own combo state;
     /// `None` for 2004, bots, unmounted players and soldiers without a combo.
     fn own_with_ask(&mut self, peer: u32, epoch: f64) -> Result<OwnCapture<'_>> {
-        Ok(OwnCapture { correction: self.own(peer, epoch)?, turret_ask: None, hero_combo: None })
+        Ok(OwnCapture { correction: self.own(peer, epoch)?, turret_ask: None, hero_combo: None, missile: None })
     }
     fn events(&mut self, events: &mut super::journal::Events);
     fn created(&self) -> &[WireDynamicFact] { &[] }
@@ -57,16 +58,17 @@ pub trait World {
     fn status(&self, id: crate::store::StrId) -> &[u16];
     fn edges(&self,_handle:usize)->Option<&super::edges::Host> {None}
 }
-/// Own summaries hold up to four protocol fields (spawn, personal record, a
-/// manned 2005 turret's asked aim and a saber hero's own combo state). Their
+/// Own summaries hold up to five protocol fields (spawn, personal record, a
+/// manned 2005 turret's asked aim, a saber hero's own combo state and the 2005
+/// incoming-missile warning). Their
 /// nested byte allocations return to this client when the next staggered
 /// capture replaces them.
 pub struct Fields { pub values: Vec<WireField>, spare: Vec<WireField> }
 impl Default for Fields {
-    // ownSummaryFields keeps the spawn, personal-record, gunner turret-aim and hero combo schemas.
+    // ownSummaryFields keeps the spawn, personal-record, gunner turret-aim, hero combo and missile schemas.
     // Separate free and live banks let a replacement reuse every byte vector.
     // A failed copy returns its bank before the next publication retries.
-    fn default() -> Self { Self { values: Vec::with_capacity(4), spare: (0..4).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
+    fn default() -> Self { Self { values: Vec::with_capacity(5), spare: (0..5).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
 }
 impl Fields {
     pub fn clear(&mut self) { self.spare.extend(self.values.drain(..)); }
@@ -94,6 +96,16 @@ impl Fields {
         field.schema = super::turret_aim::SCHEMA;
         field.generation = tick;
         super::turret_aim::encode_safe(ask, &mut field.payload);
+        self.values.push(field);
+        Ok(())
+    }
+    pub fn push_missile_warning(&mut self, tick: f64, metres: f32) -> Result<()> {
+        let mut field = self.spare.pop().ok_or("own summary capacity exceeded")?;
+        if super::missile_warning::LEN > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
+        field.id = 0.;
+        field.schema = super::missile_warning::SCHEMA;
+        field.generation = tick;
+        super::missile_warning::encode_into(metres, &mut field.payload);
         self.values.push(field);
         Ok(())
     }
@@ -407,11 +419,11 @@ impl Publisher {
                 // An awaiting player can publish spawn choices before a body
                 // exists. Keep those summaries, but never fabricate a physics
                 // checkpoint for a bodiless actor.
-                let (correction, turret_ask, hero_combo) = if recipient.actor.spectator || recipient.actor.unit.is_none() {
-                    (None, None, None)
+                let (correction, turret_ask, hero_combo, missile) = if recipient.actor.spectator || recipient.actor.unit.is_none() {
+                    (None, None, None, None)
                 } else {
                     let captured = world.own_with_ask(p.peer, host.epoch)?;
-                    (Some(captured.correction), captured.turret_ask, captured.hero_combo)
+                    (Some(captured.correction), captured.turret_ask, captured.hero_combo, captured.missile)
                 };
                 // A manned 2005 turret's asked aim travels only in its gunner's own datagram,
                 // refreshed every publication tick (never cached across ticks and never in BNS1).
@@ -423,6 +435,11 @@ impl Publisher {
                 p.fields.remove_schema(super::own_melee::SCHEMA);
                 if let Some(combo) = hero_combo {
                     p.fields.push_hero_combo(combo)?;
+                }
+                // And the warning of a missile after his craft or vehicle, while one flies.
+                p.fields.remove_schema(super::missile_warning::SCHEMA);
+                if let Some(metres) = missile {
+                    p.fields.push_missile_warning(tick, metres)?;
                 }
                 // prepareOwn stores exactly the new personal field set, while
                 // a missing correction inherits its chosen baseline's body.

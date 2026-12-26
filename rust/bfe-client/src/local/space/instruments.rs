@@ -1,8 +1,9 @@
 //! An occupied seat's instruments at one completed simulation tick.
 use bfe_sim::{
     space::{
-        flight::{SpaceFlightProfile, SpaceLockTargetKind},
+        flight::{SpaceFlightProfile, SpaceLockState, SpaceLockTargetKind, SpaceWeaponSpec},
         objects::SpaceBuildingAttachment,
+        targeting::{object_life, seeks},
         SpaceBattlefield,
     },
     world::owner::World,
@@ -231,8 +232,62 @@ pub(crate) struct Tracked {
     pub max_hp: f32,
     pub position: [f64; 3],
     pub radius: f64,
+    /// The weapon channel (0 primary, 1 secondary) of the seat's launcher that
+    /// is locking on this target now or holds its lock for the salvos left of
+    /// a shot. `None` while it cannot: a target its missiles may not hit, out
+    /// of its cone or sight, or a launcher that is not loaded.
+    pub launcher: Option<u8>,
+    /// That launcher's lock, complete or growing from 0 to 1.
     pub locked: bool,
     pub fraction: f32,
+}
+
+impl Tracked {
+    /// The target `facts` describe, with the lock of the weapon `spec`.
+    fn new(facts: CockpitTargetFacts, spec: Option<&SpaceWeaponSpec>, progress: f64, locked: bool) -> Self {
+        let whole = spec.map_or(0., |s| s.lock_time);
+        // A launcher that cannot lock starts over: its lock names the target at no progress.
+        let launcher = spec.filter(|s| seeks(s) && (progress > 0. || locked)).map(|s| s.channel);
+        let CockpitTargetFacts { id, life, team, name, hp, max_hp, position, radius } = facts;
+        let fraction = if locked { 1. } else if whole > 0. { (progress / whole).clamp(0., 1.) as f32 } else { 0. };
+        Self { id, life, team, name, hp, max_hp, position, radius, launcher, locked, fraction }
+    }
+}
+
+/// What a seat's target is now: a craft or a ship's object, while it stands.
+fn target_facts(world: &World, space: &SpaceBattlefield, l: &SpaceLockState) -> Option<CockpitTargetFacts> {
+    let index = l.target_index;
+    match l.kind {
+        SpaceLockTargetKind::Fighter => {
+            let t = space.fighters.get(index).filter(|t| t.alive && u64::from(t.generation) == l.target_generation)?;
+            let p = &space.profiles[t.profile_index];
+            Some(CockpitTargetFacts {
+                id: t.id as u32,
+                life: t.generation,
+                team: t.team as u8,
+                name: ContactName::Craft(t.profile_index),
+                hp: t.health as f32,
+                max_hp: t.max_health as f32,
+                position: t.position,
+                radius: (p.bounds_max[0] - p.bounds_min[0]).abs() * 0.5,
+            })
+        }
+        SpaceLockTargetKind::Object => {
+            let slot = space.buildings.iter().position(|b| b.building_index == index)?;
+            let s = world.space_building_snapshot(index).filter(|s| s.alive && object_life(s.owner.life) == l.target_generation)?;
+            Some(CockpitTargetFacts {
+                id: index as u32,
+                life: s.generation,
+                team: s.team as u8,
+                name: ContactName::Building(slot),
+                hp: s.health as f32,
+                max_hp: s.max_health as f32,
+                position: s.position,
+                radius: space.buildings[slot].radius,
+            })
+        }
+        SpaceLockTargetKind::None => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -345,7 +400,60 @@ pub(crate) struct CockpitInput<'a> {
     pub lock: Option<CockpitLockInput>,
 }
 
+/// A ship's gun worked from a chair.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GunInput<'a> {
+    pub slot: usize,
+    pub building: usize,
+    pub generation: u32,
+    pub team: u8,
+    pub hull: f32,
+    pub hull_max: f32,
+    pub weapon: &'a SpaceWeaponSpec,
+    pub heat: f64,
+    pub overheated: bool,
+    pub cooldown: f64,
+}
+
 impl Cockpit {
+    /// The gauges of a ship's gun and the target its operator holds.
+    pub fn gun(gun: GunInput<'_>, target: Option<CockpitTargetFacts>) -> Self {
+        let uses_heat = gun.weapon.heat_per_shot > 0.0;
+        let refire = if uses_heat {
+            overheat_refire(gun.heat, gun.weapon.heat_threshold, gun.overheated)
+        } else if gun.weapon.shot_delay >= 0.5 && gun.cooldown > 0.0 {
+            Some(((1.0 - gun.cooldown / gun.weapon.shot_delay).clamp(0.0, 1.0)) as f32)
+        } else {
+            None
+        };
+        Self {
+            mount: Mount::Turret(u32::try_from(gun.slot).unwrap_or(u32::MAX)),
+            slot: gun.building,
+            generation: gun.generation,
+            seat: 1,
+            can_land: false,
+            flight_state: 0,
+            team: gun.team,
+            hull: gun.hull,
+            hull_max: gun.hull_max,
+            speed: 0.,
+            speed_max: 0.,
+            energy: 0.,
+            energy_max: 0.,
+            weapons: [
+                Some(Weapon {
+                    index: gun.slot,
+                    clip: None,
+                    heat: uses_heat.then_some((gun.heat as f32, 1.0)),
+                    overheated: gun.overheated,
+                    refire,
+                }),
+                None,
+            ],
+            target: target.map(|facts| Tracked::new(facts, None, 0., false)),
+        }
+    }
+
     /// An online battle's cockpit from the replicated own craft, by the rule
     /// `read` follows for a local one: each channel shows the seat's first
     /// weapon or its selected one, and the selected weapon's lock. The wire
@@ -378,25 +486,7 @@ impl Cockpit {
             }
             let spec = input.profile.weapons.get(l.weapon_index)?;
             let facts = resolve_target(l.kind, l.target_index)?;
-            let fraction = if l.locked {
-                1.
-            } else if spec.lock_time > 0. {
-                (l.progress / spec.lock_time).clamp(0., 1.) as f32
-            } else {
-                0.
-            };
-            Some(Tracked {
-                id: facts.id,
-                life: facts.life,
-                team: facts.team,
-                name: facts.name,
-                hp: facts.hp,
-                max_hp: facts.max_hp,
-                position: facts.position,
-                radius: facts.radius,
-                locked: l.locked,
-                fraction,
-            })
+            Some(Tracked::new(facts, Some(spec), l.progress, l.locked))
         });
         Self {
             mount: Mount::Fighter(u32::try_from(input.profile_index).unwrap_or(u32::MAX)),
@@ -418,53 +508,33 @@ impl Cockpit {
     }
 
     pub fn read(world: &World, space: &SpaceBattlefield, player: u32) -> Option<Self> {
-        if let Some((_, gun)) = space.pilot_terminal(player) {
+        if let Some((chair, gun)) = space.pilot_terminal(player) {
             let turret = gun.turret.as_ref()?;
             let building_slot = space
                 .buildings
                 .iter()
                 .position(|b| b.building_index == gun.building_index)?;
             let snap = world.space_building_snapshot(gun.building_index)?;
-            let uses_heat = turret.weapon.heat_per_shot > 0.0;
-            let refire = if uses_heat {
-                overheat_refire(turret.heat, turret.weapon.heat_threshold, turret.overheated)
-            } else if turret.weapon.shot_delay >= 0.5 && turret.clock.cooldown > 0.0 {
-                Some(((1.0 - turret.clock.cooldown / turret.weapon.shot_delay).clamp(0.0, 1.0)) as f32)
-            } else {
-                None
-            };
-            return Some(Self {
-                mount: Mount::Turret(u32::try_from(building_slot).ok()?),
-                slot: gun.building_index,
-                generation: snap.generation,
-                seat: 1,
-                can_land: false,
-                flight_state: 0,
-                team: snap.team as u8,
-                hull: snap.health as f32,
-                hull_max: snap.max_health as f32,
-                speed: 0.,
-                speed_max: 0.,
-                energy: 0.,
-                energy_max: 0.,
-                weapons: [
-                    Some(Weapon {
-                        index: building_slot,
-                        clip: None,
-                        heat: uses_heat.then_some((turret.heat as f32, 1.0)),
-                        overheated: turret.overheated,
-                        refire,
-                    }),
-                    None,
-                ],
-                target: None,
-            });
+            return Some(Self::gun(
+                GunInput {
+                    slot: building_slot,
+                    building: gun.building_index,
+                    generation: snap.generation,
+                    team: snap.team as u8,
+                    hull: snap.health as f32,
+                    hull_max: snap.max_health as f32,
+                    weapon: &turret.weapon,
+                    heat: turret.heat,
+                    overheated: turret.overheated,
+                    cooldown: turret.clock.cooldown,
+                },
+                space.chair_target(chair).and_then(|t| target_facts(world, space, t)),
+            ));
         }
         let seat = space.pilot_seat(player)?;
         let f = world.space_seat_fighter(seat)?;
         let profile = &space.profiles[f.profile_index];
         let mut weapons = [None; 2];
-        let mut target = None;
         for i in 0..profile.weapons.len() {
             let Some(mount) = world.space_seat_weapon(seat, i) else {
                 continue;
@@ -473,71 +543,11 @@ impl Cockpit {
             if channel.is_none() || mount.selected {
                 *channel = Some(fighter_weapon(i, &mount));
             }
-            let l = mount.lock;
-            if !mount.selected || l.kind == SpaceLockTargetKind::None {
-                continue;
-            }
-            let index = l.target_index;
-            let identity = match l.kind {
-                SpaceLockTargetKind::Fighter => space
-                    .fighters
-                    .get(index)
-                    .filter(|t| t.alive && u64::from(t.generation) == l.target_generation)
-                    .map(|t| {
-                        let p = &space.profiles[t.profile_index];
-                        (
-                            t.id,
-                            t.generation,
-                            t.team,
-                            ContactName::Craft(t.profile_index),
-                            t.health,
-                            t.max_health,
-                            t.position,
-                            (p.bounds_max[0] - p.bounds_min[0]).abs() * 0.5,
-                        )
-                    }),
-                SpaceLockTargetKind::Object => space
-                    .buildings
-                    .iter()
-                    .enumerate()
-                    .find(|(_, b)| b.building_index == index)
-                    .and_then(|(slot, b)| {
-                        let s = world.space_building_snapshot(index)?;
-                        (s.alive && s.owner.life.to_bits() == l.target_generation).then_some((
-                            index,
-                            s.generation,
-                            s.team,
-                            ContactName::Building(slot),
-                            s.health,
-                            s.max_health,
-                            s.position,
-                            b.radius,
-                        ))
-                    }),
-                SpaceLockTargetKind::None => None,
-            };
-            if let Some((id, life, team, name, hp, max_hp, position, radius)) = identity {
-                let fraction = if l.locked {
-                    1.
-                } else if mount.spec.lock_time > 0. {
-                    (l.progress / mount.spec.lock_time).clamp(0., 1.) as f32
-                } else {
-                    0.
-                };
-                target = Some(Tracked {
-                    id: id as u32,
-                    life,
-                    team: team as u8,
-                    name,
-                    hp: hp as f32,
-                    max_hp: max_hp as f32,
-                    position,
-                    radius,
-                    locked: l.locked,
-                    fraction,
-                });
-            }
         }
+        let selected = f.seat_input(seat.seat).weapon_index;
+        let l = f.selected_lock(&profile.weapons, seat.seat, selected);
+        let spec = profile.weapons.get(usize::from(l.weapon_index));
+        let target = target_facts(world, space, &l).map(|facts| Tracked::new(facts, spec, l.progress, l.locked));
         Some(Self {
             mount: Mount::Fighter(u32::try_from(f.profile_index).ok()?),
             slot: f.id,
@@ -562,6 +572,25 @@ impl Cockpit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_names_the_launcher_only_while_it_locks_or_is_locked() {
+        use bfe_sim::space::flight::SpaceOrdnanceKind;
+        let facts = CockpitTargetFacts {
+            id: 4, life: 2, team: 2, name: ContactName::Craft(0), hp: 1., max_hp: 1., position: [0.; 3], radius: 1.,
+        };
+        let torpedo = SpaceWeaponSpec {
+            channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 3., ..Default::default()
+        };
+        let shown = |spec: &SpaceWeaponSpec, progress, locked| {
+            let t = Tracked::new(facts, Some(spec), progress, locked);
+            (t.launcher, t.fraction)
+        };
+        assert_eq!(shown(&torpedo, 0., false), (None, 0.), "it cannot lock now");
+        assert_eq!(shown(&torpedo, 1.5, false), (Some(1), 0.5));
+        assert_eq!(shown(&torpedo, 3., true), (Some(1), 1.));
+        assert_eq!(shown(&SpaceWeaponSpec { launcher: false, ..torpedo }, 1.5, false).0, None);
+    }
 
     #[test]
     fn overheat_refire_tracks_remaining_cooldown_above_threshold() {

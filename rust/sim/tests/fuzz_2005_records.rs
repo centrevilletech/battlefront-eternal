@@ -734,6 +734,7 @@ fn space_wire_readers_and_checks() {
                 .map(|i| PilotEntry {
                     sequence: (i as u32 + 1) * 3,
                     controls: PilotControls {
+                        used: false,
                         mouse: [
                             (r.below(200) as f64 - 100.0) / 100.0,
                             (r.below(200) as f64 - 100.0) / 100.0,
@@ -960,6 +961,7 @@ fn space_wire_readers_and_checks() {
                 heat: 12.5,
                 overheated: false,
                 shots_fired: 4,
+                target: None,
             };
             write_own_chair(&chair, &mut body_with_rev).unwrap();
         }
