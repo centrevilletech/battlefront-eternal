@@ -71,10 +71,24 @@ impl Without {
 /// Radeon 880M saw no ground and none of the big buildings, while everything drawn one call at a
 /// time was there, and the one call is all those meshes share. Mesa's driver for the same chips
 /// (vendor "AMD") draws them in the one call. `without`: the developer switch's `multi-draw`, so
-/// the separate calls are proved on any driver.
+/// the separate calls are proved on any driver. Nor on Intel's own (`intels_own`).
 pub fn multi_draw_draws(vendor: &str, without: Without) -> bool {
     let amd_own = vendor.starts_with("ATI Technologies") || vendor.starts_with("Advanced Micro Devices");
-    !amd_own && !without.multi_draw
+    !amd_own && !intels_own(vendor, cfg!(windows)) && !without.multi_draw
+}
+
+/// Intel's own driver, which only Windows has (Mesa's on Linux gives the same vendor). A player's
+/// HD Graphics 520 faulted inside it after a battle and took the game with it, with no word of the
+/// call that did it. So it is asked for nothing that has another way: no multi-draw call, and no
+/// second context sharing the window's (`second_context`).
+fn intels_own(vendor: &str, windows: bool) -> bool {
+    windows && vendor.starts_with("Intel")
+}
+
+/// Whether a battle's particle shaders may be readied in a second context while it loads. Without
+/// it they are readied in the window's, as a 2004 battle's always are.
+pub fn second_context(vendor: &str) -> bool {
+    !intels_own(vendor, cfg!(windows))
 }
 
 /// The next fewer samples to try for a multisampled buffer the driver did not complete: half
@@ -313,6 +327,16 @@ mod tests {
         assert!(!multi_draw_draws("Advanced Micro Devices, Inc.", none));
         assert!(multi_draw_draws("AMD", none) && multi_draw_draws("Mesa", none) && multi_draw_draws("NVIDIA Corporation", none));
         assert!(!multi_draw_draws("NVIDIA Corporation", Without::named("multi-draw").unwrap()));
+    }
+
+    #[test]
+    fn intels_windows_driver_gets_neither_multi_draw_nor_a_second_context() {
+        assert!(intels_own("Intel", true));
+        assert!(!intels_own("Intel", false), "Mesa's driver on Linux");
+        assert!(!intels_own("NVIDIA Corporation", true));
+        assert_eq!(multi_draw_draws("Intel", Without::default()), !cfg!(windows));
+        assert_eq!(second_context("Intel"), !cfg!(windows));
+        assert!(second_context("NVIDIA Corporation"));
     }
 
     #[test]

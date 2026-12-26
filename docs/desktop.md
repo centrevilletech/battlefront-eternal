@@ -778,6 +778,12 @@ shows its look's backdrop, then the game's own loading pictures for the map
 being prepared once the catalog is in. The log is in the app's user data
 folder, `logs/prepare.log`.
 
+`logs/client.log` there holds the client's own lines of the running session,
+written as they are printed, with a panic's words and place. It is what is
+left when a graphics driver's fault ends the program. The session before is
+`logs/client.1.log`. Folder names, addresses and tokens are taken out first,
+as for a bug report.
+
 The bar and the time left are by expected time, not step count
 (`rust/bfe-desktop/src/prepare/`): each step kind has a measured duration
 (a side 1 to 17 s, common 10 to 35 s, a map 3 to 30 s with six running side

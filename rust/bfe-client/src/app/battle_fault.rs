@@ -69,13 +69,20 @@ pub fn join_message(fault: Fault, error: &str) -> String {
     }
 }
 
+/// The log folder as a player finds it. A Windows player asked for it had no way to it.
+const LOGS: &str = if cfg!(windows) {
+    "the game's log folder (press Windows + R and enter %APPDATA%\\Battlefront Eternal\\logs)"
+} else {
+    "the game's log folder"
+};
+
 /// What the player reads when a battle that was running stopped on an error of the program or
 /// of the driver (the error itself is in the log).
 pub fn stopped_message(fault: Fault) -> String {
     match fault {
         Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
         Fault::PreparedGeometry => format!("The battle stopped. {PREPARED_GEOMETRY}"),
-        Fault::Other => "The battle stopped because of a fault in Battlefront Eternal. The reason is saved in battle-errors.log in the game's log folder. Please report it with that file.".to_string(),
+        Fault::Other => format!("The battle stopped because of a fault in Battlefront Eternal. The reason is saved in {LOGS}. Please report it with the files battle-errors.log and client.log."),
     }
 }
 

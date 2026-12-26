@@ -29,6 +29,10 @@ pub const MESSAGE_LIMIT: usize = 4000;
 /// The name the client's own lines of this session go under (they are kept in memory, the
 /// Windows program having no console to print them on).
 pub const CLIENT_LOG: &str = "client log (this session)";
+/// The same lines on disk, for a start that ends without a word (a graphics driver's fault).
+pub const CLIENT_FILE: &str = "client.log";
+/// The file of the start before.
+pub const CLIENT_FILE_BEFORE: &str = "client.1.log";
 
 /// All log tails in the form's text fields together.
 const FIELD_LOG_BUDGET: usize = 96 * 1024;
@@ -37,10 +41,11 @@ const FILE_LOG_LIMIT: usize = 256 * 1024;
 const FILE_LOG_BUDGET: usize = 1024 * 1024;
 /// The most useful logs go first and get the most room in the fields; any other log gets
 /// [`OTHER_LOG_ROOM`].
-const LOG_ROOM: [(&str, usize); 10] = [
+const LOG_ROOM: [(&str, usize); 11] = [
     ("battle-errors.log", 24 * 1024),
     ("graphics.log", 2 * 1024),
     (CLIENT_LOG, 32 * 1024),
+    (CLIENT_FILE_BEFORE, 8 * 1024),
     ("prepare.log", 12 * 1024),
     ("prepare-later.log", 6 * 1024),
     ("additions.log", 6 * 1024),
@@ -410,6 +415,10 @@ pub fn gather_logs(report: &Report, scrubber: &Scrubber) -> Vec<LogTail> {
         seen.push(real);
         let Some((text, size)) = read_newest(&path, FILE_LOG_LIMIT) else { continue };
         let file = path.file_name().map_or_else(|| "log".to_string(), |name| name.to_string_lossy().into_owned());
+        // This session's lines are already in the report from memory.
+        if file == CLIENT_FILE && report.memory_logs.iter().any(|(name, _)| name == CLIENT_LOG) {
+            continue;
+        }
         let name = if logs.iter().any(|log| log.name == file) {
             let folder = path.parent().and_then(Path::file_name).map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             scrubber.clean_paths(&format!("{folder}/{file}"))
@@ -840,6 +849,8 @@ mod tests {
         fs::write(logs.join("prepare.log"), "prepare: content /home/skywalker/games ready\n".repeat(2000)).unwrap();
         fs::write(logs.join("battle-errors.log"), "battle: swbf2/tat2\nerror: link: program not linked\n").unwrap();
         fs::write(logs.join("graphics.log"), "graphics: Radeon\ndriver: 4.6\n").unwrap();
+        fs::write(logs.join("client.log"), "spawn requested: the same lines as in memory\n").unwrap();
+        fs::write(logs.join("client.1.log"), "startup: the start before\n").unwrap();
         fs::write(logs.join("zz-other.log"), "other line\n").unwrap();
         fs::write(logs.join("notes.txt"), "not a log\n").unwrap();
         fs::write(logs.join("empty.log"), "").unwrap();
@@ -870,7 +881,7 @@ mod tests {
             names,
             [
                 "subject", "message", "client", "system", "graphics", "games", "attached",
-                "log battle-errors.log", "log graphics.log", "log client log (this session)", "log prepare.log", "log update.log", "log zz-other.log"
+                "log battle-errors.log", "log graphics.log", "log client log (this session)", "log client.1.log", "log prepare.log", "log update.log", "log zz-other.log"
             ],
             "the player's words, the facts, what fit, then the logs by use; an empty log and a text file are not sent, a file named twice goes once"
         );

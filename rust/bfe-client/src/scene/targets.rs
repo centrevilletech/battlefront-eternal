@@ -15,6 +15,8 @@ impl Scene {
         let (Some(online), Some(frame)) = (&self.online, &self.frame) else {
             return;
         };
+        let vendor = unsafe { self.bridge.r.core.gl.get_parameter_string(glow::VENDOR) };
+        let second_queue = self.is_swbf2 && !self.gl_targets_deferred && bfe_render::driver::second_context(&vendor);
         let warm = match self.resources.framebuffer(frame.target, false, 0) {
             Ok(target) => {
                 online
@@ -23,7 +25,7 @@ impl Scene {
                     .warm_mission(
                         &mut self.bridge,
                         target,
-                        self.is_swbf2 && !self.gl_targets_deferred,
+                        second_queue,
                     )
                     .await
             }

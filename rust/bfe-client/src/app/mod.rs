@@ -2298,6 +2298,10 @@ impl ApplicationHandler for StandaloneWindowApp {
         if self.window.is_some() {
             return;
         }
+        // From here on, before the graphics driver is asked for anything, this start's lines are on disk.
+        if let Some(logs) = self.settings.paths.prepare_log_file.parent() {
+            crate::client_log::write_to(logs, &bfe_desktop::prepare::run_header(&self.settings.paths.content_root));
+        }
         let init_result = (|| -> Result<(), String> {
             self.fullscreen = self.opts.fullscreen;
             let mut attrs = Window::default_attributes()
