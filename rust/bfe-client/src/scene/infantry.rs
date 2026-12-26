@@ -12,14 +12,14 @@ mod second;
 use second::Second;
 
 pub(super) enum Prepared {
-    Classic(first_person::Prepared),
+    Classic(Box<first_person::Prepared>),
     Second(Box<first_person2::Prepared>),
 }
 
 impl Prepared {
     pub(super) fn new(content: &mut BattleContent) -> Result<Self, String> {
         match content.content.battle.family {
-            GameFamily::Swbf1 => Ok(Self::Classic(first_person::Prepared::new(content)?)),
+            GameFamily::Swbf1 => Ok(Self::Classic(Box::new(first_person::Prepared::new(content)?))),
             GameFamily::Swbf2 => Ok(Self::Second(Box::new(first_person2::Prepared::new(content)?))),
         }
     }
@@ -31,7 +31,7 @@ impl Prepared {
         textures: &[u32],
     ) -> Result<(first_person::Prepared, Admission), String> {
         match self {
-            Self::Classic(views) => Ok((views, Admission::classic())),
+            Self::Classic(views) => Ok((*views, Admission::classic())),
             Self::Second(views) => {
                 let second = Second::admit(*views, content, bridge, textures).await?;
                 Ok((
