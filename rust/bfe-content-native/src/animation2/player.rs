@@ -541,7 +541,7 @@ impl Player {
         let faced = yaw + (body - yaw).clamp(-MAX_WAIST_TURN, MAX_WAIST_TURN);
         let chest = if previous.is_some() && sample.tumble_turn.is_none() {
             let old = self.chest[self.newest];
-            old + (faced - old) * (1. - 0.85_f64.powf(30. * advance))
+            old + (faced - old) * (1. - v8math::pow(0.85, 30. * advance))
         } else {
             faced
         };
@@ -811,7 +811,7 @@ impl Player {
         let wdelta = (self.states[right].swing_turn - w0).sin().atan2((self.states[right].swing_turn - w0).cos());
         let swing = w0 + a * wdelta;
         let c0 = self.chest[left];
-        let chest = c0 + a * (self.chest[right] - c0).sin().atan2((self.chest[right] - c0).cos());
+        let chest = c0 + a * v8math::atan2(v8math::sin(self.chest[right] - c0), v8math::cos(self.chest[right] - c0));
         let faces = b0 + a * bdelta + swing;
         // The hips follow a swing only past what the body above them can turn.
         let hips = if rig.thighs.iter().all(Option::is_some) {
