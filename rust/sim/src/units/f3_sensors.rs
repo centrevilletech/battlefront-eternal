@@ -1358,6 +1358,25 @@ mod shield_bubble {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_2004_launcher_scans_while_combat_holds_the_shooter() {
+        let mut w = crate::world::owner::World::new();
+        let shooter = w.sim.store.unit.insert(Unit { alive: true, team: 1.0, human: true, ..Default::default() });
+        let viewer = Member::Unit(shooter);
+        w.sim.store.units.list.push(viewer);
+
+        // CombatOwner borrows the body for the weapon update. The registry
+        // still lists the shooter while its slot is unavailable.
+        let body = w.sim.store.unit.lend(shooter).unwrap();
+        let rule = targeting::Lock { range: 175.0, on_angle: 6.0, off_angle: 10.0, relation_mask: 1, category_mask: 1 << 3 };
+        let picked = targeting::lock_pick_swbf1(
+            &mut Sensors { w: &mut w }, &rule, rule.range, &Vector3::default(), &Vector3::new(0.0, 0.0, 1.0),
+            viewer, body.team, None, false, false,
+        );
+        assert!(picked.is_none());
+        assert!(w.sim.store.unit.restore(shooter, body).is_ok());
+    }
+
     /// The 2004 search asks the battle's own answers, not the trait's: a hull comes after the soldiers.
     #[test]
     fn a_hull_is_met_after_the_soldiers() {
