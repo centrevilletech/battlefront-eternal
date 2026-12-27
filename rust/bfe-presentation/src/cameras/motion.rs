@@ -155,6 +155,13 @@ impl Motion {
         self.value.fill(0.0);
         self.slope.fill(0.0);
     }
+    /// Another body, or a seat taken or left: the old one's fall and stance are not this one's landing.
+    pub fn forget_body(&mut self) {
+        self.reset();
+        self.was = None;
+        self.air_time = 0.0;
+        self.impact = 0.0;
+    }
     fn trigger(&mut self, key: usize, scale: f64, keys: &[Keys]) {
         if Self::count(key, keys) == 0 {
             return;
@@ -319,5 +326,29 @@ impl Motion {
     // A zero-valued curve still keeps its original quaternion zero signs.
     pub fn turn<M: Math>(&self) -> Quaternion {
         euler::<M>(self.value[3], self.value[4], self.value[5], true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_body_does_not_land_the_old_ones_fall() {
+        let keys: Vec<Keys> = (0..limit::MOTIONS)
+            .map(|_| Keys { position: vec![[0.0, -1.0, 0.0]], time: vec![0.17], ..Keys::default() })
+            .collect();
+        let dip = |respawned: bool| {
+            let mut motion = Motion::new();
+            // Shot down: dead (not his own eyes) and still falling.
+            motion.update(0.1, 0, 3, 0.0, Vector3::new(0.0, -40.0, 0.0), false, &keys);
+            if respawned {
+                motion.forget_body();
+            }
+            motion.update(0.1, 0, 0, 0.0, Vector3::default(), true, &keys);
+            motion.offset().y
+        };
+        assert!(dip(false) < -0.1, "the same body lands");
+        assert_eq!(dip(true), 0.0);
     }
 }

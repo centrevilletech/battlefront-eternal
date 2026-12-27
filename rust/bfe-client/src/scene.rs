@@ -60,6 +60,8 @@ pub struct MapCamera {
     subject_eye: [f64; 3],
     flight_mode: bool,
     flight_first_person: bool,
+    /// The view on foot, kept while a craft shows its own.
+    ground_first_person: bool,
     far_plane: f64,
     // Authored near-scene end and fog end, kept across graphics setting changes.
     extended_fog: Option<(f64, f64)>,
@@ -125,6 +127,7 @@ impl MapCamera {
             subject_eye: position,
             flight_mode: false,
             flight_first_person: false,
+            ground_first_person: false,
             far_plane: 20000.0,
             extended_fog: None,
             lift: 0.0,
@@ -192,8 +195,17 @@ impl MapCamera {
         self.first_person = !self.first_person;
         true
     }
-    // Boarding loads flightFirstPerson. Leaving keeps the active view, as
-    // VehicleDriver.exit does; later ground toggles do not change that setting.
+    /// The VIEWPOINT option's choice: the view now and, aboard a craft, the one on foot after it too.
+    pub fn choose_perspective(&mut self, first: bool) {
+        self.first_person = first;
+        self.ground_first_person = first;
+    }
+    /// The view on foot, aboard a craft too.
+    pub fn ground_perspective(&self) -> bool {
+        if self.flight_mode { self.ground_first_person } else { self.first_person }
+    }
+    // Boarding loads flightFirstPerson. Leaving, by exit or death, brings back
+    // the view the player had on foot; ground toggles do not change that setting.
     pub fn set_flight_perspective(&mut self, first: bool) {
         self.flight_first_person = first;
         if self.flight_mode {
@@ -203,9 +215,11 @@ impl MapCamera {
     pub fn set_flight_mode(&mut self, flight: bool) {
         if self.flight_mode != flight {
             if flight {
+                self.ground_first_person = self.first_person;
                 self.first_person = self.flight_first_person;
             } else {
                 self.flight_first_person = self.first_person;
+                self.first_person = self.ground_first_person;
             }
             self.flight_mode = flight;
         }
@@ -5656,17 +5670,33 @@ mod camera_tests {
         camera.set_flight_mode(true);
         assert!(camera.first_person);
         camera.set_flight_mode(false);
-        assert!(camera.first_person);
+        assert!(!camera.first_person);
     }
 
     #[test]
-    fn exiting_keeps_the_view_and_ground_toggles_preserve_the_flight_setting() {
+    fn leaving_a_craft_restores_the_view_on_foot() {
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.choose_perspective(true);
+        camera.set_flight_mode(true);
+        assert!(!camera.first_person, "the craft shows its own view");
+        assert!(camera.ground_perspective(), "the view the next battle starts in");
+        camera.set_flight_mode(false);
+        assert!(camera.first_person);
+        // VIEWPOINT chosen aboard holds on foot as well; the perspective key's choice is the craft's.
+        camera.set_flight_mode(true);
+        camera.choose_perspective(false);
+        camera.toggle_perspective();
+        camera.set_flight_mode(false);
+        assert!(!camera.first_person);
+    }
+
+    #[test]
+    fn ground_toggles_preserve_the_flight_setting() {
         let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
         camera.set_flight_mode(true);
         camera.first_person = true;
         camera.set_flight_mode(false);
-        assert!(camera.first_person);
-        camera.first_person = false;
+        assert!(!camera.first_person);
         camera.set_flight_mode(true);
         assert!(camera.first_person);
         camera.set_flight_mode(false);
@@ -5674,6 +5704,8 @@ mod camera_tests {
         camera.set_flight_mode(true);
         camera.first_person = false;
         camera.set_flight_mode(false);
+        assert!(camera.first_person);
+        camera.set_flight_mode(true);
         assert!(!camera.first_person);
     }
 

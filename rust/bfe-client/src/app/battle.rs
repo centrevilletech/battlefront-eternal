@@ -2702,6 +2702,7 @@ impl BattleController {
         // Applying every setting at a battle's opening builds programs and
         // worlds: in loading steps, so the loading screen keeps drawing.
         ctrl.apply_settings(settings).await;
+        ctrl.set_first_person(settings.player.ground_first_person.unwrap_or(false));
         ctrl.start_launcher()?;
         Ok(ctrl)
     }
@@ -3023,8 +3024,8 @@ impl BattleController {
     /// Sets the battle camera's perspective; the next step command carries it, as the `V` key's does.
     pub(super) fn set_first_person(&mut self, first: bool) {
         match &mut self.authority {
-            BattleAuthority::InstantAction { camera, .. } => camera.first_person = first,
-            BattleAuthority::Online { client, .. } => client.camera.first_person = first,
+            BattleAuthority::InstantAction { camera, .. } => camera.choose_perspective(first),
+            BattleAuthority::Online { client, .. } => client.camera.choose_perspective(first),
         }
     }
 
@@ -3864,6 +3865,21 @@ impl BattleController {
         settings.player.swbf2_career = career;
     }
 
+    /// Keeps the view on foot, however it was changed, for the next battle.
+    fn remember_view(&mut self, settings: &mut AppSettingsStore) {
+        let first = match &self.authority {
+            BattleAuthority::InstantAction { camera, .. } => camera.ground_perspective(),
+            BattleAuthority::Online { client, .. } => client.camera.ground_perspective(),
+        };
+        if self.playback.is_some() || first == settings.player.ground_first_person.unwrap_or(false) {
+            return;
+        }
+        settings.player.ground_first_person = Some(first);
+        if let Err(error) = settings.save_player() {
+            eprintln!("Could not keep the view for the next battle: {error}");
+        }
+    }
+
     /// Steps the battle simulation/network client and renders one complete frame into
     /// `self.scene.canvas.framebuffer`.
     ///
@@ -3908,6 +3924,7 @@ impl BattleController {
         self.scene.resolution_frame_begin();
         let dt = dt.clamp(0.0, 0.1);
         self.record_career(settings);
+        self.remember_view(settings);
         self.pause_page.save(settings);
         // A paused frame can cache its backdrop before the next input tick.
         // Apply the revision that will key the cache before drawing it.

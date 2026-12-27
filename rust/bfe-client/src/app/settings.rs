@@ -148,6 +148,9 @@ pub struct PersistedPlayerSettings {
     /// Optional accessibility preference for a dedicated Battlefront II block control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swbf2_hold_to_block: Option<bool>,
+    /// The view on foot as the player last had it in a battle; the next one starts in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_first_person: Option<bool>,
     /// Synchronized [`ShellSettings`] projection consumed by `bfe-shell` audio and mission launch.
     #[serde(default)]
     pub shell: ShellSettings,
@@ -296,6 +299,7 @@ impl Default for PersistedPlayerSettings {
             values: snap.values,
             swbf2_controls_version: None,
             swbf2_hold_to_block: None,
+            ground_first_person: None,
             shell,
             pause_kv,
             ia_playlist: Vec::new(),
@@ -1357,6 +1361,15 @@ mod tests {
         assert_eq!(after_reload_save["olderFlag"], "kept");
         assert_eq!(after_reload_save["futureNull"], Value::Null);
         fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn the_view_on_foot_is_there_after_a_restart() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.player.ground_first_person = Some(true);
+        store.save_player().unwrap();
+        assert_eq!(AppSettingsStore::load(paths).player.ground_first_person, Some(true));
     }
 
     #[test]
