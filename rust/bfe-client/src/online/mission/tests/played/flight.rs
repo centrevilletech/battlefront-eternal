@@ -200,7 +200,7 @@ impl Pilot {
     /// One drawn frame `dt` seconds after the last, in the order the client's loop works.
     fn frame(&mut self, dt: f64, hands: Hands) -> Option<Frame> {
         self.shown += dt * 1000.;
-        for k in 0..2 { self.mouse[k] += hands.mouse[k] * dt; }
+        for (moved, speed) in self.mouse.iter_mut().zip(hands.mouse) { *moved += speed * dt; }
         self.press |= hands.press;
         self.board |= hands.board;
         // The authority's ticks since the last frame, on their own thread or machine.
@@ -300,7 +300,7 @@ impl Pilot {
         let mut seen = Vec::new();
         let mut crafts = Vec::new();
         self.context().owned(|w| w.vehicle_positions(|_, n, alive, at, _| {
-            let n = String::from_utf16_lossy(&n.to_vec());
+            let n = String::from_utf16_lossy(n);
             if alive && n.contains(name) { crafts.push(at); }
             seen.push(n);
         })).unwrap();

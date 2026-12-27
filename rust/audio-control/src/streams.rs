@@ -88,7 +88,7 @@ impl Streams {
         let sound = e.sounds.get(sound_id)?;
         sound.entries.iter().find(|entry| entry.id < self.segments.len() && !self.unavailable(e, entry.id)).map(|entry| entry.id)
     }
-    fn id(&self, handle: u64) -> Option<usize> { let id = (handle % STREAM_VOICES as u64) as usize; (handle != SILENT && self.voices[id].generation == handle / STREAM_VOICES as u64).then_some(id) }
+    fn id(&self, handle: u64) -> Option<usize> { let count = STREAM_VOICES as u64; let id = (handle % count) as usize; (handle != SILENT && self.voices[id].generation == handle / count).then_some(id) }
     pub fn playing(&self, handle: u64) -> bool { self.id(handle).is_some_and(|id| self.voices[id].active) }
     pub(crate) fn sounding(&self, handle: u64) -> bool { self.id(handle).is_some_and(|id| self.voices[id].sounding) }
     /// The sound and category of every stream voice playing (bench telemetry).

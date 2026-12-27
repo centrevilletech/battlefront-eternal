@@ -102,12 +102,12 @@ fn step_prepared_for_seconds(
             }
             let seg = sp.runtime.phase.streams.segments[req.segment];
             let p = &sp.runtime.phase;
-            let v = req.voice as u64;
-            let sv = audio_control::streams::STREAM_VOICES as u64;
+            let v = req.voice;
+            let sv = audio_control::streams::STREAM_VOICES;
             let mut matched: Option<(usize, usize)> = None;
             for i in 0..p.director.regions.len() {
                 let h = p.director.region_voices[i];
-                if p.streams.playing(h) && h % sv == v {
+                if p.streams.playing(h) && h as usize % sv == v {
                     matched = Some((p.director.regions[i][region::SOUND] as usize, AMBIENCE));
                     break;
                 }
@@ -115,7 +115,7 @@ fn step_prepared_for_seconds(
             if matched.is_none() {
                 if let Some(sw) = p.swbf2() {
                     for tr in &sw.ambience.triggers {
-                        if tr.is_stream && p.streams.playing(tr.voice) && tr.voice % sv == v {
+                        if tr.is_stream && p.streams.playing(tr.voice) && tr.voice as usize % sv == v {
                             matched = Some((tr.sound, AMBIENCE));
                             break;
                         }
@@ -307,9 +307,9 @@ fn endor_2004_solo_and_online_five_minute_schedule() {
                     continue;
                 }
                 let seg = sp.runtime.phase.streams.segments[req.segment];
-                let sv = audio_control::streams::STREAM_VOICES as u64;
+                let sv = audio_control::streams::STREAM_VOICES;
                 let h = sp.runtime.phase.director.region_voices[horn1_idx];
-                if sp.runtime.phase.streams.playing(h) && h % sv == req.voice as u64 {
+                if sp.runtime.phase.streams.playing(h) && h as usize % sv == req.voice {
                     horn1_loads += 1;
                 }
                 if let Some(slot0) = sp.runtime.phase.director.slots[1][0] {

@@ -1920,17 +1920,17 @@ fn swbf2_non_looping_ambient_regions_and_triggers_honor_play_interval_without_st
             if req.operation == request_kind::LOAD {
                 let dur = rt.phase.streams.segments[req.segment].duration;
                 let ch = rt.phase.streams.segments[req.segment].channels;
-                let v = req.voice as u64;
+                let v = req.voice;
                 if rt.phase.streams.playing(rt.phase.director.region_voices[0])
-                    && rt.phase.director.region_voices[0] % audio_control::streams::STREAM_VOICES as u64 == v
+                    && rt.phase.director.region_voices[0] as usize % audio_control::streams::STREAM_VOICES == v
                 {
                     horn1_loads.push(rt.phase.engine.time);
                 } else if rt.phase.streams.playing(rt.phase.director.region_voices[1])
-                    && rt.phase.director.region_voices[1] % audio_control::streams::STREAM_VOICES as u64 == v
+                    && rt.phase.director.region_voices[1] as usize % audio_control::streams::STREAM_VOICES == v
                 {
                     horn2_loads.push(rt.phase.engine.time);
                 } else if rt.phase.streams.playing(rt.phase.swbf2().unwrap().ambience.triggers[0].voice)
-                    && rt.phase.swbf2().unwrap().ambience.triggers[0].voice % audio_control::streams::STREAM_VOICES as u64 == v
+                    && rt.phase.swbf2().unwrap().ambience.triggers[0].voice as usize % audio_control::streams::STREAM_VOICES == v
                 {
                     speaker_loads.push(rt.phase.engine.time);
                 }

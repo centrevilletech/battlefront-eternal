@@ -579,7 +579,7 @@ fn non_looping_ambient_stream_regions_honor_interval_range_pause_respawn_and_onl
         for req in reqs {
             if req.operation == request_kind::LOAD {
                 let snd = (0..p.director.regions.len())
-                    .find(|&i| p.streams.playing(p.director.region_voices[i]) && p.director.region_voices[i] % audio_control::streams::STREAM_VOICES as u64 == req.voice as u64)
+                    .find(|&i| p.streams.playing(p.director.region_voices[i]) && p.director.region_voices[i] as usize % audio_control::streams::STREAM_VOICES == req.voice)
                     .map(|i| p.director.regions[i][region::SOUND] as usize)
                     .unwrap_or(NONE);
                 loads.push((p.engine.time, snd));
