@@ -67,6 +67,9 @@ struct PendingLaunch {
     source: FlashSource,
 }
 
+/// A burst to stop: the round that owns it (none for a gun's flash), its handle and its end tick.
+type Stopping = (Option<u64>, u32, f64);
+
 pub struct MissionEffects {
     groups: Groups,
     events: events::EventBindings,
@@ -78,7 +81,7 @@ pub struct MissionEffects {
     owners: Vec<((u32, u32), f64, usize)>,
     barrel_flashes: Vec<((u32, u32), usize, rounds::MeshFlash)>,
     waiting: Vec<(Burst, Option<f64>)>,
-    stopping: Vec<(Option<u64>, u32, f64)>,
+    stopping: Vec<Stopping>,
     group_count: usize,
     recent: Vec<(u64, usize, f64)>,
     recent_at: usize,
@@ -688,7 +691,7 @@ struct LaunchOut<'a> {
     weapon_flash: &'a [(Flash, Vec<usize>)],
     round_flash: &'a [Flash],
     barrel_flashes: &'a mut Vec<((u32, u32), usize, rounds::MeshFlash)>,
-    stopping: &'a mut Vec<(Option<u64>, u32, f64)>,
+    stopping: &'a mut Vec<Stopping>,
     bursts: &'a mut u32,
     refused: &'a mut u32,
 }

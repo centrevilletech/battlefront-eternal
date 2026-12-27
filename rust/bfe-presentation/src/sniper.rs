@@ -231,6 +231,7 @@ mod tests {
     use super::*;
     use three::Quaternion;
 
+    #[allow(clippy::too_many_arguments)]
     fn touch_cmd(
         s: &mut Sniper,
         time: f64,

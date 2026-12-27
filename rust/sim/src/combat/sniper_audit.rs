@@ -4,6 +4,9 @@
 //! across scoped/unscoped, 1P/3P, standing/moving, near/far, wall-edge, and
 //! own/remote shots.
 
+// A test's own measuring, never part of a battle: the host's math will do (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use bfe_content::odf::num;
 use bfe_presentation::aim::{Basis, View};
 use bfe_presentation::cameras::math::V8;
@@ -53,6 +56,7 @@ fn register_sniper_style(
     ord.set_style(0);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_ordnance_bolt(
     ord: &mut Ordnance,
     key: f64,
@@ -90,7 +94,7 @@ fn step_ordnance_bolt(
 
     if enhanced_sniper {
         let count = ord.header[oh::CALLS] as usize;
-        for call in ord.calls().chunks_exact(cl::STRIDE).take(count) {
+        for call in ord.calls().as_chunks::<{ cl::STRIDE }>().0.iter().take(count) {
             if call[cl::KIND] == ck::TOUCH as f64 {
                 return Some((
                     [call[cl::A], call[cl::A + 1], call[cl::A + 2]],
@@ -312,7 +316,7 @@ fn all_2004_sniper_classes_match_hitscan_across_views_ranges_motion_and_modes() 
                 // and starts on the straight line from fixed fire-time muzzle expected_start!
                 let n = sniper.counts[sh::STREAKS] as usize;
                 let mut saw_bolt = false;
-                for row in sniper.streaks[..n * ss::STRIDE].chunks_exact(ss::STRIDE) {
+                for row in sniper.streaks[..n * ss::STRIDE].as_chunks::<{ ss::STRIDE }>().0 {
                     // kind 0 = tracer line, kind 2 with core > 0.02 = bolt (sparks also use kind 2 with core <= 0.012).
                     let is_bolt = row[ss::SIZE + 2] == 2.0 && row[ss::SIZE] > 0.02;
                     let is_tracer = row[ss::SIZE + 2] == 0.0;

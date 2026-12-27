@@ -1,4 +1,8 @@
 //! Full-roster 2004 vehicle seat & stationary turret reticle-vs-shot audit.
+
+// A test's own measuring, never part of a battle: the host's math will do (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use super::*;
 use crate::vehicles::{BodyId, Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
 use crate::world::admit::{admit, string_text, Options};
@@ -261,12 +265,12 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
     ];
     let ranges = [20.0_f64, 60.0, 150.0, 300.0];
 
-    println!("=== PART B: FULL 2004 VEHICLE SEAT AUDIT ===");
+    println!("=== FULL 2004 VEHICLE SEAT AUDIT ===");
     println!(
-        "{:<24} {:<4} {:<3} {:<5} {:<4} {:<6} | {:>7} {:>7} {:>7} {:>7} | {:>7} {:>7} | {}",
+        "{:<24} {:<4} {:<3} {:<5} {:<4} {:<6} | {:>7} {:>7} {:>7} {:>7} | {:>7} {:>7} | worst_case & notes",
         "vehicle", "seat", "wpn", "fly", "aims", "muzz",
         "lvl_deg", "trn_deg", "pit_deg", "bnk_deg",
-        "max_deg", "max_m", "worst_case & notes"
+        "max_deg", "max_m"
     );
 
     for (map, side) in battles {
@@ -1141,7 +1145,7 @@ fn audit_2004_exposed_rider_1p_eye_offset() {
         ("tat2", "all"), ("yav1", "all"),
     ];
     let mut seen: BTreeSet<(String, usize)> = BTreeSet::new();
-    println!("=== ITEM 6: 2004 EXPOSED-RIDER 1P HEAD+0.1m vs EyePointOffset ===");
+    println!("=== 2004 EXPOSED-RIDER 1P HEAD+0.1m vs EyePointOffset ===");
     println!(
         "{:<24} {:<4} {:<18} | {:>22} | {:>22} | {:>7} | {:>7} {:>7}",
         "vehicle", "seat", "pilot_anim", "head+0.1_local", "eye_offset_local", "dist_m", "err@20m", "err@60m"
@@ -1264,11 +1268,11 @@ fn audit_all_2005_vehicle_seats() {
     let mut regressed: Vec<String> = Vec::new();
     let mut walker_mismatches: Vec<String> = Vec::new();
 
-    println!("=== ITEM 5: BATTLEFRONT II (2005) VEHICLE SEAT AUDIT (OLD vs NEW) ===");
+    println!("=== BATTLEFRONT II (2005) VEHICLE SEAT AUDIT (OLD vs NEW) ===");
     println!(
-        "{:<28} {:<4} {:<3} {:<5} {:<4} | {:>10} {:>10} | {:>10} {:>10} | {}",
+        "{:<28} {:<4} {:<3} {:<5} {:<4} | {:>10} {:>10} | {:>10} {:>10} | verdict",
         "vehicle", "seat", "wpn", "fly", "aims",
-        "old_max", "new_max", "old_>=60m", "new_>=60m", "verdict"
+        "old_max", "new_max", "old_>=60m", "new_>=60m"
     );
 
     for (map, era, mode) in missions {
@@ -1333,7 +1337,7 @@ fn audit_all_2005_vehicle_seats() {
             let bounds_min = world.sim.store.vehicle.get(vr).unwrap().bounds_min;
             let bounds_max = world.sim.store.vehicle.get(vr).unwrap().bounds_max;
 
-            // Item 4 check for 2005 walkers: verify SeatPose camera keys match the seat_cam_from_def JSON.
+            // 2005 walkers: check that SeatPose camera keys match the seat_cam_from_def JSON.
             if walking {
                 let nseats = world.fleet.poses[vr.slot as usize].as_ref().unwrap().pose.seats.len();
                 for s in 0..nseats {
