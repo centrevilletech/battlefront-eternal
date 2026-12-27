@@ -186,6 +186,9 @@ struct Slot {
     flash: (usize, f64, f64, [f64; 4]),
     // The tick of the round whose flash light is lit (each lit once).
     flash_lit: f64,
+    // The record tick of his last ordinary (non-repair) shot shown: a
+    // kept repair record older than it raises no tool over that gun shot.
+    last_shot: f64,
     // A droideka's last cast for its guns' point: what it was cast from
     // (the unit, its feet, yaw, pitch, line and the tick) and the point.
     walker_cast: ([f64; 8], Option<[f64; 3]>),
@@ -731,6 +734,7 @@ impl Replicas {
                     gone: None,
                     flash: (0, -1., 0., [0.; 4]),
                     flash_lit: -1.,
+                    last_shot: -1.,
                     walker_cast: ([f64::NAN; 8], None),
                     glow: None,
                 });
@@ -1221,6 +1225,7 @@ impl Replicas {
                 self.slots[slot].flash.1 = -1.;
                 self.slots[slot].throwing = None;
                 self.slots[slot].repair_hand.clear();
+                self.slots[slot].last_shot = -1.;
                 self.slots[slot].repair_fx.1 = -1.;
                 self.slots[slot].toss = None;
                 self.slots[slot].blown = false;

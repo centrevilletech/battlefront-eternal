@@ -59,6 +59,8 @@ enum Act {
 struct Event {
     owner: (u32, u32),
     expiry: f64,
+    // The record's own tick (the current tick for a predicted copy).
+    tick: f64,
     seed: u32,
     act: Act,
 }
@@ -85,6 +87,18 @@ impl RepairHand {
     pub(super) fn note(&mut self, weapon: usize, tick: f64, delay: f64) {
         *self = RepairHand { weapon, until: tick + delay * 60. + 15. };
     }
+    // Note one record by its own tick: counted from the record, not from
+    // when it happened to be shown. A record already past its time, or
+    // older than his last other shot (kept records are retried after new
+    // ones), raises nothing.
+    fn note_at(&mut self, weapon: usize, record_tick: f64, delay: f64, now: f64, last_other_shot: f64) -> bool {
+        let until = record_tick + delay * 60. + 15.;
+        if until < now || record_tick < last_other_shot {
+            return false;
+        }
+        *self = RepairHand { weapon, until };
+        true
+    }
     pub(super) fn clear(&mut self) {
         self.weapon = 0;
     }
@@ -99,6 +113,12 @@ impl RepairHand {
 // waits only a few ticks for its tool, then is forgotten.
 fn repair_fx_due(fired: f64, tick: f64, group: Option<usize>, hand: bool, dead: bool, gone: bool, eyes_model: bool) -> bool {
     fired >= 0. && tick - fired <= 6. && group.is_some() && hand && !dead && !gone && eyes_model
+}
+// Whether the first-person arms hold this registry weapon: compare
+// registry ids, not per-class indexes — classes sharing one cutter
+// share its id but not its index.
+fn eyes_holds_tool(ids: &[usize], model: f64, weapon: usize) -> bool {
+    model >= 0. && ids.get(model as usize) == Some(&weapon)
 }
 // The payload's own names, borrowed. A field a kind doesn't carry is absent
 // or null; both read as None.
@@ -657,6 +677,7 @@ impl Replicas {
             self.present_event(&Event {
                 owner: own,
                 expiry: tick + EXPIRY,
+                tick,
                 seed: 0,
                 act: Act::Weapon { action, bank, posture },
             });
@@ -665,7 +686,7 @@ impl Replicas {
             if shot.vehicle.is_some() { continue; }
             let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
             if self.guns.ahead.get(weapon) == Some(&true) {
-                self.present_event(&Event { owner: own, expiry: tick + EXPIRY, seed: 0, act: Act::Shot { weapon, repair: false, melee: false } });
+                self.present_event(&Event { owner: own, expiry: tick + EXPIRY, tick, seed: 0, act: Act::Shot { weapon, repair: false, melee: false } });
             }
         }
         for field in receiver.publications.iter() {
@@ -698,6 +719,7 @@ impl Replicas {
             let event = Event {
                 owner: (source.owner_id, source.owner_generation),
                 expiry: field.row[r::TICK] + EXPIRY,
+                tick: field.row[r::TICK],
                 seed: field.row[r::ID] as u32,
                 act,
             };
@@ -801,13 +823,16 @@ impl Replicas {
                 // names the weapon on every client, where his lock does
                 // not. Any other shot of his puts the tool away at once.
                 if repair {
-                    self.slots[slot].repair_fx = (weapon, self.tick.floor(), event.seed);
                     if self.presented.repair_weapons.get(weapon).copied().unwrap_or(false) {
                         let delay = self.presented.repair_delays.get(weapon).copied().unwrap_or(0.);
-                        self.slots[slot].repair_hand.note(weapon, self.tick, delay);
+                        let last = self.slots[slot].last_shot;
+                        if self.slots[slot].repair_hand.note_at(weapon, event.tick, delay, self.tick, last) {
+                            self.slots[slot].repair_fx = (weapon, event.tick.floor(), event.seed);
+                        }
                     }
                 } else {
                     self.slots[slot].repair_hand.clear();
+                    self.slots[slot].last_shot = self.slots[slot].last_shot.max(event.tick);
                 }
                 // flash: each round restarts its gun's flash.
                 if !repair && !melee {
@@ -915,9 +940,7 @@ impl Replicas {
             // In first person the sparks sit on the arms' tool only while
             // the arms hold that tool, never at the gun during a swap.
             let eyes_model = !eyes
-                || self.presented.definitions.iter().position(|&(_, _, id)| id == weapon)
-                    == (self.units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_MODEL] >= 0.)
-                        .then_some(self.units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_MODEL] as usize);
+                || eyes_holds_tool(&self.guns.ids, self.units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_MODEL], weapon);
             let hand = if eyes {
                 self.first_person
                     .hand_node(&self.units)
@@ -1085,7 +1108,7 @@ mod tests {
         assert_eq!(unit_state(&payload[..payload.len() - 1]), None);
     }
     #[test]
-    fn unit_states_name_the_secondary_under_a_repair_lock() {
+    fn a_repair_lock_alone_puts_nothing_in_the_hand() {
         // The same header with a repair lock on building 3 ("l3") and no
         // weapon in a throw. A lock alone puts nothing in the hand: it
         // stands while he aims his gun past something broken, and a
@@ -1120,9 +1143,41 @@ mod tests {
         assert_eq!(hand.current(200., false), None);
         hand.clear();
         assert_eq!(hand.current(200., true), None);
+        // Counted from the record's own tick: one shown 100 ticks late
+        // (kept for a body not drawn yet) is already past its time...
+        assert!(!hand.note_at(4, 100., 0.5, 200., -1.));
+        assert_eq!(hand.current(200., true), None);
+        // ...and one older than his last gun shot does not put the tool
+        // back over that shot. A fresh one after it still counts.
+        assert!(!hand.note_at(4, 140., 0.5, 150., 145.));
+        assert_eq!(hand.current(150., true), None);
+        assert!(hand.note_at(4, 148., 0.5, 150., 145.));
+        assert_eq!(hand.current(150., true), Some(4));
+    }
+    #[test]
+    fn eyes_hold_the_tool_by_registry_id_not_by_class_index() {
+        // Two classes share cutter registry id 5 at indexes 1 and 3; the
+        // arms hold the second sharer's entry (model 3).
+        let ids = [1, 5, 2, 5];
+        assert!(eyes_holds_tool(&ids, 3., 5));
+        assert!(eyes_holds_tool(&ids, 1., 5));
+        assert!(!eyes_holds_tool(&ids, 0., 5));
+        assert!(!eyes_holds_tool(&ids, -1., 5));
     }
     #[test]
     fn one_repair_record_gives_exactly_one_spark_effect() {
+        // The caller's loop over frames, hand arriving two ticks late:
+        // one record is consumed once (fired cleared) and never again,
+        // however often the same record is presented.
+        let (mut fired, mut effects) = (10., 0);
+        for tick in 10..40 {
+            let tick = tick as f64;
+            if repair_fx_due(fired, tick, Some(7), tick >= 12., false, false, true) {
+                effects += 1;
+                fired = -1.;
+            }
+        }
+        assert_eq!(effects, 1);
         // Due with its group, a known hand, a living drawn body and (in
         // first person) the tool on the arms; consumed by the caller
         // clearing `fired`, after which it is never due again.

@@ -45,9 +45,6 @@ pub struct Views {
     // Each weapon definition's: whether it is thrown (a grenade, a
     // dispenser or a remote), so the hand holds it for its throw.
     thrown: Vec<bool>,
-    // Each weapon definition's: whether it is a repair tool, so the hand
-    // holds it while it works.
-    repair: Vec<bool>,
     // Each registry weapon id's definition, as a shot names its weapon.
     by_id: Vec<Option<usize>>,
     // Last predicted own throw `(epoch, id, generation, weapon, throw_time)` so
@@ -150,7 +147,6 @@ impl Prepared {
         let mut weapons = Vec::new();
         let mut banks = Vec::new();
         let mut thrown = Vec::new();
-        let mut repair = Vec::new();
         let mut by_id = vec![None; defs.registry.weapons.len() + 1];
         for (id, weapon) in defs.weapons.iter().enumerate() {
             if id >= units.weapon_input.len() / w::STRIDE {
@@ -173,7 +169,6 @@ impl Prepared {
             weapons.push(Model::new(content, bridge, textures, name, 0)?);
             banks.push(bank.to_string());
             thrown.push(matches!(def["base"].as_str(), Some("grenade" | "dispenser" | "remote")));
-            repair.push(def["base"].as_str() == Some("repair"));
             if let Some(slot) = weapon.registry_id.and_then(|registry| by_id.get_mut(usize::from(registry))) {
                 *slot = Some(id);
             }
@@ -183,7 +178,6 @@ impl Prepared {
             weapons,
             banks,
             thrown,
-            repair,
             by_id,
             predicted_throw: None,
             active: None,
@@ -207,10 +201,6 @@ impl Views {
     /// The definition of a registry weapon in the grenade bank.
     fn grenade_bank(&self, registry: usize) -> Option<usize> {
         self.by_id.get(registry).copied().flatten().filter(|&index| self.banks.get(index).is_some_and(|bank| bank == "grenade"))
-    }
-    /// The definition of a registry weapon that is a repair tool.
-    fn repair_def(&self, registry: usize) -> Option<usize> {
-        self.by_id.get(registry).copied().flatten().filter(|&index| self.repair.get(index).copied().unwrap_or(false))
     }
     /// Where the view's hand (hp_weapons) is in the units' node bank, while
     /// a class with a view is played.
@@ -365,7 +355,7 @@ impl Views {
                 ("shot", Some(thrown)) => (thrown as f64, 1.),
                 // A repair tick fires the tool the same way: the arms play
                 // the tool's own shoot clip on the tool, not on the gun.
-                ("shot", _) if event.repair => match self.repair_def(event.weapon_id) {
+                ("shot", _) if event.repair => match repair_clip_weapon(repairing, &guns.ids, event.weapon_id) {
                     Some(tool) => (tool as f64, 0.),
                     None => continue,
                 },
@@ -446,6 +436,16 @@ fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Opti
     thrown.or(repairing).or(primary)
 }
 
+/// Which definition plays a repair tick's clip: the tool in the hand
+/// (`repairing`, the player's own class's entry), when the record names
+/// that same registry weapon. Classes sharing one cutter share its
+/// registry id but not its index, so compare ids, never look the id up
+/// in a per-class table. No tool in hand (a record arriving just after
+/// he let go) plays nothing.
+fn repair_clip_weapon(repairing: Option<usize>, ids: &[usize], event_weapon: usize) -> Option<usize> {
+    repairing.filter(|&index| ids.get(index) == Some(&event_weapon))
+}
+
 fn note_predicted_throw(
     state: &mut Option<(f64, f64, f64, usize, f64)>,
     active: bool,
@@ -475,6 +475,18 @@ fn note_predicted_throw(
 #[cfg(test)]
 mod throw_tests {
     use super::*;
+
+    #[test]
+    fn a_repair_tick_plays_on_the_tool_in_the_hand_not_a_sharing_class() {
+        // Two classes share cutter registry id 5 at indexes 1 and 3; the
+        // player is the first sharer, so his tick plays on index 1 — not
+        // the other class's entry. With no tool in hand, nothing plays.
+        let ids = [1, 5, 2, 5];
+        assert_eq!(repair_clip_weapon(Some(1), &ids, 5), Some(1));
+        assert_eq!(repair_clip_weapon(Some(3), &ids, 5), Some(3));
+        assert_eq!(repair_clip_weapon(None, &ids, 5), None);
+        assert_eq!(repair_clip_weapon(Some(1), &ids, 2), None);
+    }
 
     #[test]
     fn a_busy_repair_tool_is_the_weapon_in_the_hand() {

@@ -1506,7 +1506,7 @@ fn collision_mut(c: &Collision) -> std::cell::RefMut<'_, Box<CollisionOwner>> {
 /// is the newest command's two triggers. The tool counts only while its
 /// own trigger is still down in that newest command, so letting go ends it
 /// the frame the command is sent, ahead of any correction.
-fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, u8, f64)], current: bool, held: [bool; 2]) -> Option<usize> {
+pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, u8, f64)], current: bool, held: [bool; 2]) -> Option<usize> {
     if !current {
         return None;
     }
