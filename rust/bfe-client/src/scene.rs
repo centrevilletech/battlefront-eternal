@@ -195,17 +195,17 @@ impl MapCamera {
         self.first_person = !self.first_person;
         true
     }
-    /// The VIEWPOINT option's choice: the view now and, aboard a craft, the one on foot after it too.
+    /// The VIEWPOINT option's choice: the view now and, aboard a craft, the one the next battle starts in too.
     pub fn choose_perspective(&mut self, first: bool) {
         self.first_person = first;
         self.ground_first_person = first;
     }
-    /// The view on foot, aboard a craft too.
+    /// The view last used on foot, aboard a craft too: the one the next battle starts in.
     pub fn ground_perspective(&self) -> bool {
         if self.flight_mode { self.ground_first_person } else { self.first_person }
     }
-    // Boarding loads flightFirstPerson. Leaving, by exit or death, brings back
-    // the view the player had on foot; ground toggles do not change that setting.
+    // Boarding loads flightFirstPerson. Leaving keeps the active view, as
+    // VehicleDriver.exit does; later ground toggles do not change that setting.
     pub fn set_flight_perspective(&mut self, first: bool) {
         self.flight_first_person = first;
         if self.flight_mode {
@@ -219,7 +219,6 @@ impl MapCamera {
                 self.first_person = self.flight_first_person;
             } else {
                 self.flight_first_person = self.first_person;
-                self.first_person = self.ground_first_person;
             }
             self.flight_mode = flight;
         }
@@ -5669,33 +5668,37 @@ mod camera_tests {
         camera.set_flight_mode(true);
         assert!(camera.first_person);
         camera.set_flight_mode(false);
-        assert!(!camera.first_person);
+        assert!(camera.first_person);
     }
 
     #[test]
-    fn leaving_a_craft_restores_the_view_on_foot() {
+    fn the_next_battle_starts_in_the_view_on_foot_not_the_crafts() {
         let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
         camera.choose_perspective(true);
         camera.set_flight_mode(true);
         assert!(!camera.first_person, "the craft shows its own view");
-        assert!(camera.ground_perspective(), "the view the next battle starts in");
-        camera.set_flight_mode(false);
-        assert!(camera.first_person);
-        // VIEWPOINT chosen aboard holds on foot as well; the perspective key's choice is the craft's.
-        camera.set_flight_mode(true);
-        camera.choose_perspective(false);
+        assert!(camera.ground_perspective());
+        // The perspective key's choice aboard is the craft's; VIEWPOINT's is for both.
         camera.toggle_perspective();
+        camera.toggle_perspective();
+        assert!(camera.ground_perspective());
+        camera.choose_perspective(false);
+        assert!(!camera.ground_perspective());
+        camera.toggle_perspective();
+        assert!(!camera.ground_perspective());
+        // Leaving keeps the active view, which is then the one on foot.
         camera.set_flight_mode(false);
-        assert!(!camera.first_person);
+        assert!(camera.first_person && camera.ground_perspective());
     }
 
     #[test]
-    fn ground_toggles_preserve_the_flight_setting() {
+    fn exiting_keeps_the_view_and_ground_toggles_preserve_the_flight_setting() {
         let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
         camera.set_flight_mode(true);
         camera.first_person = true;
         camera.set_flight_mode(false);
-        assert!(!camera.first_person);
+        assert!(camera.first_person);
+        camera.first_person = false;
         camera.set_flight_mode(true);
         assert!(camera.first_person);
         camera.set_flight_mode(false);
@@ -5703,8 +5706,6 @@ mod camera_tests {
         camera.set_flight_mode(true);
         camera.first_person = false;
         camera.set_flight_mode(false);
-        assert!(camera.first_person);
-        camera.set_flight_mode(true);
         assert!(!camera.first_person);
     }
 

@@ -17,7 +17,7 @@ impl Cameras {
         views: &crate::online::first_person2::Views,
         weapons: &[Vec<usize>],
     ) -> f64 {
-        // Before the view is read below: leaving a craft changes it.
+        // Before the view is read below: a craft has its own.
         camera.set_flight_mode(receiver.uses_flight_controls());
         if receiver.own.mount.is_some()
             || receiver.own.remote.is_some()

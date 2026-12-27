@@ -487,8 +487,8 @@ edges of a wider window. Two small movements of
 the originals are not drawn: a walker's cockpit nodding with its steps, and a
 2005 flyer's sliding closer with its speed. VIEWPOINT in the pause menu and the
 perspective key change the same view, and each shows what the other chose.
-A flown craft has its own view (STARFIGHTER COCKPIT VIEW). Leaving it, by getting
-out or by dying, brings back the view on foot; VIEWPOINT chosen aboard sets both.
+A flown craft has its own view (STARFIGHTER COCKPIT VIEW). Leaving it
+keeps the view then in use.
 The next battle starts in the view last used on foot (`groundFirstPerson` in the profile).
 
 - What is struck (`Vehicle.exposedSeat`, `SeatLease.exposed`,
