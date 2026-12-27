@@ -2710,9 +2710,16 @@ impl BattleController {
     /// emblems, and the launcher itself for a player who is not alive (a
     /// joining player chooses his team, class and post there). Instant Action
     /// observes its mission before the battle is built; an online battle on the
-    /// first frame after its first state.
+    /// first frame after both the world and its own player have arrived.
     fn start_launcher(&mut self) -> Result<(), String> {
-        if self.scene.spectator.is_some() || self.launcher_started || !self.feed_launcher() {
+        if self.scene.spectator.is_some() || self.launcher_started {
+            return Ok(());
+        }
+        // A shared snapshot can arrive before our own team assignment.
+        // Opening with the default team then offers the wrong classes.
+        if matches!(&self.authority, BattleAuthority::Online { client, .. } if !client.receiver.has_player_state())
+            || !self.feed_launcher()
+        {
             return Ok(());
         }
         self.launcher_started = true;

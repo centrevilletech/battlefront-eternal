@@ -17,18 +17,46 @@ impl<'de> Deserialize<'de> for Ids{
     }
 }
 #[derive(Default)]
-pub struct Results(pub Ids);
+pub struct Results {
+    ids: Ids,
+    expired: u32,
+}
+
+impl Results {
+    /// Acknowledge every outcome. Expiry on arrival is not a receipt.
+    /// A deployment can retry that ID until accepted or finally refused.
+    pub fn record(&self, received: &mut Ids, outcomes: &mut Ids) {
+        for (index, &id) in self.ids.values[..self.ids.count].iter().enumerate() {
+            outcomes.add(id);
+            if self.expired & (1 << index) == 0 {
+                received.add(id);
+            }
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Results{
     fn deserialize<D:Deserializer<'de>>(d:D)->Result<Self,D::Error>{
         #[derive(Deserialize)]struct Outcome<'a>{id:u32,tick:u32,status:&'a str}
         struct Read;
         impl<'de> Visitor<'de> for Read{type Value=Results;
             fn expecting(&self,f:&mut fmt::Formatter)->fmt::Result{f.write_str("at most 32 input edge outcomes")}
-            fn visit_seq<A:SeqAccess<'de>>(self,mut seq:A)->Result<Results,A::Error>{let mut out=Ids::default();
-                while let Some(result)=seq.next_element::<Outcome>()?{
-                    if result.id==0||out.count==32||!matches!(result.status,"consumed"|"expired"|"life-cancelled"|"cleared"|"rejected"){return Err(de::Error::custom("invalid edge outcome"));}
-                    let _=result.tick;out.values[out.count]=result.id;out.count+=1;
-                }Ok(Results(out))
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Results, A::Error> {
+                let mut out = Results::default();
+                while let Some(result) = seq.next_element::<Outcome>()? {
+                    if result.id == 0 || out.ids.count == 32 {
+                        return Err(de::Error::custom("invalid edge outcome"));
+                    }
+                    match result.status {
+                        "expired" => out.expired |= 1 << out.ids.count,
+                        "consumed" | "life-cancelled" | "cleared" | "rejected" => {}
+                        _ => return Err(de::Error::custom("invalid edge outcome")),
+                    }
+                    let _ = result.tick;
+                    out.ids.values[out.ids.count] = result.id;
+                    out.ids.count += 1;
+                }
+                Ok(out)
             }
         }d.deserialize_seq(Read)
     }

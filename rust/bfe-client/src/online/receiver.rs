@@ -656,6 +656,11 @@ impl Receiver {
             early_count: 0,
         }
     }
+    /// The shared snapshot and our own team and life arrive separately.
+    pub(crate) fn has_player_state(&self) -> bool {
+        self.complete && self.corrections > 0
+    }
+
     pub fn message(&mut self, text: bool, bytes: &[u8], now: f64) {
         if self.fault.is_some() { return; }
         self.receive_message(text, bytes, now);
@@ -1734,11 +1739,9 @@ impl Receiver {
             }
             "entity-edge-results" => {
                 if m.epoch == Some(self.epoch) && m.generation == Some(self.own.generation) {
+                    m.results.record(&mut self.received, &mut self.outcomes);
                     for &id in &m.received.values[..m.received.count] {
                         self.received.add(id);
-                    }
-                    for &id in &m.results.0.values[..m.results.0.count] {
-                        self.outcomes.add(id);
                     }
                 }
             }
@@ -1881,11 +1884,9 @@ impl Receiver {
             }
             "entity-edge-results" => {
                 if m.epoch == Some(self.epoch) && m.generation == Some(self.own.generation) {
+                    m.results.record(&mut self.received, &mut self.outcomes);
                     for &id in &m.received.values[..m.received.count] {
                         self.received.add(id);
-                    }
-                    for &id in &m.results.0.values[..m.results.0.count] {
-                        self.outcomes.add(id);
                     }
                 }
             }

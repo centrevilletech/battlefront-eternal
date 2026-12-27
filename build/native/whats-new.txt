@@ -11,4 +11,4 @@ New: Thanks to Levia and the player who shared the crash logs. Thanks also to Pa
 Fixed: Battle loading now sets up particle effects safely between maps, including the jump from Battlefront I to Battlefront II on Geonosis.
 Fixed: If a battle font is missing, the HUD uses other available lettering so you can still play.
 Fixed: Mods can load more custom armies, alternate soldiers and remote droids. After updating, go to Mods > Installed and choose Prepare Again for affected Battlefront II mods.
-Fixed: Turning, grenade throws and vehicle fire respond sooner in multiplayer. Slow first frames are less likely to interrupt joining. Update clients and servers together.
+Fixed: Turning, grenade throws and vehicle fire respond sooner in multiplayer. Slow first frames are less likely to interrupt joining or deployment. Update clients and servers together.

@@ -429,7 +429,7 @@ impl SteppedBattle {
 
     /// An explicit RTT lets the sender and host use the same measured link
     /// time. Existing loss/jitter scenarios retain their conservative estimates.
-    fn step_with_rtt(&mut self, rtt: Option<f64>, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+    fn step_host(&mut self, rtt: Option<f64>) {
         self.now += 1000. / 60.;
         let now = self.now;
         // 1. Server drains client inputs and edge ACKs due by `now`.
@@ -491,6 +491,11 @@ impl SteppedBattle {
             }
             true
         });
+    }
+
+    fn step_with_rtt(&mut self, rtt: Option<f64>, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+        self.step_host(rtt);
+        let now = self.now;
         // 3. Each client receives due packets (reordered by arrival time on a rough link),
         //    ticks its clock and sender, and sends its next command packet.
         for (i, client) in self.clients.iter_mut().enumerate() {
@@ -3008,6 +3013,47 @@ fn a_password_check_answers_before_loading_and_leaves_nothing() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(server.stats().is_empty(), "a replayed check admits nobody");
     drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The first draw blocks both clients while the server keeps advancing.
+// Each player commits once, without automatic spawning or a UI retry.
+#[test]
+fn two_first_deployments_survive_a_slow_draw_at_85ms() {
+    let dir = std::env::temp_dir().join(format!("bfe-client-first-draw-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let entry = "swbf2/yard:cw:eli";
+    let mut battle = SteppedBattle::start(&root, entry, "off");
+    for id in ["one", "two"] {
+        let i = battle.join(&root, entry, "off", id, false, true, 42.5, false);
+        battle.clients[i].sender.auto_spawn = false;
+        battle.clients[i].up_ms = 42.5;
+    }
+    let idle = |_: usize, _: &Receiver| (ClientCommand::default(), ClientLook::default());
+    for _ in 0..180 {
+        battle.step_with_rtt(Some(85.), idle);
+        if battle.clients.iter().all(|c| c.receiver.has_player_state()) {
+            break;
+        }
+    }
+    for client in &mut battle.clients {
+        let r = &client.receiver;
+        assert!(r.has_player_state() && !r.own.alive && r.own.team != 0);
+        client.sender.request_spawn(r, r.own.team, r.own.class, 0);
+    }
+    for _ in 0..60 {
+        battle.step_host(Some(85.));
+    }
+    let deployed = |b: &SteppedBattle| b.clients.iter().all(|c| c.receiver.own.alive);
+    for _ in 0..360 {
+        battle.step_with_rtt(Some(85.), idle);
+        if deployed(&battle) {
+            break;
+        }
+    }
+    assert!(deployed(&battle), "a deployment was lost while receiving the backlog");
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

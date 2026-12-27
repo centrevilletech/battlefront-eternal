@@ -86,6 +86,9 @@ pub struct Sender {
     sequence: u32,
     edge_id: u32,
     edges: [[f64; e::STRIDE]; 32],
+    // Deployment and an in-person class change share a wire kind. Only a
+    // pending deployment selection is still valid across a long frame.
+    deployment: [bool; 32],
     edge_count: usize,
     latest: Option<State>,
     backup: Option<State>,
@@ -306,6 +309,7 @@ impl Sender {
             sequence: 0,
             edge_id: 0,
             edges: [[0.; e::STRIDE]; 32],
+            deployment: [false; 32],
             edge_count: 0,
             latest: None,
             backup: None,
@@ -505,14 +509,25 @@ impl Sender {
     // EntityEdgeSender bounds outstanding retries. Preserve the newest tail
     // when a paused input burst exceeds the window, without growing a map.
     fn edge(&mut self, kind: f64, tick: f64) -> &mut [f64; e::STRIDE] {
+        self.queue_edge(kind, tick, false)
+    }
+
+    fn deployment_edge(&mut self, kind: f64, receiver: &Receiver) -> &mut [f64; e::STRIDE] {
+        let tick = self.last_tick.max(receiver.latest + 1.);
+        self.queue_edge(kind, tick, !self.local && !receiver.own.alive)
+    }
+
+    fn queue_edge(&mut self, kind: f64, tick: f64, deployment: bool) -> &mut [f64; e::STRIDE] {
         if self.edge_count == 32 {
             self.edges.copy_within(1..32, 0);
+            self.deployment.copy_within(1..32, 0);
             self.edge_count -= 1;
             self.refused += 1;
         }
         self.edge_id = self.edge_id.wrapping_add(1).max(1);
         let at = self.edge_count;
         self.edge_count += 1;
+        self.deployment[at] = deployment;
         let row = &mut self.edges[at];
         row.fill(0.);
         row[e::LIFE_MATCHES] = 1.;
@@ -554,6 +569,7 @@ impl Sender {
             let row = self.edges[at];
             if !receiver.received.values[..receiver.received.count].contains(&(row[e::ID] as u32)) {
                 self.edges[n] = row;
+                self.deployment[n] = self.deployment[at];
                 n += 1;
             }
         }
@@ -1428,7 +1444,7 @@ impl Sender {
         self.history.loose = super::replay::Loose { x: look.x, y: look.y, scale, invert, alpha };
     }
     pub fn spawn(&mut self, receiver: &Receiver) {
-        if self.spawned || !receiver.complete || receiver.corrections == 0 || receiver.spectator {
+        if self.spawned || !receiver.has_player_state() || receiver.spectator {
             return;
         }
         // A pick made before this first correction is the player's choice:
@@ -1453,17 +1469,15 @@ impl Sender {
         if receiver.own.alive {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(3., tick);
+        let edge = self.deployment_edge(3., receiver);
         edge[e::CLASS_ID] = receiver.own.class as f64;
         edge[e::POST_ID] = 0.;
     }
     pub fn request_team(&mut self, receiver: &Receiver, team: u8) {
-        if !receiver.complete || receiver.corrections == 0 {
+        if !receiver.has_player_state() {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(2., tick);
+        let edge = self.deployment_edge(2., receiver);
         edge[e::TEAM] = team as f64;
         edge[e::TEAM_RANGE_VALID] = 1.;
     }
@@ -1475,7 +1489,7 @@ impl Sender {
         if receiver.spectator || receiver.own.alive {
             return;
         }
-        if !receiver.complete || receiver.corrections == 0 {
+        if !receiver.has_player_state() {
             // Nothing can be sent before the server's first correction: keep
             // the pick for `spawn`, which sends it once one has come.
             self.pick = Some((team, class_id, post_id));
@@ -1486,7 +1500,7 @@ impl Sender {
     /// Ask to change unit to `class_id` at the command post he stands in, while he lives: a spawn request
     /// sent alive, which a server with the rule takes as the change and an older one ignores.
     pub fn request_change(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
-        if receiver.spectator || !receiver.own.alive || !receiver.complete || receiver.corrections == 0 {
+        if receiver.spectator || !receiver.own.alive || !receiver.has_player_state() {
             return;
         }
         let tick = self.last_tick.max(receiver.latest + 1.);
@@ -1497,27 +1511,56 @@ impl Sender {
     fn send_spawn(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
         self.spawned = true;
         self.pick = None;
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(3., tick);
+        let edge = self.deployment_edge(3., receiver);
         edge[e::CLASS_ID] = if class_id != 0 { class_id } else { receiver.own.class.max(1) } as f64;
         edge[e::POST_ID] = post_id as f64;
     }
     /// Takes back a pick that waits for the spawn wave (Back on the page that waits), as both games do: a
     /// server that knows the rule stops holding the player ready until he picks again; an older one ignores it.
     pub fn request_cancel(&mut self, receiver: &Receiver) {
-        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || receiver.own.alive {
+        if receiver.spectator || receiver.own.alive {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let _ = self.edge(5., tick);
+        // Back can arrive before the first correction. Do not let spawn()
+        // send a deferred choice after the player has taken it back.
+        if self.pick.take().is_some() {
+            self.spawned = true;
+        }
+        if receiver.has_player_state() {
+            self.deployment_edge(5., receiver);
+        }
     }
     pub fn request_suicide(&mut self, receiver: &Receiver) {
-        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || !receiver.own.alive {
+        if !receiver.has_player_state() || receiver.spectator || !receiver.own.alive {
             return;
         }
         let tick = self.last_tick.max(receiver.latest + 1.);
         let _ = self.edge(4., tick);
     }
+
+    // A player can commit just before receive drains a backlog from the
+    // first draw. Stamp unreceipted team, spawn and cancel requests together
+    // at send time. Their IDs keep the order and let the server deduplicate
+    // retries. Combat inputs still expire at their original ticks.
+    fn prepare_edges(&mut self, receiver: &Receiver, tick: f64) {
+        let mut count = 0;
+        for at in 0..self.edge_count {
+            let mut edge = self.edges[at];
+            if self.deployment[at] {
+                if receiver.own.alive || receiver.spectator {
+                    continue;
+                }
+                edge[e::TICK] = tick.max(receiver.latest + 1.);
+            } else if edge[e::TICK] < tick - 30. {
+                continue;
+            }
+            self.edges[count] = edge;
+            self.deployment[count] = self.deployment[at];
+            count += 1;
+        }
+        self.edge_count = count;
+    }
+
     pub fn send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_send(endpoint, receiver),
@@ -1560,14 +1603,7 @@ impl Sender {
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
         if !repeated && self.owner.allow(latest.tick, self.edge_count, interval) {
-            let mut count = 0;
-            for at in 0..self.edge_count {
-                if self.edges[at][e::TICK] >= latest.tick - 30. {
-                    self.edges[count] = self.edges[at];
-                    count += 1;
-                }
-            }
-            self.edge_count = count;
+            self.prepare_edges(receiver, latest.tick);
             // A held transition takes priority. During an active turn
             // carry the last unacknowledged look through one lost packet.
             let backup = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence)
@@ -1717,14 +1753,7 @@ impl Sender {
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
         if !repeated && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
-            let mut count = 0;
-            for at in 0..self.edge_count {
-                if self.edges[at][e::TICK] >= latest.tick - 30. {
-                    self.edges[count] = self.edges[at];
-                    count += 1;
-                }
-            }
-            self.edge_count = count;
+            self.prepare_edges(receiver, latest.tick);
             // Space pilot controls always prefer the previous tick. On
             // ground maps preserve a held transition ahead of a turn backup.
             let previous = sent.and_then(|last| last.previous(latest, receiver, space_mounted));
@@ -1897,6 +1926,9 @@ impl std::io::Write for Bytes {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod deployment_tests;
 
 #[cfg(test)]
 #[path = "sender_corpus.rs"]
