@@ -561,10 +561,14 @@ pub fn ease_axes<M: Math>(from: V, q: three::Quaternion, target: V, moved: V, ra
 /// the trail of 60 frames a second at every frame time, so there it is nothing and the easing is as it was.
 pub fn trail<M: Math>(rate: f64, dt: f64) -> f64 {
     const FRAME: f64 = 1.0 / 60.0;
-    if rate <= 0.0 || dt <= 0.0 || dt == FRAME {
+    if !(rate > 0.0 && dt > 0.0) || dt == FRAME {
         return 0.0;
     }
     let (kept, whole) = (M::exp(-rate * dt), M::exp(-rate * FRAME));
+    // A rate or a frame too small to move the camera at all.
+    if kept == 1.0 || whole == 1.0 {
+        return 0.0;
+    }
     FRAME * whole / (1.0 - whole) * (1.0 - kept) / dt - kept
 }
 

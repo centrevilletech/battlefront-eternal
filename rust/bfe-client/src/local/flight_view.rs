@@ -1668,6 +1668,51 @@ mod tests {
         }
     }
 
+    /// A wall across the way behind, at `z`.
+    struct Behind(Option<f64>);
+    impl Cast for Behind {
+        fn cast(&mut self, from: Vector3, way: Vector3, far: f64, _: bool) -> Option<f64> {
+            let along = (self.0? - from.z) / way.z;
+            (way.z < 0.0 && along > 0.0 && along <= far).then_some(along)
+        }
+    }
+
+    #[test]
+    fn a_wall_behind_pulls_the_camera_in_alike_at_any_frame_rate() {
+        type Wall = (&'static str, f64, &'static dyn Fn(f64) -> Option<f64>);
+        // Left behind, backed into, and there for a second behind a craft that stands.
+        let walls: [Wall; 3] = [("leaving", 60.0, &|_| Some(-6.0)), ("backing", -4.0, &|_| Some(-26.0)),
+            ("standing", 0.0, &|t| (1.0..2.0).contains(&t).then_some(-9.0))];
+        let mut spec = CraftCameraSpec::default();
+        (spec.body.move_tension, spec.body.track_center, spec.body.track_offset) = ([4.25; 6], Vector3::new(0.0, 3.0, -4.0), Vector3::new(0.0, 1.0, 14.0));
+        let level = Quaternion::default();
+        for (name, speed, wall) in walls {
+            // How far behind the craft the camera is, and how far it was ever past the wall.
+            let fly = |hz: f64| {
+                let (mut solver, mut past) = (ChaseSolver::default(), f64::NEG_INFINITY);
+                let path: Vec<(f64, f64)> = (0..=(hz * 3.0) as usize).map(|i| {
+                    let time = i as f64 / hz;
+                    let at = Vector3::new(0.0, 0.0, speed * time);
+                    let out = solver.step(&spec, 0, at, level, level, Vector3::new(0.0, 0.0, speed), 120.0, 160.0, SpaceTrick::None, None, false,
+                        (0, 1, 0), 1.0 / hz, &mut Behind(wall(time)));
+                    if let Some(wall) = wall(time) { past = past.max(wall - out.position.z); }
+                    (time, at.z - out.position.z)
+                }).collect();
+                (path, past)
+            };
+            let (still, deep) = fly(60.0);
+            for hz in [30.0, 144.0] {
+                let (path, past) = fly(hz);
+                let off = still.iter().step_by(2).map(|&(t, z)| {
+                    let i = path.partition_point(|p| p.0 < t - 1e-9).min(path.len() - 1).max(1);
+                    let (a, b) = (path[i - 1], path[i]);
+                    (a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0)) - z).abs()
+                }).fold(0.0, f64::max);
+                assert!(past < deep + 0.2, "{name} at {hz} Hz: {past} m past the wall, {deep} m at 60 Hz");
+                assert!(off < 0.9, "{name} at {hz} Hz: {off} m from where 60 Hz has it");
+            }
+        }
+    }
     struct ClearSpace;
     impl Cast for ClearSpace {
         fn cast(&mut self, _: Vector3, _: Vector3, _: f64, _: bool) -> Option<f64> {

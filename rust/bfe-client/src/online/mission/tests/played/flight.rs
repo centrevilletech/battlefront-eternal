@@ -1,4 +1,4 @@
-//! What a pilot of a 2004 craft sees, drawn frame by drawn frame: his hull, the chase camera and the hull as that
+//! What a pilot sees, drawn frame by drawn frame: his hull, the chase camera and the hull as that
 //! camera frames it, in a battle against this machine's own world (Instant Action) and against a server.
 use super::*;
 use crate::{
@@ -49,6 +49,8 @@ struct Frame {
     /// The newest predicted tick and how it was changed since the last frame drew it.
     tick: f64,
     corrected: [f64; 2],
+    /// Predicted ticks the authority has not answered yet.
+    pending: f64,
 }
 
 struct OpenAir;
@@ -119,7 +121,7 @@ enum Host {
         replay: Box<Replay>,
         /// Commands the world thread takes before its next tick.
         inbox: Vec<(ClientCommand, ClientLook, ClientFlightCommand, f64)>,
-        late: u64,
+        late: u32,
         now: f64,
     },
     Server(Box<SteppedBattle>),
@@ -139,6 +141,11 @@ struct Pilot {
 impl Pilot {
     fn content(entry: &str) -> bfe_content_native::BattleContent {
         let query = bfe_server::config::query_for_rotation(entry, "off").unwrap();
+        if let Some(place) = bfe_family::swbf2::Entry::parse_complete(entry).filter(|_| entry.starts_with("swbf2/")) {
+            let query = bfe_family::swbf2::content_query(&query, &place.map).unwrap();
+            let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+            return crate::scene::Scene::online_content_swbf2(&GameFamily::Swbf2.content_dir(&root()), &place.map, &query, textures, None).unwrap();
+        }
         let query = bfe_content::mission::Query::parse(&query);
         let (mut loader, map) = bfe_content_native::loader::Loader::for_map(&root(), query.get("map"));
         (loader.compressed, loader.max_texture_size) = (false, 4096);
@@ -201,7 +208,7 @@ impl Pilot {
             Host::Local { runtime, inbox, slot, receiver, late, now, .. } => while *now + TICK_MS <= self.shown {
                 *now += TICK_MS;
                 for (command, look, flight, view) in inbox.drain(..) {
-                    *late += u64::from(command.tick <= runtime.tick());
+                    *late += u32::from(command.tick <= runtime.tick());
                     runtime.submit(&command, &look, &flight, view, None, receiver.uses_flight_controls()).unwrap();
                 }
                 runtime.step_into_slot(slot).unwrap();
@@ -229,7 +236,7 @@ impl Pilot {
         while accumulator >= STEP && steps < 8 { accumulator -= STEP; steps += 1; }
         let alpha = (accumulator / STEP).clamp(0., 1.);
         sender.feedback(receiver);
-        if let Some((_, late)) = world_tick { sender.local_lateness(late); }
+        if let Some((_, late)) = world_tick { sender.local_lateness(late.into()); }
         receiver.clock.advance(dt).unwrap();
         let mut sent = Vec::new();
         for _ in 0..steps {
@@ -257,7 +264,7 @@ impl Pilot {
             frame.slerp_quaternions(&q(hull.flight_tick_q.unwrap_or(hull.quaternion)), &q(hull.quaternion), alpha);
             let class = receiver.record(k::VEHICLE, life.0, life.1).map_or(0, |row| row[r::CLASS_ID] as usize);
             drawn = Some((life, class, position, [frame.x, frame.y, frame.z, frame.w],
-                (replay.fleet.prediction_tick, hull.position, hull.quaternion)));
+                (replay.fleet.prediction_tick, hull.position, hull.quaternion), replay.fleet.prediction_tick - receiver.latest));
         }
         match &mut self.host {
             Host::Local { inbox, .. } => inbox.extend(sent),
@@ -265,18 +272,22 @@ impl Pilot {
                 let c = &mut b.clients[0];
                 c.sender.spawn(&c.receiver);
                 let (to_server, at) = (&mut c.to_server, shown + c.up_ms);
-                c.sender.released_send_with(shown, &mut c.receiver, |_, text, bytes: &[u8]| { to_server.push_back((at, text, bytes.to_vec())); Ok(true) }).unwrap();
+                let send = |_, text, bytes: &[u8]| { to_server.push_back((at, text, bytes.to_vec())); Ok(true) };
+                match c.receiver.control_family {
+                    GameFamily::Swbf1 => c.sender.released_send_with(shown, &mut c.receiver, send),
+                    GameFamily::Swbf2 => c.sender.swbf2_send_with(shown, &mut c.receiver, send),
+                }.unwrap();
             }
         }
         (self.accumulator, self.mouse, self.press, self.board) = (accumulator, mouse, press, board);
-        let Some((life, class, position, frame, newest)) = drawn else { self.life = None; self.last = None; return None };
+        let Some((life, class, position, frame, newest, pending)) = drawn else { self.life = None; self.last = None; return None };
         let (camera, view) = self.chase.draw(class, life.0, self.life != Some(life), position, frame, dt);
         self.life = Some(life);
         let mut seen = v(position);
         seen.sub(&v(camera)).apply_quaternion(&q([-view[0], -view[1], -view[2], view[3]]));
         let corrected = self.last.filter(|l| l.0 == newest.0).map_or([0.; 2], |l| [gap(l.1, newest.1), turn(l.2, newest.2)]);
         self.last = Some(newest);
-        Some(Frame { dt, position, frame, seen: [seen.x, seen.y, seen.z], tick: newest.0, corrected })
+        Some(Frame { dt, position, frame, seen: [seen.x, seen.y, seen.z], tick: newest.0, corrected, pending })
     }
 
     /// Boards a live craft whose class name holds `name` and flies it off, up and level.
@@ -347,6 +358,7 @@ fn uneven(values: &[(f64, f64)]) -> [f64; 2] {
 fn measure(name: &str, start: &dyn Fn() -> Pilot, label: &str, shaking: &mut Vec<String>) {
     let mut pilot = start();
     pilot.take_off(name);
+    let list = std::env::var_os("BFE_FLIGHT_FRAMES").is_some();
     let throttle = 1 << Hold::Throttle as u8;
     let moves = [
         ("straight", Hands { held: throttle, ..Default::default() }),
@@ -373,15 +385,22 @@ fn measure(name: &str, start: &dyn Fn() -> Pilot, label: &str, shaking: &mut Vec
             let (x, y) = (along(&|f| f.seen[0] / -f.seen[2] * pixels), along(&|f| f.seen[1] / -f.seen[2] * pixels));
             let back = along(&|f| -f.seen[2]);
             let steps: Vec<(f64, f64)> = frames.windows(2).map(|w| (gap(w[0].position, w[1].position) / w[1].dt, turn(w[0].frame, w[1].frame) / w[1].dt)).collect();
+            // Frame by frame, to tell what the craft did where it jumps in the picture.
+            for (i, w) in frames.windows(2).enumerate().filter(|_| list) {
+                let (f, [x, y, z]) = (&w[1], w[1].position);
+                eprintln!("{label} {hz}{} {what} {} x {:.2} y {:.2} px  at {x:.1} {y:.1} {z:.1}  speed {:.1} turn {:.2}  tick {} fixed {:.3} m", if rough { "~" } else { "" }, i + 1,
+                    f.seen[0] / -f.seen[2] * pixels, f.seen[1] / -f.seen[2] * pixels, steps[i].0, steps[i].1, f.tick, f.corrected[0]);
+            }
             let range = |v: &mut dyn Iterator<Item = f64>| v.fold((f64::INFINITY, 0f64), |(a, b), n| (a.min(n), b.max(n)));
             let speed = range(&mut steps.iter().map(|s| s.0));
             let rate = range(&mut steps.iter().map(|s| s.1));
             let mut corrected = [0f64; 2];
             let mut times = 0;
             for f in &frames { for k in 0..2 { corrected[k] = corrected[k].max(f.corrected[k]); } times += usize::from(f.corrected[0] > 1e-3 || f.corrected[1] > 1e-4); }
+            let pending = frames.iter().map(|f| f.pending).fold(f64::INFINITY, f64::min);
             let still = frames.windows(2).filter(|w| gap(w[0].position, w[1].position) < 1e-9).count();
             let ticks = frames.windows(2).map(|w| w[1].tick - w[0].tick).fold(0f64, f64::max);
-            eprintln!("{label} {hz:>3}{} {what:<8} x {:.2}/{:.2} px  y {:.2}/{:.2} px  back {:.3}/{:.3} m of {:.1}  speed {:.1}..{:.1}  turn {:.3}..{:.3}  fixes {times} worst {:.3} m {:.4} rad  still {still}  jump {ticks}",
+            eprintln!("{label} {hz:>3}{} {what:<8} x {:.2}/{:.2} px  y {:.2}/{:.2} px  back {:.3}/{:.3} m of {:.1}  speed {:.1}..{:.1}  turn {:.3}..{:.3}  fixes {times} worst {:.3} m {:.4} rad  still {still}  jump {ticks}  pending {pending}+",
                 if rough { "~" } else { " " }, x[0], x[1], y[0], y[1], back[0], back[1], -frames[frames.len() / 2].seen[2], speed.0, speed.1, rate.0, rate.1, corrected[0], corrected[1]);
             // Worst frames include the turn back from the map's edge; what a pilot sees as shaking is every frame's.
             if x[1].max(y[1]) > 0.3 { shaking.push(format!("{label} {hz} Hz{} {what}: {:.2} px a frame", if rough { ", uneven" } else { "" }, x[1].max(y[1]))); }

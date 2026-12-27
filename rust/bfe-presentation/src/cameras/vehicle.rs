@@ -544,7 +544,7 @@ impl Vehicle {
 pub struct Turret {
     pub fresh: bool,
     /// Where the eased camera was going in the last frame.
-    place: V,
+    place: Option<V>,
     pub reach: f64,
     pub fov: Option<f64>,
     /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
@@ -561,7 +561,7 @@ impl Turret {
     pub fn new() -> Self {
         Self {
             fresh: true,
-            place: V::default(),
+            place: None,
             reach: 1.0,
             fov: None,
             lens: super::lens::Lens::RELEASED,
@@ -598,7 +598,7 @@ impl Turret {
         cam.q = look_basis(scale(forward, -1.0), up);
         if first {
             cam.p = eye;
-            self.fresh = true;
+            (self.fresh, self.place) = (true, None);
             return;
         }
         if seat.tilt != 0.0 {
@@ -619,14 +619,15 @@ impl Turret {
         if snap {
             cam.p = target
         } else {
-            cam.p = ease_axes::<T>(cam.p, cam.q, target, sub(target, self.place), seat.rates, dt);
+            let moved = self.place.map_or(V::default(), |last| sub(target, last));
+            cam.p = ease_axes::<T>(cam.p, cam.q, target, moved, seat.rates, dt);
             let boom = sub(cam.p, origin);
             let clear = clearance(world, origin, boom, cam.q, 0.08, false);
             if clear < 1.0 {
                 cam.p = plus(origin, boom, clear)
             }
         }
-        self.place = target;
+        self.place = Some(target);
         self.fresh = false;
     }
 }
@@ -634,6 +635,81 @@ impl Turret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wall across the way behind, at `z`.
+    struct Behind(Option<f64>);
+    impl Cast for Behind {
+        fn cast(&mut self, from: V, way: V, far: f64, _: bool) -> Option<f64> {
+            let along = (self.0? - from.z) / way.z;
+            (way.z < 0.0 && along > 0.0 && along <= far).then_some(along)
+        }
+    }
+
+    /// How far behind the craft its camera is, frame by frame, and how far it was ever past the wall.
+    fn before_a_wall(hz: f64, speed: f64, turret: bool, wall: &dyn Fn(f64, f64) -> Option<f64>) -> (Vec<(f64, f64)>, f64) {
+        let (mut chase, mut gun, mut cam) = (Vehicle::new(), Turret::new(), base_camera());
+        let mut view = seat_spec([0.0, 3.0, -4.0], [0.0, 1.0, 14.0], 5.0);
+        (view.rates, view.aim) = ([4.25; 6], 20.0);
+        let mut craft = pilot_input(false, view);
+        (craft.flying, craft.blend_duration) = (true, 0.25);
+        let (mut path, mut past) = (Vec::new(), f64::NEG_INFINITY);
+        for i in 0..=(hz * 3.0) as usize {
+            let time = i as f64 / hz;
+            craft.position = V::new(0.0, 0.0, speed * time);
+            let at = wall(time, craft.position.z);
+            if turret {
+                let mut frame = M::default();
+                frame.compose(&craft.position, &Q::default(), &V::new(1.0, 1.0, 1.0));
+                gun.frame::<V8, _>(&mut cam, 1.0 / hz, view, frame, UP, V::new(0.0, 0.0, 1.0), craft.position, false, 1.0, &mut Behind(at));
+            } else {
+                chase.frame::<V8, _>(&craft, &mut cam, 1.0 / hz, &mut Behind(at));
+            }
+            craft.reset = false;
+            path.push((time, craft.position.z - cam.p.z));
+            if let Some(at) = at { past = past.max(at - cam.p.z); }
+        }
+        (path, past)
+    }
+
+    #[test]
+    fn a_wall_behind_never_has_the_camera_in_it_and_pulls_it_in_alike_at_any_frame_rate() {
+        for turret in [false, true] {
+            // Left behind, backed into, and there for a second behind a craft that stands.
+            for (name, speed, wall) in walls() {
+                let (still, _) = before_a_wall(60.0, speed, turret, wall);
+                for hz in [30.0, 60.0, 144.0] {
+                    let (path, past) = before_a_wall(hz, speed, turret, wall);
+                    let off = apart(&path, &still);
+                    assert!(past < 0.0, "turret {turret}, {name} at {hz} Hz: {past} m into the wall");
+                    assert!(off < 0.3, "turret {turret}, {name} at {hz} Hz: {off} m from where 60 Hz has it");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_too_slow_to_follow_leaves_no_trail() {
+        for (rate, dt) in [(1e-300, 0.01), (1e-15, 0.01), (30.0, 1e-300), (30.0, 1e-18), (0.0, 0.01), (30.0, 0.0),
+            (f64::NAN, 0.01), (30.0, f64::NAN), (-1.0, 0.01), (30.0, 1.0 / 60.0)] {
+            assert_eq!(trail::<V8>(rate, dt), 0.0, "rate {rate}, frame {dt}");
+        }
+        for (rate, dt) in [(1e-9, 0.01), (30.0, 1e-9), (30.0, 10.0), (1e6, 0.01)] {
+            assert!(trail::<V8>(rate, dt).abs() <= 1.0, "rate {rate}, frame {dt}");
+        }
+    }
+
+    type Wall = (&'static str, f64, &'static dyn Fn(f64, f64) -> Option<f64>);
+    fn walls() -> [Wall; 3] {
+        [("leaving", 60.0, &|_, _| Some(-6.0)), ("backing", -4.0, &|_, _| Some(-26.0)),
+         ("standing", 0.0, &|t, _| (1.0..2.0).contains(&t).then_some(-9.0))]
+    }
+    fn apart(path: &[(f64, f64)], other: &[(f64, f64)]) -> f64 {
+        other.iter().step_by(2).map(|&(t, z)| {
+            let i = path.partition_point(|p| p.0 < t - 1e-9).min(path.len() - 1).max(1);
+            let (a, b) = (path[i - 1], path[i]);
+            (a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0)) - z).abs()
+        }).fold(0.0, f64::max)
+    }
     use crate::cameras::math::V8;
     use crate::cameras::{Content, Phase};
 
