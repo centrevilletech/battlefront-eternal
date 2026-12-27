@@ -391,7 +391,13 @@ fn dispatch_single_event(
                 &mut current.next_listener_id,
                 call_out,
             );
-            ctx.host_mut().active_death = None;
+            // Keep the one-shot debit marker with the cursor if the
+            // callback limit defers the remaining team listeners.
+            if let (Some(death), PendingEvent::CharacterDeathTeam { ticket_charged, .. }) =
+                (ctx.host_mut().active_death.take(), &mut current.event)
+            {
+                *ticket_charged = death.ticket_charged;
+            }
             res
         }
         PendingEvent::ExtendedObjectKill {

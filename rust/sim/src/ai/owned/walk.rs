@@ -4,7 +4,7 @@ use crate::{
     ai::nav::{
         executor::PathExecutor,
         math::Vec3,
-        swbf2::goto::{drop_check_reaches, DropCheck},
+        swbf2::goto::{drop_check_reaches, DropCheck, DROP_CHECK_REACH},
         swbf2::walk::{
             drive_limit, ProbeKind, DEEP_DROP, DEEP_DROP_LIMIT, DROP, MAX_DROP, PARAPET_DROP,
         },
@@ -96,6 +96,12 @@ fn unbudgeted<R>(world: &mut World, f: impl FnOnce(&mut World) -> R) -> R {
 /// The floor under `p` for the bots' movement (not counted in the ray room: `unbudgeted`).
 pub(super) fn floor_at(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     unbudgeted(world, |world| support(world, p, above, below))
+}
+
+/// Probe the floor nearest the soldier first. Starting the second ray at
+/// the top of a possible jump keeps a higher ceiling out of the search.
+pub(super) fn landing_floor(world: &mut World, point: Vec3) -> Option<Vec3> {
+    floor_at(world, point, 0.32, 1.25).or_else(|| floor_at(world, point, 2.5, MAX_DROP))
 }
 
 /// Whether a soldier at `at` sees a goal's approach (not counted in the ray room: `unbudgeted`).
@@ -255,10 +261,6 @@ const EDGE_RISE: f64 = 2.;
 /// How far below the floor last found along a walk [`edge_between`] looks for the next: a drop a soldier lands from.
 const EDGE_DROP: f64 = 3.;
 
-/// The switch for [`edge_between`]: enabled for 2005 battles so unrouted
-/// straight recovery walks do not step off narrow walkways or bridges into pits.
-pub(super) const STRAIGHT_WALK_EDGE_CHECK: bool = true;
-
 /// Whether a soldier's straight walk from `a` toward `b` takes him off a floor's edge: the floor is followed every
 /// [`DROP_SPACING`] along the flat line and at its end, each sample looked for from [`EDGE_RISE`] above the floor
 /// found before it to [`EDGE_DROP`] below; a sample with nothing standable under it is an edge. Unlike [`drop_between`] it is for
@@ -273,11 +275,14 @@ pub(super) fn edge_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
     if length <= 0.25 || length > 256. {
         return false;
     }
-    let steps = v8math::trunc(length / DROP_SPACING) as usize;
+    // Match the routed walk's lookahead. Bound the immediate check to
+    // twenty local samples even when a recovery picked a far-away point.
+    let reach = v8math::min(length, DROP_CHECK_REACH);
+    let steps = v8math::ceil(reach / DROP_SPACING) as usize;
     unbudgeted(world, |world| {
         let mut floor = a.y;
-        for i in 1..=steps + 1 {
-            let t = if i > steps { 1. } else { i as f64 * DROP_SPACING / length };
+        for i in 1..=steps {
+            let t = v8math::min(i as f64 * DROP_SPACING, reach) / length;
             let p = Vec3::new(a.x + (b.x - a.x) * t, floor, a.z + (b.z - a.z) * t);
             match cast(world, Vec3::new(p.x, floor + EDGE_RISE, p.z), [0., -1., 0.], EDGE_RISE + EDGE_DROP) {
                 Some(hit) if hit.point.y >= floor - 0.5 || hit.normal.y > GROUND_NORMAL => floor = hit.point.y,
@@ -2002,7 +2007,6 @@ mod tests {
 
     #[test]
     fn multilevel_drop_and_edge_checks_catch_pits_below_upper_decks_and_under_ceilings() {
-        assert!(STRAIGHT_WALK_EDGE_CHECK, "2005 straight walk edge check must be enabled");
         let mut vertices: Vec<f32> = Vec::new();
         let mut triangles: Vec<u32> = Vec::new();
         let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
@@ -2022,6 +2026,11 @@ mod tests {
         // Lane 2 (z = 18..24): continuous ramp climbing from y = 0 at x = -2 to y = 4 at x = 10.
         quad([-2., 0., 18.], [10., 4., 18.], [10., 4., 24.], [-2., 0., 24.]);
 
+        // Two landing decks under a ceiling that a broad downward probe
+        // from eight metres above the takeoff point would hit first.
+        quad([-5., 4., 30.], [5., 4., 30.], [5., 4., 34.], [-5., 4., 34.]);
+        quad([-5., -2., 30.], [-1., -2., 30.], [-1., -2., 34.], [-5., -2., 34.]);
+        quad([1., 1., 30.], [5., 1., 30.], [5., 1., 34.], [1., 1., 34.]);
         let polygons = (0..triangles.len() as u32 / 3).collect::<Vec<_>>();
         let scene = MapCollision {
             tri_bounds: triangle_bounds(&vertices, &triangles),
@@ -2042,6 +2051,9 @@ mod tests {
             crate::units::f3::f3_init_in(world, installed.world, -40., 0).unwrap();
             world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
             world.ai.begin_probe_tick(1);
+            assert_eq!(landing_floor(world, Vec3::new(-3., 0., 32.)).unwrap().y, -2.);
+            assert_eq!(landing_floor(world, Vec3::new(3., 0., 32.)).unwrap().y, 1.);
+            assert!(landing_floor(world, Vec3::new(0., 0., 32.)).is_none());
             // Upper walkway to a lower-level target 10 m below must detect the drop instead of hitting y = 0.
             assert_eq!(
                 drop_between(world, Vec3::new(0., 10., 0.), Vec3::new(10., 0., 0.)),

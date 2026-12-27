@@ -30,7 +30,7 @@ pub struct Owner {
     pub(super) spawn_hubs: Vec<[f64; 3]>,
     pub(super) shut_in: Vec<([f64; 3], bool)>,
     /// Whether a straight walk with no route is checked for a floor's edge (`walk::edge_between`):
-    /// enabled at admission for 2005 battles once `walk::STRAIGHT_WALK_EDGE_CHECK` is on.
+    /// enabled for Classic and Enhanced 2005 battles.
     pub(super) edge_walks: bool,
     /// Named 2005 navigation calls a mission made while the battle was on
     /// loan, applied in order when it comes back (`EnableBarriers` /
@@ -234,7 +234,7 @@ impl Owner {
         core.prepare(c.posts,c.registry,capacity.repair_jobs as usize);
         let (mut shared,vehicles)=self.process.begin();
         shared.enhanced_swbf2=input.enhanced&&swbf2;
-        self.edge_walks=super::walk::STRAIGHT_WALK_EDGE_CHECK&&swbf2;
+        self.edge_walks=swbf2;
         let random=match input.streams.as_ref() {Some(states)=>RandomState::from_stream_states(input.seed,[states.a,states.b,states.c],b.random_b),None=>RandomState::with_random_b(input.seed,b.random_b)};
         // classicBinding.consumeFire samples the spawn direction until the
         // first post-movement aim hook runs. Starting hooked skips that first

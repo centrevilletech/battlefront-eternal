@@ -2,9 +2,18 @@
 use super::{snapshot::snapshot_world_fields, spot, Battle};
 use bfe_sim::wire::{
     mission::{self, State, STATE_SCHEMA},
-    revisions::{Plan, Use, CLOAK, MATCH_STATE},
+    revisions::{plan, Supports, Table, SUPPORTS, WRITES},
     store_world::cloak,
 };
+
+/// Negotiate all the normal ground battle records so the checks exercise
+/// the same snapshot budget and delivery schedule as connected players.
+fn listen_as_players(b: &mut Battle) {
+    let records = plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap();
+    for peer in &b.peers {
+        b.host.set_plan(&peer.id, Some(records.clone()));
+    }
+}
 
 fn tap_primary(b: &mut Battle, who: usize, yaw: f64) {
     let press = |down: bool| {
@@ -85,9 +94,7 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
         (posts, rate)
     }).unwrap();
     assert_eq!(count, 1, "the defender kept the home post");
-    for peer in &battle.peers {
-        battle.host.set_plan(&peer.id, Some(Plan { kinds: vec![(MATCH_STATE, Use::Revision(mission::REVISION))] }));
-    }
+    listen_as_players(&mut battle);
     let sent_before = watch_tickets(&mut battle, other as usize, 60);
     let before = battle.soldier(defender).unwrap();
     let sent_after = watch_tickets(&mut battle, other as usize, 600);
@@ -148,7 +155,7 @@ fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
     b.host.context.owned(|w| w.probe_change(place, &class)).unwrap().expect("change into the Spy");
     b.idle(240);
     let enemy = b.peers[1 - who].id.clone();
-    b.host.set_plan(&enemy, Some(Plan { kinds: vec![(CLOAK, Use::Revision(cloak::REVISION))] }));
+    listen_as_players(&mut b);
     let spy = b.soldier(place).unwrap();
     let initial = b.body(place).energy.unwrap().0;
     // The stock device is the second primary. Activate it with one tap.
@@ -177,7 +184,8 @@ fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
     // The field comes up at 0.6 per second. Give it time to reach full strength.
     let visible = observe(&mut b, 132);
     let left = b.body(place).energy.unwrap().0;
-    assert!(left < initial, "cloak should spend energy: {initial} -> {left}, fields {visible:?}");
+    // 40 at activation and 18 per second, including the initial delay.
+    assert!((79.0..=81.0).contains(&(initial - left)), "cloak cost: {initial} -> {left}, fields {visible:?}");
     let rows = visible.expect("the enemy receives a cloak field");
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].1, rows[0].2, rows[0].3), (spy.generation as u32, 255, 3));

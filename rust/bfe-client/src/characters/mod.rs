@@ -2221,6 +2221,38 @@ impl Characters {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn arc_charge_state(
+    dead: bool,
+    mounted: bool,
+    is_own: bool,
+    own_charge: Option<Option<(usize, f64, f64)>>,
+    caster_weapon: usize,
+    wire_weapon: Option<usize>,
+    wire_charge_step: f64,
+    holds: &[f64],
+) -> (f64, f64) {
+    if dead || mounted {
+        return (0., 1.);
+    }
+    if is_own {
+        if let Some(predicted) = own_charge {
+            return match predicted {
+                Some((weapon, held, most)) if weapon == caster_weapon && held > 0. && most > 0. => {
+                    (held, most)
+                }
+                _ => (0., 1.),
+            };
+        }
+    }
+    let most = holds.get(caster_weapon).copied().unwrap_or(0.);
+    if wire_weapon == Some(caster_weapon) && most > 0. && wire_charge_step > 0. {
+        (wire_charge_step / 63. * most, most)
+    } else {
+        (0., 1.)
+    }
+}
+
 #[cfg(test)]
 mod thrown_tests {
     use super::*;
@@ -2969,37 +3001,5 @@ mod thrown_tests {
             arc_charge_state(false, true, false, None, 1, Some(1), 63., &holds),
             (0., 1.)
         );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn arc_charge_state(
-    dead: bool,
-    mounted: bool,
-    is_own: bool,
-    own_charge: Option<Option<(usize, f64, f64)>>,
-    caster_weapon: usize,
-    wire_weapon: Option<usize>,
-    wire_charge_step: f64,
-    holds: &[f64],
-) -> (f64, f64) {
-    if dead || mounted {
-        return (0., 1.);
-    }
-    if is_own {
-        if let Some(predicted) = own_charge {
-            return match predicted {
-                Some((weapon, held, most)) if weapon == caster_weapon && held > 0. && most > 0. => {
-                    (held, most)
-                }
-                _ => (0., 1.),
-            };
-        }
-    }
-    let most = holds.get(caster_weapon).copied().unwrap_or(0.);
-    if wire_weapon == Some(caster_weapon) && most > 0. && wire_charge_step > 0. {
-        (wire_charge_step / 63. * most, most)
-    } else {
-        (0., 1.)
     }
 }

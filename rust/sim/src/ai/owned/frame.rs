@@ -117,6 +117,11 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
         }
     }
     fn uses_swbf2(&self) -> bool { self.rows.state.navigation.nav.swbf2.is_some() }
+    fn cloaked(&self, unit: Obj) -> bool {
+        let Some(super::entities::Entity::Unit(body)) = self.rows.state.entities.get(unit) else { return false };
+        let Some(soldier) = self.rows.w.sim.store.unit.get(body) else { return false };
+        soldier.seat.is_none() && crate::units::infantry::cloak::is_stealthed_in(self.rows.w, body.slot, soldier.generation)
+    }
     fn team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().skill(team) }
     fn opposing_team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().opposing_skill(team) }
     fn melee_throw_reloading(&self, unit: Obj) -> bool {

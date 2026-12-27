@@ -1246,7 +1246,7 @@ impl Tables {
                 if r.exists() { r } else { directed(Motion::NeutralHit, Direction::Forward) }
             },
         );
-        row_seconds(c, row).max(HIT_OVERLAY_SECONDS)
+        v8math::max(row_seconds(c, row), HIT_OVERLAY_SECONDS)
     }
     /// Apply the same clock to the drawn pose and the clip shown by the animation inspector.
     pub(super) fn reload_rate(&self, c: &Character, weapon: usize, row: Row) -> f64 {
@@ -1637,7 +1637,7 @@ impl Tables {
                         row.blend_in = blend_in;
                         row.blend_out = blend_out;
                     } else {
-                        row.blend_in = row.blend_in.min(0.05);
+                        row.blend_in = v8math::min(row.blend_in, 0.05);
                     }
                 } else if let Some(id) = s
                     .reaction
@@ -1712,12 +1712,12 @@ impl Tables {
                     if !row.exists() {
                         return None;
                     }
-                    let duration = row_seconds(c, row).max(HIT_OVERLAY_SECONDS);
+                    let duration = v8math::max(row_seconds(c, row), HIT_OVERLAY_SECONDS);
                     if time >= duration {
                         return None;
                     }
                     let peak = if combo_action { MELEE_HIT_COMBO_WEIGHT } else { 1.0 };
-                    let fade = row.blend_out.max(0.1).min(duration * 0.4);
+                    let fade = v8math::min(v8math::max(row.blend_out, 0.1), duration * 0.4);
                     let remaining = duration - time;
                     let weight = if fade > 0. && remaining < fade {
                         peak * (remaining / fade)
@@ -2883,7 +2883,7 @@ pub(super) mod blend_tests {
         // At 10 fps: 11 frames -> 1.0 s clip; 7 frames -> 0.6 s clip.
         add("alder_rifle_stand_idle", 2, &[thigh.clone(), spine.clone()]);
         add("alder_rifle_stand_reload", 11, &[thigh.clone(), spine.clone()]);
-        add("alder_pistol_stand_reload", 7, &[spine.clone()]);
+        add("alder_pistol_stand_reload", 7, std::slice::from_ref(&spine));
 
         let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();

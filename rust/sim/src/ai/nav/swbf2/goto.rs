@@ -280,9 +280,8 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
         DropCheck::Clear
     }
-    /// Whether a soldier's straight walk with no route from `from` toward `to` takes him off a floor's edge (a rule of
-    /// ours for Enhanced battles, held off until the next simulation batch: the floor followed along the line, never
-    /// waiting). A world without collision sees none.
+    /// Whether the floor ends on a straight recovery walk from `from` to `to`.
+    /// A world without collision sees no edge.
     fn edge_between(&mut self, _from: Vec3, _to: Vec3) -> bool {
         false
     }
@@ -348,6 +347,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     }
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point)
+    }
+    /// A jump or a hub waypoint must land on the same reachable level.
+    /// A broader search for an approach can find an overhead deck instead.
+    fn landing_floor(&mut self, point: Vec3) -> Option<Vec3> {
+        self.approach_floor(point).filter(|f| f.y <= point.y + 2.5 && f.y >= point.y - super::walk::MAX_DROP)
     }
     fn column_floor(&mut self, _point: Vec3) -> Option<Vec3> {
         None
@@ -832,10 +836,7 @@ impl super::super::route::MapNavigation {
                     unit.position.y,
                     unit.position.z + uz * d,
                 );
-                world.approach_floor(probe).is_some_and(|f| {
-                    f.y <= unit.position.y + 2.5
-                        && f.y >= unit.position.y - super::walk::MAX_DROP
-                })
+                world.landing_floor(probe).is_some()
             });
             node.flag &= !NODE_FLAG_JUMP;
             if landing_supported {
@@ -1189,10 +1190,7 @@ impl super::super::route::MapNavigation {
             let mut target_wp = request.waypoint;
             if v8math::abs(unit.position.y - target_wp.y) > LANDING_Y_REPROJECT_THRESHOLD {
                 let probe = Vec3::new(target_wp.x, unit.position.y, target_wp.z);
-                target_wp.y = world
-                    .approach_floor(probe)
-                    .filter(|f| v8math::abs(f.y - unit.position.y) <= LANDING_Y_REPROJECT_THRESHOLD)
-                    .map_or(unit.position.y, |f| f.y);
+                target_wp.y = world.landing_floor(probe).map_or(unit.position.y, |f| f.y);
             }
             if let Some((forward, right)) = landing_stick(unit, target_wp) {
                 intent.forward = forward;
@@ -1545,11 +1543,8 @@ impl super::super::route::MapNavigation {
         }
         let min_sq = if origin_clear { 0.04 } else { 1e-4 };
         let progressed = h2(origin.x, origin.z, end.x, end.z) >= min_sq;
-        // A rule of ours for soldiers and droidekas, as for a slide ([`Self::start_direct`]): a straight walk (a
-        // recovery's, with no route to follow) that would take the body off a floor's edge is not made; the move that
-        // asked for it picks again. A soldier on a ledge so never walks off it for want of a way. The world answers
-        // only in Enhanced battles, and only once the next simulation batch turns the check on
-        // (`owned::walk::STRAIGHT_WALK_EDGE_CHECK`).
+        // A recovery walk has no route to follow. If it would take a soldier
+        // or droideka over an edge, let the move choose another direction.
         if progressed
             && (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA)
             && world.edge_between(origin, end)
@@ -2230,11 +2225,7 @@ impl super::super::route::MapNavigation {
             hub_pos.y
         };
         let supported = |world: &mut dyn Swbf2GotoWorld, p: Vec3| {
-            world
-                .approach_floor(Vec3::new(p.x, probe_y, p.z))
-                .is_some_and(|f| {
-                    f.y <= probe_y + 2.5 && f.y >= probe_y - super::walk::MAX_DROP
-                })
+            world.landing_floor(Vec3::new(p.x, probe_y, p.z)).is_some()
         };
         if !supported(world, wp)
             && self.common.barriers.point_clear(hub_pos, radius, mask).0

@@ -534,7 +534,7 @@ impl DeferredLos {
                 continue;
             }
             let target = resolve(w, req.target).expect("a live request's target");
-            if w.uses_swbf2() && w.unit_scalars(target).targetable_false {
+            if w.uses_swbf2() && w.cloaked(target) {
                 continue;
             }
             tests += 1.0;
@@ -778,7 +778,7 @@ impl TargetTracker {
         let mut current = before;
         if let (Some(cur), Some(u)) = (current, unit) {
             let (a, b) = (w.unit_scalars(u).team, w.unit_scalars(cur).team);
-            if w.relation(a, b) >= 0.0 || (w.uses_swbf2() && w.unit_scalars(cur).targetable_false) {
+            if w.relation(a, b) >= 0.0 || (w.uses_swbf2() && w.cloaked(cur)) {
                 self.reset(w, candidate);
                 current = self.target(w);
             }
@@ -952,7 +952,8 @@ pub fn broadcast_acoustic<W: World + ?Sized>(w: &mut W, source: Obj) -> f64 {
 /// bounded acoustic lists current without rescanning every controller.
 pub fn broadcast_acoustic_with<W:World+?Sized>(w:&mut W,source:Obj,notify:&mut impl FnMut(&mut W,Obj,Ref))->f64 {
     let scalars = w.unit_scalars(source);
-    if !scalars.alive || (w.uses_swbf2() && scalars.targetable_false) {
+    // A soldier in a gun seat is untargetable too, but the gun can still be heard.
+    if !scalars.alive || (w.uses_swbf2() && w.cloaked(source)) {
         return 0.0;
     }
     let raw = noise_radius(w, source);
@@ -1220,7 +1221,7 @@ pub fn alert_response<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controlle
     let unit = w.ctl(controller).unit;
     let src = source_unit(w, shot.source);
     let (Some(unit), Some(src)) = (unit, src) else { return None };
-    if w.uses_swbf2() && w.unit_scalars(src).targetable_false {
+    if w.uses_swbf2() && w.cloaked(src) {
         return None;
     }
     let point = w.unit_scalars(src).position;
@@ -1284,7 +1285,7 @@ pub fn acoustic_response<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, contro
     let list:crate::ai::owned::scratch::Inline<Ref,20>=w.ctl(controller).acoustic.iter().copied().collect();
     for r in list {
         let Some(src) = resolve(w, Some(r)) else { continue };
-        if w.uses_swbf2() && w.unit_scalars(src).targetable_false {
+        if w.uses_swbf2() && w.cloaked(src) {
             continue;
         }
         if !weapon_gate(w, controller) {

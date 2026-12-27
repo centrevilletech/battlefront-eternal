@@ -1,5 +1,5 @@
 use super::{
-    Quaternion, Vector3, WeaponGpu, MAX_BONES, SLOT_CHARGE, SLOT_HANDS_DOWN, SLOT_RELOAD,
+    Quaternion, ThrowStyle, Vector3, WeaponGpu, MAX_BONES, SLOT_CHARGE, SLOT_HANDS_DOWN, SLOT_RELOAD,
     SLOT_REPAIR, SLOT_SHOOT, SLOT_SHOOT2,
 };
 use bfe_sim::gen::Weapon;
@@ -7,21 +7,15 @@ use bfe_sim::movement::soldier::swbf2::Roll;
 use std::collections::VecDeque;
 
 impl WeaponGpu {
-    pub(super) fn throw_is_high(&self, charge: f64) -> bool {
-        if self.grenade {
-            charge > 0.4
-        } else {
-            self.fire_anim
-        }
-    }
-
     pub(super) fn checkpoint_phase(&self, w: &Weapon) -> Option<(usize, f64)> {
-        let (slot, elapsed) = if self.thrown && w.charging {
+        let (slot, elapsed) = if self.thrown.is_some() && w.charging {
             (SLOT_CHARGE, w.held)
-        } else if self.thrown && w.throw_time >= 0. {
+        } else if let Some(style) = self.thrown.filter(|_| w.throw_time >= 0.) {
             let slot = if self.no_fire_anim {
                 SLOT_HANDS_DOWN
-            } else if self.throw_is_high(w.charge) {
+            } else if style == ThrowStyle::QuickGrenade {
+                return None;
+            } else if style.high(w.charge) {
                 SLOT_SHOOT2
             } else {
                 SLOT_SHOOT

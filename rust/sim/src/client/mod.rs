@@ -121,6 +121,7 @@ pub struct ClientPrediction {
     /// The player holds Endurance's bonus (his published tally): his energy comes back as the
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
+    swbf2_cloak_drain: Option<f64>,
 }
 
 impl ClientPrediction {
@@ -137,6 +138,7 @@ impl ClientPrediction {
         self.configured = true; self.life = None;
         if let Some(h) = &mut self.hull { h.reset(); }
         self.swbf2 = None;
+        self.swbf2_cloak_drain = None;
         self.swbf2_melee = None;
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
@@ -150,6 +152,7 @@ impl ClientPrediction {
         if self.kind != SOLDIER || self.actor.family() != bfe_family::GameFamily::Swbf2 { return Err(INVALID); }
         tuning.validate().map_err(|e| e.message())?;
         self.swbf2 = Some((tuning, Swbf2State::new(&tuning)));
+        self.swbf2_cloak_drain = None;
         self.swbf2_melee = None;
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
@@ -162,6 +165,11 @@ impl ClientPrediction {
     /// stats; the replay then steps his energy as the authority does.
     pub fn set_swbf2_endurance(&mut self, held: bool) {
         self.swbf2_endurance = held;
+    }
+    /// Continuous cost of the active cloak on this life. The last correction
+    /// already includes any up-front charge for switching the device on.
+    pub fn set_swbf2_cloak_drain(&mut self, rate: Option<f64>) {
+        self.swbf2_cloak_drain = rate.filter(|r| r.is_finite() && *r >= 0.);
     }
     /// Install (or clear) the active 2005 class's melee [`crate::combat::combo::ComboMachine`]
     /// so own-hero swings, lunges, stick locks, and jump slams are predicted through the
@@ -777,6 +785,7 @@ impl ClientPrediction {
             // run through the exact same movement and combo step as the authority.
             let (tuning, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
             let tuning = &tuning.with_endurance(self.swbf2_endurance);
+            let energy_before = state.energy;
             if let UnitBody::Soldier(s) = &self.actor.unit.soldier {
                 state.end_windows_the_body_left(crate::units::soldier::body_facts(s));
             }
@@ -859,6 +868,11 @@ impl ClientPrediction {
                 }
                 permission
             };
+            if let Some(rate) = self.swbf2_cloak_drain {
+                if tumbling || choked || !crate::units::infantry::cloak::drain_energy(state, energy_before, rate, 1. / 60., tuning) {
+                    self.swbf2_cloak_drain = None;
+                }
+            }
             // A 2005 soldier's completed movement tick decides whether his
             // firearms may fire in it, as on the authority.
             let fire_refused = !can_fire;

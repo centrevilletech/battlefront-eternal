@@ -961,11 +961,8 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         Ok(self.s.character.get(character).ok_or(RuleError::StaleHandle)?.team)
     }
     fn team_alive(&self, team: f64) -> RuleResult<u32> {
-        score_slot(team).ok_or(RuleError::InvalidValue)?;
-        let s = &*self.s;
-        Ok(s.battle.characters.iter().filter_map(|r| s.character.get(*r))
-            .filter(|c| c.team == team && c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead))
-            .count() as u32)
+        let slot = score_slot(team).ok_or(RuleError::InvalidValue)?;
+        Ok(crate::battle::spawning::mission::living_members(self.s, slot) as u32)
     }
     fn team_size(&self, team: f64) -> RuleResult<u32> {
         score_slot(team).ok_or(RuleError::InvalidValue)?;

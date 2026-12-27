@@ -159,9 +159,7 @@ pub(super) fn admitted() -> Views {
         .map(|channel| WeaponGpu {
             channel,
             set: SET_TOOL,
-            thrown: false,
-            grenade: false,
-            fire_anim: false,
+            thrown: None,
             repair: false,
             no_fire_anim: false,
             offhand: false,

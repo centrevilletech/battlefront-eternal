@@ -14,9 +14,6 @@ use crate::world::owner::World;
 use bfe_content::Value;
 use jsrt::conv::{js_max, js_min};
 
-/// Default continuous stamina drain (energy/s) when an invisibility weapon
-/// omits both `EnergyDrainRate` and `EnergyDrain`.
-const DEFAULT_ENERGY_DRAIN_RATE: f64 = 10.0;
 /// Default fade-in and fade-out rate (invisibility fraction per second).
 const DEFAULT_INC_RATE: f64 = 2.0;
 const DEFAULT_DEC_RATE: f64 = 2.0;
@@ -47,6 +44,8 @@ pub(crate) struct CloakDef {
     pub speed_for_min: f64,
     /// Horizontal speed (m/s) corresponding to `invisibility_max`.
     pub speed_for_max: f64,
+    /// Time from toggling the device to the first change in opacity.
+    initial_delay: f64,
     /// One-time stamina debit paid on activation (`InitialEnergyDrain`).
     pub initial_energy_drain: f64,
     /// Continuous stamina debit per second while active (`EnergyDrainRate` / `EnergyDrain`).
@@ -121,15 +120,15 @@ impl CloakDef {
         // - `InitialEnergyDrain` + `EnergyDrain` (or `EnergyDrainRate`)
         // - `EnergyDrain` + `EnergyDrainRate`
         // - `EnergyDrain` alone (continuous drain/s)
-        // - omitted -> sensible stock fallback (`DEFAULT_ENERGY_DRAIN_RATE`).
+        // With only an activation cost there is no ongoing debit.
         let (initial_energy_drain, energy_drain_rate) = match (init_raw, drain_raw, rate_raw) {
             (Some(init), _, Some(rate)) => (init, rate),
             (Some(init), Some(drain), None) => (init, drain),
-            (Some(init), None, None) => (init, DEFAULT_ENERGY_DRAIN_RATE),
+            (Some(init), None, None) => (init, 0.0),
             (None, Some(drain), Some(rate)) => (drain, rate),
             (None, None, Some(rate)) => (0.0, rate),
             (None, Some(drain), None) => (0.0, drain),
-            (None, None, None) => (0.0, DEFAULT_ENERGY_DRAIN_RATE),
+            (None, None, None) => (0.0, 0.0),
         };
         let energy_overheat = nonneg(read_number(w, "EnergyOverheat"), 0.0);
 
@@ -143,6 +142,7 @@ impl CloakDef {
             trigger_threshold,
             speed_for_min,
             speed_for_max,
+            initial_delay: nonneg(read_number(w, "InitialSalvoDelay"), 0.0),
             initial_energy_drain,
             energy_drain_rate,
             energy_overheat,
@@ -158,6 +158,21 @@ impl CloakDef {
         let t = clamp01((speed - self.speed_for_max) / span);
         clamp01(self.invisibility_max + (self.invisibility_min - self.invisibility_max) * t)
     }
+}
+
+/// Looked up once when preparing the client's class table. The authority
+/// alone charges the one-time activation cost.
+pub fn cloak_drain(record: &Value) -> Option<f64> {
+    CloakDef::from_class(record).map(|def| def.energy_drain_rate)
+}
+
+/// Both prediction and the authority step movement before applying the
+/// active device. Keep sprint and roll costs, but suppress ordinary recovery.
+pub(crate) fn drain_energy(state: &mut State, before: f64, rate: f64, dt: f64, tuning: &Tuning) -> bool {
+    if before.is_finite() && before < state.energy {
+        state.energy = before;
+    }
+    state.charge(rate * dt, tuning) && !state.exhausted && state.energy > 0.
 }
 
 /// Per-life stealth field runtime state (`Copy`, zero heap allocations).
@@ -196,8 +211,8 @@ impl WireCloak {
 
     pub fn from_state(state: &CloakState) -> Option<Self> {
         let level = jsrt::js_round(clamp01(state.level) * 255.0) as u8;
-        let flags = u8::from(state.stealthed) * Self::FLAG_STEALTHED
-            | u8::from(state.active) * Self::FLAG_ACTIVE;
+        let flags = (u8::from(state.stealthed) * Self::FLAG_STEALTHED)
+            | (u8::from(state.active) * Self::FLAG_ACTIVE);
         (level > 0 || flags != 0).then_some(Self { level, flags })
     }
 }
@@ -248,12 +263,12 @@ impl CloakState {
         }
 
         // Detect taking damage from any source (shots, blasts, melee, fire, powers).
-        if self.last_health.is_finite() && health.is_finite() && health < self.last_health - 1e-6 {
-            if self.active || self.level > 0.0 {
-                self.level = 0.0;
-                self.stealthed = false;
-                self.reveal_left = js_max(def.persist_time, dt);
-            }
+        if (self.active || self.level > 0.0) && self.last_health.is_finite() && health.is_finite()
+            && health < self.last_health - 1e-6
+        {
+            self.level = 0.0;
+            self.stealthed = false;
+            self.reveal_left = js_max(def.persist_time, dt);
         }
         self.last_health = health;
 
@@ -282,37 +297,20 @@ impl CloakState {
                         energy_changed = true;
                     }
                     self.active = true;
-                    self.reveal_left = 0.0;
+                    self.reveal_left = def.initial_delay;
                 }
             }
         }
 
         if self.active {
-            // Suppress ordinary stamina recovery while cloaked (keep any movement spend
-            // from sprint/roll/jump intact when energy dropped below energy_before).
-            if energy_before.is_finite() && energy_before < energy_state.energy {
-                energy_state.energy = energy_before;
-                energy_changed = true;
-            }
-            if def.energy_drain_rate > 0.0 {
-                let drain = def.energy_drain_rate * dt;
-                if !energy_state.charge(drain, tuning)
-                    || energy_state.exhausted
-                    || energy_state.energy <= 0.0
-                {
-                    self.active = false;
-                }
-                energy_changed = true;
-            } else if energy_state.exhausted || energy_state.energy <= 0.0 {
-                self.active = false;
-            }
+            let previous = energy_state.energy;
+            self.active = drain_energy(energy_state, energy_before, def.energy_drain_rate, dt, tuning);
+            energy_changed |= previous != energy_state.energy;
         }
 
-        if self.reveal_left > 0.0 {
-            self.reveal_left = js_max(0.0, self.reveal_left - dt);
-        }
-
-        let target = if !self.active || self.reveal_left > 0.0 {
+        let visible = self.reveal_left > 1e-9;
+        self.reveal_left = js_max(0.0, self.reveal_left - dt);
+        let target = if !self.active || visible {
             0.0
         } else {
             def.target_for_speed(speed)
@@ -526,6 +524,15 @@ mod tests {
     }
 
     #[test]
+    fn a_cloak_with_only_an_activation_charge_has_no_continuous_drain() {
+        let cls = json::parse(
+            r#"{"weapons":[{"base":"invisibility","InitialEnergyDrain":"40"}]}"#,
+        ).unwrap();
+        let def = CloakDef::from_class(&cls).unwrap();
+        assert_eq!((def.initial_energy_drain, def.energy_drain_rate), (40., 0.));
+    }
+
+    #[test]
     fn parses_minimal_stealth_weapon_with_sensible_defaults() {
         let cls = json::parse(
             r#"{"class":"spy","weapons":[{"class":"stealth","base":"invisibility","channel":1}]}"#,
@@ -534,7 +541,7 @@ mod tests {
         let def = CloakDef::from_class(&cls).expect("minimal stealth def");
         assert_eq!(def.invisibility_max, 1.0);
         assert_eq!(def.invisibility_min, 1.0);
-        assert_eq!(def.energy_drain_rate, DEFAULT_ENERGY_DRAIN_RATE);
+        assert_eq!(def.energy_drain_rate, 0.0);
         assert_eq!(def.initial_energy_drain, 0.0);
         assert_eq!(def.trigger_threshold, DEFAULT_TRIGGER);
         assert_eq!(def.target_for_speed(10.0), 1.0);
@@ -548,16 +555,20 @@ mod tests {
         let mut cloak = CloakState::new();
         let dt = 1.0 / 60.0;
 
-        // Press toggle ON: charges initial drain (10) and begins fading invisible.
+        // Pressing the trigger charges once. The field stays visible
+        // during the device's authored 0.3 second wind-up.
         cloak.toggle_requested = true;
         let changed = cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
         assert!(changed);
         assert!(cloak.active);
         assert!((energy.energy - (90.0 - 12.0 * dt)).abs() < 1e-9);
-        assert!(cloak.level > 0.0 && !cloak.stealthed);
-
-        // Step 20 more ticks (total 21 ticks = 0.35 s, at inc_rate 2.0 => 0.70 >= 0.60 trigger).
-        for _ in 0..20 {
+        assert_eq!(cloak.level, 0.);
+        for _ in 1..18 {
+            cloak.step(&def, dt, 0., true, 300., false, energy.energy, &mut energy, &tuning);
+            assert_eq!(cloak.level, 0.);
+        }
+        // 0.35 s at 2.0 per second crosses the 0.60 threshold.
+        for _ in 0..21 {
             let before = energy.energy;
             // Simulate ordinary movement recovery attempting to refill energy before cloak runs.
             energy.recover(tuning.energy_restore_idle * dt, &tuning);
@@ -604,7 +615,7 @@ mod tests {
 
         // Cloak up to full invisibility.
         cloak.toggle_requested = true;
-        for _ in 0..40 {
+        for _ in 0..55 {
             cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
         }
         assert!(cloak.active && cloak.stealthed && cloak.level >= 0.99);
@@ -640,7 +651,7 @@ mod tests {
         let dt = 1.0 / 60.0;
 
         cloak.toggle_requested = true;
-        for _ in 0..40 {
+        for _ in 0..55 {
             cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
         }
         assert!(cloak.active && cloak.stealthed);
@@ -658,7 +669,7 @@ mod tests {
 
         // Re-cloak and then lose cloak eligibility (death/seat/choke/tumble): immediate clear.
         cloak.toggle_requested = true;
-        for _ in 0..40 {
+        for _ in 0..55 {
             cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
         }
         assert!(cloak.stealthed);
@@ -780,7 +791,7 @@ mod tests {
         // Toggle cloak ON and step past InvisibilityTrigger.
         world.units.infantry.as_mut().unwrap().request_cloak_toggle(unit.slot, 1.0);
         let dt = 1.0 / 60.0;
-        for _ in 0..30 {
+        for _ in 0..48 {
             if let Some(life) = world.units.infantry.as_mut().unwrap().lives[slot].as_mut() {
                 life.energy_before = life.movement.energy;
             }

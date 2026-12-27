@@ -2774,6 +2774,44 @@ mod tests {
     }
 
     #[test]
+    fn cloak_snapshots_reveal_the_right_life_locally_and_online() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, revisions as rev};
+
+        for online in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if online {
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let slot = (cloak::PAGE + 7) as u32;
+            // Reveal, then receive an older packet for the concealed life.
+            // A new battle can reuse both the slot and life number.
+            for (tick, epoch, active, expected) in [
+                (3., 1., true, true),
+                (9., 1., false, false),
+                (6., 1., true, false),
+                (12., 1., true, true),
+                (3., 2., false, false),
+            ] {
+                let mut payload = cloak::REVISION.to_le_bytes().to_vec();
+                if active { payload.extend([7, 2, 0, 1, 0, 255, 3]); }
+                let field = WireField { id: 1., schema: f64::from(cloak::SCHEMA), generation: epoch, payload };
+                let world = if epoch == 1. { vec![field] } else { vec![] };
+                let snapshot = WireSnapshot { tick, epoch, slots: vec![], world };
+                for part in Encoder::new(8).encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, receiver.packets as f64 * 50.);
+                }
+                assert_eq!(receiver.fault, None);
+                assert_eq!(receiver.swbf2_stealthed((slot, 65538)), expected, "online={online} tick={tick} epoch={epoch}");
+                assert!(!receiver.swbf2_stealthed((slot, 2)));
+            }
+        }
+    }
+
+    #[test]
     fn cloak_pages_update_and_distinguish_friendly_from_opponent_fade() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         let slot = 7u32;

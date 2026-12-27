@@ -6,6 +6,7 @@ pub mod screen;
 mod solid;
 mod throw;
 mod weapon_input;
+pub use cloak::cloak_drain;
 pub(super) use cloak::pass as cloak_pass;
 pub(super) use weapon_input::{mask_special_actions, offhand_power};
 pub(super) use hero_powers::{input as power_input, kit_slots, pass as powers_pass};

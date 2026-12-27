@@ -148,9 +148,7 @@ struct ClassBinding {
 struct PreparedWeapon {
     channel: usize,
     set: usize,
-    thrown: bool,
-    grenade: bool,
-    fire_anim: bool,
+    thrown: Option<ThrowStyle>,
     repair: bool,
     no_fire_anim: bool,
     offhand: bool,
@@ -244,6 +242,31 @@ fn odf_flag(value: Option<&Source>) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThrowStyle {
+    /// A thermal detonator with no wind-up stays low in the right hand
+    /// in first person. The soldier seen by other players throws overhand.
+    QuickGrenade,
+    ChargedGrenade,
+    Underhand,
+    Overhand,
+}
+
+impl ThrowStyle {
+    fn for_weapon(base: &str, max_pressed: f64, fire_anim: bool) -> Self {
+        match base {
+            "grenade" if max_pressed > 0. => Self::ChargedGrenade,
+            "grenade" => Self::QuickGrenade,
+            _ if fire_anim => Self::Overhand,
+            _ => Self::Underhand,
+        }
+    }
+
+    fn high(self, charge: f64) -> bool {
+        self == Self::Overhand || (self == Self::ChargedGrenade && charge > 0.4)
     }
 }
 
@@ -1246,7 +1269,10 @@ impl Prepared {
                     _ => None,
                 }
             };
-            let grenade = base == "grenade";
+            let max_pressed = prop_last("MaxPressedTime")
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .or_else(|| def["MaxPressedTime"].as_f64())
+                .filter(|v| v.is_finite()).unwrap_or(0.);
             let fire_anim = odf_flag(weapon.record.get("FireAnim"))
                 || prop_last("FireAnim")
                     .and_then(|s| s.trim().parse::<f64>().ok())
@@ -1260,9 +1286,7 @@ impl Prepared {
             weapons.push(PreparedWeapon {
                 channel,
                 set,
-                thrown,
-                grenade,
-                fire_anim,
+                thrown: thrown.then(|| ThrowStyle::for_weapon(&base, max_pressed, fire_anim)),
                 repair,
                 no_fire_anim,
                 offhand,
@@ -1348,8 +1372,6 @@ impl Prepared {
                 channel: w.channel,
                 set: w.set,
                 thrown: w.thrown,
-                grenade: w.grenade,
-                fire_anim: w.fire_anim,
                 repair: w.repair,
                 no_fire_anim: w.no_fire_anim,
                 offhand: w.offhand,
@@ -1553,9 +1575,7 @@ struct RigGpu {
 struct WeaponGpu {
     channel: usize,
     set: usize,
-    thrown: bool,
-    grenade: bool,
-    fire_anim: bool,
+    thrown: Option<ThrowStyle>,
     repair: bool,
     no_fire_anim: bool,
     offhand: bool,
@@ -1596,6 +1616,7 @@ pub struct Observation {
 pub enum ActionEvent {
     Shoot { weapon: usize, set: usize, no_fire_anim: bool },
     Repair { weapon: usize, set: usize },
+    HoldGrenade { weapon: usize, set: usize },
     /// Start of a thrown weapon: a held one winds up (SLOT_CHARGE) until release;
     /// otherwise it enters SLOT_SHOOT (low underhand: mines, detpacks, supplies,
     /// remotes) or SLOT_SHOOT2 (high overhand: grenades, FireAnim=1), or
@@ -1753,6 +1774,13 @@ impl Controller {
         self.action_elapsed = 0.0;
         self.throw_started = None;
         match ev {
+            ActionEvent::HoldGrenade { weapon, set } => {
+                self.holding = weapon;
+                self.holding_set = set;
+                self.tossing = false;
+                self.action = NONE;
+                self.throw_started = Some(weapon);
+            }
             ActionEvent::PrepareThrow { weapon, set, charged: false, high, no_fire_anim } => {
                 self.holding = weapon;
                 self.holding_set = set;
@@ -2356,13 +2384,13 @@ impl Views {
                         }
                         ch_counts[0] += 1;
                     } else if meta.channel == 1 {
-                        if meta.thrown && (w.charging || w.busy()) {
+                        if meta.thrown.is_some() && (w.charging || w.busy()) {
                             preparing_throw = w.charging;
                             throwing_charging = w.charging;
                             throwing_charge = w.charge;
                             throwing_weapon = idx;
                             hand_empty = w.hand_empty();
-                        } else if !meta.thrown && !meta.offhand && ch_counts[1] == sel1 && (w.firing || w.reload_left > 0.0 || w.busy()) {
+                        } else if meta.thrown.is_none() && !meta.offhand && ch_counts[1] == sel1 && (w.firing || w.reload_left > 0.0 || w.busy()) {
                             secondary_active = idx;
                             repairing = meta.repair && w.firing;
                             reloading = w.reload_left > 0.0;
@@ -2524,15 +2552,15 @@ impl Views {
             let Some(w_idx) = w_idx.filter(|&index| index < self.weapons.len()) else { continue };
             let meta = &self.weapons[w_idx];
             if ev.kind == "shot" && !ev.melee {
-                if !meta.thrown && !meta.repair && !meta.no_fire_anim && !meta.offhand {
+                if meta.thrown.is_none() && !meta.repair && !meta.no_fire_anim && !meta.offhand {
                     flash_triggered = Some((w_idx, tick));
                 }
-                let act = if meta.thrown {
+                let act = if let Some(style) = meta.thrown {
                     let charge = if w_idx == throwing_weapon { throwing_charge } else { 1.0 };
-                    Some(ActionEvent::Throw {
+                    (style != ThrowStyle::QuickGrenade || meta.no_fire_anim).then_some(ActionEvent::Throw {
                         weapon: w_idx,
                         set: meta.set,
-                        high: meta.throw_is_high(charge),
+                        high: style.high(charge),
                         no_fire_anim: meta.no_fire_anim,
                     })
                 } else if ev.repair || meta.repair {
@@ -2551,7 +2579,9 @@ impl Views {
                     self.controller.apply_event(act, bank);
                 }
             } else if ev.kind == "weaponAction" {
-                let act = if ev.prepare && meta.thrown {
+                let act = if ev.prepare && meta.thrown == Some(ThrowStyle::QuickGrenade) && !meta.no_fire_anim {
+                    Some(ActionEvent::HoldGrenade { weapon: w_idx, set: meta.set })
+                } else if ev.prepare && meta.thrown.is_some() {
                     Some(ActionEvent::PrepareThrow {
                         weapon: w_idx,
                         set: meta.set,
@@ -3195,6 +3225,22 @@ mod tests {
     }
 
     #[test]
+    fn an_instant_thermal_detonator_keeps_the_low_hold_in_first_person() {
+        let mut driver = fixture::HotPoseDriver::synthetic();
+        let camera = Matrix4::default().elements;
+        let obs = Observation { active: true, weapon: 1, weapon_set: SET_GRENADE, ..Default::default() };
+        driver.frame(&obs, 0., &camera);
+        assert!(ThrowStyle::for_weapon("grenade", 0., false) == ThrowStyle::QuickGrenade);
+        assert!(ThrowStyle::for_weapon("dispenser", 0., false) == ThrowStyle::Underhand);
+        assert!(ThrowStyle::for_weapon("detonator", 0.5, false) == ThrowStyle::Underhand);
+        driver.apply(ActionEvent::HoldGrenade { weapon: 1, set: SET_GRENADE });
+        for _ in 0..31 {
+            driver.frame(&obs, 1. / 60., &camera);
+            assert_eq!(driver.controller.slot, SLOT_IDLE);
+        }
+    }
+
+    #[test]
     fn first_person_throw_selects_low_or_high_slot_from_press_without_restarting_on_release() {
         let camera = Matrix4::default().elements;
         // Low underhand (mine, detpack, supplies, recon droid) uses SLOT_SHOOT and
@@ -3263,13 +3309,11 @@ mod tests {
         row.reload_left = 0.75;
         check(meta.checkpoint_phase(&row), SET_TOOL, SLOT_RELOAD, 0.19);
         row.reload_left = 0.;
-        meta.thrown = true;
-        meta.grenade = true;
-        meta.fire_anim = false;
+        meta.thrown = Some(ThrowStyle::ChargedGrenade);
         row.charging = true;
         row.held = 0.17;
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_CHARGE, 0.17);
-        // Standard or high-charge grenade recovers SLOT_SHOOT2 from throw_time.
+        // A high-charge grenade recovers SLOT_SHOOT2 from throw_time.
         row.charging = false;
         row.charge = 1.0;
         row.throw_time = 0.26;
@@ -3280,18 +3324,19 @@ mod tests {
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT, 0.26);
         // Dispenser / detpack / remote with default FireAnim 0 recovers SLOT_SHOOT,
         // and FireAnim 1 recovers SLOT_SHOOT2; NoFirstPersonFireAnim recovers SLOT_HANDS_DOWN.
-        meta.grenade = false;
+        meta.thrown = Some(ThrowStyle::QuickGrenade);
+        assert!(meta.checkpoint_phase(&row).is_none());
+        meta.thrown = Some(ThrowStyle::Underhand);
         row.charge = 1.0;
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT, 0.26);
-        meta.fire_anim = true;
+        meta.thrown = Some(ThrowStyle::Overhand);
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT2, 0.26);
         meta.no_fire_anim = true;
         assert_eq!(meta.checkpoint_phase(&row), Some((SLOT_HANDS_DOWN, 0.26)));
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_HANDS_DOWN, 0.0);
         meta.no_fire_anim = false;
-        meta.fire_anim = false;
         row.throw_time = -1.;
-        meta.thrown = false;
+        meta.thrown = None;
         meta.repair = true;
         row.firing = true;
         row.timer = 0.23;

@@ -626,6 +626,8 @@ pub trait World: Draws {
     fn saber_walk_clear(&mut self, unit: Obj, to: &Vector3) -> Option<bool> { self.nav_direct_clear(unit, to) }
     /// Whether this battle runs the 2005 game's AI firing and selection rules.
     fn uses_swbf2(&self) -> bool { false }
+    /// A concealed soldier is still exposed to friendly fire, unlike enclosed crew.
+    fn cloaked(&self, _unit: Obj) -> bool { false }
     /// Effective AI skill (1..=20) for `team`.
     fn team_skill(&self, _team: f64) -> f64 { self.difficulty().enemy_skill.unwrap_or(14.0) }
     /// Effective AI skill (1..=20) of opponents targeting `team`.

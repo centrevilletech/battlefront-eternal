@@ -464,9 +464,11 @@ fn has_living_body(s: &Store, c: &Character) -> bool {
     c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead)
 }
 
-/// Count the same lives as the mission's `GetNumTeamMembersAlive`.
-fn living_members(s: &Store, t: usize) -> usize {
-    s.spawning.teams[t].characters.iter().filter(|&&r| has_living_body(s, ch(s, r))).count()
+/// Both the wave and the mission's `GetNumTeamMembersAlive` count the
+/// battle roster, including heroes and characters outside the spawn queues.
+pub(crate) fn living_members(s: &Store, t: usize) -> usize {
+    s.battle.characters.iter().filter_map(|&r| s.character.get(r))
+        .filter(|c| c.team == t as f64 && has_living_body(s, c)).count()
 }
 
 /// Count class occupancy and AI bodies in the same visit, including seated soldiers.
@@ -1287,6 +1289,18 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_outside_the_spawn_queue_still_use_a_reinforcement() {
+        let mut s = Store::default();
+        let u = s.unit.insert(Unit { alive: true, team: 1., ..Default::default() });
+        let soldier = s.character.insert(Character { team: 1., unit: Some(u), ..Default::default() });
+        s.battle.characters.push(soldier);
+        assert_eq!(living_members(&s, 1), 1);
+        assert_eq!(living_members(&s, 2), 0);
+        s.unit.get_mut(u).unwrap().combat.dead = true;
+        assert_eq!(living_members(&s, 1), 0);
+    }
+
+    #[test]
     fn a_living_hero_counts_toward_a_teams_living_members_when_holding_bots() {
         for network in [false, true] {
             for human_hero in [false, true] {
@@ -1322,6 +1336,7 @@ mod tests {
                     }),
                     ..Default::default()
                 });
+                s.battle.characters.extend([hero_char, waiting_bot]);
                 s.spawning.characters.extend([hero_char, waiting_bot]);
                 s.spawning.teams[1].characters.extend([hero_char, waiting_bot]);
                 s.spawning.teams[1].living = 0.0;
@@ -1404,6 +1419,7 @@ mod tests {
                     }),
                     ..Default::default()
                 });
+                s.battle.characters.extend([ally, ordinary_bot, hero_holder]);
                 s.spawning.characters.extend([ally, ordinary_bot, hero_holder]);
                 s.spawning.teams[1].characters.extend([ally, ordinary_bot, hero_holder]);
                 s.battle.reinforcements.set(1.0, 2.0);
@@ -1491,6 +1507,7 @@ mod tests {
                 }),
                 ..Default::default()
             });
+            s.battle.characters.extend([human, bot]);
             s.spawning.characters.extend([human, bot]);
             s.spawning.teams[1].characters.extend([human, bot]);
             prepare_runtime(&mut s, 1, 2);
@@ -1576,6 +1593,7 @@ mod tests {
                 }),
                 ..Default::default()
             });
+            s.battle.characters.extend([ally, dead_bot, human]);
             s.spawning.characters.extend([ally, dead_bot, human]);
             s.spawning.teams[1].characters.extend([ally, dead_bot, human]);
             s.battle.reinforcements.set(1.0, 1.0);

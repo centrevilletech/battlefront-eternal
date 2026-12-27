@@ -760,9 +760,7 @@ fn throw_action(family: bfe_family::GameFamily, level: &super::defs::Level, char
     if family == bfe_family::GameFamily::Swbf2 {
         match level.kind {
             WeaponBase::Grenade => grenade_action(charge),
-            WeaponBase::Dispenser | WeaponBase::Detonator | WeaponBase::Remote => {
-                if level.fire_anim != 0 { "shoot2" } else { "shoot" }
-            }
+            WeaponBase::Dispenser | WeaponBase::Detonator | WeaponBase::Remote if level.fire_anim != 0 => "shoot2",
             _ => "shoot",
         }
     } else if level.kind == WeaponBase::Dispenser {
@@ -3356,7 +3354,7 @@ mod rearm_tests {
                 }),
             )
         };
-        let cases: [(&str, Vec<(&str, Js)>, &str); 6] = [
+        let cases = [
             ("grenade", vec![("base", Js::Str("grenade".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot3"),
             ("heavy_mine", vec![("base", Js::Str("dispenser".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot"),
             ("detpack", vec![("base", Js::Str("detonator".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot"),

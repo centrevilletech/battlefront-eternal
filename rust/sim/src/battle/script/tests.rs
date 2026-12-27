@@ -1873,20 +1873,22 @@ fn only_a_duplicate_conquest_death_debit_is_suppressed() {
     // change and any explicit larger penalty, plus the next victim's debit.
     let ret = abc(27, 0, 1, 0);
     let call = abc(25, 0, 3, 1);
-    for (entry, penalty, expected) in [
-        ("objectiveconquest", -1., 8.),
-        ("objectiveconquest", -2., 4.),
-        ("other_objective", -1., 6.),
+    for (entry, penalty, repeat, expected) in [
+        ("objectiveconquest", -1., false, 8.),
+        ("objectiveconquest", -1., true, 6.),
+        ("objectiveconquest", -2., false, 4.),
+        ("other_objective", -1., false, 6.),
     ] {
         let general = chunk(
             &[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), call, ret],
             &["AddReinforcements"], &[1., -1.], 2, &[],
         );
+        let debit = [abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 3), call];
+        let mut body = debit.to_vec();
+        if repeat { body.extend(debit); }
+        body.extend([abx(5, 0, 1), abx(1, 1, 2), abx(1, 2, 2), call, ret]);
         let filtered = chunk(
-            &[
-                abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 3), call,
-                abx(5, 0, 1), abx(1, 1, 2), abx(1, 2, 2), call, ret,
-            ],
+            &body,
             &["AddReinforcements", "AddTeamPoints"], &[1., penalty], 2, &[],
         );
         let registration = chunk(

@@ -4,9 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The Bothan Spy can cloak. Select Stealth with the primary weapon switch and fire to toggle it. Moving fast makes you easier to spot, and attacking breaks the cloak.
+New: As the Bothan Spy, switch primary weapons and fire the Invisibility Field to toggle your cloak. Moving fast makes you easier to spot, and attacking breaks the cloak.
 New: The Dark Trooper's arc caster shows its charge at the muzzle and around the reticle. Thanks to Ayto for the detailed Battlefront II reports that helped shape this update.
 Fixed: Soldiers step sideways while keeping their guns on target. Reloads follow the weapon's timing, and heavy troopers and technicians use a low throw for mines, packs and supplies.
 Fixed: Blasts send soldiers tumbling, melee hits make them flinch, and the Bothan Spy's Incinerator hits nearby enemies at chest height.
 Fixed: Classic bots check their footing near ledges and take running jumps without hopping in place.
-Fixed: Conquest counts heroes when holding back bot spawns, updates reinforcement losses as posts change hands and charges one ticket per death on the Death Star.
+Fixed: Conquest counts heroes when deciding how many bots can respawn. On the Death Star, a soldier's death now costs one ticket on either team.

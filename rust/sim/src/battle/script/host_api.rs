@@ -806,7 +806,11 @@ fn host_add_reinforcements(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
         return Ok(());
     }
 
-    if delta == -1 && ctx.host().active_death.is_some_and(|d| d.ticket_charged && d.victim_team == team) {
+    // The general listener paid one ticket. A second explicit penalty
+    // inside the team callback must still count.
+    if delta == -1 && ctx.host_mut().active_death.as_mut()
+        .is_some_and(|d| d.victim_team == team && std::mem::take(&mut d.ticket_charged))
+    {
         return Ok(());
     }
     let result = with_actions(|a| {

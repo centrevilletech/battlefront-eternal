@@ -1709,6 +1709,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
                 .or_else(|| super::walk::floor_at(self.w, point, 8., 8.))
         }
     }
+    fn landing_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::landing_floor(self.w, p)
+    }
     fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::floor_at(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
     }
@@ -1867,6 +1870,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point).or_else(|| super::walk::floor_at(self.w, point, 8., 8.))
+    }
+    fn landing_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::landing_floor(self.w, p)
     }
     fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::floor_at(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
