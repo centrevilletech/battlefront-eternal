@@ -140,7 +140,7 @@ mod tests {
     }
     #[test]
     fn wire_input_encodes_low_mouse_scale_without_clamping() {
-        let low_scale = 2.0_f64.powf((0.5 - 5.0) / 5.0) * (0.1 / 0.5);
+        let low_scale = v8math::pow(2.0, (0.5 - 5.0) / 5.0) * (0.1 / 0.5);
         let packet = WiPacket {
             epoch: 1.,
             generation: 1.,

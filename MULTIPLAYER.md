@@ -1267,8 +1267,8 @@ must match before spawning:
   without the archive records, the shared file's text, fonts and pictures,
   and a world's and an army's pictures, lighting, sky and foliage, and how a
   world's ground is drawn (its texture axes, rotations, layer slots and bounds) and its
-  other drawn meshes (collision has files of its own, which count): what
-  leaves every 2004 world digest unchanged. Names and labels still count
+  other drawn meshes (collision has files of its own, which count).
+  Names and labels still count
   (the battle interns them); a copy reads them in English where its
   core.lvl has English text, as copies sold in French do. A 2004 battle admits a client
   whose released digest or play digest is the battle's. The released digest

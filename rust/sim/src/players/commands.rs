@@ -907,7 +907,7 @@ mod tests {
         use crate::gen::{Unit, UnitBody};
         use crate::players::{commands::{apply, Command}, owner::{Player, Players, Swbf2Names}};
 
-        let scale_05 = 2.0_f64.powf((0.5 - 5.0) / 5.0);
+        let scale_05 = v8math::pow(2.0, (0.5 - 5.0) / 5.0);
         let scale_01 = scale_05 * (0.1 / 0.5);
 
         let run_turn = |family: bfe_family::GameFamily, scale: f64| -> (f64, f64) {

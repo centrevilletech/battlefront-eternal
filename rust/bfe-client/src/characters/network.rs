@@ -2058,6 +2058,7 @@ mod tests {
         let mut row = [0.; r::STRIDE];
         row[r::ID] = 7.;
         row[r::GENERATION] = 2.;
+        row[r::STATE] = 7.;
         let hit = Contact {
             sequence: 1, tick: 20, source: None, target: LifeId { slot: 7, generation: 2, slab: 1 },
             cause: Cause::Throw { weapon: 1, launched: 15, returning: false },
@@ -2068,7 +2069,6 @@ mod tests {
         let mut clocks = Clocks::default();
         clocks.local_contacts([other, Contact { after: 5., ..hit }].into_iter(), &row, 21);
         assert_eq!(clocks.state(&row, 21, 0, &class).impact, None);
-        row[r::STATE] = 7.;
         clocks.local_contacts([hit].into_iter(), &row, 22);
         assert_eq!(clocks.state(&row, 22, 0, &class).impact, Some(Direction::Backward));
         clocks.local_contacts([other; 32].into_iter(), &row, 23);
