@@ -13,15 +13,10 @@ use super::world::{kind, num, Obj, Orbit, PilotEnv, Request, Steer, Stick, UnitV
 const WALKER_HOLD: f64 = 7.5;
 const WALKER_PRESS: f64 = 3.0;
 const WALKER_STUCK_RADIUS: f64 = 10.0;
-/// 2005: the pace (m/s) a walker frees itself at, and the longest it backs off (s). A tauntaun backs as fast as it
+/// 2005: the pace (m/s) a small walker frees itself at, and the longest it backs off (s). A tauntaun backs as fast as it
 /// runs (20 m/s): turning as it went took it 80 m back, and against a wall, unable to turn, it backed for good.
 const WALKER_FREE_PACE: f64 = 4.0;
 const WALKER_BACK_TIME: f64 = 3.0;
-/// 2005: how far ahead a small walker looks for something in its way, half the width it needs, and how far beside
-/// what it finds it heads (m).
-const WALKER_LOOK: f64 = 10.0;
-const WALKER_HALF_WIDTH: f64 = 0.7;
-const WALKER_ASIDE: f64 = 2.0;
 /// Enhanced, 2005: how far behind a hover backing off its footprint is set down,
 /// the deepest drop to a floor there that still carries it, how high above its
 /// own floor that floor is looked for from, and how far below it the floor it
@@ -395,7 +390,7 @@ fn ground_blocked(state: &mut Steer, unit: &UnitView, env: &Env, request: Option
 /// recovery starts, a hover that would drop off a ledge turns where it stands
 /// instead, its sideways stick let go too; its pressed count starts over when
 /// a recovery starts and when it ends.
-/// `walker` (2005 walkers): the stick for [`WALKER_FREE_PACE`]. It backs off at
+/// `walker` (small 2005 walkers, the tauntaun): the stick for [`WALKER_FREE_PACE`]. It backs off at
 /// that, turning as fast as it can, for [`WALKER_BACK_TIME`] at most.
 fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool, enhanced: bool, walker: Option<f64>) {
     let now = env.now;
@@ -446,36 +441,6 @@ fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out:
     }
 }
 
-/// 2005: where a small walker (a tauntaun) heads to pass what stands between it and its steering target, if anything
-/// does. Its route is no help: the planning barriers round small props (Hoth's health droids) are for soldiers and
-/// hovers only, so it ran straight into them. It looks no farther than the target: its route turns there.
-fn around_obstacle<W: World + ?Sized>(w: &mut W, unit: &UnitView, target: &Vector3) -> Option<Vector3> {
-    let mut d = Vector3::new(target.x - unit.position.x, 0.0, target.z - unit.position.z);
-    let reach = min(d.length(), WALKER_LOOK);
-    if reach < 0.0001 {
-        return None;
-    }
-    d.normalize();
-    let right = Vector3::new(-d.z, 0.0, d.x);
-    let body = unit.vehicle.and_then(|h| w.hull(h).body);
-    let mut nearest: Option<(f64, f64)> = None;
-    for beside in [0.0, -WALKER_HALF_WIDTH, WALKER_HALF_WIDTH] {
-        let mut from = unit.position;
-        from.add(&UP).add_scaled_vector(&right, beside);
-        // A face that slopes this gently is ground to walk up.
-        let Some(hit) = w.cast(&from, &d, reach, body).filter(|h| h.normal.y < 0.7) else { continue };
-        if nearest.is_none_or(|(distance, _)| hit.distance < distance) {
-            let away = if beside == 0.0 { hit.normal.x * right.x + hit.normal.z * right.z } else { -beside };
-            nearest = Some((hit.distance, sign(away)));
-        }
-    }
-    let (distance, side) = nearest?;
-    let mut way = d;
-    way.multiply_scalar(distance).add_scaled_vector(&right, side * WALKER_ASIDE).normalize();
-    // As far off as a route's own steering target, so it never counts as reached.
-    Some(*unit.position.clone().add_scaled_vector(&way, 20.0))
-}
-
 /// walkerInput(unit, request, aim, dt, env, out).
 pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Option<&Request>, aim: Option<&Vector3>, dt: f64, env: &Env, out: &mut Stick) {
     let c = unit.class.clone().unwrap_or_default();
@@ -484,15 +449,7 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         st.holding = Some(holding);
         holding
     });
-    let mut req = if holding { None } else { request.copied() };
-    if w.uses_swbf2() && c.ai_size_type.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("small")) {
-        if let Some(r) = req.as_mut().filter(|r| r.valid) {
-            if let Some(way) = around_obstacle(w, unit, &r.steering_target) {
-                r.steering_target = way;
-            }
-        }
-    }
-    let req = req.as_ref();
+    let req = if holding { None } else { request };
     let m = translate(unit, req, or(c.max_speed, 1.0), 0.0, env.has_path);
     out.forward = m.forward;
     out.right = 0.0;
@@ -536,7 +493,8 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         (holding, pressing, recovering, wedged, blocked)
     });
     if !holding && (recovering || pressing || wedged || blocked) {
-        let stick = swbf2.then(|| min(1.0, WALKER_FREE_PACE / or(c.max_speed, WALKER_FREE_PACE)));
+        let small = swbf2 && c.ai_size_type.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("small"));
+        let stick = small.then(|| min(1.0, WALKER_FREE_PACE / or(c.max_speed, WALKER_FREE_PACE)));
         hover_recovery(w, unit, env, out, blocked, false, stick);
     }
     let replan_kind = steer_state(w, unit.obj, |st| {
@@ -794,12 +752,10 @@ mod hover_recovery_tests {
         enhanced: bool,
         behind: Option<f64>,
         ahead: Option<f64>,
-        /// The middle (x, z) of a post 1.2 m across, a health droid.
-        droid: Option<(f64, f64)>,
     }
     impl Deck {
         fn new(enhanced: bool) -> Deck {
-            Deck { steer: None, enhanced, behind: None, ahead: Some(0.0), droid: None }
+            Deck { steer: None, enhanced, behind: None, ahead: Some(0.0) }
         }
     }
     impl crate::ai::vehicles::random::Draws for Deck {
@@ -836,17 +792,6 @@ mod hover_recovery_tests {
         fn write_decay(&mut self, _: Obj, _: Decay) { unimplemented!() }
         fn write_vehicle_intent(&mut self, _: Obj, _: SeatIntent) { unimplemented!() }
         fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, _: Option<BodyId>) -> Option<Hit> {
-            if let Some((x, z)) = self.droid.filter(|_| direction.y == 0.0) {
-                let (dx, dz) = (origin.x - x, origin.z - z);
-                let b = dx * direction.x + dz * direction.z;
-                let root = b * b - (dx * dx + dz * dz - 0.36);
-                let distance = if root < 0.0 { return None } else { -b - root.sqrt() };
-                return (0.0..=far).contains(&distance).then(|| {
-                    let mut point = *origin;
-                    point.add_scaled_vector(direction, distance);
-                    Hit { distance, point, normal: Vector3::new((point.x - x) / 0.6, 0.0, (point.z - z) / 0.6), terrain: false, body: None }
-                });
-            }
             let floor = if origin.z < -2.0 { self.behind } else if origin.z > 2.0 { self.ahead } else { Some(0.0) };
             let h = floor.filter(|&h| direction.y < -0.99 && origin.y >= h && origin.y - h <= far)?;
             Some(Hit { distance: origin.y - h, point: Vector3::new(origin.x, h, origin.z), normal: UP, terrain: true, body: None })
@@ -935,7 +880,7 @@ mod hover_recovery_tests {
     /// it then drives out, and its recovery ends, so its route can be planned again.
     #[test]
     fn a_walled_in_tauntaun_stops_backing_off() {
-        let unit = UnitView { kind: kind::WALKER, class: Some(ClassView { max_speed: Some(20.0), ..ClassView::default() }), ..tank() };
+        let unit = UnitView { kind: kind::WALKER, class: Some(ClassView { max_speed: Some(20.0), ai_size_type: Some("SMALL".into()), ..ClassView::default() }), ..tank() };
         let request = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
         let mut w = Deck::new(true);
         let (mut back, mut out_again, mut ended) = (0, 0, false);
@@ -959,33 +904,24 @@ mod hover_recovery_tests {
         assert!(ended, "the recovery ends");
     }
 
-    /// A tauntaun whose route runs through a health droid passes beside it, off centre or dead on; one beyond its
-    /// steering target, where its route turns, does not concern it.
+    /// A bigger 2005 walker frees itself as before: at full stick, turning at half.
     #[test]
-    fn a_tauntaun_walks_round_a_droid_on_its_route() {
-        let target = Vector3::new(0.0, 1.0, 20.0);
-        let small = ClassView { max_speed: Some(20.0), ai_size_type: Some("SMALL".into()), ..ClassView::default() };
-        for x in [-1.0, -0.4, 0.0, 0.4, 1.0] {
-            let mut w = Deck { droid: Some((x, 12.0)), ..Deck::new(true) };
-            let mut unit = UnitView { kind: kind::WALKER, class: Some(small.clone()), ..tank() };
-            let mut closest = f64::INFINITY;
-            for _ in 0..200 {
-                let mut step = around_obstacle(&mut w, &unit, &target).unwrap_or(target);
-                step.sub(&unit.position).normalize();
-                unit.position.add_scaled_vector(&step, 0.2);
-                closest = min(closest, hypot(unit.position.x - x, unit.position.z - 12.0));
-                if unit.position.z > 16.0 { break; }
+    fn a_big_walker_backs_off_as_it_did() {
+        let unit = UnitView { kind: kind::WALKER, class: Some(ClassView { max_speed: Some(8.0), ai_size_type: Some("HUGE".into()), ..ClassView::default() }), ..tank() };
+        let request = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
+        let mut w = Deck::new(true);
+        let mut back = 0;
+        for tick in 0..60 {
+            let env = Env { now: 10.0 + f64::from(tick) * 0.25, has_path: true, status: 0.0, min_fly_height: 0.0,
+                max_fly_height: 0.0, controller: None, objective: false };
+            let mut out = Stick::default();
+            walker_input(&mut w, &unit, Some(&request), None, 0.25, &env, &mut out);
+            if w.steer.and_then(|s| s.recovery) == Some(1.0) {
+                assert_eq!((out.forward, out.turn), (-1.0, 0.5));
+                back += 1;
             }
-            assert!(unit.position.z > 16.0 && closest > 1.2, "droid at {x}: {closest} m, {:?}", unit.position);
         }
-        let mut w = Deck { droid: Some((0.0, 6.0)), ..Deck::new(true) };
-        let unit = UnitView { kind: kind::WALKER, class: Some(small), ..tank() };
-        let request = Request { valid: true, steering_target: target, ..Request::default() };
-        let env = Env { now: 10.0, has_path: true, status: 0.0, min_fly_height: 0.0, max_fly_height: 0.0, controller: None, objective: false };
-        let mut out = Stick::default();
-        walker_input(&mut w, &unit, Some(&request), None, 1.0 / 60.0, &env, &mut out);
-        assert!(out.turn != 0.0, "it turns aside before it gets there: {out:?}");
-        assert!(around_obstacle(&mut w, &unit, &Vector3::new(0.0, 1.0, 4.0)).is_none(), "beyond its target");
+        assert!(back > 13, "no 3 s limit: {back} ticks");
     }
 
     /// Enhanced: ground that rises 1.2 m behind it (a step up, a ramp) is no ledge: it backs off.

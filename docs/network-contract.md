@@ -337,7 +337,8 @@ the same. Update clients and dedicated servers together.
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,
 and moves a soldier closed inside a landed ship out of it. Battles set to
-Classic keep the original hulls. Update clients and servers together.
+Classic keep the original hulls. A bot's tauntaun that is stuck backs off
+slowly and for three seconds at most. Update clients and servers together.
 Protocol 5 and the record layouts are unchanged.
 
 **Battlefront II knockdowns.** Revision `bfe-sim-59` lets a living soldier
