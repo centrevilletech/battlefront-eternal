@@ -356,6 +356,10 @@ pub struct SpaceBattlefield {
     /// This tick's impacts (see `SpaceImpact`), and how many did not fit.
     pub impacts: Vec<SpaceImpact>,
     pub impacts_dropped: u32,
+    /// The battle is not Classic ([`crate::world::admit::Options::drawn_hulls`]): rounds meet a
+    /// parked craft where it is drawn, crosshairs look for what rounds meet, and nobody stays
+    /// closed in a parked craft's hull.
+    pub drawn_hulls: bool,
     /// Which collision tree set craft hulls currently expose.
     shown_hulls: HullMeets,
     /// Recently killed crew from enclosed space cockpits kept hidden until despawn.
@@ -1022,7 +1026,12 @@ impl SpaceClientData {
             .map(|b| b.building_index)
             .collect();
 
-        let profiles = parse_battle_profiles(battle, collision, |_| {});
+        // Prediction never meets a craft's drawn hull: the server decides what a round strikes.
+        // Name tags and the reticle's sight line do, so that they show what rounds reach.
+        let mut profiles = parse_battle_profiles(battle, collision, |_| {});
+        if crate::world::admit::query_draws_hulls(&battle.query) {
+            flight::ParkedShots::give(battle, &mut profiles, collision);
+        }
         let (pads, fighter_pad_indices) = parse_vehicle_pads(
             &swbf2.map_admission.placed,
             &battle.world,
@@ -1178,14 +1187,9 @@ impl SpaceBattlefield {
         let mut profiles = parse_battle_profiles(&content.battle, &mut world.collision, |class_name| {
             repair_classes.push(world.sim.strings.intern_str(class_name));
         });
-        if cx.options.enhanced {
-            let hulls = content.battle.swbf2.as_ref().map_or(&[][..], |s| s.parked_hulls.as_slice());
-            for profile in &mut profiles {
-                let key = format!("{}/{}", profile.side, profile.class_name);
-                if let Some(hull) = hulls.iter().find(|h| h.craft.eq_ignore_ascii_case(&key)) {
-                    profile.parked_hull = flight::ParkedShots::install(&mut world.collision, &hull.positions, &hull.indices);
-                }
-            }
+        let drawn_hulls = cx.options.drawn_hulls();
+        if drawn_hulls {
+            flight::ParkedShots::give(&content.battle, &mut profiles, &mut world.collision);
         }
 
         // Parse hangar vehicle spawner pads (`base == "vehiclespawn"`) and
@@ -1347,6 +1351,7 @@ impl SpaceBattlefield {
             pilots,
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
+            drawn_hulls,
             shown_hulls: HullMeets::Shots,
             hidden_dead_crew: Vec::with_capacity(64),
             craft_spheres,
@@ -1446,6 +1451,7 @@ impl SpaceBattlefield {
             pilots: pilots::PilotBots::default(),
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
+            drawn_hulls: false,
             shown_hulls: HullMeets::Shots,
             hidden_dead_crew: Vec::with_capacity(64),
             craft_spheres,
@@ -2308,6 +2314,70 @@ impl SpaceBattlefield {
         [f.position[0], f.position[1] + top + EXIT_HULL_TOP_PAD, f.position[2]]
     }
 
+    /// Nobody stays closed in the hull of a craft that stands landed, however he came to be there
+    /// (it landed on him, was made round him, or he got in): he is put where a person getting out
+    /// of it stands. Classic leaves him.
+    fn free_enclosed_soldiers(&mut self, world: &mut World) {
+        if !self.drawn_hulls {
+            return;
+        }
+        for idx in 0..self.fighters.len() {
+            if !self.fighters[idx].alive || self.fighters[idx].state != SpaceFlightState::Landed {
+                continue;
+            }
+            for i in 0..self.soldier_cache.len() {
+                let f = &self.fighters[idx];
+                let SpaceSoldierTarget { unit, life, position, center, .. } = self.soldier_cache[i];
+                // His middle as he stands, crouches or lies. A shape not yet moved with him counts as upright.
+                let middle = Some(center[1] - position[1]).filter(|h| (0.0..=flight::PLACE_SOLDIER_HEIGHT).contains(h))
+                    .unwrap_or(flight::EXIT_CHEST_HEIGHT);
+                if !f.encloses(&self.profiles[f.profile_index], &world.collision.state, position, middle) {
+                    continue;
+                }
+                let exit = self.exit_point(&mut world.collision, idx, true).unwrap_or_else(|| self.hull_top(idx));
+                match world.sim.store.unit.get_mut(unit).filter(|u| u.alive && u.generation == life).map(|u| &mut u.soldier) {
+                    Some(UnitBody::Soldier(s)) => place_rider(s, exit, [0.0; 3]),
+                    Some(UnitBody::Droideka(d)) => (d.position, d.settled, d.velocity) = (exit, exit, [0.0; 3]),
+                    None => continue,
+                }
+                self.soldier_cache[i].position = exit;
+            }
+        }
+    }
+
+    /// What the simulation takes from the craft rigs, as one word: each craft's drawn hull and the
+    /// height it rests at. The gameplay fingerprint leaves the rigs out, so a recording that is
+    /// simulated again keeps this with it.
+    fn craft_rigs_digest(&self, collision: &crate::collision::State) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for profile in &self.profiles {
+            hash.update(profile.side.as_bytes());
+            hash.update(b"/");
+            hash.update(profile.class_name.as_bytes());
+            hash.update(profile.rest_height().to_le_bytes());
+            let Some(tree) = profile.parked_hull.and_then(|hull| collision.trees.get(hull.tree as usize)) else { continue };
+            for &i in &tree.index {
+                let corner = match &collision.positions[tree.positions] {
+                    crate::collision::Corners::F32(p) => crate::collision::Corner::corner(p.as_slice(), i as usize),
+                    crate::collision::Corners::F64(p) => crate::collision::Corner::corner(p.as_slice(), i as usize),
+                };
+                for v in corner {
+                    hash.update(v.to_le_bytes());
+                }
+            }
+        }
+        format!("{:x}", hash.finalize())
+    }
+
+    /// Every craft's body where the craft is and with the hull of its state, the view shown kept.
+    pub(crate) fn sync_craft_bodies(&mut self, collision: &mut CollisionOwner, flags: &mut [u8]) {
+        for f in &self.fighters {
+            f.sync_collision_body(&self.profiles[f.profile_index], collision, self.collision_world, flags);
+        }
+        self.show_hulls(collision, self.shown_hulls);
+    }
+
     fn show_hulls(&mut self, collision: &mut CollisionOwner, meets: HullMeets) {
         for f in &self.fighters {
             f.show_hull(&self.profiles[f.profile_index], collision, meets);
@@ -2639,6 +2709,7 @@ impl SpaceBattlefield {
             &self.soldier_cache,
             enhanced,
         );
+        self.free_enclosed_soldiers(world);
 
         // The bots' aim error: every occupied craft's sphere of miss and the
         // direction each gun a bot works strays in, before the guns aim.
@@ -3661,6 +3732,11 @@ fn refresh_transport_posts(world: &mut World, space: &SpaceBattlefield) {
 }
 
 impl World {
+    /// What this battle takes from the craft rigs ([`SpaceBattlefield::craft_rigs_digest`]); None without craft.
+    pub fn craft_rigs_digest(&self) -> Option<String> {
+        self.space().map(|space| space.craft_rigs_digest(&self.collision.state))
+    }
+
     // ---- Mission / Rules Seam on World (Single-Owner f3_props + Space) ----
 
     /// Captures the current unit and character life for a delayed effect. Repeated
@@ -5255,6 +5331,17 @@ pub(crate) mod tests {
         let names = ["hull", "shot", "wing", "foot", "bump"];
         let at = |i: usize, z: f64| [home[0] + 10.0 * i as f64, home[1], home[2] + z];
 
+        // A crosshair looks for what rounds meet, but in Classic for the hull shown at the time:
+        // the one its soldier walks against.
+        for (drawn, expected) in [(false, vec!["hull", "foot"]), (true, vec!["hull", "shot"])] {
+            w.space_mut().unwrap().drawn_hulls = drawn;
+            let aimed: Vec<&str> = hulls_meet(&mut w, HullMeets::Soldiers, |w| (0..5).filter(|&i| {
+                let from = at(i, -8.0);
+                crate::units::native::cast_static_masked_in(w, world_id, &three::Vector3::new(from[0], from[1], from[2]),
+                    &three::Vector3::new(0.0, 0.0, 1.0), 16.0, false, bfe_content::collision::mask::ORDNANCE).is_some()
+            }).map(|i| names[i]).collect());
+            assert_eq!(aimed, expected, "drawn={drawn}");
+        }
         for (flying, expected_shots) in [(false, vec!["hull", "shot"]), (true, vec!["hull", "shot", "wing"])] {
             w.space_mut().unwrap().fighters[0].state = if flying { SpaceFlightState::Flying } else { SpaceFlightState::Landed };
             hulls_meet(&mut w, HullMeets::Soldiers, |w| {
@@ -5286,24 +5373,25 @@ pub(crate) mod tests {
     }
 
     /// A parked craft whose collision hull closes the open bay it is drawn
-    /// with. Classic keeps the hull; in Enhanced rounds pass the opening from
-    /// either side and still stop, from either side, where the craft is drawn.
+    /// with. Classic keeps the hull; in any other battle rounds pass the opening
+    /// from either side and still stop, from either side, where the craft is drawn.
     #[test]
-    fn rounds_pass_a_parked_crafts_open_bay_both_ways_in_enhanced_only() {
+    fn rounds_pass_a_parked_crafts_open_bay_both_ways_but_not_in_classic() {
         // The drawn bay: a front and a rear wall, open at both sides.
         let slab = |z: f32| [-1., -1., z, 1., -1., z, 1., 1., z, -1., 1., z];
         let positions = [slab(-1.2), slab(1.2)].concat();
         let indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
-        for (enhanced, state, open) in [
+        for (drawn, state, open) in [
             (false, SpaceFlightState::Landed, false),
             (true, SpaceFlightState::Landed, true),
             (true, SpaceFlightState::TakingOff, false),
+            (true, SpaceFlightState::Landing, false),
             (true, SpaceFlightState::Flying, false),
         ] {
             let (mut w, world_id) = make_synthetic_f3_world();
             let mut hull = SpaceFlightProfile { class_name: "test_craft".into(), ..Default::default() };
             attach_vehicle_pack_to_profile(&mut hull, Some(&invented_hull_pack()), &mut w.collision);
-            if enhanced {
+            if drawn {
                 hull.parked_hull = flight::ParkedShots::install(&mut w.collision, &positions, &indices);
             }
             let pad = SpaceVehiclePad {
@@ -5324,6 +5412,7 @@ pub(crate) mod tests {
                 SpaceBounds::from_world_json(&Value::Null), SpaceWorldAnims::default(),
                 vec![hull], vec![pad], vec![f], vec![], vec![], world_id, bodies,
             )));
+            w.space_mut().unwrap().drawn_hulls = drawn;
             name_craft(&mut w);
             // Soldiers fire while the craft show them the hull they walk against. The crosshair's
             // ray, which their rounds converge on, meets what the rounds meet.
@@ -5332,17 +5421,87 @@ pub(crate) mod tests {
                 let v = |p: [f64; 3]| three::Vector3::new(p[0], p[1], p[2]);
                 let aim = crate::units::native::cast_static_masked_in(w, world_id, &v(from), &v(toward), 6.0, false,
                     bfe_content::collision::mask::ORDNANCE).is_some();
-                assert_eq!(aim, round, "enhanced={enhanced} {state:?} moving={moving}");
+                assert_eq!(aim, round, "drawn={drawn} {state:?} moving={moving}");
                 round
             });
             for moving in [false, true] {
                 // Between a man in the bay and one 6 m off its open side.
                 let through = [stopped([x, y, z], [-1., 0., 0.], moving), stopped([x - 6., y, z], [1., 0., 0.], moving)];
-                assert_eq!(through, [!open; 2], "enhanced={enhanced} {state:?} moving={moving}");
+                assert_eq!(through, [!open; 2], "drawn={drawn} {state:?} moving={moving}");
                 // Between the same man and one behind the drawn wall, which stands outside the
                 // collision hull's own box.
                 let walled = [stopped([x, y, z], [0., 0., 1.], moving), stopped([x, y, z + 6.], [0., 0., -1.], moving)];
-                assert_eq!(walled, [true; 2], "enhanced={enhanced} {state:?} moving={moving}");
+                assert_eq!(walled, [true; 2], "drawn={drawn} {state:?} moving={moving}");
+            }
+        }
+    }
+
+    /// A man in the hull of a craft that stands landed gets out of it, whether it was made round
+    /// him, landed on him, or he was in it already. Classic leaves him.
+    #[test]
+    fn nobody_stays_closed_in_a_parked_crafts_hull() {
+        let feet = |w: &World, r| match &w.sim.store.unit.get(r).unwrap().soldier {
+            UnitBody::Soldier(s) => s.position,
+            UnitBody::Droideka(d) => d.position,
+        };
+        for how in ["made", "landed", "already in"] {
+            for (drawn, deck) in [(false, true), (true, true), (true, false)] {
+                let profile = SpaceFlightProfile {
+                    bounds_min: [-2.0; 3], bounds_max: [2.0; 3], contact_bounds_min: [-2.0; 3], contact_bounds_max: [2.0; 3],
+                    ..Default::default()
+                };
+                let rest = profile.rest_height();
+                let mut w = round_scene(profile, &[(1, [0.0, rest, 0.0])], true, |w| {
+                    if deck {
+                        let world = f3::collision_world_in(&w.units);
+                        add_synthetic_box(w, world, [-30.0, -1.0, -30.0], [30.0, 0.0, 30.0], true);
+                    }
+                    vec![]
+                });
+                name_craft(&mut w);
+                // One inside, one beside the hull, one on it.
+                let men = [[0.5, 0.0, 0.3], [2.6, 0.0, 0.0], [0.0, rest + 2.0, 0.0]].map(|[x, y, z]| (add_synthetic_soldier(&mut w, 1.0, [x, y + 0.9, z]), [x, y, z]));
+                let space = w.space_mut().unwrap();
+                space.drawn_hulls = drawn;
+                match how {
+                    "made" => {
+                        (space.fighters[0].alive, space.fighters[0].health) = (false, 0.0);
+                        space.pads[0].respawn_timer = SPACE_FIXED_DT * 3.5;
+                    }
+                    "landed" => {
+                        space.fighters[0].state = SpaceFlightState::Landing;
+                        space.fighters[0].position[1] += 0.02;
+                    }
+                    _ => space.fighters[0].state = SpaceFlightState::Landed,
+                }
+                let mut ticks = 0;
+                loop {
+                    assert!(w.space_step_tick(SPACE_FIXED_DT));
+                    let f = &w.space().unwrap().fighters[0];
+                    if f.alive && f.state == SpaceFlightState::Landed { break; }
+                    assert_eq!(feet(&w, men[0].0).map(|v| (v * 1e6).round()), men[0].1.map(|v| (v * 1e6).round()), "{how}: nobody moves before the craft stands");
+                    ticks += 1;
+                    assert!(ticks < 600, "{how} deck={deck}: the craft never stands");
+                }
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+                for (man, at) in &men[1..] {
+                    assert!(near(feet(&w, *man), *at), "{how} drawn={drawn}: outside the hull");
+                }
+                let now = feet(&w, men[0].0);
+                let space = w.space().unwrap();
+                let (f, p) = (&space.fighters[0], &space.profiles[0]);
+                assert_eq!(f.encloses(p, &w.collision.state, now, 0.9), !drawn, "{how} deck={deck} at {now:?}");
+                // One lying under the hull is free to crawl out; one upright there has it round his chest.
+                let under = [0.5, f.position[1] - 2.5, 0.3];
+                assert_eq!([0.3, 0.9].map(|middle| f.encloses(p, &w.collision.state, under, middle)), [false, true]);
+                if !drawn {
+                    assert!(near(now, men[0].1), "Classic leaves him");
+                } else if deck {
+                    assert!(now[1].abs() < 1e-6 && (now[0].abs() > 2.0 || now[2].abs() > 2.0), "{how}: beside it on the deck, not {now:?}");
+                } else {
+                    assert!(now[1] > f.position[1] + 2.0, "{how}: on its top where no side has a floor, not {now:?}");
+                }
             }
         }
     }

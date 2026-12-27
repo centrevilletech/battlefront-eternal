@@ -235,25 +235,28 @@ pub struct Parked {
 }
 
 /// Preserve the bind floor for models without a takeoff clip. Two classes
-/// sharing a model can lower their gear by different amounts.
+/// sharing a model can lower their gear by different amounts. `drawn`: with the
+/// drawn hulls, which only a Space battle has a use for.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parked_craft(
-    units: &Value, side: &str, rigs: &Value, buf: &[u8], index: &[u8], meta: &Value, bank: &[u8],
+    units: &Value, side: &str, rigs: &Value, buf: &[u8], index: &[u8], meta: &Value, bank: &[u8], drawn: bool,
 ) -> Result<Parked, String> {
     let mut floors = craft_model_floors(rigs, buf)?;
     let mut hulls = Vec::new();
     let Some(units) = units.as_object() else { return Ok(Parked { floors, hulls }) };
     for craft in decode_craft_rigs(units, side, rigs, buf, index, Some((meta, floats(bank)?)))? {
         let flies = matches!(units.get(&craft.class).and_then(|d| d.get("base")).and_then(Value::as_str), Some("flyer" | "commandflyer"));
-        if !flies && craft.takeoff.is_none() { continue; }
+        if !(flies && drawn) && craft.takeoff.is_none() { continue; }
         let model = rigs.get("models").and_then(|m| m.get(&craft.model)).ok_or("missing craft rig")?;
-        crate::derived::validate_rig(model)?;
-        if flies {
-            let (positions, indices) = crate::gear::parked_surface(model, &craft.parts, craft.takeoff.as_ref());
-            if !indices.is_empty() {
+        let sound = crate::derived::validate_rig(model);
+        // A rig that cannot be posed gives no drawn hull: that craft keeps the game's own.
+        if flies && drawn && sound.is_ok() {
+            if let Some((positions, indices)) = crate::gear::parked_surface(model, &craft.parts, craft.takeoff.as_ref()) {
                 hulls.push(ParkedHull { craft: format!("{side}/{}", craft.class), positions, indices });
             }
         }
         let Some(clip) = craft.takeoff else { continue };
+        sound?;
         let batches = crate::gear::vehicle_batches(model, &craft.parts);
         if let Some(height) = crate::gear::parked_foot(model, &batches, &clip) {
             floors.push((format!("{side}/{}", craft.class), -height));
@@ -918,12 +921,15 @@ mod craft_rig_tests {
         let buf: Vec<_> = vertices.into_iter().flat_map(f32::to_le_bytes).collect();
         let index: Vec<_> = [0_u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect();
         let bank: Vec<_> = [0_f32,0.,0.,1.,0.,5.,0., 0.,0.,0.,1.,0.,-3.,0.].into_iter().flat_map(f32::to_le_bytes).collect();
-        let parked = parked_craft(&units, "side", &rigs, &buf, &index, &meta, &bank).unwrap();
+        let parked = parked_craft(&units, "side", &rigs, &buf, &index, &meta, &bank, true).unwrap();
         assert_eq!(parked.floors, [("sled".into(), -1.25), ("side/ship".into(), -3.25)]);
         // The drawn hull stands as the craft does: its piston lowered, its root where it was bound.
         assert_eq!(parked.hulls, [ParkedHull {
             craft: "side/ship".into(), positions: vec![0., 0., 0., 0., -3.25, 0., 0., 0., 0.], indices: vec![0, 1, 2],
         }]);
+        // A battle on the ground has no use for the drawn hulls, only for the heights.
+        let ground = parked_craft(&units, "side", &rigs, &buf, &index, &meta, &bank, false).unwrap();
+        assert_eq!((ground.floors, ground.hulls), (parked.floors, vec![]));
     }
 
     fn part(texture: &str) -> crate::models::Part {

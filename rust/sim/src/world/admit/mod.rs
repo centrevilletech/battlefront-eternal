@@ -109,7 +109,15 @@ impl Bots {
         Self { fielded: mode != "off", tier, scale_percent, friendly_fire: true, spawn_protection: 0 }
     }
 }
+/// Whether a battle's query names one whose parked craft stop rounds where they are drawn: its bots
+/// are Enhanced or off. A query that names no bots is Classic, as the server reads it.
+pub fn query_draws_hulls(query: &bfe_content::mission::Query) -> bool {
+    matches!(query.get("ai"), "enhanced" | "off")
+}
 impl Options {
+    /// Whether parked craft stop rounds where they are drawn: every battle but one that is Classic
+    /// by the player's or the host's choice. One without bots has no Classic bots, so it counts too.
+    pub fn drawn_hulls(&self) -> bool { self.enhanced || !self.bots.fielded }
     /// `['rep', 'cis'].includes(side) ? 'cw' : 'gcw'`.
     pub fn era(&self) -> &'static str {
         if self.side == "rep" || self.side == "cis" { "cw" } else { "gcw" }
@@ -1024,9 +1032,9 @@ mod bot_settings {
         assert_eq!(w.sim.store.post.get(first).unwrap().position, [6., 1., 1.]);
     }
 
-    /// Only an Enhanced battle takes a parked craft's drawn hull for its shots.
+    /// Every battle but a Classic one takes a parked craft's drawn hull for its shots.
     #[test]
-    fn enhanced_admission_gives_parked_craft_their_drawn_hull() {
+    fn admission_gives_parked_craft_their_drawn_hull_but_not_in_classic() {
         use serde_json::json;
         let mut files = bay_files();
         let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
@@ -1045,8 +1053,11 @@ mod bot_settings {
         (vertices[8], vertices[18]) = (3., 4.);
         files.insert("sides/rep/craftrigs.bin", vertices.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         files.insert("sides/rep/craftrigs_index.bin", [0u32, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
-        for enhanced in [false, true] {
-            let options = Options { enhanced, ..bay_options() };
+        let mut rigs = Vec::new();
+        for (ai, drawn) in [("classic", false), ("off", true), ("enhanced", true)] {
+            let options = Options { enhanced: ai == "enhanced", bots: Bots::read(ai, "medium", "full"), ..bay_options() };
+            assert_eq!(options.drawn_hulls(), drawn);
+            assert_eq!(query_draws_hulls(&bfe_content::mission::Query::parse(&format!("?map=bay1&ai={ai}"))), drawn);
             let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
             let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
                 options.family, &options.map, &query).unwrap();
@@ -1058,8 +1069,13 @@ mod bot_settings {
             sequence::run_into(&mut w, &content, &files, &options, &mut Rows::default()).unwrap();
             let profile = w.space().unwrap().profiles.iter().find(|p| p.class_name == "rep_fighter").unwrap();
             assert_eq!(profile.parked_hull.map(|h| (h.bounds_min, h.bounds_max)),
-                enhanced.then_some(([0., 2., 0.], [3., 2., 4.])));
+                drawn.then_some(([0., 2., 0.], [3., 2., 4.])));
+            assert_eq!(w.space().unwrap().drawn_hulls, drawn);
+            rigs.push(w.craft_rigs_digest().unwrap());
         }
+        // A recording tells a battle with other hulls apart.
+        assert!(rigs[0] != rigs[1] && rigs[1] == rigs[2]);
+        assert!(!query_draws_hulls(&bfe_content::mission::Query::parse("?map=bay1")), "a query without bots is Classic");
     }
 
     #[test]

@@ -2033,7 +2033,7 @@ impl BattleController {
             // display resources are made while the world is still being built,
             // as a 2004 battle's are.
             let setup = super::replays::LocalSetup { options: options.clone(), mission: Some((selection.clone(), preferences)),
-                request: request.clone(), index: playlist_index as u32, era: era.clone() };
+                request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
             let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
             let map_name = map_id.as_str();
             let (admission, read) = std::thread::scope(|scope| {
@@ -2094,7 +2094,7 @@ impl BattleController {
         let options = LocalOptions::world_from(battle, Some(player.name), population)?;
         let bots_fielded = options.bots.fielded;
         let setup = super::replays::LocalSetup { options: options.clone(), mission: None,
-            request: request.clone(), index: playlist_index as u32, era: era.clone() };
+            request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
         let spawn_screen = true;
         let mut query = options.query();
         query.push_str("&spawnscreen=1");
@@ -7225,6 +7225,7 @@ mod instant_action_seed_tests {
             request,
             index: 0,
             era: "cw".into(),
+            craft_rigs: None,
         };
         let mut value = serde_json::to_value(&setup).unwrap();
         let restored: super::super::replays::LocalSetup =
@@ -7237,6 +7238,7 @@ mod instant_action_seed_tests {
         value["request"].as_object_mut().unwrap().remove("seed");
         let legacy: super::super::replays::LocalSetup = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.request.seed, None);
+        assert_eq!(legacy.craft_rigs, None);
         assert_eq!(legacy.options.seed, first);
         assert_eq!(legacy.mission.as_ref().unwrap().0.seed, first);
     }

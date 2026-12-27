@@ -21,6 +21,16 @@ pub struct LocalSetup {
     pub request: BattleRequest,
     pub index: u32,
     pub era: String,
+    /// What the recorded battle took from the craft rigs (`AdmittedWorldInfo::craft_rigs`). None in
+    /// a recording of a battle without craft, or made before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub craft_rigs: Option<String>,
+}
+impl LocalSetup {
+    /// Whether craft stop rounds and rest on their decks as in the recording.
+    fn same_craft(&self, now: Option<&str>) -> bool {
+        self.craft_rigs.is_none() || self.craft_rigs.as_deref() == now
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +228,10 @@ pub fn enabled(settings: &AppSettingsStore) -> bool {
 }
 pub fn record(admission: &InstantAdmission, root: &Path, dir: &Path) -> Result<(), String> {
     let root = super::instant::content_root(root, admission.family);
+    let mut setup = serde_json::to_value(&admission.setup).map_err(|e| e.to_string())?;
+    if let (Some(setup), Some(rigs)) = (setup.as_object_mut(), &admission.admitted.craft_rigs) {
+        setup.insert("craft_rigs".into(), rigs.as_str().into());
+    }
     let header = Header {
         source: Source::InstantAction,
         family: admission.family.as_str().into(),
@@ -227,7 +241,7 @@ pub fn record(admission: &InstantAdmission, root: &Path, dir: &Path) -> Result<(
         protocol: network_contract::PROTOCOL as u32,
         fingerprint: fingerprint(&root, admission.family, &admission.admitted.query)?,
         tick_rate: 60,
-        setup: serde_json::to_value(&admission.setup).map_err(|e| e.to_string())?,
+        setup,
     };
     let mut writer = Recorder::create(dir, &header).map_err(|e| e.to_string())?;
     writer.segment(0, true).map_err(|e| e.to_string())?;
@@ -276,7 +290,7 @@ pub fn open(
     if admitted.query != tape.header.query {
         return Err("Replay admission differs from the recorded battle.".into());
     }
-    if fingerprint(&root, family, &admitted.query)? != tape.header.fingerprint {
+    if fingerprint(&root, family, &admitted.query)? != tape.header.fingerprint || !setup.same_craft(admitted.craft_rigs.as_deref()) {
         return Err("Prepared game content differs from this recording.".into());
     }
     let graphics = match admitted.mission_json.as_deref() {
@@ -368,6 +382,7 @@ fn open_stream(
     };
     let admitted = crate::local::thread::AdmittedWorldInfo {
         space_counts: Default::default(),
+        craft_rigs: None,
         wire_bounds: bfe_sim::wire::PositionBounds::LEGACY,
         query: original,
         mission_json: None,
@@ -472,5 +487,28 @@ impl ScorePlayback {
             format!("{}x", f64::from(self.speed) / 4.)
         };
         format!("Replay  {}:{:02} / {}:{:02}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",tick/3600,tick/60%60,duration/3600,duration/60%60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_plays_only_with_the_craft_it_was_made_with() {
+        let mut setup = LocalSetup {
+            options: Options::default(),
+            mission: None,
+            request: BattleRequest::single("swbf2/spa7", Some("cw")).unwrap(),
+            index: 0,
+            era: "cw".into(),
+            craft_rigs: Some("one".into()),
+        };
+        assert!(setup.same_craft(Some("one")));
+        assert!(!setup.same_craft(Some("other")) && !setup.same_craft(None));
+        // A recording of a battle without craft, or made before this was kept, says nothing of them.
+        setup.craft_rigs = None;
+        assert!(setup.same_craft(Some("one")) && setup.same_craft(None));
+        assert!(serde_json::to_value(&setup).unwrap().get("craft_rigs").is_none());
     }
 }

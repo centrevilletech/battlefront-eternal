@@ -2504,7 +2504,8 @@ impl Hud {
                     ray,
                 );
             }
-            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons)
+            let craft = super::space_hulls::shown_craft(receiver, prediction.space.as_ref().map(|space| &*space.meta));
+            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft)
         });
         self.enterable_mount = enterable;
         let x = &mut bridge.hud_model.input;

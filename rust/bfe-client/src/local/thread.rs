@@ -53,6 +53,9 @@ const RECENT_TICK_SAMPLES: usize = 4096;
 #[derive(Clone, Debug)]
 pub struct AdmittedWorldInfo {
     pub space_counts: super::space::Counts,
+    /// What the simulation takes from the craft rigs in a Space battle, which the content
+    /// fingerprint leaves out (`World::craft_rigs_digest`).
+    pub craft_rigs: Option<String>,
     pub wire_bounds: bfe_sim::wire::PositionBounds,
     /// Canonical battle query string (`?map=...&side=...&era=...&ai=...&seed=...`).
     pub query: String,
@@ -640,6 +643,7 @@ impl WorldThread {
                     if mission_json.is_some() && recording.is_none() { prepared.engine.use_mission_spawn_screen(); }
                     let info = AdmittedWorldInfo {
                         space_counts: prepared.engine.space_counts,
+                        craft_rigs: prepared.engine.craft_rigs.clone(),
                         mission_json,
                         wire_bounds: prepared.admission.wire_bounds,
                         query: prepared.admission.query.clone(),

@@ -933,7 +933,7 @@ impl Battle {
                 let buf = f.bin(&format!("{dir}/craftrigs.bin"))?;
                 let parked = crate::content::parked_craft(
                     &units_val, sname, &rigs, &buf, &f.bin(&format!("{dir}/craftrigs_index.bin"))?,
-                    &s_anim_json, &s_anim_bin,
+                    &s_anim_json, &s_anim_bin, !map_admission.has_terrain,
                 ).map_err(|e| format!("{rigs_path}: {e}"))?;
                 craft_model_floors.extend(parked.floors);
                 parked_hulls.extend(parked.hulls);
