@@ -731,6 +731,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn controller_look_is_unchanged_at_0_1_mouse_sensitivity() {
+        let mut settings = bfe_interface::Settings::new();
+        settings.set("mouseSensitivity", 0.1);
+        let low_scale = settings.mouse_scale();
+        assert!(low_scale > 0.0 && low_scale < 0.2);
+
+        for game in [Swbf1, Swbf2] {
+            let mut at_default = BattleInput::default();
+            at_default.controller.occupy(game, Infantry);
+            at_default.controller.axes = [0., 0., 1., 0.5];
+            at_default.controller.tuning.acceleration = 0;
+            let ((cmd_def, look_def, ..), _) = at_default.sample_battle(1, 1, true, 1., 1.0, false);
+
+            let mut at_low = BattleInput::default();
+            at_low.controller.occupy(game, Infantry);
+            at_low.controller.axes = [0., 0., 1., 0.5];
+            at_low.controller.tuning.acceleration = 0;
+            let ((cmd_low, look_low, ..), _) = at_low.sample_battle(1, 1, true, 1., low_scale, false);
+
+            assert_eq!(cmd_low.mouse_scale, low_scale);
+            assert!((look_low.x * cmd_low.mouse_scale - look_def.x * cmd_def.mouse_scale).abs() < 1e-9);
+            assert!((look_low.y * cmd_low.mouse_scale - look_def.y * cmd_def.mouse_scale).abs() < 1e-9);
+        }
+    }
+
     fn contexts(game: GameFamily) -> &'static [ControlContext] {
         match game {
             Swbf1 => &[Infantry, ControlContext::Vehicle, Starfighter],

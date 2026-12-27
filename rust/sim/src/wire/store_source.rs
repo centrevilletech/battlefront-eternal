@@ -68,6 +68,7 @@ struct NativeWorld<'a> {
     states: [StrId; 3],
 }
 impl World for NativeWorld<'_> {
+    fn family(&self) -> bfe_family::GameFamily { self.w.movement.family() }
     fn walk(&self, r: crate::store::Ref<crate::gen::Vehicle>) -> (f64, f64) { crate::vehicles::module::wire_walk_in(self.w.fleet,r) }
     fn remote_count(&self) -> usize { self.recon.wire_slots() }
     fn remote(&self, index: usize) -> Option<(u32, crate::store::Ref<crate::gen::ReconDroid>)> { self.recon.wire_slot(index) }

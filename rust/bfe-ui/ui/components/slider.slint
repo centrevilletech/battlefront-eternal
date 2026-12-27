@@ -6,6 +6,9 @@ import { Interaction } from "interaction.slint";
 export component PageSlider inherits Interaction {
     in-out property <float> value: 0.5;
     in property <float> step: 0.05;
+    // When true, the model owns `value` and writes it back after quantization,
+    // so dragging never breaks a one-way binding from the model.
+    in property <bool> external-value: false;
     // Leaf fade supplied by OptionRow so sliders never allocate nested offscreen layers.
     in property <float> fade: 1;
     callback value-changed(float);
@@ -18,8 +21,10 @@ export component PageSlider inherits Interaction {
     property <float> slider-alpha: (root.visual-state == ControlState.disabled ? Theme.option-disabled-opacity : 1) * root.fade;
     public function set-fraction(fraction: float) {
         if (!root.disabled) {
-            root.value = min(1, max(0, fraction));
-            root.value-changed(root.value);
+            if (!root.external-value) {
+                root.value = min(1, max(0, fraction));
+            }
+            root.value-changed(min(1, max(0, fraction)));
         }
     }
     pointer-down(x, y) => { root.set-fraction(x / root.width); }

@@ -2306,7 +2306,8 @@ impl ModsManager {
         } else if self.tab == Tab::Installed && self.shown_rows().get(self.row).is_some_and(|m| m.release_conflict().is_some()) {
             ""
         } else if self.selected_needs_prepare() {
-            if self.shown_rows()[self.row].record.needs_swbf2_refresh() { "PREPARE AGAIN" } else { "PREPARE" }
+            let selected = self.shown_rows()[self.row];
+            if selected.record.needs_swbf2_refresh() || selected.can_refresh_2004() { "PREPARE AGAIN" } else { "PREPARE" }
         } else if self.tab == Tab::Installed && self.shown_rows().get(self.row)
             .is_some_and(|m| m.prepared_ready && m.dir.join("source").is_dir()) {
             "PREPARE AGAIN"
@@ -3397,6 +3398,25 @@ mod tests {
         assert!(matches!(manager.sheet, Some(Sheet::JoinWait)));
         manager.sheet_choose(0);
         assert!(manager.join.is_none() && !manager.waiting_for("far-reach"), "STOP gives up the join");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playable_previous_2004_maps_offer_an_update_without_claiming_a_fresh_install() {
+        let dir = temp_profile("older-map");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut old = record("cove", "Cove", GameFamily::Swbf1, &[]);
+        old.addon_dirs = vec!["COV".into()];
+        let generation = ctx.current_generation(GameFamily::Swbf1) - 1;
+        old.prepared_generation = Some(generation);
+        install_record(&ctx, &old);
+        let build = old.prepared_dir(&ctx.mods_dir, generation);
+        std::fs::create_dir_all(&build).unwrap();
+        let mut manager = ModsManager::new(ctx, [true, false]);
+        manager.set_game(GameFamily::Swbf1);
+        assert!(manager.shown_rows()[0].can_refresh_2004());
+        assert_eq!(manager.footer_labels().1, "PREPARE AGAIN");
+        assert!(build.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

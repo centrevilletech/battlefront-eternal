@@ -500,6 +500,11 @@ impl SettingDefault {
     }
 }
 
+/// Ground/vehicle mouse sensitivity slider bounds (`0.1..=10.0`, default `5.0`, step `0.1`).
+pub const MOUSE_SENSITIVITY_RANGE: [f64; 2] = [0.1, 10.0];
+pub const MOUSE_SENSITIVITY_DEFAULT: f64 = 5.0;
+pub const MOUSE_SENSITIVITY_STEP: f64 = 0.1;
+
 /// Shared scene controls. A value of 1 preserves the original picture.
 pub const PICTURE_RANGE: [f64; 2] = [0.5, 1.5];
 
@@ -701,8 +706,8 @@ pub const DEFAULTS: [SettingDefault; 83] = [
     SettingDefault::n("contrast", 1.0),
     // 38. Distant terrain mesh density (`"full"` or `"reduced"`).
     SettingDefault::s("farTerrain", "full"),
-    // 39. Ground/vehicle mouse sensitivity slider (`0.5..10.0`, neutral `5.0`).
-    SettingDefault::n("mouseSensitivity", 5.0),
+    // 39. Ground/vehicle mouse sensitivity slider (`0.1..10.0`, neutral `5.0`).
+    SettingDefault::n("mouseSensitivity", MOUSE_SENSITIVITY_DEFAULT),
     // 40. Ground/vehicle vertical mouse look inversion.
     SettingDefault::b("invertMouse", false),
     // 40b. The 2005 turret's Mouse Turn Assist (the game's default: on).
@@ -1562,16 +1567,24 @@ impl Settings {
         }
     }
 
-    /// Converts the `mouseSensitivity` slider (`0.5..10.0`, default `5.0`) into the mouse look
-    /// multiplier `2^((clamp(slider, 0.5, 10) - 5) / 5)` (`0.5 -> ~0.536x`, `5.0 -> 1.0x`, `10.0 -> 2.0x`),
-    /// matching `Settings.mouseScale()`.
+    /// Converts the `mouseSensitivity` slider (`0.1..10.0`, default `5.0`) into the mouse look
+    /// multiplier.
+    ///
+    /// From `0.5` to `10.0` this preserves the 2004 game's `2^((slider - 5) / 5)` curve
+    /// (`0.5 -> ~0.536x`, `5.0 -> 1.0x`, `10.0 -> 2.0x`). Below `0.5` it scales proportionally
+    /// from the `0.5` multiplier down to `0.1` (`0.1 -> ~0.107x`, one fifth of `0.5`) so
+    /// high-DPI mice can reduce turn rate below the original `2^(-1) = 0.5` floor without
+    /// changing any existing `0.5..=10.0` setting.
     pub fn mouse_scale(&self) -> f64 {
         // Fall back to the neutral `5.0` midpoint if the stored value is non-finite.
         let raw = self.get_f64("mouseSensitivity");
-        let n = if raw.is_finite() { raw } else { 5.0 };
-        // Clamp to the slider range `[0.5, 10.0]` and evaluate `2^((slider - 5) / 5)`.
-        let step = n.clamp(0.5, 10.0);
-        2.0_f64.powf((step - 5.0) / 5.0)
+        let n = if raw.is_finite() { raw } else { MOUSE_SENSITIVITY_DEFAULT };
+        let step = n.clamp(MOUSE_SENSITIVITY_RANGE[0], MOUSE_SENSITIVITY_RANGE[1]);
+        if step < 0.5 {
+            2.0_f64.powf((0.5 - 5.0) / 5.0) * (step / 0.5)
+        } else {
+            2.0_f64.powf((step - 5.0) / 5.0)
+        }
     }
 }
 
@@ -1890,5 +1903,48 @@ mod tests {
         assert_eq!(s.get_string("dynamicResolution"), "30");
         assert!((s.get_f64("upscaleSharpness") - 0.4).abs() < 1e-9);
         assert_eq!(s.get_string("deathCamera"), "enhanced");
+    }
+
+    #[test]
+    fn mouse_sensitivity_scales_down_to_0_1_and_round_trips() {
+        let scale_for = |value: f64| {
+            let mut s = Settings::new();
+            s.set("mouseSensitivity", value);
+            s.mouse_scale()
+        };
+        let scale_05 = 2.0_f64.powf((0.5 - 5.0) / 5.0);
+        // Existing defaults, 0.5, and upper range stay bit-for-bit identical.
+        assert!((scale_for(5.0) - 1.0).abs() < 1e-12);
+        assert!((scale_for(10.0) - 2.0).abs() < 1e-12);
+        assert!((scale_for(0.5) - scale_05).abs() < 1e-12);
+        // Below 0.5 scales proportionally down to 0.1 without clamping at 0.5.
+        for slider in [0.1, 0.2, 0.3, 0.4] {
+            let expected = scale_05 * (slider / 0.5);
+            let actual = scale_for(slider);
+            assert!((actual - expected).abs() < 1e-12, "slider={slider} actual={actual} expected={expected}");
+            assert!(actual > 0.0 && actual < scale_05 && actual <= 2.0);
+        }
+        assert!((scale_for(0.1) - scale_05 * 0.2).abs() < 1e-12);
+        // Strictly monotonic across the whole slider range.
+        let samples = [0.1, 0.2, 0.3, 0.4, 0.5, 1.0, 2.5, 5.0, 7.5, 10.0];
+        for pair in samples.windows(2) {
+            assert!(scale_for(pair[0]) < scale_for(pair[1]), "{} < {}", pair[0], pair[1]);
+        }
+        // Out-of-range and non-finite inputs clamp cleanly to [0.1, 10.0] or fall back to 5.0.
+        assert!((scale_for(0.0) - scale_for(0.1)).abs() < 1e-12);
+        assert!((scale_for(-3.0) - scale_for(0.1)).abs() < 1e-12);
+        assert!((scale_for(15.0) - 2.0).abs() < 1e-12);
+        assert!((scale_for(f64::NAN) - 1.0).abs() < 1e-12);
+        assert!((scale_for(f64::INFINITY) - 1.0).abs() < 1e-12);
+
+        // JSON snapshot round-trip preserves 0.1..0.4 accurately.
+        for slider in [0.1, 0.2, 0.3, 0.4, 0.5, 5.0, 10.0] {
+            let mut s = Settings::new();
+            s.set("mouseSensitivity", slider);
+            let json = serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+            let loaded = Settings::from_json_str(&json);
+            assert_eq!(loaded.get_f64("mouseSensitivity"), slider);
+            assert!((loaded.mouse_scale() - s.mouse_scale()).abs() < 1e-12);
+        }
     }
 }

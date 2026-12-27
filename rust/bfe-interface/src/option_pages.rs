@@ -1459,6 +1459,111 @@ mod tests {
         assert_eq!(flight_bindings(ctrl.settings.get_bindings_ref("flightBindings"))["takeoff"], ["KeyJ"]);
     }
 
+    #[test]
+    fn mouse_sensitivity_reaches_0_1_in_both_games_and_paused_battles() {
+        let row_for = |ctrl: &OptionsController| -> OptionsItem {
+            let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else {
+                panic!("expected controls rows widget");
+            };
+            opts.items
+                .iter()
+                .find(|item| item.id == "mouseSensitivity")
+                .expect("mouseSensitivity row")
+                .clone()
+        };
+
+        // Main menu and in-match pause Controls for both BF1 and BF2.
+        for (in_battle, family) in [
+            (false, GameFamily::Swbf1),
+            (false, GameFamily::Swbf2),
+            (true, GameFamily::Swbf1),
+            (true, GameFamily::Swbf2),
+        ] {
+            let ctx = OptionsContext {
+                in_battle,
+                battle_family: in_battle.then_some(family),
+                ..Default::default()
+            };
+            let mut ctrl = OptionsController::new(Settings::new(), ctx);
+            ctrl.game_selector = true;
+            ctrl.controls_family = family;
+            if in_battle && family.is_available() {
+                ctrl.open_battle_controls(family);
+            } else {
+                ctrl.open_page("controls");
+            }
+
+            // Default is 5.0 ("5.0").
+            let initial = row_for(&ctrl);
+            assert_eq!(initial.value_text, "5.0");
+            assert_eq!(initial.min, 0.1);
+            assert_eq!(initial.max, 10.0);
+            assert_eq!(initial.step, 0.1);
+
+            // Dragging slider to far left reaches 0.1 cleanly.
+            ctrl.apply_event(MenuInputEvent::SetOptionRatio {
+                key: "mouseSensitivity".into(),
+                ratio: 0.0,
+            });
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 0.1);
+            let at_min = row_for(&ctrl);
+            assert_eq!(at_min.value_text, "0.1");
+            assert_eq!(at_min.ratio, 0.0);
+            assert!(ctrl.settings.mouse_scale() < 0.2);
+
+            // Stepping up and back down moves in exact 0.1 increments.
+            ctrl.apply_event(MenuInputEvent::StepOption {
+                key: "mouseSensitivity".into(),
+                dir: 1,
+            });
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 0.2);
+            assert_eq!(row_for(&ctrl).value_text, "0.2");
+
+            ctrl.apply_event(MenuInputEvent::StepOption {
+                key: "mouseSensitivity".into(),
+                dir: -1,
+            });
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 0.1);
+            assert_eq!(row_for(&ctrl).value_text, "0.1");
+
+            // Extra left step clamps cleanly at 0.1; right edge still reaches 10.0.
+            ctrl.apply_event(MenuInputEvent::StepOption {
+                key: "mouseSensitivity".into(),
+                dir: -1,
+            });
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 0.1);
+
+            ctrl.apply_event(MenuInputEvent::SetOptionRatio {
+                key: "mouseSensitivity".into(),
+                ratio: 1.0,
+            });
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 10.0);
+            assert_eq!(row_for(&ctrl).value_text, "10.0");
+            assert_eq!(row_for(&ctrl).ratio, 1.0);
+
+            // Vehicle (and Jedi/Turret in BF2) display the same 0.1 value.
+            ctrl.apply_event(MenuInputEvent::SetOptionRatio {
+                key: "mouseSensitivity".into(),
+                ratio: 0.0,
+            });
+            let tabs: &[&str] = match family {
+                GameFamily::Swbf1 => &["infantry", "vehicle"],
+                GameFamily::Swbf2 => &["infantry", "vehicle", "jedi", "turret"],
+            };
+            for &tab in tabs {
+                ctrl.apply_event(MenuInputEvent::Action(WidgetAction::SelectTab(tab.into())));
+                let shown = row_for(&ctrl);
+                assert_eq!(shown.value_text, "0.1", "{family:?} in_battle={in_battle} tab={tab}");
+                assert_eq!(shown.ratio, 0.0, "{family:?} in_battle={in_battle} tab={tab}");
+            }
+
+            // Reset restores the 5.0 default.
+            ctrl.apply_event(MenuInputEvent::Action(WidgetAction::ResetPage("controls".into())));
+            assert_eq!(ctrl.settings.get_f64("mouseSensitivity"), 5.0);
+            assert_eq!(row_for(&ctrl).value_text, "5.0");
+        }
+    }
+
 
 
     #[test]

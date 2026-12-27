@@ -10,18 +10,39 @@ gets empty lists: the menu then plays neither.
 """
 
 import json
+import struct
+import subprocess
 import sys
 from pathlib import Path
 
 import zero_family
 from zero_paths import GAME, PUBLIC, write_text_lf
 from zero_shell import archive_samples, encode_audio, render_whoosh, write_music
-from zero_sound import archive_contents, config_objects
+from zero_sound import archive_contents
+from zero_sound2 import config_objects
 
 # The folder and record this writes, beside the 2005 tree's own (listed with its shared files).
 FOLDER = "music"
 MANIFEST = f"{FOLDER}/music.json"
 WHOOSH = "meta_zoom_in"
+
+
+def write_transition(folder, objects, sound, bank):
+    """Some editions lack the planet zoom or a sample it references. Keep the music."""
+    path = folder / f"{WHOOSH}.flac"
+    try:
+        samples = archive_samples(sound)
+        if bank.is_file():
+            samples.update(archive_samples(bank.read_bytes()))
+        whoosh = render_whoosh(objects, samples, WHOOSH)
+        if whoosh:
+            encode_audio(path, whoosh, 44100, 2, "flac")
+            return [f"/{FOLDER}/{path.name}"]
+    except (OSError, TypeError, ValueError, LookupError, ImportError, ArithmeticError,
+            struct.error, subprocess.SubprocessError) as error:
+        path.unlink(missing_ok=True)
+        print(f"  menu transition unavailable: {error}", file=sys.stderr)
+    return []
 
 
 def write(game=GAME, out=PUBLIC):
@@ -36,10 +57,7 @@ def write(game=GAME, out=PUBLIC):
         contents = archive_contents(sound)
         objects = config_objects(sound, contents["configs"])
         music = write_music(folder, sound, contents, objects, f"/{FOLDER}")
-        whoosh = render_whoosh(objects, archive_samples(paths["bank"].read_bytes()), WHOOSH)
-        if whoosh is not None:
-            encode_audio(folder / f"{WHOOSH}.flac", whoosh, 44100, 2, "flac")
-            whooshes.append(f"/{FOLDER}/{WHOOSH}.flac")
+        whooshes = write_transition(folder, objects, sound, paths["bank"])
     record = {"music": music, "whooshes": whooshes}
     write_text_lf(Path(out) / MANIFEST, json.dumps(record, indent=1) + "\n")
     return record

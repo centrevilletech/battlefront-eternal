@@ -481,6 +481,13 @@ impl Tumble {
             TumblePhase::Recover => TumblePhase::Thrown as u8,
         }
     }
+
+    /// A slide can leave a roof or come to rest against faces too steep
+    /// to count as ground. A living soldier should then use the normal
+    /// falling controls. A corpse keeps its landing pose until it settles.
+    pub(crate) fn slid_off_ground(&self, grounded: bool) -> bool {
+        self.phase == TumblePhase::Landed && !self.dead && !grounded && self.elapsed > LANDED_MAX_TIME
+    }
 }
 
 /// What a body says about its footing, as the world left it for this tick.
@@ -1378,6 +1385,16 @@ impl Mover {
                 self.finish_motion(&mut trig, yaw)?;
                 self.collide_as(Posture::Crouch, &trig, scene);
                 t.elapsed += dt;
+                if t.slid_off_ground(self.grounded) {
+                    // Do not stop in mid-air or play a stand-up in empty space.
+                    // Keep the crouched body where it cannot yet fit upright.
+                    self.lock = 0.0;
+                    self.state_time = 0.0;
+                    if self.headroom(scene) {
+                        self.set_air(Air::Fall);
+                    }
+                    return Ok(None);
+                }
                 let speed_xz_sq = self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z;
                 if self.grounded
                     && (speed_xz_sq < LANDED_STOP_SPEED_SQ || t.elapsed > LANDED_MAX_TIME)

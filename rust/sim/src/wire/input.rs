@@ -138,5 +138,25 @@ mod tests {
         packet.edges.push(WiEdge { life_matches: true, kind: 5., ..WiEdge::default() });
         assert_eq!(encode(&packet), Err("invalid edge"));
     }
+    #[test]
+    fn wire_input_encodes_low_mouse_scale_without_clamping() {
+        let low_scale = 2.0_f64.powf((0.5 - 5.0) / 5.0) * (0.1 / 0.5);
+        let packet = WiPacket {
+            epoch: 1.,
+            generation: 1.,
+            views: vec![WiView {
+                profile_found: true,
+                flags: 32.,
+                mouse_scale: low_scale,
+                ..WiView::default()
+            }],
+            ..WiPacket::default()
+        };
+        let bytes = encode(&packet).expect("0.1 sensitivity mouse_scale is valid on the wire");
+        // Header (16 bytes) + view flags/profile (4 bytes) + f64 mouse_scale (8 bytes).
+        assert_eq!(bytes.len(), 28);
+        let decoded = f64::from_le_bytes(bytes[20..28].try_into().unwrap());
+        assert_eq!(decoded, low_scale);
+    }
 }
 

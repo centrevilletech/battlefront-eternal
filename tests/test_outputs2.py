@@ -281,7 +281,9 @@ class InventoryTests(unittest.TestCase):
         from zero_mission2 import PREPARED_VERSION
         modern = {"family": "swbf2", "swbf2Version": PREPARED_VERSION}
         early = {"family": "swbf2", "swbf2Version": 3, "version": 2, "game": "/installed", "complete": True, "done": []}
-        current = dict(early, version=2, mapImportVersion=16, muzzleVersion=3, commonVersion=2,
+        import prepare
+        current = dict(early, version=prepare.STATE_VERSION, mapImportVersion=prepare.MAP_IMPORT_VERSION,
+                       muzzleVersion=prepare.SIDE_EXPORT_VERSION, commonVersion=prepare.COMMON_VERSION,
                        complete=True, skipped=[], failed=[])
         old, new, marker = ".prepare.json", ".prepare-swbf2.json", ".bfe-family.json"
         cases = [

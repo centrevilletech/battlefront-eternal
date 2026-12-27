@@ -579,6 +579,29 @@ fn toggling_enhanced_sound_keeps_a_completed_tree_usable() {
     }
 }
 
+#[test]
+fn a_2004_material_update_does_not_clear_a_2005_tree() {
+    let s = Scratch::new("material-upgrade");
+    let game = install(&s.join("game"));
+    let install = identify_install(&game).unwrap();
+    let mut now = tools();
+    now.content.maps = 17;
+    for recorded in [15, 16, 17, 18] {
+        let dir = swbf2_dir(&s.join(&format!("maps{recorded}")));
+        tree(&dir, &game, |r| {
+            r.insert("mapImportVersion".into(), json!(recorded));
+        });
+        let state = inspect(&dir, &now, Some(&install)).unwrap();
+        if matches!(recorded, 16 | 17) {
+            assert_eq!(state, Swbf2Record::Complete);
+            check_restored(&dir, &now).unwrap();
+        } else {
+            assert!(matches!(state, Swbf2Record::Stale(_)));
+        }
+    }
+    assert!(!maps_compatible(None, 17));
+}
+
 /// What a record says must agree with what preparation, verification, export and import
 /// make of it.
 /// A complete tree of an older generation this build still plays is upgradable: it plays,

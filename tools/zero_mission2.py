@@ -110,9 +110,9 @@ def still_done(done, version):
         raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
                            f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
     # These products share material, layer and attachment records. Retain the
-    # independent audio enhancement cache, videos and aiming shapes only.
+    # independent audio enhancement cache, menu music, videos and aiming shapes only.
     if version < REMASTER_VERSION <= PREPARED_VERSION:
-        return [key for key in done if key.startswith(("audio:", "movies:", "reticles:"))]
+        return [key for key in done if key.startswith(("audio:", "movies:", "reticles:", "music:"))]
     prefixes = []
     if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
@@ -694,6 +694,22 @@ def read_record(path):
     return record if isinstance(record, dict) else {}
 
 
+def music_cached(root, recorded, game):
+    """A copy without the shell archive may have produced an empty menu manifest.
+    A later repair with the archive available must still write the tracks."""
+    if not optional_listed(root, "music/", "music.json", recorded):
+        return False
+    tracks = read_record(root / "music/music.json").get("music")
+    if tracks == []:
+        # A copy genuinely without the archive is already prepared. As soon
+        # as the source is restored the next verification can fill the gap.
+        return not profile(SWBF2).archives(game)["sound"].is_file()
+    files = rows_by_path(recorded)
+    return isinstance(tracks, list) and any(
+        isinstance(t, dict) and isinstance(t.get("file"), str) and t["file"].startswith("/music/")
+        and t["file"][1:] in files and files[t["file"][1:]][1] > 0 for t in tracks)
+
+
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
     from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
@@ -1178,7 +1194,7 @@ def prepare_opening(args, *, initializing=False):
             elif key.startswith("reticles:"):
                 cached = optional_listed(PUBLIC, "reticles/", "shapes.json", prior.get("*"))
             elif key.startswith("music:"):
-                cached = optional_listed(PUBLIC, "music/", "music.json", prior.get("*"))
+                cached = music_cached(PUBLIC, prior.get("*"), GAME)
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:

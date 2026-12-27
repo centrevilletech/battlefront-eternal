@@ -1155,6 +1155,12 @@ fn strings(value: Option<&Value>) -> Option<Vec<&str>> {
     value?.as_array()?.iter().map(Value::as_str).collect()
 }
 
+/// Map generation 17 only corrected the 2004 material importer. The 2005
+/// layout and output at 16 are identical. Keep other transitions strict.
+pub(crate) fn maps_compatible(recorded: Option<u32>, current: u32) -> bool {
+    recorded == Some(current) || (current == 17 && recorded == Some(16))
+}
+
 fn classify(
     ops: &Ops,
     dir: &Path,
@@ -1170,9 +1176,12 @@ fn classify(
     if fields.get("clearing") == Some(&Value::Bool(true)) {
         return stale("an interrupted removal");
     }
+    let maps = fields.get("mapImportVersion").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    if !maps_compatible(maps, tools.content.maps) {
+        return stale("prepared by other tools (mapImportVersion)");
+    }
     for (key, want) in [
         ("version", tools.content.state),
-        ("mapImportVersion", tools.content.maps),
         ("muzzleVersion", tools.content.sides),
         ("commonVersion", tools.content.common),
     ] {

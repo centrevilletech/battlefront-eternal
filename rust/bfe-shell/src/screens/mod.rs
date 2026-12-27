@@ -1139,8 +1139,11 @@ impl ShellApp {
                 self.sound_queue.push("shell_select_change");
             }
             (OptionsPageId::Controls, "sensitivity") => {
+                use bfe_interface::settings::{MOUSE_SENSITIVITY_RANGE, MOUSE_SENSITIVITY_STEP};
+                let [min, max] = MOUSE_SENSITIVITY_RANGE;
+                let ticks = (f64::from(self.settings.mouse_sensitivity) / MOUSE_SENSITIVITY_STEP).round();
                 self.settings.mouse_sensitivity =
-                    (self.settings.mouse_sensitivity + step).clamp(0.5, 10.0);
+                    ((ticks + delta as f64) * MOUSE_SENSITIVITY_STEP).clamp(min, max) as f32;
                 self.sound_queue.push("shell_select_change");
             }
             (OptionsPageId::Controls, "invertY") => {
@@ -1750,5 +1753,28 @@ mod tests {
             other => return Err(format!("expected LaunchMultiplayer, got {other:?}").into()),
         }
         Ok(())
+    }
+
+    #[test]
+    fn shell_controls_sensitivity_steps_down_to_0_1_and_clamps_cleanly() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.settings.mouse_sensitivity = 0.5;
+        for expected in [0.4_f32, 0.3, 0.2, 0.1, 0.1] {
+            app.adjust_option(OptionsPageId::Controls, -1);
+            assert!(
+                (app.settings.mouse_sensitivity - expected).abs() < 1e-6,
+                "expected {expected}, got {}",
+                app.settings.mouse_sensitivity
+            );
+        }
+        let rows = app.rows_for(ScreenId::OptionsPage(OptionsPageId::Controls));
+        assert_eq!(rows[0].id, "sensitivity");
+        assert_eq!(rows[0].label, "MOUSE SENSITIVITY: 0.1");
+
+        app.settings.mouse_sensitivity = 9.9;
+        app.adjust_option(OptionsPageId::Controls, 1);
+        assert!((app.settings.mouse_sensitivity - 10.0).abs() < 1e-6);
+        app.adjust_option(OptionsPageId::Controls, 1);
+        assert!((app.settings.mouse_sensitivity - 10.0).abs() < 1e-6);
     }
 }

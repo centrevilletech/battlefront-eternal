@@ -941,10 +941,14 @@ def write_music(out, sound, contents, objects, url):
     music = []
     if stream:
         substreams = stream_substreams(stream, sound)
+        written = set()
         for track in music_tracks(objects, stream):
             file = f"{track['name']}.opus"
+            if file in written:
+                file = f"{track['name']}_{track['segment']}.opus"
+            written.add(file)
             item = track.pop("item")
-            if not (out / file).exists():
+            if not (out / file).is_file() or not (out / file).stat().st_size:
                 channels = decode_segment(stream, item, substreams)
                 encode_audio(out / file, interleave(channels), item["rate"], len(channels), "opus")
             music.append({"name": track["name"], "file": f"{url}/{file}", **track})

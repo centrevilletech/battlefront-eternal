@@ -848,7 +848,10 @@ impl Replay {
         Some((self.swbf2_state()?.energy / tuning.energy_capacity).clamp(-1., 1.))
     }
     /// A 2005 soldier's predicted energy, sprint and roll.
-    pub fn swbf2_state(&self) -> Option<&bfe_sim::movement::soldier::swbf2::State> { self.owner.swbf2_state() }
+    pub fn swbf2_state(&self) -> Option<&bfe_sim::movement::soldier::swbf2::State> {
+        self.body.as_ref()?;
+        self.owner.swbf2_state()
+    }
     /// A 2005 hero's predicted melee combo state, clip clock, blade mask, swing turn, and turn factor.
     pub fn swbf2_melee(&self) -> Option<bfe_sim::client::PredictedMelee> {
         self.body.as_ref()?;

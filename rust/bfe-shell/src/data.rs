@@ -1897,7 +1897,7 @@ pub fn load_shell_data_from_roots(
     data.maps.extend(swbf2_maps_from(base_content_dir, swbf2_root));
     data.later_texts = swbf2_texts(swbf2_root, &data.maps);
     set_missions(&mut data, swbf2_root, base_content_dir);
-    if data.missing {
+    if data.missing && swbf2_dir(base_content_dir).join("audio/index.json").is_file() {
         // The battles' sound there has the menu's own sounds; the rest is `tools/zero_music2.py`'s.
         let dir = swbf2_dir(base_content_dir);
         let record: Option<Value> =

@@ -262,9 +262,10 @@ LIT = 0x1  # lit by ambient, sun, and lights; unlit when clear
 HARD_EDGED = 0x2  # alpha test at half
 TRANSPARENT = 0x4  # alpha blended
 PARAMETERS = 0x10  # two 4-byte parameters follow the flags
-SPECULAR = 0x20  # the parameters are a specular exponent and colour (else scroll speeds)
+SPECULAR = 0x20  # the parameters are a specular exponent and colour
 STATIC_LIGHTING = 0x40  # baked vertex lighting
 ADDITIVE = 0x80
+DETAIL = 0x200  # the parameters tile a second image on a stationary surface
 DOUBLE_SIDED = 0x86  # the renderer draws these flags without back-face culling
 
 
@@ -361,7 +362,10 @@ def parse_material(data, b, e, swbf2=False):
         if flags & SPECULAR:
             exponent, color = struct.unpack_from("<II", data, b + 4)
             material["specular"] = [float(exponent), ((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255]
-        else:
+        elif swbf2 or not flags & DETAIL:
+            # 2004 Detail and Scroll both carry two floats. Only a scrolling
+            # surface moves its base UVs with time. Preserve the short legacy
+            # materials of mixed-format 2005 archives.
             material["scroll"] = list(struct.unpack_from("<ff", data, b + 4))
     return material
 
@@ -467,6 +471,10 @@ def parse_segment(data, body, end, box, swbf2=False):
         tris = tris[: len(tris) - (len(tris) % 3)]
     if len(tris) < 3:
         return None
+    # Some add-ons name the shader without setting the corresponding bit.
+    # RTYP can precede or follow MTRL.
+    if not swbf2 and render.lower() == "detail":
+        material.pop("scroll", None)
     if swbf2 and textures.get(2):
         material["detail"] = textures[2]
         # These modes repurpose the same two words. Their detail image

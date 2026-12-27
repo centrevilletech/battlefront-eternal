@@ -6,7 +6,7 @@ use bfe_content_native::animation2::{
     Class,
 };
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
-use bfe_sim::wire::melee::{self, CastPose, Display, MeleePose, TumblePose};
+use bfe_sim::wire::melee::{CastPose, Display, MeleePose, TumblePose};
 use bfe_sim::{gen::Soldier, movement::soldier::swbf2::RollDirection};
 use serde::Deserialize;
 use three::Matrix4;
@@ -71,7 +71,7 @@ impl Ahead {
         // Keep the world's counter. Predicted rounds arrive separately with
         // their weapon and channel. An aggregate count cannot distinguish an
         // offhand round from the gun in hand.
-        if let Some(body) = body {
+        if let Some(body) = body.filter(|_| !dead(&row)) {
             row[r::POSITION..r::POSITION + 3].copy_from_slice(&body.position);
             row[r::VELOCITY..r::VELOCITY + 3].copy_from_slice(&body.velocity);
             (row[r::YAW], row[r::PITCH]) = (body.aim_yaw, body.aim_pitch);
@@ -324,10 +324,20 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
         prepare: msg.prepare,
     })
 }
-fn dead(row: &[f64; r::STRIDE]) -> bool {
-    row[r::DEAD] != 0. || matches!(row[r::STATE] as u8, 7 | 8) || row[r::HEALTH] <= 0.
+pub(super) fn dead(row: &[f64; r::STRIDE]) -> bool {
+    // Soldier states 7 and 8 come from the server's death flag. In older
+    // recordings a live soldier below half a point also has zero display HP.
+    row[r::DEAD] != 0. || matches!(row[r::STATE] as u8, 7 | 8)
 }
 impl Clocks {
+    pub fn sync_combat(&mut self, current: Option<Display>) {
+        let display = current.unwrap_or_default();
+        self.melee = display.melee;
+        self.cast = display.cast;
+        self.choke = display.choked;
+        self.tumble = display.tumble;
+    }
+
     pub fn note_jump_count(&mut self, count: u32, tick: u32, phase: u8) {
         if self.jump_count.is_some_and(|prev| prev != count) && phase == 1 {
             self.air_start = Some(tick);
@@ -759,19 +769,6 @@ impl Clocks {
     }
 }
 
-/// A hero's combat display the battle published for a life, from its world field.
-pub(super) fn hero_display(field: &Field) -> Option<((u32, u32), Display)> {
-    if field.row[r::KIND] != f64::from(k::SUMMARY) || field.row[r::SCHEMA] != melee::SCHEMA {
-        return None;
-    }
-    let slot = field.row[r::ID] - melee::ID_BASE;
-    if !(0. ..f64::from(u16::MAX)).contains(&slot) || slot.fract() != 0. {
-        return None;
-    }
-    let display = Display::decode(field.bytes.get(..field.length)?)?;
-    Some(((slot as u32, field.row[r::GENERATION] as u32), display))
-}
-
 /// The action a published cast pose plays: the power weapon's fire, second fire or throw clip.
 pub(super) fn cast_action(cast: &CastPose) -> Action {
     match cast.fire_anim {
@@ -957,6 +954,10 @@ mod tests {
         row[r::FIRE_COUNTER] += 1.;
         let after = Ahead::frame(Some(ahead), 1., (7, 1), 31., 25.5, None).unwrap().record(&row, None);
         assert_eq!((after[r::FIRE_COUNTER], after[r::YAW], after[r::DISC]), (10., 2., 1.));
+        for death in [7., 8.] {
+            row[r::STATE] = death;
+            assert_eq!(ahead.record(&row, Some(&body)), row, "prediction must not replace a confirmed death");
+        }
     }
 
     fn generated_class() -> Class {
@@ -1045,24 +1046,18 @@ mod tests {
     #[test]
     fn a_published_melee_pose_drives_a_bot_through_the_players_combo_fields() {
         use bfe_sim::combat::combo::LoopMode;
-        use bfe_sim::wire::melee::{ID_BASE, SCHEMA};
         let swing = MeleePose { state: 5, origin: 82., loop_mode: LoopMode::None, clip_len: 0.75, blades_off: 0b100, reaction: None, swing_turn: -0.5 };
         let cast = CastPose { weapon: 0x0c0f_fee0, fire_anim: 1, origin: 70., holding: true };
         let display = Display { melee: Some(swing), cast: Some(cast), choked: None, tumble: None };
         let mut bytes = Vec::new();
         display.encode_into(&mut bytes);
-        let mut field = Field::default();
-        field.row[r::KIND] = f64::from(k::SUMMARY);
-        field.row[r::SCHEMA] = SCHEMA;
-        field.row[r::ID] = ID_BASE + 4.;
-        field.row[r::GENERATION] = 3.;
-        field.bytes[..bytes.len()].copy_from_slice(&bytes);
-        field.length = bytes.len();
-        assert_eq!(hero_display(&field), Some(((4, 3), display)));
+        let mut clocks = Clocks::default();
+        clocks.sync_combat(Display::decode(&bytes));
+        assert_eq!((clocks.melee, clocks.cast), (Some(swing), Some(cast)));
         assert_eq!(cast_action(&cast), Action::FireSecondary2);
         assert!((cast.elapsed(100.) - 0.5).abs() < 1e-12);
-        field.row[r::SCHEMA] = SCHEMA + 1.;
-        assert_eq!(hero_display(&field), None);
+        clocks.sync_combat(None);
+        assert_eq!((clocks.melee, clocks.cast), (None, None));
         // Eighteen ticks into the state: 0.3 s of its clip.
         let mut s = State { tick: 100, action: Action::Fire, elapsed: 2., ..Default::default() };
         published_combo(&mut s, &swing);
@@ -1142,6 +1137,7 @@ mod tests {
             if tick.is_multiple_of(3) {
                 if tick == 600 && row[r::HEALTH] > 0. {
                     row[r::HEALTH] = 0.;
+                    row[r::STATE] = 7.;
                     row[r::TICK] = 600.;
                 }
                 if let Some(t) = clocks.sample_tick(&row, row[r::TICK] as u32, tick) {
@@ -1463,9 +1459,11 @@ mod tests {
                 let s = clocks.state(&row, 30, 0, &class);
                 assert_eq!((s.action, s.elapsed, s.hit_elapsed), (Action::Fire, 0., Some(0.)));
                 row[r::HEALTH] = 0.;
+                row[r::STATE] = 7.;
                 let dead = clocks.state(&row, 31, 0, &class);
                 assert_eq!((dead.action, dead.hit_elapsed), (Action::Death, None));
                 row[r::HEALTH] = 100.;
+                row[r::STATE] = 0.;
                 let alive = clocks.state(&row, 32, 0, &class);
                 assert_eq!((alive.action, alive.hit_elapsed), (Action::None, None));
             }
@@ -1837,6 +1835,74 @@ mod tests {
     }
 
     #[test]
+    fn rounded_zero_health_cannot_start_a_remote_soldiers_death_clip() {
+        let class = generated_class();
+        for death in [7., 8.] {
+            let mut clocks = Clocks::default();
+            let mut row = [0.; r::STRIDE];
+            row[r::HEALTH] = 100.;
+            clocks.state(&row, 1, 0, &class);
+            row[r::HEALTH] = 0.;
+            for tick in [2, 3, 12, 300, 660] {
+                row[r::YAW] += 0.25;
+                assert_ne!(clocks.state(&row, tick, 0, &class).action, Action::Death);
+            }
+            row[r::STATE] = death;
+            let killed = clocks.state(&row, 661, 0, &class);
+            assert_eq!((killed.action, killed.elapsed), (Action::Death, 0.));
+            let later = clocks.state(&row, 721, 0, &class);
+            assert_eq!((later.action, later.elapsed), (Action::Death, 1.));
+        }
+    }
+
+    #[test]
+    fn a_living_soldier_loses_his_landed_pose_when_the_battle_withdraws_it() {
+        use bfe_sim::{
+            gen::{WireField, WireOwn, WireSnapshot},
+            wire::{buffered::Encoder, codec::own_datagram, melee, PositionBounds},
+        };
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.registry = true;
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        let mut payload = Vec::new();
+        let landed = TumblePose {
+            phase: 3, flags: 0, origin: 1., angle_origin: 0., spin_rate: 0., heading: 0.,
+        };
+        Display { tumble: Some(landed), ..Default::default() }.encode_into(&mut payload);
+        let field = WireField { id: melee::ID_BASE + 7., schema: melee::SCHEMA, generation: 3., payload };
+        let mut encoder = Encoder::new(8);
+        let mut baseline = None;
+        let mut clocks = Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 37.;
+        let class = generated_class();
+        for tick in [3u32, 6, 9, 12] {
+            let world = if tick < 9 { vec![field.clone()] } else { vec![] };
+            let snapshot = WireSnapshot { tick: f64::from(tick), epoch: 1., slots: vec![], world };
+            for packet in encoder.encode(&snapshot, baseline.as_ref(), 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, packet, f64::from(tick) * 1000. / 60.);
+            }
+            let own = own_datagram(&WireOwn {
+                tick: snapshot.tick, epoch: 1., interval: 3., own_parts: 1.,
+                baseline_tick: baseline.as_ref().map_or(0., |b| b.tick),
+                ..Default::default()
+            }).unwrap();
+            receiver.message(false, &own, f64::from(tick) * 1000. / 60.);
+            assert_eq!(receiver.fault, None);
+            assert!(receiver.swbf2_combat_display(7, 4).is_none());
+            clocks.sync_combat(receiver.swbf2_combat_display(7, 3));
+            assert_eq!(clocks.tumble, (tick < 9).then_some(landed), "tick {tick}");
+            if tick == 12 {
+                row[r::HEALTH] = 0.;
+                row[r::STATE] = 7.;
+            }
+            assert_eq!(clocks.state(&row, tick, 0, &class).action == Action::Death, tick == 12);
+            baseline = Some(snapshot);
+        }
+    }
+
+    #[test]
     fn online_tumble_phases_and_contact_impacts_work_without_local_side_channels() {
         let mut bytes = Vec::new();
         for (phase, flags, spin, heading, sample_tick) in [
@@ -1859,16 +1925,9 @@ mod tests {
                 ..Display::default()
             };
             display.encode_into(&mut bytes);
-            let mut field = Field::default();
-            field.row[r::KIND] = f64::from(k::SUMMARY);
-            field.row[r::SCHEMA] = melee::SCHEMA;
-            field.row[r::ID] = melee::ID_BASE + 7.0;
-            field.row[r::GENERATION] = 3.0;
-            field.bytes[..bytes.len()].copy_from_slice(&bytes);
-            field.length = bytes.len();
-            let (life, decoded) = hero_display(&field).expect("valid COMBAT_DISPLAY rev 3");
-            assert_eq!(life, (7, 3));
-            let pose = decoded.tumble.expect("tumble part preserved");
+            let mut clocks = Clocks::default();
+            clocks.sync_combat(Display::decode(&bytes));
+            let pose = clocks.tumble.expect("tumble part preserved");
             assert_eq!(pose.phase, phase);
             let (elapsed, angle, h) = pose.at(sample_tick);
             assert!((elapsed - (sample_tick - 100.0) / 60.0).abs() < 1e-12);
@@ -1923,6 +1982,7 @@ mod tests {
         assert_eq!(clocks.state(&row, 51, 0, &class).impact, Some(Direction::Right));
         // A later death must not borrow the old flinch, even within 12 ticks.
         row[r::HEALTH] = 0.;
+        row[r::STATE] = 7.;
         assert_eq!(clocks.state(&row, 52, 0, &class).impact, None);
     }
 
@@ -1943,6 +2003,7 @@ mod tests {
             }
             clocks.contact_impact(20, Direction::Left);
             row[r::HEALTH] = 0.;
+            row[r::STATE] = 7.;
             for age in [0, 1, 12, 13, 180] {
                 if age == 1 {
                     row[r::YAW] = 2.;
@@ -1960,8 +2021,10 @@ mod tests {
             player.place_at(&class, 215., false, &mut pose);
             assert_eq!(pose.world[0].elements[13], -3.);
             row[r::HEALTH] = 100.;
+            row[r::STATE] = 0.;
             assert_eq!(clocks.state(&row, 216, 0, &class).impact, None);
             row[r::HEALTH] = 0.;
+            row[r::STATE] = 7.;
             assert_eq!(clocks.state(&row, 217, 0, &class).impact, None);
         }
     }
@@ -1978,6 +2041,7 @@ mod tests {
             let mut clocks = Clocks::default();
             clocks.incoming(20, Some([0., 0., 1.]));
             let mut row = [0.; r::STRIDE];
+            row[r::STATE] = 7.;
             assert_eq!(clocks.state(&row, 21, 0, &class).impact, Some(Direction::Forward));
             clocks.contact_impact(at, Direction::Backward);
             row[r::YAW] = std::f64::consts::PI;
@@ -2004,6 +2068,7 @@ mod tests {
         let mut clocks = Clocks::default();
         clocks.local_contacts([other, Contact { after: 5., ..hit }].into_iter(), &row, 21);
         assert_eq!(clocks.state(&row, 21, 0, &class).impact, None);
+        row[r::STATE] = 7.;
         clocks.local_contacts([hit].into_iter(), &row, 22);
         assert_eq!(clocks.state(&row, 22, 0, &class).impact, Some(Direction::Backward));
         clocks.local_contacts([other; 32].into_iter(), &row, 23);

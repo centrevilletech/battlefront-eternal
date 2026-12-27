@@ -409,33 +409,46 @@ pub fn reticles_tried(user_data: &Path, content: &Path, generation: Option<u32>)
     write(user_data, &record);
 }
 
-/// Whether a prepared 2005 tree in `content` lacks the menu's music (`music/music.json` and the
-/// tracks listed at their sizes in the receipt): prepared before it existed, or its step stopped.
-/// The menu's background run writes just that; meanwhile a library of the 2005 game alone has
-/// only the menu's sounds.
-pub fn swbf2_music_missing(content: &Path, generation: u32) -> bool {
-    complete_swbf2_receipt(content, generation)
-        .is_some_and(|(dir, record)| !pack_listed(&dir, &record, "music/", "music.json"))
+/// Whether a complete 2005 tree has a music manifest and at least one
+/// non-empty track verified against its receipt. None means the tree
+/// itself still needs preparing before the menu can add optional sound.
+fn swbf2_music_ready(content: &Path, generation: u32) -> Option<bool> {
+    let (dir, record) = complete_swbf2_receipt(content, generation)?;
+    if !pack_listed(&dir, &record, "music/", "music.json") {
+        return Some(false);
+    }
+    // A copy without the sound archive produces an empty list. Don't
+    // interrupt the player to reload a menu that still has no tracks.
+    let manifest = std::fs::read(dir.join("music/music.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let rows = record.pointer("/outputs/*")?.as_array()?;
+    Some(manifest.as_ref().and_then(|m| m["music"].as_array()).is_some_and(|tracks| {
+        tracks.iter().filter_map(|t| t["file"].as_str()?.strip_prefix("/music/")).any(|file| {
+            let path = format!("music/{file}");
+            rows.iter().any(|row| row[0] == path && row[1].as_u64().is_some_and(|size| size > 0))
+        })
+    }))
 }
 
 /// Leaves the menu's music a prepared 2005 tree in `content` lacks to the menu's background run
-/// ([`swbf2_music_missing`]), unless a finished run already tried it.
+/// ([`swbf2_music_ready`]), unless a finished run already tried it.
 pub fn note_swbf2_music(user_data: &Path, content: &Path, generation: Option<u32>) {
     let Some(generation) = generation else { return };
     let tried = record_for(user_data, content).music_tried;
-    if !tried && swbf2_music_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
+    if !tried && swbf2_music_ready(content, generation) == Some(false) && !pending_for(user_data, content, GameFamily::Swbf2) {
         eprintln!("game content: the 2005 menu's music is written in the background");
         remember(user_data, content, GameFamily::Swbf2);
     }
 }
 
 /// A background 2005 run finished: menu music it still could not write is not asked for again at
-/// every start.
-pub fn music_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
-    let Some(generation) = generation else { return };
+/// every start. Returns whether there is music to pick up on a menu reload.
+pub fn music_tried(user_data: &Path, content: &Path, generation: Option<u32>) -> bool {
+    let Some(ready) = generation.and_then(|v| swbf2_music_ready(content, v)) else { return false };
     let mut record = record_for(user_data, content);
-    record.music_tried = swbf2_music_missing(content, generation);
+    record.music_tried = !ready;
     write(user_data, &record);
+    ready
 }
 
 /// The 2005 output generation of the tools in `project_root` (their content-version.json), or,
@@ -808,11 +821,11 @@ mod tests {
             );
             std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
         };
-        assert!(!swbf2_music_missing(&content, 16), "no record");
+        assert_eq!(swbf2_music_ready(&content, 16), None, "no record");
         receipt(16, true, "");
-        assert!(swbf2_music_missing(&content, 16));
+        assert_eq!(swbf2_music_ready(&content, 16), Some(false));
         receipt(16, false, "");
-        assert!(!swbf2_music_missing(&content, 16), "an unfinished preparation writes it itself");
+        assert_eq!(swbf2_music_ready(&content, 16), None, "an unfinished preparation writes it itself");
         receipt(16, true, "");
         note_swbf2_music(&dir, &content, Some(16));
         assert!(pending_for(&dir, &content, GameFamily::Swbf2));
@@ -820,7 +833,13 @@ mod tests {
         std::fs::create_dir_all(tree.join("music")).unwrap();
         std::fs::write(tree.join("music/music.json"), "{}").unwrap();
         receipt(16, true, r#"["music/music.json",2]"#);
-        assert!(!swbf2_music_missing(&content, 16));
+        assert!(!music_tried(&dir, &content, Some(16)), "no reload for an empty manifest");
+        let music = br#"{"music":[{"file":"/music/main.opus"}]}"#;
+        std::fs::write(tree.join("music/music.json"), music).unwrap();
+        receipt(16, true, &format!(r#"["music/music.json",{}],["music/main.opus",5]"#, music.len()));
+        assert!(!music_tried(&dir, &content, Some(16)), "no reload for a missing track");
+        std::fs::write(tree.join("music/main.opus"), b"audio").unwrap();
+        assert!(music_tried(&dir, &content, Some(16)), "load the new track");
         receipt(16, true, "");
         // A finished run that could not write it: not asked for again at the next start.
         music_tried(&dir, &content, Some(16));

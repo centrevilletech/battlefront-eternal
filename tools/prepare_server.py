@@ -93,7 +93,9 @@ def second_game_finished(folder, receipt, versions, *, standalone):
     """Only accept a finished plan with its core products still on disk."""
     import zero_outputs2 as products
 
-    stamps = {"version": "state", "mapImportVersion": "maps", "muzzleVersion": "sides", "commonVersion": "common"}
+    if not products.maps_compatible(receipt.get("mapImportVersion"), versions["maps"]):
+        return False
+    stamps = {"version": "state", "muzzleVersion": "sides", "commonVersion": "common"}
     if any(receipt.get(key) != versions[version] for key, version in stamps.items()) or receipt.get("clearing"):
         return False
     plan, done, outputs = (receipt.get(key) for key in ("plan", "done", "outputs"))

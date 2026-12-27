@@ -841,6 +841,129 @@ fn a_ground_only_guard_keeps_its_strike_without_a_falling_attack() {
 }
 
 #[test]
+fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
+    let guard_if = || vec![
+        attr("Break", json!([])),
+        attr("Posture", json!(["Stand", "Crouch"])),
+        attr("Energy", json!([">=", 2.5])),
+        attr("Button", json!(["FireSecondary", "Press"])),
+    ];
+    let strike_if = || vec![
+        attr("Break", json!([])),
+        attr("Posture", json!(["Stand", "Crouch"])),
+        attr("Button", json!(["Fire", "Press"])),
+    ];
+    let guard = edge("DEFLECT", guard_if());
+    let strike = edge("slash", strike_if());
+    let machine = |edges: Vec<Value>| {
+        let mut idle = wait("IDLE");
+        idle["children"].as_array_mut().unwrap().extend(edges);
+        let slash = state("slash", vec![attr("Duration", json!([0.5])), contact(json!([0, 0.2]), "slash")]);
+        load(vec![idle, slash, wait("pose")])
+    };
+
+    // Either order loads the same graph: block does nothing, fire still deals its damage.
+    for edges in [vec![guard.clone(), strike.clone()], vec![strike.clone(), guard.clone()]] {
+        let m = machine(edges).unwrap();
+        assert_eq!(m.state(m.idle_state).transitions.len(), 1);
+        assert!(m.find_state("DEFLECT").is_none());
+        let mut s = ComboState::new(&m);
+        for input in [
+            ComboInput::default().press(ComboButton::FireSecondary),
+            ComboInput::default().with_block_button(true, false),
+            ComboInput::default().with_hold_to_block(true, true),
+            ComboInput::default(),
+        ] {
+            tick(&m, &mut s, input);
+            assert!(s.is_idle(&m) && !s.is_guarding(&m) && !s.deflecting);
+        }
+        let mut out = tick(&m, &mut s, ComboInput::default().press(ComboButton::Fire));
+        assert_eq!(m.state_name(s.state), "slash");
+        assert_eq!(m.state(s.state).attacks[0].damage, 19.25);
+        let mut swinging = !out.active_attacks.is_empty();
+        for _ in 0..6 {
+            out = tick(&m, &mut s, ComboInput::default());
+            swinging |= !out.active_attacks.is_empty();
+        }
+        assert!(swinging);
+    }
+
+    let rejected = |edges: Vec<Value>, case: &str| {
+        let error = machine(edges).expect_err(case).to_string();
+        assert!(error.contains("unknown state"), "{case}: {error}");
+    };
+
+    // Only this exact guard edge may be absent.
+    let with = |i: usize, condition: Value| {
+        let mut conditions = guard_if();
+        conditions[i] = condition;
+        edge("DEFLECT", conditions)
+    };
+    let mut free = guard_if();
+    free.remove(2);
+    for tuned in [
+        edge("DEFLECT", free),
+        with(2, attr("Energy", json!([">=", 5.0]))),
+        with(2, attr("Energy", json!([">", 0.0]))),
+    ] {
+        assert!(machine(vec![tuned, strike.clone()]).is_ok());
+    }
+    let mut extra = guard_if();
+    extra.push(attr("Thrust", json!([">", 0.25])));
+    let mut second_branch = guard.clone();
+    second_branch["children"].as_array_mut().unwrap().push(json!({"key":"Or", "children":guard_if()}));
+    let costing = |cost: f64| {
+        let mut edge = guard.clone();
+        edge["children"].as_array_mut().unwrap().push(attr("EnergyCost", json!([cost])));
+        edge
+    };
+    for (case, bad) in [
+        ("another target", edge("GUARD", guard_if())),
+        ("unconditional", edge("DEFLECT", vec![])),
+        ("delayed break", with(0, attr("Break", json!([0.2])))),
+        ("posture", with(1, attr("Posture", json!(["Stand"])))),
+        ("energy value", with(2, attr("Energy", json!([">=", -1.0])))),
+        ("energy comparison", with(2, attr("Energy", json!(["<", 2.5])))),
+        ("button", with(3, attr("Button", json!(["Reload", "Press"])))),
+        ("button mode", with(3, attr("Button", json!(["FireSecondary", "Hold"])))),
+        ("no break", edge("DEFLECT", guard_if().split_off(1))),
+        ("extra condition", edge("DEFLECT", extra)),
+        ("second branch", second_branch),
+        ("cost", costing(3.0)),
+        ("zero cost", costing(0.0)),
+    ] {
+        rejected(vec![bad, strike.clone()], case);
+    }
+    rejected(vec![guard.clone(), guard.clone(), strike.clone()], "repeated edge");
+
+    // A plain standing fire press must still reach an attack.
+    let mut turned = strike_if();
+    turned.push(attr("Thrust", json!([">", 0.25])));
+    let mut sprinting = strike_if();
+    sprinting[1] = attr("Posture", json!(["Sprint"]));
+    for (case, other) in [
+        ("harmless target", edge("pose", strike_if())),
+        ("strike needs the stick", edge("slash", turned)),
+        ("strike needs a sprint", edge("slash", sprinting)),
+    ] {
+        rejected(vec![guard.clone(), other], case);
+    }
+    rejected(vec![guard.clone()], "no strike");
+    let mut idle = wait("IDLE");
+    idle["children"].as_array_mut().unwrap().extend([guard.clone(), strike.clone()]);
+    let mut harmless = contact(json!([0, 0.2]), "slash");
+    harmless["children"][2]["values"] = json!([0.0]);
+    let slash = state("slash", vec![attr("Duration", json!([0.5])), harmless]);
+    assert!(load(vec![idle, slash]).is_err(), "a zero-damage contact is not a usable strike");
+
+    // Only IDLE may omit it.
+    let mut idle = wait("IDLE");
+    idle["children"].as_array_mut().unwrap().push(strike);
+    let slash = state("slash", vec![attr("Duration", json!([0.5])), contact(json!([0, 0.2]), "slash"), guard]);
+    assert!(load(vec![idle, slash]).is_err());
+}
+
+#[test]
 fn a_held_frame_can_omit_an_unreachable_expiry_target_only() {
     let clip = json!({"key":"Animation","values":["fold"],"children":[attr("Loop", json!(["FinalFrame"]))]});
     let exit = edge("IDLE", vec![attr("TimeStart", json!([0.2]))]);

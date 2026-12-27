@@ -384,7 +384,7 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
 
 
 def prepare_mod(args):
-    from prepare import Ran, emit, run_steps, run_tool, say, step, unusable, why
+    from prepare import MAP_IMPORT_VERSION, Ran, emit, run_steps, run_tool, say, step, unusable, why
     from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
@@ -493,7 +493,7 @@ def prepare_mod(args):
         audio_maps = replacement_audio_maps(affected, active_lvl_pc, maps, replace_worlds)
 
         inputs = hashlib.sha256(json.dumps([
-            RECEIPT_VERSION,
+            RECEIPT_VERSION, MAP_IMPORT_VERSION,
             sorted(os.environ.get(zero_addon.MOD_ADDONS, "").split(os.pathsep)),
             _replaces_stamp(replaces),
             sorted(maps),

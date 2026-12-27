@@ -455,6 +455,10 @@ pub struct Receiver {
     swbf2_cloak: Vec<(u32, u8, u8)>,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
+    /// Tick of each combat change (including removals) published before
+    /// the other parts arrived, and the latest whole world checked.
+    combat_changed: Vec<u32>,
+    combat_complete: Option<u32>,
     /// Latest `0x0206` thrown lightsaber state by unit slot.
     swbf2_throws: std::collections::HashMap<u32, (u32, bfe_sim::wire::thrown::Throw)>,
     /// Newest shared snapshot (`BNS1`) tick processed in this epoch.
@@ -601,7 +605,9 @@ impl Receiver {
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
             swbf2_cloak: Vec::new(),
-            swbf2_combat_displays: std::collections::HashMap::with_capacity(64),
+            swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
+            combat_changed: vec![0; l::SLOTS],
+            combat_complete: None,
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
             roster: Default::default(),
@@ -729,9 +735,6 @@ impl Receiver {
         // Count delivered datagrams separately from valid publications:
         // duplicate or incomplete parts may contribute no changed records.
         self.packets = self.packets.saturating_add(1);
-        if owner.header[h::VALID] == 0. {
-            return;
-        }
         // An epoch invalidates every resource identity and arrival estimate.
         // Keep reservations, but never pair a new map with an old pose.
         if owner.header[h::EPOCH_CHANGED] != 0. {
@@ -749,6 +752,11 @@ impl Receiver {
             self.roster.reset();
         }
         self.epoch = owner.header[h::EPOCH];
+        // A new battle clears the old one even when its first packet cannot
+        // be read yet: the session reports the change only once.
+        if owner.header[h::VALID] == 0. {
+            return;
+        }
         let tick = owner.header[h::TICK];
         if tick > self.latest {
             self.latest = tick;
@@ -1087,14 +1095,13 @@ impl Receiver {
             return;
         }
         self.packets = self.packets.saturating_add(1);
-        if owner.header[h::VALID] == 0. {
-            return;
-        }
         if owner.header[h::EPOCH_CHANGED] != 0. {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
             self.swbf2_cloak.clear();
             self.swbf2_combat_displays.clear();
+            self.combat_changed.fill(0);
+            self.combat_complete = None;
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
             self.own.hero_combo = None;
@@ -1120,6 +1127,11 @@ impl Receiver {
             self.roster.reset();
         }
         self.epoch = owner.header[h::EPOCH];
+        // A new battle clears the old one even when its first packet cannot
+        // be read yet: the session reports the change only once.
+        if owner.header[h::VALID] == 0. {
+            return;
+        }
         let tick = owner.header[h::TICK];
         if shared_snapshot && tick > self.swbf2_summary_tick {
             self.swbf2_summary_tick = tick;
@@ -1171,11 +1183,12 @@ impl Receiver {
                             return;
                         }
                     }
-                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::melee::SCHEMA {
+                    if shared_snapshot && kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::melee::SCHEMA {
                         let slot = row[r::ID] - bfe_sim::wire::melee::ID_BASE;
                         let life = row[r::GENERATION] as u32;
-                        if (0. ..f64::from(u16::MAX)).contains(&slot) && slot.fract() == 0. {
+                        if (0. ..l::SLOTS as f64).contains(&slot) && slot.fract() == 0. {
                             let slot = slot as u32;
+                            self.combat_changed[slot as usize] = tick as u32;
                             if bytes.is_empty() {
                                 if self.swbf2_combat_displays.get(&slot).is_some_and(|(known, _)| *known <= life) {
                                     self.swbf2_combat_displays.remove(&slot);
@@ -1603,6 +1616,34 @@ impl Receiver {
             self.facts[index].copy_from_slice(row);
             if let Some(seat) = seat {
                 self.facts[index][r::SEAT_PRESENT..=r::SEAT_INDEX].copy_from_slice(&seat);
+            }
+        }
+        if shared_snapshot {
+            use bfe_sim::wire::{melee, revisions::{COMBAT_DISPLAY, Use}};
+            // World changes arrive part by part. If a packet showing a fall
+            // arrives but another part is lost, the server can still be using
+            // the standing pose as its baseline. Getting up can then take
+            // zero bytes on the wire. A late last part can also complete a
+            // baseline after a newer partial publication. Read that complete
+            // world's retained values, preserving newer changes per soldier.
+            let readable = self.swbf2_plan.as_ref().is_none_or(|plan| {
+                plan.of(COMBAT_DISPLAY) == Use::Revision(melee::REVISION)
+            });
+            if let Some(world) = owner.recorded_snapshot().filter(|world| {
+                readable && self.combat_complete.is_none_or(|checked| world.tick() > checked)
+            }) {
+                let at = world.tick();
+                self.swbf2_combat_displays.retain(|slot, _| self.combat_changed[*slot as usize] >= at);
+                for (id, schema, life, bytes) in world.fields() {
+                    if schema != melee::SCHEMA as u16 { continue; }
+                    let Some(slot) = id.checked_sub(melee::ID_BASE as u32) else { continue };
+                    if self.combat_changed.get(slot as usize).is_some_and(|&changed| changed < at) {
+                        if let Some(display) = melee::Display::decode(bytes) {
+                            self.swbf2_combat_displays.insert(slot, (life, display));
+                        }
+                    }
+                }
+                self.combat_complete = Some(at);
             }
         }
         // His own combo record belongs to the correction this datagram carried and to nothing else: the record as
@@ -3036,6 +3077,120 @@ mod tests {
         for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 300.); }
         assert_eq!((receiver.fault, receiver.epoch), (None, 2.));
         assert!(receiver.building_looks.is_empty(), "the last battle's buildings are kept");
+    }
+
+    #[test]
+    fn a_partial_fall_and_a_late_recovery_cannot_leave_an_old_combat_pose() {
+        use bfe_sim::{
+            gen::{WireField, WireOwn, WireSnapshot},
+            wire::{buffered::Encoder, codec::own_datagram, melee::{self, Display, TumblePose}},
+        };
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        let mut encoder = Encoder::new(180);
+        let pose = |slot: u32, display: Display| {
+            let mut payload = Vec::new();
+            display.encode_into(&mut payload);
+            WireField { id: melee::ID_BASE + f64::from(slot), generation: 2., schema: melee::SCHEMA, payload }
+        };
+        let down = Display {
+            tumble: Some(TumblePose {
+                phase: 3, flags: 0, origin: 5., angle_origin: 0., spin_rate: 0., heading: 0.5,
+            }),
+            ..Default::default()
+        };
+        let snapshot = |tick, world| WireSnapshot { tick, epoch: 1., slots: vec![], world };
+        let own = |tick, baseline_tick| own_datagram(&WireOwn {
+            tick, epoch: 1., interval: 3., own_parts: 1., baseline_tick, ..Default::default()
+        }).unwrap();
+        let mut parts = |s: &WireSnapshot, b: Option<&WireSnapshot>| {
+            encoder.encode(s, b, 3., PositionBounds::LEGACY.width()).unwrap().to_vec()
+        };
+        let padding = || (30..145).map(|id| pose(id, Display { choked: Some(id), ..Default::default() }));
+        let idle = Display::default();
+        let a = snapshot(3., vec![pose(7, idle)]);
+        for part in parts(&a, None) { receiver.message(false, &part, 50.); }
+        receiver.message(false, &own(3., 0.), 50.);
+        assert_eq!(receiver.swbf2_combat_display(7, 2), Some(idle));
+
+        // Lose the tail of the snapshot showing the knockdown. Its first part
+        // is already visible, but the server is still sending deltas from A.
+        let b = snapshot(6., std::iter::once(pose(7, down)).chain(padding()).collect());
+        let partial = parts(&b, Some(&a));
+        assert!(partial.len() > 1);
+        receiver.message(false, &partial[0], 100.);
+        assert_eq!(receiver.swbf2_combat_display(7, 2), Some(down));
+        let recovered = snapshot(9., vec![pose(7, idle)]);
+        for part in parts(&recovered, Some(&a)) { receiver.message(false, &part, 150.); }
+        assert_eq!(receiver.swbf2_combat_display(7, 2), Some(idle));
+        assert_eq!(receiver.swbf2_combat_display(30, 2), None);
+
+        // A late last part withdraws the tumble, after another soldier was
+        // already knocked down in a newer, incomplete tick.
+        let fallen = snapshot(12., vec![pose(7, down)]);
+        for part in parts(&fallen, Some(&a)) { receiver.message(false, &part, 200.); }
+        receiver.message(false, &own(12., 3.), 200.);
+        let removal = snapshot(15., padding().collect());
+        let delayed = parts(&removal, Some(&fallen));
+        assert!(delayed.len() > 1);
+        for part in &delayed[..delayed.len() - 1] { receiver.message(false, part, 250.); }
+        let after = snapshot(18., std::iter::once(pose(8, down)).chain(padding()).collect());
+        let newer = parts(&after, Some(&fallen));
+        assert!(newer.len() > 1);
+        receiver.message(false, &newer[0], 300.);
+        assert_eq!(receiver.swbf2_combat_display(7, 2), Some(down));
+        assert_eq!(receiver.swbf2_combat_display(8, 2), Some(down));
+        receiver.message(false, delayed.last().unwrap(), 301.);
+        receiver.message(false, &own(15., 12.), 302.);
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.swbf2_combat_display(7, 2), None);
+        assert_eq!(receiver.swbf2_combat_display(8, 2), Some(down));
+    }
+
+    #[test]
+    fn a_new_battle_clears_the_old_poses_when_its_first_packet_has_no_baseline() {
+        use bfe_sim::{
+            gen::{WireField, WireSnapshot},
+            wire::{buffered::Encoder, melee::{self, Display, TumblePose}},
+        };
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        let mut encoder = Encoder::new(8);
+        let down = Display {
+            tumble: Some(TumblePose {
+                phase: 3, flags: 0, origin: 5., angle_origin: 0., spin_rate: 0., heading: 0.5,
+            }),
+            ..Default::default()
+        };
+        let snapshot = |tick, epoch, slot: Option<f64>| WireSnapshot {
+            tick, epoch, slots: vec![],
+            world: slot.map(|slot| {
+                let mut payload = Vec::new();
+                down.encode_into(&mut payload);
+                WireField { id: melee::ID_BASE + slot, generation: 2., schema: melee::SCHEMA, payload }
+            }).into_iter().collect(),
+        };
+        let mut send = |receiver: &mut Receiver, s: &WireSnapshot, base: Option<&WireSnapshot>| {
+            for part in encoder.encode(s, base, 3., PositionBounds::LEGACY.width()).unwrap().to_vec() {
+                receiver.message(false, &part, s.tick * 50.);
+            }
+        };
+        send(&mut receiver, &snapshot(300., 1., Some(7.)), None);
+        assert_eq!(receiver.swbf2_combat_display(7, 2), Some(down));
+        assert_eq!(receiver.combat_complete, Some(300));
+
+        // The next battle's keyframe is late, and a change to it arrives first.
+        let first = snapshot(3., 2., Some(8.));
+        send(&mut receiver, &snapshot(6., 2., None), Some(&first));
+        assert_eq!((receiver.epoch, receiver.fault), (2., None));
+        assert_eq!(receiver.swbf2_combat_display(7, 2), None);
+        assert_eq!(receiver.combat_complete, None);
+        send(&mut receiver, &first, None);
+        assert_eq!(receiver.combat_complete, Some(3));
+        assert_eq!(receiver.swbf2_combat_display(8, 2), Some(down));
+        assert_eq!(receiver.swbf2_combat_display(7, 2), None);
     }
 
     #[test]
