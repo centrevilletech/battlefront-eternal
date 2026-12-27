@@ -263,12 +263,14 @@ class SetsOfChoicesAreSizedFirst(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps({"runs": runs}), "")
 
         with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 2 * skins.MISSION_BATCH), \
                 mock.patch.object(skins, "script_tool", return_value=Path(sys.executable)), \
                 mock.patch.object(skins, "script_tool_args", return_value=[]), \
                 mock.patch.object(skins.subprocess, "run", side_effect=tool), \
                 mock.patch.object(skins, "step_progress") as progress:
             runs = skins.replay(missions, [("user_script_9", Path(temp) / "user_script_9.lvl")],
-                                [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])], Path(temp), "first", (0.1, 0.5))
+                                [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])], Path(temp), "first", (0.1, 0.5),
+                                jobs=1)
         self.assertEqual(progress.call_count, 2)
         self.assertAlmostEqual(progress.call_args_list[0].args[0], 0.1 + 0.4 * skins.MISSION_BATCH / len(missions))
         self.assertAlmostEqual(progress.call_args_list[1].args[0], 0.5)
@@ -280,6 +282,100 @@ class SetsOfChoicesAreSizedFirst(unittest.TestCase):
         self.assertEqual([m["campaign"] for s in specs for m in s["missions"]].count(True), 1)
         # The recorder opens it, so it keeps this machine's own spelling: a long Windows path takes no other.
         self.assertEqual(specs[0]["userScripts"][0]["archive"], str(Path(temp) / "user_script_9.lvl"))
+
+
+def replay_missions(count):
+    return [{"key": f"harbour{i}_con", "archive": "mission.lvl", "script": f"harbour{i}_con"}
+            for i in range(count)]
+
+
+def ok_tool(spec, argv):
+    runs = [run(m["id"], c["id"], {("scout", "geometryname"): f"scout_{c['id']}"})
+            for m in spec["missions"] for c in spec["configurations"]]
+    return subprocess.CompletedProcess(argv, 0, json.dumps({"runs": runs}), "")
+
+
+def tool_of(behave, calls=None):
+    def tool(argv, **_):
+        spec = json.loads(Path(argv[-1]).read_text(encoding="utf-8"))
+        if calls is not None:
+            calls.append(spec)
+        return behave(spec, argv)
+    return tool
+
+
+class ReplaysFinishOrFailPlainly(unittest.TestCase):
+    def recorded(self, behave, missions, configurations, temp, jobs=2, calls=None):
+        with mock.patch.object(skins, "script_tool", return_value=Path(sys.executable)), \
+                mock.patch.object(skins, "script_tool_args", return_value=[]), \
+                mock.patch.object(skins.subprocess, "run", side_effect=tool_of(behave, calls)):
+            return skins.replay_recorded(missions, [("user_script_9", Path(temp) / "user_script_9.lvl")],
+                                         configurations, Path(temp), "first", (0., 1.), jobs=jobs)
+
+    def test_a_wedged_batch_is_split_and_only_its_mission_is_left_out(self):
+        def behave(spec, argv):
+            if any(m["id"] == "harbour2_con" for m in spec["missions"]):
+                raise subprocess.TimeoutExpired(argv, 1)
+            return ok_tool(spec, argv)
+
+        configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])]
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 4):
+            out, failed, errors = self.recorded(behave, replay_missions(5), configurations, temp, jobs=3)
+        for i in (0, 1, 3, 4):
+            self.assertIn((f"harbour{i}_con", "army=red"), out)
+        self.assertIn(("harbour2_con", "base"), failed)
+        self.assertTrue(any("did not finish" in e for e in errors), errors)
+
+    def test_a_recorder_that_never_finishes_fails_the_step_plainly(self):
+        calls = []
+
+        def behave(spec, argv):
+            raise subprocess.TimeoutExpired(argv, 1)
+
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 4):
+            with self.assertRaises(RuntimeError) as caught:
+                self.recorded(behave, replay_missions(9), [("base", ["cw.lvl"])], temp, jobs=1, calls=calls)
+        self.assertIn("did not finish", str(caught.exception))
+        self.assertLessEqual(len(calls), 5, "a wedged recorder is given up on, not retried all night")
+
+    def test_configurations_with_the_same_files_replay_once(self):
+        calls = []
+        configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"]),
+                          ("coat=red", ["red.txt", "cw.lvl"])]
+        with tempfile.TemporaryDirectory() as temp:
+            out, failed, _ = self.recorded(ok_tool, replay_missions(2), configurations, temp, calls=calls)
+        seen = [c["id"] for spec in calls for c in spec["configurations"]]
+        self.assertEqual(sorted(set(seen)), ["army=red", "base"])
+        self.assertEqual(out[("harbour0_con", "coat=red")].properties,
+                         out[("harbour0_con", "army=red")].properties)
+        self.assertFalse(failed)
+
+    def test_parallel_batches_read_the_same_as_one_at_a_time(self):
+        configurations = [("base", ["cw.lvl"])] + [(f"army={i}", ["cw.lvl", f"{i}.txt"]) for i in range(5)]
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 12):
+            one = self.recorded(ok_tool, replay_missions(7), configurations, temp, jobs=1)
+            fractions = []
+            with mock.patch.object(skins, "step_progress", side_effect=fractions.append):
+                many = self.recorded(ok_tool, replay_missions(7), configurations, temp, jobs=4)
+        self.assertEqual(one, many)
+        self.assertEqual(fractions, sorted(fractions))
+        self.assertEqual(fractions[-1], 1.0)
+        self.assertGreater(len(fractions), 1, "progress lands as batches finish, not only at the end")
+
+    def test_finished_batches_are_reused_after_an_interruption(self):
+        configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])]
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.dict("os.environ", {"BFE_SKINS_CACHE": str(Path(temp) / "cache")}):
+            first = self.recorded(ok_tool, replay_missions(3), configurations, temp)
+
+            def forbidden(spec, argv):
+                raise AssertionError("the recorder ran again for finished work")
+
+            second = self.recorded(forbidden, replay_missions(3), configurations, temp)
+        self.assertEqual(first, second)
 
 
 class FailedReplaysAreNeverChanges(unittest.TestCase):

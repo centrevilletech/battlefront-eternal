@@ -178,31 +178,30 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
     record.extend(spec.record.iter().cloned());
     let present: BTreeSet<_> = spec.present.iter().map(|p| normalize_game_path(p)).collect();
     let limit = recorder_limits.max_output_bytes;
-    let mut out = String::from("{\"runs\": [");
-    let mut first_run = true;
     let mut scans: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for mission in &spec.missions {
-        let archive = &archives[&mission.archive];
-        let host_functions = scans.entry(mission.archive.as_str()).or_insert_with(|| {
-            let mut scanned = user_archives.clone();
-            scanned.push(archive);
-            replay_host_functions(&scanned, &recorder)
-        });
-        let mut first: Option<(String, Vec<crate::recorder::RecordedCall>)> = None;
-        for configuration in &spec.configurations {
-            let mut options = ReplayOptions {
-                present_files: present.clone(),
-                campaign: mission.campaign,
-                record: record.clone(),
-            };
-            options.present_files.extend(configuration.present.iter().map(|p| normalize_game_path(p)));
+    let mut firsts: Vec<Option<(String, Vec<crate::recorder::RecordedCall>)>> =
+        spec.missions.iter().map(|_| None).collect();
+    let mut entries: Vec<Vec<String>> = spec.missions.iter().map(|_| Vec::new()).collect();
+    // Configurations outermost, so each one's files are gathered once for all its missions,
+    // not once a replay: the index of a whole install is thousands of names.
+    for configuration in &spec.configurations {
+        let mut options = ReplayOptions { present_files: present.clone(), campaign: false, record: record.clone() };
+        options.present_files.extend(configuration.present.iter().map(|p| normalize_game_path(p)));
+        for (index, mission) in spec.missions.iter().enumerate() {
+            let archive = &archives[&mission.archive];
+            let host_functions = scans.entry(mission.archive.as_str()).or_insert_with(|| {
+                let mut scanned = user_archives.clone();
+                scanned.push(archive);
+                replay_host_functions(&scanned, &recorder)
+            });
+            options.campaign = mission.campaign;
             let mut entry = format!(
                 "{{\"mission\": {}, \"configuration\": {}, ",
                 serde_json::Value::String(mission.id.clone()),
                 serde_json::Value::String(configuration.id.clone())
             );
             match replay_with_user_scripts(archive, &mission.script, &users, host_functions, &options, &recorder) {
-                Ok(manifest) => match &first {
+                Ok(manifest) => match &firsts[index] {
                     Some((id, calls)) if *calls == manifest.calls => {
                         entry.push_str(&format!("\"same\": {}}}", serde_json::Value::String(id.clone())));
                     }
@@ -211,8 +210,8 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
                             .to_json_pretty_bounded(limit)
                             .map_err(|e| format!("failed to serialize '{}': {e}", mission.id))?;
                         entry.push_str(&format!("\"manifest\": {json}}}"));
-                        if first.is_none() {
-                            first = Some((configuration.id.clone(), manifest.calls));
+                        if firsts[index].is_none() {
+                            firsts[index] = Some((configuration.id.clone(), manifest.calls));
                         }
                     }
                 },
@@ -220,6 +219,13 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
                     entry.push_str(&format!("\"error\": {}}}", serde_json::Value::String(e.to_string())));
                 }
             }
+            entries[index].push(entry);
+        }
+    }
+    let mut out = String::from("{\"runs\": [");
+    let mut first_run = true;
+    for held in entries {
+        for entry in held {
             if out.len().saturating_add(entry.len()) > MAX_USER_SCRIPTS_OUTPUT {
                 return Err(format!("the replays print more than {MAX_USER_SCRIPTS_OUTPUT} bytes"));
             }

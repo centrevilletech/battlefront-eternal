@@ -1813,12 +1813,14 @@ def prepare_mod(args):
                     rmtree(work, ignore_errors=True)
             return run
 
-        def tool(work, name, *arguments):
+        def tool(work, name, *arguments, env_extra=None):
             env = (
                 dict(os.environ, BFE_CONTENT_DIR=str(work), BFE_GAME_DIR=str(virt_root))
                 if virt_root is not None
                 else dict(os.environ, BFE_CONTENT_DIR=str(work))
             )
+            if env_extra:
+                env.update(env_extra)
             return run_tool(name, *arguments, env=env)
 
         # The plan gives each map step a single mission archive.
@@ -1882,12 +1884,19 @@ def prepare_mod(args):
                     "localOnlySides": [side for side in scoped_by_addon.get(row.get("addOn"), {})
                                        if not child(active_lvl_pc, prof.side_dir, f"{side}.lvl")]}
                    for row in recorded]), encoding="utf-8")
-            # Each batch runs the class scripts for all the player's choices.
-            batch = zero_mod_skins.MISSION_BATCH
-            batches = (len(active_listed) + len(recorded) + batch - 1) // batch
-            steps.append(step("skins", "core", "Class looks", 3 * max(1, batches), True, in_work(
+            # The class scripts run for every mission and every choice the player can make,
+            # in recorder batches side by side: the step keeps the cores they take. Finished
+            # batches wait in the lock folder, so a closed game does not lose them.
+            skin_choices = 1 + sum(max(0, len(g.get("choices") or []) - 1)
+                                   for g in zero_mod_skins.flag_groups(options_spec or {}))
+            skin_replays = (len(active_listed) + len(recorded)) * skin_choices
+            skin_workers = max(1, min(zero_mod_skins.MAX_REPLAY_WORKERS, int(args.jobs)))
+            steps.append(step("skins", "core", "Class looks", max(3, skin_replays // 128), True, in_work(
                 lambda work: tool(work, "zero_mod_skins.py", "--prepared", PUBLIC, "--base", base,
-                                  "--missions", skin_missions, "--mod-id", skins_mod)), after=("side:",)))
+                                  "--missions", skin_missions, "--mod-id", skins_mod,
+                                  "--jobs", skin_workers,
+                                  env_extra={"BFE_SKINS_CACHE": str(PUBLIC / ".locks" / "skins-cache")})),
+                after=("side:",), cores=skin_workers))
 
         # First-person arms (for add-on sides, replaced sides/fpm, extra campaign sides, or replaced common/ingame).
         need_fp = bool(sides) or bool(prepare_sides) or bool(plan and plan["firstperson"])
