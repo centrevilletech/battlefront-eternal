@@ -346,7 +346,11 @@ the mod's folder when the step ends; `.prepare-mod.json` records the finished
 steps, the missions and the problems found. The client runs the tools into
 `<generation>.work` and renames it to `<generation>` once the run is complete,
 so a stopped or failed run is taken up where it was by the next one, and only a
-complete folder is ever played. A new generation of the tools prepares the mod
+complete folder is ever played. What the client tells the tools (the replaced files, the
+options) lies beside the work folder, never in it: a 2004 mod's work folder is
+its content root, and every file there is listed as the mod's. A mod whose
+finished files are damaged later is prepared again from its kept files while
+the player is in the menus, once a start (`ModContext::repairable`). A new generation of the tools prepares the mod
 again. Progress is reported per step with the time left from the steps the run
 has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation

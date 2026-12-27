@@ -2590,6 +2590,13 @@ impl ShellHost {
         self.session_note = Some(format!("{names} {verb} off for this server: {reason}. Back when you leave."));
     }
 
+    /// What the mod manager works with here, and which games are prepared: `[2004, 2005]`.
+    pub(super) fn mod_context(&self, settings: &AppSettingsStore) -> (bfe_desktop::mods::ModContext, [bool; 2]) {
+        let prepared = [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
+            .map(|family| self.app.data.maps.iter().any(|m| m.family == family));
+        (super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared), prepared)
+    }
+
     /// Makes the mod manager when MODS opens and drops it when the screen is gone (it stays
     /// while a Get and join sheet is up over the server browser).
     pub(super) fn sync_mods(&mut self, settings: &AppSettingsStore) {
@@ -2598,11 +2605,7 @@ impl ShellHost {
         }
         let open = self.app.stack.contains(&ScreenId::Mods);
         if open && self.mods.is_none() {
-            let prepared = [
-                self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf1),
-                self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf2),
-            ];
-            let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared);
+            let (ctx, prepared) = self.mod_context(settings);
             self.mods = Some(super::mods_manager::ModsManager::new(ctx, prepared));
         } else if !open {
             if let Some(mods) = self.mods.take() {

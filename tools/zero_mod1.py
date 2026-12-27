@@ -31,8 +31,8 @@ from zero_family import SWBF1, profile as zero_family_profile
 from zero_locl import languages as locl_languages
 from zero_lua import calls, data_path, load, mission_scripts, mission_setup
 from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, save
-from zero_mod_replace import (build_virtual_game, extra_string_archives, extract_replaced_streams,
-                              load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
+from zero_mod_replace import (SCRATCH, bad_archives, step_error, build_virtual_game, extra_string_archives,
+                              extract_replaced_streams, load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, child, resolve
 from zero_retry import replace, rmtree
@@ -417,7 +417,13 @@ def prepare_mod(args):
     contributed_strings = _extra_string_targets_with_locl(replaces) if replaces else []
     problems = no_effect_notes(replaces, SWBF1, contributed_strings=contributed_strings) if replaces else []
 
-    scratch = Path(tempfile.mkdtemp(prefix="replace-", dir=PUBLIC))
+    bad = bad_archives(replaces, GAME)
+    problems += bad.values()
+
+    # A run that was stopped leaves its copy of the game's tree here, which would count as the mod's files.
+    for left in PUBLIC.glob(f"{SCRATCH}*"):
+        rmtree(left)
+    scratch = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=PUBLIC))
     try:
         if replaces:
             virt_root, active_lvl_pc = build_virtual_game(GAME, replaces, prof, scratch)
@@ -511,12 +517,13 @@ def prepare_mod(args):
             key, phase, label, weight = item[:4]
             if result and key.startswith(("map:", "side:")) and unusable(key) and not (key.startswith("side:") and key[5:] not in teams):
                 result = Ran(False, [unusable(key)])
-            error = "" if result else why(result)
+            error = "" if result else step_error(key, bad, why(result))
             if result:
                 state["done"] = sorted(set(state["done"]) | {key})
                 save(receipt_path, {**state, "missions": [], "problems": problems})
             else:
                 failures.append({"id": key, "label": label, "error": error})
+                problems[:] = [note for note in problems if not error.startswith(note)]  # said once
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
                  seconds=round(time.time() - started, 1), error=error)
 

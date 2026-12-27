@@ -45,6 +45,9 @@ SWBF1_NO_EFFECT_TARGETS = frozenset({
     "inshell.lvl",
 })
 
+# A 2004 run's copy of the game's tree with the mod's files over it, made in the folder it prepares.
+SCRATCH = "replace-"
+
 RECEIPT_FILES = frozenset({
     ".prepare-mod.json",
     ".prepare.lock",
@@ -914,6 +917,24 @@ def _prune_common_json(public_dir, base_dir):
         path.unlink(missing_ok=True)
 
 
+def _keep_prepared(entry, base_entry):
+    """The menu entry of a map, prepared where the library has it prepared: the mod's own folder
+    holds only the maps it brings, so the catalog written there calls every other map unprepared."""
+    if not isinstance(base_entry, dict):
+        return entry
+    entry = json.loads(json.dumps(entry))
+    pairs = [(entry, base_entry)]
+    base_eras = base_entry.get("eras") if isinstance(base_entry.get("eras"), dict) else {}
+    for era, battle in (entry.get("eras") if isinstance(entry.get("eras"), dict) else {}).items():
+        known = base_eras.get(era)
+        if isinstance(known, dict) and known.get("mission") == battle.get("mission"):
+            pairs.append((battle, known))
+    for ours, known in pairs:
+        if ours.get("extracted") is False and "extracted" in known:
+            ours["extracted"] = known["extracted"]
+    return entry
+
+
 def _prune_shell_json(public_dir, base_dir):
     path = public_dir / "common/shell/shell.json"
     mod = _read_json(path)
@@ -936,8 +957,8 @@ def _prune_shell_json(public_dir, base_dir):
             e["id"]: e for e in (base.get("maps") or []) if isinstance(e, dict) and isinstance(e.get("id"), str)
         }
         changed_maps = [
-            e for e in mod["maps"]
-            if isinstance(e, dict) and base_by_id.get(e.get("id")) != e
+            e for e in (_keep_prepared(e, base_by_id.get(e.get("id"))) for e in mod["maps"] if isinstance(e, dict))
+            if base_by_id.get(e.get("id")) != e
         ]
         if changed_maps:
             delta["maps"] = changed_maps
@@ -989,13 +1010,43 @@ def overlay_inventory(public_dir):
     for path in sorted(p for p in public_dir.rglob("*") if p.is_file()):
         rel = path.relative_to(public_dir).as_posix()
         top = rel.split("/", 1)[0]
-        if rel in RECEIPT_FILES or rel == ".prepare-mod-options.json" or top in (".locks", ".options"):
+        if rel in RECEIPT_FILES or rel == ".prepare-mod-options.json" or top in (".locks", ".options") or top.startswith(SCRATCH):
             continue
         files.append(rel)
         parts = rel.split("/")
         if len(parts) == 3 and parts[0] == "audio" and parts[2] in ("sound.json", "bank.bin") and parts[1] not in ("streams", "enhanced"):
             banks.add(parts[1])
     return files, sorted(banks)
+
+
+BAD_ARCHIVES = {
+    "empty": "is empty",
+    "damaged": "is not a Star Wars Battlefront archive",
+    "cut": "is cut short",
+    "unreadable": "cannot be read",
+}
+
+
+def bad_archives(replaces, game):
+    """{target: what is wrong with it} for the mod's archives that are not whole: empty, cut short (an
+    unfinished download or unpacking) or no archive at all. What a cut one still holds is prepared."""
+    from prepare_check import archive_problem
+    found = {}
+    for target, path in sorted(replaces.items()):
+        problem = archive_problem(path, game) if target.endswith(".lvl") else None
+        if problem:
+            found[target] = (f"The mod's file {target} {BAD_ARCHIVES.get(problem['code'], 'is missing')}. "
+                             "Download the mod again and add it again.")
+    return found
+
+
+def step_error(step, bad, reason):
+    """Why a step failed. A mod's archive that is not whole comes before the tool's reason (the step's
+    own army first): map and effects steps read the armies too, and the first failure is the one shown."""
+    kind, _, name = step.partition(":")
+    archive = bad.get(f"side/{name}.lvl") if kind == "side" else None
+    archive = archive or next(iter(bad.values()), None)
+    return f"{archive} ({reason})" if archive else reason
 
 
 def no_effect_notes(replaces, family, contributed_strings=(), handled_targets=()):

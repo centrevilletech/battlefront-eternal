@@ -45,6 +45,12 @@ const MOD_RECEIPT: &str = ".prepare-mod.json";
 const MOD_OPTIONS_RECEIPT: &str = ".prepare-mod-options.json";
 const OPTIONS_SUBDIR: &str = ".options";
 const LOCK_FILE: &str = ".prepare.lock";
+/// The installer's own notes to the preparation tools. Earlier versions wrote them where a 2004
+/// mod's prepared files go, so its receipt lists them although they are gone once it is prepared.
+pub const TOOL_INPUT_FILES: [&str; 2] = [".replaces.json", ".options-spec.json"];
+/// How [`validate_prepared`] starts when a file a preparation finished with is gone or cut short:
+/// preparing the mod again from its kept files puts it back.
+pub const DAMAGED_FILE: &str = "Missing or damaged prepared file";
 const MAX_MANIFEST_BYTES: u32 = 64 * 1024 * 1024;
 const MAX_CACHED_OVERLAYS: usize = 8;
 
@@ -143,11 +149,14 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
         return Err(format!("Incomplete file list for {}.", record.name));
     }
     for (index, rel) in files.iter().chain(&receipt.option_files).enumerate() {
+        if TOOL_INPUT_FILES.contains(&rel.as_str()) {
+            continue;
+        }
         let size = receipt.overlay_sizes.as_ref().and_then(|sizes| sizes.get(index)).copied().flatten();
         if !is_safe_rel_path(rel) || !dir.join(rel).metadata().is_ok_and(|m| {
             m.is_file() && size.is_none_or(|n| usize::try_from(m.len()) == Ok(n))
         }) {
-            return Err(format!("Missing or damaged prepared file {rel} in {}.", record.name));
+            return Err(format!("{DAMAGED_FILE} {rel} in {}.", record.name));
         }
     }
     // Only installed records promise every choice. Loose presentation roots
@@ -2039,6 +2048,7 @@ fn is_internal_meta_path(rel: &str) -> bool {
     rel == MOD_RECEIPT
         || rel == MOD_OPTIONS_RECEIPT
         || rel == LOCK_FILE
+        || TOOL_INPUT_FILES.contains(&rel)
         || rel == CHANGES_FILE
         || rel == ".locks"
         || rel.starts_with(".locks/")
@@ -3062,7 +3072,31 @@ fn merge_common_json(base: &mut Value, over: &Value) {
 
 fn merge_shell_json(base: &mut Value, over: &Value) {
     merge_object_maps(base, over, &["movies", "load", "textures", "strings"], &["maps"]);
-    merge_by_id_list(base, over, "maps");
+    let mut over = over.clone();
+    keep_prepared_maps(base, &mut over);
+    merge_by_id_list(base, &over, "maps");
+}
+
+/// A mod's catalog is written in a folder without the game's maps, so it calls every map it does not
+/// bring unprepared. A map or era the catalog under it has prepared stays prepared.
+fn keep_prepared_maps(base: &Value, over: &mut Value) {
+    fn keep(under: &Value, entry: &mut Value) {
+        if entry.get("extracted") == Some(&Value::Bool(false)) {
+            if let Some(known) = under.get("extracted") {
+                entry["extracted"] = known.clone();
+            }
+        }
+    }
+    let Some(under) = base.get("maps").and_then(Value::as_array) else { return };
+    for entry in over.get_mut("maps").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(known) = under.iter().find(|known| known.get("id").is_some() && known.get("id") == entry.get("id")) else { continue };
+        keep(known, entry);
+        for (era, battle) in entry.get_mut("eras").and_then(Value::as_object_mut).into_iter().flatten() {
+            if let Some(known) = known.get("eras").and_then(|eras| eras.get(era)).filter(|known| known.get("mission") == battle.get("mission")) {
+                keep(known, battle);
+            }
+        }
+    }
 }
 
 fn merge_by_id_list(base: &mut Value, over: &Value, key: &str) {
