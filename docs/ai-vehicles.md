@@ -93,13 +93,17 @@ bot seats fire; tethers; bot bodies placed at their seats.
   steering); seat 0's aim is what the hull follows. Both are held inside the
   seat's limits (`Vehicle.clampAim`; docs/formats.md "Vehicle seats").
 - **Weapons**: each manned seat's aimers turn toward its aim target
-  (`Vehicle.aimSeats`): the point under the player's crosshair, or the initial
-  thing along a bot's `intent.aim` (else the seat's aim) from the seat's eye.
+  (`Vehicle.aimSeats`): the point under the player's crosshair (cast from
+  the shared camera aim origin, `seat_aim_origin`, in both simulation and
+  client prediction), or the initial thing along a bot's `intent.aim` (else
+  the seat's aim) from the seat's eye. Turret nodes pose in the hull's local
+  frame (with a bounded yaw-only ring parallax correction on rolled hulls).
   Rounds leave the weapon's real fire points, at that point once a barrel
-  points there, else along the barrel; a weapon with no aimer nodes fires a
-  bot's rounds along its aim. The player's rounds are owned by the seated
-  player Unit, with a hull fallback in unitless fixtures; a bot's are **owned
-  by the bot** (kill credit, team), still ignore the hull's
+  points there, else along the barrel; a weapon with no aimer nodes
+  converges onto the target ahead of the muzzle for human crew, while
+  firing a bot's rounds strictly along its aim. The player's rounds are
+  owned by the seated player Unit, with a hull fallback in unitless fixtures;
+  a bot's are **owned by the bot** (kill credit, team), still ignore the hull's
   own body, and pass the firing barrel's beam emitter (below). Unoccupied seats are
   untouched, as before. A bot's seat weapons use the AI spread floor
   (`Weapon { player: false }`), the player's the player floor (provisional).

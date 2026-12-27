@@ -716,9 +716,22 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   zero. The barrel takes the seat's pitch (10° down and 15° up in 2004,
   15° each way in 2005). The muzzle moves with the barrel while the
   gunner stays level on the turret. At close range the shot can converge
-  on the gunner’s sight line when the point is ahead of the muzzle and
-  within the seat’s elevation limits. A camera with no defined pitch arc
-  does not by itself move a fixed gun.
+  on the gunner's sight line when the point is ahead of the muzzle and
+  within the seat's elevation limits measured in the turret parent's local
+  frame (shared by simulation and client prediction). A camera with no
+  defined pitch arc does not by itself move a fixed gun.
+- Turret nodes are posed in the hull's local frame (accounting for hull
+  pitch and roll on slopes and banking turns). A yaw-only turret ring
+  (`PitchTurnFactor = 0`, non-split) applies a rate-limited yaw parallax
+  correction (1.5 rad/s) toward the sight hit on rolled hulls so pitch-only
+  child guns stay aligned with the reticle without visible single-tick
+  ring jumps.
+- A human seat's aim origin is shared between simulation and client
+  prediction (`seat_aim_origin`): the seat's eye in first person, and the
+  chase camera's rest position brought forward along the aim to the eye's
+  plane in third person. Weapons with no aimer nodes converge onto that
+  target when it lies ahead of the muzzle for human crew; bots keep firing
+  along their seat aim.
 - Unchanged and confirmed: the aim point is the camera ray's first hit up to
   512 m (a bot's target's aim point); the reticle sits on the screen's
   centre line at the height of the point 1024 m along the view aim; bolts

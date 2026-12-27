@@ -685,7 +685,7 @@ fn leg_hit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, point
 /// Vehicle.towAim: a body hit may choose a command walker even when it is
 /// friendly; nearestWalker is the fallback and excludes friends and dead hulls.
 fn tow_aim_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: usize, wr: Ref<Mounted>, muzzle: &Vector3) -> Option<Vector3> {
-    let (origin, direction) = geometry_in(world_ctx, r, |h, _| (h.seat_eye(seat), h.bot_aim(seat)));
+    let (origin, direction) = geometry_in(world_ctx, r, |h, _| (h.aim_origin(seat), h.bot_aim(seat)));
     let range = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().birth.range;
     let body = world_ctx.sim.store.vehicle.get(r).unwrap().body.slot;
     let hit = JsWorld::new_in(world_ctx, r.slot).cast(&origin, &direction, range, Some(body));

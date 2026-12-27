@@ -21,9 +21,9 @@ fn append<T:Copy>(items:&mut Vec<T>,cap:usize,value:T){if items.len()==cap{items
 struct Callback {id:u32,seed:bool}
 #[derive(Clone,Copy,Default)]
 struct Record {
-    id:u32,born:f64,landed:Option<f64>,ended:bool,touched:bool,
+    id:u32,born:f64,last_touched:f64,landed:Option<f64>,ended:bool,touched:bool,
     start:V,head:V,target:V,direction:V,origin:V,drawn:V,fired:V,reach:f64,own:bool,
-    local:Option<V>,color:[f64;3],seed:f64,headshot:bool,head_at:Option<V>,callbacks:[Callback;32],callback_count:usize,
+    color:[f64;3],seed:f64,headshot:bool,head_at:Option<V>,callbacks:[Callback;32],callback_count:usize,
 }
 #[derive(Clone,Copy)]
 struct Source {id:f64,record:u32}
@@ -96,10 +96,11 @@ impl Sniper {
         if let Some(index)=index {
             let r=&mut self.records[index];
             r.touched=true;
+            r.last_touched=self.now;
             r.origin=vector(x,c::ORIGIN);
             if direction.length_sq()>1e-8{r.direction=unit(direction);}
             r.target=head;
-            r.ended=x[c::ENDED]!=0.0;
+            r.ended|=x[c::ENDED]!=0.0;
         }
     }
     // SniperTrace.add keeps authored hue but deepens pale laser colours.
@@ -108,8 +109,8 @@ impl Sniper {
         let peak=x[c::COLOR].max(x[c::COLOR+1]).max(x[c::COLOR+2]).max(1.0);
         let mut color=[0.0;3];for k in 0..3{color[k]=V8::pow((x[c::COLOR+k]/peak).max(0.0),1.4);}
         let saturation=1.0-color.iter().copied().fold(f64::INFINITY,f64::min);if saturation<0.65&&saturation>1e-3{for c in &mut color{*c=1.0-(1.0-*c)*(0.65/saturation);}}
-        let own=distance(start,self.eye)<2.5;let local=None;
-        self.next=self.next.wrapping_add(1).max(1);let r=Record{id:self.next,born:self.now,start,head:start,target:start,direction:unit(direction),origin:vector(x,c::ORIGIN),drawn:unit(direction),fired:start,reach:x[c::REACH],own,local,color,seed:random(),touched:true,..Default::default()};
+        let own=distance(start,self.eye)<2.5;
+        self.next=self.next.wrapping_add(1).max(1);let r=Record{id:self.next,born:self.now,last_touched:self.now,start,head:start,target:start,direction:unit(direction),origin:vector(x,c::ORIGIN),drawn:unit(direction),fired:start,reach:x[c::REACH],own,color,seed:random(),touched:true,..Default::default()};
         if self.records.len()==48 {
             let old=self.records[0];
             // Callbacks are host resource handles. Eviction releases them
@@ -194,14 +195,19 @@ impl Sniper {
     // (fed via TOUCH) so bolt, tracer, smoke and impact match the hitscan.
     fn draw_record(&mut self,r:&mut Record,random:&mut impl FnMut()->f64)->bool{
         let age=self.now-r.born;
-        if !r.touched{r.ended=true;}
-        let _=r.local;
+        if r.landed.is_none()&&!r.touched&&self.now-r.last_touched>0.25{
+            for callback in &r.callbacks[..r.callback_count]{
+                self.emit(ek::RELEASE,callback.id as f64,0.0,V::default(),WHITE,0.0,0.0);
+            }
+            r.callback_count=0;
+            return false;
+        }
         let endpoint=r.target;
         r.drawn=sub(endpoint,r.start);
         r.drawn=if r.drawn.length_sq()>1e-8{unit(r.drawn)}else{r.direction};
         if r.landed.is_none(){
             r.head=r.target;
-            if r.ended{self.land(r,random);}
+            if r.touched&&r.ended{self.land(r,random);}
         }else if r.touched{
             r.head=r.target;
         }
@@ -295,5 +301,126 @@ mod tests {
         // Online reconciliation: server schema 2 later updates the true impact point to 120 m.
         touch_cmd(&mut s, 0.125, &cam1, 1.0, muzzle, [0.0, 0.0, 120.0], origin, dir, true);
         assert!((s.records[0].head.z - 120.0).abs() < 1e-9, "landed tracer must update to reconciled server hit point");
+    }
+
+    fn empty_frame(s: &mut Sniper, time: f64, cam: &Matrix4) {
+        let mut inv = *cam;
+        inv.invert();
+        s.input[f::TIME] = time;
+        s.input[f::HAS_CAMERA] = 1.0;
+        s.input[f::HAS_MUZZLE] = 0.0;
+        s.input[f::EYE..f::EYE + 3].copy_from_slice(&cam.elements[12..15]);
+        s.input[f::CAMERA..f::CAMERA + 16].copy_from_slice(&cam.elements);
+        s.input[f::INVERSE..f::INVERSE + 16].copy_from_slice(&inv.elements);
+        s.input[f::BEGIN] = 1.0;
+        s.input[f::COMMANDS] = 0.0;
+        s.collect(&mut || 0.5);
+        s.input[f::BEGIN] = 0.0;
+        s.frame(&mut || 0.5);
+    }
+
+    #[test]
+    fn ended_trace_stays_ended_under_collinear_in_flight_touch() {
+        let mut s = Sniper::default();
+        let cam = Matrix4::default();
+        let muzzle = [0.25, -0.1, 0.9];
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [0.0, 0.0, 1.0];
+
+        touch_cmd(&mut s, 0.0, &cam, 1.0, muzzle, [0.0, 0.0, 80.0], origin, dir, true);
+        assert!(s.records[0].ended);
+        assert_eq!(s.records[0].landed, Some(0.0));
+
+        // A later collinear in-flight TOUCH (e.g. replicated replacement claiming the same record)
+        // must never clear `ended`.
+        touch_cmd(&mut s, 0.02, &cam, 2.0, muzzle, [0.0, 0.0, 80.0], origin, dir, false);
+        assert_eq!(s.records.len(), 1);
+        assert!(s.records[0].ended, "once ended must stay ended");
+    }
+
+    #[test]
+    fn untouched_frame_never_lands_early_and_expires_releasing_callbacks() {
+        let mut s = Sniper::default();
+        let cam = Matrix4::default();
+        let muzzle = [0.25, -0.1, 0.9];
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [0.0, 0.0, 1.0];
+
+        // Frame 0: bolt in flight, plus a deferred impact callback attached to this record.
+        touch_cmd(&mut s, 0.0, &cam, 1.0, muzzle, [0.0, 0.0, 33.0], origin, dir, false);
+        let rec_id = s.records[0].id as f64;
+        s.input[f::TIME] = 0.0;
+        s.input[f::BEGIN] = 0.0;
+        s.input[f::COMMANDS] = 1.0;
+        let row = &mut s.input[f::STRIDE..f::STRIDE + c::STRIDE];
+        row.fill(0.0);
+        row[c::KIND] = k::DEFER as f64;
+        row[c::RECORD] = rec_id;
+        row[c::TOKEN] = 42.0;
+        s.collect(&mut || 0.5);
+        assert_eq!(s.records[0].callback_count, 1);
+
+        // Frame 1: untouched frame within grace window (0.05 s) must NOT land or fire impact events.
+        empty_frame(&mut s, 0.05, &cam);
+        assert_eq!(s.records.len(), 1);
+        assert!(s.records[0].landed.is_none(), "untouched frame must not call land()");
+        assert!(!s.records[0].ended, "untouched frame must not force ended");
+        assert_eq!(s.counts[h::EVENTS], 0, "untouched frame must emit no impact/callback events");
+        assert_eq!(s.sparks.len(), 0, "untouched frame must spawn no impact sparks");
+
+        // Frame 2: past 0.25 s grace window with no further TOUCH: expire cleanly with RELEASE, no land().
+        empty_frame(&mut s, 0.30, &cam);
+        assert_eq!(s.records.len(), 0, "stale untouched record must expire after grace period");
+        assert_eq!(s.sparks.len(), 0, "expired untouched record must not play impact sparks");
+        let events = s.counts[h::EVENTS] as usize;
+        let mut saw_release = false;
+        for idx in 0..events {
+            let ev = &s.events[idx * e::STRIDE..(idx + 1) * e::STRIDE];
+            assert_ne!(ev[e::KIND] as u32, ek::CALLBACK, "must not fire impact callback on expiry");
+            assert_ne!(ev[e::KIND] as u32, ek::FLASH, "must not fire impact flash on expiry");
+            if ev[e::KIND] as u32 == ek::RELEASE && ev[e::TOKEN] as u32 == 42 {
+                saw_release = true;
+            }
+        }
+        assert!(saw_release, "deferred callback must be released when untouched record expires");
+    }
+
+    #[test]
+    fn enhanced_streak_remains_visible_at_least_200ms_after_launch() {
+        for &(dist, muzzle) in &[(20.0, [0.25, -0.1, 0.9]), (80.0, [0.25, -0.1, 0.9]), (80.0, [5.0, 1.5, 0.0])] {
+            let mut s = Sniper::default();
+            let cam = Matrix4::default();
+            let origin = [muzzle[0], muzzle[1], 0.0];
+            let dir = [0.0, 0.0, 1.0];
+            let land_t = dist / 2000.0;
+
+            touch_cmd(&mut s, 0.0, &cam, 1.0, muzzle, [muzzle[0], muzzle[1], dist * 0.5], origin, dir, false);
+            touch_cmd(&mut s, land_t, &cam, 1.0, muzzle, [muzzle[0], muzzle[1], dist], origin, dir, true);
+            assert_eq!(s.records[0].landed, Some(land_t));
+
+            // Sample at t = 0.25 s (well past 0.2 s) with no further TOUCH.
+            empty_frame(&mut s, 0.25, &cam);
+            let n = s.counts[h::STREAKS] as usize;
+            assert!(n > 0, "dist={dist}m: streak must still emit drawn vertices at t=0.25s");
+            let mut has_tracer = false;
+            let mut has_smoke = false;
+            for idx in 0..n {
+                let row = &s.streaks[idx * streak::STRIDE..(idx + 1) * streak::STRIDE];
+                let kind = row[streak::SIZE + 2];
+                let brightness = row[streak::COLOR + 3];
+                let opacity = row[streak::MISC + 1];
+                let near = row[streak::MISC + 3];
+                if (kind - 0.0).abs() < 0.01 && brightness > 0.05 {
+                    has_tracer = true;
+                }
+                if (kind - 1.0).abs() < 0.01 && near == 0.0 && opacity > 0.1 {
+                    has_smoke = true;
+                }
+            }
+            assert!(has_smoke, "dist={dist}m: path vapour/smoke streak must stay clearly visible at t=0.25s (fades over 2.2s)");
+            if dist >= 60.0 {
+                assert!(has_tracer, "dist={dist}m: glowing tracer line must stay visible at t=0.25s (fades 0.6s after landing)");
+            }
+        }
     }
 }

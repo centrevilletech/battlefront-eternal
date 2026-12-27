@@ -187,16 +187,18 @@ impl Hull {
             out.transform_direction(&p.rig.tree.node(node).matrix_world);
             return out;
         }
-        if let Some(target) = target {
-            let mut out = Vector3::default();
-            out.sub_vectors(target, from);
-            let ahead = match fallback {
-                Some(fb) => out.dot(fb) > 0.0,
-                None => true,
-            };
-            if ahead && out.length_sq() > 1e-8 {
-                out.normalize();
-                return out;
+        if self.is_human_seat(seat) {
+            if let Some(target) = target {
+                let mut out = Vector3::default();
+                out.sub_vectors(target, from);
+                let ahead = match fallback {
+                    Some(fb) => out.dot(fb) > 0.0,
+                    None => true,
+                };
+                if ahead && out.length_sq() > 1e-8 {
+                    out.normalize();
+                    return out;
+                }
             }
         }
         if let Some(fallback) = fallback {

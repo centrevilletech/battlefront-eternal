@@ -1383,43 +1383,9 @@ impl Replay {
                     self.before = interval;
                 }
                 self.ticks += result.ticks as u64;
-                // Each notice is followed by the body as it fired.
-                let stride = ClientShot::WORDS + Soldier::WORDS;
                 let mut shots = std::mem::take(&mut self.shots);
-                for n in 0..result.shots_count as usize {
-                    let at = result.shots_at as usize + n * stride;
-                    let Some(row) = self.owner.output.get(at..at + stride) else {
-                        break;
-                    };
-                    let shot = ClientShot::take(row, &[]);
-                    let Some(weapon) = self.weapons().nth(shot.weapon as usize) else {
-                        continue;
-                    };
-                    // Kind 0 is a round; repairs and melee swings fire none.
-                    if shot.kind != 0 || shots.len() == shots.capacity() {
-                        continue;
-                    }
-                    let body = Soldier::take(&row[ClientShot::WORDS..], &[]);
-                    shots.push(Shot {
-                        tick: shot.tick,
-                        weapon: weapon.def.0.saturating_sub(1) as usize,
-                        level: shot.level as usize,
-                        button: shot.button,
-                        spread: [shot.yaw, shot.pitch],
-                        position: body.position,
-                        aim: [body.aim_yaw, body.aim_pitch],
-                        fire: sender
-                            .fire_aim_for(shot.tick, shot.button)
-                            .or(sender.fire_aim)
-                            .unwrap_or([body.aim_yaw, body.aim_pitch]),
-                        posture: body.posture as usize,
-                        air: body.air.is_some(),
-                        walker: false,
-                        gun: 0.,
-                        vehicle: None,
-                        suppressed: Default::default(),
-                    });
-                }
+                let weapons: Vec<bfe_sim::store::DefId> = self.weapons().map(|w| w.def).collect();
+                push_infantry_shots(&mut shots, &self.owner.output, &result, &weapons, sender);
                 self.shots = shots;
             }
         }
@@ -2052,6 +2018,122 @@ mod loose_tests {
                 expected.aim_pitch,
             );
         }
+    }
+}
+
+fn push_infantry_shots(
+    shots: &mut Vec<Shot>,
+    words: &[f64],
+    result: &ClientResult,
+    weapons: &[bfe_sim::store::DefId],
+    sender: &super::input::Sender,
+) {
+    // Each notice is followed by the body as it fired.
+    let stride = ClientShot::WORDS + Soldier::WORDS;
+    for n in 0..result.shots_count as usize {
+        let at = result.shots_at as usize + n * stride;
+        let Some(row) = words.get(at..at + stride) else {
+            break;
+        };
+        let shot = ClientShot::take(row, &[]);
+        let Some(&def) = weapons.get(shot.weapon as usize) else {
+            continue;
+        };
+        // Kind 0 is a round; repairs and melee swings fire none.
+        if shot.kind != 0 || shots.len() == shots.capacity() {
+            continue;
+        }
+        let body = Soldier::take(&row[ClientShot::WORDS..], &[]);
+        shots.push(Shot {
+            tick: shot.tick,
+            weapon: def.0.saturating_sub(1) as usize,
+            level: shot.level as usize,
+            button: shot.button,
+            spread: [shot.yaw, shot.pitch],
+            position: body.position,
+            aim: [body.aim_yaw, body.aim_pitch],
+            fire: sender
+                .fire_aim_for(shot.tick, shot.button)
+                .or(sender.fire_aim)
+                .unwrap_or([body.aim_yaw, body.aim_pitch]),
+            posture: body.posture as usize,
+            air: body.air.is_some(),
+            walker: false,
+            gun: 0.,
+            vehicle: None,
+            suppressed: Default::default(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod replay_fire_aim_tests {
+    use super::*;
+    use super::super::input::Sender;
+    use super::super::receiver::Receiver;
+    use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
+    use bfe_sim::gen::{ClientResult, ClientShot, Soldier};
+    use bfe_sim::store::DefId;
+
+    #[test]
+    fn replay_infantry_shots_match_held_fire_charge_release_adjacent_presses_and_multi_tick_offset() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.class = 0;
+        receiver.own.zoom = 1.0;
+        let mut sender = Sender::default();
+        let look = ClientLook::default();
+        let flight = ClientFlightCommand::default();
+
+        let step = |sender: &mut Sender, receiver: &mut Receiver, tick: f64, held: u32, yaw: f64, pitch: f64| -> f64 {
+            receiver.latest = tick - 1.;
+            receiver.own.yaw = yaw;
+            receiver.own.pitch = pitch;
+            sender.local_next_tick(tick);
+            let cmd = ClientCommand { held, ..ClientCommand::default() };
+            sender.tick(&cmd, &look, &flight, receiver, 0., tick);
+            sender.command_tick()
+        };
+
+        let primary = 1u32 << ClientHeld::Primary as u8;
+        // 1. Two presses/edges 1 tick apart with distinct aims.
+        let t0 = step(&mut sender, &mut receiver, 10., primary, 0.10, -0.01);
+        let _t1 = step(&mut sender, &mut receiver, 11., 0, 0.15, -0.02); // release
+        // 2. Re-press, then hold automatic fire while panning.
+        let _t2 = step(&mut sender, &mut receiver, 12., primary, 0.20, -0.03);
+        let _t3 = step(&mut sender, &mut receiver, 13., primary, 0.30, -0.04);
+        let t_held = step(&mut sender, &mut receiver, 14., primary, 0.40, -0.05);
+        // 3. Charge-release shot: release trigger with its own aim.
+        let t_rel = step(&mut sender, &mut receiver, 15., 0, 0.50, -0.06);
+        // 4. Subsequent idle tick turns the player away and overwrites sender.fire_aim.
+        let _t_idle = step(&mut sender, &mut receiver, 22., 0, 1.40, 0.35);
+
+        // Feed Replay's own ClientShot + Soldier rows:
+        // - t0: initial press (must not grab _t1's aim)
+        // - t_held: held automatic round (no press edge on t_held!)
+        // - t_rel: charge-release round (release edge, pressed == false!)
+        // - t_rel + 3: shot emitted 3 ticks after release/edge (offset > 1 tick!)
+        let stride = ClientShot::WORDS + Soldier::WORDS;
+        let mut words = vec![0.; ClientResult::WORDS];
+        let shots_at = words.len() as u32;
+        for &tick in &[t0, t_held, t_rel, t_rel + 3.] {
+            let at = words.len();
+            words.resize(at + stride, 0.);
+            ClientShot { tick, weapon: 0, button: 0, kind: 0, ..Default::default() }
+                .put(&mut words[at..at + ClientShot::WORDS], &mut Vec::new());
+            Soldier { aim_yaw: 1.40, aim_pitch: 0.35, ..Default::default() }
+                .put(&mut words[at + ClientShot::WORDS..at + stride], &mut Vec::new());
+        }
+        let result = ClientResult { shots_at, shots_count: 4, ..Default::default() };
+        let mut shots = Vec::with_capacity(8);
+        push_infantry_shots(&mut shots, &words, &result, &[DefId(1)], &sender);
+        assert_eq!(shots.len(), 4);
+        assert_eq!(shots[0].fire, [0.10, -0.01], "adjacent tick 10 must keep tick 10's aim");
+        assert_eq!(shots[1].fire, [0.40, -0.05], "held automatic round at tick 14 must get tick 14's aim");
+        assert_eq!(shots[2].fire, [0.50, -0.06], "charge-release round at tick 15 must get release aim");
+        assert_eq!(shots[3].fire, [0.50, -0.06], "shot 3 ticks after last fire must use nearest fire aim, not stale tick-22 aim");
     }
 }
 

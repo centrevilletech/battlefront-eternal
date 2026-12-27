@@ -125,6 +125,15 @@ impl Riders {
         count
     }
     pub(super) fn words(&self) -> &[f64] { &self.output.as_ref().expect("prepared rider output").words }
+    #[cfg(test)]
+    pub(crate) fn clip_for_seat(&self, hull: Ref<Vehicle>, seat: usize) -> Option<(Ref<Unit>, usize, bool, Option<f64>)> {
+        for row in self.rows.iter().flatten() {
+            if let Some(binding) = row.clips.iter().find(|c| c.hull == Some(hull) && c.index as usize == seat && c.clip >= 0) {
+                return Some((row.out.unit, binding.clip as usize, binding.nine, binding.time));
+            }
+        }
+        None
+    }
     pub(super) fn publish_words(&mut self) -> &[f64] {
         let mut count = 0;
         for row in self.rows.iter_mut().flatten() {

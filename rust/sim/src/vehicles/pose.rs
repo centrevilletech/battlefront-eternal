@@ -73,6 +73,7 @@ pub struct SeatPose {
     pub up: Vector3,
     pub yaw_factor: f64,
     pub pitch_factor: f64,
+    pub ring_corr: f64,
     pub turret: Option<NodeId>,
     pub weapons: Vec<WeaponPose>,
     /// The lease's frozen aim (SeatInput aiming, aim).
@@ -403,13 +404,17 @@ impl Hull {
         out
     }
 
+    /// Whether seat `i` is occupied by a human player (local or networked).
+    pub(crate) fn is_human_seat(&self, i: usize) -> bool {
+        let player = self.driver && i == self.seat_index;
+        player || self.seats.get(i).is_some_and(|s| s.lease.is_some_and(|l| l.human || l.network_human))
+    }
+
     /// aimOrigin: where a seat's aim ray starts. Bots aim from their eye;
     /// humans aim from their eye in first person, else from their chase
     /// camera's rest position brought forward along the aim to the eye's plane.
     pub(crate) fn aim_origin(&self, i: usize) -> Vector3 {
-        let player = self.driver && i == self.seat_index;
-        let human = player || self.seats[i].lease.is_some_and(|l| l.human || l.network_human);
-        if !human {
+        if !self.is_human_seat(i) {
             return self.seat_eye(i);
         }
         let p = self.pose.as_ref().unwrap();
@@ -423,84 +428,24 @@ impl Hull {
             self.hull_quaternion(&mut q);
             q
         };
-        let mut drawn_m = Matrix4::default();
-        drawn_m.compose(&self.position, &drawn_q, &UNIT_SCALE);
-        let mut drawn_e = three::Euler::default();
-        drawn_e.set_from_quaternion(&drawn_q, Some(if self.flying { EulerOrder::XYZ } else { EulerOrder::YXZ }));
-        let drawn_yaw = drawn_e.y;
-        let cam_seat_frame = || {
-            let mut frame = Matrix4::default();
-            let base_q = if self.flying {
-                drawn_q
-            } else {
-                let mut q = Quaternion::default();
-                q.set_from_axis_angle(&UP, drawn_yaw);
-                q
-            };
-            frame.compose(&self.position, &base_q, &UNIT_SCALE);
-            if i != 0 {
-                let seat = &self.seats[i];
-                let q2 = look_basis(&aim_vector(angle(seat.aim_yaw - drawn_yaw), seat.pitch), &sp.up);
-                let mut m = Matrix4::default();
-                m.compose(&sp.pivot, &q2, &UNIT_SCALE);
-                frame.multiply(&m);
-            }
-            frame
-        };
-        if first_person {
-            let mut e = sp.eye;
-            if i == 0 || sp.turret.is_none() {
-                e.apply_matrix4(&drawn_m);
-            } else {
-                e.apply_matrix4(&cam_seat_frame());
-            }
-            return e;
-        }
-        let mut rest = if self.flying && i == 0 {
-            let mut flight_m = Matrix4::default();
-            flight_m.compose(&self.position, &self.quaternion, &UNIT_SCALE);
-            let mut up = UP;
-            up.apply_quaternion(&self.quaternion);
-            let mut back = Vector3::new(0.0, 0.0, -1.0);
-            back.apply_quaternion(&self.quaternion);
-            let mut cam_q = look_basis(&back, &up);
-            let mut tilt_q = Quaternion::default();
-            tilt_q.set_from_axis_angle(&RIGHT, -sp.tilt);
-            cam_q.multiply(&tilt_q);
-            let mut pivot = sp.center;
-            pivot.apply_matrix4(&flight_m);
-            let mut off = sp.offset;
-            off.apply_quaternion(&cam_q).add(&pivot);
-            off
-        } else {
-            let track_frame = if i == 0 { drawn_m } else { cam_seat_frame() };
-            let e = &track_frame.elements;
-            let up = Vector3::new(e[4], e[5], e[6]);
-            let mut back = dir;
-            back.negate();
-            let mut cam_q = look_basis(&back, &up);
-            let mut tilt_q = Quaternion::default();
-            tilt_q.set_from_axis_angle(&RIGHT, -sp.tilt);
-            cam_q.multiply(&tilt_q);
-            let mut pivot = sp.center;
-            pivot.apply_matrix4(&track_frame);
-            let mut off = sp.offset;
-            off.apply_quaternion(&cam_q).add(&pivot);
-            off
-        };
-        let mut clamp_ref = sp.eye;
-        if i == 0 {
-            clamp_ref.apply_matrix4(&drawn_m);
-        } else {
-            clamp_ref.apply_matrix4(&cam_seat_frame());
-        }
-        let mut delta = clamp_ref;
-        delta.sub(&rest);
-        let d = delta.dot(&dir);
-        if d > 0.0 {
-            rest.add_scaled_vector(&dir, d);
-        }
-        rest
+        seat_aim_origin(&SeatAimOrigin {
+            seat: i,
+            flying: self.flying,
+            first_person,
+            has_turret: sp.turret.is_some(),
+            position: self.position,
+            drawn_q,
+            flight_q: self.quaternion,
+            aim_yaw: self.seats[i].aim_yaw,
+            pitch: self.seats[i].pitch,
+            dir,
+            eye: sp.eye,
+            center: sp.center,
+            offset: sp.offset,
+            tilt: sp.tilt,
+            pivot: sp.pivot,
+            up: sp.up,
+        })
     }
 
     /// seatForward: a seat's aim direction (a flyer's pilot's
@@ -534,11 +479,7 @@ impl Hull {
         let mut q = Quaternion::default();
         let (mut at, mut scale) = (Vector3::default(), Vector3::default());
         p.rig.tree.node(parent).matrix_world.decompose(&mut at, &mut q, &mut scale);
-        q.invert();
-        let mut local_shot = shot;
-        local_shot.apply_quaternion(&q);
-        let elevation = math::atan2(local_shot.y, hypot(local_shot.x, local_shot.z));
-        (limits[0]..=limits[1]).contains(&elevation)
+        split_gun_elevation_in_limits(&q, &shot, limits)
     }
 
     /// aimSeats: the point each manned seat's guns turn to, and
@@ -589,7 +530,10 @@ impl Hull {
             let mut inv_root = root_q;
             inv_root.invert();
             let aim_dir = aim_vector(aim_yaw, pitch);
-            let mut world_dir = aim_dir;
+            let mut local_aim = aim_dir;
+            local_aim.apply_quaternion(&inv_root);
+            let mut local_yaw = math::atan2(local_aim.x, local_aim.z);
+            let local_pitch = math::atan2(local_aim.y, hypot(local_aim.x, local_aim.z));
             let has_split = i > 0 && p.seats[i].weapons.iter().any(|w| {
                 w.aimers.iter().any(|a| {
                     a.bone.and_then(|b| p.rig.tree.node(b).parent)
@@ -597,21 +541,28 @@ impl Hull {
                 })
             });
             if p.seats[i].pitch_factor == 0.0 && !has_split {
-                if let Some(t) = target {
+                let want_corr = target.and_then(|t| {
                     p.rig.tree.update_world_matrix(turret, true, false);
                     let mut at = Vector3::default();
                     p.rig.tree.get_world_position(turret, &mut at);
                     let mut to_target = t;
                     to_target.sub(&at);
                     if to_target.dot(&aim_dir) > 0.0 && to_target.length_sq() > 1e-6 {
-                        world_dir = to_target;
+                        to_target.apply_quaternion(&inv_root);
+                        Some(angle(math::atan2(to_target.x, to_target.z) - local_yaw))
+                    } else {
+                        None
                     }
+                }).unwrap_or(0.0);
+                if dt > 0.0 {
+                    p.seats[i].ring_corr = approach(
+                        p.seats[i].ring_corr,
+                        want_corr,
+                        bfe_presentation::vehicles::RING_CORR_RATE * dt,
+                    );
                 }
+                local_yaw += p.seats[i].ring_corr;
             }
-            let mut local_dir = world_dir;
-            local_dir.apply_quaternion(&inv_root);
-            let local_yaw = math::atan2(local_dir.x, local_dir.z);
-            let local_pitch = math::atan2(local_dir.y, hypot(local_dir.x, local_dir.z));
             let sp = &p.seats[i];
             let q2 = look_basis(&aim_vector(sp.yaw_factor * local_yaw, sp.pitch_factor * local_pitch), &sp.up);
             let parent = p.rig.tree.node(turret).parent.expect("a turret's parent");
@@ -1123,13 +1074,165 @@ mod gunner_tests {
         let a_child = &h.pose.as_ref().unwrap().seats[0].weapons[2].aimers[1];
         assert!(a_child.on_target, "pure-pitch parent + pure-yaw child must converge on off-axis target");
 
-        // 5. 0-aimer weapon (w3) converges on target ahead of muzzle even when fallback is supplied.
+        // 5. 0-aimer weapon (w3): human converges on target ahead of muzzle, while a bot fires along fallback.
         let keys0 = WeaponGeometry::default();
         let from = Vector3::new(2.0, 0.0, 0.0);
         let tgt = Vector3::new(0.0, 0.0, 40.0);
         let fb = Vector3::new(0.0, 0.0, 1.0);
-        let shot = h.shot_direction(0, 3, None, &keys0, &from, Some(&tgt), Some(&fb));
         let mut ideal = tgt; ideal.sub(&from).normalize();
-        assert!(shot.dot(&ideal) > 1.0 - 1e-10, "0-aimer weapon should converge on target ahead of muzzle");
+        // Human seat: converges onto target.
+        h.seats[0].lease = Some(super::super::hull::Lease { network_human: true, ..Default::default() });
+        let shot_human = h.shot_direction(0, 3, None, &keys0, &from, Some(&tgt), Some(&fb));
+        assert!(shot_human.dot(&ideal) > 1.0 - 1e-10, "human on 0-aimer weapon should converge on target ahead of muzzle");
+        // Bot seat: fires strictly along fallback (bot_aim), exact pre-fix behaviour.
+        h.seats[0].lease = Some(super::super::hull::Lease { human: false, network_human: false, ..Default::default() });
+        let shot_bot = h.shot_direction(0, 3, None, &keys0, &from, Some(&tgt), Some(&fb));
+        assert!(shot_bot.dot(&fb) > 1.0 - 1e-12, "bot on 0-aimer weapon must fire along fallback, not converge");
+
+        // 6. Banking hull (14 deg roll) with sight 2.5 m above yaw-only turret ring:
+        // when target distance jumps from 60 m to 5 m, the ring correction slews smoothly
+        // at <= RING_CORR_RATE * dt per tick instead of snapping ~6.5 deg in one tick.
+        h.yaw = 0.0;
+        h.tilt = 0.0;
+        h.roll = 14.0_f64.to_radians();
+        h.seat_index = 1;
+        h.seats[1].aim_yaw = 0.0;
+        h.seats[1].pitch = 0.0;
+        h.pose.as_mut().unwrap().seats[1].ring_corr = 0.0;
+        let sight_origin = Vector3::new(0.0, 5.5, 0.0); // 2.5 m above ring at y=3
+        let dt = 1.0 / 60.0;
+        h.pose.as_mut().unwrap().seats[1].target = Some(Vector3::new(sight_origin.x, sight_origin.y, 60.0));
+        h.seed(0.0);
+        for _ in 0..30 { h.pose_seat(1, dt); }
+        let corr_far = h.pose.as_ref().unwrap().seats[1].ring_corr;
+        // Now target jumps from 60 m to 5 m in one tick.
+        h.pose.as_mut().unwrap().seats[1].target = Some(Vector3::new(sight_origin.x, sight_origin.y, 5.0));
+        h.pose_seat(1, dt);
+        let corr_after_1 = h.pose.as_ref().unwrap().seats[1].ring_corr;
+        let step1 = (corr_after_1 - corr_far).abs();
+        let max_step = bfe_presentation::vehicles::RING_CORR_RATE * dt + 1e-9;
+        assert!(step1 <= max_step, "ring correction jumped {step1:.4} rad in one tick (max {max_step:.4})");
+        assert!(step1 > 0.01, "ring correction should start moving toward the near target");
+        // Settles cleanly within ~15 ticks (0.25 s).
+        for _ in 0..20 { h.pose_seat(1, dt); }
+        let corr_settled = h.pose.as_ref().unwrap().seats[1].ring_corr;
+        assert!((corr_settled - corr_far).abs() > 0.05, "ring should finish converging to the rolled near target");
     }
+}
+
+/// Shared inputs for computing a human seat's camera aim origin in both
+/// simulation (`Hull::aim_origin`) and client prediction (`online::hulls`).
+#[derive(Clone, Copy, Debug)]
+pub struct SeatAimOrigin {
+    pub seat: usize,
+    pub flying: bool,
+    pub first_person: bool,
+    pub has_turret: bool,
+    pub position: Vector3,
+    pub drawn_q: Quaternion,
+    pub flight_q: Quaternion,
+    pub aim_yaw: f64,
+    pub pitch: f64,
+    pub dir: Vector3,
+    pub eye: Vector3,
+    pub center: Vector3,
+    pub offset: Vector3,
+    pub tilt: f64,
+    pub pivot: Vector3,
+    pub up: Vector3,
+}
+
+/// Camera aim origin shared between server simulation and client prediction:
+/// the seat's eye in first person, else the chase camera's rest position
+/// brought forward along the aim to the eye's plane.
+pub fn seat_aim_origin(a: &SeatAimOrigin) -> Vector3 {
+    let mut drawn_m = Matrix4::default();
+    drawn_m.compose(&a.position, &a.drawn_q, &UNIT_SCALE);
+    let mut drawn_e = three::Euler::default();
+    drawn_e.set_from_quaternion(
+        &a.drawn_q,
+        Some(if a.flying { EulerOrder::XYZ } else { EulerOrder::YXZ }),
+    );
+    let drawn_yaw = drawn_e.y;
+    let cam_seat_frame = || {
+        let mut frame = Matrix4::default();
+        let base_q = if a.flying {
+            a.drawn_q
+        } else {
+            let mut q = Quaternion::default();
+            q.set_from_axis_angle(&UP, drawn_yaw);
+            q
+        };
+        frame.compose(&a.position, &base_q, &UNIT_SCALE);
+        if a.seat != 0 {
+            let q2 = look_basis(&aim_vector(angle(a.aim_yaw - drawn_yaw), a.pitch), &a.up);
+            let mut m = Matrix4::default();
+            m.compose(&a.pivot, &q2, &UNIT_SCALE);
+            frame.multiply(&m);
+        }
+        frame
+    };
+    if a.first_person {
+        let mut e = a.eye;
+        if a.seat == 0 || !a.has_turret {
+            e.apply_matrix4(&drawn_m);
+        } else {
+            e.apply_matrix4(&cam_seat_frame());
+        }
+        return e;
+    }
+    let mut tilt_q = Quaternion::default();
+    tilt_q.set_from_axis_angle(&RIGHT, -a.tilt);
+    let mut rest = if a.flying && a.seat == 0 {
+        let mut flight_m = Matrix4::default();
+        flight_m.compose(&a.position, &a.flight_q, &UNIT_SCALE);
+        let mut up = UP;
+        up.apply_quaternion(&a.flight_q);
+        let mut back = Vector3::new(0.0, 0.0, -1.0);
+        back.apply_quaternion(&a.flight_q);
+        let mut cam_q = look_basis(&back, &up);
+        cam_q.multiply(&tilt_q);
+        let mut pivot = a.center;
+        pivot.apply_matrix4(&flight_m);
+        let mut off = a.offset;
+        off.apply_quaternion(&cam_q).add(&pivot);
+        off
+    } else {
+        let track_frame = if a.seat == 0 { drawn_m } else { cam_seat_frame() };
+        let e = &track_frame.elements;
+        let up = Vector3::new(e[4], e[5], e[6]);
+        let mut back = a.dir;
+        back.negate();
+        let mut cam_q = look_basis(&back, &up);
+        cam_q.multiply(&tilt_q);
+        let mut pivot = a.center;
+        pivot.apply_matrix4(&track_frame);
+        let mut off = a.offset;
+        off.apply_quaternion(&cam_q).add(&pivot);
+        off
+    };
+    let mut clamp_ref = a.eye;
+    if a.seat == 0 {
+        clamp_ref.apply_matrix4(&drawn_m);
+    } else {
+        clamp_ref.apply_matrix4(&cam_seat_frame());
+    }
+    let mut delta = clamp_ref;
+    delta.sub(&rest);
+    let d = delta.dot(&a.dir);
+    if d > 0.0 {
+        rest.add_scaled_vector(&a.dir, d);
+    }
+    rest
+}
+
+/// Whether a split-gun shot vector lies inside the seat's elevation limits
+/// measured in its turret parent's local frame (used by both simulation and client).
+pub fn split_gun_elevation_in_limits(parent_q: &Quaternion, shot: &Vector3, limits: [f64; 2]) -> bool {
+    let mut q = *parent_q;
+    q.invert();
+    let mut local_shot = *shot;
+    local_shot.apply_quaternion(&q);
+    let elevation = math::atan2(local_shot.y, hypot(local_shot.x, local_shot.z));
+    (limits[0]..=limits[1]).contains(&elevation)
 }

@@ -292,102 +292,40 @@ fn seat_forward(flying: bool, seat: usize, frame: [f64; 4], [yaw, pitch]: [f64; 
     }
 }
 
-/// Seat aim origin matching Hull::aim_origin: the camera's eye in first person,
-/// else the chase camera's rest position brought forward to the eye's plane.
+/// Seat aim origin delegating directly to the simulation's shared `seat_aim_origin`.
 #[allow(clippy::too_many_arguments)]
 fn seat_aim_origin(
     view: &super::seat_view::View, seat: usize, flying: bool, first_person: bool,
     position: Vector3, _heading: f64, hull_q: Quaternion, flight: Option<Quaternion>,
-    [yaw, pitch]: [f64; 2], dir: Vector3,
+    [aim_yaw, pitch]: [f64; 2], dir: Vector3,
 ) -> Vector3 {
     use bfe_presentation::layout::camera_frame as cf;
     let mut camera = [0.; cf::STRIDE];
     view.seat(&mut camera);
     let vector = |at: usize| Vector3::new(camera[at], camera[at + 1], camera[at + 2]);
-    let eye_local = vector(cf::SEAT_EYE);
-    let center_local = vector(cf::SEAT_CENTER);
-    let offset_local = vector(cf::SEAT_OFFSET);
-    let tilt = camera[cf::SEAT_TILT];
-    let unit = Vector3::new(1., 1., 1.);
-    let mut drawn_m = Matrix4::default();
-    drawn_m.compose(&position, &hull_q, &unit);
-    let drawn_yaw = camera_angles(&hull_q, flying).y;
-    let seat_frame = || {
-        let mut frame = Matrix4::default();
-        let base_q = if flying {
-            hull_q
-        } else {
-            let mut q = Quaternion::default();
-            q.set_from_axis_angle(&Vector3::new(0., 1., 0.), drawn_yaw);
-            q
-        };
-        frame.compose(&position, &base_q, &unit);
-        if seat != 0 {
-            let local = v3(seat_forward(false, seat, [0.; 4], [yaw - drawn_yaw, pitch]));
-            let q2 = bfe_presentation::cameras::math::look_basis(local, vector(cf::SEAT_UP));
-            let mut m = Matrix4::default();
-            m.compose(&vector(cf::SEAT_PIVOT), &q2, &unit);
-            frame.multiply(&m);
-        }
-        frame
-    };
-    if first_person {
-        let mut e = eye_local;
-        if seat == 0 || !view.turret {
-            e.apply_matrix4(&drawn_m);
-        } else {
-            e.apply_matrix4(&seat_frame());
-        }
-        return e;
-    }
-    let mut tilt_q = Quaternion::default();
-    tilt_q.set_from_axis_angle(&Vector3::new(1., 0., 0.), -tilt);
-    let mut rest = if flying && seat == 0 {
-        let q = flight.unwrap_or(hull_q);
-        let mut flight_m = Matrix4::default();
-        flight_m.compose(&position, &q, &unit);
-        let mut up = Vector3::new(0., 1., 0.);
-        up.apply_quaternion(&q);
-        let mut back = Vector3::new(0., 0., -1.);
-        back.apply_quaternion(&q);
-        let mut cam_q = bfe_presentation::cameras::math::look_basis(back, up);
-        cam_q.multiply(&tilt_q);
-        let mut pivot = center_local;
-        pivot.apply_matrix4(&flight_m);
-        let mut off = offset_local;
-        off.apply_quaternion(&cam_q).add(&pivot);
-        off
-    } else {
-        let track_frame = if seat == 0 { drawn_m } else { seat_frame() };
-        let e = &track_frame.elements;
-        let up = Vector3::new(e[4], e[5], e[6]);
-        let mut back = dir;
-        back.negate();
-        let mut cam_q = bfe_presentation::cameras::math::look_basis(back, up);
-        cam_q.multiply(&tilt_q);
-        let mut pivot = center_local;
-        pivot.apply_matrix4(&track_frame);
-        let mut off = offset_local;
-        off.apply_quaternion(&cam_q).add(&pivot);
-        off
-    };
-    let mut clamp_ref = eye_local;
-    if seat == 0 {
-        clamp_ref.apply_matrix4(&drawn_m);
-    } else {
-        clamp_ref.apply_matrix4(&seat_frame());
-    }
-    let mut delta = clamp_ref;
-    delta.sub(&rest);
-    let d = delta.dot(&dir);
-    if d > 0. {
-        rest.add_scaled_vector(&dir, d);
-    }
-    rest
+    bfe_sim::vehicles::pose::seat_aim_origin(&bfe_sim::vehicles::pose::SeatAimOrigin {
+        seat,
+        flying,
+        first_person,
+        has_turret: view.turret,
+        position,
+        drawn_q: hull_q,
+        flight_q: flight.unwrap_or(hull_q),
+        aim_yaw,
+        pitch,
+        dir,
+        eye: vector(cf::SEAT_EYE),
+        center: vector(cf::SEAT_CENTER),
+        offset: vector(cf::SEAT_OFFSET),
+        tilt: camera[cf::SEAT_TILT],
+        pivot: vector(cf::SEAT_PIVOT),
+        up: vector(cf::SEAT_UP),
+    })
 }
 
 /// A settled gun points exactly at the sight hit. A moving gun follows
-/// its barrel, and a split gun can converge inside its seat's pitch arc.
+/// its barrel, and a split gun can converge inside its seat's pitch arc
+/// measured in the turret parent's local frame (matching `Hull::split_gun_converges`).
 fn aimed_round(
     origin: Vector3, sight: Vector3, target: Vector3, pose: bfe_presentation::vehicles::PosedAimer,
     fire_outside: bool, barrel: Vector3,
@@ -396,10 +334,12 @@ fn aimed_round(
     let facing = v3(pose.facing);
     let mut shot = target;
     shot.sub(&origin);
-    let split = pose.posed && pose.split_pitch.is_some_and(|[low, high]| {
+    let split = pose.posed && pose.split_pitch.is_some_and(|limits| {
+        let [qx, qy, qz, qw] = pose.split_parent_q;
+        let parent_q = Quaternion::new(qx, qy, qz, qw);
         sight.dot(&facing) > (std::f64::consts::PI / 180.).cos()
             && shot.dot(&facing) > 0.
-            && (low..=high).contains(&shot.y.atan2(shot.x.hypot(shot.z)))
+            && bfe_sim::vehicles::pose::split_gun_elevation_in_limits(&parent_q, &shot, limits)
     });
     if pose.on_target || split {
         if shot.length_sq() <= 1e-8 { return None; }
@@ -1633,7 +1573,8 @@ mod heading_tests {
         let forward = v3([0., 0., 1.]);
         let target = v3([0., 2., 10.]);
         let pose = PosedAimer {
-            facing: arr(&forward), posed: true, on_target: true, in_limits: true, split_pitch: None,
+            facing: arr(&forward), posed: true, on_target: true, in_limits: true,
+            split_pitch: None, split_parent_q: [0., 0., 0., 1.],
         };
         let shoot = |pose, outside| aimed_round(origin, forward, target, pose, outside, forward);
         let direction = v3(shoot(pose, false).unwrap());
@@ -1645,6 +1586,37 @@ mod heading_tests {
         let blocked = PosedAimer { in_limits: false, ..turning };
         assert_eq!(shoot(blocked, false), None);
         assert_eq!(shoot(blocked, true), Some(arr(&forward)));
+    }
+
+    #[test]
+    fn split_gun_aimed_round_tests_elevation_in_tilted_parent_frame() {
+        use bfe_presentation::vehicles::PosedAimer;
+        // Hull pitched nose-up by 25 degrees (around -X so +Z pitches up).
+        let slope = 25.0_f64.to_radians();
+        let mut parent_q = Quaternion::default();
+        parent_q.set_from_axis_angle(&Vector3::new(1., 0., 0.), -slope);
+        // Sight aims 30 deg above horizontal (only +5 deg above the tilted hull, well inside [-10, +15] deg).
+        let world_el = 30.0_f64.to_radians();
+        let forward = Vector3::new(0., world_el.sin(), world_el.cos());
+        let origin = Vector3::new(0., 0., 0.);
+        // Target is 25 m along sight, slightly offset so barrel's local elevation is ~+8 deg (inside [-10, +15] deg)
+        // while world elevation is ~+33 deg (far outside [-10, +15] deg!).
+        let target = Vector3::new(0., 25. * (33.0_f64.to_radians()).sin(), 25. * (33.0_f64.to_radians()).cos());
+        let pose = PosedAimer {
+            facing: arr(&forward),
+            posed: true,
+            on_target: false,
+            in_limits: true,
+            split_pitch: Some([-10.0_f64.to_radians(), 15.0_f64.to_radians()]),
+            split_parent_q: [parent_q.x, parent_q.y, parent_q.z, parent_q.w],
+        };
+        let shot = v3(aimed_round(origin, forward, target, pose, false, forward).unwrap());
+        let mut ideal = target;
+        ideal.sub(&origin).normalize();
+        assert!(
+            shot.dot(&ideal) > 1.0 - 1e-10,
+            "tilted split gun must converge using turret-local elevation (+8 deg), not world (+33 deg)"
+        );
     }
 
     #[test]
@@ -1769,6 +1741,68 @@ mod heading_tests {
         assert_eq!(class_json["seats"][2]["settings"]["ThirdPersonFOV"], json!("55"));
         assert_eq!(class_json["seats"][2]["settings"]["FirstPersonFOV"], json!("52"));
         assert_eq!(class_json["seats"][2]["settings"]["ForceMode"], json!("1"));
+    }
+
+    #[test]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+    fn swbf2_walker_cameras_match_sim_seat_records() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+        let missions = [
+            ("geo1", "cw"), ("hot1", "gcw"), ("kas2", "cw"), ("myg1", "cw"),
+            ("fel1", "cw"), ("nab2", "cw"), ("end1", "gcw"), ("uta1", "cw"),
+            ("pol1", "cw"), ("cor1", "cw"), ("yav1", "gcw"),
+        ];
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut checked = std::collections::BTreeSet::new();
+        let mut walkers = std::collections::BTreeSet::new();
+        let mut mismatches = Vec::new();
+        let cam_keys = ["EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue"];
+        for (map, era) in missions {
+            let query = format!("?map={map}&era={era}&mode=con&seed=1");
+            let content = match crate::scene::Scene::online_content_swbf2(&root, map, &query, textures, None) {
+                Ok(c) => c,
+                Err(e) => {
+                    assert!(!matches!(map, "geo1" | "hot1"), "failed to load {map}: {e}");
+                    continue;
+                }
+            };
+            let defs = content.defs().expect("defs");
+            for class in &defs.vehicles {
+                let name = defs.names.text(class.name).to_string();
+                if !checked.insert(name.clone()) {
+                    continue;
+                }
+                let base_json = authored_json(&class.record);
+                let mut overlaid = base_json.clone();
+                let is_walker = base_json["base"].as_str() == Some("walker");
+                if is_walker {
+                    walkers.insert(name.clone());
+                }
+                if let Some(pairs) = swbf2_unit_pairs(&content, &name) {
+                    overlay_swbf2_walker_cameras(&pairs, &mut overlaid);
+                }
+                let base_seats = base_json["seats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let over_seats = overlaid["seats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                assert_eq!(base_seats.len(), over_seats.len(), "{name}: seat count differs");
+                for (si, (b, o)) in base_seats.iter().zip(over_seats.iter()).enumerate() {
+                    let bs = b.get("settings").and_then(Value::as_object);
+                    let os = o.get("settings").and_then(Value::as_object);
+                    for key in cam_keys {
+                        let bv = bs.and_then(|m| m.get(key));
+                        let ov = os.and_then(|m| m.get(key));
+                        if bv != ov {
+                            mismatches.push(format!("{name} s{si} {key}: sim={bv:?} client_overlay={ov:?}"));
+                        }
+                    }
+                }
+                if is_walker {
+                    println!("2005 walker camera parity OK: {name} ({} seats)", base_seats.len());
+                }
+            }
+        }
+        println!("Checked {} 2005 vehicles ({} walkers), {} mismatches", checked.len(), walkers.len(), mismatches.len());
+        assert!(!walkers.is_empty(), "expected at least one 2005 walker (checked {} vehicles)", checked.len());
+        assert!(mismatches.is_empty(), "2005 walker camera mismatches:\n{}", mismatches.join("\n"));
     }
 }
 

@@ -34,14 +34,18 @@ over bright ground.
   throws seven wisps round it, then slows, swells, rises and thins over
   0.9 s. It shows in the shooter's own eye view too.
 - **The bolt** is 6 m long, a white-hot core in a sheath of the round's colour,
-  drawn flying in lockstep with the round's own 2000 m/s flight from the
-  fire-time muzzle to where the round ends. Its tail runs in to the impact
-  over 0.05 s.
+  drawn flying at the round's own 2000 m/s from the fire-time muzzle to where
+  the round ends. This is an intentional change from the earlier 650 m/s
+  Enhanced bolt so the bolt and impact arrive with the hitscan hit rather than
+  lagging behind the hit marker. Its tail runs in to the impact over 0.05 s,
+  and the tracer and smoke along the path remain visible after landing so every
+  shot is still easy to read.
 - **The tracer** is a thin line along the path, lit for 0.6 s after the bolt
   lands. It cools from the gun outward at 140 m/s after 0.03 s, so nothing is
   left by a gun that kicks and moves on.
 - **The smoke** is a wisp along the path where the shot was made. It swells to
-  about 0.45 m across, rises 0.12 m/s and tears apart over 2.2 s.
+  about 0.45 m across, rises 0.12 m/s and tears apart over 2.2 s, keeping the
+  full shot path visible well past 0.2 s at any distance.
 - **The impact** plays when the drawn bolt arrives. The world's own impact
   effect and sound are held for it (`Ordnance.deferSniperImpact`). It adds a
   white flash and a coloured glow, a dozen sparks thrown back against the

@@ -446,6 +446,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
             up: rig_seat.up,
             yaw_factor: num(key("YawTurnFactor"), 1.0),
             pitch_factor: num(key("PitchTurnFactor"), 1.0),
+            ring_corr: 0.0,
             turret: rig_seat.turret,
             weapons,
             aiming: false,

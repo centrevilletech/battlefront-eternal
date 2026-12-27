@@ -286,6 +286,11 @@ struct Aimer {
     in_limits: bool,
 }
 
+/// Maximum rate (rad/s) at which a yaw-only turret ring shifts its parallax
+/// correction on a rolled hull, preventing sudden single-tick jumps when the
+/// reticle crosses a nearby obstacle.
+pub const RING_CORR_RATE: f64 = 1.5;
+
 /// The result of posing one barrel's aimer for a local shot.
 #[derive(Clone, Copy, Debug)]
 pub struct PosedAimer {
@@ -294,6 +299,7 @@ pub struct PosedAimer {
     pub posed: bool,
     pub in_limits: bool,
     pub split_pitch: Option<[f64; 2]>,
+    pub split_parent_q: [f64; 4],
 }
 /// A seat's turret and its weapons' aimers.
 struct Seat {
@@ -304,6 +310,8 @@ struct Seat {
     up: Vector3,
     yaw_factor: f64,
     pitch_factor: f64,
+    /// Smoothed yaw-only ring parallax correction on a rolled hull (rad).
+    ring_corr: f64,
     /// Each weapon's aimers, as indexes into the rig's.
     weapons: Vec<std::ops::Range<usize>>,
 }
@@ -601,6 +609,7 @@ impl Vehicles {
                 up: Vector3::new(s.up[0], s.up[1], s.up[2]),
                 yaw_factor: s.yaw_factor,
                 pitch_factor: s.pitch_factor,
+                ring_corr: 0.0,
                 weapons,
             });
         }
@@ -709,15 +718,25 @@ impl Vehicles {
         let out = self.stream_out.get(at..at + ao::STRIDE)?;
         if out[ao::WRITTEN] == 0. { return None; }
         let limits = s.rider.map_or([0.; 2], |view| view.pitch_limits);
-        let split = seat > 0 && r.tree.node(bone).parent.is_some_and(|parent| {
+        let parent = r.tree.node(bone).parent;
+        let split = seat > 0 && parent.is_some_and(|parent| {
             follows_seat_pitch(s.turret, parent, [s.yaw_factor, s.pitch_factor], limits, a.owner, a.yaw_limits, a.pitch_limits)
         });
+        let split_parent_q = if split {
+            let mut q = Quaternion::default();
+            let (mut at, mut scale) = (Vector3::default(), Vector3::default());
+            r.tree.node(parent.unwrap()).matrix_world.decompose(&mut at, &mut q, &mut scale);
+            [q.x, q.y, q.z, q.w]
+        } else {
+            [0., 0., 0., 1.]
+        };
         Some(PosedAimer {
             facing: std::array::from_fn(|i| out[ao::FACING + i]),
             on_target: out[ao::ON_TARGET] != 0.,
             posed: out[ao::POSED] > 0.,
             in_limits: a.in_limits,
             split_pitch: split.then_some(limits),
+            split_parent_q,
         })
     }
 
@@ -1309,7 +1328,10 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
         let mut inv_root = root_q;
         inv_root.invert();
         let aim_dir = aim_vector(aim_yaw, pitch);
-        let mut world_dir = aim_dir;
+        let mut local_aim = aim_dir;
+        local_aim.apply_quaternion(&inv_root);
+        let mut local_yaw = math::atan2(local_aim.x, local_aim.z);
+        let local_pitch = math::atan2(local_aim.y, v8math::hypot(local_aim.x, local_aim.z));
         let has_split = s > 0 && {
             let sp = &r.seats[s];
             let seat_limits = sp.rider.map_or([0.; 2], |seat| seat.pitch_limits);
@@ -1324,21 +1346,24 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             })
         };
         if r.seats[s].pitch_factor == 0.0 && !has_split {
-            if let Some(t) = target {
+            let want_corr = target.and_then(|t| {
                 r.tree.update_world_matrix(turret, true, false);
                 let mut at = Vector3::default();
                 r.tree.get_world_position(turret, &mut at);
                 let mut to_target = t;
                 to_target.sub(&at);
                 if to_target.dot(&aim_dir) > 0.0 && to_target.length_sq() > 1e-6 {
-                    world_dir = to_target;
+                    to_target.apply_quaternion(&inv_root);
+                    Some(angle(math::atan2(to_target.x, to_target.z) - local_yaw))
+                } else {
+                    None
                 }
+            }).unwrap_or(0.0);
+            if dt > 0.0 {
+                r.seats[s].ring_corr = approach(r.seats[s].ring_corr, want_corr, RING_CORR_RATE * dt);
             }
+            local_yaw += r.seats[s].ring_corr;
         }
-        let mut local_dir = world_dir;
-        local_dir.apply_quaternion(&inv_root);
-        let local_yaw = math::atan2(local_dir.x, local_dir.z);
-        let local_pitch = math::atan2(local_dir.y, v8math::hypot(local_dir.x, local_dir.z));
         let sp = &r.seats[s];
         let q2 = look_basis(&aim_vector(sp.yaw_factor * local_yaw, sp.pitch_factor * local_pitch), &sp.up);
         let parent = r.tree.node(turret).parent.expect("a turret's parent");
