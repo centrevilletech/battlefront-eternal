@@ -695,30 +695,44 @@ enum LoadingTexture {
 /// from Mods without changing anything should not prompt the player again.
 #[derive(Default)]
 struct ModRefreshNotice {
-    affected: Vec<String>,
+    /// The outdated mods, then the ones battles leave out.
+    affected: [Vec<String>; 2],
     pending: Option<String>,
 }
 
 impl ModRefreshNotice {
-    fn update(&mut self, affected: Vec<String>) {
+    /// `outdated`: 2005 mods of another generation. `left_out`: mods of either game that are not ready.
+    fn update(&mut self, outdated: Vec<String>, left_out: Vec<String>) {
+        let affected = [outdated, left_out];
         if affected == self.affected {
             return;
         }
         self.affected = affected;
-        self.pending = self.affected.first().map(|first| {
-            // Mod names are supplied by the package. Keep the notice short enough for a small window.
-            let mut name = first.split_whitespace().collect::<Vec<_>>().join(" ");
-            if let Some((end, _)) = name.char_indices().nth(44) {
+        // Mod names are supplied by the package. Keep the notice short enough for a small window.
+        let short = |name: &String| {
+            let mut name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some((end, _)) = name.char_indices().nth(32) {
                 name.truncate(end);
                 name.push_str("...");
             }
-            let what = match self.affected.len() {
-                1 => name,
-                2 => format!("{name} and one other mod"),
-                n => format!("{name} and {} other mods", n - 1),
-            };
-            format!("Battlefront II will play in Classic mode until you prepare or turn off {what}. In MODS > INSTALLED, choose PREPARE AGAIN for each mod marked OUT OF DATE. Your settings are saved.")
+            name
+        };
+        let told = |mods: &[String]| match mods {
+            [] => None,
+            [one] => Some((short(one), "is", "it")),
+            [one, two] => Some((format!("{} and {}", short(one), short(two)), "are", "them")),
+            [one, two, more @ ..] => {
+                let others = if more.len() == 1 { "one other mod".to_string() } else { format!("{} other mods", more.len()) };
+                Some((format!("{}, {} and {others}", short(one), short(two)), "are", "them"))
+            }
+        };
+        let outdated = told(&self.affected[0]).map(|(what, be, them)| {
+            format!("Battlefront II plays in Classic mode until {what} {be} prepared again. Open MODS to prepare {them} or turn {them} off.")
         });
+        let left_out = told(&self.affected[1])
+            .map(|(what, be, them)| format!("{what} {be} not ready and left out of battles. Open MODS to prepare {them}."));
+        let lines: Vec<String> = outdated.into_iter().chain(left_out).collect();
+        self.pending = (!lines.is_empty()).then(|| lines.join(" "));
     }
 }
 
@@ -2604,7 +2618,7 @@ impl ShellHost {
             ];
             let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared);
             let mut mods = super::mods_manager::ModsManager::new(ctx, prepared);
-            mods.repair_damaged();
+            mods.prepare_what_needs_it();
             self.mods = Some(mods);
         } else if !open {
             if let Some(mods) = self.mods.take() {
@@ -2666,10 +2680,17 @@ impl ShellHost {
         let state = bfe_desktop::mods::read_mod_state(mods_dir).unwrap_or_default();
         let active = state.for_profile(profile);
         self.mod_status = (records.len(), !records.is_empty() && active.classic_only);
-        self.mod_refresh.update(records.iter()
-            .filter(|r| !active.classic_only && r.needs_swbf2_refresh() && active.enabled.contains(&r.id))
-            .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
-            .collect());
+        let prepared = |family| self.app.data.maps.iter().any(|m| m.family == family);
+        let prepared = [prepared(bfe_family::GameFamily::Swbf1), prepared(bfe_family::GameFamily::Swbf2)];
+        let named = |wanted: &dyn Fn(&bfe_desktop::mods::ModRecord) -> bool| -> Vec<String> {
+            records.iter()
+                .filter(|r| !active.classic_only && active.enabled.contains(&r.id) && wanted(r))
+                .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
+                .collect()
+        };
+        let outdated = named(&|r| r.needs_swbf2_refresh());
+        let left_out = named(&|r| prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
+        self.mod_refresh.update(outdated, left_out);
         self.app.mod_credits = records
             .iter()
             .map(|r| {
@@ -4061,17 +4082,21 @@ mod loading_overlay_tests {
 
     #[test]
     fn mod_refresh_notice_names_the_mod_once_and_clears_when_the_player_fixes_it() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let mut notice = ModRefreshNotice::default();
-        let mods = vec!["Example\nPatch".to_owned(), "Example Map".to_owned()];
-        notice.update(mods.clone());
-        let message = notice.pending.take().unwrap();
-        assert!(message.contains("Example Patch and one other mod"));
-        assert!(message.contains("Classic mode") && message.contains("PREPARE AGAIN"));
-        notice.update(mods);
-        assert!(notice.pending.is_none());
-        notice.update(vec!["雪".repeat(500)]);
+        notice.update(names(&["Example\nPatch", "Example Map"]), vec![]);
+        assert_eq!(notice.pending.take().unwrap(), "Battlefront II plays in Classic mode until Example Patch and Example Map are prepared again. \
+            Open MODS to prepare them or turn them off.");
+        notice.update(names(&["Example\nPatch", "Example Map"]), vec![]);
+        assert!(notice.pending.is_none(), "told once");
+        notice.update(vec![], names(&["Better Sides"]));
+        assert_eq!(notice.pending.take().unwrap(), "Better Sides is not ready and left out of battles. Open MODS to prepare it.");
+        notice.update(names(&["A"]), names(&["B", "C", "D", "E"]));
+        let both = notice.pending.take().unwrap();
+        assert!(both.contains("until A is prepared") && both.contains("B, C and 2 other mods are not ready"), "{both}");
+        notice.update(vec!["雪".repeat(500)], vec![]);
         assert!(notice.pending.as_ref().unwrap().chars().count() < 250);
-        notice.update(vec![]);
+        notice.update(vec![], vec![]);
         assert!(notice.pending.is_none());
     }
 

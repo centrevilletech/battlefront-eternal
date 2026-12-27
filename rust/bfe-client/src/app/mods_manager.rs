@@ -282,6 +282,8 @@ pub(super) struct Progress {
     pub outcome: Option<Result<String, String>>,
     pub cancelling: bool,
     pub installed_id: Option<String>,
+    /// Why this started by itself, shown while it runs.
+    pub why: String,
 }
 
 impl Progress {
@@ -305,6 +307,7 @@ impl Progress {
             outcome: None,
             cancelling: false,
             installed_id: None,
+            why: String::new(),
         }
     }
 
@@ -513,7 +516,7 @@ pub(super) struct ModsManager {
     pub(super) join: Option<JoinGate>,
     /// Every mod the server needs is in: the client joins with this.
     pub(super) join_ready: Option<bfe_shell::screens::MultiplayerLaunch>,
-    /// Mods with damaged prepared files, still to prepare again by themselves on this visit.
+    /// Mods to prepare again by themselves on this visit: outdated, or with damaged prepared files.
     repairs: Vec<String>,
 }
 
@@ -714,7 +717,7 @@ impl ModsManager {
 
     /// The player opened the screen: what only needs preparing again is prepared, one mod after the
     /// other, as if they had pressed PREPARE. Each mod is tried once a start.
-    pub(super) fn repair_damaged(&mut self) {
+    pub(super) fn prepare_what_needs_it(&mut self) {
         self.repairs = self.ctx.repairable();
     }
 
@@ -723,13 +726,32 @@ impl ModsManager {
         while !self.repairs.is_empty() {
             let id = self.repairs.remove(0);
             let Some(m) = self.installed.iter().find(|m| m.record.id == id && m.needs_prepare()) else { continue };
-            let (name, dir) = (m.record.name.clone(), m.dir.clone());
+            let (name, dir, game, outdated) = (m.record.name.clone(), m.dir.clone(), m.record.game, m.record.needs_swbf2_refresh());
             if TRIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir) {
-                eprintln!("mods: preparing {id} again, its prepared files are damaged");
+                eprintln!("mods: preparing {id} again, its prepared files are {}", if outdated { "from an earlier version" } else { "damaged or unfinished" });
+                let mut why = if outdated {
+                    "This mod was prepared by an earlier version and needs to be prepared again.".to_string()
+                } else {
+                    "This mod's prepared files are damaged or unfinished, so it is prepared again.".to_string()
+                };
+                if outdated && self.waits_for(&id) {
+                    why.push_str(" Your other Battlefront II mods wait for it.");
+                }
+                // Its row is the one highlighted afterwards: a player who cancels can turn it off there.
+                self.game = game;
+                self.row = self.shown_rows().iter().position(|m| m.record.id == id).unwrap_or(0);
                 self.start_prepare(id, name);
+                if let Some(Sheet::Progress(p)) = &mut self.sheet {
+                    p.why = why;
+                }
                 return;
             }
         }
+    }
+
+    /// Whether other mods that are on wait for the outdated 2005 mod `id`.
+    fn waits_for(&self, id: &str) -> bool {
+        self.installed.iter().any(|m| m.enabled && m.record.id != id && m.record.game == GameFamily::Swbf2)
     }
 
     /// Whether the preparation tools run for a mod now.
@@ -1492,13 +1514,26 @@ impl ModsManager {
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
                         }
+                        // The next mod that needs it follows by itself.
+                        if prepares.is_some() && !needs_prep && !self.repairs.is_empty() {
+                            self.sheet = None;
+                        }
                     }
                     Err(reason) => {
                         self.then = None;
                         if reason == CANCELLED_MSG || reason.starts_with("Cancelled") {
                             self.join = None;
                             self.sheet = None;
-                            self.status = Some(("Cancelled. Nothing was installed.".to_string(), false));
+                            self.reload();
+                            let kept = prepares.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
+                            self.status = Some((match kept {
+                                Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => format!(
+                                    "Cancelled. {} still needs preparing. To play your other Battlefront II mods without it, turn it off.",
+                                    m.record.name
+                                ),
+                                Some(m) => format!("Cancelled. {} stays as it was.", m.record.name),
+                                None => "Cancelled. Nothing was installed.".to_string(),
+                            }, false));
                         } else {
                             let (headline, problems) = split_failure(&reason);
                             // The whole list goes in the session log, which a bug report sends.
@@ -2058,6 +2093,10 @@ impl ModsManager {
         if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
             self.row = pos;
         }
+        // Without it, the mods left on may still wait for another outdated one.
+        if on {
+            self.prepare_what_needs_it();
+        }
     }
 
     /// Moves an enabled mod one place earlier (`-1`) or later (`1`) in the load order.
@@ -2130,6 +2169,9 @@ impl ModsManager {
             Err(e) => self.status = Some((e, true)),
         }
         self.reload();
+        if !self.classic_only {
+            self.prepare_what_needs_it();
+        }
     }
 
     pub(super) fn pick(&mut self, folder: bool) {
@@ -3484,7 +3526,7 @@ mod tests {
         };
         let preparing = |manager: &ModsManager| manager.job.as_ref().and_then(|job| job.prepares.clone());
         let mut manager = ModsManager::new(ctx.clone(), [true, true]);
-        manager.repair_damaged();
+        manager.prepare_what_needs_it();
         assert!(manager.repairs.is_empty(), "nothing is damaged");
         manager.repairs = ids();
         manager.sheet = Some(Sheet::Message { eyebrow: String::new(), title: String::new(), text: String::new(), error: false });
@@ -3515,6 +3557,43 @@ mod tests {
         again.sheet_choose(0);
         assert!(again.repairs.is_empty());
         drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outdated_mod_says_why_it_is_prepared_and_can_be_cancelled_and_turned_off() {
+        let dir = temp_profile("outdated");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("good-sides", "Good Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
+        let mut old = record("old-patch", "Old Patch", GameFamily::Swbf2, &["side/all.lvl"]);
+        old.installed_at = Some("2026-12-20".into());
+        old.prepared_generation = Some(ctx.current_generation(GameFamily::Swbf2) - 1);
+        install_record(&ctx, &old);
+        for id in ["good-sides", "old-patch"] {
+            ctx.set_enabled(id, true).unwrap();
+        }
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        manager.set_game(GameFamily::Swbf1);
+        manager.repairs = vec!["old-patch".into(), "good-sides".into()];
+        manager.poll();
+        let why = |manager: &ModsManager| match &manager.sheet {
+            Some(Sheet::Progress(p)) => p.why.clone(),
+            _ => panic!("no preparation"),
+        };
+        assert_eq!(why(&manager), "This mod was prepared by an earlier version and needs to be prepared again. \
+            Your other Battlefront II mods wait for it.");
+        // CANCEL, then the worker's answer.
+        manager.sheet_choose(0);
+        let (_tx, rx) = mpsc::channel();
+        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares: Some("old-patch".into()) });
+        manager.job_event(JobEvent::Installed(Err(CANCELLED_MSG.into())));
+        manager.poll();
+        assert!(manager.sheet.is_none() && manager.job.is_none(), "nothing starts again by itself");
+        assert!(manager.status.as_ref().is_some_and(|(text, _)| text.contains("Old Patch still needs preparing") && text.contains("turn it off")));
+        assert_eq!(manager.shown_rows()[manager.row].record.id, "old-patch");
+        manager.toggle_row(manager.row);
+        let on: Vec<&str> = manager.installed.iter().filter(|m| m.enabled).map(|m| m.record.id.as_str()).collect();
+        assert_eq!(on, ["good-sides"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

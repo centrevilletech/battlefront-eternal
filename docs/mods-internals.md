@@ -373,9 +373,10 @@ mission's navigation graph and changes to bot behavior.
 A Battlefront II mod can keep a map description while borrowing the game's
 vertex and index files. These files must come from the same preparation
 generation. If an enabled mod was prepared for another generation, the client
-names it at the main menu and plays Battlefront II in Classic mode. In
-**Mods > Installed**, choose **Prepare Again** for each mod marked **Out of
-Date**, or turn those mods off. Once all enabled mods are compatible, the
+names it at the main menu and plays Battlefront II in Classic mode. Opening
+**Mods** prepares each such mod that is on, the smallest first and once a
+start. A player who cancels can turn it off there instead, or choose
+**Prepare Again** later. Once all enabled mods are compatible, the
 saved load order and options take effect again. This leaves the Classic only
 switch and Battlefront (2004) alone. A dedicated server with Battlefront II
 in its rotation asks the operator to run `bfeserver mods prepare <id>`
