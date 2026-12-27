@@ -147,17 +147,18 @@ fn spent() -> bool {
     DEADLINE.with(|d| d.get()).is_some_and(|at| clock::now() >= at)
 }
 
-/// A place inside one of the earlier build's steps where the window may draw:
-/// it yields only once the frame's time is used up and the ledger finds the
-/// time left pays for the frame (`ledger::may_split`), never outside a window
-/// frame.
+/// Maximum uninterrupted work between pictures, at the next safe checkpoint.
+/// A slow machine can run out of loading movie before the first upload.
+/// Keep its window pumping events even when no movie time remains to spend.
+pub(crate) const MAX_DISPLAY_SLICE: f64 = 0.250;
+
+/// Yield when the window has used its budget and either the timeline can
+/// afford a picture or we have reached the responsiveness limit. Synchronous
+/// tools have no window deadline.
 #[track_caller]
 pub(crate) fn checkpoint() -> Tick {
     note(false);
-    let split = spent() && ledger::may_split();
-    if split {
-        ledger::split();
-    }
+    let split = spent() && (LEDGER.with(|l| l.get().frame_work >= MAX_DISPLAY_SLICE) || ledger::split_if_spare());
     // suspend() called here directly, so it records the caller's place.
     Tick { frame: if split { Some(suspend()) } else { None } }
 }
@@ -361,13 +362,17 @@ pub(crate) mod ledger {
             super::spare_frame(spare, window.cost, ledger.frame_work, work_left)
         })
     }
-    /// A checkpoint ends the frame.
-    pub(crate) fn split() {
+    /// Only extra pictures paid for by the loading movie count as spare.
+    pub(crate) fn split_if_spare() -> bool {
+        if !may_split() {
+            return false;
+        }
         LEDGER.with(|cell| {
             let mut ledger = cell.get();
             ledger.spared = ledger.spared.saturating_add(1);
             cell.set(ledger);
         });
+        true
     }
     /// Frames ended by the window, by the earlier build, and out of the time
     /// to spare, for the log.
@@ -472,7 +477,7 @@ pub(crate) fn idle() -> Frame {
 
 /// Waits for a background loading thread, yielding to the window between
 /// frames while inside a paced loading frame and joining directly in
-/// synchronous callers (`finish`) or once past the fixed length.
+/// synchronous callers (`finish`).
 pub(crate) async fn wait_thread<T>(
     handle: std::thread::JoinHandle<Result<T, String>>,
 ) -> Result<T, String> {

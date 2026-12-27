@@ -47,6 +47,9 @@ pub struct Views {
     thrown: Vec<bool>,
     // Each registry weapon id's definition, as a shot names its weapon.
     by_id: Vec<Option<usize>>,
+    // Last predicted own throw `(epoch, id, generation, weapon, throw_time)` so
+    // first-person wind-up starts on press without repeating across frames.
+    predicted_throw: Option<(f64, f64, f64, usize, f64)>,
     pub active: Option<usize>,
     pub enabled: bool,
     pub frames: u64,
@@ -170,7 +173,19 @@ impl Prepared {
                 *slot = Some(id);
             }
         }
-        Ok(Views { views, weapons, banks, thrown, by_id, active: None, enabled: false, frames: 0, look: [1., 0., 0., 1.], cockpits })
+        Ok(Views {
+            views,
+            weapons,
+            banks,
+            thrown,
+            by_id,
+            predicted_throw: None,
+            active: None,
+            enabled: false,
+            frames: 0,
+            look: [1., 0., 0., 1.],
+            cockpits,
+        })
     }
 }
 impl Views {
@@ -247,30 +262,50 @@ impl Views {
             row[w::RELOADING] = (weapon.reload_left > 0.) as u8 as f64;
             row[w::HAND_EMPTY] = weapon.hand_empty() as u8 as f64;
             if self.thrown[index] && weapon.busy() {
-                throwing.get_or_insert(index);
+                throwing.get_or_insert((index, weapon.throw_time));
             }
             if shown.is_none() && primary as f64 == selected[0] {
                 shown = Some(index);
             }
             primary += 1;
         }
-        if let Some(index) = throwing.or(shown) {
+        if let Some(index) = throwing.map(|(i, _)| i).or(shown) {
             units.input[f::FIRST_PERSON_SHOWN] = index as f64;
         }
-        // PredictedShots.fire: `combat.view?.play('shoot', weapon)` on the
-        // tick the player's weapon fires in the client's replay. The world's
-        // record of the same shot is then not played again.
+        if let Some(index) = note_predicted_throw(
+            &mut self.predicted_throw,
+            prediction.ahead(),
+            (receiver.epoch, receiver.own.id, receiver.own.generation),
+            throwing,
+        ) {
+            let at = units.input[f::COMMANDS] as usize * c::STRIDE;
+            if at + c::STRIDE <= units.commands.len() {
+                let row = &mut units.commands[at..at + c::STRIDE];
+                row.fill(0.);
+                row[c::KIND] = kind::FIRST_PERSON_PLAY as f64;
+                row[c::WEAPON] = index as f64;
+                row[c::ACTION] = 2.;
+                units.input[f::COMMANDS] += 1.;
+            }
+        }
+        // PredictedShots.fire: `combat.view?.play('shoot', weapon)` (or `'throw'`
+        // for a grenade-bank weapon) on the tick the player's weapon fires in
+        // the client's replay. The world's record of the same shot is then not
+        // played again.
         let ahead = |weapon: usize| guns.ahead.get(weapon) == Some(&true);
         for shot in &prediction.shots {
+            if shot.vehicle.is_some() { continue; }
             let at = units.input[f::COMMANDS] as usize * c::STRIDE;
             if !ahead(guns.ids.get(shot.weapon).copied().unwrap_or(0)) || at + c::STRIDE > units.commands.len() {
                 continue;
             }
+            let grenade = self.banks.get(shot.weapon).is_some_and(|bank| bank == "grenade");
             let row = &mut units.commands[at..at + c::STRIDE];
             row.fill(0.);
             row[c::KIND] = kind::FIRST_PERSON_PLAY as f64;
-            row[c::WEAPON] = units.input[f::FIRST_PERSON_SHOWN];
-            row[c::SHOOTING] = 1.;
+            row[c::WEAPON] = if grenade { shot.weapon as f64 } else { units.input[f::FIRST_PERSON_SHOWN] };
+            row[c::ACTION] = if grenade { 1. } else { 0. };
+            row[c::SHOOTING] = (!grenade) as u8 as f64;
             units.input[f::COMMANDS] += 1.;
         }
         for field in receiver.publications.iter() {
@@ -306,8 +341,11 @@ impl Views {
             // own throw starts its windup in the first-person arms, with the
             // busy weapon of the record's bank in hand
             // (`weapons.find(w => w.bank === event.bank && w.busy)`). The
-            // view ignores it while it is not the one shown.
+            // view ignores it while it is not the one shown. When the client
+            // already predicted the throw start/release from its own arsenal,
+            // skip the delayed server copy so the clip never plays twice.
             let (weapon, action) = match (event.kind, self.grenade_bank(event.weapon_id)) {
+                ("shot", Some(_)) if prediction.shots_ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
                 // presentProjectileShot: the arms play the shot of the weapon
                 // that fired it, a throw for the grenade bank (a grenade or
                 // a dispenser letting go), not the gun in the other hand.
@@ -315,6 +353,13 @@ impl Views {
                 ("shot", _) if prediction.shots_ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
                 ("shot", _) => (units.input[f::FIRST_PERSON_SHOWN], 0.),
                 ("weaponAction", _) if event.prepare => {
+                    if prediction.ahead()
+                        && self.thrown.iter().enumerate().any(|(i, &is_thrown)| {
+                            is_thrown && self.banks.get(i).map(String::as_str) == event.bank
+                        })
+                    {
+                        continue;
+                    }
                     let held = prediction
                         .weapons()
                         .filter(|weapon| weapon.busy())
@@ -373,5 +418,53 @@ impl Views {
             (records, bones) = model.append_look(bridge, &matrix, records, bones, Some(self.look));
         }
         (records, bones)
+    }
+}
+
+fn note_predicted_throw(
+    state: &mut Option<(f64, f64, f64, usize, f64)>,
+    active: bool,
+    life: (f64, f64, f64),
+    throwing: Option<(usize, f64)>,
+) -> Option<usize> {
+    if !active {
+        *state = None;
+        return None;
+    }
+    let Some((index, throw_time)) = throwing else {
+        *state = None;
+        return None;
+    };
+    let started = match *state {
+        Some((epoch, id, generation, prev_idx, prev_time))
+            if epoch == life.0 && id == life.1 && generation == life.2 && prev_idx == index =>
+        {
+            prev_time - throw_time > 0.05
+        }
+        _ => true,
+    };
+    *state = Some((life.0, life.1, life.2, index, throw_time));
+    started.then_some(index)
+}
+
+#[cfg(test)]
+mod throw_tests {
+    use super::*;
+
+    #[test]
+    fn predicted_throw_starts_once_tolerates_small_rollback_and_rearms_for_next_throw() {
+        let mut state = None;
+        let life = (1., 7., 2.);
+        assert_eq!(note_predicted_throw(&mut state, false, life, Some((3, 0.))), None);
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.))), Some(3));
+        // Advancing throw_time or a 1-tick rollback must not re-trigger wind-up.
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.05))), None);
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.03))), None);
+        // Back-to-back throw resetting throw_time back to 0 starts again.
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.25))), None);
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.))), Some(3));
+        // Finishing a throw clears state so the next throw fires cleanly.
+        assert_eq!(note_predicted_throw(&mut state, true, life, None), None);
+        assert_eq!(note_predicted_throw(&mut state, true, life, Some((3, 0.))), Some(3));
     }
 }

@@ -38,8 +38,8 @@ pub(super) struct BattleLists {
     pause_rows: Rc<VecModel<BattlePauseActionModel>>,
     pause_players: Rc<VecModel<ListEntry>>,
     stats2: super::slint_battle_stats::Stats2Lists,
-    // A player row's cells are a model of their own, so the rows are rebuilt only when the names change.
-    player_names: RefCell<Vec<String>>,
+    // Preserve the list's hover and scroll state while names and badges are unchanged.
+    player_names: RefCell<Vec<(String, String)>>,
 }
 
 impl BattleLists {
@@ -99,6 +99,7 @@ pub(super) enum BattleUiAction {
     PauseOptionHovered(usize),
     PauseOptionActivated(usize),
     PausePlayerSelected(usize),
+    PauseFriendToggled(usize, String),
     PauseBackHovered,
     PauseBackActivated,
     PauseConfirmHovered(usize),
@@ -180,6 +181,12 @@ pub(super) fn register_battle_callbacks(
     let q = Rc::clone(actions);
     bm.on_pause_player_selected(move |idx| {
         push(&q, BattleUiAction::PausePlayerSelected(idx.max(0) as usize));
+    });
+    let q = Rc::clone(actions);
+    bm.on_pause_friend_toggled(move |slot, name| {
+        if let Ok(slot) = usize::try_from(slot) {
+            push(&q, BattleUiAction::PauseFriendToggled(slot, name.into()));
+        }
     });
     let q = Rc::clone(actions);
     bm.on_pause_back_hovered(move || push(&q, BattleUiAction::PauseBackHovered));
@@ -978,18 +985,31 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
         Some(PauseScreenState::PlayerList { selected, .. }) => {
             bm.set_pause_subscreen("playerlist".into());
             bm.set_pause_selected_player(*selected as i32);
-            let names: Vec<String> = battle
-                .pause_menu
+            let menu = &battle.pause_menu;
+            let target = menu.friend_target();
+            bm.set_pause_friend_slot(target.map_or(-1, |p| p.slot as i32));
+            bm.set_pause_friend_name(target.map_or("", |p| p.name.as_str()).into());
+            bm.set_pause_is_friend(target.is_some_and(|p| menu.is_friend(p.slot, &p.name)));
+            let names: Vec<_> = menu
                 .players
                 .iter()
-                .map(|p| p.name.clone())
+                .map(|p| {
+                    let badge = if p.local {
+                        caption("YOU")
+                    } else if menu.is_friend(p.slot, &p.name) {
+                        caption("FRIEND")
+                    } else {
+                        ""
+                    };
+                    (p.name.clone(), badge.to_owned())
+                })
                 .collect();
             if *lists.player_names.borrow() != names {
                 let players: Vec<ListEntry> = names
                     .iter()
-                    .map(|name| ListEntry {
+                    .map(|(name, badge)| ListEntry {
                         label_color: Default::default(),
-                        badge: SharedString::default(),
+                        badge: badge.as_str().into(),
                         cells: ModelRc::new(VecModel::from(vec![SharedString::from(name.as_str())])),
                         disabled: false,
                     })
@@ -1253,6 +1273,7 @@ pub(super) fn drain_battle_actions(
                 }
             }
             BattleUiAction::PausePlayerSelected(idx) => {
+                if idx >= battle.pause_menu.players.len() { continue; }
                 if let Some(PauseScreenState::PlayerList { selected, .. }) =
                     battle.pause_menu.stack.last_mut()
                 {
@@ -1261,6 +1282,9 @@ pub(super) fn drain_battle_actions(
                         battle.pause_menu.sounds.push("shell_select_change");
                     }
                 }
+            }
+            BattleUiAction::PauseFriendToggled(slot, name) => {
+                battle.pause_menu.toggle_friend(slot, &name);
             }
             BattleUiAction::PauseBackHovered => {
                 if !battle.pause_menu.back_focused {
@@ -1514,7 +1538,6 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     let pad_bottom = h * 0.06 + (h * 0.046).clamp(34., 46.);
     let avail_h = (h - pad_top - pad_bottom).max(0.);
     let head_gap = h * 0.05;
-    let body_y = pad_top + heading_h + h * 0.026;
     let confirm = matches!(battle.pause_menu.top(), Some(PauseScreenState::Confirm { .. }));
 
     if matches!(
@@ -1559,20 +1582,9 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
             let r = [(w - bw) * 0.5, y, (w + bw) * 0.5, y + bh];
             hits.push(hotspot(r, PauseHitTarget::OptionRow(i)));
         }
-    } else if let Some(PauseScreenState::PlayerList { first, .. }) = battle.pause_menu.top() {
-        let first = *first;
-        for (i, _) in battle
-            .pause_menu
-            .players
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(12)
-        {
-            let y = body_y + (i - first) as f64 * 32.;
-            let r = [w * 0.03, y, w * 0.97, y + 30.];
-            hits.push(hotspot(r, PauseHitTarget::PlayerRow(i)));
-        }
+    } else if matches!(battle.pause_menu.top(), Some(PauseScreenState::PlayerList { .. })) {
+        // PageList owns its scrolling rows. Crossing the list to reach MARK FRIEND
+        // must never change the selection, even when the list is scrolled.
     } else if matches!(
         battle.pause_menu.top(),
         Some(PauseScreenState::Confirm { .. })

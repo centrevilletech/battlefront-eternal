@@ -387,12 +387,36 @@ struct WireEvent<'a> {
     #[serde(default)]
     weapon_id: usize,
     #[serde(default)]
+    channel: usize,
+    #[serde(default)]
+    mount_id: u32,
+    #[serde(default)]
+    mount_generation: u32,
+    #[serde(default)]
+    seat: usize,
+    #[serde(default)]
     repair: bool,
+}
+
+impl WireEvent<'_> {
+    fn already_fired(&self, cues: &mut crate::online::mounted_feedback::MountedFeedback,
+        tick: f64, replaying: bool, ahead: &[bool]) -> bool {
+        if self.repair {
+            return false;
+        }
+        // The host emits a zero mount for infantry, including thrown weapons.
+        if self.mount_id == 0 {
+            return replaying && ahead.get(self.weapon_id) == Some(&true);
+        }
+        cues.claim(self.owner_generation, (self.mount_id, self.mount_generation, self.seat),
+            self.weapon_id, self.channel, tick)
+    }
 }
 
 /// Observes one battle's shots, hits, explosions, crashes, landings, Force powers,
 /// saber clashes, and deaths for gamepad rumble.
 pub(crate) struct BattleFeed {
+    mounted_feedback: crate::online::mounted_feedback::MountedFeedback,
     weapons: Vec<WeaponRumble>,
     explosions: Vec<ExplosionProfile>,
     ahead: Vec<bool>,
@@ -451,6 +475,7 @@ impl BattleFeed {
             explosions[i + 1] = classify_explosion(def);
         }
         Self {
+            mounted_feedback: Default::default(),
             weapons,
             explosions,
             ahead,
@@ -499,6 +524,7 @@ impl BattleFeed {
     }
 
     fn reset_life(&mut self) {
+        self.mounted_feedback = Default::default();
         self.was_alive = false;
         self.prev_health = None;
         self.prev_shield = None;
@@ -768,8 +794,12 @@ impl BattleFeed {
         // 5. Predicted own shots (matches Sound::frame deduplication against schema 8).
         let replaying = replay.shots_ahead();
         for shot in &replay.shots {
+            if shot.suppressed.get() { continue; }
             let weapon_id = self.gun_ids.get(shot.weapon).copied().unwrap_or(0);
-            if self.ahead.get(weapon_id) == Some(&true) {
+            if self.ahead.get(weapon_id) == Some(&true) && self.queue.len() < MAX_CUES {
+                if let Some(seat) = shot.mount_key() {
+                    self.mounted_feedback.remember(life.1, seat, weapon_id, shot.button as usize, shot.tick);
+                }
                 let kind = self.weapon_kind(weapon_id, receiver.own.mount.is_some());
                 self.push(BattleCue::Fire(kind));
             }
@@ -859,10 +889,10 @@ impl BattleFeed {
             };
             match ev.kind {
                 "shot" if ev.owner_id == life.0 && ev.owner_generation == life.1 => {
-                    if replaying && !ev.repair && self.ahead.get(ev.weapon_id) == Some(&true) {
+                    if ev.already_fired(&mut self.mounted_feedback, field.row[r::TICK], replaying, &self.ahead) {
                         continue;
                     }
-                    let kind = self.weapon_kind(ev.weapon_id, receiver.own.mount.is_some());
+                    let kind = self.weapon_kind(ev.weapon_id, ev.mount_id != 0);
                     self.push(BattleCue::Fire(kind));
                 }
                 "contact" if receiver.contacts.is_none() => {
@@ -915,6 +945,23 @@ mod tests {
 
     fn val(json: &str) -> Value {
         bfe_content::json::parse(json).unwrap()
+    }
+
+    #[test]
+    fn zero_mount_on_a_returned_infantry_shot_does_not_rumble_twice() {
+        let mut cues = crate::online::mounted_feedback::MountedFeedback::default();
+        let mut event: WireEvent = serde_json::from_str(
+            r#"{"kind":"shot","ownerId":10,"ownerGeneration":1,"weaponId":1,"mountId":0,"mountGeneration":0,"seat":0}"#
+        ).unwrap();
+        let predicted = [false, true];
+        assert!(event.already_fired(&mut cues, 10., true, &predicted));
+        assert!(!event.already_fired(&mut cues, 10., false, &predicted));
+        event.mount_id = 3;
+        event.mount_generation = 1;
+        assert!(!event.already_fired(&mut cues, 10., true, &predicted));
+        cues.remember(1, (3, 1, 0), 1, 0, 10.);
+        assert!(event.already_fired(&mut cues, 11., true, &predicted));
+        assert!(!event.already_fired(&mut cues, 12., true, &predicted));
     }
 
     #[test]

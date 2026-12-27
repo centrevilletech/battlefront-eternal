@@ -589,6 +589,57 @@ fn overflow_log_cadence_throttles_rising_and_constant_excess_and_retains_interva
 }
 
 #[test]
+fn battle_packets_omit_unused_backing_and_publish_without_allocating() {
+    let mut r = synthetic_renderer(1024);
+    // An expanded effects bank (8 MiB) exercises the content-sized packets.
+    r.effects.reserve(2 << 20);
+    let fx = std::mem::size_of_val(r.effects.data.as_slice());
+    let face = std::mem::size_of_val(r.far.input.as_slice()) + std::mem::size_of_val(r.far.vertices.as_slice());
+    let ((), full_peak, _) = bfe_test_alloc::measure_thread_peak(|| r.frame_reserve());
+    r.frame_begin();
+    for role in [R::VOLUME0, R::VOLUME7, R::MIRROR1_NEAR, R::MIRROR1_TRANSPARENT, R::PROBE23] {
+        assert!(r.frame_publish(role), "generic renderer lost role {role}");
+    }
+
+    for (water, flyers) in [(false, false), (false, true), (true, false), (true, true)] {
+        r.frames = Default::default();
+        let ((), peak, _) = bfe_test_alloc::measure_thread_peak(|| {
+            while !r.frame_reserve_battle_role(water, flyers) {}
+        });
+        // Each missing volume and mirror skips an FX bank. Each mirror
+        // also skips two far views. These are allocator bytes, independent
+        // of how many zeroed pages the OS makes resident.
+        let mirrors = if water { 1 } else { 2 };
+        let faces = if water || flyers { 18 } else { 24 };
+        let minimum = (8 + mirrors) * fx + (faces + 2 * mirrors) * face;
+        assert!(peak as usize + minimum <= full_peak as usize,
+            "water={water} flyers={flyers} peak={peak} full={full_peak} minimum savings={minimum}");
+        assert!(!r.frames.lines.is_empty());
+
+        let ((), calls) = bfe_test_alloc::measure_thread_activity(|| {
+            assert!(r.frame_reserve_battle_role(water, flyers));
+            r.frame_begin();
+            for role in [R::FAR, R::NEAR, R::TRANSPARENT, R::HUD0, R::HUD15] {
+                assert!(r.frame_publish(role), "missing role {role}");
+            }
+            for role in [R::MIRROR0_SKY, R::MIRROR0_FAR, R::MIRROR0_NEAR, R::MIRROR0_IMAGE, R::MIRROR0_TRANSPARENT] {
+                assert_eq!(r.frame_publish(role), water, "mirror role {role}");
+            }
+            for role in R::PROBE0..=R::PROBE23 {
+                assert_eq!(r.frame_publish(role), (water || flyers) && role <= R::PROBE5, "probe role {role}");
+            }
+            for role in [R::MIRROR1_SKY, R::MIRROR1_FAR, R::MIRROR1_NEAR, R::MIRROR1_IMAGE, R::MIRROR1_TRANSPARENT]
+                .into_iter().chain(R::VOLUME0..=R::VOLUME7)
+            {
+                assert!(!r.frame_publish(role));
+                assert_eq!(r.frames.meta[role * M::LEN + M::PRESENT], 0.);
+            }
+        });
+        assert_eq!(calls, 0, "battle publication touched the allocator");
+    }
+}
+
+#[test]
 fn frame_publish_ignores_stale_records_on_secondary_far_roles_and_counts_bone_truncation() {
     let mut r = synthetic_renderer(1024);
     r.frame_reserve();

@@ -428,7 +428,8 @@ pub struct Bench {
     // `frames=PATH`: one line per drawn frame: wall ms, spawn screen open, picked class, picked post.
     frames: Option<BufWriter<File>>,
     waiting: &'static str,
-    // `then=MAP`: a second battle in the playlist, after `map` (the end screen's DONE goes there).
+    // `then=MAP[,MAP...]`: reproduce a whole rotation, including repeated
+    // loads of the same map in different families, via the normal DONE path.
     then: Option<String>,
     // `join=HOST:PORT`: join that server by Direct Connect instead of starting Instant Action.
     join: Option<String>,
@@ -522,9 +523,11 @@ impl Bench {
         });
         let request = if let Some(then) = &self.then {
             super::script::script_request(&self.map).and_then(|first| {
-                let second = super::script::script_request(then)?;
                 let mut entries = first.playlist.map(|p| p.entries).unwrap_or_default();
-                entries.extend(second.playlist.map(|p| p.entries).unwrap_or_default());
+                for target in then.split(',').map(str::trim) {
+                    let next = super::script::script_request(target)?;
+                    entries.extend(next.playlist.map(|p| p.entries).unwrap_or_default());
+                }
                 BattleRequest::from_rotation(None, None, entries, 0, false)
             })
         } else if bfe_family::swbf2::is_entry(&self.map) {
@@ -599,7 +602,9 @@ impl Bench {
         }
         if let (Some((after, how, cycles)), true) = (self.cycle, alive && !battle.spawn_ctrl.is_open()) {
             let since = *self.alive_since.get_or_insert_with(std::time::Instant::now);
-            if self.battles < cycles && since.elapsed().as_secs_f64() >= after {
+            // The old battle keeps drawing through the fade. On slow hardware
+            // it can outlive the cycle period and count as several rotations.
+            if self.battles < self.seen && self.battles < cycles && since.elapsed().as_secs_f64() >= after {
                 self.battles += 1;
                 eprintln!("bench: memory at=battle battle={} {}", self.battles, memory(Some(battle)));
                 if self.battles < cycles {

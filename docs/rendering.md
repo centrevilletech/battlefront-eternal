@@ -201,13 +201,34 @@ cached in nearby tiles and bounded to two new tiles per frame, with at most
 192 patches on High or 384 on Ultra. Low disables these draws. The effects
 follow water motion and are hidden during its reflection pass.
 
-## 2005 content rendering (developer viewer only)
+## Battle loading across both games
 
-2005 world rendering is currently reachable only through the developer scenery
-viewer (`BFE_BENCH="world=..."`); no live 2005 battle path exists yet. A full
-2005 battle still lacks live world and side admission, simulation-driven
-world-animation stepping, playable units, weapons, battle effects, HUD wiring,
-and visual calibration against the retail 2005 client.
+A scenery preview skips the battle HUD, player admission and combat effects.
+To check the transition from a 2004 battle to a 2005 battle, run the native
+client with prepared content for both games. This example uses the end
+screen to advance through six rounds in one process. The last two rounds
+use different versions of Geonosis.
+
+```sh
+BFE_RENDERER=opengl BFE_DEV_DRIVER_WITHOUT=multi-draw,shared-context \
+BFE_BENCH='map=nab1&then=bes1,bes2,bes1,geo1,swbf2/geo1:cw:con&side=rep&seed=2&cycle=4&cycles=6&how=end&again=1' \
+bfe-client --content-dir "$CONTENT" --width 2048 --height 1152
+```
+
+Look for six separate `bench: battle` starts and six `bench: memory at=battle`
+samples after deployment. The last battle stays open. Check the log for
+`particle draws complete` and any graphics errors. The driver switches run
+particle setup in the window context and disable multi-draw. They exercise
+the same code paths available to older graphics drivers. A run on a different
+device cannot rule out a fault specific to one driver. Remove
+`BFE_DEV_DRIVER_WITHOUT` to test the normal device selection.
+
+The first particle draw needs a complete frame uniform buffer and initialized
+instance data, even when the loading screen will hide that draw. An
+intervening loading frame can change GL bindings. Setup rebinds its own
+resources after yielding and polls the completion fence across frames.
+If an optional warm-up fails, the first real draw can grow its buffer to
+the admitted capacity. Heat haze uses its own smaller limit.
 
 Worlds prepared from 2005 content draw through declared extended entries in the
 same closed program catalog, warmed ahead of drawing so no shaders compile

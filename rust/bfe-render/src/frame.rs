@@ -189,12 +189,37 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
         if !self.frames.packets.is_empty() { return; }
         while !self.frame_reserve_role() {}
     }
-    /// frame_reserve one role's packet at a time (a slow PC zeroes hundreds of
-    /// megabytes); true once every role has its packet.
+    /// Reserve one packet at a time. Returns true once all roles are admitted.
     pub fn frame_reserve_role(&mut self) -> bool {
-        let role=self.frames.packets.len();
-        if role>=R::COUNT { return true; }
-        if role==0 { self.frames.lines.resize(3*crate::frame_plan::layout::limit::LINES*crate::frame_plan::layout::line::LEN,0.); }
+        self.frame_reserve_next(|_| true)
+    }
+
+    /// Native battles publish one water mirror and at most one six-face sky
+    /// probe. Use the hosts present for the scene's lifetime so changing water
+    /// quality in play never needs a new packet. Steam draws into its target
+    /// through KIND_INTO in the transparent list, leaving VOLUMES at zero.
+    pub fn frame_reserve_battle_role(&mut self, water: bool, flyers: bool) -> bool {
+        self.frame_reserve_next(|role| match role {
+            R::MIRROR0_SKY..=R::MIRROR0_NEAR | R::MIRROR0_IMAGE | R::MIRROR0_TRANSPARENT => water,
+            R::PROBE0..=R::PROBE5 => water || flyers,
+            R::MIRROR1_SKY..=R::MIRROR1_NEAR | R::MIRROR1_IMAGE | R::MIRROR1_TRANSPARENT
+            | R::PROBE6..=R::PROBE23 | R::VOLUME0..=R::VOLUME7 => false,
+            _ => true,
+        })
+    }
+
+    fn frame_reserve_next(&mut self, needed: impl Fn(usize) -> bool) -> bool {
+        let packets = &mut self.frames.packets;
+        if packets.is_empty() {
+            self.frames.lines.resize(3 * crate::frame_plan::layout::limit::LINES * crate::frame_plan::layout::line::LEN, 0.);
+        }
+        // Keep the generated indices stable without backing unused roles or
+        // yielding a loading frame for each skipped slot.
+        while packets.len() < R::COUNT && !needed(packets.len()) {
+            packets.push(Packet::empty());
+        }
+        let role = packets.len();
+        if role >= R::COUNT { return true; }
         let kind=role_kind(role);let mut packet=Packet::empty();packet.kind=kind;
         let mut size=0;
         for &channel in channels(kind) {
@@ -255,7 +280,14 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
     pub fn frame_publish(&mut self,role:usize) -> bool {
         if role>=self.frames.packets.len(){self.frames.clipped=true;return false;}
         let at=role*M::LEN;
-        let carries_instances = matches!(role_kind(role), K::SCENE | K::VIEW) || role == R::FAR;
+        let slot_kind = role_kind(role);
+        // An unadmitted packet must never masquerade as a valid empty draw.
+        if self.frames.packets[role].kind != slot_kind {
+            self.frames.meta[at + M::PRESENT] = 0.;
+            self.frames.clipped = true;
+            return false;
+        }
+        let carries_instances = matches!(slot_kind, K::SCENE | K::VIEW) || role == R::FAR;
         let requested_records = self.frames.meta[at+M::RECORDS] as usize;
         if carries_instances && requested_records > crate::instances::MAX_RECORDS {
             self.instances.overflow.note_record_drop(requested_records - crate::instances::MAX_RECORDS);
@@ -270,7 +302,7 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
         // Only UI views have two permitted producers. All other shapes follow
         // their semantic role, regardless of a malformed imported kind value.
         let requested=self.frames.meta[at+M::KIND] as usize;
-        let kind=if role_kind(role)==K::HUD && requested==K::INTERFACE {K::INTERFACE}else{role_kind(role)};
+        let kind=if slot_kind==K::HUD && requested==K::INTERFACE {K::INTERFACE}else{slot_kind};
         self.frames.meta[at+M::KIND]=kind as f64;
         // Water.reflect cleared both reflected targets to transparent black.
         // That is a native view policy, not a renderer-state toggle in JS.

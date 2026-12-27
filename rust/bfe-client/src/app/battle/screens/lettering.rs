@@ -91,8 +91,12 @@ impl FontAtlas {
         let mut budget = MAX_MASK_PIXELS;
         for (role, font) in fonts.iter().enumerate() {
             for (&code, glyph) in &font.glyphs {
-                let page = pages.get(glyph.page.checked_sub(2)? as usize)?;
-                let ink = cell(page, glyph, &mut budget)?;
+                let ink = if glyph.bounds[0] >= glyph.bounds[2] || glyph.bounds[1] >= glyph.bounds[3] {
+                    GrayImage::new(0, 0)
+                } else {
+                    let page = pages.get(glyph.page.checked_sub(2)? as usize)?;
+                    cell(page, glyph, &mut budget)?
+                };
                 letters.push(Letter { role, code, ink });
             }
         }
@@ -217,6 +221,31 @@ impl FontAtlas {
 }
 
 impl ScreenArt {
+    fn hud_bitmap_pages(
+        root: &Path,
+        height: Option<i32>,
+        pixel_budget: usize,
+    ) -> Result<([Font; 4], Vec<Image>), String> {
+        Self::try_battle_font_catalogs(root, height, |rel| {
+            // Failed tiers must discard their decoded pages and their budget
+            // before trying a lower tier or the family's common.json.
+            let mut pages = Vec::new();
+            let mut remaining = pixel_budget;
+            let bitmap = Self::load_battle_font_catalog(root, rel, &mut |path| {
+                let image = super::art::read_image(path)?;
+                remaining = remaining
+                    .checked_sub(image.rgba.len() / 4)
+                    .ok_or("battle font pages exceed pixel budget")?;
+                // The shell reserves handles 0 and 1. Use the page index plus two
+                // until the actual texture handles are known.
+                let entry = (pages.len() as u32 + 2, image.width, image.height);
+                pages.push(image);
+                Ok(entry)
+            })?;
+            Ok(([bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large], pages))
+        })
+    }
+
     /// Upload the battle's text in one atlas. Retain the source masks for resize.
     pub fn hud_fonts(
         root: &Path,
@@ -224,21 +253,32 @@ impl ScreenArt {
         layout: &bfe_render::hud_model2::Layout,
         mut upload: impl FnMut(u32, u32, &[u8]) -> Result<u32, String>,
     ) -> Result<([Font; 4], FontAtlas), String> {
-        let mut pages = Vec::new();
-        let mut remaining = MAX_PAGE_PIXELS;
         let height = layout.uses_companion_fonts().then_some(size[1]);
-        let bitmap = Self::battle_fonts(root, height, |path| {
-            let image = super::art::read_image(path)?;
-            remaining = remaining
-                .checked_sub(image.rgba.len() / 4)
-                .ok_or("battle font pages exceed pixel budget")?;
-            // The shell reserves handles 0 and 1. Use the page index plus two
-            // until the actual texture handles are known.
-            let entry = (pages.len() as u32 + 2, image.width, image.height);
-            pages.push(image);
-            Ok(entry)
-        })?;
-        let mut fonts = [bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large];
+        let (mut fonts, pages) = match Self::hud_bitmap_pages(root, height, MAX_PAGE_PIXELS) {
+            Ok(result) => result,
+            Err(err) => {
+                eprintln!(
+                    "battle HUD fonts: {err}; using built-in fallback font so battle text stays legible"
+                );
+                let (image, mut fonts) = Self::fallback_hud_fonts();
+                let handle = upload(image.width, image.height, &image.rgba)?;
+                for font in &mut fonts {
+                    for glyph in font.glyphs.values_mut() {
+                        glyph.page = handle;
+                    }
+                }
+                let coverage = GrayImage::from_fn(image.width, image.height, |x, y| {
+                    image::Luma([image.rgba[((y * image.width + x) * 4 + 3) as usize]])
+                });
+                let atlas = FontAtlas {
+                    letters: Vec::new(),
+                    coverage,
+                    handle,
+                    unit: FontAtlas::scale(size),
+                };
+                return Ok((fonts, atlas));
+            }
+        };
         let mut atlas = FontAtlas {
             letters: FontAtlas::collect(&fonts, &pages).unwrap_or_default(),
             coverage: GrayImage::default(),
@@ -257,7 +297,20 @@ impl ScreenArt {
             }
             for font in &mut fonts {
                 for glyph in font.glyphs.values_mut() {
-                    glyph.page = *handles.get(glyph.page as usize - 2).ok_or("missing battle font page")?;
+                    if glyph.bounds[0] >= glyph.bounds[2] || glyph.bounds[1] >= glyph.bounds[3] {
+                        glyph.page = glyph
+                            .page
+                            .checked_sub(2)
+                            .and_then(|i| handles.get(i as usize).copied())
+                            .or_else(|| handles.first().copied())
+                            .unwrap_or(0);
+                    } else {
+                        glyph.page = *glyph
+                            .page
+                            .checked_sub(2)
+                            .and_then(|i| handles.get(i as usize))
+                            .ok_or("missing battle font page")?;
+                    }
                 }
             }
         }
@@ -448,5 +501,71 @@ mod tests {
             uploads.push([image.width, image.height]);
         });
         check(&fonts[FONT_LARGE], uploads[2], [5., 7.]);
+    }
+
+    #[test]
+    fn rejected_companion_tier_releases_pages_and_pixel_budget_before_common() {
+        let root = tempfile::tempdir().unwrap();
+        let common = root.path().join("common");
+        std::fs::create_dir_all(common.join("hud/fonts")).unwrap();
+        // Both catalogs decode one pixel. Only common has a glyph on that page.
+        for (path, texture, page, alpha) in [
+            ("hud/fonts/4k.json", "companion.png", 1, 42),
+            ("common.json", "stock.png", 0, 255),
+        ] {
+            let data = serde_json::json!({
+                "textures": {"ink": texture},
+                "fonts": {"gamefont_small": {
+                    "pages": ["ink"], "glyphs": [[65, page, 9, 0, 7, 0, 8, 0, 0, 1, 1]]
+                }}
+            });
+            std::fs::write(common.join(path), data.to_string()).unwrap();
+            let mut encoder = png::Encoder::new(std::fs::File::create(common.join(texture)).unwrap(), 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(&[255, 255, 255, alpha]).unwrap();
+        }
+        let (fonts, pages) = ScreenArt::hud_bitmap_pages(root.path(), Some(2160), 1).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].rgba, [255; 4]);
+        for font in &fonts {
+            assert_eq!(font.glyphs[&65].page, 2);
+            assert_eq!(font.glyphs[&65].advance, 9.);
+        }
+        assert!(ScreenArt::hud_bitmap_pages(root.path(), None, 0).is_err());
+    }
+
+    #[test]
+    fn hud_fonts_fall_back_to_legible_atlas_on_incomplete_catalog_but_propagate_gpu_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let common = root.path().join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::write(
+            common.join("common.json"),
+            serde_json::json!({"family": "swbf2", "textures": {}, "fonts": {}}).to_string(),
+        )
+        .unwrap();
+
+        let (fonts, atlas) = ScreenArt::hud_fonts(root.path(), [1920, 1080], &Default::default(), |w, h, rgba| {
+            assert_eq!((w, h), (128, 64));
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            Ok(91)
+        })
+        .unwrap();
+        assert_eq!(atlas.handle, 91);
+        assert_eq!(atlas.coverage.dimensions(), (128, 64));
+        for font in &fonts {
+            assert_eq!(font.glyphs[&u16::from(b'H')].page, 91);
+            assert_eq!(font.glyphs[&('Ä' as u16)].page, 91);
+            assert!(font.width(&[u16::from(b'H'), u16::from(b'O'), u16::from(b'T'), u16::from(b'H')], 1., 0.) > 0.);
+        }
+
+        // Real GPU upload errors must still be reported rather than hidden.
+        let err = ScreenArt::hud_fonts(root.path(), [1920, 1080], &Default::default(), |_, _, _| {
+            Err("gpu upload failed".into())
+        })
+        .err()
+        .unwrap();
+        assert!(err.contains("gpu upload failed"));
     }
 }

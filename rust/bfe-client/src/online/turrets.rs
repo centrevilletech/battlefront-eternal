@@ -14,6 +14,7 @@ use bfe_presentation::{
 };
 use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
+use bfe_sim::{seats::turrets::TurretSide, units::shapes::{arr, v3}};
 /// A turret's aim (yaw, pitch and the gun's own two angles) as the last few
 /// snapshots gave it. The drum and gun are drawn between those samples on
 /// the playout clock, as soldiers and vehicles are: taken straight from the
@@ -91,6 +92,62 @@ fn basis_columns(m: &[f64]) -> [[f64; 3]; 3] {
         normalize_axis([m[8], m[9], m[10]], [0., 0., 1.]),
     ]
 }
+/// The world's constructor supplies both the barrel order for numbered
+/// markers and the gun's bind, camera, slew rates and stops.
+fn mounted_solver(
+    instance: &bfe_content::Value,
+    model: &bfe_content::Value,
+    swbf2: bool,
+    bones: &[usize],
+    muzzles: &mut Vec<usize>,
+) -> Option<Box<TurretSide>> {
+    let geometry = bfe_sim::world::admit::bodies::turret_geometry(instance, model, 0, swbf2).ok()?;
+    if muzzles.is_empty() {
+        muzzles.extend(geometry.settings.fire_points.iter().filter_map(|&i| bones.get(i as usize).copied()));
+    }
+    geometry.settings.gun?;
+    Some(Box::new(bfe_sim::battle::turrets::side(geometry.state, &geometry.settings)))
+}
+
+/// Rebuild the gun from the same correction and pending time as its drum.
+/// The aim origin includes the chase camera's eye-plane projection.
+fn preview_gun(
+    gun: &mut TurretSide,
+    [yaw, pitch]: [f64; 2],
+    baseline: [f64; 2],
+    seconds: f64,
+    first_person: bool,
+    cast: impl FnOnce(Vector3, Vector3) -> Vector3,
+) -> Vector3 {
+    gun.yaw = yaw;
+    gun.pitch = pitch;
+    [gun.gun_yaw, gun.gun_pitch] = baseline;
+    gun.present();
+    let eye = gun.aim_origin(first_person, yaw, pitch);
+    let target = cast(eye, gun.view_direction(yaw, pitch));
+    gun.pose(seconds, Some(&target));
+    target
+}
+
+/// A turret without an articulated gun still needs the gunner's eye and
+/// view ray. Use the same pivot, up and eye offset as the camera.
+fn gunner_eye(camera: &[f64], input: &[f64]) -> ([f64; 3], [f64; 3]) {
+    use bfe_presentation::layout::camera_frame as cf;
+    let vector = |at: usize| Vector3::new(camera[at], camera[at + 1], camera[at + 2]);
+    let mut root = Matrix4::default();
+    root.elements.copy_from_slice(&camera[cf::TURRET_ROOT..cf::TURRET_ROOT + 16]);
+    let mut pivot = vector(cf::TURRET_PIVOT);
+    pivot.apply_matrix4(&root);
+    let mut up = vector(cf::TURRET_UP);
+    up.transform_direction(&root);
+    let yaw = camera[cf::TURRET_FACING] + input[t::YAW];
+    let pitch = input[t::PITCH];
+    let direction = Vector3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+    let mut eye = vector(cf::TURRET_EYE);
+    eye.apply_quaternion(&bfe_presentation::cameras::math::look_basis(direction, up)).add(&pivot);
+    ([eye.x, eye.y, eye.z], [direction.x, direction.y, direction.z])
+}
+
 struct Turret {
     class_hash: u32,
     // Its place among the live buildings, which records name it by.
@@ -100,6 +157,7 @@ struct Turret {
     bones: Vec<usize>,
     muzzles: Vec<usize>,
     aim_node: usize,
+    solver: Option<Box<TurretSide>>,
     root_node: usize,
     inverses: Vec<Matrix4>,
     skin: Vec<f32>,
@@ -126,6 +184,7 @@ pub struct Turrets {
     preview: Box<bfe_presentation::network::preview::Phase>,
     /// The aim of the turret the player mans as this frame shows it (the minimap's heading).
     pub gunner_yaw: Option<f64>,
+    gunner_target: Option<(usize, Vector3)>,
     /// The turret the player mans, when the battle turns it by its class speeds: its top speed over
     /// its mouse gain (`seat_view::View::mouse_speed_share`), for the Mouse Turn Assist.
     pub gunner_share: Option<f64>,
@@ -360,6 +419,9 @@ impl Turrets {
                     muzzles.push(ids[b as usize]);
                 }
             }
+            let solver = if gun.is_some() || (muzzles.is_empty() && drum.is_some()) {
+                mounted_solver(desc, rig, content.family == bfe_family::GameFamily::Swbf2, &bones, &mut muzzles)
+            } else { None };
             let aim_node = ids[gun.or(drum).unwrap_or(root) as usize];
             let root_node = ids[root as usize];
             let anim = settings
@@ -478,6 +540,7 @@ impl Turrets {
                 bones,
                 muzzles,
                 aim_node,
+                solver,
                 root_node,
                 skin: vec![0.; inverses.len() * 16],
                 inverses,
@@ -504,7 +567,7 @@ impl Turrets {
                 heard: AimHistory::default(),
             });
         }
-        Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::new(Default::default()), gunner_yaw: None, gunner_share: None })
+        Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::default(), gunner_yaw: None, gunner_target: None, gunner_share: None })
     }
     pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
         self.source(id as f64, generation as f64).map(|i| self.rows[i].class_hash)
@@ -519,6 +582,29 @@ impl Turrets {
     }
     pub fn muzzle_pose(&self, building: usize, barrel: Option<usize>) -> Option<TurretMuzzle> {
         let turret = self.rows.iter().find(|t| t.building == Some(building) && t.shown)?;
+        self.muzzle(turret, barrel)
+    }
+    pub fn gun_pose(&mut self, gun: super::replay::MountedGun) -> Option<([f64; 3], [f64; 3])> {
+        if gun.kind != k::TURRET || gun.seat != 0 || gun.slot != 0 {
+            return None;
+        }
+        let index = self.source(gun.identity.0.into(), gun.identity.1.into())?;
+        let turret = &self.rows[index];
+        let muzzle = self.muzzle(turret, Some(gun.barrel))?;
+        if turret.aim_node == turret.root_node {
+            let (eye, direction) = gunner_eye(&turret.camera, &self.owner.turret_input[index * t::STRIDE..]);
+            return Some((if turret.muzzles.is_empty() { eye } else { muzzle.origin }, direction));
+        }
+        // Fire markers can carry a decorative rotation. As in Turret.muzzle,
+        // the gun's own +Z, including its bind turn, gives the direction.
+        let at = turret.start + turret.aim_node * n::STRIDE + n::WORLD;
+        let mut direction = v3(basis_columns(&self.owner.nodes[at..at + 16])[2]);
+        if let Some((_, target)) = self.gunner_target.filter(|(i, _)| *i == index) {
+            self.rows[index].solver.as_mut()?.fire_direction(&v3(muzzle.origin), &target, &mut direction);
+        }
+        (direction.length_sq() > 1e-8).then_some((muzzle.origin, arr(&direction)))
+    }
+    fn muzzle(&self, turret: &Turret, barrel: Option<usize>) -> Option<TurretMuzzle> {
         let node = if !turret.muzzles.is_empty() {
             turret.muzzles[barrel.unwrap_or(0) % turret.muzzles.len()]
         } else {
@@ -534,8 +620,13 @@ impl Turrets {
             root_basis: basis_columns(r),
         })
     }
-    pub fn frame(&mut self, receiver: &Receiver, history: &super::replay::History, dt: f64, effects: &mut HullEffects) {
+    pub(super) fn frame(
+        &mut self, receiver: &Receiver, dt: f64,
+        effects: &mut HullEffects, sight: &super::replicas::MountedSight<'_>,
+    ) {
+        let history = sight.input;
         self.gunner_yaw = None;
+        self.gunner_target = None;
         self.gunner_share = None;
         let slew_on = rule_on(receiver);
         for row in receiver.active().filter(|r| r[r::KIND] == k::TURRET as f64) {
@@ -584,7 +675,7 @@ impl Turrets {
         if let Ok(Some(mount)) = bfe_sim::prediction::corrections::own_mounted(&receiver.checkpoint[..receiver.checkpoint_length]) {
             if mount.mode == 3 {
                 if let Some(index) = self.source(mount.id as f64, mount.generation as f64) {
-                    let turret = &self.rows[index];
+                    let turret = &mut self.rows[index];
                     let facing = turret.camera[bfe_presentation::layout::camera_frame::TURRET_FACING];
                     let (shown, heading) = {
                         let rule = turret.aim.slew.filter(|_| slew_on).map(|_| {
@@ -600,8 +691,17 @@ impl Turrets {
                     input[t::PITCH] = shown[1];
                     self.gunner_yaw = Some(heading);
                     self.gunner_share = turret.aim.mouse_speed_share().filter(|_| slew_on);
-                    input[t::GUN_YAW] = mount.values[4];
-                    input[t::GUN_PITCH] = mount.values[5];
+                    let baseline = [mount.values[4], mount.values[5]];
+                    let angles = if let Some(gun) = turret.solver.as_mut() {
+                        use bfe_presentation::network_layout::net_preview_frame as p;
+                        let ticks = self.preview.frame[p::COMMANDS] + history.loose.alpha.clamp(0., 1.);
+                        let target = preview_gun(gun, shown, baseline, ticks / 60., sight.first_person, |eye, dir| sight.point(eye, dir));
+                        self.gunner_target = Some((index, target));
+                        [gun.gun_yaw, gun.gun_pitch]
+                    } else {
+                        baseline
+                    };
+                    [input[t::GUN_YAW], input[t::GUN_PITCH]] = angles;
                 }
             }
         }
@@ -1172,6 +1272,80 @@ mod gunner_tests {
 mod aim_history_tests {
     use super::AimHistory;
     use std::f64::consts::PI;
+
+    #[test]
+    fn mounted_turret_preview_updates_yaw_and_pitch_before_the_round_leaves() {
+        let matrix = three::Matrix4::default().elements;
+        let parse = |v: serde_json::Value| bfe_content::json::parse(&v.to_string()).unwrap();
+        let instance = parse(serde_json::json!({
+            "matrix": matrix,
+            "settings": {"AimerNodeName":"gun", "AimerYawRate":2., "AimerPitchRate":1.}
+        }));
+        let model = parse(serde_json::json!({"bones":[
+            {"name":"gun", "parent":-1, "local":matrix}
+        ]}));
+        let mut gun = super::mounted_solver(&instance, &model, true, &[1], &mut vec![]).unwrap();
+        let cast = |mut eye: three::Vector3, dir: three::Vector3| {
+            eye.add_scaled_vector(&dir, 12.);
+            eye
+        };
+        let aim = [0.2, 0.16];
+        super::preview_gun(&mut gun, aim, [0.; 2], 0.05, true, cast);
+        assert!((gun.gun_yaw - 0.1).abs() < 1e-8);
+        assert!((gun.gun_pitch - 0.05).abs() < 1e-8);
+        let target = super::preview_gun(&mut gun, aim, [0.; 2], 0.5, true, cast);
+        assert!((gun.gun_yaw - aim[0]).abs() < 1e-8);
+        assert!((gun.gun_pitch - aim[1]).abs() < 1e-8);
+        let mut dir = three::Vector3::default();
+        gun.muzzle(false, Some(&mut dir));
+        let offset = three::Vector3::new(1., 0., 0.);
+        gun.fire_direction(&offset, &target, &mut dir);
+        let mut hit = offset;
+        hit.add_scaled_vector(&dir, (target.z - offset.z) / dir.z);
+        assert!(hit.distance_to(&target) < 1e-8);
+    }
+
+    #[test]
+    fn mounted_turret_finds_numbered_markers_under_the_gun_in_world_order() {
+        let matrix = three::Matrix4::default().elements;
+        let parse = |v: serde_json::Value| bfe_content::json::parse(&v.to_string()).unwrap();
+        let instance = parse(serde_json::json!({
+            "matrix": matrix,
+            "settings": {"TurretNodeName":"drum", "AimerNodeName":"gun"}
+        }));
+        let model = parse(serde_json::json!({"bones":[
+            {"name":"drum", "parent":-1, "local":matrix},
+            {"name":"gun", "parent":0, "local":matrix},
+            {"name":"hp_fire2", "parent":1, "local":matrix},
+            {"name":"hp_gunner", "parent":1, "local":matrix},
+            {"name":"hp_laser1", "parent":1, "local":matrix},
+            {"name":"hp_cannon", "parent":0, "local":matrix}
+        ]}));
+        // Neither a rider hardpoint nor a sibling of the gun is a barrel.
+        for swbf2 in [false, true] {
+            let mut muzzles = vec![];
+            let gun = super::mounted_solver(&instance, &model, swbf2, &[9, 3, 7, 8, 5, 2], &mut muzzles);
+            assert!(gun.is_some());
+            assert_eq!(muzzles, [7, 5]);
+        }
+    }
+
+    #[test]
+    fn mounted_markerless_turret_uses_the_gunners_eye_and_preview_heading() {
+        use bfe_presentation::layout::{camera_frame as cf, turret_presentation_input as t};
+        let mut camera = vec![0.; cf::STRIDE];
+        camera[cf::TURRET_ROOT..cf::TURRET_ROOT + 16].copy_from_slice(&three::Matrix4::default().elements);
+        camera[cf::TURRET_ROOT + 12] = 13.;
+        camera[cf::TURRET_PIVOT + 1] = 3.;
+        camera[cf::TURRET_UP + 1] = 1.;
+        camera[cf::TURRET_EYE + 1] = 0.5;
+        camera[cf::TURRET_FACING] = PI * 0.25;
+        let mut input = [0.; t::STRIDE];
+        input[t::YAW] = PI * 0.25;
+        let (eye, direction) = super::gunner_eye(&camera, &input);
+        assert!((eye[0] - 13.).abs() < 1e-9 && (eye[1] - 3.5).abs() < 1e-9);
+        assert!(direction[0] > 0.999 && direction[2].abs() < 1e-9);
+    }
 
     // Snapshots three ticks apart, drawn on a clock between them.
     #[test]

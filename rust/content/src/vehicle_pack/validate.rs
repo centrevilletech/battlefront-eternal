@@ -1,5 +1,8 @@
 //! Validate references and resource limits before constructing collision storage.
 use crate::value::{Object, Value};
+use std::collections::HashMap;
+
+type Names = HashMap<String, String>;
 
 const MAX_RECORDS: usize = 4096;
 const MAX_VERTICES: usize = 1_000_000;
@@ -117,12 +120,16 @@ fn model(r: &Value, total: &mut [usize; 2]) -> Result<(), String> {
     Ok(())
 }
 
-fn class(r: &Value, models: &Object) -> Result<(), String> {
+fn class(r: &Value, models: &Object, names: &Names) -> Result<(), String> {
     object(r, "vehicle class")?;
+    // The game resolves model names without regard to ASCII case. Check
+    // attachments against precisely the same skeleton that play will use.
+    let model = |name: &str| models.get(name)
+        .or_else(|| names.get(&name.to_ascii_lowercase()).and_then(|key| models.get(key)));
     for key in ["model", "collisionModel"] {
         if let Some(v) = r.get(key).filter(|v| !v.is_null()) {
             let name = v.as_str().ok_or("invalid vehicle model name")?;
-            if !name.is_empty() && models.get(name).is_none() { return Err(format!("unknown vehicle {key}")); }
+            if !name.is_empty() && model(name).is_none() { return Err(format!("unknown vehicle {key} {name:?}")); }
         }
     }
     if let Some(cleared) = r.get("collisionCleared") {
@@ -144,7 +151,7 @@ fn class(r: &Value, models: &Object) -> Result<(), String> {
         }
         optional_vector(pt, "offset", 3)?;
         if let Some(joint) = pt.get("joint").filter(|v| !v.is_null()) {
-            let m = pt.get("model").and_then(Value::as_str).and_then(|n| models.get(n))
+            let m = pt.get("model").and_then(Value::as_str).and_then(model)
                 .ok_or("unknown attachment model")?;
             integer(joint, list(m, "skeleton", MAX_RECORDS)?.len(), "attachment joint")?;
         }
@@ -181,21 +188,25 @@ fn class(r: &Value, models: &Object) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn pack(v: &Value) -> Result<(), String> {
+fn index(kind: &str, records: &Object) -> Result<Names, String> {
+    let mut names = Names::with_capacity(records.len());
+    for name in records.keys() {
+        if names.insert(name.to_ascii_lowercase(), name.to_owned()).is_some() {
+            return Err(format!("ambiguous vehicle {kind} name: {name}"));
+        }
+    }
+    Ok(names)
+}
+
+pub(super) fn pack(v: &Value) -> Result<(Names, Names), String> {
     object(v, "vehicle pack")?;
     if v.get("version").and_then(Value::as_f64) != Some(1.0) { return Err("unsupported vehicle pack version".into()); }
     let models = object(v.get("models").ok_or("missing vehicle models")?, "models")?;
     let classes = object(v.get("classes").ok_or("missing vehicle classes")?, "classes")?;
-    for (kind, records) in [("class", classes), ("model", models)] {
-        let mut names = std::collections::HashSet::with_capacity(records.len());
-        for name in records.keys() {
-            if !names.insert(name.to_ascii_lowercase()) {
-                return Err(format!("ambiguous vehicle {kind} name: {name}"));
-            }
-        }
-    }
+    let class_names = index("class", classes)?;
+    let model_names = index("model", models)?;
     let mut total = [0, 0];
     for (name, m) in models.entries() { model(m, &mut total).map_err(|e| format!("{name}: {e}"))?; }
-    for (name, c) in classes.entries() { class(c, models).map_err(|e| format!("{name}: {e}"))?; }
-    Ok(())
+    for (name, c) in classes.entries() { class(c, models, &model_names).map_err(|e| format!("{name}: {e}"))?; }
+    Ok((class_names, model_names))
 }

@@ -1,6 +1,6 @@
 //! Snapshot field leases expire at the next receive. Retain one bounded copy
 //! of changed semantic fields until their native owners consume this batch.
-use bfe_presentation::network_layout::{net_limits as l, net_record as r};
+use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
 const CAPACITY: usize = 2048;
 #[derive(Clone)]
 pub struct Field {
@@ -11,7 +11,6 @@ pub struct Field {
 impl Field {
     /// The hero flag belongs to a unit life, independent of its class.
     pub(crate) fn awarded_hero(&self) -> Option<((u32, u32), bool)> {
-        use bfe_presentation::network_layout::net_kind as k;
         if self.row[r::KIND] != f64::from(k::SUMMARY) || self.row[r::SCHEMA] != 6. {
             return None;
         }
@@ -33,6 +32,9 @@ impl Default for Field {
 // This bank is sized before the first datagram, including a paused window.
 pub struct Publications {
     recent: Recent,
+    // Schema 8 is a staggered delta. A gunner may enter after the last
+    // attachment changed, long after that frame's journal was consumed.
+    attached_tows: Vec<(u32, u32)>,
     rows: Vec<Field>,
     at: usize,
     count: usize,
@@ -40,20 +42,47 @@ pub struct Publications {
 }
 impl Default for Publications {
     fn default() -> Self {
-        Self { recent: Default::default(), rows: vec![Field::default(); CAPACITY], at: 0, count: 0, refused: 0 }
+        Self { recent: Default::default(), attached_tows: Vec::with_capacity(l::SLOTS),
+            rows: vec![Field::default(); CAPACITY], at: 0, count: 0, refused: 0 }
     }
 }
 impl Publications {
+    pub(super) fn tow_attached(&self, id: u32, generation: u32) -> bool {
+        self.attached_tows.contains(&(id, generation))
+    }
+
+    fn observe_tow(&mut self, row: &[f64], bytes: &[u8]) {
+        let generation = row[r::GENERATION] as u32;
+        if row[r::KIND] == f64::from(k::TOMBSTONE) {
+            self.attached_tows.retain(|&key| key != (row[r::ID] as u32, generation));
+            return;
+        }
+        if row[r::KIND] != f64::from(k::SUMMARY) || row[r::SCHEMA] != 8. { return; }
+        // WorldFields::take puts the source id in the payload and its life
+        // in the field header. Ignore the leg name without allocating it.
+        type Tow = (u32, u32, u32, [f64; 3], serde::de::IgnoredAny, f64, f64);
+        let Ok((id, target, ..)) = serde_json::from_slice::<Tow>(bytes) else { return };
+        if row[r::ID] != 300_000. + f64::from(id) { return; }
+        if let Some(at) = self.attached_tows.iter().position(|&(owner, _)| owner == id) {
+            if self.attached_tows[at].1 > generation { return; }
+            self.attached_tows.swap_remove(at);
+        }
+        if target != 0 && self.attached_tows.len() < l::SLOTS {
+            self.attached_tows.push((id, generation));
+        }
+    }
+
     // Keep the newest field when a long pause exhausts the journal. Identity
     // and generation travel with every payload; array position is no lease.
     pub fn push(&mut self, row: &[f64], bytes: &[u8]) {
-        if row[r::KIND] == bfe_presentation::network_layout::net_kind::COMBAT as f64 && !self.recent.accept(row) {
+        if row[r::KIND] == f64::from(k::COMBAT) && !self.recent.accept(row) {
             return;
         }
         if bytes.len() > l::FIELD_PAYLOAD {
             self.refused += 1;
             return;
         }
+        self.observe_tow(row, bytes);
         if self.count == CAPACITY {
             self.at = (self.at + 1) % CAPACITY;
             self.count -= 1;
@@ -76,6 +105,7 @@ impl Publications {
     pub fn reset(&mut self) {
         self.clear();
         self.recent.clear();
+        self.attached_tows.clear();
     }
     pub fn clear(&mut self) {
         self.at = 0;
@@ -139,5 +169,45 @@ impl Recent {
         }
         self.rows[index].ticks[schema] = row[r::TICK];
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tow_flags_belong_to_the_source_life_and_end_at_retirement_or_epoch_change() {
+        let mut fields = Publications::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = f64::from(k::SUMMARY);
+        row[r::SCHEMA] = 8.;
+        row[r::ID] = 300007.;
+        row[r::GENERATION] = 4.;
+        let attached = br#"[7,12,9,[0,1,2],"right",1.2,0.4]"#;
+        fields.push(&row, attached);
+        fields.clear();
+        assert!(fields.tow_attached(7, 4));
+        assert!(!fields.tow_attached(7, 5));
+        assert!(!fields.tow_attached(12, 9));
+        fields.push(&row, b"[7,0");
+        assert!(fields.tow_attached(7, 4));
+
+        row[r::GENERATION] = 5.;
+        fields.push(&row, attached);
+        assert!(!fields.tow_attached(7, 4));
+        let mut tombstone = [0.; r::STRIDE];
+        tombstone[r::KIND] = f64::from(k::TOMBSTONE);
+        tombstone[r::ID] = 7.;
+        tombstone[r::GENERATION] = 4.;
+        fields.push(&tombstone, &[]);
+        assert!(fields.tow_attached(7, 5));
+        tombstone[r::GENERATION] = 5.;
+        fields.push(&tombstone, &[]);
+        assert!(!fields.tow_attached(7, 5));
+
+        fields.push(&row, attached);
+        fields.reset();
+        assert!(!fields.tow_attached(7, 5));
     }
 }

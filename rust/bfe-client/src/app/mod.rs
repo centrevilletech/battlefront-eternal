@@ -362,6 +362,9 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     let paths = current_desktop_paths();
     bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
     let mut settings = AppSettingsStore::load(paths);
+    if let Some(fullscreen) = opts.fullscreen_override(std::env::var_os("BFE_BENCH").is_some()) {
+        settings.interface.override_value("fullscreen", fullscreen);
+    }
     settings.apply_online_preferences();
     settings.enable_async_player_save();
     bfe_desktop::linux_integration::integrate_in_background();
@@ -518,7 +521,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         modifiers: ModifiersState::empty(),
         ime_preedit: false,
         clipboard: arboard::Clipboard::new().ok(),
-        fullscreen: false,
+        window_mode: Default::default(),
         display_mode: Default::default(),
         resize_guard: Default::default(),
         started: Instant::now(),
@@ -726,8 +729,8 @@ struct StandaloneWindowApp {
     pointer_locked: bool,
     mission_cursor_hidden: bool,
     pointer_icon: winit::window::CursorIcon,
-    /// Whether borderless fullscreen mode is currently active (`F11`).
-    fullscreen: bool,
+    /// Borderless or exclusive fullscreen, shared by Video Options and F11.
+    window_mode: display_mode::WindowMode,
     /// VIDEO OPTIONS RESOLUTION: the display mode set while full screen (display_mode.rs).
     display_mode: display_mode::DisplayMode,
     /// Ends a size the window and the compositor keep handing back and forth.
@@ -989,28 +992,77 @@ impl StandaloneWindowApp {
             window.set_cursor_visible(!locked);
             self.pointer_locked = locked;
         } else {
-            #[cfg(target_os = "linux")]
-            self.x11_grab.take();
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
-            self.pointer_locked = false;
+            self.release_pointer_lock();
         }
     }
 
-    /// Toggles borderless fullscreen mode on the active window (`F11`).
-    ///
-    /// Flips `self.fullscreen` and applies `Fullscreen::Borderless(None)` (or `None` for
-    /// windowed mode) on the active `winit::window::Window`.
+    fn release_pointer_lock(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.x11_grab.take();
+        if let Some(window) = &self.window {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+        self.pointer_locked = false;
+    }
+
+    /// Mirror F11 and compositor changes into the controller's copy too. The
+    /// next options edit must never restore a stale window preference.
+    fn record_window_mode(&mut self, fullscreen: bool, save: bool) {
+        let update = |settings: &mut bfe_interface::Settings| {
+            if save {
+                settings.set("fullscreen", fullscreen);
+            } else {
+                settings.override_value("fullscreen", fullscreen);
+            }
+        };
+        update(&mut self.settings.interface);
+        if let Some(shell) = &mut self.shell {
+            let ctrl = &mut shell.options_ctrl;
+            update(&mut ctrl.settings);
+            if ctrl.display_trial.is_some() {
+                ctrl.cancel_display_trial();
+            } else if ctrl.stack.top().is_some_and(|page| page.id == "options-video") {
+                ctrl.refresh_active_screen();
+            }
+        }
+        if save {
+            if let Err(error) = self.settings.save_player() {
+                eprintln!("fullscreen preference not saved: {error}");
+            }
+        }
+    }
+
+    /// Whether the current surface is ready for the fullscreen resolution.
+    fn sync_window_mode(&mut self, now: Instant) -> bool {
+        use display_mode::ModeChange;
+        let Some(window) = &self.window else { return false };
+        let actual = window.fullscreen().is_some();
+        let selected = self.settings.interface.get_bool("fullscreen");
+        let change = self.window_mode.sync(selected, actual, now);
+        if change == ModeChange::None {
+            return selected && actual;
+        }
+        // Rebuild confinement on the new surface and discard any alternating
+        // sizes the compositor reported for the old one.
+        self.resize_guard = Default::default();
+        if self.pointer_locked {
+            self.release_pointer_lock();
+        }
+        if change == ModeChange::Desktop {
+            self.record_window_mode(actual, false);
+        } else if let Some(window) = &self.window {
+            window.set_fullscreen(selected.then_some(Fullscreen::Borderless(None)));
+        }
+        self.sync_pointer_lock();
+        self.window_mode.fullscreen && actual
+    }
+
     fn toggle_fullscreen(&mut self) {
-        // The compositor can put the window in or out of fullscreen on its
-        // own (a tiling desktop's fullscreen key), so ask the window.
-        if let Some(window) = &self.window {
-            self.fullscreen = window.fullscreen().is_some();
-        }
-        self.fullscreen = !self.fullscreen;
-        if let Some(window) = &self.window {
-            window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
-        }
+        let now = Instant::now();
+        self.sync_window_mode(now);
+        self.record_window_mode(!self.window_mode.fullscreen, true);
+        self.sync_window_mode(now);
     }
 
     /// Open the platform chooser, keeping the setup page responsive while
@@ -2199,6 +2251,9 @@ impl StandaloneWindowApp {
         if let Some(gl) = &self.gl {
             let err = crate::headless::gl_error(gl);
             if err != glow::NO_ERROR {
+                if matches!(self.state, AppState::BattleLoading { .. }) {
+                    eprintln!("battle loading: graphics error {err:#x} after presenting the loading screen");
+                }
                 if let Some(gate) = &mut self.gate {
                     gate.gl_errors += 1;
                 }
@@ -2303,7 +2358,7 @@ impl ApplicationHandler for StandaloneWindowApp {
             crate::client_log::write_to(logs, &bfe_desktop::prepare::run_header(&self.settings.paths.content_root));
         }
         let init_result = (|| -> Result<(), String> {
-            self.fullscreen = self.opts.fullscreen;
+            let fullscreen = self.settings.interface.get_bool("fullscreen");
             let mut attrs = Window::default_attributes()
                 .with_title("Battlefront Eternal")
                 .with_inner_size(PhysicalSize::new(
@@ -2327,7 +2382,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 attrs = WindowAttributesExtX11::with_name(attrs, "battlefront-eternal", "battlefront-eternal");
                 attrs = WindowAttributesExtWayland::with_name(attrs, "battlefront-eternal", "battlefront-eternal");
             }
-            if self.fullscreen {
+            if fullscreen {
                 attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
             }
 
@@ -2387,7 +2442,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 None
             };
             self.settings.adopt_gpu_preset(name, &device_vendor, fill)?;
-            if !bfe_render::driver::second_context(&vendor) {
+            if !bfe_render::driver::second_context(&vendor, limits.without) {
                 eprintln!("particles: readied in the window's own context (not a second one on this driver)");
                 crate::particle_worker::withhold();
             }
@@ -2415,6 +2470,7 @@ impl ApplicationHandler for StandaloneWindowApp {
             eprintln!("startup: graphics and interface ready {:.3} s after start", frame_log::since_start(Instant::now()));
             eprintln!("display modes: {} offered (desktop {:?})", modes.len(), display_mode::desktop(&window));
             bfe_interface::options::set_display_modes(&modes, display_mode::desktop(&window));
+            self.window_mode = display_mode::WindowMode::opening(fullscreen);
             self.window = Some(window);
             let initial_ui_scale = self.ui_scale();
             if let Some(ui) = &mut self.slint_ui {
@@ -2482,6 +2538,16 @@ impl ApplicationHandler for StandaloneWindowApp {
         if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
             self.pad_keyboard_mouse();
+        }
+        // F11 is reserved even in text fields and binding prompts. Consume both
+        // edges before Slint, setup or combat input can act on the same key.
+        if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
+            if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
+                if key.state == ElementState::Pressed && !key.repeat && !*is_synthetic {
+                    self.toggle_fullscreen();
+                }
+                return;
+            }
         }
         if let Some(shell) = self.shell.as_mut().filter(|shell| {
             shell.options_ctrl.capturing_swbf2_binding()
@@ -2775,22 +2841,12 @@ impl ApplicationHandler for StandaloneWindowApp {
                         .shell
                         .as_ref()
                         .is_some_and(|s| s.is_key_capture_active());
-                // Handle global function hotkeys (`F11` fullscreen toggle, `F9` folder picker).
-                // When `KeyCaptureModal` is open, `F9` is a bindable key and must reach the modal.
-                if down && !event.repeat {
-                    if let PhysicalKey::Code(code) = event.physical_key {
-                        match code {
-                            KeyCode::F11 => {
-                                self.toggle_fullscreen();
-                                return;
-                            }
-                            KeyCode::F9 if !key_capture_active && !matches!(&self.state, AppState::Battle(_)) => {
-                                self.choose_content_folder();
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
+                // F9 is bindable and must reach the capture modal.
+                if down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::F9)
+                    && !key_capture_active && !matches!(&self.state, AppState::Battle(_))
+                {
+                    self.choose_content_folder();
+                    return;
                 }
 
                 // Editing consumes navigation/deletion before menu or combat bindings.
@@ -3578,9 +3634,12 @@ impl StandaloneWindowApp {
                 shell.flush_options_controller(&mut self.settings);
             }
         }
+        let fullscreen = self.sync_window_mode(now);
         if let Some(window) = &self.window {
-            let choice = self.settings.interface.get_string("displayMode");
-            self.display_mode.update(window, window.fullscreen().is_some(), self.focused, &choice);
+            let settings = self.shell.as_ref()
+                .filter(|shell| shell.options_ctrl.display_trial.is_some())
+                .map_or(&self.settings.interface, |shell| &shell.options_ctrl.settings);
+            self.display_mode.update(window, fullscreen, self.focused, display_mode::choice(settings));
         }
 
         // A macOS stream stays on the device it was opened on. Once a second: when the
@@ -4455,7 +4514,7 @@ impl StandaloneWindowApp {
                             self.shell.as_deref(),
                             &self.gpu_driver,
                             [self.window_size.width, self.window_size.height],
-                            self.fullscreen,
+                            self.window_mode.fullscreen,
                             hosting_log,
                         ));
                     }
@@ -4503,7 +4562,7 @@ impl StandaloneWindowApp {
                         let cached = if reuse && battle.scene.modern.is_some() {
                             context.reuse_page(&mut battle.scene, dialog)?
                         } else if reuse {
-                            battle.pause_page.blur.show_blurred(&battle.scene.bridge.r.core.gl, fb);
+                            battle.pause_page.blur.show_blurred(fb);
                             true
                         } else {
                             false
@@ -4514,10 +4573,7 @@ impl StandaloneWindowApp {
                             }
                             let sigma = 4.0 * f64::from(blur_factor);
                             if sigma > 0.05 && !context.blur_page(&mut battle.scene, dialog, sigma)? {
-                                battle
-                                    .pause_page
-                                    .blur
-                                    .apply(&battle.scene.bridge.r.core.gl, fb, sigma);
+                                battle.pause_page.blur.apply(fb, sigma);
                             }
                             battle.pause_page.modal = key.filter(|_| settled);
                         }

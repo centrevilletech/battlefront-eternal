@@ -2,8 +2,9 @@
 //! X11 may discard fragments behind another window. Battles render into this
 //! fixed linear target, then present it to the drawable at the swap boundary.
 use glow::HasContext;
+use std::rc::Rc;
 pub struct Canvas {
-    gl: glow::Context,
+    gl: Rc<glow::Context>,
     pub framebuffer: glow::Framebuffer,
     color: glow::Renderbuffer,
     depth: glow::Renderbuffer,
@@ -13,8 +14,13 @@ impl Canvas {
     pub fn new(gl: glow::Context, size: [i32; 2]) -> Result<Self, String> {
         unsafe {
             let framebuffer = gl.create_framebuffer()?;
-            let color = gl.create_renderbuffer()?;
-            let depth = gl.create_renderbuffer()?;
+            // Before Canvas can own all three names, unwind each successful
+            // allocation if the driver cannot supply the next renderbuffer.
+            let color = gl.create_renderbuffer().inspect_err(|_| gl.delete_framebuffer(framebuffer))?;
+            let depth = gl.create_renderbuffer().inspect_err(|_| {
+                gl.delete_renderbuffer(color);
+                gl.delete_framebuffer(framebuffer);
+            })?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
             gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, size[0], size[1]);
@@ -33,20 +39,25 @@ impl Canvas {
                 Some(depth),
             );
             if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                gl.delete_framebuffer(framebuffer);
                 gl.delete_renderbuffer(color);
                 gl.delete_renderbuffer(depth);
-                gl.delete_framebuffer(framebuffer);
                 return Err("native canvas framebuffer is incomplete".into());
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             Ok(Self {
-                gl,
+                gl: Rc::new(gl),
                 framebuffer,
                 color,
                 depth,
                 size,
             })
         }
+    }
+    /// The canvas and its page compositor run on the same current context.
+    /// A resize can replace the canvas while the compositor is still live.
+    pub(crate) fn shared_gl(&self) -> Rc<glow::Context> {
+        Rc::clone(&self.gl)
     }
     pub fn show(&self) {
         unsafe {

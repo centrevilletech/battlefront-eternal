@@ -63,11 +63,13 @@ void main() {
     }
     // Nothing of the scene in front of the particle bends, and it fades out
     // where it meets a hull or a deck.
-    vec2 screen = vHazeClip.xy / vHazeClip.w * 0.5 + 0.5;
+    vec2 screen = vHazeClip.xy / max(vHazeClip.w, 1e-5) * 0.5 + 0.5;
     float depth = texture(sceneDepth, screen).x;
-    float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
+    float bfeDenom = max(cameraRange.y - depth * (cameraRange.y - cameraRange.x), 1e-5);
+    float surface = cameraRange.x * cameraRange.y / bfeDenom;
     float shape = (1.0 - rim) * (1.0 - rim) * (0.6 + 0.4 * texture(map, vUv).a);
-    float strength = vColor.a * shape * smoothstep(0.0, vSoftDistance, surface - vDepth);
+    float bfeSoft = vSoftDistance > 0.0 ? smoothstep(0.0, vSoftDistance, surface - vDepth) : step(0.0, surface - vDepth);
+    float strength = vColor.a * shape * bfeSoft;
     if (strength < 0.002) {
         discard;
     }

@@ -138,14 +138,26 @@ pub struct Guns {
     /// weapon it fires it from.
     pub shooters: Vec<Vec<(usize, usize)>>,
     /// The weapons whose shot the player's own client shows at the trigger
-    /// press (PredictedShots.fire: any that fires a round, but for thrown
-    /// ones and lightning), and each weapon's registry id by its place in
-    /// the battle's weapon list.
+    /// press (PredictedShots.fire: any that fires a round or grenade, but for
+    /// emitter lightning), and each weapon's registry id and thrown-weapon
+    /// kind (`Some(true)` grenade, `Some(false)` dispenser/detonator/remote)
+    /// by its place in the battle's weapon list.
     pub ahead: Vec<bool>,
     pub ids: Vec<usize>,
+    pub thrown: Vec<Option<bool>>,
     /// Each weapon's ChargeUpEffect, the glow at its fire point while it is
     /// held at a charge.
     pub charge_effects: Vec<Option<String>>,
+}
+pub(crate) fn predicts_ahead(ordnance_base: Option<&str>) -> bool {
+    ordnance_base.is_some_and(|base| base != "emitterordnance")
+}
+pub(crate) fn thrown_weapon_kind(weapon_base: Option<&str>) -> Option<bool> {
+    match weapon_base? {
+        "grenade" => Some(true),
+        "dispenser" | "detonator" | "remote" => Some(false),
+        _ => None,
+    }
 }
 fn non_empty_text(value: Option<&Value>) -> Option<String> {
     value
@@ -229,6 +241,11 @@ impl Guns {
             ahead: vec![false; weapons],
             charge_effects: vec![None; weapons],
             ids: defs.weapons.iter().map(|weapon| weapon.registry_id.map_or(0, usize::from)).collect(),
+            thrown: defs
+                .weapons
+                .iter()
+                .map(|weapon| thrown_weapon_kind(weapon.record.get("base").and_then(Value::as_str)))
+                .collect(),
         };
         for weapon in &defs.weapons {
             let Some(id) = weapon.registry_id.map(usize::from) else {
@@ -288,7 +305,7 @@ impl Guns {
             }
             let ordnance = weapon.record.get("ordnance");
             let base = ordnance.and_then(|o| o.get("base")).and_then(Value::as_str);
-            guns.ahead[id] |= base.is_some_and(|base| !["sticky", "grenade", "emitterordnance"].contains(&base));
+            guns.ahead[id] |= predicts_ahead(base);
             if let (Some(round), Some(class)) = (ordnance.and_then(|o| defs.combat_id(o)), defs.classes.get(weapon.owner).and_then(|c| c.registry_id)) {
                 guns.shooters[round as usize].push((class as usize, id));
             }
@@ -334,6 +351,19 @@ impl Guns {
                 if content.family != bfe_family::GameFamily::Swbf2 || !secondary {
                     guns.casters[class as usize].get_or_insert((id, cone));
                 }
+            }
+        }
+        // The mounted arsenal continues the infantry definition indices.
+        // Keep every slot, including nameless weapons, in that same order.
+        for weapon in super::checkpoint::mounted_weapon_defs(&defs) {
+            let id = weapon.get("class").and_then(Value::as_str)
+                .and_then(|name| defs.registry.weapons.iter().position(|w| w == name))
+                .map_or(0, |index| index + 1);
+            guns.ids.push(id);
+            guns.thrown.push(None);
+            if id != 0 {
+                let base = weapon.get("ordnance").and_then(|o| o.get("base")).and_then(Value::as_str);
+                guns.ahead[id] |= predicts_ahead(base);
             }
         }
         Ok(guns)

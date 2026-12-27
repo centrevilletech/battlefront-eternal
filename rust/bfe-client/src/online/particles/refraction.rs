@@ -110,7 +110,8 @@ impl Refraction {
         textures: &[u32],
         gpu: &mut Resources,
         bridge: &mut Bridge,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, draw::WarmError> {
+        bfe_render::effects::begin_particle_setup(&bridge.r.core.gl)?;
         let size = ([1, 1], false);
         let source = gpu.source(&target(size.0, size.1))?;
         let sample = gpu.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1008,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":4,"mipmaps":true,"compare":null}"#)?;
@@ -148,8 +149,11 @@ impl Refraction {
             glow::ONE,
             glow::ONE_MINUS_SRC_ALPHA,
         ];
+        // A late refusal must not publish early handles. Until every material
+        // has storage the battle keeps its original batch table and offsets.
         let mut keys = Vec::new();
         let mut batches = Vec::new();
+        let mut slots = Vec::with_capacity(materials.len());
         for m in materials {
             let key = (m.image, m.settings);
             let slot = if let Some((_, slot)) = keys.iter().find(|(k, _)| *k == key) {
@@ -158,7 +162,7 @@ impl Refraction {
                 // All six instance attributes use the shared 21-float CPU particle layout.
                 let handle = bridge.fx_add_batch(
                     program,
-                    textures[m.image] as i32,
+                    *textures.get(m.image).ok_or("missing refraction texture")? as i32,
                     &blend,
                     3,
                     &[4, 3, 5, 4, 6, 4, 7, 3, 8, 3, 9, 4],
@@ -171,26 +175,32 @@ impl Refraction {
                     handle,
                     &[("blurSettings", &m.settings)],
                 );
+                bfe_render::effects::check_warm_errors(&bridge.r.core.gl)?;
                 bridge
                     .r
                     .effects
-                    .prepare_batch(&bridge.r.core, handle, MISSION_CAPACITY);
-                let slot = particles.batches.len();
-                particles.batches.push(Batch {
-                    target: super::BatchTarget::Effect(handle),
-                    analytic: false,
-                    at: particles.words,
-                    stride: 21,
-                    capacity: MISSION_CAPACITY,
-                    count: 0,
-                    order: 0,
-                });
-                particles.words += MISSION_CAPACITY * 21;
+                    .prepare_batch(&bridge.r.core, handle, MISSION_CAPACITY)?;
+                let slot = particles.batches.len() + batches.len();
                 batches.push(handle);
                 keys.push((key, slot));
                 slot
             };
-            particles.effect_batches[m.definition] = Some(slot);
+            slots.push((m.definition, slot));
+        }
+        for &handle in &batches {
+            particles.batches.push(Batch {
+                target: super::BatchTarget::Effect(handle),
+                analytic: false,
+                at: particles.words,
+                stride: 21,
+                capacity: MISSION_CAPACITY,
+                count: 0,
+                order: 0,
+            });
+            particles.words += MISSION_CAPACITY * 21;
+        }
+        for (definition, slot) in slots {
+            particles.effect_batches[definition] = Some(slot);
         }
         bridge.fx_reserve(particles.words as u32);
         Ok(Self {
@@ -288,34 +298,44 @@ pub(super) fn refraction_vertex(vertex: &str) -> Result<String, String> {
     )?;
     let vertex = replace_once(
         vertex,
+        "    vSoftDistance = 0.0;\n    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+        "    vSoftDistance = 0.0;\n    vRefractClip = vec4(2.0, 2.0, 2.0, 1.0);\n    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+    )?;
+    let vertex = replace_once(
+        vertex,
         "    vColor = iColor;",
-        "    float blurRaw = clamp(iColor.a, 0.0, 1.0);\n\
-         float blurInv = 1.0 - blurRaw;\n\
-         float blurAlpha = min((((1.0 - blurInv * blurInv) + blurRaw) * 0.5) * 2.0, 1.0);\n\
+        "    float blurRaw = clamp(iColor.a, 0.0, 1.0);
+         float blurInv = 1.0 - blurRaw;
+         float blurAlpha = min((((1.0 - blurInv * blurInv) + blurRaw) * 0.5) * 2.0, 1.0);
          vColor = vec4(iColor.rgb, blurAlpha);",
     )?;
     let vertex = replace_once(
         vertex,
-        "    vec4 mv;",
-        "    vec4 mv;\n    vec2 refractShift = vec2(0.0);",
-    )?;
-    let vertex = replace_once(
-        vertex,
-        "gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\nreturn;",
-        "gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\nvRefractClip = gl_Position;\nreturn;",
+        "    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);",
+        "    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);\n    vec2 refractShift = vec2(0.0);",
     )?;
     let vertex = replace_once(
         vertex,
         "      mv.xy += vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * size;",
-        "      vec2 offset = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);\n\
-         mv.xy += offset * size;\n\
+        "      vec2 offset = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+         mv.xy += offset * size;
          refractShift = offset * (2.0 * blurSettings.x);",
+    )?;
+    let vertex = replace_once(
+        vertex,
+        "      vSoftDistance = 0.0;\n      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+        "      vSoftDistance = 0.0;\n      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n      vRefractClip = gl_Position;",
+    )?;
+    let vertex = replace_once(
+        vertex,
+        "      gl_Position = projectionMatrix * mv;",
+        "      vRefractClip = projectionMatrix * vec4(mv.xy + refractShift, mv.zw);
+      gl_Position = projectionMatrix * mv;",
     )?;
     replace_once(
         vertex,
-        "    gl_Position = projectionMatrix * mv;",
-        "    vRefractClip = projectionMatrix * vec4(mv.xy + refractShift, mv.zw);\n\
-         gl_Position = projectionMatrix * mv;",
+        "      if (gl_Position == vec4(0.0)) {\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n      }",
+        "      if (gl_Position == vec4(0.0)) {\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n        vRefractClip = gl_Position;\n      }",
     )
 }
 
@@ -367,6 +387,8 @@ mod tests {
         assert!(vertex.contains("uniform vec2 blurSettings;"));
         assert!(vertex.contains("out vec4 vRefractClip;"));
         assert!(vertex.contains("refractShift = offset * (2.0 * blurSettings.x);"));
+        assert!(vertex.contains("vRefractClip = vec4(2.0, 2.0, 2.0, 1.0);"));
+        assert!(!vertex.contains("return;"), "refraction vertex shader must not early-return before writing varyings");
         assert!(fragment.contains("textureLod(sceneColor, uv, lod).rgb * vColor.rgb"));
         assert!(fragment.contains("float alpha = mask.a * vColor.a;"));
         let vs = bfe_render::shader::rewrite_lamps(

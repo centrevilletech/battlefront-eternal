@@ -856,7 +856,9 @@ fn live_bubble_raycast_in(world_ctx: &mut crate::world::owner::World, origin: &V
 }
 
 /// HitHistory.shotTick and OrdnanceWorld.shooter share the same press channel.
-/// Bots and mounted owners use current geometry without consulting history.
+/// Bots use current geometry without consulting history; a network human is
+/// rewound whether he stands or crews a vehicle or turret seat, since his
+/// rounds carry the same fire-edge view facts either way.
 pub(crate) fn shot_tick_in(world_ctx: &mut crate::world::owner::World,
     owner: crate::gen::OrdnanceOwner,
     channel: f64,
@@ -865,21 +867,21 @@ pub(crate) fn shot_tick_in(world_ctx: &mut crate::world::owner::World,
         return crate::store::Nullable::Null;
     };
     let u = world_ctx.sim.store.unit.get(r).expect("shot owner");
-    let (life, network, alive, seated) = (u.generation, u.network_human == Some(true), u.alive, u.seat.is_some());
-    view_tick_in(world_ctx, r, life, network, alive, seated, channel)
+    let (life, network, alive) = (u.generation, u.network_human == Some(true), u.alive);
+    view_tick_in(world_ctx, r, life, network, alive, channel)
         .map_or(crate::store::Nullable::Null, crate::store::Nullable::Value)
 }
 /// The tick a network player's press (or his view, between presses) saw the
 /// battle at, for a body given by its facts: combat asks it while the body
-/// is out of the slab. None for bots, the local player and riders.
+/// is out of the slab. None for bots and the local player.
 pub(crate) fn view_tick_in(world_ctx: &mut crate::world::owner::World, r: Ref<Unit>,
-    life: f64, network: bool, alive: bool, seated: bool, channel: f64) -> Option<f64> {
+    life: f64, network: bool, alive: bool, channel: f64) -> Option<f64> {
     // A present empty networkShots list suppresses the legacy single edge.
     // The coordinator already preserved that distinction in these fixed rows.
     let net = f3::network_in(&world_ctx.units, r.slot);
     let edge = if channel == 0.0 { net.view0 } else { net.view1 };
     let (view, lead, playout) = (edge.or(net.view).unwrap_or(f64::NAN), net.lead, net.playout);
-    f3::history_in(&mut world_ctx.units).shot_tick(Member::Unit(r), life, network, alive, seated, view, lead, playout)
+    f3::history_in(&mut world_ctx.units).shot_tick((Member::Unit(r), life), network, alive, view, lead, playout)
 }
 // OrdnanceWorld.shooter carries the press id for wire attribution; subsequent
 // automatic rounds use zero once the input owner retires that press edge.

@@ -302,12 +302,13 @@ impl Feed {
         }
     }
 
-    // A new battle (epoch) forgets the old one's hulls, buildings and seats.
+    // A new battle (epoch) forgets the old one's unit identities, hulls, buildings and seats.
     // Whichever of frame and lost_posts runs first in a frame does it, so
     // the first frame's records are kept.
     fn sync_epoch(&mut self, epoch: f64) {
         if self.epoch != epoch {
             self.epoch = epoch;
+            self.units.clear();
             self.hulls.clear();
             self.repair = None;
             self.buildings.clear();

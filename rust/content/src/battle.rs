@@ -34,6 +34,89 @@ pub struct Loader<'f> {
     parsed: RefCell<HashMap<String, Result<Value, String>>>,
 }
 
+/// A static preview uses the recorded army. A live host or join has the
+/// mission's actual file reads. A local scene already knows the admitted sides.
+#[derive(Clone, Copy)]
+pub enum MissionSides<'a> {
+    Recorded,
+    Reads(&'a [String]),
+    Admitted(&'a [Value]),
+}
+
+impl MissionSides<'_> {
+    /// A single recorded archive can be replaced by several smaller ones.
+    /// Check those for duplicate classes after resolving their packages.
+    fn select(self, mission: &Value, sides: &mut Vec<(String, Vec<String>)>) -> Result<Vec<Vec<String>>, String> {
+        let mut simultaneous = Vec::new();
+        let Some(groups) = mission.get("sideReads") else { return Ok(simultaneous) };
+        let invalid = "invalid prepared army choices";
+        let groups = groups.as_array().filter(|rows| (1..=32).contains(&rows.len())).ok_or(invalid)?;
+        let mut assigned = std::collections::BTreeSet::<&str>::new();
+        for group in groups {
+            let paths = group.get("paths").and_then(Value::as_object).ok_or(invalid)?;
+            let recorded = group.get("recorded").and_then(Value::as_str).ok_or(invalid)?;
+            let mut options = std::collections::BTreeSet::new();
+            for (path, side) in paths.entries() {
+                // Only select among the already fingerprinted mission sides.
+                // A read path is an opaque comparison key, never opened.
+                let name = side.as_str().ok_or(invalid)?;
+                if path.is_empty() || !sides.iter().any(|(id, _)| id == name) || assigned.contains(name) {
+                    return Err(invalid.into());
+                }
+                options.insert(name);
+            }
+            if !(2..=33).contains(&options.len()) || !options.contains(recorded) {
+                return Err(invalid.into());
+            }
+            assigned.extend(options.iter().copied());
+            let mut selected = Vec::new();
+            let mut include = |name: &str| {
+                if !selected.iter().any(|s| s == name) { selected.push(name.to_owned()); }
+            };
+            match self {
+                Self::Recorded => include(recorded),
+                Self::Reads(reads) => for read in reads {
+                    let path = read.split(';').next().unwrap_or("").trim().replace('\\', "/").to_ascii_lowercase();
+                    if let Some(name) = paths.get(&path).and_then(Value::as_str) { include(name); }
+                },
+                Self::Admitted(names) => for name in names.iter().filter_map(Value::as_str) {
+                    if options.contains(name) { include(name); }
+                },
+            }
+            // Keep the recorded slot relative to the other armies, and the
+            // live read order within it. An optional read may be absent.
+            let base = sides.iter().take_while(|(id, _)| id != recorded)
+                .filter(|(id, _)| !options.contains(id.as_str())).count();
+            let chosen: Vec<_> = selected.iter()
+                .filter_map(|name| sides.iter().find(|(id, _)| id == name).cloned()).collect();
+            sides.retain(|(id, _)| !options.contains(id.as_str()));
+            sides.splice(base..base, chosen);
+            if selected.len() > 1 { simultaneous.push(selected); }
+        }
+        // Never substitute a query-provided army for an unrecognized read.
+        if sides.is_empty() { return Err("mission loaded none of its prepared armies".into()); }
+        Ok(simultaneous)
+    }
+}
+
+fn check_simultaneous_armies(groups: &[Vec<String>], sides: &[(String, Vec<String>)],
+                             selections: &[Swbf2SideUnits]) -> Result<(), String> {
+    for group in groups {
+        let mut owners = HashMap::new();
+        for ((side, _), units) in sides.iter().zip(selections) {
+            if !group.contains(side) { continue; }
+            for class in &units.names {
+                if let Some(other) = owners.insert(class.to_ascii_lowercase(), side) {
+                    if other != side {
+                        return Err(format!("mission loaded two definitions of {class} from armies {other} and {side}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<'f> Loader<'f> {
     pub fn new(files: &'f dyn Files) -> Self {
         Loader { files, parsed: RefCell::new(HashMap::new()) }
@@ -587,6 +670,16 @@ impl Battle {
         query_text: &str,
         fills: &[crate::asteroids::Fill],
     ) -> Result<Battle, String> {
+        Self::load_swbf2_with_sides(loader, map, query_text, fills, MissionSides::Recorded)
+    }
+
+    pub fn load_swbf2_with_sides(
+        loader: &Loader,
+        map: &str,
+        query_text: &str,
+        fills: &[crate::asteroids::Fill],
+        active: MissionSides<'_>,
+    ) -> Result<Battle, String> {
         let mut f = Fetch { loader, log: FetchLog::default() };
         let query = Query::parse(query_text);
         let map_admission = Rc::new(MapAdmission::load_inner(
@@ -668,6 +761,7 @@ impl Battle {
                 requested_sides.push((sname.to_string(), pkgs));
             }
         }
+        let simultaneous = active.select(&mission_rec, &mut requested_sides)?;
         if requested_sides.is_empty() {
             let fallback = if query.get("side").is_empty() { "rep" } else { query.get("side") };
             requested_sides.push((fallback.to_ascii_lowercase(), Vec::new()));
@@ -707,6 +801,7 @@ impl Battle {
             selections.push(selection);
         }
         add_swbf2_spawn_classes(&mut selections, &query);
+        check_simultaneous_armies(&simultaneous, &requested_sides, &selections)?;
         for ((sname, _), selection) in requested_sides.iter().zip(selections) {
             let dir = format!("/sides/{sname}");
             let units_path = format!("{dir}/units.json");
@@ -908,7 +1003,13 @@ impl Battle {
                 policy.class_name = first.class.clone();
                 policy.team = crate::mission::team_of_class(Some(&synthesized_mission), &first.class);
             } else {
-                return Err(format!("map {map} mission {mission_name}: no simulable soldier class found"));
+                let listed = raw_sides.iter().take(8).map(|s| s.name.as_str()).collect::<Vec<_>>();
+                let unit = query.get("unit");
+                return Err(format!(
+                    "map {map} mission {mission_name}: no simulable soldier class found \
+                     (requested {unit:?}, prepared sides {listed:?}, {} classes)",
+                    roster.classes.len(),
+                ));
             }
         }
 
@@ -2875,6 +2976,58 @@ fn synthesize_swbf2_mission(
 #[cfg(test)]
 mod swbf2_tests {
     use super::*;
+
+    #[test]
+    fn only_unambiguous_prepared_army_reads_can_replace_the_recorded_side() {
+        let mission = json::parse(r#"{"sideReads":[{"recorded":"first",
+            "paths":{"dc:side/one.lvl":"first","dc:side/two.lvl":"second","dc:side/three.lvl":"third"}}]}"#).unwrap();
+        // The recorded army has both roles. The two replacements each
+        // supply one role under a different package name.
+        let units = json::parse(r#"{"units":{"trooper":{"package":"crew"},"medic":{"package":"aid"}}}"#).unwrap();
+        let select = |mission: &Value, selection: MissionSides<'_>| {
+            let mut sides = vec![("first".into(), vec!["trooper".into(), "medic".into()]),
+                ("fixed".into(), vec!["bonus".into()]), ("second".into(), vec!["aid".into()]),
+                ("third".into(), vec!["crew".into()])];
+            let groups = selection.select(mission, &mut sides)?;
+            let selected = sides.iter().map(|(_, pkgs)| Swbf2SideUnits::select(units.clone(), pkgs, |_| {}))
+                .collect::<Vec<_>>();
+            check_simultaneous_armies(&groups, &sides, &selected)?;
+            Ok::<_, String>(sides.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+        };
+        assert_eq!(select(&mission, MissionSides::Recorded).unwrap(), ["first", "fixed"]);
+        let second = [r"DC:SIDE\Two.lvl;trooper".into(), "dc:side/two.lvl".into()];
+        assert_eq!(select(&mission, MissionSides::Reads(&second)).unwrap(), ["second", "fixed"]);
+        assert_eq!(select(&mission, MissionSides::Admitted(&[Value::str("second")])).unwrap(), ["second", "fixed"]);
+        assert_eq!(select(&mission, MissionSides::Reads(&[])).unwrap(), ["fixed"]);
+        assert_eq!(select(&mission, MissionSides::Reads(&["dc:side/unknown.lvl".into()])).unwrap(), ["fixed"]);
+        let bonus = ["dc:side/one.lvl".into(), "dc:side/bonus.lvl".into()];
+        assert_eq!(select(&mission, MissionSides::Reads(&bonus)).unwrap(), ["first", "fixed"]);
+        let split = ["dc:side/three.lvl".into(), "dc:side/two.lvl".into(), "dc:side/three.lvl".into()];
+        assert_eq!(select(&mission, MissionSides::Reads(&split)).unwrap(), ["third", "second", "fixed"]);
+        let admitted = [Value::str("third"), Value::str("second"), Value::str("fixed")];
+        assert_eq!(select(&mission, MissionSides::Admitted(&admitted)).unwrap(), ["third", "second", "fixed"]);
+        let both = ["dc:side/one.lvl".into(), "dc:side/two.lvl".into()];
+        assert!(select(&mission, MissionSides::Reads(&both)).unwrap_err().contains("two definitions of medic"));
+        assert_eq!(select(&Value::Null, MissionSides::Reads(&both)).unwrap(), ["first", "fixed", "second", "third"]);
+        let unknown = json::parse(r#"{"sideReads":[{"recorded":"first",
+            "paths":{"dc:side/one.lvl":"first","dc:side/two.lvl":"../other"}}]}"#).unwrap();
+        assert!(select(&unknown, MissionSides::Recorded).is_err());
+    }
+
+    #[test]
+    fn independent_army_choices_retain_their_slots_and_never_invent_an_unread_side() {
+        let mission = json::parse(r#"{"sideReads":[
+            {"recorded":"b","paths":{"dc:side/b.lvl":"b","dc:side/d.lvl":"d"}},
+            {"recorded":"a","paths":{"dc:side/a.lvl":"a","dc:side/c.lvl":"c"}}]}"#).unwrap();
+        let mut sides: Vec<(String, Vec<String>)> = ["a", "b", "c", "d"].into_iter()
+            .map(|s| (s.to_owned(), Vec::new())).collect();
+        let mut none = sides.clone();
+        let reads = ["dc:side/c.lvl".to_owned(), "dc:side/d.lvl".to_owned()];
+        MissionSides::Reads(&reads).select(&mission, &mut sides).unwrap();
+        assert_eq!(sides.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["c", "d"]);
+        assert!(MissionSides::Reads(&["dc:side/other.lvl".into()]).select(&mission, &mut none)
+            .unwrap_err().contains("none of its prepared armies"));
+    }
 
     #[test]
     fn mixed_case_properties_reach_movement_weapons_and_rounds() {

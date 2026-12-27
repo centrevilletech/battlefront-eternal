@@ -871,6 +871,48 @@ mod tests {
     // Escape then Enter resumes as it always did. Its sheet takes Tab, the arrows and Enter,
     // swallows every other key and is left by CANCEL or Escape, never by Backspace.
     #[test]
+    fn friend_marks_follow_roster_slots_and_never_pass_to_a_replacement() {
+        use crate::scoreboard::PlayerListRow;
+        let surface = OwnedUiSurface::new(1024, 768);
+        let settings: BTreeMap<String, String> = BTreeMap::new();
+        let player = |slot, name: &str| PlayerListRow {
+            slot, team: 1, name: name.into(), ping: None, link: String::new(),
+            human: true, local: slot == 3,
+        };
+        let mut menu = PauseMenu::new();
+        menu.show_player_list = true;
+        menu.set_players(vec![player(3, "Me"), player(8, "Ace"), player(14, "Ace")]);
+        menu.open("key", 768.);
+        menu.focused_row = menu.visible_rows(&surface).iter().position(|r| r.0 == PauseRowId::PlayerList).unwrap();
+        let key = |menu: &mut PauseMenu, code: &str| menu.handle_key(code, true, false, &surface, &settings);
+        assert!(key(&mut menu, "Enter"));
+        assert!(menu.friend_target().is_none());
+        menu.toggle_friend(3, "Me");
+        assert!(!menu.is_friend(3, "Me"));
+        assert!(key(&mut menu, "ArrowDown"));
+        assert!(!menu.is_friend(8, "Ace"));
+        assert!(key(&mut menu, "Enter"));
+        menu.handle_key("Enter", true, true, &surface, &settings);
+        assert!(menu.is_friend(8, "Ace"));
+        assert!(!menu.is_friend(14, "Ace"));
+        menu.set_players(vec![player(8, "Ace"), player(14, "Ace")]);
+        assert_eq!(menu.friend_target().unwrap().slot, 8);
+        menu.toggle_friend(8, "Ace");
+        assert!(!menu.is_friend(8, "Ace"));
+        assert!(key(&mut menu, "Space"));
+        assert!(menu.is_friend(8, "Ace"));
+        menu.set_players(vec![player(8, "Scout")]);
+        menu.toggle_friend(8, "Ace");
+        assert!(!menu.is_friend(8, "Scout"));
+        assert!(!menu.is_friend(8, "Ace"));
+        menu.toggle_friend(8, "Scout");
+        assert!(menu.is_friend(8, "Scout"));
+        menu.set_players(Vec::new());
+        assert!(!menu.is_friend(8, "Scout"));
+        assert!(menu.friend_target().is_none());
+    }
+
+    #[test]
     fn the_bug_report_row_is_first_and_its_sheet_keeps_the_keys() {
         use crate::pause::menu::{BUG_CANCEL, BUG_MESSAGE, BUG_SEND, RESUME_ROW};
         let surface = OwnedUiSurface::new(1024, 768);

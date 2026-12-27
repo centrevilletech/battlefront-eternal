@@ -178,6 +178,10 @@ pub struct BattleRequest {
     /// battle of the playlist; none keeps the Options screen's AI settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<BattleAi>,
+    /// Explicit battle seed assigned at the app boundary for this launch or
+    /// playlist round; `None` keeps the deterministic default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// The AI of an Instant Action battle, as its Global settings page sets it.
@@ -216,6 +220,7 @@ impl BattleRequest {
             side: None,
             playlist: None,
             ai: None,
+            seed: None,
         })
     }
 
@@ -268,6 +273,7 @@ impl BattleRequest {
             side: None,
             playlist,
             ai: None,
+            seed: None,
         })
     }
 
@@ -345,6 +351,7 @@ impl BattleRequest {
             map: self.map.clone(),
             side,
             mode: self.mode.clone(),
+            seed: self.seed.unwrap_or(1),
             ..BattleOptions::default()
         }
     }
@@ -758,6 +765,37 @@ mod tests {
         assert_eq!(opts.map, "nab2");
         assert_eq!(opts.era(), "cw");
         assert_eq!(opts.side, "rep");
+        Ok(())
+    }
+
+    #[test]
+    fn battle_request_seed_defaults_to_none_survives_restart_clears_on_playlist_next_and_roundtrips_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let single = BattleRequest::single("nab2", Some("cw"))?;
+        assert_eq!(single.seed, None);
+        assert_eq!(single.to_battle_options().seed, 1);
+        let legacy_json = serde_json::to_string(&single)?;
+        assert!(!legacy_json.contains("\"seed\""));
+        let decoded: BattleRequest = serde_json::from_str(&legacy_json)?;
+        assert_eq!(decoded.seed, None);
+
+        let mut explicit_single = BattleRequest::single("nab2", Some("cw"))?;
+        explicit_single.seed = Some(42);
+        assert_eq!(explicit_single.restart().seed, Some(42));
+        assert_eq!(explicit_single.next(seeded(1)).seed, Some(42));
+        assert_eq!(explicit_single.to_battle_options().seed, 42);
+        let roundtripped: BattleRequest =
+            serde_json::from_str(&serde_json::to_string(&explicit_single)?)?;
+        assert_eq!(roundtripped, explicit_single);
+
+        let entries = parse_rotation(Some("swbf2/tat2:cw:con,swbf2/nab2:cw:con"));
+        let mut playlist_req = BattleRequest::launch(&entries, false, seeded(1))?;
+        assert_eq!(playlist_req.seed, None);
+        playlist_req.seed = Some(99);
+        assert_eq!(playlist_req.restart().seed, Some(99));
+        let next_req = playlist_req.next(seeded(1));
+        assert_eq!(next_req.seed, None);
+        assert_eq!(next_req.map, "nab2");
         Ok(())
     }
 }

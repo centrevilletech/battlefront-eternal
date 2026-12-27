@@ -617,6 +617,190 @@ pub struct Hud {
     pub(crate) building_classes: Vec<(String, u8)>,
     repair_icon: u32,
 }
+fn lookup_common_font<'a>(
+    fonts: Option<&'a serde_json::Map<String, Value>>,
+    names: &[&str],
+) -> Option<&'a Value> {
+    let fonts = fonts?;
+    let find = |name: &str| {
+        fonts.get(name).or_else(|| {
+            fonts
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+        })
+    };
+    names
+        .iter()
+        .filter_map(|name| find(name))
+        .find(|font| {
+            font.get("glyphs")
+                .and_then(Value::as_array)
+                .is_some_and(|g| !g.is_empty())
+        })
+        .or_else(|| names.iter().find_map(|name| find(name)))
+}
+
+fn load_prepared_fonts(
+    common: &Value,
+    fonts_out: &mut Vec<(f64, Vec<f64>)>,
+    mut resolve_page: impl FnMut(&str) -> Result<Option<u32>, String>,
+) -> Result<(), String> {
+    const ROLES: [(&str, &[&str]); 4] = [
+        ("gamefont_tiny", &["gamefont_tiny", "gamefont_super_tiny"]),
+        ("gamefont_small", &["gamefont_small", "gamefont_small_rema"]),
+        ("gamefont_medium", &["gamefont_medium", "gamefont_medium_rema"]),
+        ("gamefont_large", &["gamefont_large", "gamefont_large_rema"]),
+    ];
+    const FALLBACK_ORDER: [[usize; 3]; 4] = [
+        [1, 2, 3],
+        [2, 0, 3],
+        [1, 3, 0],
+        [2, 1, 0],
+    ];
+    let fonts_map = common.get("fonts").and_then(Value::as_object);
+    let mut valid = [false; 4];
+    for (role_idx, (role_name, aliases)) in ROLES.iter().enumerate() {
+        let Some(font) = lookup_common_font(fonts_map, aliases) else {
+            fonts_out.push((0., Vec::new()));
+            continue;
+        };
+        let mut pages = Vec::new();
+        if let Some(list) = font["pages"].as_array() {
+            for page in list {
+                let page_name = page.as_str().ok_or("invalid font page")?;
+                if page_name.is_empty() {
+                    pages.push(None);
+                    continue;
+                }
+                match resolve_page(page_name) {
+                    Ok(Some(id)) => pages.push(Some(id)),
+                    Ok(None) => {
+                        eprintln!(
+                            "battle HUD font {role_name}: page {page_name:?} is missing from textures"
+                        );
+                        pages.push(None);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "battle HUD font {role_name}: page {page_name:?} unreadable: {err}"
+                        );
+                        pages.push(None);
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut dropped = 0usize;
+        let mut has_visible = false;
+        if let Some(glyphs) = font["glyphs"].as_array() {
+            for glyph in glyphs {
+                let Some(glyph) = glyph.as_array().filter(|g| g.len() == G::WORDS) else {
+                    return Err("invalid native glyph layout".into());
+                };
+                let mut row: [f64; G::WORDS] =
+                    std::array::from_fn(|i| glyph[i].as_f64().unwrap_or(0.));
+                let blank = row[G::X0] >= row[G::X1] || row[G::Y0] >= row[G::Y1];
+                let page_idx = (row[G::PAGE].is_finite() && row[G::PAGE] >= 0.0)
+                    .then_some(row[G::PAGE] as usize);
+                match page_idx.and_then(|idx| pages.get(idx).copied().flatten()) {
+                    Some(id) => {
+                        row[G::PAGE] = f64::from(id);
+                        if !blank {
+                            has_visible = true;
+                        }
+                        rows.extend(row);
+                    }
+                    None if blank => {
+                        row[G::PAGE] = 0.;
+                        rows.extend(row);
+                    }
+                    None => {
+                        dropped += 1;
+                    }
+                }
+            }
+        }
+        if dropped > 0 {
+            eprintln!(
+                "battle HUD font {role_name}: dropped {dropped} glyph(s) with missing atlas page"
+            );
+        }
+        valid[role_idx] = has_visible;
+        if has_visible {
+            fonts_out.push((font["lineHeight"].as_f64().unwrap_or(0.), rows));
+        } else {
+            fonts_out.push((0., Vec::new()));
+        }
+    }
+    if valid.iter().any(|&ok| ok) {
+        for idx in 0..4 {
+            if valid[idx] {
+                continue;
+            }
+            if let Some(donor) = FALLBACK_ORDER[idx].into_iter().find(|&d| valid[d]) {
+                eprintln!(
+                    "battle HUD fonts: {} missing usable bitmap atlas; using {}",
+                    ROLES[idx].0, ROLES[donor].0
+                );
+                fonts_out[idx] = fonts_out[donor].clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_fallback_hud_fonts(
+    textures: &mut bfe_content_native::textures::Library,
+    assets: &mut Vec<Asset>,
+    fonts_out: &mut Vec<(f64, Vec<f64>)>,
+) {
+    eprintln!(
+        "battle HUD fonts: no usable bitmap font atlas in common.json; using built-in fallback font"
+    );
+    let (image, fonts) = crate::app::battle::screens::ScreenArt::fallback_hud_fonts();
+    let img_idx = textures.images.len();
+    let (width, height) = (image.width, image.height);
+    textures.images.push(bfe_content_native::textures::Image {
+        path: String::new(),
+        width,
+        height,
+        format: bfe_render::texture_format::Format::Rgba,
+        premultiplied: false,
+        data: image.rgba,
+        mips: Vec::new(),
+    });
+    let asset_id = assets.len() as u32;
+    assets.push(Asset {
+        image: Some(img_idx),
+        width: f64::from(width),
+        height: f64::from(height),
+    });
+    fonts_out.clear();
+    for font in fonts {
+        let mut codes: Vec<u16> = font.glyphs.keys().copied().collect();
+        codes.sort_unstable();
+        let mut rows = Vec::with_capacity(codes.len() * G::WORDS);
+        for code in codes {
+            let g = font.glyphs[&code];
+            let mut row = [0.; G::WORDS];
+            row[G::CODE] = f64::from(code);
+            row[G::PAGE] = f64::from(asset_id);
+            row[G::ADVANCE] = g.advance;
+            row[G::X0] = g.bounds[0];
+            row[G::X1] = g.bounds[2];
+            row[G::Y0] = g.bounds[1];
+            row[G::Y1] = g.bounds[3];
+            row[G::U0] = g.uv[0];
+            row[G::V0] = g.uv[1];
+            row[G::U1] = g.uv[2];
+            row[G::V1] = g.uv[3];
+            rows.extend(row);
+        }
+        fonts_out.push((font.height, rows));
+    }
+}
+
 impl Prepared {
     // Reserve the fixed art slots even if a map omits an image. Optional art
     // uses handle zero, while present art resolves through TextureLibrary.
@@ -721,27 +905,12 @@ impl Prepared {
         for name in bfe_battle_ui::surface::TEXTURE_NAMES.into_iter().chain(LOGOS) {
             let _ = asset(name, &mut result);
         }
-        for name in ["gamefont_tiny", "gamefont_small", "gamefont_medium", "gamefont_large"] {
-            let font = &common["fonts"][name];
-            let mut pages = Vec::new();
-            if let Some(list) = font["pages"].as_array() {
-                for page in list {
-                    pages.push(asset(page.as_str().ok_or("invalid font page")?, &mut result)?);
-                }
-            }
-            let mut rows = Vec::new();
-            if let Some(glyphs) = font["glyphs"].as_array() {
-                for glyph in glyphs {
-                    let Some(glyph) = glyph.as_array().filter(|g| g.len() == G::WORDS) else {
-                        return Err("invalid native glyph layout".into());
-                    };
-                    let mut row: [f64; G::WORDS] = std::array::from_fn(|i| glyph[i].as_f64().unwrap_or(0.));
-                    row[G::PAGE] = pages.get(row[G::PAGE] as usize).copied().unwrap_or(0) as f64;
-                    rows.extend(row);
-                }
-            }
-            result.fonts.push((font["lineHeight"].as_f64().unwrap_or(0.), rows));
-        }
+        let mut loaded_fonts = Vec::with_capacity(4);
+        load_prepared_fonts(&common, &mut loaded_fonts, |page_name| {
+            let id = asset(page_name, &mut result)?;
+            Ok((id > 0 && result.assets.get(id as usize).is_some_and(|a| a.image.is_some())).then_some(id))
+        })?;
+        result.fonts = loaded_fonts;
         result.record_names = RecordNames::new(&content.content, &defs.registry);
         result.max_health=vec![300.;defs.registry.classes.len()+1];result.unit_defs=vec![[0.;U::WORDS];defs.registry.classes.len()+1];
         // A 2005 class whose jetpack the HUD shows: the least fuel it starts with, as the
@@ -1200,6 +1369,9 @@ impl Prepared {
             result.end_picture = result.assets.len() as u32;
             result.assets.push(picture);
         }
+        if result.fonts.iter().all(|(_, rows)| rows.is_empty()) {
+            install_fallback_hud_fonts(&mut content.textures, &mut result.assets, &mut result.fonts);
+        }
         if let Some(map_def)=world.get("minimap").filter(|m|!m.is_null()){let image=if let Some(texture)=map_def["texture"].as_str(){let image=content.textures.load(&format!("maps/{map}/{texture}"))?;let source=&content.textures.images[image];let id=result.assets.len();result.assets.push(Asset{image:Some(image),width:source.width as f64,height:source.height as f64});id as f64}else{0.};result.map=Some([map_def["center"][0].as_f64().unwrap_or(0.),map_def["center"][1].as_f64().unwrap_or(0.),map_def["half"].as_f64().unwrap_or(1.),world["commandPost"]["mapScale"].as_f64().unwrap_or(bfe_battle_ui::spawn::DEFAULT_POST_MAP_SCALE),image]);}
         if let Some(reticles) = result.sharp.as_mut() {
             reticles.trace(&content.textures);
@@ -1421,6 +1593,11 @@ fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
     }
 }
 impl Hud {
+    /// The centre and radius of a placed turret, in the same world space as the reticle.
+    pub(crate) fn turret_bounds(&self, building: usize) -> Option<([f64; 3], f64)> {
+        self.targets.turrets().iter().find(|t| t.0 == building).map(|t| (t.1, t.2))
+    }
+
     pub(crate) fn controller_enemy(&self) -> Option<(super::hud_target::Hovered, [f64; 3])> {
         let enemy = self.hover_target.filter(|e| e.relation == 2. && e.health > 0.)?;
         Some((enemy, self.targets.point(enemy.key)?))
@@ -3674,5 +3851,59 @@ mod heading_tests {
         receiver.own.mount = Some((5, 1, 0));
         receiver.own.alive = false;
         assert!(hud.ground_seat(&receiver).is_none());
+    }
+
+    #[test]
+    fn prepared_hud_fonts_recover_mixed_case_partial_pages_and_total_fallback() {
+        use super::{install_fallback_hud_fonts, load_prepared_fonts, Asset, G};
+        let common = serde_json::json!({
+            "fonts": {
+                "GameFont_Medium": {
+                    "lineHeight": 23,
+                    "pages": ["sheet0", "missing_sheet"],
+                    "glyphs": [
+                        [65, 0, 10, 0, 8, 2, 16, 0.0, 0.0, 0.5, 0.5],
+                        [32, 255, 5, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0],
+                        [228, 1, 10, 0, 8, 2, 16, 0.0, 0.0, 0.5, 0.5]
+                    ]
+                }
+            }
+        });
+        let mut fonts = Vec::new();
+        load_prepared_fonts(&common, &mut fonts, |page| match page {
+            "sheet0" => Ok(Some(14)),
+            "missing_sheet" => Err("missing file".into()),
+            _ => Ok(None),
+        })
+        .unwrap();
+        assert_eq!(fonts.len(), 4);
+        for (height, rows) in &fonts {
+            assert_eq!(*height, 23.0);
+            assert_eq!(rows.len(), 2 * G::WORDS);
+            assert_eq!(rows[G::CODE], 65.0);
+            assert_eq!(rows[G::PAGE], 14.0);
+            assert_eq!(rows[G::WORDS + G::CODE], 32.0);
+            assert_eq!(rows[G::WORDS + G::PAGE], 0.0);
+        }
+
+        // Completely empty font catalog installs the built-in fallback atlas into Library + assets.
+        let empty = serde_json::json!({"fonts": {}});
+        let mut empty_fonts = Vec::new();
+        load_prepared_fonts(&empty, &mut empty_fonts, |_| Ok(None)).unwrap();
+        assert!(empty_fonts.iter().all(|(_, rows)| rows.is_empty()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = bfe_content_native::textures::Library::new(dir.path(), false, 1024, 0).unwrap();
+        let mut assets = vec![Asset { image: None, width: 0., height: 0. }];
+        install_fallback_hud_fonts(&mut library, &mut assets, &mut empty_fonts);
+        assert_eq!(library.images.len(), 1);
+        assert_eq!((library.images[0].width, library.images[0].height), (128, 64));
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[1].image, Some(0));
+        assert_eq!(empty_fonts.len(), 4);
+        for (height, rows) in &empty_fonts {
+            assert!(*height >= 18.0);
+            assert!(rows.as_chunks::<{ G::WORDS }>().0.iter().any(|r| r[G::CODE] == f64::from(b'H') && r[G::PAGE] == 1.0));
+            assert!(rows.as_chunks::<{ G::WORDS }>().0.iter().any(|r| r[G::CODE] == f64::from('Ä' as u16) && r[G::PAGE] == 1.0));
+        }
     }
 }

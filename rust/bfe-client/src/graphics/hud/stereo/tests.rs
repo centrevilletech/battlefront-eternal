@@ -155,6 +155,7 @@ fn a_name_and_flag_countdown_in_one_text_run_can_belong_to_opposite_eyes() {
     let mut view = BattleView::for_hero_assault(1, Phase::Playing, (1, 1), blank, "", teams);
     let names = [NameTag {
         name: "A",
+        pinned: false,
         at: name,
         friendly: true,
         alpha: 1.,
@@ -176,21 +177,22 @@ fn a_name_and_flag_countdown_in_one_text_run_can_belong_to_opposite_eyes() {
     surface.batch.track_anchors = true;
     Screens::new(Default::default()).draw(&mut surface, &view, canvas.map(f64::from), 0.);
     let batch = &surface.batch;
-    // Each glyph must move or disappear together with its shadow.
-    assert_eq!(batch.draws.len(), 1);
+    // The chevron, shadow and shade move together with the name. The two
+    // captions still merge into a single run after the solid geometry.
+    assert_eq!(batch.draws.len(), 2);
     assert_eq!(
         batch.anchors,
         [
-            (0..2, Anchor::Name(0, name.map(f64::from))),
-            (2..4, Anchor::Flag(1, flag.map(f64::from))),
+            (0..9, Anchor::Name(0, name.map(f64::from))),
+            (9..11, Anchor::Flag(1, flag.map(f64::from))),
         ]
     );
     let panels = Panel::pair(&frame, camera(), canvas).unwrap();
     for (eye, panel) in panels.iter().enumerate() {
-        let mut vertices = batch.position.as_chunks::<3>().0[..16].to_vec();
+        let mut vertices = batch.position.as_chunks::<3>().0[..batch.count * 4].to_vec();
         place(&mut vertices, &batch.anchors, &frame, panel, eye);
         for (quad, group) in vertices.as_chunks::<4>().0.iter().enumerate() {
-            let visible_eye = if quad < 2 { 1 } else { 0 };
+            let visible_eye = if quad < 9 { 1 } else { 0 };
             assert_eq!(group[0] != group[3], eye == visible_eye);
         }
     }

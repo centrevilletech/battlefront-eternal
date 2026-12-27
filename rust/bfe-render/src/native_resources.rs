@@ -1362,15 +1362,16 @@ impl GpuResources {
 }
 impl Drop for GpuResources {
     fn drop(&mut self) {
+        // Release attachments before retiring their images, even on partial admission.
+        for id in 0..self.targets.len() {
+            self.dispose_target(id as u32);
+        }
         unsafe {
             for p in &self.physical {
                 if let Some(texture) = p.texture {
                     self.gl.delete_texture(texture);
                 }
             }
-        }
-        for id in 0..self.targets.len() {
-            self.dispose_target(id as u32);
         }
     }
 }

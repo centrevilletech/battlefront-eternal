@@ -24,6 +24,8 @@ mod melee;
 pub use melee::{PredictedMelee, Swbf2MeleeAuthority};
 #[cfg(test)]
 mod swbf2_tests;
+#[cfg(test)]
+mod mounted_tests;
 
 const INVALID: &str = "invalid prediction session frame";
 // PredictionWindow.begin retains a continuation when its authority is too old
@@ -76,6 +78,14 @@ fn append_actor(out: &mut Vec<f64>, body: &UnitBody) -> u32 {
     }
 }
 
+// A correction can replay a pending press at a later simulation tick. Keep
+// the original command stamp and the interval already shown for this gun.
+#[derive(Clone, Copy, Default)]
+struct MountedPresentation {
+    through: f64,
+    edge: Option<(f64, f64)>,
+}
+
 // PredictionWindow, InfantryPrediction and WeaponPrediction had separate JS
 // owners. Their continuation state now shares this battle-local lifetime; none
 // of these vectors or actor/arsenal rows belongs to the authoritative world.
@@ -97,6 +107,9 @@ pub struct ClientPrediction {
     sequence: f64,
     held: u32,
     presented: f64,
+    // Each mounted trigger can fire independently, even on the same tick.
+    mounted_presented: [MountedPresentation; 2],
+    mounted_life: Option<[f64; 5]>,
     flags: Vec<u8>,
     barrels: Vec<u32>,
     correction: Vec<u8>,
@@ -234,7 +247,7 @@ impl ClientPrediction {
     }
     // PredictionWindow.reset discards eligibility, not the allocated body or
     // weapon tables. A later frame must restore its authority checkpoint.
-    pub fn reset(&mut self) { self.life = None; if let Some(h) = &mut self.hull { h.reset(); } }
+    pub fn reset(&mut self) { self.life = None; self.mounted_life = None; if let Some(h) = &mut self.hull { h.reset(); } }
 
     /// Body tables finish admission after private class sessions are born.
     /// Refresh their retained query reservations before any pending frame.
@@ -966,7 +979,13 @@ impl ClientPrediction {
         self.arsenal.input.clear();
         self.arsenal.input.extend_from_slice(span(words, frame.weapons_at, frame.weapons_words, 1)?);
         self.arsenal.run(WEAPON_RESTORE)?;
-        if self.arsenal.weapons.len() != frame.mounts_count as usize { return Err(INVALID); }
+        // The mounted checkpoint has at most two slots. Its barrel cursors
+        // follow the generated weapon rows and selection/zoom tail.
+        let count = self.arsenal.weapons.len();
+        if count != frame.mounts_count as usize || count > 2 { return Err(INVALID); }
+        let at = crate::gen::ClientWeapons::WORDS + count * crate::gen::Weapon::WORDS + crate::gen::ClientArsenalTail::WORDS;
+        let mut barrels = [0.; 2];
+        barrels[..count].copy_from_slice(self.arsenal.input.get(at..at + count).ok_or(INVALID)?);
         // updateFlightTarget formerly wrote the clone's shared weapon array.
         // Keep those predicted HUD/lock fields on the borrowed weapon view;
         // the authoritative arsenal is restored after presentation as usual.
@@ -976,28 +995,51 @@ impl ClientPrediction {
                 w.lock_elapsed = lock.elapsed; w.lock_complete = lock.complete;
             }
         }
-        // MountedWeaponPrediction.predict always restores the mounted arsenal
-        // from authority. It does not borrow the actor continuation when a
-        // human enters a seat, changes weapon roles or takes over a bot pilot.
+        // The host changes source with the mount lease (kind, entity life
+        // and seat). A new occupant or gun starts its own notice history.
+        let mounted_life = [frame.epoch, frame.identity, frame.generation, frame.source, f64::from(frame.mode == ClientMode::Hull)];
+        if self.mounted_life != Some(mounted_life) {
+            self.mounted_life = Some(mounted_life);
+            self.mounted_presented = [MountedPresentation::default(); 2];
+        }
+        for shown in &mut self.mounted_presented {
+            shown.through = v8math::max(shown.through, frame.authority_tick);
+        }
+        self.notices.clear();
         let mut last = frame.authority_tick;
         let mut mine = false;
         for row in commands.chunks_exact(ClientCommand::WORDS) {
             let c = ClientCommand::take(row, &[]);
             if c.generation == frame.generation { mine = true; last = last.max(c.tick); }
         }
-        if mine && last == frame.authority_tick { last += 1.0; }
+        // Late input still needs one step to apply its edges. An idle step
+        // has no claim on the next live tick, nor can it extend held fire.
+        let synthetic = mine && last == frame.authority_tick;
+        if synthetic { last += 1.0; }
+        let mut latest_edges = self.mounted_presented.map(|shown| shown.edge);
         let mut held = frame.held;
         let mut index = 0;
         let mut result = ClientResult { tick: frame.authority_tick, ..ClientResult::default() };
         let mut tick = frame.authority_tick + 1.0;
         while mine && tick <= last {
             let mut actions = 0;
+            let mut edges = [None; 2];
             while index < commands.len() / ClientCommand::WORDS {
                 let c = ClientCommand::take(&commands[index * ClientCommand::WORDS..], &[]);
                 if c.tick > tick { break; }
                 index += 1;
                 if c.generation != frame.generation { continue; }
                 actions |= c.actions;
+                for (slot, (button, bit)) in [(Action::FirePrimary, PRIMARY), (Action::FireSecondary, SECONDARY)].into_iter().enumerate() {
+                    // A release folded into a still-pending press must keep
+                    // that press's identity when a correction moves it.
+                    let changed = c.sent && (held ^ c.held) & bit != 0;
+                    if action(c.actions, button) || (changed && (c.held & bit != 0 || edges[slot].is_none())) {
+                        edges[slot] = Some((c.tick, c.sequence));
+                        // A cooldown can defer the first round past its press.
+                        if edges[slot] > latest_edges[slot] { latest_edges[slot] = edges[slot]; }
+                    }
+                }
                 if c.sent { held = c.held; }
             }
             // Vehicle.fireSeat uses two channels and freezes a tow-held gun.
@@ -1012,7 +1054,52 @@ impl ClientPrediction {
                     f64::from(action(actions, Action::Reload))]);
             }
             self.arsenal.run(WEAPON_MOUNTED_STEP)?;
+            // Decide against the state before this tick so every round of
+            // a multi-projectile shot keeps its own muzzle and spread.
+            let previous = self.mounted_presented;
+            for shot in &self.arsenal.shots {
+                let slot = shot.weapon as usize;
+                let barrel = barrels[slot];
+                if ClientMount::take(&mounts[slot * ClientMount::WORDS..], &[]).advance {
+                    barrels[slot] += 1.;
+                }
+                let edge = edges[slot];
+                if tick <= previous[slot].through || (synthetic && edge.is_none())
+                    || (edge.is_some() && edge <= previous[slot].edge) {
+                    continue;
+                }
+                // Firing admission assigns an absent or null definition
+                // channel from its seat slot. A missing JS number would
+                // otherwise cast to zero, misattributing secondary bolts.
+                let w = &self.arsenal.weapons[slot];
+                let authored = self.arsenal.defs.class(w.def).base().get(K::Channel);
+                let channel = if authored.is_nullish() { slot as f64 } else { authored.num() };
+                if channel != 0. && channel != 1. { continue; }
+                self.mounted_presented[slot] = MountedPresentation { through: tick, edge: latest_edges[slot] };
+                let mut notice = ClientShot { tick, weapon: shot.weapon, level: w.level, button: channel as u32,
+                    visual_gun: Some(LastGun { index: slot as f64, barrel }),
+                    sequence: tick, press: 0.0, held: true, ..ClientShot::default() };
+                match shot.kind {
+                    ShotKind::Round { yaw, pitch, charge, target_id, target_generation, .. } => {
+                        notice.yaw = yaw; notice.pitch = pitch; notice.charge = charge;
+                        notice.target = target_id; notice.target_generation = target_generation;
+                    }
+                    ShotKind::Repair => notice.kind = 1,
+                    ShotKind::MeleeStart { swing } => { notice.kind = 2; notice.swing = swing; }
+                    ShotKind::MeleeHit => notice.kind = 3,
+                    ShotKind::MeleeEnd => notice.kind = 4,
+                }
+                append_record(&mut self.notices, ClientShot::WORDS, &notice, ClientShot::put);
+            }
             result.tick = tick; result.ticks += 1; tick += 1.0;
+        }
+        // Correcting an unacknowledged salvo can shift the next held shot
+        // within an interval already drawn. Cover that interval only for
+        // guns with pending rounds. An idle gun can still take its first edge.
+        if !synthetic {
+            for shown in &mut self.mounted_presented {
+                if shown.through > frame.authority_tick { shown.through = v8math::max(shown.through, last); }
+            }
         }
         if existing.is_none() { self.output.clear(); self.output.resize(ClientResult::WORDS, 0.0); }
         let mut result = existing.unwrap_or(result);
@@ -1020,6 +1107,8 @@ impl ClientPrediction {
         self.output.extend_from_slice(&self.arsenal.output);
         result.weapons_words = self.arsenal.output.len() as u32;
         result.shots_at = self.output.len() as u32;
+        result.shots_count = (self.notices.len() / ClientShot::WORDS) as u32;
+        self.output.extend_from_slice(&self.notices);
         result.put(&mut self.output, &mut Vec::new());
         Ok(())
     }

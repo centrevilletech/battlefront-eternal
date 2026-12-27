@@ -55,6 +55,24 @@ pub const UNIT_SCENE_DEPTH: u32 = 6;
 pub const IN_DRAWS: usize = 0;
 pub const IN_OWNERS: usize = 1;
 pub const IN_SOFT: usize = 2; // softParticles, depthResolution (2), cameraRange (2), the depth's texture
+/// A one-pixel viewport with no depth copy, as before the first scene draw.
+pub const NO_SCENE_DEPTH: [f64; 6] = [0., 1., 1., 0.3, 20000., -1.];
+
+// Both particle queues run before the first camera. An all-zero matrix would
+// give a zero homogeneous divisor, even for a degenerate warm-up quad.
+fn warm_frame() -> [f32; crate::shader::FRAME_FLOATS] {
+    use crate::shader::FRAME_OFFSETS;
+    let mut frame = [0.; crate::shader::FRAME_FLOATS];
+    for matrix in [FRAME_OFFSETS[0], FRAME_OFFSETS[1]] {
+        for diagonal in [0, 5, 10, 15] {
+            frame[matrix + diagonal] = 1.;
+        }
+    }
+    frame[FRAME_OFFSETS[18] + 1] = NO_SCENE_DEPTH[4] as f32; // fade end
+    frame[FRAME_OFFSETS[19]..FRAME_OFFSETS[19] + 2].fill(1.); // resolution
+    frame[FRAME_OFFSETS[20] + 1] = NO_SCENE_DEPTH[4] as f32; // fog end
+    frame
+}
 pub const OWNER_AT: usize = 8;
 pub const OWNER_STRIDE: usize = 4; // owner, rows, rows written, where in `data`
 pub const MAX_OWNERS: usize = 8;
@@ -156,34 +174,105 @@ impl<C: HasContext> Drop for WarmFence<'_, C> {
     }
 }
 
-pub fn check_warm_errors<C: HasContext>(gl: &C) -> Result<(), String> {
-    let first = unsafe { gl.get_error() };
-    if first == glow::NO_ERROR {
-        return Ok(());
+/// Refused optional graphics work can fall back to the ordinary draw path.
+/// Losing the context or the storage backing a live batch cannot.
+#[derive(Debug, PartialEq)]
+pub enum WarmError {
+    Unavailable(String),
+    Device(String),
+}
+
+impl std::fmt::Display for WarmError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(reason) | Self::Device(reason) => out.write_str(reason),
+        }
     }
-    let mut error = first;
-    while error != glow::NO_ERROR && error != glow::CONTEXT_LOST {
-        error = unsafe { gl.get_error() };
+}
+
+impl From<String> for WarmError {
+    fn from(message: String) -> Self { Self::Unavailable(message) }
+}
+
+impl From<&str> for WarmError {
+    fn from(message: &str) -> Self { Self::Unavailable(message.to_owned()) }
+}
+
+impl From<WarmError> for String {
+    fn from(error: WarmError) -> Self {
+        match error {
+            WarmError::Unavailable(message) | WarmError::Device(message) => message,
+        }
     }
-    Err(format!("particle warm-up graphics error {first:#x}"))
+}
+
+impl WarmError {
+    fn batch(self, batch: u32, size: i32) -> Self {
+        let describe = |reason| format!("particle batch {batch}, {size} bytes: {reason}");
+        match self {
+            Self::Unavailable(reason) => Self::Unavailable(describe(reason)),
+            Self::Device(reason) => Self::Device(describe(reason)),
+        }
+    }
+}
+
+// Keep a later device failure even if an unrelated probe error arrived first.
+// Never poll a lost context indefinitely.
+fn particle_errors(mut next: impl FnMut() -> u32, before: bool) -> Result<(), WarmError> {
+    let mut first = None;
+    for _ in 0..16 {
+        match next() {
+            glow::NO_ERROR => return match first {
+                Some(code) => Err(WarmError::Unavailable(format!("particle warm-up graphics error {code:#x}"))),
+                None => Ok(()),
+            },
+            code @ (glow::CONTEXT_LOST | glow::OUT_OF_MEMORY) => {
+                return Err(WarmError::Device(format!("particle setup graphics error {code:#x}")));
+            }
+            code if before => eprintln!("battle loading: earlier graphics error {code:#x} before particle setup"),
+            code => { first.get_or_insert(code); }
+        }
+    }
+    Err(WarmError::Device("graphics error queue did not clear during particle setup".into()))
+}
+
+/// A capability probe or a loading-screen draw can leave an unrelated error
+/// on the window context. Separate it from the allocation we are about to check.
+pub fn begin_particle_setup<C: HasContext>(gl: &C) -> Result<(), WarmError> {
+    particle_errors(|| crate::driver::gl_error(gl), true)
+}
+
+pub fn check_warm_errors<C: HasContext>(gl: &C) -> Result<(), WarmError> {
+    particle_errors(|| crate::driver::gl_error(gl), false)
 }
 
 /// Yield between nonblocking polls so the window can present during driver work.
-pub async fn finish_warm_commands<C, F>(gl: &C, mut next_frame: impl FnMut() -> F) -> Result<(), String>
+pub async fn finish_warm_commands<C, F>(gl: &C, mut next_frame: impl FnMut() -> F) -> Result<(), WarmError>
 where C: HasContext, F: std::future::Future<Output = ()>,
 {
+    begin_particle_setup(gl)?;
     let completion = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) }.map(|f| WarmFence(gl, f));
     check_warm_errors(gl)?;
     let fence = completion?;
     unsafe { gl.flush() };
+    check_warm_errors(gl)?;
+    let waiting = std::time::Instant::now();
     loop {
         next_frame().await;
+        begin_particle_setup(gl)?;
         let status = unsafe { gl.client_wait_sync(fence.1, 0, 0) };
         check_warm_errors(gl)?;
         match status {
             glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => break,
-            glow::TIMEOUT_EXPIRED => continue,
-            _ => return Err(format!("particle fence status {status:#x}")),
+            glow::TIMEOUT_EXPIRED => {
+                // An optional warm-up must never keep a battle at the loading
+                // screen forever, even on a driver that never signals the fence.
+                if waiting.elapsed() >= std::time::Duration::from_secs(10) {
+                    return Err("particle warm-up fence did not signal in 10 seconds".into());
+                }
+                std::thread::yield_now();
+            }
+            _ => return Err(WarmError::Unavailable(format!("particle fence status {status:#x}"))),
         }
     }
     Ok(())
@@ -434,11 +523,15 @@ impl<C: HasContext> EffectsPass<C> {
     // them), and the renderer's of its emitters.
     pub fn add_owner<M: MultiDraw>(&mut self, core: &Core<C, M>, tracks: u32, track_rows: f32) -> u32 {
         let emitters = core.hold_texture(unsafe { core.gl.create_texture().unwrap() });
-        // GpuEffects admits all emitter slots cold. The upload phase never
-        // changes dimensions after a long load or a burst of simultaneous FX.
+        // Both warm-up queues sample an emitter before the first live
+        // publication. A zero-row publication leaves NULL storage undefined.
+        static EMPTY: [u8; 3 * crate::effect_layout::ANALYTIC_CAPACITY * 16] =
+            [0; 3 * crate::effect_layout::ANALYTIC_CAPACITY * 16];
         unsafe {
             let gl=&core.gl;gl.bind_texture(glow::TEXTURE_2D,Some(emitters));
-            gl.tex_image_2d(glow::TEXTURE_2D,0,glow::RGBA32F as i32,3,crate::effect_layout::ANALYTIC_CAPACITY as i32,0,glow::RGBA,glow::FLOAT,glow::PixelUnpackData::Slice(None));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, 3,
+                crate::effect_layout::ANALYTIC_CAPACITY as i32, 0, glow::RGBA, glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(&EMPTY)));
             for name in [glow::TEXTURE_MIN_FILTER,glow::TEXTURE_MAG_FILTER] {gl.tex_parameter_i32(glow::TEXTURE_2D,name,glow::NEAREST as i32);}
             for name in [glow::TEXTURE_WRAP_S,glow::TEXTURE_WRAP_T] {gl.tex_parameter_i32(glow::TEXTURE_2D,name,glow::CLAMP_TO_EDGE as i32);}
             gl.bind_texture(glow::TEXTURE_2D,None);
@@ -576,12 +669,40 @@ impl<C: HasContext> EffectsPass<C> {
     /// Native admission knows the retained particle capacity before play.
     /// Allocate its VBO and shared interleave scratch here so a first burst
     /// does not resize either store from a displayed frame.
-    pub fn prepare_batch<M:MultiDraw>(&mut self,core:&Core<C,M>,batch:u32,capacity:usize){
-        let Some(b)=self.batches.get_mut(batch as usize)else{return;};
-        if capacity<=b.capacity{return;}
-        unsafe{core.gl.bind_buffer(glow::ARRAY_BUFFER,Some(b.vbo));core.gl.buffer_data_size(glow::ARRAY_BUFFER,(capacity*b.stride*4)as i32,glow::DYNAMIC_DRAW);core.gl.bind_buffer(glow::ARRAY_BUFFER,None);}
-        b.capacity=capacity;b.retained.resize(capacity*b.stride,0.);self.staging.resize(self.staging.len().max(capacity*b.stride),0.);
+    pub fn prepare_batch<M: MultiDraw>(&mut self, core: &Core<C, M>, batch: u32, capacity: usize) -> Result<(), WarmError> {
+        let b = self.batches.get_mut(batch as usize).ok_or("unknown particle batch")?;
+        if capacity <= b.capacity { return Ok(()); }
+        let floats = capacity.checked_mul(b.stride).ok_or("particle batch too large")?;
+        let size = floats.checked_mul(4).and_then(|n| i32::try_from(n).ok()).ok_or("particle buffer too large")?;
+        for storage in [&mut b.retained, &mut self.staging] {
+            if floats > storage.len() {
+                storage.try_reserve_exact(floats - storage.len())
+                    .map_err(|_| format!("no room for {size} bytes of particle data"))?;
+                storage.resize(floats, 0.);
+            }
+        }
+        let gl = &core.gl;
+        begin_particle_setup(gl)?;
+        let result = unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(b.vbo));
+            let allocated = check_warm_errors(gl).and_then(|()| {
+                gl.buffer_data_size(glow::ARRAY_BUFFER, size, glow::DYNAMIC_DRAW);
+                check_warm_errors(gl)
+            });
+            // The shared queue draws one instance before the window's first
+            // upload. Storage allocated with NULL has no defined contents.
+            if allocated.is_ok() && b.stride != 0 {
+                b.retained[..b.stride].fill(0.);
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes(&b.retained[..b.stride]));
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            allocated.and_then(|()| check_warm_errors(gl))
+        };
+        result.map_err(|error| error.batch(batch, size))?;
+        b.capacity = capacity;
+        Ok(())
     }
+
     /// Exercise each prepared vertex layout and material on the battle target.
     /// The loading screen owns the context between batches and while the driver
     /// completes the last draw. A failed warm-up leaves normal buffer growth enabled.
@@ -591,7 +712,7 @@ impl<C: HasContext> EffectsPass<C> {
         target: C::Framebuffer,
         batches: I,
         mut next_frame: impl FnMut() -> F,
-    ) -> Result<(), String>
+    ) -> Result<(), WarmError>
     where
         M: MultiDraw,
         I: Iterator<Item = (u32, usize)> + Clone,
@@ -600,23 +721,43 @@ impl<C: HasContext> EffectsPass<C> {
         if batches.clone().next().is_none() {
             return Ok(());
         }
-        for (handle, at) in batches.clone() {
+        for (index, (handle, at)) in batches.clone().enumerate() {
             next_frame().await;
             core.state.reset();
+            begin_particle_setup(&core.gl)?;
             let stats = core.stats;
+            // There has been no upload_frame yet. BfeFrame is the only block
+            // in an Effect program. The shell may change its indexed binding
+            // between *any* two batches, even when this is the first battle.
+            if index == 0 {
+                core.frame.copy_from_slice(&warm_frame());
+                core.upload_frame_block(crate::core::VIEW_NEAR);
+            } else {
+                core.bind_frame(crate::core::VIEW_NEAR);
+            }
+            // In particular, never submit a draw after a failed buffer upload.
+            check_warm_errors(&core.gl)?;
             let mut viewport = [0; 4];
-            let previous = unsafe {
+            let (previous, scissor) = unsafe {
                 core.gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
                 let previous = core.gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+                let scissor = core.gl.is_enabled(glow::SCISSOR_TEST);
+                core.gl.disable(glow::SCISSOR_TEST);
                 core.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target));
                 core.gl.viewport(0, 0, 1, 1);
-                previous
+                (previous, scissor)
             };
             let i = handle as usize;
             let capacity = self.batches[i].capacity;
+            let saved: [f64; 6] = self.input[IN_SOFT..OWNER_AT].try_into().unwrap();
+            self.input[IN_SOFT..OWNER_AT].copy_from_slice(&NO_SCENE_DEPTH);
             self.bind_batch(core, i);
             self.draw_batch(core, [i, 1, 0, at, capacity]);
+            self.input[IN_SOFT..OWNER_AT].copy_from_slice(&saved);
             unsafe {
+                core.gl.bind_vertex_array(None);
+                core.gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                if scissor { core.gl.enable(glow::SCISSOR_TEST); }
                 core.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous);
                 core.gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             }
@@ -1104,7 +1245,14 @@ impl<C: HasContext> EffectsPass<C> {
             self.bind_batch(core, batch);
             // A fixed batch (the fountains') counts fountains, each a block of
             // its seeds: give it room for every block it holds.
-            self.draw_batch(core, [batch, count, 0, at, count.max(1 << 20)]);
+            // Offscreen heat haze is a normal, variable-length batch. Its
+            // first draw may precede warm-up on a renderer fallback.
+            let capacity = if self.batch_fixed_inputs(batch as u32) {
+                crate::effect_resources::MAX_PARTICLES
+            } else {
+                count
+            };
+            self.draw_batch(core, [batch, count, 0, at, capacity]);
             if external { core.multi.restore_framebuffers(); } else { core.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw); }
             core.gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             core.stats.gl_calls += 8;
@@ -1112,7 +1260,8 @@ impl<C: HasContext> EffectsPass<C> {
     }
 
     // A batch's changed instances, interleaved into its retained buffer,
-    // then one draw. The buffer grows only when its capacity changes.
+    // then one draw. Even if a warm draw was skipped or failed, keep the
+    // admitted allocation when the number of live particles fluctuates.
     fn draw_batch<M: MultiDraw>(&mut self, core: &mut Core<C, M>, e: [usize; 5]) {
         let [bi, count, from, at, capacity] = e;
         let Some(b) = self.batches.get_mut(bi) else { return };
@@ -1128,7 +1277,7 @@ impl<C: HasContext> EffectsPass<C> {
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(b.vbo));
             stats.gl_calls += 1;
-            if !b.fixed_instances && !b.bounded && capacity != b.capacity {
+            if !b.fixed_instances && !b.bounded && capacity > b.capacity {
                 gl.buffer_data_size(glow::ARRAY_BUFFER, (capacity.max(count) * b.stride * 4) as i32, glow::DYNAMIC_DRAW);
                 b.capacity = capacity.max(count);
                 b.retained.resize(b.capacity*b.stride,0.);
@@ -1469,4 +1618,27 @@ fn world_box(world: &Mat4, min: &[f64; 3], max: &[f64; 3]) -> ([f64; 3], [f64; 3
         }
     }
     (lo, hi)
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::{particle_errors, WarmError};
+
+    #[test]
+    fn device_loss_cannot_be_downgraded_by_an_optional_effect_or_an_earlier_error() {
+        let check = |errors: &[u32], before| {
+            let mut input = errors.iter().copied();
+            particle_errors(|| input.next().unwrap_or(glow::NO_ERROR), before)
+        };
+        let earlier = glow::INVALID_OPERATION;
+        assert_eq!(check(&[earlier], true), Ok(()));
+        assert!(matches!(check(&[earlier], false), Err(WarmError::Unavailable(_))));
+        for before in [true, false] {
+            for fault in [glow::CONTEXT_LOST, glow::OUT_OF_MEMORY] {
+                let err = check(&[earlier, fault], before).unwrap_err();
+                assert!(matches!(err.batch(2, 80), WarmError::Device(_)));
+            }
+            assert!(matches!(particle_errors(|| earlier, before), Err(WarmError::Device(_))));
+        }
+    }
 }

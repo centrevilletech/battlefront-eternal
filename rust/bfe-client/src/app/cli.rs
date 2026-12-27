@@ -43,7 +43,8 @@ STANDALONE OPTIONS:
     --desktop-gl              Request a desktop OpenGL 3.3 context instead of OpenGL ES 3.0
     --width <PX>              Initial window width in pixels (default: 1280)
     --height <PX>             Initial window height in pixels (default: 720)
-    --fullscreen              Start in borderless fullscreen mode
+    --fullscreen              Start fullscreen, even with an explicit window size
+    --windowed                Start windowed (also implied by --width or --height)
     --skip-update-check       Skip the startup check for a newer release
     --record                  Record battles in the user data replays folder.
     --replay <FILE>           Watch a saved battle.
@@ -71,8 +72,8 @@ pub struct StandaloneOptions {
     pub size: [i32; 2],
     /// Whether `--width` or `--height` named that size (macOS opens the default one in points).
     pub size_given: bool,
-    /// Whether to start the window in borderless fullscreen mode (`--fullscreen`).
-    pub fullscreen: bool,
+    /// One-launch window mode, independent of the saved graphics preference.
+    pub fullscreen: Option<bool>,
     /// Whether to skip the bounded startup update check (`--skip-update-check`).
     pub skip_update_check: bool,
     /// Optional scripted run (`--script ia:<MAP>` or `--script platform-smoke`).
@@ -86,8 +87,15 @@ pub struct StandaloneOptions {
     pub bake_icon: Option<PathBuf>,
 }
 
+impl StandaloneOptions {
+    /// Scripts, benchmarks and explicit pixel sizes need a predictable window.
+    pub(super) fn fullscreen_override(&self, benchmark: bool) -> Option<bool> {
+        self.fullscreen.or_else(|| (self.size_given || self.script.is_some() || benchmark).then_some(false))
+    }
+}
+
 impl Default for StandaloneOptions {
-    /// Returns the default standalone options (`1280x720` windowed, audio enabled, GLES 3.0).
+    /// The default window size is 1280x720. The profile or desktop chooses the mode.
     fn default() -> Self {
         Self {
             record: false, replay: None,
@@ -96,7 +104,7 @@ impl Default for StandaloneOptions {
             desktop_gl: false,
             size: [1280, 720],
             size_given: false,
-            fullscreen: false,
+            fullscreen: None,
             skip_update_check: false,
             script: None,
             shots_dir: None,
@@ -182,10 +190,8 @@ where
                 // Request a desktop OpenGL 3.3+ context instead of OpenGL ES 3.0.
                 opts.desktop_gl = true;
             }
-            "--fullscreen" => {
-                // Start the window in borderless fullscreen mode.
-                opts.fullscreen = true;
-            }
+            "--fullscreen" => opts.fullscreen = Some(true),
+            "--windowed" => opts.fullscreen = Some(false),
             "--skip-update-check" => {
                 // Bypass the startup release-feed check.
                 opts.skip_update_check = true;
@@ -293,6 +299,24 @@ mod tests {
     fn default_no_args_selects_standalone() {
         let res = parse_args(Vec::<String>::new()).expect("standalone");
         assert!(matches!(res, CliDispatch::Standalone(_)));
+    }
+
+    #[test]
+    fn fullscreen_flags_override_size_script_and_benchmark_defaults_for_one_launch() {
+        let mode = |args: &[&str], bench| {
+            let CliDispatch::Standalone(opts) =
+                parse_args(args.iter().map(|arg| arg.to_string())).unwrap() else { panic!() };
+            opts.fullscreen_override(bench)
+        };
+        assert_eq!(mode(&[], false), None);
+        assert_eq!(mode(&[], true), Some(false));
+        assert_eq!(mode(&["--width", "1024"], false), Some(false));
+        assert_eq!(mode(&["--height", "720"], false), Some(false));
+        assert_eq!(mode(&["--script", "platform-smoke"], false), Some(false));
+        assert_eq!(mode(&["--fullscreen", "--width", "1280"], true), Some(true));
+        assert_eq!(mode(&["--script", "ia:nab2", "--fullscreen"], false), Some(true));
+        assert_eq!(mode(&["--fullscreen", "--windowed"], false), Some(false));
+        assert_eq!(mode(&["--windowed", "--fullscreen"], false), Some(true));
     }
 
     #[test]

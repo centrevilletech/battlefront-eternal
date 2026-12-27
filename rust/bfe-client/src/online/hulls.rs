@@ -18,7 +18,8 @@ use bfe_presentation::{
 };
 use bfe_render::instances as draw;
 use serde_json::{json, Value};
-use three::Matrix4;
+use bfe_sim::units::shapes::{arr, v3};
+use three::{Matrix4, Quaternion, Vector3};
 mod tethers;
 const POOL: usize = 64;
 
@@ -198,6 +199,129 @@ impl Cockpit<'_> {
     }
 }
 
+/// The rig's full node ids include the root, static bone and muzzle markers.
+/// Recoil only names a subset of these nodes, and can omit whole weapons.
+struct SeatGun {
+    muzzles: Vec<(usize, Option<usize>)>,
+    fallback: Option<usize>,
+    aimers: Vec<Option<GunAimer>>,
+}
+struct GunAimer {
+    direction_node: usize,
+    fire_outside: bool,
+}
+impl SeatGun {
+    fn from_rig(weapon: &Value, source: Option<&bfe_content::Value>, settings: Option<&bfe_content::Value>, nodes: &[Value]) -> Self {
+        let muzzles = weapon["muzzles"].as_array().into_iter().flatten()
+            .filter_map(|m| Some((m["fireNode"].as_u64()? as usize, m["sourceAimer"].as_u64().map(|id| id as usize))))
+            .collect();
+        // Match firing_birth's bone table and fallback order. A muzzle
+        // marker can be offset from the bone that supplies its direction.
+        let named = |name: &str| nodes.iter().rposition(|n| n["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)));
+        let first = source.and_then(|w| w.get("aimers")).and_then(|list| list.at(0));
+        let fallback_name = first.and_then(|a| a.get("FirePointName")).and_then(bfe_content::Value::as_str).filter(|v| !v.is_empty())
+            .or_else(|| first.and_then(|a| a.get("node")).and_then(bfe_content::Value::as_str).filter(|v| !v.is_empty()))
+            .or_else(|| source.and_then(|w| w.get("def")?.get("FirePointName")).and_then(bfe_content::Value::as_str).filter(|v| !v.is_empty()));
+        let fallback = match fallback_name {
+            Some(name) => named(name),
+            None => weapon["aimers"][0]["bone"].as_u64().or_else(|| weapon["fire"].as_u64()).map(|id| id as usize),
+        };
+        let aimers = weapon["aimers"].as_array().into_iter().flatten().enumerate().map(|(i, aimer)| {
+            let bone = aimer["bone"].as_u64()? as usize;
+            let authored = source.and_then(|w| w.get("aimers")).and_then(|list| list.at(i));
+            let outside = authored.and_then(|a| a.get("FireOutsideLimits")).filter(|v| !v.is_null())
+                .or_else(|| settings.and_then(|s| s.get("FireOutsideLimits")));
+            let outside = bfe_content::js::parse_float_value(outside);
+            let direction_node = authored.and_then(|a| a.get("FirePointName")).and_then(bfe_content::Value::as_str)
+                .filter(|name| !name.is_empty())
+                .and_then(named)
+                .unwrap_or(bone);
+            Some(GunAimer { direction_node, fire_outside: outside.is_finite() && outside != 0. })
+        }).collect();
+        Self { muzzles, fallback, aimers }
+    }
+    fn aimer(&self, barrel: usize) -> Option<(usize, &GunAimer)> {
+        let index = match barrel.checked_rem(self.muzzles.len()) {
+            Some(i) => self.muzzles[i].1?,
+            None => 0,
+        };
+        Some((index, self.aimers.get(index)?.as_ref()?))
+    }
+    fn point(&self, barrel: usize, turret: Option<usize>, bounds: [f64; 6], nodes: &[f64]) -> Option<[f64; 3]> {
+        let node = barrel.checked_rem(self.muzzles.len()).map(|i| self.muzzles[i].0).or(self.fallback).or(turret);
+        if let Some(node) = node {
+            let at = node * n::STRIDE + n::WORLD + 12;
+            return nodes.get(at..at + 3)?.try_into().ok();
+        }
+        // Hull.fire_nose, in the current root frame, for markerless rigs.
+        let mut root = Matrix4::default();
+        root.elements.copy_from_slice(nodes.get(n::WORLD..n::WORLD + 16)?);
+        let mut nose = three::Vector3::new((bounds[0] + bounds[3]) * 0.5, (bounds[1] + bounds[4]) * 0.5 + 0.5, bounds[5]);
+        nose.apply_matrix4(&root);
+        Some([nose.x, nose.y, nose.z])
+    }
+}
+
+fn seat_forward(flying: bool, seat: usize, frame: [f64; 4], [yaw, pitch]: [f64; 2]) -> [f64; 3] {
+    if flying && seat == 0 {
+        // The flight controller owns the nose. Seat yaw can be stale and
+        // the displayed mesh can carry an extra bank.
+        let [x, y, z, w] = frame;
+        let mut nose = three::Vector3::new(0., 0., 1.);
+        nose.apply_quaternion(&three::Quaternion::new(x, y, z, w)).normalize();
+        [nose.x, nose.y, nose.z]
+    } else {
+        [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()]
+    }
+}
+
+/// Seat eyes use heading on the ground and the flight frame in the air.
+/// A passenger's eye is then turned about the seat pivot by the preview.
+fn seat_eye(
+    view: &super::seat_view::View, seat: usize, position: Vector3, heading: f64,
+    flight: Option<Quaternion>, [yaw, pitch]: [f64; 2],
+) -> Vector3 {
+    use bfe_presentation::layout::camera_frame as cf;
+    let mut camera = [0.; cf::STRIDE];
+    view.seat(&mut camera);
+    let vector = |at: usize| Vector3::new(camera[at], camera[at + 1], camera[at + 2]);
+    let mut eye = vector(cf::SEAT_EYE);
+    if seat != 0 {
+        let local = v3(seat_forward(false, seat, [0.; 4], [yaw - heading, pitch]));
+        eye.apply_quaternion(&bfe_presentation::cameras::math::look_basis(local, vector(cf::SEAT_UP)));
+        eye.add(&vector(cf::SEAT_PIVOT));
+    }
+    if let Some(q) = flight {
+        eye.apply_quaternion(&q);
+    } else {
+        eye.apply_axis_angle(&Vector3::new(0., 1., 0.), heading);
+    }
+    eye.add(&position);
+    eye
+}
+
+/// A settled gun points exactly at the sight hit. A moving gun follows
+/// its barrel, and a split gun can converge inside its seat's pitch arc.
+fn aimed_round(
+    origin: Vector3, sight: Vector3, target: Vector3, pose: bfe_presentation::vehicles::PosedAimer,
+    fire_outside: bool, barrel: Vector3,
+) -> Option<[f64; 3]> {
+    if !pose.in_limits && !fire_outside { return None; }
+    let facing = v3(pose.facing);
+    let mut shot = target;
+    shot.sub(&origin);
+    let split = pose.posed && pose.split_pitch.is_some_and(|[low, high]| {
+        sight.dot(&facing) > (std::f64::consts::PI / 180.).cos()
+            && shot.dot(&facing) > 0.
+            && (low..=high).contains(&shot.y.atan2(shot.x.hypot(shot.z)))
+    });
+    if pose.on_target || split {
+        if shot.length_sq() <= 1e-8 { return None; }
+        return Some(arr(shot.normalize()));
+    }
+    Some(if pose.posed { arr(&barrel) } else { pose.facing })
+}
+
 // Vehicle constructor output is immutable and shared by its live slots.
 // Rest nodes, inverse binds and seat views belong to this resource, while
 // identity, pose clocks and skin output belong to an admitted replica.
@@ -206,6 +330,7 @@ struct Model {
     class_hash: u32,
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
+    guns: Vec<Vec<SeatGun>>,
     rows: Vec<[f64; draw::REC_STRIDE]>,
     inverses: Vec<Matrix4>,
     walk_length: f64,
@@ -507,6 +632,13 @@ impl Hulls {
             descriptors.push(descriptor);
             models.push(Model {
                 class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
+                guns: records["seats"].as_array().unwrap().iter().enumerate().map(|(i, s)| {
+                    let seat = class.seats.get(i);
+                    let settings = seat.and_then(|s| s.record.get("settings"));
+                    s["weapons"].as_array().unwrap().iter().enumerate()
+                        .map(|(j, w)| SeatGun::from_rig(w, seat.and_then(|s| s.weapons.get(j)), settings, &nodes[..=bone_count]))
+                        .collect()
+                }).collect(),
                 turret_seats: records["seats"].as_array().unwrap().iter()
                     .map(|s| (s["view"]["turret"].as_u64().map(|n| n as usize), s["view"]["turnRate"].as_f64().unwrap_or(2.)))
                     .collect(),
@@ -664,6 +796,35 @@ impl Hulls {
         view.seat(x);
         Some(slot.rig)
     }
+    /// Both ends of the ray belong to the same frame, including loose look
+    /// since the last command and smoothing applied to the pilot's hull.
+    pub fn gun_pose(&self, gun: super::replay::MountedGun) -> Option<([f64; 3], [f64; 3])> {
+        let slot = &self.slots[*self.bound.get(&gun.identity)?];
+        if !slot.active || gun.kind != k::VEHICLE {
+            return None;
+        }
+        let model = &self.models[slot.model];
+        let weapon = model.guns.get(gun.seat)?.get(gun.slot)?;
+        let nodes = self.owner.slot_nodes(slot.rig, 0)?;
+        let turret = model.turret_seats.get(gun.seat)?.0;
+        let origin = weapon.point(gun.barrel, turret, model.bounds, nodes)?;
+        let at = self.owner.slot_seats(slot.rig, 0) + gun.seat * seat::STRIDE;
+        let input = self.owner.stream_in.get(at..at + seat::STRIDE)?;
+        let forward = seat_forward(model.flying, gun.seat, slot.flight_frame, [input[seat::AIM_YAW], input[seat::PITCH]]);
+        let Some((index, aimer)) = weapon.aimer(gun.barrel) else {
+            return Some((origin, forward));
+        };
+        if input[seat::TARGET] == 0. { return None; }
+        let pose = self.owner.posed_aimer(slot.rig, 0, gun.seat, gun.slot, index)?;
+        let target = v3(input[seat::TARGET_POINT..seat::TARGET_POINT + 3].try_into().ok()?);
+        let at = aimer.direction_node * n::STRIDE + n::WORLD;
+        let mut world = Matrix4::default();
+        world.elements.copy_from_slice(nodes.get(at..at + 16)?);
+        let mut barrel = Vector3::new(0., 0., 1.);
+        barrel.transform_direction(&world);
+        let aim = aimed_round(v3(origin), v3(forward), target, pose, aimer.fire_outside, barrel)?;
+        Some((origin, aim))
+    }
     pub fn seat_force_mode(&self, id: f64, generation: f64, seat: usize) -> u8 {
         let Some(&slot) = self.bound.get(&(id as u32, generation as u32)) else { return 0; };
         self.models[self.slots[slot].model].views.get(seat).map_or(0, |v| v.force_mode)
@@ -730,15 +891,16 @@ impl Hulls {
         let nodes = self.owner.slot_nodes(slot.rig, 0)?;
         Some(json!({"seats": seats, "aimers": aimers, "world": &nodes[n::WORLD..n::WORLD + 16]}))
     }
-    pub fn frame(
+    pub(super) fn frame(
         &mut self,
         receiver: &Receiver,
         tick: f64,
         dt: f64,
         prediction: &super::hull_replay::Fleet,
-        history: &super::replay::History,
         fx: &mut super::hull_effects::HullEffects,
+        sight: &super::replicas::MountedSight<'_>,
     ) {
+        let history = sight.input;
         use bfe_presentation::network_layout::{net_mount_frame as mf, net_mount_input as mi};
         if self.epoch != receiver.epoch {
             self.mounts.reset();
@@ -816,6 +978,7 @@ impl Hulls {
         self.seat_yaw = None;
         let blank_mount = [0.; mo::STRIDE];
         let mut mount_index = 0;
+        let mut aiming = None;
         for row in receiver.active().filter(|r| r[r::KIND] == k::VEHICLE as f64 && r[r::STATE] != 4.) {
             let key = (row[r::ID] as u32, row[r::GENERATION] as u32);
             let Some(model) = self.classes.get(row[r::CLASS_ID] as usize).copied().flatten() else {
@@ -998,6 +1161,15 @@ impl Hulls {
                     self.seat_yaw = Some(self.preview.output[po::VEHICLE_YAW]);
                 }
             }
+            if let Some((id, generation, seat)) = receiver.own.mount {
+                if receiver.own.mount_kind == k::VEHICLE && key == (id, generation) && seat < m.seats && !s.dying {
+                    // Always pose the local seat, including the frame the
+                    // player boards. Its first round needs a current target
+                    // and the actual limits of the posed barrel.
+                    self.owner.input[f::STRIDE + self.visible * e::STRIDE + e::DEFERRED] = 0.;
+                    aiming = Some((slot, seat));
+                }
+            }
             self.visible += 1;
         }
         self.owner.input[f::VERSION] = VERSION as f64;
@@ -1007,6 +1179,28 @@ impl Hulls {
         // finishes all admitted rigs. No object invokes a numerical bridge
         // while its skin or attached model is being submitted to the renderer.
         self.owner.place();
+        // The placement phase has sampled this hull and its flight frame.
+        // Supply the target before the rig turns its aimers, even between
+        // shots, so their speed limits are applied continuously.
+        if let Some((slot, seat_no)) = aiming {
+            let slot = &self.slots[slot];
+            let model = &self.models[slot.model];
+            let output = self.owner.slot_output(slot.rig, 0);
+            let out = &self.owner.stream_out[output..];
+            let position = v3(std::array::from_fn(|i| out[o::VISUAL + i]));
+            let frame = std::array::from_fn(|i| out[o::FRAME + i]);
+            let flight = model.flying.then(|| Quaternion::new(frame[0], frame[1], frame[2], frame[3]));
+            let heading = self.owner.placed_heading(slot.rig);
+            let at = self.owner.slot_seats(slot.rig, 0) + seat_no * seat::STRIDE;
+            let input = &mut self.owner.stream_in[at..at + seat::STRIDE];
+            let aim = [input[seat::AIM_YAW], input[seat::PITCH]];
+            let eye = seat_eye(&model.views[seat_no], seat_no, position, heading, flight, aim);
+            let point = sight.point(eye, v3(seat_forward(model.flying, seat_no, frame, aim)));
+            input[seat::POSE] = 1.;
+            input[seat::HELD] = 1.;
+            input[seat::TARGET] = 1.;
+            input[seat::TARGET_POINT..seat::TARGET_POINT + 3].copy_from_slice(&arr(&point));
+        }
         let count = self.owner.header[h::RAYS] as usize;
         self.collision.borrow_mut().cast_rows(self.world, &mut self.owner.rays[..count * ray::STRIDE]);
         self.owner.pose();
@@ -1316,6 +1510,78 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn mounted_barrel_uses_its_own_aimer_and_can_override_seat_limits() {
+        let weapon = json!({
+            "aimers": [{"bone": 1}, {"bone": 2}],
+            "muzzles": [{"fireNode": 3, "sourceAimer": 1}, {"fireNode": 4, "sourceAimer": 0}]
+        });
+        let nodes = [json!({}), json!({"name":"pivot"}), json!({"name":"gun"}), json!({"name":"hp_fire"})];
+        let source = bfe_content::json::parse(r#"{"aimers":[
+            {"FirePointName":"HP_FIRE", "FireOutsideLimits":0},
+            {"FireOutsideLimits":null}
+        ]}"#).unwrap();
+        let seat = bfe_content::json::parse(r#"{"FireOutsideLimits":"1.0 // allowed"}"#).unwrap();
+        let gun = SeatGun::from_rig(&weapon, Some(&source), Some(&seat), &nodes);
+        assert_eq!(gun.fallback, Some(3));
+        let (index, first) = gun.aimer(0).unwrap();
+        assert_eq!((index, first.direction_node, first.fire_outside), (1, 2, true));
+        let (index, second) = gun.aimer(3).unwrap();
+        assert_eq!((index, second.direction_node, second.fire_outside), (0, 3, false));
+    }
+
+    #[test]
+    fn mounted_offset_barrel_converges_on_wall_and_respects_gun_stops() {
+        use bfe_presentation::vehicles::PosedAimer;
+        let origin = v3([2., 1., 0.]);
+        let forward = v3([0., 0., 1.]);
+        let target = v3([0., 2., 10.]);
+        let pose = PosedAimer {
+            facing: arr(&forward), posed: true, on_target: true, in_limits: true, split_pitch: None,
+        };
+        let shoot = |pose, outside| aimed_round(origin, forward, target, pose, outside, forward);
+        let direction = v3(shoot(pose, false).unwrap());
+        let mut impact = origin;
+        impact.add_scaled_vector(&direction, 10. / direction.z);
+        assert!(impact.distance_to(&target) < 1e-9);
+        let turning = PosedAimer { on_target: false, ..pose };
+        assert_eq!(shoot(turning, false), Some(arr(&forward)));
+        let blocked = PosedAimer { in_limits: false, ..turning };
+        assert_eq!(shoot(blocked, false), None);
+        assert_eq!(shoot(blocked, true), Some(arr(&forward)));
+    }
+
+    #[test]
+    fn mounted_pilot_uses_flight_frame_while_gunners_keep_preview_aim() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let frame = [-half, 0., 0., half];
+        let aim = [std::f64::consts::FRAC_PI_2, 0.];
+        let pilot = seat_forward(true, 0, frame, aim);
+        assert!(pilot[1] > 0.999 && pilot[0].abs() < 1e-9);
+        for (flying, seat) in [(true, 1), (false, 0), (false, 1)] {
+            let forward = seat_forward(flying, seat, frame, aim);
+            assert!(forward[0] > 0.999 && forward[1].abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn mounted_gun_follows_current_marker_even_without_recoil_and_wraps_barrels() {
+        let gun = SeatGun::from_rig(&json!({"muzzles":[{"fireNode": 2}, {"fireNode": 4}], "fire": 3}), None, None, &[]);
+        let mut nodes = vec![0.; 5 * n::STRIDE];
+        for index in 0..5 {
+            let at = index * n::STRIDE + n::WORLD;
+            nodes[at..at + 16].copy_from_slice(&Matrix4::default().elements);
+            nodes[at + 12] = 10. + index as f64;
+        }
+        assert_eq!(gun.point(0, Some(1), [0.; 6], &nodes), Some([12., 0., 0.]));
+        assert_eq!(gun.point(3, Some(1), [0.; 6], &nodes), Some([14., 0., 0.]));
+        nodes[4 * n::STRIDE + n::WORLD + 13] = 26.;
+        assert_eq!(gun.point(5, Some(1), [0.; 6], &nodes), Some([14., 26., 0.]));
+        let plain = SeatGun::from_rig(&json!({"muzzles":[]}), None, None, &[]);
+        assert_eq!(plain.point(5, Some(1), [0.; 6], &nodes), Some([11., 0., 0.]));
+        assert_eq!(plain.point(5, None, [-1., 0., -2., 1., 4., 5.], &nodes), Some([10., 2.5, 5.]));
+    }
 
     #[test]
     fn seat_aim_is_in_radians_even_before_mount_history_arrives() {

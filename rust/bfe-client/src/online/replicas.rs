@@ -27,6 +27,62 @@ const POOL: usize = lim::ACTORS;
 // FLASH_SCALE: the flash model's size at a muzzle.
 pub(super) const FLASH_SCALE: f64 = 0.6;
 
+/// Both mounted pose owners aim at the first surface or drawn body on
+/// the gunner's sight line. Only the gunner and his own mount are omitted.
+pub(super) struct MountedSight<'a> {
+    pub input: &'a super::replay::History,
+    collision: &'a super::replay::Collision,
+    world: u32,
+    ignored: i32,
+    own: u32,
+    targets: &'a [(u32, bfe_sim::units::shapes::HitShape)],
+    pub first_person: bool,
+}
+impl MountedSight<'_> {
+    pub fn point(&self, from: three::Vector3, direction: three::Vector3) -> three::Vector3 {
+        let ray = bfe_sim::collision::Ray {
+            ox: from.x, oy: from.y, oz: from.z, dx: direction.x, dy: direction.y, dz: direction.z,
+        };
+        let reach = self.collision.borrow_mut()
+            .ray_hit_masked(self.world, ray, 512., self.ignored, bfe_content::collision::mask::ORDNANCE)
+            .map_or(512., |(_, hit)| hit.distance);
+        sight_target(from, direction, reach, self.own, self.targets)
+    }
+}
+fn sight_target(
+    mut from: three::Vector3,
+    direction: three::Vector3,
+    mut reach: f64,
+    own: u32,
+    targets: &[(u32, bfe_sim::units::shapes::HitShape)],
+) -> three::Vector3 {
+    for (id, shape) in targets {
+        if *id == own { continue; }
+        if let Some(distance) = bfe_sim::units::shapes::segment_shape(&from, &direction, reach, shape) {
+            reach = reach.min(distance);
+        }
+    }
+    from.add_scaled_vector(&direction, reach);
+    from
+}
+
+/// Select the pose and the collision exclusion from the same qualified
+/// lease. A missing rig cannot borrow a different kind's matching id.
+fn mounted_ray(
+    gun: super::replay::MountedGun,
+    vehicle: impl FnOnce() -> Option<([f64; 3], [f64; 3])>,
+    turret: impl FnOnce() -> Option<([f64; 3], [f64; 3])>,
+    body: impl FnOnce(u32, (u32, u32)) -> Option<u32>,
+) -> Option<([f64; 3], [f64; 3], i32)> {
+    let (origin, aim) = match gun.kind {
+        k::VEHICLE => vehicle(),
+        k::TURRET => turret(),
+        _ => None,
+    }?;
+    let ignored = body(gun.kind, gun.identity).and_then(|b| i32::try_from(b).ok()).unwrap_or(-1);
+    Some((origin, aim, ignored))
+}
+
 /// A drawn droideka's muzzle flash: on the barrel tip, of all its guns' tips
 /// as drawn (`guns`: each gun's bone and its tips in that bone's frame),
 /// nearest `near` (where its round left), along that gun's barrels.
@@ -172,6 +228,7 @@ pub struct Replicas {
     pub(crate) space_fleet: Option<crate::local::flight_view::Fleet>,
     pub(crate) hidden_crew: Vec<(u32, u32)>,
     pub shot_aim: super::shot_aim::Shared,
+    mounted_first_person: bool,
     pub first_person: super::first_person::Views,
     pub descriptor: serde_json::Value,
     pub(crate) wire_bounds: bfe_sim::wire::PositionBounds,
@@ -890,6 +947,7 @@ impl Replicas {
         eprintln!("native unit admission: models={} classes={} slots={} nodes={nodes}", models.len(), classes.iter().flatten().count(), slots.len());
         Ok(Self {
             shot_aim: super::shot_aim::Scene::new(collision.clone(),world,aim_classes),
+            mounted_first_person: false,
             family: content.content.battle.family,
             first_person,
             descriptor,
@@ -1009,31 +1067,62 @@ impl Replicas {
         if let (Some(effects), Some(history)) = (&mut self.space_effects, &receiver.space) {
             effects.round_views(history, receiver.clock.shown, &mut self.combat);
         }
-        // The player's own rounds fired in this frame's replay are drawn
-        // from now on, from the gun origin beside his head as he fired.
+        // SnapshotPresentation samples once for the whole display batch.
+        // The unit links then borrow its output by identity and generation.
+        receiver.network.borrow_mut().present(tick, -1., prediction.fleet.identity.map_or(-1., |p| p.0));
+        {
+            let scene = self.shot_aim.borrow();
+            let sight = MountedSight {
+                input: history,
+                collision: &self.collision,
+                world: self.world,
+                ignored: prediction.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1),
+                own: self.own.0,
+                targets: &scene.targets,
+                first_person: self.mounted_first_person,
+            };
+            self.hulls.frame(receiver, tick, dt, &prediction.fleet, &mut self.combat.hull_fx, &sight);
+            self.turrets.frame(receiver, dt, &mut self.combat.hull_fx, &sight);
+        }
+        // Mounted rounds need the *current* pose, including seat previews.
+        // A missing rig leaves the authoritative launch in charge.
         for shot in &prediction.shots {
-            let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
-                three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
-                shot.aim[0],
-                shot.aim[1],
-                shot.posture,
-                shot.air,
-            );
-            let [yaw, pitch] = shot.fire;
-            let mut origin = [basis.origin.x, basis.origin.y, basis.origin.z];
-            let mut aim = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
-            if shot.walker {
-                // As the world fires it: from the barrel its gun counter
-                // names, along that gun as it is drawn, turned toward the
-                // point under the reticle as the world's gun turns.
-                let (muzzle, feet, along) = self.walker_muzzle(receiver, shot.gun);
-                let feet = feet.unwrap_or(shot.position);
-                origin = muzzle.unwrap_or([feet[0], feet[1] + 1., feet[2]]);
-                self.walker_flash = muzzle;
-                if let Some(along) = along {
-                    aim = along;
+            let (origin, aim, ignored) = if let Some(gun) = shot.vehicle {
+                let Some(ray) = mounted_ray(
+                    gun,
+                    || self.hulls.gun_pose(gun),
+                    || self.turrets.gun_pose(gun),
+                    |kind, identity| prediction.mount_body(receiver, kind, identity),
+                ) else {
+                    shot.suppressed.set(true);
+                    continue;
+                };
+                ray
+            } else {
+                let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
+                    three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
+                    shot.aim[0],
+                    shot.aim[1],
+                    shot.posture,
+                    shot.air,
+                );
+                let [yaw, pitch] = shot.fire;
+                let mut origin = [basis.origin.x, basis.origin.y, basis.origin.z];
+                let mut aim = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+                if shot.walker {
+                    // As the world fires it: from the barrel its gun counter
+                    // names, along that gun as it is drawn, turned toward the
+                    // point under the reticle as the world's gun turns.
+                    let (muzzle, feet, along) = self.walker_muzzle(receiver, shot.gun);
+                    let feet = feet.unwrap_or(shot.position);
+                    origin = muzzle.unwrap_or([feet[0], feet[1] + 1., feet[2]]);
+                    self.walker_flash = muzzle;
+                    if let Some(along) = along {
+                        aim = along;
+                    }
                 }
-            }
+                (origin, aim, -1)
+            };
             let (collision, world) = (&self.collision, self.world);
             self.combat.predict(
                 shot.weapon,
@@ -1045,15 +1134,10 @@ impl Replicas {
                 shot.spread,
                 &mut |from, direction, far| {
                     let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: direction[0], dy: direction[1], dz: direction[2] };
-                    collision.borrow_mut().ray_hit(world, ray, far, -1).map(|(_, hit)| hit.distance)
+                    collision.borrow_mut().ray_hit(world, ray, far, ignored).map(|(_, hit)| hit.distance)
                 },
             );
         }
-        // SnapshotPresentation samples once for the whole display batch.
-        // The unit links then borrow its output by identity and generation.
-        receiver.network.borrow_mut().present(tick, -1., prediction.fleet.identity.map_or(-1., |p| p.0));
-        self.hulls.frame(receiver, tick, dt, &prediction.fleet, history, &mut self.combat.hull_fx);
-        self.turrets.frame(receiver, history, dt, &mut self.combat.hull_fx);
         if let (Some(effects), Some(space_history)) = (&mut self.space_effects, &receiver.space) {
             effects.repose_beams(space_history, receiver.clock.shown, Some(&self.turrets), &mut *self.combat);
         }
@@ -1487,6 +1571,7 @@ impl Replicas {
     // camera distance for its near-only shadow. Network sampling still runs
     // every frame; skipped poses accumulate their visual time in Units.
     pub fn animation_view(&mut self, camera: &crate::scene::MapCamera) {
+        self.mounted_first_person = camera.effective_first_person();
         let view = camera.snapshot();
         let projection = view.values[..16].try_into().unwrap();
         let inverse = view.values[16..32].try_into().unwrap();
@@ -3180,6 +3265,41 @@ fn fallback_reticle_point(
         origin.y + 1024. * basis.direction.y,
         origin.z + 1024. * basis.direction.z,
     ]
+}
+
+#[cfg(test)]
+mod mounted_ray_tests {
+    use super::*;
+    use crate::online::replay::MountedGun;
+
+    #[test]
+    fn mounted_sight_stops_at_nearest_unit_or_wall_without_hitting_its_gunner() {
+        use bfe_sim::units::shapes::{v3, HitShape, ShapePart, ShapeType};
+        let sphere = |z| HitShape {
+            r#type: ShapeType::Sphere, part: ShapePart::Body, center: [0., 0., z],
+            radius: 1., ..Default::default()
+        };
+        let targets = [(5, sphere(2.)), (7, sphere(8.)), (9, sphere(6.))];
+        let cast = |reach| sight_target(v3([0.; 3]), v3([0., 0., 1.]), reach, 5, &targets);
+        assert!((cast(12.).z - 5.).abs() < 1e-9);
+        assert_eq!(cast(3.).z, 3.);
+    }
+
+    #[test]
+    fn mounted_ray_ignores_only_its_own_body_when_hull_and_turret_ids_overlap() {
+        let hull = MountedGun { kind: k::VEHICLE, identity: (11, 4), seat: 0, slot: 0, barrel: 1 };
+        let gun = MountedGun { kind: k::TURRET, ..hull };
+        let vehicle = || Some(([1., 2., 3.], [0., 0., 1.]));
+        let turret = || Some(([9., 8., 7.], [1., 0., 0.]));
+        let body = |kind, identity| {
+            assert_eq!(identity, (11, 4));
+            Some(if kind == k::VEHICLE { 31 } else { 62 })
+        };
+        assert_eq!(mounted_ray(hull, vehicle, turret, body), Some(([1., 2., 3.], [0., 0., 1.], 31)));
+        assert_eq!(mounted_ray(gun, vehicle, turret, body), Some(([9., 8., 7.], [1., 0., 0.], 62)));
+        assert!(mounted_ray(gun, vehicle, || None, body).is_none());
+        assert_eq!(mounted_ray(hull, vehicle, turret, |_, _| None).unwrap().2, -1);
+    }
 }
 
 #[cfg(test)]

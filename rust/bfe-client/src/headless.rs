@@ -53,8 +53,34 @@ pub fn driver_strings(gl: &glow::Context) -> (String, String, String) {
 
 /// Consume one GL error at a diagnostic checkpoint.
 pub fn gl_error(gl: &glow::Context) -> u32 {
-    // SAFETY: this query has no data or buffer arguments.
-    unsafe { gl.get_error() }
+    bfe_render::driver::gl_error(gl)
+}
+
+pub struct FrameBindings {
+    pub target: Option<glow::Framebuffer>,
+    pub frame_bound: bool,
+    pub program_bound: bool,
+}
+
+/// Observe the draw target and frame block, then take the block away as an
+/// intervening loading screen can. The next particle pass must bind its own.
+pub fn interrupt_frame(gl: &glow::Context, probe: bool) -> FrameBindings {
+    // SAFETY: the test context is current. The draw framebuffer, current
+    // program and uniform binding zero are defined on GL 3.3 and GLES 3.0.
+    // Binding zero to None detaches the buffer without deleting it.
+    unsafe {
+        let target = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+        let frame_bound = gl.get_parameter_indexed_i32(glow::UNIFORM_BUFFER_BINDING, 0) != 0;
+        let program_bound = gl.get_parameter_i32(glow::CURRENT_PROGRAM) != 0;
+        gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, None);
+        if probe {
+            // A loading screen changes draw targets and probes a feature
+            // the driver rejects. The next batch owns neither change.
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            gl.bind_framebuffer(u32::MAX, None);
+        }
+        FrameBindings { target, frame_bound, program_bound }
+    }
 }
 
 /// Wait for all work submitted to the current device before timing or inspecting it.

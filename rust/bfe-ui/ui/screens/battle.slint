@@ -207,6 +207,9 @@ export global BattleModel {
     in-out property <int> pause-option-focused: 0;
     in-out property <[ListEntry]> pause-players: [];
     in-out property <int> pause-selected-player: 0;
+    in-out property <int> pause-friend-slot: -1;
+    in-out property <string> pause-friend-name;
+    in-out property <bool> pause-is-friend;
     in-out property <bool> pause-back-focused: false;
     in-out property <string> pause-confirm-message: "";
     in-out property <int> pause-confirm-focused-button: 1;
@@ -254,6 +257,7 @@ export global BattleModel {
     callback pause-option-hovered(int);
     callback pause-option-activated(int);
     callback pause-player-selected(int);
+    callback pause-friend-toggled(int, string);
     callback pause-back-hovered();
     callback pause-back-activated();
     callback pause-confirm-hovered(int);
@@ -826,12 +830,28 @@ component PausePlayerListBody inherits Rectangle {
             x: 0px;
             y: !root.body-moves || root.leaving || clock.leaving ? 0px : (1 - root.body-p) * 2 * Theme.vh;
             width: parent.width;
-            height: parent.height;
+            height: max(0px, action.y - 1.5 * Theme.vh);
             disabled: root.leaving;
             columns: [1];
             entries: BattleModel.pause-players;
             selected-index: BattleModel.pause-selected-player;
             chosen(idx) => { if (!root.leaving) { BattleModel.pause-player-selected(idx); } }
+        }
+        action := PageButton {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height;
+            height: max(34px, min(46px, 4.6 * Theme.vh));
+            label: BattleModel.pause-is-friend ? Theme.localized("UNMARK FRIEND") : Theme.localized("MARK FRIEND");
+            variant: ButtonVariant.accept;
+            dialog-font-size: 16px;
+            min-btn-width: min(parent.width, 280px);
+            interactive: !root.leaving;
+            disabled: BattleModel.pause-friend-slot < 0;
+            activated => {
+                if (!root.leaving && BattleModel.pause-friend-slot >= 0) {
+                    BattleModel.pause-friend-toggled(BattleModel.pause-friend-slot, BattleModel.pause-friend-name);
+                }
+            }
         }
     }
 }

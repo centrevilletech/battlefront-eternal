@@ -361,4 +361,68 @@ mod tests {
         }
         assert!(checked >= 400, "checked {checked} shadowed world programs");
     }
+
+    #[test]
+    fn stock_particle_vertex_shaders_define_all_varyings_and_guard_degenerate_warmup_inputs() {
+        fn brace_body<'a>(src: &'a str, marker: &str) -> &'a str {
+            let start = src.find(marker).unwrap_or_else(|| panic!("missing `{marker}`")) + marker.len();
+            let mut depth = 1i32;
+            for (offset, ch) in src[start..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &src[start..start + offset];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("unclosed `{marker}`");
+        }
+
+        let dialects = [
+            ("es300", Dialect { es: true, packing: false, gather: false, depth_clamp: false }),
+            ("gl330", Dialect { es: false, packing: false, gather: false, depth_clamp: false }),
+        ];
+        for key in [
+            "effects/particle-cpu",
+            "effects/particle-cpu-shadow",
+            "effects/particle-analytic",
+            "effects/particle-analytic-shadow",
+            "effects/particle-bolt",
+            "effects/particle-bolt-shadow",
+        ] {
+            let s = spec(key).unwrap();
+            for (dialect_name, dialect) in dialects {
+                let (vs, _) = driver_sources(s, dialect).unwrap();
+                let main = brace_body(&vs, "void main() {");
+                assert!(!main.contains("return;"), "{key} ({dialect_name}): early return in main");
+                let prologue = main.split("if (").next().unwrap_or(main);
+                let prologue = prologue.split("for (").next().unwrap_or(prologue);
+                for varying in ["vUv", "vColor", "vDepth", "vSoftDistance", "gl_Position"] {
+                    assert!(
+                        prologue.contains(&format!("{varying} =")),
+                        "{key} ({dialect_name}): `{varying}` not initialized before first branch"
+                    );
+                }
+                assert!(
+                    main.contains("if (gl_Position == vec4(0.0))"),
+                    "{key} ({dialect_name}): missing zero-matrix clip guard"
+                );
+                assert!(
+                    !main.contains("normalize((modelViewMatrix * vec4(dir, 0.0)).xyz)")
+                        && !main.contains("normalize(mv.xyz)"),
+                    "{key} ({dialect_name}): unguarded normalize on streak path"
+                );
+                if key.starts_with("effects/particle-analytic") {
+                    assert!(vs.contains("max(trackRows, 1.0)"), "{key} ({dialect_name})");
+                    assert!(vs.contains("max(emitterRows, 1.0)"), "{key} ({dialect_name})");
+                    assert!(!vs.contains("/ trackRows)"), "{key} ({dialect_name})");
+                    assert!(!vs.contains("/ emitterRows)"), "{key} ({dialect_name})");
+                }
+            }
+        }
+    }
 }

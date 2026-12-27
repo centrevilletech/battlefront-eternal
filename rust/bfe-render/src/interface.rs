@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 mod messages;
+mod names;
+pub use names::{NameLayout, NameTag};
 pub use messages::MessagePanel;
 
 pub const QUADS: usize = 2048;

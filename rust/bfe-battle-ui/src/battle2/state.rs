@@ -706,18 +706,7 @@ pub struct Capture {
     pub contested: Option<u8>,
 }
 
-/// A player's name over the player's soldier, as the 2005 game draws it online while the host's
-/// Show Player Names is on: centred above the point, in the team's colour, faded by distance.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NameTag<'a> {
-    pub name: &'a str,
-    /// The point over the soldier, as a point of the whole window (0 to 1 across and down).
-    pub at: [f32; 2],
-    /// On the viewer's team.
-    pub friendly: bool,
-    /// 1 drawn whole, toward 0 faded out (see [`name_alpha`]).
-    pub alpha: f32,
-}
+pub use bfe_render::interface::NameTag;
 
 /// The game's fade of a name by its distance from the camera: whole to `near` metres, then
 /// 335 - 4 x the whole metres in 255ths (gone from 84 m). The program's `near` is 20 m, 350 m

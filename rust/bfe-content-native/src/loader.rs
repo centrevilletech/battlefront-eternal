@@ -6,7 +6,7 @@ use crate::{
     textures::Library,
 };
 use bfe_content::{
-    battle::{Battle, Loader as BattleLoader},
+    battle::{Battle, Loader as BattleLoader, MissionSides},
     content::Content,
     files::{DirFiles, Files},
     install::BvhTree,
@@ -176,6 +176,7 @@ pub struct Loader {
     pub pinned: Option<std::sync::Arc<bfe_content::files::Pinned>>,
     /// The joined client's mission setup. A static preview has no live script trace.
     pub skin_requests: Option<Vec<String>>,
+    pub side_reads: Option<Vec<String>>,
     pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
     /// For a 2005 battle, the two teams' factions as its mission names them:
     /// the map's craft are put on its pads for them, as the authority's
@@ -220,6 +221,7 @@ impl Loader {
             texture_capabilities: 0,
             pinned: None,
             skin_requests: None,
+            side_reads: None,
             asteroid_fills: Vec::new(),
             vehicle_teams: None,
         }
@@ -738,8 +740,16 @@ impl Loader {
             .and_then(|m| m.get("asteroidFills"))
             .map(|v| serde_json::from_value(authored_json(v)))
             .transpose().map_err(|e| format!("invalid mission asteroid fields: {e}"))?;
-        let mut battle = Battle::load_swbf2(
+        let sides = if let Some(resolved) = &mission {
+            MissionSides::Admitted(resolved.get("sides").and_then(Authored::as_array).unwrap_or(&[]))
+        } else if let Some(reads) = &self.side_reads {
+            MissionSides::Reads(reads)
+        } else {
+            MissionSides::Recorded
+        };
+        let mut battle = Battle::load_swbf2_with_sides(
             &BattleLoader::new(&source), map, query, local_fills.as_deref().unwrap_or(&self.asteroid_fills),
+            sides,
         )?;
         if let Some(teams) = &self.vehicle_teams {
             bfe_content::vehicle_swbf2::attach(&mut battle, teams)?;

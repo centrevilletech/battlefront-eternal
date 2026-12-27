@@ -216,7 +216,7 @@ pub struct OnlineSpace {
     prev_prop_matrices: Vec<[f64; 16]>,
     fighters: Vec<Option<FighterWireState>>,
     prev_fighters: Vec<Option<(u32, Pose)>>,
-    seated: [bool; 512],
+    seated: [Option<(u8, u8)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
     turrets_scratch: Vec<[i16; 2]>,
@@ -343,7 +343,7 @@ impl OnlineSpace {
             prev_prop_matrices,
             fighters: vec![None; slot_cap],
             prev_fighters: vec![None; slot_cap],
-            seated: [false; 512],
+            seated: [None; 512],
             turret_aims: vec![[0.0; 2]; turret_count],
             prev_turret_aims: vec![[0.0; 2]; turret_count],
             turrets_scratch: Vec::with_capacity(MAX_TURRETS),
@@ -400,7 +400,7 @@ impl OnlineSpace {
             .extend(self.world_anims.objects.iter().map(|o| o.base_matrix));
         self.fighters.fill(None);
         self.prev_fighters.fill(None);
-        self.seated.fill(false);
+        self.seated.fill(None);
         self.turret_aims.fill([0.0; 2]);
         self.prev_turret_aims.fill([0.0; 2]);
         self.building_states.fill(None);
@@ -446,7 +446,12 @@ impl OnlineSpace {
     /// pilot or a gunner; a remote chair's operator is not seated in a craft).
     #[inline]
     pub fn is_seated(&self, unit_slot: u32) -> bool {
-        (unit_slot as usize) < self.seated.len() && self.seated[unit_slot as usize]
+        self.craft_seat(unit_slot).is_some()
+    }
+
+    /// The published craft and seat index of a unit, excluding remote chairs.
+    pub(crate) fn craft_seat(&self, unit_slot: u32) -> Option<(u8, u8)> {
+        self.seated.get(unit_slot as usize).copied().flatten()
     }
 
     /// The radius of the sphere round the model of the craft class with this name hash.
@@ -492,7 +497,7 @@ impl OnlineSpace {
         }
         if payload.is_empty() {
             match schema {
-                FIGHTER_SCHEMA if id == 256 => self.seated.fill(false),
+                FIGHTER_SCHEMA if id == 256 => self.seated.fill(None),
                 FIGHTER_SCHEMA if (id as usize) < 16 => {
                     let base = (id as usize) * FIGHTERS_PER_CHUNK;
                     for slot in base..(base + FIGHTERS_PER_CHUNK).min(self.fighters.len()) {
@@ -570,11 +575,11 @@ impl OnlineSpace {
                         }
                     }
                     FighterFieldKind::Seats(count) => {
-                        self.seated.fill(false);
+                        self.seated.fill(None);
                         for s in seats_buf[..count].iter().filter(|s| !s.is_chair) {
                             let idx = usize::from(s.unit_slot);
                             if idx < self.seated.len() {
-                                self.seated[idx] = true;
+                                self.seated[idx] = Some((s.mount_index, s.seat));
                             }
                         }
                     }
@@ -2552,11 +2557,13 @@ mod tests {
     fn a_craft_seat_is_seated_and_a_chair_operator_is_not() {
         let (meta, _) = test_meta();
         let mut online = OnlineSpace::new(meta, PositionBounds::default());
-        let seat = |unit_slot, is_chair| SeatEntry { unit_slot, is_chair, seat: 0, mount_index: 0 };
+        let seat = |unit_slot, is_chair| SeatEntry { unit_slot, is_chair, seat: 0, mount_index: 2 };
         let mut payload = REVISION.to_le_bytes().to_vec();
         bfe_sim::wire::space::write_seats(&[seat(4, false), seat(9, true)], &mut payload).unwrap();
         online.receive_field(FIGHTER_SCHEMA, 256, &payload).unwrap();
         assert!(online.is_seated(4) && !online.is_seated(9) && !online.is_seated(5));
+        assert_eq!(online.craft_seat(4), Some((2, 0)));
+        assert_eq!(online.craft_seat(9), None);
         online.receive_field(FIGHTER_SCHEMA, 256, &[]).unwrap();
         assert!(!online.is_seated(4));
     }

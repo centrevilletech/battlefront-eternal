@@ -1007,7 +1007,7 @@ impl ShellHost {
         let browser =
             LiveServerBrowser::new(server_target, settings.player.privacy_notice_accepted);
 
-        let blur = super::page_blur::PageBlur::new(&core.gl, size)?;
+        let blur = super::page_blur::PageBlur::new(canvas.shared_gl(), size)?;
         core.state.reset();
         let mut host = Self {
             native_menu: None,
@@ -1211,11 +1211,14 @@ impl ShellHost {
         };
 
         // Upload bitmap font atlas pages and build glyph metrics.
-        let loaded_fonts = Self::load_fonts(&data, &mut upload_path);
-        if !loaded_fonts.medium.glyphs.is_empty() {
+        let mut loaded_fonts = Self::load_fonts(&data, &mut upload_path);
+        if Self::sanitize_shell_fonts("shell fonts", &mut loaded_fonts) {
             self.fonts = loaded_fonts;
             let pages = made.borrow_mut().drain(..).collect();
             retired.extend(std::mem::replace(&mut self.content_fonts, pages));
+        } else if !data.fonts.is_empty() || !data.pages.is_empty() {
+            eprintln!("shell fonts: prepared common.json has no usable bitmap font atlases; keeping fallback font");
+            retired.extend(made.borrow_mut().drain(..));
         }
 
         let mut textures = ShellTextures {
@@ -1509,8 +1512,10 @@ impl ShellHost {
                 self.app.sound_queue.push(name);
             }
         }
-        let _ =
-            settings.capture_from_interface_settings(&self.options_ctrl.settings, &mut self.app);
+        // Keep an unconfirmed display mode out of the profile, including on quit or a crash.
+        if self.options_ctrl.display_trial.is_none() {
+            let _ = settings.capture_from_interface_settings(&self.options_ctrl.settings, &mut self.app);
+        }
 
         if let Some(action) = self.options_ctrl.last_named_action.take() {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
@@ -2176,7 +2181,7 @@ impl ShellHost {
             && !self.motion.playing(self.motion_epoch.elapsed().as_secs_f64())
         {
             self.blur_warmed = true;
-            self.blur.apply(&self.core.gl, self.canvas.framebuffer, 10.);
+            self.blur.apply(self.canvas.framebuffer, 10.);
             self.core.state.reset();
         }
         // The backdrop's moves between screens run on the wall clock, as the screens' own do.
@@ -2278,7 +2283,7 @@ impl ShellHost {
                 self.draw_options_backdrop(modal, rect, 10. * options_blur_factor);
             } else {
                 self.draw_range(0, modal, true);
-                self.blur.apply(&self.core.gl, self.canvas.framebuffer, 4.);
+                self.blur.apply(self.canvas.framebuffer, 4.);
                 self.core.state.reset();
                 self.draw_range(modal, self.batch.count, false);
             }
@@ -2399,7 +2404,9 @@ impl ShellHost {
                 }
                 ShellAction::LaunchBattle(req) => {
                     self.session_note = None;
-                    return Some(ShellTransition::StartInstantAction(req));
+                    return Some(ShellTransition::StartInstantAction(
+                        super::battle::seed_instant_action_launch(req),
+                    ));
                 }
                 ShellAction::LaunchMultiplayer(mp) => {
                     if mp.server_id == "local-host" || mp.server_id == "host:local" {
@@ -3240,7 +3247,7 @@ impl ShellHost {
     fn draw_options_backdrop(&mut self, first: usize, rect: [f64; 4], sigma: f64) {
         self.draw_range(0, first, true);
         if sigma > 0.05 {
-            self.blur.apply(&self.core.gl, self.canvas.framebuffer, sigma);
+            self.blur.apply(self.canvas.framebuffer, sigma);
             let [w, h] = self.size;
             let [x0, y0, x1, y1] = std::array::from_fn(|i| {
                 let axis = i % 2;
@@ -3271,7 +3278,7 @@ impl ShellHost {
             return;
         }
         if sigma > 0.05 {
-            self.blur.apply(&self.core.gl, self.canvas.framebuffer, sigma);
+            self.blur.apply(self.canvas.framebuffer, sigma);
         }
         self.core.state.reset();
     }
@@ -3386,7 +3393,7 @@ impl ShellHost {
         }
         if new_size != self.size {
             self.size = new_size;
-            self.blur.resize(&self.core.gl, new_size);
+            self.blur.resize(new_size)?;
             self.core.state.reset();
             self.canvas = Canvas::new(make_gl(), new_size)?;
             self.core.canvas_framebuffer = Some(self.canvas.framebuffer);
@@ -3484,30 +3491,68 @@ impl ShellHost {
             }
         }
 
-        let build_font = |name: &str, default_h: f64| -> Font {
-            let Some(sf) = data.fonts.get(name) else {
+        let lookup_page = |name: &str| -> Option<u32> {
+            if name.is_empty() {
+                return None;
+            }
+            page_handles.get(name).copied().or_else(|| {
+                page_handles
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, &h)| h)
+            })
+        };
+
+        let lookup_font = |names: &[&str]| {
+            let find = |name: &str| {
+                data.fonts.get(name).or_else(|| {
+                    data.fonts
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                        .map(|(_, v)| v)
+                })
+            };
+            names
+                .iter()
+                .filter_map(|name| find(name))
+                .find(|sf| !sf.glyphs.is_empty())
+                .or_else(|| names.iter().find_map(|name| find(name)))
+        };
+
+        let build_font = |names: &[&str], default_h: f64| -> Font {
+            let Some(sf) = lookup_font(names) else {
                 return Font {
                     height: default_h,
                     glyphs: HashMap::new(),
                 };
             };
+            let first_valid_page = sf
+                .pages
+                .iter()
+                .find_map(|p| lookup_page(p).filter(|&h| h > 1));
             let mut glyphs = HashMap::with_capacity(sf.glyphs.len());
             for row in &sf.glyphs {
                 if row.len() >= 11 {
                     let code = row[0] as u16;
-                    let page_idx = row[1] as usize;
-                    let page_tex = sf
-                        .pages
-                        .get(page_idx)
-                        .and_then(|p| page_handles.get(p.as_str()))
-                        .copied()
-                        .unwrap_or(1);
+                    let bounds = [row[3], row[5], row[4], row[6]];
+                    let blank = bounds[0] >= bounds[2] || bounds[1] >= bounds[3];
+                    let page_idx = (row[1].is_finite() && row[1] >= 0.0).then_some(row[1] as usize);
+                    let resolved = page_idx
+                        .and_then(|idx| sf.pages.get(idx))
+                        .and_then(|p| lookup_page(p));
+                    let page_tex = match resolved {
+                        Some(handle) => handle,
+                        // Blank / whitespace glyphs draw no quad (only advance); keep
+                        // their advance without falsely binding them to solid slot 1.
+                        None if blank => first_valid_page.unwrap_or(0),
+                        None => 1,
+                    };
                     glyphs.insert(
                         code,
                         Glyph {
                             page: page_tex,
                             advance: row[2],
-                            bounds: [row[3], row[5], row[4], row[6]],
+                            bounds,
                             uv: [row[7], row[8], row[9], row[10]],
                         },
                     );
@@ -3520,11 +3565,81 @@ impl ShellHost {
         };
 
         ShellFonts {
-            large: build_font("gamefont_large", 28.0),
-            medium: build_font("gamefont_medium", 20.0),
-            small: build_font("gamefont_small", 16.0),
-            tiny: build_font("gamefont_tiny", 14.0),
+            large: build_font(&["gamefont_large", "gamefont_large_rema"], 28.0),
+            medium: build_font(&["gamefont_medium", "gamefont_medium_rema"], 20.0),
+            small: build_font(&["gamefont_small", "gamefont_small_rema"], 16.0),
+            tiny: build_font(&["gamefont_tiny", "gamefont_super_tiny"], 14.0),
         }
+    }
+
+    /// Drop visible glyphs whose atlas page could not be uploaded (preventing solid white
+    /// boxes from slot 1) and fill any missing role from the nearest valid sibling role.
+    /// Returns `false` when none of the four roles has any backed visible glyph.
+    pub(crate) fn sanitize_shell_fonts(context: &str, fonts: &mut ShellFonts) -> bool {
+        const NAMES: [&str; 4] = [
+            "gamefont_tiny",
+            "gamefont_small",
+            "gamefont_medium",
+            "gamefont_large",
+        ];
+        const FALLBACK_ORDER: [[usize; 3]; 4] = [
+            [1, 2, 3], // tiny <- small, medium, large
+            [2, 0, 3], // small <- medium, tiny, large
+            [1, 3, 0], // medium <- small, large, tiny
+            [2, 1, 0], // large <- medium, small, tiny
+        ];
+        let is_visible = |g: &Glyph| g.bounds[0] < g.bounds[2] && g.bounds[1] < g.bounds[3];
+        let mut roles = [
+            &mut fonts.tiny,
+            &mut fonts.small,
+            &mut fonts.medium,
+            &mut fonts.large,
+        ];
+        let mut valid = [false; 4];
+        for (idx, font) in roles.iter_mut().enumerate() {
+            let before = font.glyphs.len();
+            font.glyphs.retain(|_, g| g.page > 1 || !is_visible(g));
+            let dropped = before - font.glyphs.len();
+            if dropped > 0 {
+                eprintln!(
+                    "{context}: {} dropped {dropped} glyph(s) with missing atlas page",
+                    NAMES[idx]
+                );
+            }
+            if let Some(first_page) = font
+                .glyphs
+                .values()
+                .find(|g| is_visible(g) && g.page > 1)
+                .map(|g| g.page)
+            {
+                for g in font.glyphs.values_mut() {
+                    if !is_visible(g) && g.page <= 1 {
+                        g.page = first_page;
+                    }
+                }
+                valid[idx] = true;
+            }
+        }
+        if !valid.iter().any(|&ok| ok) {
+            return false;
+        }
+        for idx in 0..4 {
+            if valid[idx] {
+                continue;
+            }
+            if let Some(donor) = FALLBACK_ORDER[idx].into_iter().find(|&d| valid[d]) {
+                eprintln!(
+                    "{context}: {} missing usable bitmap atlas; using {}",
+                    NAMES[idx], NAMES[donor]
+                );
+                let cloned = Font {
+                    height: roles[donor].height,
+                    glyphs: roles[donor].glyphs.clone(),
+                };
+                *roles[idx] = cloned;
+            }
+        }
+        true
     }
 
     /// Creates a linear-filtered `CLAMP_TO_EDGE` 2D OpenGL texture from raw RGBA8 bytes.
@@ -3681,7 +3796,6 @@ impl Drop for HeadlessAudio {
 impl Drop for ShellHost {
     fn drop(&mut self) {
         self.release_map_load();
-        self.blur.dispose(&self.core.gl);
     }
 }
 
@@ -3987,6 +4101,41 @@ mod loading_overlay_tests {
                        Some((title.into(), "LOADING".into())));
             assert_eq!(planet_overlay(loading_screen_for(GameFamily::Swbf2), title, "LOADING"), None);
         }
+    }
+
+    #[test]
+    fn shell_fonts_recover_mixed_case_blank_sentinels_partial_pages_and_missing_roles() {
+        let common = serde_json::json!({
+            "textures": {
+                "sheet0": "textures/sheet0.png"
+            },
+            "fonts": {
+                "GameFont_Medium": {
+                    "lineHeight": 23,
+                    "pages": ["Sheet0", "MissingSheet"],
+                    "glyphs": [
+                        [65, 0, 10, 0, 8, 2, 16, 0.0, 0.0, 0.5, 0.5],
+                        [32, 255, 5, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0],
+                        [228, 1, 10, 0, 8, 2, 16, 0.0, 0.0, 0.5, 0.5]
+                    ]
+                }
+            }
+        });
+        let data = bfe_shell::data::read_shell_data(None, Some(&common), None);
+        let mut fonts = ShellHost::load_fonts(&data, &mut |url| {
+            (url == "/common/textures/sheet0.png").then_some((19, 64, 64))
+        });
+        assert!(ShellHost::sanitize_shell_fonts("test", &mut fonts));
+        for role in [&fonts.tiny, &fonts.small, &fonts.medium, &fonts.large] {
+            assert_eq!(role.glyphs[&65].page, 19);
+            assert_eq!(role.glyphs[&32].advance, 5.0);
+            assert_eq!(role.glyphs[&32].page, 19);
+            assert!(!role.glyphs.contains_key(&228), "unbacked visible glyph must not bind to solid slot 1");
+        }
+
+        // Completely unbacked fonts return false so the caller keeps its built-in fallback.
+        let mut broken = ShellHost::load_fonts(&data, &mut |_| None);
+        assert!(!ShellHost::sanitize_shell_fonts("test", &mut broken));
     }
 
     #[test]

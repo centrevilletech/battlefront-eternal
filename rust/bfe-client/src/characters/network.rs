@@ -191,6 +191,9 @@ pub(super) struct Clocks {
     paused_reload: [Option<u32>; 12],
     /// Tick of the last press of a thrown weapon, whose throw clip plays from it.
     throw_from: Option<u32>,
+    /// Last predicted own thrown-weapon `(def_idx, throw_time)` so throw
+    /// animation starts once per press without waiting for RTT.
+    predicted_throw: Option<(usize, f64)>,
     choked: Option<(u32, u32)>,
     /// The battle's last melee pose for this life (swing, guard, guard reaction).
     pub melee: Option<MeleePose>,
@@ -402,7 +405,9 @@ impl Clocks {
     /// locally replayed guns) a predicted round. Only one starts the clip.
     pub fn published(&mut self, e: Event, class: &Class, weapon: Option<usize>, predicted: bool) {
         if e.prepare {
-            self.throw_pressed(e.action, e.tick);
+            if !predicted {
+                self.throw_pressed(e.action, e.tick);
+            }
         } else if e.shot {
             self.shot_notified = true;
             if e.action == Action::None {
@@ -412,6 +417,38 @@ impl Clocks {
             }
         } else {
             self.event(e.action, e.tick);
+        }
+    }
+    /// Predict an online 2005 soldier's thrown-weapon start from his replayed
+    /// arsenal so third-person throw animations begin at press instead of waiting
+    /// for the server's `weaponAction` prepare event.
+    pub fn predict_throw(
+        &mut self,
+        throwing: Option<(usize, f64, bool, f64, Option<usize>)>,
+        class: &Class,
+        tick: u32,
+    ) {
+        let Some((def_idx, throw_time, is_grenade, charge, weapon)) = throwing else {
+            self.predicted_throw = None;
+            return;
+        };
+        let started = match self.predicted_throw {
+            Some((prev_idx, prev_time)) if prev_idx == def_idx => prev_time - throw_time > 0.05,
+            _ => true,
+        };
+        self.predicted_throw = Some((def_idx, throw_time));
+        if started {
+            let high = if is_grenade {
+                charge > 0.4
+            } else {
+                weapon.is_some_and(|w| class.tables.fire_anim(w) != 0)
+            };
+            let action = if high {
+                Action::FireSecondary2
+            } else {
+                Action::FireSecondary
+            };
+            self.throw_pressed(action, tick);
         }
     }
     /// The trigger identifies the firing weapon. Its offhand clip is played
@@ -1515,8 +1552,9 @@ mod tests {
         row[r::HEALTH] = 100.;
         row[r::WEAPON] = 2.;
         let mut shot = Shot {
+            suppressed: Default::default(),
             weapon: 0, button: 0, tick: 14., level: 0, spread: [0.; 2], position: [0.; 3],
-            aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0.,
+            aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0., vehicle: None,
         };
         let index = |id| [2, 1].iter().position(|&weapon| weapon == id);
         let policy = ShotReplay { ids: &[2, 1, 3], ahead: &[false, true, true, false], rounds: &[] };
@@ -1701,6 +1739,43 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((gun.action, gun.prepare), (Action::Fire, false));
+    }
+
+    #[test]
+    fn predicted_own_throw_starts_on_press_and_ignores_delayed_server_prepare() {
+        let make = |json: &str, tick: f64| {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::COMBAT as f64;
+            row[r::SCHEMA] = 8.;
+            row[r::TICK] = tick;
+            let mut bytes = [0; bfe_presentation::network_layout::net_limits::FIELD_PAYLOAD];
+            bytes[..json.len()].copy_from_slice(json.as_bytes());
+            Field { row, bytes, length: json.len() }
+        };
+        let class = generated_class();
+        let mut clocks = Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 1.;
+        let _ = clocks.state(&row, 29, 0, &class);
+        // Predicted throw starts immediately at tick 30 (high overhand grenade).
+        clocks.predict_throw(Some((4, 0.0, true, 1.0, Some(2))), &class, 30);
+        assert_eq!(clocks.action, Some((Action::FireSecondary2, 30)));
+        assert!(clocks.throwing(30));
+        // Subsequent frames of the same throw do not restart the clip.
+        clocks.predict_throw(Some((4, 0.05, true, 1.0, Some(2))), &class, 33);
+        assert_eq!(clocks.action, Some((Action::FireSecondary2, 30)));
+        // Delayed server prepare arrives 8 ticks later: suppressed because predicted=true.
+        let delayed_prepare = action_event(&make(
+            r#"{"kind":"weaponAction","ownerId":4,"ownerGeneration":1,"action":"shoot3","bank":"rifle","posture":"stand","prepare":true}"#,
+            38.,
+        ))
+        .unwrap();
+        clocks.published(delayed_prepare, &class, None, true);
+        assert_eq!(clocks.action, Some((Action::FireSecondary2, 30)));
+        // Finishing the throw re-arms for the next throw.
+        clocks.predict_throw(None, &class, 95);
+        clocks.predict_throw(Some((4, 0.0, true, 0.2, Some(2))), &class, 100);
+        assert_eq!(clocks.action, Some((Action::FireSecondary, 100)));
     }
 
     #[test]

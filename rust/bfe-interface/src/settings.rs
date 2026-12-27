@@ -581,7 +581,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 82] = [
+pub const DEFAULTS: [SettingDefault; 83] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -691,6 +691,8 @@ pub const DEFAULTS: [SettingDefault; 82] = [
     // Near-scene draw distance, distant terrain LOD, mouse look tuning, and HUD stats line.
     // 37. Near-scene full-detail view distance (`"original"`, `"far"`, `"max"`).
     SettingDefault::s("viewDistance", "original"),
+    // The host supplies the window mode when this profile has no explicit preference.
+    SettingDefault::b("fullscreen", true),
     // 37b. Full-screen output resolution (`"desktop"`, or `"WxH"`: one of the monitor's modes).
     SettingDefault::s("displayMode", "desktop"),
     // 37c. Interface scale (`"auto"` follows display scale and high-resolution panels, or a manual step).
@@ -1050,6 +1052,8 @@ pub struct DesktopSettingsSnapshot {
 pub struct Settings {
     /// Sparse Battlefront II overrides, independent of the released settings namespace.
     pub swbf2_bindings: BTreeMap<crate::hotkeys::ControlContext, crate::hotkeys::BindingMap>,
+    /// The host desktop's preference when the player has never chosen a window mode.
+    pub fullscreen_default: bool,
     /// Current effective saved values (`this.values`).
     pub values: BTreeMap<String, SettingValue>,
     /// Transient session overrides (`this.overrides`, e.g. URL query params).
@@ -1092,9 +1096,14 @@ impl Settings {
     pub fn new() -> Self {
         let mut values = BTreeMap::new();
         for entry in DEFAULTS {
-            values.insert(entry.key.to_string(), entry.value.to_setting_value());
+            // Both ON and OFF are intentional choices, even on a desktop where
+            // that choice is the default. An absent key follows the current host.
+            if entry.key != "fullscreen" {
+                values.insert(entry.key.to_string(), entry.value.to_setting_value());
+            }
         }
         Self {
+            fullscreen_default: true,
             values,
             swbf2_bindings: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -1269,7 +1278,11 @@ impl Settings {
                 }
             }
         } else {
-            // Incomplete (shadowed) sessions write only the keys modified during this run.
+            // Older partial profiles may also carry an explicit window mode.
+            if let Some(value) = self.values.get("fullscreen") {
+                values.insert("fullscreen".into(), value.to_json());
+            }
+            // Other incomplete (shadowed) settings write only this session's edits.
             for key in self.changed.keys() {
                 if let Some(v) = self.values.get(key) {
                     values.insert(key.clone(), v.to_json());
@@ -1347,15 +1360,7 @@ impl Settings {
     /// Returns the effective value of `key` (checking `overrides` first, then `values`, then `DEFAULTS`).
     /// Mirrors `Settings.get(key)`.
     pub fn get(&self, key: &str) -> SettingValue {
-        if let Some(v) = self.overrides.get(key) {
-            return v.clone();
-        }
-        if let Some(v) = self.values.get(key) {
-            return v.clone();
-        }
-        default_for(key)
-            .map(DefaultVal::to_setting_value)
-            .unwrap_or_else(|| SettingValue::Text(String::new()))
+        self.overrides.get(key).cloned().unwrap_or_else(|| self.get_saved(key))
     }
 
     /// Returns the saved value of `key`, ignoring transient `overrides`.
@@ -1363,6 +1368,9 @@ impl Settings {
     pub fn get_saved(&self, key: &str) -> SettingValue {
         if let Some(v) = self.values.get(key) {
             return v.clone();
+        }
+        if key == "fullscreen" {
+            return SettingValue::Bool(self.fullscreen_default);
         }
         default_for(key)
             .map(DefaultVal::to_setting_value)
@@ -1423,7 +1431,7 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
+        if matches!(key, "fullscreen" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
             | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio") {
             self.complete = true;
         }
@@ -1497,19 +1505,11 @@ impl Settings {
 
     /// Resets every setting to [`DEFAULTS`] (`Settings.reset()`).
     ///
-    /// Clears all session overrides, marks all 59 keys as saved and changed, marks
-    /// the record as `complete = true`, and flushes to disk if file-backed.
+    /// Clears all session overrides, marks the record as complete, and flushes to disk if file-backed.
     pub fn reset(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
         self.overrides.clear();
-        for entry in DEFAULTS {
-            self.values
-                .insert(entry.key.to_string(), entry.value.to_setting_value());
-            self.saved.insert(entry.key.to_string(), true);
-            self.changed.insert(entry.key.to_string(), true);
-        }
         self.complete = true;
-        self.persist_if_backed();
+        self.reset_keys(DEFAULTS.iter().map(|entry| entry.key));
     }
 
     /// Resets only the specified `keys` back to their [`DEFAULTS`] values
@@ -1526,8 +1526,13 @@ impl Settings {
                 continue;
             };
             self.overrides.remove(key);
-            self.values.insert(key.to_string(), def.to_setting_value());
-            self.saved.insert(key.to_string(), true);
+            if key == "fullscreen" {
+                self.values.remove(key);
+                self.saved.remove(key);
+            } else {
+                self.values.insert(key.to_string(), def.to_setting_value());
+                self.saved.insert(key.to_string(), true);
+            }
             self.changed.insert(key.to_string(), true);
         }
         self.revision = self.revision.wrapping_add(1);
@@ -1724,6 +1729,27 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_is_optional_across_desktops_presets_and_older_profiles() {
+        for raw in [r#"{}"#, r#"{"fullscreen":"off"}"#, r#"{"fullscreen":null}"#] {
+            let mut settings = Settings::from_json_str(raw);
+            settings.fullscreen_default = false;
+            assert!(!settings.get_bool("fullscreen"));
+            settings.set("performancePreset", "minimum");
+            assert!(!settings.to_desktop_snapshot().values.contains_key("fullscreen"));
+            settings.set("fullscreen", true);
+            settings.set("performancePreset", "quality");
+            assert!(settings.get_bool("fullscreen"));
+            settings.reset();
+            assert!(!settings.get_bool("fullscreen"));
+            assert!(!settings.to_desktop_snapshot().values.contains_key("fullscreen"));
+        }
+        let mut partial = Settings::from_json_str(r#"{"complete":false,"values":{"fullscreen":true}}"#);
+        partial.fullscreen_default = false;
+        partial.set("frameLimit", "60");
+        assert_eq!(partial.to_desktop_snapshot().values["fullscreen"], true);
+    }
+
+    #[test]
     fn renderer_defaults_are_compatible_and_independent_of_quality_presets() {
         for profile in [
             r#"{"complete":true,"values":{"shadows":"low"}}"#,
@@ -1826,7 +1852,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 82);
+        assert_eq!(DEFAULTS.len(), 83);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

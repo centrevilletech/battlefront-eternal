@@ -219,6 +219,12 @@ struct EventInput<'a> {
     #[serde(default)]
     weapon_id: usize,
     #[serde(default)]
+    mount_id: u32,
+    #[serde(default)]
+    mount_generation: u32,
+    #[serde(default)]
+    seat: usize,
+    #[serde(default)]
     channel: usize,
     #[serde(default)]
     position: Option<[f64; 3]>,
@@ -314,6 +320,7 @@ pub struct Sound {
     pub turret_seats: Vec<((u32, u32), usize, bool, f64, f64, f64, [f64; 3])>,
     // The client's replay ran for the player's own body this frame.
     replaying: bool,
+    mounted_feedback: super::mounted_feedback::MountedFeedback,
     assets: super::stream_assets::Assets,
     pub decoded: u64,
     pub voice_decoded: u64,
@@ -443,6 +450,7 @@ impl Sound {
             music_logged: None,
             turret_seats: Vec::new(),
             replaying: false,
+            mounted_feedback: Default::default(),
             assets: prepared.streams,
             decoded: 0,
             voice_decoded: 0,
@@ -1109,7 +1117,7 @@ impl Sound {
             "shot" => {
                 // Heard already, at the trigger press (PredictedShots.fire).
                 let own = source.owner_id as f64 == receiver.own.id && source.owner_generation as f64 == receiver.own.generation;
-                if own && self.replaying && !source.repair && self.ahead.0.get(source.weapon_id) == Some(&true) {
+                if own && source.mount_id == 0 && self.replaying && !source.repair && self.ahead.0.get(source.weapon_id) == Some(&true) {
                     return;
                 }
                 if self.pending.len() == self.pending.capacity() {
@@ -1261,6 +1269,7 @@ impl Sound {
             self.space_hull_lives.fill(None);
             self.space_hull_tricks.fill(bfe_sim::space::flight::SpaceTrick::None);
             self.pending.clear();
+            self.mounted_feedback = Default::default();
             self.pending_effects.clear();
             self.held.clear();
             for row in &mut self.post_counts {
@@ -1397,11 +1406,15 @@ impl Sound {
         let swbf2 = self.runtime.phase.family() == bfe_family::GameFamily::Swbf2;
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
+                if shot.suppressed.get() { continue; }
                 let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
                 if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
                     // A 2005 fire sound plays where the round leaves the gun, as the world fires it
                     // (the gun origin beside his head, the bolt's own origin), not at his feet.
-                    let position = (swbf2 && !shot.walker).then(|| {
+                    let position = if let Some(seat) = shot.mount_key() {
+                        self.mounted_feedback.remember(receiver.own.generation as u32, seat, weapon, shot.button as usize, shot.tick);
+                        Some(shot.position)
+                    } else if swbf2 && !shot.walker {
                         let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
                             three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
                             shot.aim[0],
@@ -1409,8 +1422,10 @@ impl Sound {
                             shot.posture,
                             shot.air,
                         );
-                        [basis.origin.x, basis.origin.y, basis.origin.z]
-                    });
+                        Some([basis.origin.x, basis.origin.y, basis.origin.z])
+                    } else {
+                        None
+                    };
                     self.pending.push(Shot {
                         owner_id: receiver.own.id as u32,
                         owner_generation: receiver.own.generation as u32,
@@ -1569,6 +1584,15 @@ impl Sound {
             let Ok(source) = serde_json::from_slice::<EventInput>(bytes) else {
                 continue;
             };
+            if source.kind == "shot" && source.owner_id as f64 == receiver.own.id
+                && source.owner_generation as f64 == receiver.own.generation && !source.repair
+                && source.mount_id != 0 && self.mounted_feedback.claim(
+                    source.owner_generation, (source.mount_id, source.mount_generation, source.seat),
+                    source.weapon_id, source.channel, field.row[r::TICK],
+                )
+            {
+                continue;
+            }
             // presentEntityEvent returns false for a record whose unit is
             // not known here yet, and CombatPresentation asks again until
             // the record's tick + 120. Keep the payload for those asks.
@@ -4922,6 +4946,27 @@ mod batch_tests {
                 .iter()
                 .flatten()
                 .any(|req| req.options.ask.sound == id)
+    }
+
+    #[test]
+    fn zero_mount_on_a_returned_infantry_shot_does_not_play_the_sound_twice() {
+        let (mut sound, receiver, path) = hero_fixture(true, true, "infantry-echo");
+        sound.ahead.0 = vec![false, true];
+        sound.replaying = true;
+        let mut event: EventInput = serde_json::from_str(
+            r#"{"kind":"shot","ownerId":10,"ownerGeneration":1,"weaponId":1,"mountId":0,"mountGeneration":0,"seat":0}"#
+        ).unwrap();
+        sound.audible(&receiver, &event);
+        assert!(sound.pending.is_empty());
+        event.owner_id = 11;
+        sound.audible(&receiver, &event);
+        assert_eq!(sound.pending.len(), 1, "another player's shot is audible");
+        event.owner_id = 10;
+        event.mount_id = 2;
+        sound.audible(&receiver, &event);
+        assert_eq!(sound.pending.len(), 2, "an unmatched mounted round is audible");
+        drop(sound);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

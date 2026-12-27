@@ -683,10 +683,7 @@ impl Mission {
                 continue;
             }
             let Some(character) = hud.unit_slot(slot, generation) else { continue };
-            let class = row[r::CLASS_ID] as usize;
-            let height = super::hud_target::unit_height(row[r::KIND] as u32, row[r::STATE] as u32, row[r::POSTURE], hud.class_scale(class));
-            let head = [row[r::POSITION] as f32, (row[r::POSITION + 1] + 1.2 * height) as f32, row[r::POSITION + 2] as f32];
-            out.name_points.push(NamePoint { life: LifeId { slot, slab: 0, generation }, team: row[r::TEAM] as u8, character, head });
+            out.name_points.push(name_point(row, hud, character));
         }
     }
 
@@ -837,9 +834,18 @@ impl Mission {
     }
 }
 
+/// Shared by both games, including battles without a mission publication.
+pub(crate) fn name_point(row: &[f64; r::STRIDE], hud: &impl Panel, character: usize) -> NamePoint {
+    let life = LifeId { slot: row[r::ID] as u32, slab: 0, generation: row[r::GENERATION] as u32 };
+    let scale = hud.class_scale(row[r::CLASS_ID] as usize);
+    let height = super::hud_target::unit_height(row[r::KIND] as u32, row[r::STATE] as u32, row[r::POSTURE], scale);
+    let head = [row[r::POSITION] as f32, (row[r::POSITION + 1] + 1.2 * height) as f32, row[r::POSITION + 2] as f32];
+    NamePoint { life, team: row[r::TEAM] as u8, character, head }
+}
+
 /// Shared health rounds to whole points, so a living hero can have zero on the wire.
 /// The unit state records death (7) and a thrown corpse (8). A droideka also has a body flag.
-fn snapshot_body_alive(row: &[f64; r::STRIDE]) -> bool {
+pub(crate) fn snapshot_body_alive(row: &[f64; r::STRIDE]) -> bool {
     row[r::DEAD] == 0. && !matches!(row[r::STATE] as u32, 7 | 8)
 }
 

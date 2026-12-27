@@ -4,9 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: As the Bothan Spy, switch primary weapons and fire the Invisibility Field to toggle your cloak. Moving fast makes you easier to spot, and attacking breaks the cloak.
-New: The Dark Trooper's arc caster shows its charge at the muzzle and around the reticle. Thanks to Ayto for the detailed Battlefront II reports that helped shape this update.
-Fixed: Soldiers step sideways while keeping their guns on target. Reloads follow the weapon's timing, and heavy troopers and technicians use a low throw for mines, packs and supplies.
-Fixed: Blasts send soldiers tumbling, melee hits make them flinch, and the Bothan Spy's Incinerator hits nearby enemies at chest height.
-Fixed: Classic bots check their footing near ledges and take running jumps without hopping in place.
-Fixed: Conquest counts heroes when limiting bot respawns. Ticket losses can resume after a player leaves without waiting for another capture. On the Death Star each death costs just one ticket.
+New: Both games show names over teammates you can see. Pick Pause > Player List > Mark Friend for a gold star above a teammate for this match. Aim at an enemy to see their name.
+New: Fullscreen is now the default, except on Omarchy and Hyprland. Press F11 or use Options > Video Options > Fullscreen. The game remembers your choice.
+New: Instant Action rolls a fresh seed for each playlist, so mods like UCW can pick a different legion on the first map.
+New: Thanks to Levia and the player who shared the crash logs. Thanks also to Paul, mezzo, En-REEEE-Kay, mijimoe, Ayto and Sheogorath for testing and reporting issues.
+Fixed: Battle loading now sets up particle effects safely between maps, including the jump from Battlefront I to Battlefront II on Geonosis.
+Fixed: If a battle font is missing, the HUD uses other available lettering so you can still play.
+Fixed: Mods can load more custom armies, alternate soldiers and remote droids. After updating, go to Mods > Installed and choose Prepare Again for affected Battlefront II mods.
+Fixed: Turning, grenade throws and vehicle fire respond sooner in multiplayer. Slow first frames are less likely to interrupt joining. Update clients and servers together.

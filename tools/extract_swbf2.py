@@ -26,7 +26,7 @@ from zero_ai import world_navigation_records
 from zero_class_art2 import loose_textures, write_map_art
 from zero_config import configs, parse as parse_config, section, value
 import zero_family
-from zero_font import collect_fonts
+from zero_font import collect_fonts, incomplete_hud_fonts, normalize_hud_font_keys
 from zero_fx import effect, effects, textures as effect_textures
 from zero_hash import crc, fnv1a
 from zero_locl import localize
@@ -1949,6 +1949,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             if "error" in record:
                 print(f"{manifest['script']}: {record['error']}", flush=True)
         manifest_out["missions"][manifest["script"]] = {**mission_assets(manifest, name), **chain.record(),
+                                                        **({"sideReads": manifest["sideReads"]} if manifest.get("sideReads") else {}),
                                                         "layers": _mission_layers(manifest, name, extra_worlds),
                                                         **_planning_order(manifest, name, extra_worlds)}
     if base_sec["portals"] is not None:
@@ -2402,12 +2403,17 @@ def selected_side_classes(data, sections, requests, catalog):
         own = zero_swbf2.read_all_classes(data, sections)["entc"]
         return [name for name in sorted(own) if playable(name)], via_package
     packages = {h: (b, e) for h, b, e in named_subarchives(data) if (b, e) in sections}
+    mod = zero_addon.is_mod_run()
     for request in list(selected):
         span = packages.get(fnv1a(request))
         if span is None or zero_swbf2.resolve_class("entc", request, catalog) is not None:
             continue
         for name in zero_swbf2.read_all_classes(data, [span])["entc"]:
             if playable(name):
+                # A mod's unit index uses lower-case class names. Its package
+                # lookup and first-person requests must use the same spelling.
+                if mod:
+                    name = name.lower()
                 via_package.setdefault(name, request.lower())
                 if name not in selected:
                     selected.append(name)
@@ -2723,6 +2729,7 @@ def extract_common_swbf2(shared):
     core_path = resolve(GAME, "core.lvl")
     core_data = read_archive(core_path) if core_path.exists() else b""
     fonts, pages = collect_fonts(core_data) if core_data else ({}, {})
+    fonts = normalize_hud_font_keys(fonts)
     textures = dict(pages)
     wanted = set(pages.keys())
 
@@ -2743,10 +2750,20 @@ def extract_common_swbf2(shared):
     if "lightsabreglow" in textures:
         wanted.add("lightsabreglow")
 
+    # Keep decoded font atlases intact even if a shared archive carries a same-named texture.
+    page_lower = {name.lower() for name in pages}
+    for key in [k for k in textures if k.lower() in page_lower and k not in pages]:
+        del textures[key]
+    textures.update(pages)
     tex_paths = _write_textures_once(write_textures, textures, wanted, out / "textures")
+    if core_data:
+        font_problems = incomplete_hud_fonts(fonts, tex_paths)
+        if font_problems:
+            print(f"  swbf2 common: font catalog warning: {', '.join(font_problems)}", flush=True)
     language = text_language(core_data, GAME, family="swbf2")
     write_text_lf(out / "common.json", json.dumps({
         "family": "swbf2",
+        "fontCatalogVersion": 1,
         "fonts": fonts,
         "language": language,
         "strings": {f"{h:08x}": v for h, v in localization(core_data, language, first=True).items()},

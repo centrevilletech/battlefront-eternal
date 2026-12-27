@@ -1413,6 +1413,20 @@ fn conquest_counts_living_bots_apart_from_the_player_and_reserves() {
     }
 }
 
+/// Two side archives export the same soldier. Only the script knows which
+/// of the two models is wanted for a given battle seed.
+pub(crate) fn army_variants_fixture() -> Vec<u8> {
+    use super::extended::tests::{abc, abx, asbx, chunk_with_functions as chunk};
+    chunk(&[
+        // local roll = math.random(2)
+        abx(5, 0, 0), abc(6, 0, 0, 128 + 1), abx(1, 1, 5), abc(25, 0, 2, 2),
+        // ReadDataFile(roll == 1 and blue or gold)
+        abx(5, 1, 2), abx(1, 2, 3), abc(21, 1, 0, 128 + 6), asbx(20, 0, 1),
+        abx(1, 2, 4), abc(25, 1, 2, 1), abc(27, 0, 1, 0),
+    ], &["math", "random", "ReadDataFile", r"dc:SIDES\Guard\Blue.lvl;bay_demo",
+         r"DC:SIDES\Guard\Gold.lvl;bay_demo"], &[2., 1.], 0, &[])
+}
+
 // A Conquest mission with 36 places on each side. Team two arrives in one
 // wave, before combat can change the count. The objective enables larger teams in
 // ScriptPostLoad, after admission has already chosen the roster.

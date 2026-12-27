@@ -642,14 +642,20 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe {
             let program = gl.create_program()?;
             let mut shaders = vec![];
+            // A driver under memory pressure can fail on the second
+            // stage. Deleting a program only detaches its shaders.
+            let discard = |attached: &[C::Shader]| {
+                for &s in attached { gl.delete_shader(s); }
+                gl.delete_program(program);
+            };
             for (stage, src) in [(glow::VERTEX_SHADER, &vs), (glow::FRAGMENT_SHADER, &fs)] {
-                let s = gl.create_shader(stage)?;
+                let s = gl.create_shader(stage).inspect_err(|_| discard(&shaders))?;
                 gl.shader_source(s, src);
                 gl.compile_shader(s);
                 if !gl.get_shader_compile_status(s) {
                     let log = gl.get_shader_info_log(s);
                     gl.delete_shader(s);
-                    gl.delete_program(program);
+                    discard(&shaders);
                     return Err(shader::refusal(stage == glow::VERTEX_SHADER, &log, src));
                 }
                 if let Some(notes) = self.driver_notes.as_mut() {
@@ -923,6 +929,15 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         for i in 0..FRAME_FLOATS {
             self.frame[i] = self.input[i] as f32;
         }
+        self.upload_frame_block(view);
+        if self.light2_active {
+            self.bind_light2();
+        }
+    }
+
+    // Effect warm-up has a camera before the first view is published. It uses
+    // the same storage and binding as a real frame without changing its inputs.
+    pub(crate) fn upload_frame_block(&mut self, view: usize) {
         let ubo = self.frame_ubos[view];
         unsafe {
             self.gl.bind_buffer(glow::UNIFORM_BUFFER, Some(ubo));
@@ -930,9 +945,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
             self.gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(ubo));
         }
         self.stats.gl_calls += 3;
-        if self.light2_active {
-            self.bind_light2();
-        }
     }
 
     pub fn set_light2(&mut self, values: &[f64]) {
@@ -1215,9 +1227,16 @@ impl<C: HasContext, M: MultiDraw> Drop for Core<C, M> {
         }
         let programs = unique(self.programs.iter().map(|p| p.program).collect());
         let gl = &self.gl;
+        self.profile.release_queries(gl);
         // SAFETY: every name below was created on this context by this renderer and is deleted once.
         unsafe {
             gl.bind_vertex_array(None);
+            // A shell or loading screen may own the current program.
+            if !programs.is_empty()
+                && gl.get_parameter_program(glow::CURRENT_PROGRAM).is_some_and(|p| programs.binary_search(&p).is_ok())
+            {
+                gl.use_program(None);
+            }
             for p in programs { gl.delete_program(p); }
             for v in unique(arrays) { gl.delete_vertex_array(v); }
             for b in unique(buffers) { gl.delete_buffer(b); }
@@ -1256,7 +1275,23 @@ mod teardown_tests {
     unsafe extern "system" fn bind2(_: u32, _: u32) {}
     unsafe extern "system" fn bind1(_: u32) {}
     unsafe extern "system" fn data(_: u32, _: isize, _: *const c_void, _: u32) {}
-    unsafe extern "system" fn size(_: u32, _: u32, out: *mut i32) { unsafe { *out = 16 } }
+    unsafe extern "system" fn size(_: u32, what: u32, out: *mut i32) {
+        unsafe { *out = if what == glow::COMPILE_STATUS { 1 } else { 16 } }
+    }
+    extern "system" fn program() -> u32 {
+        DEVICE.with_borrow_mut(|d| {
+            d.next += 1;
+            d.live.insert(d.next);
+            d.next
+        })
+    }
+    extern "system" fn shader(stage: u32) -> u32 {
+        if stage == glow::FRAGMENT_SHADER { 0 } else { program() }
+    }
+    extern "system" fn source(_: u32, _: i32, _: *const *const std::ffi::c_char, _: *const i32) {}
+    extern "system" fn delete(name: u32) {
+        DEVICE.with_borrow_mut(|d| if !d.live.remove(&name) { d.double += 1 });
+    }
     unsafe extern "system" fn image(_: u32, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: *const c_void) {}
     unsafe extern "system" fn parameter(_: u32, _: u32, _: i32) {}
 
@@ -1266,12 +1301,16 @@ mod teardown_tests {
             glow::Context::from_loader_function(|name| match name {
                 "glGetString" => string as *const c_void,
                 "glGetIntegerv" => integer as *const c_void,
-                "glGenBuffers" | "glGenTextures" | "glGenVertexArrays" | "glGenFramebuffers" => gen as *const c_void,
-                "glDeleteBuffers" | "glDeleteTextures" | "glDeleteVertexArrays" | "glDeleteFramebuffers" => del as *const c_void,
-                "glBindBuffer" | "glBindTexture" => bind2 as *const c_void,
-                "glBindVertexArray" => bind1 as *const c_void,
+                "glGenBuffers" | "glGenTextures" | "glGenVertexArrays" | "glGenFramebuffers" | "glGenQueries" => gen as *const c_void,
+                "glDeleteBuffers" | "glDeleteTextures" | "glDeleteVertexArrays" | "glDeleteFramebuffers" | "glDeleteQueries" => del as *const c_void,
+                "glBindBuffer" | "glBindTexture" | "glQueryCounter" | "glAttachShader" => bind2 as *const c_void,
+                "glBindVertexArray" | "glUseProgram" | "glCompileShader" => bind1 as *const c_void,
+                "glCreateProgram" => program as *const c_void,
+                "glCreateShader" => shader as *const c_void,
+                "glShaderSource" => source as *const c_void,
+                "glDeleteShader" | "glDeleteProgram" => delete as *const c_void,
                 "glBufferData" => data as *const c_void,
-                "glGetBufferParameteriv" => size as *const c_void,
+                "glGetBufferParameteriv" | "glGetShaderiv" => size as *const c_void,
                 "glTexImage2D" => image as *const c_void,
                 "glTexParameteri" => parameter as *const c_void,
                 _ => std::ptr::null(),
@@ -1295,6 +1334,38 @@ mod teardown_tests {
         drop(core);
         DEVICE.with_borrow(|d| {
             assert!(d.live.is_empty(), "still alive: {:?}", d.live);
+            assert_eq!(d.double, 0);
+        });
+    }
+
+    #[test]
+    fn refusing_a_fragment_stage_releases_the_program_and_vertex_stage() {
+        let mut core = Core::new(synthetic_gl(), NoMulti, 4, 4);
+        let initial = DEVICE.with_borrow(|d| d.live.len());
+        for _ in 0..3 {
+            let before = DEVICE.with_borrow(|d| d.next);
+            assert!(core.add_program(Kind::Plain, "void main() {}", "void main() {}", &[], &[]).is_err());
+            DEVICE.with_borrow(|d| {
+                assert_eq!(d.next, before + 2);
+                assert_eq!(d.live.len(), initial);
+                assert_eq!(d.double, 0);
+            });
+        }
+    }
+
+    #[test]
+    fn an_interrupted_frame_releases_both_in_flight_and_pending_timer_queries() {
+        let mut core = Core::new(synthetic_gl(), NoMulti, 4, 4);
+        let initial = DEVICE.with_borrow(|d| d.live.len());
+        core.profile.enabled = true;
+        core.profile.gpu_supported = true;
+        let pass = core.profile.begin(&core.gl);
+        core.profile.end(&core.gl, "completed pass", pass);
+        let _interrupted = core.profile.begin_frame(&core.gl);
+        assert_eq!(DEVICE.with_borrow(|d| d.live.len()), initial + 4);
+        drop(core);
+        DEVICE.with_borrow(|d| {
+            assert!(d.live.is_empty(), "outstanding names: {:?}", d.live);
             assert_eq!(d.double, 0);
         });
     }

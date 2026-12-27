@@ -9,11 +9,11 @@ use super::{
 impl Scene {
     /// Only the OpenGL draw path uses these layouts. Warming them during
     /// wgpu admission would create another context and wait on a GL fence
-    /// for shaders that never run. A synchronous fallback uses the current
-    /// context and the same admitted batches before the first GL draw.
-    pub(super) async fn warm_gl_particles(&mut self) {
+    /// for shaders that never run.
+    pub(super) async fn warm_gl_particles(&mut self) -> Result<(), String> {
+        use bfe_render::effects::WarmError;
         let (Some(online), Some(frame)) = (&self.online, &self.frame) else {
-            return;
+            return Ok(());
         };
         let warm = match self.resources.framebuffer(frame.target, false, 0) {
             Ok(target) => {
@@ -28,11 +28,16 @@ impl Scene {
                     .await
             }
             Err(reason) => {
-                bfe_render::effects::check_warm_errors(&self.bridge.r.core.gl).and(Err(reason))
+                bfe_render::effects::check_warm_errors(&self.bridge.r.core.gl).and(Err(WarmError::Unavailable(reason)))
             }
         };
-        if let Err(reason) = warm {
-            eprintln!("Particle batches will initialize during play: {reason}");
+        match warm {
+            Ok(()) => Ok(()),
+            Err(WarmError::Device(reason)) => Err(reason),
+            Err(WarmError::Unavailable(reason)) => {
+                eprintln!("Particle batches will initialize during play: {reason}");
+                Ok(())
+            }
         }
     }
 
@@ -80,7 +85,9 @@ impl Scene {
             frame.samples = self.resources.target_samples(frame.target)?;
             frame.far_samples = self.resources.target_samples(self.far_target)?;
         }
-        crate::loading_work::finish(self.warm_gl_particles());
+        // A mid-frame fallback cannot yield to the window to wait on a GPU
+        // fence. Use the admitted buffers and let the first real draw run
+        // each program, just as we do when optional warm-up fails.
         self.gl_targets_deferred = false;
         if let Err(e) = self.configure_post() {
             self.gl_targets_deferred = true;

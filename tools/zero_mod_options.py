@@ -212,12 +212,17 @@ def write_hud_fonts(companion, public_dir):
         for role in roles:
             key = "gamefont_" + role
             font = by_name.get(key if role == "tiny" else key + "_rema")
-            if font and font["glyphs"] and font["pages"] and all(
-                    row[1] < len(font["pages"]) for row in font["glyphs"]):
+            if (font and font["glyphs"] and font["pages"]
+                    and any(row[3] < row[4] and row[5] < row[6] for row in font["glyphs"])
+                    and all(
+                        0 <= row[1] < len(font["pages"]) and bool(font["pages"][row[1]])
+                        for row in font["glyphs"]
+                        if row[3] < row[4] and row[5] < row[6]
+                    )):
                 selected[key] = font
         if len(selected) != len(roles):
             continue
-        names = sorted({name for font in selected.values() for name in font["pages"]})
+        names = sorted({name for font in selected.values() for name in font["pages"] if name})
         if len(names) > 32 or sum(pages[name][0] * pages[name][1] for name in names) > 16 << 20:
             raise ValueError("battle font pages exceed pixel budget")
         textures = {}

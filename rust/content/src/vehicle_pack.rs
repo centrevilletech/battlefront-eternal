@@ -409,26 +409,22 @@ impl Swbf2VehiclePack {
     /// Parses a `maps/<map>/vehicles/vehicles.json` document into a read-only
     /// typed pack. Returns an error if the JSON root is malformed.
     pub fn from_value(value: &Value, source: &str) -> Result<Self, String> {
-        validate::pack(value).map_err(|e| format!("{source}: {e}"))?;
+        let (class_lower, model_lower) = validate::pack(value).map_err(|e| format!("{source}: {e}"))?;
         let obj = value
             .as_object()
             .ok_or_else(|| format!("{source}: vehicle pack root must be a JSON object"))?;
         let version = v8math::max(0.0, to_number(obj.get("version"))) as u32;
         let mut classes = HashMap::new();
-        let mut class_lower = HashMap::new();
         if let Some(cls_map) = obj.get("classes").and_then(Value::as_object) {
             for (k, v) in cls_map.entries() {
                 let parsed = parse_class(k, v);
-                class_lower.insert(k.to_ascii_lowercase(), k.to_string());
                 classes.insert(k.to_string(), parsed);
             }
         }
         let mut models = HashMap::new();
-        let mut model_lower = HashMap::new();
         if let Some(mod_map) = obj.get("models").and_then(Value::as_object) {
             for (k, v) in mod_map.entries() {
                 let parsed = parse_model(k, v);
-                model_lower.insert(k.to_ascii_lowercase(), k.to_string());
                 models.insert(k.to_string(), parsed);
             }
         }
@@ -726,6 +722,19 @@ mod tests {
         assert_eq!(pack.classes["bus"].seats[1].name, "turret");
         assert!(load(&raw.replace(r#""rear""#, r#""rear","weapons":[{"section":1,"class":"gun"}]"#)).is_err());
         assert!(load(&raw.replace(r#"{"name":"rear"}"#, "{},{}")).is_err());
+    }
+
+    #[test]
+    fn addon_geometry_and_attachment_lookup_use_the_same_case_as_play() {
+        let data = r#"{"version":1,"models":{"Scout":{"skeleton":[{"name":"gun"}]}},
+            "classes":{"drone":{"model":"SCOUT","collisionModel":"scout",
+            "points":[{"model":"sCout","joint":0}]}}}"#;
+        let load = |s: &str| Swbf2VehiclePack::from_value(&parse(s).unwrap(), "addon");
+        let pack = load(data).unwrap();
+        let drone = pack.class("Drone").unwrap();
+        assert_eq!(pack.model(drone.model.as_deref().unwrap()).unwrap().skeleton[0].name, "gun");
+        assert!(load(&data.replace("SCOUT", "ABSENT")).unwrap_err().contains("ABSENT"));
+        assert!(load(&data.replace(r#""joint":0"#, r#""joint":1"#)).unwrap_err().contains("attachment joint"));
     }
 
     #[test]

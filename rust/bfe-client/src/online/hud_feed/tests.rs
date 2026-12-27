@@ -161,6 +161,18 @@ fn damage_dealt_marks_a_hit_and_damage_taken_points_at_its_source() {
 }
 
 #[test]
+fn a_new_battle_reusing_unit_ids_must_publish_its_own_roster_slots() {
+    let mut feed = Feed::new(tables());
+    feed.sync_epoch(1.);
+    feed.units.insert(7, UnitState { generation: 3, slot: 2, hero: false });
+    feed.sync_epoch(1.);
+    assert_eq!(feed.unit_slot(7, 3), Some(2));
+    assert_eq!(feed.unit_slot(7, 4), None);
+    feed.sync_epoch(2.);
+    assert_eq!(feed.unit_slot(7, 3), None);
+}
+
+#[test]
 fn kill_lines_name_characters_and_only_show_for_humans_and_heroes() {
     let (mut feed, mut hud, receiver, teams) = (Feed::new(tables()), Recorder::default(), receiver(), teams());
     let state = |id: u32, slot: u16, flags: u8| {

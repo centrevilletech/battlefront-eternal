@@ -77,7 +77,8 @@ RECEIPT = ".prepare-mod.json"
 # (world_plans), and a replaced space sky prepares the space maps again; and v1.3 extra eras/modes/missions,
 # scoped per-addon sides, companion interface HUD/audio config.
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
-RECEIPT_VERSION = 9
+# 10 resolves nested side archives and the classes a mission selects from its packages.
+RECEIPT_VERSION = 10
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -133,10 +134,11 @@ def extended_game_sides(base, manifests):
             args = call.get("args") or []
             if call.get("name", call.get("function")) != "ReadDataFile" or not args or not isinstance(args[0], str):
                 continue
-            path, _ = zero_addon.normalize_addon_path(args[0].split(";", 1)[0])
+            raw, _, inline = args[0].partition(";")
+            path, _ = zero_addon.normalize_addon_path(raw)
             match = re.fullmatch(r"side/([^/]+)\.lvl", path.lower())
             if match:
-                asked.setdefault(match[1], set()).update(filter(None, map(clean_unit_name, args[1:])))
+                asked.setdefault(match[1], set()).update(filter(None, map(clean_unit_name, [inline, *args[1:]])))
     return {side for side, names in asked.items() if names and library_lacks(base, side, names)}
 
 
@@ -505,7 +507,11 @@ def _world_groups(map_id, entries):
         row, manifest, root, archive = entry
         owner = row.get("addOn")
         scope = (archive, root, owner, sky_read(manifest, owner))
-        scopes.setdefault(scope, []).append((entry, world_reads(manifest, owner)))
+        # Some add-ons call their army folder SIDES. A direct read there
+        # is scoped by _entity_sides, never a second world for this map.
+        worlds = [(path, names) for path, names in world_reads(manifest, owner)
+                  if not (path.startswith(("dc:", "addon:")) and plain_spelling(path).startswith("sides/"))]
+        scopes.setdefault(scope, []).append((entry, worlds))
 
     convention = f"{map_id[:3]}/{map_id}.lvl"
     for reads in scopes.values():
@@ -797,66 +803,340 @@ def game_sides(manifest):
 
 
 def _random_script_names(archive):
-    """Identifier constants in compiled setup scripts that choose between alternatives at random."""
+    """Constants used by setup scripts. A loaded helper can supply the
+    filenames for a random choice or perform the read on its caller's behalf."""
     from zero_scripts2 import identifier_constants, script_index
     choices = {}
     for script, body in script_index(archive.read_bytes()).items():
-        names = dict.fromkeys(identifier_constants(body))
-        if "random" in names:
-            choices[script] = tuple(names)
+        if body and body.startswith(b"\x1bLua\x50\x01\x04\x04"):
+            names = dict.fromkeys(identifier_constants(body))
+            # As in identifier_constants, require a Lua string tag, stored
+            # length and terminator. Do not interpret expressions or paths
+            # assembled at runtime.
+            for size, literal in re.findall(rb"\x04(.{4})([ -~]{1,512})\x00", body, re.DOTALL):
+                if b"." in literal and int.from_bytes(size, "little") == len(literal) + 1:
+                    names[literal.decode("ascii").strip().replace("\\", "/").lstrip("/").lower()] = None
+            if names:
+                choices[script] = tuple(names)
     return choices
+
+
+def _loaded_choices(manifest, scripts):
+    loaded = [scripts[name] for name in dict.fromkeys(n.lower() for n in manifest.get("loaded_scripts") or ())
+              if name in scripts]
+    return loaded if any("random" in group for group in loaded) else []
+
+
+def _army_file(owner, path):
+    """Resolve only paths inside the specified add-on's data folder."""
+    source = child(owner.root, *path.split("/"))
+    if source and source.is_file():
+        if not source.resolve().is_relative_to(owner.root.resolve()):
+            raise ValueError(f"{owner.name}: the army {path} is outside its add-on folder")
+        return source
+    return None
+
+
+def _army_choices(side, cache):
+    """Index only entity names and package memberships, once per army."""
+    from ucfb import child as field, chunks, cstr_at, named_subarchives, root_section
+    key = side.resolve()
+    if key not in cache:
+        classes, packages = set(), {}
+        if side.stat().st_size:
+            with side.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                root = root_section(data)
+                if root:
+                    for package, begin, end in [(None, *root), *named_subarchives(data)]:
+                        names = {cstr_at(data, *typ).lower() for tag, b, e in chunks(data, begin, end)
+                                 if tag == b"entc" and (typ := field(data, b, e, b"TYPE"))}
+                        classes.update(names)
+                        if package is not None:
+                            packages.setdefault(package, set()).update(names)
+        cache[key] = classes, packages
+    return cache[key]
+
+
+def _held_choices(names, classes, packages):
+    """A random request can name a class or a package, even one holding only models."""
+    from zero_hash import fnv1a
+    return [name for name in names if re.fullmatch(r"[a-z0-9_]{1,128}", name)
+            and (name in classes or fnv1a(name) in packages)]
+
+
+def _include_random_files(manifest, scripts, add_on, owners, side_classes, queried, *, active_lvl_pc=None):
+    """Collect alternatives anchored by a real read in the loaded scripts.
+    If archives supply the same class, keep their source paths so the live
+    setup can choose its own archive after side names have been scoped."""
+    from zero_hash import fnv1a
+    from zero_mission2 import data_files, read_spelling
+
+    groups = _loaded_choices(manifest, scripts)
+    if not groups:
+        return manifest
+    def army(owner, path, spelling):
+        # Match the sanitizer's precedence in both recording orders. A
+        # plain SIDE read prefers the game, dc:SIDE prefers the add-on.
+        # Only simple local names may fall back across the two roots.
+        local = owner is add_on and active_lvl_pc is not None
+        if local and re.fullmatch(r"side/[a-z0-9_-]{1,64}\.lvl", path):
+            stock = child(active_lvl_pc, *path.split("/"))
+            if stock and stock.is_file():
+                return stock if spelling == path else _army_file(owner, path) or stock
+        return _army_file(owner, path)
+
+    probes = any("scriptcb_isfileexist" in group for group in groups)
+    selected, claimed = {}, {}
+    for call in manifest["calls"]:
+        if call["name"] == "ReadDataFile":
+            path, names = next(data_files({"calls": [call]}))
+            if path.lstrip("/").startswith(("side/", "sides/", "entity/")):
+                spelling = read_spelling(call["args"][0], add_on.name)
+                selected.setdefault(spelling, {}).update(dict.fromkeys(names))
+                claimed.setdefault(spelling, set()).update(names)
+    observed = frozenset(selected)
+    calls = list(manifest["calls"])
+    checked = set()
+    alternatives = {}
+    for group in groups:
+        literals = [s for s in group if "." in s]
+        if probes:
+            queried.update(literals)
+        sides = []
+        for literal in literals:
+            raw, _, suffix = literal.partition(";")
+            _, explicit = zero_addon.normalize_addon_path(raw)
+            path = read_spelling(raw)
+            if re.fullmatch(r"dc:(?:sides?|entity/[a-z0-9_ -]+)/(?:[a-z0-9_ -]+/)*[a-z0-9_-]+\.lvl", path):
+                sides.append((literal, read_spelling(raw, add_on.name), path[3:], explicit, suffix))
+            elif active_lvl_pc is not None and re.fullmatch(r"side/[a-z0-9_-]{1,64}\.lvl", path):
+                sides.append((literal, path, path, None, suffix))
+        anchors = observed.intersection(spelling for _, spelling, *_ in sides)
+        if not anchors:
+            continue
+        # The path list and the class list may be constants of different
+        # loaded helpers. Link them only by a name the mission requested.
+        common = dict.fromkeys(name for key, names in selected.items() if key in anchors for name in names)
+        candidates = dict.fromkeys([*group, *common])
+        for names in groups:
+            if common.keys() & names:
+                candidates.update(dict.fromkeys(names))
+        # A package can supply classes under names other than its own.
+        # Reserve these too before checking the alternative archives.
+        for _, spelling, path, explicit, _ in sides:
+            if spelling in observed and spelling not in checked:
+                owner = owners.get(explicit) if explicit else add_on
+                source = army(owner, path, spelling) if owner else None
+                if source:
+                    classes, packages = _army_choices(source, side_classes)
+                    claimed[spelling] = classes.intersection(selected[spelling]) if selected[spelling] else set(classes)
+                    for name in selected[spelling]:
+                        claimed[spelling].update(packages.get(fnv1a(name), ()))
+                checked.add(spelling)
+        whole_anchors = [key for key in anchors if not selected[key]]
+        for literal, spelling, path, explicit, suffix in sides:
+            if spelling in selected and (not suffix or not selected[spelling] or suffix in selected[spelling]):
+                continue
+            owner = owners.get(explicit) if explicit else add_on
+            if not owner or (suffix and not re.fullmatch(r"[a-z0-9_]{1,128}", suffix)):
+                continue
+            checked.add(spelling)
+            if len(checked - observed) > 32:
+                raise ValueError("more than 32 alternate army files in one setup")
+            source = army(owner, path, spelling)
+            if not source:
+                continue
+            classes, packages = _army_choices(source, side_classes)
+            # For ReadDataFile(file, class) the common class argument can
+            # live in the caller, separate from the filenames in a helper.
+            # A whole-file read stays whole even when only a hero is
+            # mentioned here and another helper supplies the roster. Two
+            # legions need not share any class names. In a mixed group,
+            # keep a linked named request specific to its own packages.
+            whole = not suffix and bool(whole_anchors) and (
+                any(not claimed[key].isdisjoint(classes) for key in whole_anchors)
+                or not _held_choices(common, classes, packages)
+            )
+            requests = [] if whole else [suffix] if suffix else _held_choices(candidates, classes, packages)
+            members = set(classes) if whole else set()
+            for name in requests:
+                members.update(packages.get(fnv1a(name), ()))
+                if name in classes:
+                    members.add(name)
+            if not members and not any(fnv1a(name) in packages for name in requests):
+                continue
+            conflicts = {other for other, names in claimed.items() if other != spelling and names.intersection(members)}
+            if conflicts:
+                # Bind a set of interchangeable files only when the recorded
+                # read identifies one slot. Never conflate two loaded armies.
+                sources = {alternatives.get(other, other) for other in conflicts}
+                if spelling in observed or len(sources) != 1 or not sources <= anchors:
+                    continue
+                # A disjoint bonus army can load alongside either variant.
+                # Only a real class conflict makes this a replacement.
+                alternatives[spelling], = sources
+            claimed.setdefault(spelling, set()).update(members)
+            selected.setdefault(spelling, {}).update(dict.fromkeys(requests))
+            calls.append({"name": "ReadDataFile", "args": [literal] if suffix else [literal, *requests]})
+    choices = {**alternatives, **{anchor: anchor for anchor in alternatives.values()}}
+    if choices:
+        for i, call in enumerate(calls):
+            if call["name"] == "ReadDataFile":
+                raw = call["args"][0]
+                source = read_spelling(raw, add_on.name)
+                if source in choices:
+                    calls[i] = {**call, "_sideChoice": (choices[source], source, raw)}
+    return {**manifest, "calls": calls}
+
+
+class _SideRequests:
+    """A request belongs to its archive. An alternative supplying the
+    same class must prepare it too, while independent sides keep priority."""
+
+    def __init__(self, manifest):
+        from zero_mission2 import data_files
+        self.owners = {}
+        self.variants = {}
+        for group in manifest.get("sideReads", []):
+            names = set(group["paths"].values())
+            self.variants.update(dict.fromkeys(names, names))
+        for path, names in data_files(manifest):
+            if path.startswith("side/"):
+                self.add(path[5:].removesuffix(".lvl"), names)
+
+    def add(self, side, names):
+        for name in names:
+            self.owners.setdefault(name, set()).add(side)
+
+    def needed(self, side, name):
+        owners = self.owners.get(name)
+        return not owners or (side not in owners and owners.issubset(self.variants.get(side, ())))
 
 
 def _include_random_units(manifest, scripts, side_dir, side_classes):
     """The recorder sees one roll. A different seed can choose another class in the same script.
     Append only alternatives that the add-on army itself defines, after its recorded requests."""
-    from zero_mission2 import read_spelling
-    from zero_swbf2 import read_all_classes
-    choices = [scripts[name.lower()] for name in manifest.get("loaded_scripts", []) if name.lower() in scripts]
+    from zero_mission2 import data_files, read_spelling
+    choices = _loaded_choices(manifest, scripts)
     if not choices:
         return manifest
+    reserved = _SideRequests(manifest)
     calls = []
     for call in manifest["calls"]:
         args = call["args"]
         if call["name"] == "ReadDataFile" and args:
             path = read_spelling(args[0])
-            if path.startswith("dc:side/") and path.endswith(".lvl") and path.count("/") == 1:
-                requested = {name.lower() for name in args[1:] if isinstance(name, str)}
-                candidates = dict.fromkeys(name for group in choices if requested.intersection(group)
-                                           for name in group if name not in requested)
+            if re.fullmatch(r"dc:side/[a-z0-9_-]+\.lvl", path):
+                _, requested = next(data_files({"calls": [call]}))
                 side = side_dir / path.split("/")[1]
+                candidates = dict.fromkeys(name for group in choices
+                                           if any(s.rpartition(";")[2] in requested for s in group)
+                                           for name in group if "." not in name and reserved.needed(side.stem, name))
                 if candidates and side.is_file():
-                    if side not in side_classes:
-                        side_classes[side] = {name.lower() for name in read_all_classes(side.read_bytes())["entc"]}
-                    extra = [name for name in candidates if name in side_classes[side]]
+                    extra = _held_choices(candidates, *_army_choices(side, side_classes))
                     if extra:
+                        reserved.add(side.stem, extra)
                         call = {**call, "args": [*args, *extra]}
         calls.append(call)
     return {**manifest, "calls": calls}
 
 
+def _include_declared_units(manifest, side_dir):
+    """A side can keep soldiers in its root or group several in a package
+    named for just one of them. Retain roster names only from sections
+    already loaded by the mission. Never open a new package by class name."""
+    from ucfb import root_section
+    from zero_mission2 import data_files, read_spelling
+    from zero_swbf2 import package_sections, read_all_classes
+
+    declared = {}
+    for call in manifest["calls"]:
+        args = call["args"]
+        if call["name"] in ("AddUnitClass", "SetHeroClass") and len(args) > 1:
+            name = clean_unit_name(args[1])
+            if re.fullmatch(r"[a-z0-9_]{1,128}", name):
+                declared[name] = None
+    if not declared:
+        return manifest
+    reserved = _SideRequests(manifest)
+    calls = list(manifest["calls"])
+    for i, call in enumerate(calls):
+        if call["name"] != "ReadDataFile":
+            continue
+        args = call["args"]
+        path = read_spelling(args[0])
+        if not re.fullmatch(r"dc:side/[a-z0-9_-]+\.lvl", path):
+            continue
+        side = side_dir / path.split("/")[1]
+        _, requested = next(data_files({"calls": [call]}))
+        missing = [name for name in declared if reserved.needed(side.stem, name)]
+        # An unqualified read already selects every unit in this archive.
+        if not requested or not missing or not side.is_file() or not side.stat().st_size:
+            continue
+        with side.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if not root_section(data):
+                continue  # The side step reports malformed archives.
+            loaded = set(package_sections(data, requested))
+            own = {name.lower() for name in read_all_classes(data, loaded)["entc"]}
+            extra = [name for name in missing if name in own]
+            # Check the whole group in one pass. Only a name that would
+            # select another section needs an individual check.
+            if extra and not set(package_sections(data, extra)) <= loaded:
+                extra = [name for name in extra if set(package_sections(data, [name])) <= loaded]
+        if extra:
+            calls[i] = {**call, "args": [*args, *extra]}
+            reserved.add(side.stem, extra)
+    return {**manifest, "calls": calls}
+
+
 def _entity_sides(manifest, add_on, owners, joined):
-    """Give nested Entity/<group>/<army>.lvl reads ordinary scoped side names.
+    """Give nested Entity and SIDE reads ordinary scoped side names.
     Missions of another add-on can request exactly the same archive."""
-    calls = []
+    from zero_mission2 import read_spelling
+
+    calls, choices = [], {}
     for call in manifest.get("calls", []):
         args = call.get("args") or []
         if call.get("name", call.get("function")) == "ReadDataFile" and args and isinstance(args[0], str):
             raw, sep, suffix = args[0].partition(";")
-            path, explicit = zero_addon.normalize_addon_path(raw)
-            match = re.fullmatch(r"dc:entity/([a-z0-9_]+)/([a-z0-9_]+)\.lvl", path.lower())
+            _, explicit = zero_addon.normalize_addon_path(raw)
+            match = re.fullmatch(r"dc:(entity|sides?)/(?:([a-z0-9_ -]+(?:/[a-z0-9_ -]+)*)/)?([a-z0-9_-]+)\.lvl",
+                                 read_spelling(raw))
             owner = owners.get(explicit) if explicit else add_on
-            if match and owner:
-                group, side = match.groups()
-                source = child(owner.root, "entity", group, f"{side}.lvl")
-                if source and source.is_file():
-                    key = hashlib.sha256(f"{owner.name}/{group}".encode()).hexdigest()[:16]
-                    target = f"entity_{key}__{side}.lvl"
-                    destination = joined / target
+            if match and owner and (match[2] or match[1] == "sides"):
+                folder, group, side = match.groups()
+                source = _army_file(owner, read_spelling(raw)[3:])
+                if source:
+                    key = hashlib.sha256(f"{owner.name}/{group or ''}".encode()).hexdigest()[:16]
+                    target = f"{folder}_{key}__{side}"
+                    if len(target) > 64:  # The content fingerprint accepts side IDs of at most 64 bytes.
+                        target = f"{folder}_" + hashlib.sha256(target.encode()).hexdigest()[:32]
+                    destination = joined / f"{target}.lvl"
                     if not destination.exists():
-                        destination.write_bytes(source.read_bytes())
-                    call = {**call, "args": [f"dc:SIDE/{target}{sep}{suffix}", *args[1:]]}
+                        _link_or_copy(source, destination)
+                    call = {**call, "args": [f"dc:SIDE/{target}.lvl{sep}{suffix}", *args[1:]]}
+            if "_sideChoice" in call:
+                call = dict(call)
+                anchor, source, original = call.pop("_sideChoice")
+                side = re.fullmatch(r"(?:dc:)?side/([a-z0-9_-]{1,64})\.lvl", read_spelling(call["args"][0]))
+                if not side:
+                    raise ValueError(f"no prepared army for {original}")
+                choice = choices.setdefault(anchor, {"paths": {}})
+                if anchor == source:
+                    choice["recorded"] = side[1]
+                choice["paths"][original.partition(";")[0].strip().replace("\\", "/").lower()] = side[1]
         calls.append(call)
+    # The sanitizer may have dropped the recorded file as missing or
+    # resolved two aliases to one archive. A lone survivor is an ordinary
+    # side. Keep the other choices selectable when a valid seed uses them.
+    groups = []
+    for choice in choices.values():
+        paths = choice["paths"]
+        if len(set(paths.values())) >= 2:
+            choice.setdefault("recorded", next(iter(paths.values())))
+            groups.append(choice)
+    if groups:
+        return {**manifest, "calls": calls, "sideReads": groups}
     return {**manifest, "calls": calls}
 
 
@@ -1228,17 +1508,35 @@ def prepare_mod(args):
         # map are fought in (world_plans): a mission may be moved to a map of its own. On the way, the armies
         # each add-on's missions read from its own folder.
         add_on_by_name = {add_on.name: add_on for add_on in add_ons}
-        file_index = scratch / "present-files.json"
-        file_index.write_text(json.dumps(sorted(visible_files)), encoding="utf-8")
+        addon_files = set(_addon_files(add_ons))
+        file_indices, script_choices, side_classes = {}, {}, {}
 
-        def setup(archive, script):
+        def setup(archive, script, add_on=None):
+            # A mission can choose its army with ScriptCB_IsFileExist before
+            # ReadDataFile. Only dc: is local to the active add-on.
+            owner = add_on.name if add_on else None
+            if owner not in file_indices:
+                present = visible_files
+                if add_on:
+                    prefix = f"../../addon/{owner}/{add_on.root.relative_to(add_on.folder).as_posix()}/".lower()
+                    local = {"dc:" + path[len(prefix):] for path in addon_files if path.startswith(prefix)}
+                    present = visible_files | addon_files | local
+                index = scratch / f"present-files-{len(file_indices)}.json"
+                index.write_text(json.dumps(sorted(present)), encoding="utf-8")
+                file_indices[owner] = index, present
+            file_index, present = file_indices[owner]
             manifest = read_mission_manifest(archive, script, present_files=file_index)
             # Keep only successful probes. An unrelated new file must not change online agreement.
             queried = {args[0].strip().replace("\\", "/").lstrip("/").lower()
                        for call in manifest["calls"] if call["name"] == "ScriptCB_IsFileExist"
                        and (args := call["args"]) and isinstance(args[0], str)}
-            if queried & visible_files:
-                manifest["presentFiles"] = sorted(queried & visible_files)
+            if add_on and manifest.get("loaded_scripts"):
+                if archive not in script_choices:
+                    script_choices[archive] = _random_script_names(archive)
+                manifest = _include_random_files(manifest, script_choices[archive], add_on, add_on_by_name,
+                                                 side_classes, queried, active_lvl_pc=active_lvl_pc)
+            if queried & present:
+                manifest["presentFiles"] = sorted(queried & present)
             return manifest
 
         by_map = {}
@@ -1252,7 +1550,7 @@ def prepare_mod(args):
                 archive = child(add_on.root, "mission.lvl") if add_on else None
                 archive = archive or mission_archive(map_id)
                 try:
-                    manifest = setup(archive, row["script"])
+                    manifest = setup(archive, row["script"], add_on)
                 except (OSError, ValueError, RuntimeError) as error:
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
@@ -1349,19 +1647,22 @@ def prepare_mod(args):
         # Second pass: each add-on mission's manifest reads its scoped sides and drops missing optional
         # archives; a mission world_plans moved is prepared on its own map, keeping the name it was written for.
         manifests, stock, sides, recorded = {}, set(), {}, []
-        script_choices, side_classes, layer_cache = {}, {}, {}
+        layer_cache = {}
         replace_map_manifests, recorded_replacements, extra_needed_sides = {}, {}, {}
         for row, manifest, _, archive in replacements + read:
             add_on = add_on_by_name.get(row.get("addOn"))
             if add_on is not None:
-                manifest = _sanitize_addon_manifest(manifest, add_on, active_lvl_pc,
-                                                    scoped_by_addon.get(add_on.name, {}), problems, scoped_by_addon,
-                                                    game_scopes.get(add_on.name))
-                manifest = _entity_sides(manifest, add_on, add_on_by_name, joined)
-                if dc_sides(manifest):
-                    if archive not in script_choices:
-                        script_choices[archive] = _random_script_names(archive)
-                    manifest = _include_random_units(manifest, script_choices[archive], joined, side_classes)
+                try:
+                    manifest = _sanitize_addon_manifest(manifest, add_on, active_lvl_pc,
+                                                        scoped_by_addon.get(add_on.name, {}), problems, scoped_by_addon,
+                                                        game_scopes.get(add_on.name))
+                    manifest = _entity_sides(manifest, add_on, add_on_by_name, joined)
+                    if dc_sides(manifest):
+                        manifest = _include_random_units(manifest, script_choices.get(archive, {}), joined, side_classes)
+                        manifest = _include_declared_units(manifest, joined)
+                except (OSError, ValueError, RuntimeError) as error:
+                    problems.append(f"{row['script']}: skipped mission with an unusable army ({error})")
+                    continue
             if row["script"] in moved:
                 row = {**row, "map": moved[row["script"]], "nameOf": row["map"]}
             map_id = row["map"]

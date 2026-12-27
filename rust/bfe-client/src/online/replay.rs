@@ -393,6 +393,89 @@ pub struct Shot {
     // reticle is on, not from a soldier's gun origin along the aim.
     pub walker: bool,
     pub gun: f64,
+    // A seated player's round: the mount and seat it left from, whose drawn
+    // muzzle it starts at instead of a soldier's gun origin.
+    pub vehicle: Option<MountedGun>,
+    // The display resolves the posed gun before sound and rumble read
+    // this same replay. A gun held at its authored limit emits no shot.
+    pub(crate) suppressed: std::cell::Cell<bool>,
+}
+impl Shot {
+    pub fn mount_key(&self) -> Option<(u32, u32, usize)> {
+        self.vehicle.map(|gun| (gun.identity.0, gun.identity.1, gun.seat))
+    }
+}
+
+/// The wire kind is part of the identity. Hulls and emplacements can have
+/// the same id and generation. Slots select weapons, channels identify rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MountedGun {
+    pub kind: u32,
+    pub identity: (u32, u32),
+    pub seat: usize,
+    pub slot: usize,
+    pub barrel: usize,
+}
+
+/// ClientFrame.source is a continuation key. Compare the full lease before
+/// issuing one, since packing the kind, seat and two u32s in a double loses
+/// bits. Keep these keys disjoint from infantry's class ids.
+#[derive(Default)]
+struct MountSource {
+    lease: Option<(u32, u32, u32, usize)>,
+    serial: u32,
+}
+impl MountSource {
+    fn update(&mut self, lease: Option<(u32, u32, u32, usize)>) -> f64 {
+        if self.serial == 0 || self.lease != lease {
+            self.lease = lease;
+            self.serial = self.serial.wrapping_add(1).max(1);
+        }
+        -f64::from(self.serial)
+    }
+}
+
+/// Mounted notices have no actor rows. Resolve each weapon in this result's
+/// own arsenal, then leave the pose to the frame that draws its rig.
+fn push_mounted_shots(
+    shots: &mut Vec<Shot>,
+    output: &[f64],
+    (kind, id, generation, seat): (u32, u32, u32, usize),
+    position: [f64; 3],
+) {
+    use bfe_sim::gen::Weapon;
+    let Some(header) = output.get(..ClientResult::WORDS) else { return };
+    let result = ClientResult::take(header, &[]);
+    let Some(notices) = output.get(result.shots_at as usize..) else { return };
+    let Some((count, weapons)) = output.get(result.weapons_at as usize..).and_then(|rows| rows.split_first()) else { return };
+    for row in notices.as_chunks::<{ ClientShot::WORDS }>().0.iter().take(result.shots_count as usize) {
+        let notice = ClientShot::take(row, &[]);
+        let slot = notice.weapon as usize;
+        if notice.kind != 0 || slot >= *count as usize {
+            continue;
+        }
+        let Some(weapon) = weapons.as_chunks::<{ Weapon::WORDS }>().0.get(slot) else { continue };
+        let Some(index) = Weapon::take(weapon, &[]).def.0.checked_sub(1) else { continue };
+        let barrel = notice.visual_gun.map_or(0, |gun| gun.barrel as usize);
+        shots.push(Shot {
+            tick: notice.tick,
+            weapon: index as usize,
+            level: notice.level as usize,
+            button: notice.button,
+            spread: [notice.yaw, notice.pitch],
+            position,
+            // Soldier fields are unused for mounted shots. Their world ray
+            // is resolved after the seat and turret previews have run.
+            aim: [0.; 2],
+            fire: [0.; 2],
+            posture: 0,
+            air: false,
+            walker: false,
+            gun: 0.,
+            vehicle: Some(MountedGun { kind, identity: (id, generation), seat, slot, barrel }),
+            suppressed: Default::default(),
+        });
+    }
 }
 /// Which gun a droideka's predicted round leaves from: the world's gun
 /// counter at its last correction, moved on by every round shown since then
@@ -485,6 +568,7 @@ pub struct Replay {
     weapon_count: usize,
     arsenal: Box<super::checkpoint::Arsenal>,
     mounted: Box<super::checkpoint::Mounted>,
+    mount_source: MountSource,
     /// The rounds this frame's replay fired for the first time.
     pub shots: Vec<Shot>,
     // Each weapon's ShotDelay in ticks, by its place in the weapon list, and
@@ -567,14 +651,17 @@ impl Replay {
 
     /// The mounted subject stays out of its camera and aiming rays.
     pub fn mounted_body(&self, receiver: &Receiver) -> Option<u32> {
-        use bfe_presentation::network_layout::{net_kind as k, net_record as r};
         let (id, generation, _) = receiver.own.mount?;
-        match receiver.own.mount_kind {
+        self.mount_body(receiver, receiver.own.mount_kind, (id, generation))
+    }
+
+    /// A sight line may end at the hull or emplacement being identified.
+    pub(crate) fn mount_body(&self, receiver: &Receiver, kind: u32, (id, generation): (u32, u32)) -> Option<u32> {
+        use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+        match kind {
             k::VEHICLE => self.fleet.bodies.hull((id, generation)).map(|(body, _)| body),
             k::TURRET => {
-                let turret = receiver.active().find(|row| {
-                    row[r::KIND] == k::TURRET as f64 && row[r::ID] == id as f64 && row[r::GENERATION] == generation as f64
-                })?;
+                let turret = receiver.record(k::TURRET, id.into(), generation.into())?;
                 self.props.built_body(turret[r::BUILDING] as usize)
             }
             _ => None,
@@ -705,6 +792,7 @@ impl Replay {
             space,
             arsenal,
             mounted,
+            mount_source: MountSource::default(),
             collision,
             world: installed.world,
             owner,
@@ -966,7 +1054,21 @@ impl Replay {
         self.life = life;
         self.weapon_count = 0;
         self.props.frame(r, &mut collision_mut(&self.collision));
-        self.fleet.frame(r, sender, &mut self.words, &mut collision_mut(&self.collision));
+        use bfe_presentation::network_layout::{net_kind as k, net_record as row};
+        let lease = r.own.mount.map(|(id, generation, seat)| (r.own.mount_kind, id, generation, seat));
+        // A movement checkpoint can still identify a piloted hull without
+        // a weapon lease. Keep its movement continuation qualified too.
+        let source = self.mount_source.update(lease.or_else(|| {
+            (r.own.vehicle != 0.).then_some((k::VEHICLE, r.own.vehicle as u32, r.own.vehicle_generation as u32, 0))
+        }));
+        self.fleet.frame(r, sender, &mut self.words, &mut collision_mut(&self.collision), source);
+        if let (Some((kind, id, generation, seat)), Some((hull, life)), Some(output), Some(state)) =
+            (lease, self.fleet.identity, self.fleet.active_output(), &self.fleet.state)
+        {
+            if kind == k::VEHICLE && (f64::from(id), f64::from(generation)) == (hull, life) {
+                push_mounted_shots(&mut self.shots, output, (kind, id, generation, seat), state.position);
+            }
+        }
         if let Some(space) = &mut self.space {
             space.frame(r, sender);
             if r.own.body_schema == bfe_sim::wire::space::OWN_BODY_SCHEMA {
@@ -994,6 +1096,7 @@ impl Replay {
             let frame = ClientFrame {
                 mode: bfe_sim::gen::ClientMode::Mounted,
                 epoch: r.epoch,
+                source,
                 identity: r.own.id,
                 generation: r.own.generation,
                 authority_tick: r.own.tick,
@@ -1014,6 +1117,12 @@ impl Replay {
             let result = ClientResult::take(&self.owner.output, &[]);
             self.weapon_at = result.weapons_at as usize;
             self.weapon_count = self.owner.output[self.weapon_at] as usize;
+            if let Some((kind, id, generation, seat)) = lease {
+                if let Some(record) = r.record(kind, f64::from(id), f64::from(generation)) {
+                    let position = std::array::from_fn(|i| record[row::POSITION + i]);
+                    push_mounted_shots(&mut self.shots, &self.owner.output, (kind, id, generation, seat), position);
+                }
+            }
             return Ok(());
         }
         // A droideka's own checkpoint carries an unmounted arsenal beside its
@@ -1052,6 +1161,8 @@ impl Replay {
                         air: false,
                         walker: true,
                         gun,
+                        vehicle: None,
+                        suppressed: Default::default(),
                     });
                     self.walker_next = r.latest.max(self.walker_next) + delay;
                 }
@@ -1096,7 +1207,7 @@ impl Replay {
         // air/dive shape and applies the asymmetric push in command order.
         let crowd_at = x.len();
         let mut crowd_count = 0;
-        use bfe_presentation::network_layout::{net_kind as kind, net_record as row};
+        use bfe_presentation::network_layout::net_kind as kind;
         for other in r.active().filter(|p| {
             (p[row::KIND] == kind::SOLDIER as f64 || p[row::KIND] == kind::DROIDEKA as f64)
                 && p[row::ID] != r.own.id
@@ -1241,6 +1352,8 @@ impl Replay {
                         air: body.air.is_some(),
                         walker: false,
                         gun: 0.,
+                        vehicle: None,
+                        suppressed: Default::default(),
                     });
                 }
                 self.shots = shots;
@@ -1771,6 +1884,66 @@ mod loose_tests {
                 expected.aim_pitch,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod mounted_shot_tests {
+    use super::*;
+    use bfe_presentation::network_layout::net_kind as k;
+    use bfe_sim::{gen::{LastGun, Weapon}, store::DefId};
+
+    #[test]
+    fn mounted_continuation_tracks_kind_generation_seat_and_reentry() {
+        let mut source = MountSource::default();
+        // A mounted checkpoint can arrive before the matching body.
+        let mut last = source.update(None);
+        assert!(last < 0.);
+        assert_eq!(source.update(None), last);
+        for lease in [
+            Some((k::VEHICLE, 9, u32::MAX, 0)),
+            Some((k::VEHICLE, 9, u32::MAX, 1)),
+            Some((k::VEHICLE, 9, 2, 1)),
+            Some((k::VEHICLE, 9, 2, 0)),
+            Some((k::TURRET, 9, 2, 0)),
+            None,
+            Some((k::TURRET, 9, 2, 0)),
+        ] {
+            let next = source.update(lease);
+            assert!(next < last);
+            assert_eq!(source.update(lease), next);
+            last = next;
+        }
+    }
+
+    #[test]
+    fn mounted_round_resolves_the_slot_separately_from_channel_and_barrel() {
+        let mut words = vec![0.; ClientResult::WORDS + 7];
+        let weapons_at = words.len() as u32;
+        words.push(2.);
+        for def in [3, 91] {
+            let at = words.len();
+            words.resize(at + Weapon::WORDS, 0.);
+            Weapon { def: DefId(def), ..Default::default() }.put(&mut words[at..], &mut Vec::new());
+        }
+        let shots_at = words.len() as u32;
+        for (kind, weapon) in [(0, 1), (1, 0), (0, 2)] {
+            let at = words.len();
+            words.resize(at + ClientShot::WORDS, 0.);
+            ClientShot {
+                tick: 123., weapon, button: 0, kind, level: 2., yaw: 0.1, pitch: -0.2,
+                visual_gun: Some(LastGun { index: 1., barrel: 5. }), ..Default::default()
+            }.put(&mut words[at..], &mut Vec::new());
+        }
+        ClientResult { weapons_at, shots_at, shots_count: 3, ..Default::default() }.put(&mut words, &mut Vec::new());
+        let mut shots = Vec::new();
+        push_mounted_shots(&mut shots, &words, (k::VEHICLE, 7, 4, 2), [0.; 3]);
+        assert_eq!(shots.len(), 1, "a repair and a missing slot must not draw projectiles");
+        let shot = &shots[0];
+        assert_eq!(shot.mount_key(), Some((7, 4, 2)));
+        assert_eq!(shot.vehicle, Some(MountedGun { kind: k::VEHICLE, identity: (7, 4), seat: 2, slot: 1, barrel: 5 }));
+        assert_eq!((shot.weapon, shot.button, shot.level, shot.tick), (90, 0, 2, 123.));
+        assert_eq!(shot.spread, [0.1, -0.2]);
     }
 }
 
