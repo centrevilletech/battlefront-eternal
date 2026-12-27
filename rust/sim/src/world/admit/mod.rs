@@ -1024,6 +1024,44 @@ mod bot_settings {
         assert_eq!(w.sim.store.post.get(first).unwrap().position, [6., 1., 1.]);
     }
 
+    /// Only an Enhanced battle takes a parked craft's drawn hull for its shots.
+    #[test]
+    fn enhanced_admission_gives_parked_craft_their_drawn_hull() {
+        use serde_json::json;
+        let mut files = bay_files();
+        let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
+        units["units"]["rep_fighter"] = json!({"class":"rep_fighter","base":"flyer","model":"Open_Craft"});
+        files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "rep_fighter"]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        files.insert("sides/rep/craftrigs.json", serde_json::to_vec(&json!({"models":{"open_craft":{
+            "bones":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,2,0,1]}],
+            "parts":[
+                {"bone":"root","texture":"","vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3},
+                {"bone":"root","texture":"glow","additive":true,"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}]
+        }}})).unwrap());
+        let mut vertices = [0f32; 24];
+        (vertices[8], vertices[18]) = (3., 4.);
+        files.insert("sides/rep/craftrigs.bin", vertices.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        files.insert("sides/rep/craftrigs_index.bin", [0u32, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        for enhanced in [false, true] {
+            let options = Options { enhanced, ..bay_options() };
+            let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+            let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
+                options.family, &options.map, &query).unwrap();
+            // The glow is light, not hull.
+            let hull = &battle.swbf2.as_ref().unwrap().parked_hulls[0];
+            assert_eq!((hull.craft.as_str(), &hull.positions[..]), ("rep/rep_fighter", &[0., 2., 0., 3., 2., 0., 0., 2., 4.][..]));
+            let content = bfe_content::content::Content::build(battle).unwrap();
+            let mut w = World::new();
+            sequence::run_into(&mut w, &content, &files, &options, &mut Rows::default()).unwrap();
+            let profile = w.space().unwrap().profiles.iter().find(|p| p.class_name == "rep_fighter").unwrap();
+            assert_eq!(profile.parked_hull.map(|h| (h.bounds_min, h.bounds_max)),
+                enhanced.then_some(([0., 2., 0.], [3., 2., 4.])));
+        }
+    }
+
     #[test]
     fn swbf2_family_admission_wires_explosions_moving_props_and_network_entry() {
         use crate::abi::context::Context;

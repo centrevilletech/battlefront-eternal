@@ -1126,6 +1126,55 @@ fn prepared_parked_craft_heights() {
     }
 }
 
+// Every craft of a prepared Clone Wars space mission standing on its pad:
+// rounds between a point inside its drawn hull and points around it. A round
+// is stopped alike in both directions, and in Enhanced the Republic gunship's
+// open bay lets rounds in and out where Classic keeps its closed hull.
+#[test]
+#[ignore = "requires the prepared Space Assault missions"]
+fn prepared_parked_craft_stop_rounds_alike_from_both_sides() {
+    if !prepared() {
+        return;
+    }
+    let mut bay = [0; 2];
+    for enhanced in [false, true] {
+        let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        let options = Options {
+            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: "spa7".into(),
+            side: "rep".into(), unit: None, seed: 81, heroes: false, enhanced, name: None, bots: Bots::default(),
+        };
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: "spa7".into(), era: "cw".into(), mode: "ass".into(), seed: 81 };
+        let mut world = World::new();
+        let preferences = MissionPreferences { bots_per_team: Some(0), direct_spawn: true, ..Default::default() };
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let id = crate::units::f3::collision_world_in(&world.units);
+        let parked: Vec<_> = world.space().unwrap().fighters.iter()
+            .filter(|f| f.alive && f.state == SpaceFlightState::Landed)
+            .map(|f| (world.space().unwrap().profiles[f.profile_index].class_name.clone(), f.matrix)).collect();
+        assert!(!parked.is_empty());
+        for (class, matrix) in &parked {
+            let at = |p| crate::collision::apply_matrix4(matrix, p);
+            let mut open = 0;
+            for i in 0..120 {
+                // From chest height in the middle of the craft, out to 12 m around it, clear of the longest hull.
+                let turn = f64::from(i) * std::f64::consts::PI / 60.;
+                let (a, b) = (at([0., -1., -1.]), at([12. * v8math::cos(turn), -1., -1. + 12. * v8math::sin(turn)]));
+                let d: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let mut stopped = |from: [f64; 3], way: f64| crate::units::native::ordnance_cast_in(&mut world, id, from,
+                    d.map(|v| way * v / length), length, None, false, true).is_some();
+                let (out, back) = (stopped(a, 1.), stopped(b, -1.));
+                assert_eq!(out, back, "{class} enhanced={enhanced} turn={turn}");
+                open += usize::from(!out);
+            }
+            println!("BAY {class:32} enhanced={enhanced} open={open}/120");
+            if class.contains("gunship") && class.starts_with("rep") { bay[usize::from(enhanced)] += open; }
+        }
+    }
+    assert!(bay[0] == 0 && bay[1] > 0, "{bay:?}");
+}
+
 // Measurement, not a check: each Space craft's drawn lowest point in its parked
 // pose (the takeoff clip's first frame, posed as the client poses it), against
 // its LandedHeight: how far the drawn craft would hang over (+) or sink into (-)

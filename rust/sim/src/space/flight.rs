@@ -596,7 +596,41 @@ pub struct SpaceFlightProfile {
     pub flight_tree: Option<u32>,
     pub soldier_tree: Option<u32>,
     pub craft_tree: Option<u32>,
+    /// Enhanced: what shots meet while the craft stands landed (`None`: `collision_tree`).
+    pub parked_hull: Option<ParkedShots>,
     pub weapons: Vec<SpaceWeaponSpec>,
+}
+
+/// The drawn hull of a landed craft as shots meet it. The 2005 game's own
+/// hull can close an opening people see and stand in, such as a gunship's
+/// bay, with a surface nobody sees. In Enhanced a parked craft stops a round
+/// where it is drawn, so an open bay lets rounds in and out alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParkedShots {
+    pub tree: u32,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+}
+
+impl ParkedShots {
+    pub fn install(collision: &mut CollisionOwner, positions: &[f32], indices: &[u32]) -> Option<Self> {
+        if indices.is_empty() { return None; }
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for &i in indices {
+            for k in 0..3 {
+                let v = f64::from(positions[i as usize * 3 + k]);
+                lo[k] = v8math::min(lo[k], v);
+                hi[k] = v8math::max(hi[k], v);
+            }
+        }
+        let pos_id = collision.positions(positions);
+        let bvh = build_bvh(Positions::F32(positions), indices);
+        let tree = collision.tree(pos_id, indices, &bvh);
+        for (i, slot) in collision.tree_polygon_ids(tree, (indices.len() / 3) as u32).iter_mut().enumerate() {
+            *slot = i as u32;
+        }
+        Some(Self { tree, bounds_min: lo, bounds_max: hi })
+    }
 }
 
 /// Fallback values for properties absent from a prepared definition.
@@ -665,6 +699,7 @@ pub const PROVISIONAL_FLIGHT_DEFAULTS: SpaceFlightProfile = SpaceFlightProfile {
             flight_tree: None,
             soldier_tree: None,
             craft_tree: None,
+            parked_hull: None,
             weapons: Vec::new(),
 };
 
@@ -2641,6 +2676,7 @@ impl SpaceFighter {
     pub fn show_hull(&self, profile: &SpaceFlightProfile, collision: &mut CollisionOwner, meets: HullMeets) {
         let shown = match meets {
             HullMeets::Shots if self.state == SpaceFlightState::Flying => profile.flight_tree,
+            HullMeets::Shots if self.state == SpaceFlightState::Landed => profile.parked_hull.map(|hull| hull.tree),
             HullMeets::Shots => None,
             HullMeets::Soldiers => profile.soldier_tree,
             HullMeets::Craft => profile.craft_tree,
@@ -2664,14 +2700,12 @@ impl SpaceFighter {
         let Some(kernel) = self.kernel_body else {
             return;
         };
-        let local: Bounds = [
-            profile.bounds_min[0],
-            profile.bounds_min[1],
-            profile.bounds_min[2],
-            profile.bounds_max[0],
-            profile.bounds_max[1],
-            profile.bounds_max[2],
-        ];
+        let (mut lo, mut hi) = (profile.bounds_min, profile.bounds_max);
+        if let Some(hull) = profile.parked_hull.filter(|_| self.state == SpaceFlightState::Landed) {
+            lo = std::array::from_fn(|k| v8math::min(lo[k], hull.bounds_min[k]));
+            hi = std::array::from_fn(|k| v8math::max(hi[k], hull.bounds_max[k]));
+        }
+        let local: Bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
         if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
             body.bounds = box_apply_matrix4(&local, &self.matrix);
             body.matrix = self.matrix;

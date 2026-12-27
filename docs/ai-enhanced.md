@@ -117,6 +117,20 @@ most.
 Space battles without critical systems (Capture the Flag) keep the missions'
 own roles.
 
+### Rounds and parked craft
+
+Not a bot rule, but chosen by the same setting. The 2005 game's own hull for
+a craft can close an opening that is drawn open: the Republic gunship's troop
+bay is sealed by a surface nobody sees. Classic keeps that hull, and rounds
+stop on it from either side. (In the original program a hull made of a mesh
+stops only rounds that meet its outer face, so a man in the bay could shoot
+out and nobody could shoot in. Classic does not reproduce that.) In Enhanced a
+craft that stands landed stops rounds where it is drawn
+(`ParkedShots`, `rust/sim/src/space/flight.rs`): what is seen through an open
+bay can be shot through it, in and out. A craft taking off, flying or landing,
+and every soldier's footing against one, keep the original hull. In both modes
+a soldier's crosshair ray meets the same hull his rounds meet.
+
 ### Objective focus
 
 On the objective run (walking to the post, or the patrol taking a post that

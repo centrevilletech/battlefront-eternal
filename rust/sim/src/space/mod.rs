@@ -1175,9 +1175,18 @@ impl SpaceBattlefield {
         // Parse 2005 starfighter classes (`flyer` / `commandflyer`) from loaded
         // sides and attach real `vehicles.json` collision trees & fire points.
         let mut repair_classes = Vec::new();
-        let profiles = parse_battle_profiles(&content.battle, &mut world.collision, |class_name| {
+        let mut profiles = parse_battle_profiles(&content.battle, &mut world.collision, |class_name| {
             repair_classes.push(world.sim.strings.intern_str(class_name));
         });
+        if cx.options.enhanced {
+            let hulls = content.battle.swbf2.as_ref().map_or(&[][..], |s| s.parked_hulls.as_slice());
+            for profile in &mut profiles {
+                let key = format!("{}/{}", profile.side, profile.class_name);
+                if let Some(hull) = hulls.iter().find(|h| h.craft.eq_ignore_ascii_case(&key)) {
+                    profile.parked_hull = flight::ParkedShots::install(&mut world.collision, &hull.positions, &hull.indices);
+                }
+            }
+        }
 
         // Parse hangar vehicle spawner pads (`base == "vehiclespawn"`) and
         // pre-allocate fighter slots up to each pad's `SpawnCount` cap.
@@ -5276,6 +5285,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// A parked craft whose collision hull closes the open bay it is drawn
+    /// with. Classic keeps the hull; in Enhanced rounds pass the opening from
+    /// either side and still stop, from either side, where the craft is drawn.
+    #[test]
+    fn rounds_pass_a_parked_crafts_open_bay_both_ways_in_enhanced_only() {
+        // The drawn bay: a front and a rear wall, open at both sides.
+        let slab = |z: f32| [-1., -1., z, 1., -1., z, 1., 1., z, -1., 1., z];
+        let positions = [slab(-1.2), slab(1.2)].concat();
+        let indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+        for (enhanced, state, open) in [
+            (false, SpaceFlightState::Landed, false),
+            (true, SpaceFlightState::Landed, true),
+            (true, SpaceFlightState::TakingOff, false),
+            (true, SpaceFlightState::Flying, false),
+        ] {
+            let (mut w, world_id) = make_synthetic_f3_world();
+            let mut hull = SpaceFlightProfile { class_name: "test_craft".into(), ..Default::default() };
+            attach_vehicle_pack_to_profile(&mut hull, Some(&invented_hull_pack()), &mut w.collision);
+            if enhanced {
+                hull.parked_hull = flight::ParkedShots::install(&mut w.collision, &positions, &indices);
+            }
+            let pad = SpaceVehiclePad {
+                name: "apron".into(), team: 1, profile_index: 0, control_zone: String::new(),
+                position: [0.0; 3], yaw: 0.0, matrix: Matrix4::default().elements,
+                spawn_count: 1, spawn_time: 1e6, expire_time_enemy: 1e6, expire_time_field: 1e6,
+                decay_time: 1e6, respawn_timer: 1e6, floor_y: 0.0,
+            };
+            let body = w.collision.body_new(hull.collision_tree.unwrap(), 1) as u32;
+            w.collision.state.worlds[world_id].order.push(body);
+            w.collision.state.worlds[world_id].version += 1;
+            let mut f = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &hull, 0.0, None, Some(body));
+            f.state = state;
+            f.sync_collision_body(&hull, &mut w.collision, world_id, w.movement.flags_mut());
+            let bodies = w.collision.state.bodies.len();
+            let [x, y, z] = f.position;
+            w.space = Some(Box::new(SpaceBattlefield::from_parts(
+                SpaceBounds::from_world_json(&Value::Null), SpaceWorldAnims::default(),
+                vec![hull], vec![pad], vec![f], vec![], vec![], world_id, bodies,
+            )));
+            name_craft(&mut w);
+            // Soldiers fire while the craft show them the hull they walk against. The crosshair's
+            // ray, which their rounds converge on, meets what the rounds meet.
+            let mut stopped = |from: [f64; 3], toward: [f64; 3], moving: bool| hulls_meet(&mut w, HullMeets::Soldiers, |w| {
+                let round = crate::units::native::ordnance_cast_in(w, world_id, from, toward, 6.0, None, false, moving).is_some();
+                let v = |p: [f64; 3]| three::Vector3::new(p[0], p[1], p[2]);
+                let aim = crate::units::native::cast_static_masked_in(w, world_id, &v(from), &v(toward), 6.0, false,
+                    bfe_content::collision::mask::ORDNANCE).is_some();
+                assert_eq!(aim, round, "enhanced={enhanced} {state:?} moving={moving}");
+                round
+            });
+            for moving in [false, true] {
+                // Between a man in the bay and one 6 m off its open side.
+                let through = [stopped([x, y, z], [-1., 0., 0.], moving), stopped([x - 6., y, z], [1., 0., 0.], moving)];
+                assert_eq!(through, [!open; 2], "enhanced={enhanced} {state:?} moving={moving}");
+                // Between the same man and one behind the drawn wall, which stands outside the
+                // collision hull's own box.
+                let walled = [stopped([x, y, z], [0., 0., 1.], moving), stopped([x, y, z + 6.], [0., 0., -1.], moving)];
+                assert_eq!(walled, [true; 2], "enhanced={enhanced} {state:?} moving={moving}");
+            }
+        }
+    }
+
     /// Names the craft's bodies as the battlefield's build does.
     fn name_craft(w: &mut World) {
         let space = w.space.take().unwrap();
@@ -7261,6 +7332,7 @@ pub(crate) mod tests {
                 common_anim_bin: Rc::from([]),
                 side_anim_banks: Vec::new(),
                 craft_model_floors: Vec::new(),
+                parked_hulls: Vec::new(),
                 unit_anim_banks: Vec::new(),
                 unit_clip_names: Vec::new(),
                 roster: RosterReport::default(),
