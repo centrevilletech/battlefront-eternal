@@ -149,7 +149,7 @@ pub struct PersistedPlayerSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swbf2_hold_to_block: Option<bool>,
     /// The view on foot as the player last had it in a battle; the next one starts in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "view_on_foot")]
     pub ground_first_person: Option<bool>,
     /// Synchronized [`ShellSettings`] projection consumed by `bfe-shell` audio and mission launch.
     #[serde(default)]
@@ -256,6 +256,12 @@ impl CareerRecord {
             }
         }
     }
+}
+
+// A view written in another shape is dropped, never the whole file.
+fn view_on_foot<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    let value: Option<Value> = bfe_storage::settings_json::optional(deserializer)?;
+    Ok(value.and_then(|value| value.as_bool()))
 }
 
 // A career an earlier or later build wrote in another shape is dropped, never the whole file;
@@ -1394,7 +1400,14 @@ mod tests {
         let mut store = AppSettingsStore::load(paths.clone());
         store.player.ground_first_person = Some(true);
         store.save_player().unwrap();
-        assert_eq!(AppSettingsStore::load(paths).player.ground_first_person, Some(true));
+        assert_eq!(AppSettingsStore::load(paths.clone()).player.ground_first_person, Some(true));
+        // One of another shape is dropped alone: the rest of the profile stays.
+        let mut saved: Value = serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        saved["groundFirstPerson"] = "yes".into();
+        saved["swbf2HoldToBlock"] = true.into();
+        fs::write(&paths.player_settings_file, saved.to_string()).unwrap();
+        let player = AppSettingsStore::load(paths).player;
+        assert_eq!((player.ground_first_person, player.swbf2_hold_to_block), (None, Some(true)));
     }
 
     #[test]

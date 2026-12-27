@@ -3871,7 +3871,7 @@ impl BattleController {
             BattleAuthority::InstantAction { camera, .. } => camera.ground_perspective(),
             BattleAuthority::Online { client, .. } => client.camera.ground_perspective(),
         };
-        if self.playback.is_some() || first == settings.player.ground_first_person.unwrap_or(false) {
+        if self.playback.is_some() || self.scene.spectator.is_some() || first == settings.player.ground_first_person.unwrap_or(false) {
             return;
         }
         settings.player.ground_first_person = Some(first);
