@@ -1262,11 +1262,12 @@ must match before spawning:
   from `Common/FRE`, so its digest never matched an English copy's, even
   where every number the battle plays with was the same. Clients and
   servers of this version also compute a play digest (`play` in the hello:
-  `{"digest": "bfe-play1-sha256-...", "parts": {...}}`,
+  `{"digest": "bfe-play2-sha256-...", "parts": {...}}`,
   `rust/bfe-content-native/src/fingerprint/play.rs`): the same files
   without the archive records, the shared file's text, fonts and pictures,
   and a world's and an army's pictures, lighting, sky and foliage, and how a
-  world's ground is drawn (its texture axes, rotations, layer slots and bounds): what
+  world's ground is drawn (its texture axes, rotations, layer slots and bounds) and its
+  other drawn meshes (collision has files of its own, which count): what
   leaves every 2004 world digest unchanged. Names and labels still count
   (the battle interns them); a copy reads them in English where its
   core.lvl has English text, as copies sold in French do. A 2004 battle admits a client
