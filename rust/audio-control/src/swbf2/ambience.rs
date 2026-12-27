@@ -370,7 +370,9 @@ impl Phase {
                     curve.max = row[r::MAX_DISTANCE];
                     curve.mute = curve.max;
                     options.ask.curve = Some(curve);
-                    if !s.looping {
+                    if !s.looping && !s.gated() {
+                        options.ask.looping = Some(true);
+                    } else if !s.looping {
                         options.fade = 0.0;
                     }
                 }
@@ -407,10 +409,11 @@ impl Phase {
                         .sounds
                         .get(tr.sound)
                         .map_or((false, false, false), |s| (s.looping, s.gated(), s.interval_ready(self.engine.time)));
-                    if !looping && gated && !ready {
+                    let gapless = looping || !gated;
+                    if !gapless && !ready {
                         tr.was_active = true;
                     } else {
-                        let want_start = if !tr.was_active || !looping {
+                        let want_start = if !tr.was_active || !gapless {
                             true
                         } else {
                             self.swbf2_loop_should_retry(&mut tr.retry, dt, tr.sound, NONE, Some(pos), false)
@@ -420,10 +423,33 @@ impl Phase {
                             let (voice, is_stream) = if is_stream_sound(&self.engine, tr.sound) {
                                 let mut opts = Options::new(tr.sound, AMBIENCE);
                                 opts.ask.position = Some(pos);
-                                opts.fade = if looping { 0.3 } else { 0.0 };
+                                if gapless {
+                                    opts.ask.looping = Some(true);
+                                    opts.fade = 0.3;
+                                } else {
+                                    opts.fade = 0.0;
+                                }
                                 (self.streams.play_gated(&mut self.engine, opts), true)
                             } else {
-                                (self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), None), false)
+                                let force_loop = if gapless { Some(true) } else { None };
+                                let v = self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), force_loop);
+                                if v == SILENT && !gapless && had_room {
+                                    let now = self.engine.time;
+                                    let dur = self
+                                        .engine
+                                        .sounds
+                                        .get(tr.sound)
+                                        .and_then(|s| s.entries.first())
+                                        .and_then(|en| self.engine.samples.get(en.id))
+                                        .map_or(1.0, |sa| sa.duration)
+                                        .max(1.0);
+                                    if let Some(s) = self.engine.sounds.get_mut(tr.sound) {
+                                        if s.interval == 0.0 && s.interval_dev == 0.0 && s.probability < 1.0 && s.interval_ready(now) {
+                                            s.next = now + dur;
+                                        }
+                                    }
+                                }
+                                (v, false)
                             };
                             let now_live = if is_stream {
                                 self.streams.playing(voice)
@@ -433,7 +459,7 @@ impl Phase {
                             tr.voice = if now_live { voice } else { SILENT };
                             tr.is_stream = is_stream;
                             tr.was_active = true;
-                            if looping {
+                            if gapless {
                                 tr.retry.record(now_live, had_room);
                             }
                         }

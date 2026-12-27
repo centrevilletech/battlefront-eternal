@@ -656,3 +656,183 @@ fn non_looping_ambient_stream_regions_honor_interval_range_pause_respawn_and_onl
     assert_eq!(loads.len(), 2, "must play again once 50 s interval elapses");
     assert!(loads[1].0 - loads[0].0 >= 49.9);
 }
+
+#[test]
+fn static_ambient_emitter_keeps_looping_when_sound_authored_non_looping() {
+    let mut p = phase();
+    p.started = false;
+    p.engine.sounds[8].looping = false;
+    let mut row = [0.0; region::STRIDE];
+    row[region::SOUND] = 8.0;
+    row[region::Z] = -3.0;
+    row[region::MIN_DISTANCE] = 1.0;
+    row[region::MAX_DISTANCE] = 20.0;
+    p.director.static_emitters.push(row);
+    p.director.static_voices.push(SILENT);
+
+    let start = event(event_kind::START, 0, 0);
+    tick(&mut p, 1.0 / 60.0, &[start]);
+    let voice = p.director.static_voices[0];
+    assert_ne!(voice, SILENT, "static emitter must start at START");
+    let v = p.engine.voices.iter().find(|v| !v.done && v.sound == 8).expect("active static voice");
+    assert!(v.looping, "com_snd_amb_static must always loop regardless of Sound::looping");
+
+    // Advance well past the 0.5 s sample duration: the static emitter must stay alive.
+    for _ in 0..120 {
+        tick(&mut p, 1.0 / 60.0, &[]);
+    }
+    assert!(p.playing(voice), "static emitter must stay playing past sample duration");
+    assert_eq!(live(&p, 8), 1);
+}
+
+#[test]
+fn non_looping_ungated_ambient_stream_region_keeps_gapless_looping() {
+    let mut p = phase();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: 0,
+        duration: 4.0,
+        channels: 2,
+        variants: [NONE; 4],
+    });
+    p.streams.configure();
+
+    p.engine.sounds[8].kind = 4;
+    p.engine.sounds[8].stream = 0;
+    p.engine.sounds[8].looping = false;
+    p.engine.sounds[8].mode3d = true;
+    p.engine.sounds[8].interval = 0.0;
+    p.engine.sounds[8].interval_dev = 0.0;
+    p.engine.sounds[8].probability = 1.0;
+    p.engine.sounds[8].entries[0].id = 0;
+
+    let mut row = [0.0; region::STRIDE];
+    row[region::SOUND] = 8.0;
+    row[region::MIN_DISTANCE] = 50.0;
+    row[region::MAX_DISTANCE] = 100.0;
+    p.director.regions.push(row);
+    p.director.region_voices.push(SILENT);
+
+    let mut loads = 0usize;
+    tick(&mut p, 1.0 / 60.0, &[]);
+    let first_handle = p.director.region_voices[0];
+    assert_ne!(first_handle, SILENT);
+    for req in p.streams.requests.clone() {
+        if req.operation == request_kind::LOAD {
+            loads += 1;
+            assert!(p.streams.ready(&mut p.engine, req.voice, req.generation, req.part, req.sample, 4.0, 2));
+        }
+    }
+    assert_eq!(loads, 1);
+
+    // Advance 6 s (> 4 s segment): must remain the exact same gapless stream handle
+    // (queued ahead via 8 s lookahead) rather than ending and restarting a new voice.
+    for _ in 0..(6 * 60) {
+        tick(&mut p, 1.0 / 60.0, &[]);
+        for req in p.streams.requests.clone() {
+            if req.operation == request_kind::LOAD {
+                loads += 1;
+                assert!(p.streams.ready(&mut p.engine, req.voice, req.generation, req.part, req.sample, 4.0, 2));
+            }
+        }
+    }
+    assert_eq!(
+        p.director.region_voices[0], first_handle,
+        "Looping: 0 with no interval/probability must keep gapless single-voice looping"
+    );
+    assert!(loads >= 2, "gapless lookahead should have queued the next part");
+}
+
+#[test]
+fn play_gated_checks_entry_interval_before_spending_sound_interval() {
+    let mut p = phase();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: 0,
+        duration: 2.0,
+        channels: 2,
+        variants: [NONE; 4],
+    });
+    p.streams.configure();
+
+    p.engine.sounds[8].kind = 4;
+    p.engine.sounds[8].stream = 0;
+    p.engine.sounds[8].looping = false;
+    p.engine.sounds[8].mode3d = false;
+    p.engine.sounds[8].interval = 50.0;
+    p.engine.sounds[8].interval_dev = 0.0;
+    p.engine.sounds[8].probability = 1.0;
+    p.engine.sounds[8].entries[0].id = 0;
+    p.engine.sounds[8].entries[0].interval = 10.0;
+    p.engine.sounds[8].entries[0].next = 10.0;
+
+    let mut row = [0.0; region::STRIDE];
+    row[region::SOUND] = 8.0;
+    row[region::MIN_DISTANCE] = 50.0;
+    row[region::MAX_DISTANCE] = 100.0;
+    p.director.regions.push(row);
+    p.director.region_voices.push(SILENT);
+
+    // At t = 1 s, the entry is still on per-entry cooldown (until t = 10 s):
+    // play_gated must NOT spend the sound's 50 s PlayInterval.
+    p.engine.time = 1.0;
+    tick(&mut p, 1.0 / 60.0, &[]);
+    assert_eq!(p.director.region_voices[0], SILENT);
+    assert!(
+        p.engine.sounds[8].interval_ready(p.engine.time),
+        "rejected entry interval must not spend sound-level PlayInterval"
+    );
+
+    // Once entry cooldown expires at t = 10.5 s, the sound plays right away.
+    p.engine.time = 10.5;
+    tick(&mut p, 1.0 / 60.0, &[]);
+    assert_ne!(p.director.region_voices[0], SILENT);
+}
+
+#[test]
+fn play_gated_failed_probability_without_interval_does_not_reroll_every_frame() {
+    let mut p = phase();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: 0,
+        duration: 3.0,
+        channels: 2,
+        variants: [NONE; 4],
+    });
+    p.streams.configure();
+
+    p.engine.sounds[8].kind = 4;
+    p.engine.sounds[8].stream = 0;
+    p.engine.sounds[8].looping = false;
+    p.engine.sounds[8].mode3d = false;
+    p.engine.sounds[8].interval = 0.0;
+    p.engine.sounds[8].interval_dev = 0.0;
+    p.engine.sounds[8].probability = 0.0;
+    p.engine.sounds[8].entries[0].id = 0;
+
+    let mut row = [0.0; region::STRIDE];
+    row[region::SOUND] = 8.0;
+    row[region::MIN_DISTANCE] = 50.0;
+    row[region::MAX_DISTANCE] = 100.0;
+    p.director.regions.push(row);
+    p.director.region_voices.push(SILENT);
+
+    // First frame fails probability roll and sets a frame-independent cooldown (>= segment duration).
+    tick(&mut p, 1.0 / 60.0, &[]);
+    assert_eq!(p.director.region_voices[0], SILENT);
+    assert!(
+        p.engine.sounds[8].next >= p.engine.time + 2.9,
+        "failed probability roll without PlayInterval must set a frame-independent cooldown, got next={}",
+        p.engine.sounds[8].next
+    );
+    let rng_after_first = p.engine.random.0;
+
+    // Over the next 2 seconds (120 frames), it must not re-roll every frame.
+    for _ in 0..120 {
+        tick(&mut p, 1.0 / 60.0, &[]);
+    }
+    assert_eq!(
+        p.engine.random.0, rng_after_first,
+        "failed probability roll must not re-roll on subsequent frames before cooldown expires"
+    );
+}

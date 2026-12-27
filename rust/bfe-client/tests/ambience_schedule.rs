@@ -360,6 +360,14 @@ fn endor_2004_solo_and_online_five_minute_schedule() {
 #[ignore = "requires prepared 2004 and 2005 content via BFE_CONTENT_DIR and BFE_SWBF2_CONTENT_DIR"]
 fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
     let mut violations = Vec::new();
+    let mut audited_bf1 = 0usize;
+    let mut audited_bf2 = 0usize;
+    let mut bf1_regions_total = 0usize;
+    let mut bf1_regions_non_loop_no_interval = 0usize;
+    let mut bf2_regions_total = 0usize;
+    let mut bf2_regions_non_loop_no_interval = 0usize;
+    let mut bf2_triggers_total = 0usize;
+    let mut bf2_triggers_non_loop_no_interval = 0usize;
 
     if let Ok(root1) = std::env::var("BFE_CONTENT_DIR") {
         let idx = read_index(&Path::new(&root1).join("audio/index.json"));
@@ -391,14 +399,21 @@ fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
                 let Ok(sp_probe) = SoundPrepared::new(&content) else {
                     continue;
                 };
+                audited_bf1 += 1;
                 let mut probe_points: Vec<(String, Point)> = Vec::new();
                 for (i, row) in sp_probe.runtime.phase.director.regions.iter().enumerate() {
+                    bf1_regions_total += 1;
                     if row[region::SOUND] < 0.0 {
                         continue;
                     }
                     let sid = row[region::SOUND] as usize;
-                    if sp_probe.runtime.phase.engine.sounds.get(sid).is_some_and(|s| !s.looping || s.interval > 0.0) {
-                        probe_points.push((format!("reg{i}"), [row[region::X], row[region::Y], row[region::Z]]));
+                    if let Some(s) = sp_probe.runtime.phase.engine.sounds.get(sid) {
+                        if !s.looping && s.interval == 0.0 && s.interval_dev == 0.0 {
+                            bf1_regions_non_loop_no_interval += 1;
+                        }
+                        if !s.looping || s.interval > 0.0 {
+                            probe_points.push((format!("reg{i}"), [row[region::X], row[region::Y], row[region::Z]]));
+                        }
                     }
                 }
                 if probe_points.is_empty() {
@@ -432,6 +447,10 @@ fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
                 }
             }
         }
+        eprintln!(
+            "BF1 summary: audited={audited_bf1} sublevels, regions={bf1_regions_total}, non_loop_no_interval={bf1_regions_non_loop_no_interval}"
+        );
+        assert!(audited_bf1 > 0, "no BF1 maps audited from {root1}");
     }
 
     if let Ok(root2) = std::env::var("BFE_SWBF2_CONTENT_DIR") {
@@ -443,7 +462,6 @@ fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
         let idx = read_index(&content_root.join("audio/index.json"));
         let missions_map = idx["missions"].as_object().expect("2005 audio/index.json missions");
         let mut tested = BTreeSet::new();
-        let mut audited_bf2 = 0usize;
         eprintln!("=== 2005 (BF2) 5-MINUTE AMBIENCE, TRIGGER & START CUE AUDIT ===");
         for (mission, sub_val) in missions_map {
             let sub = sub_val.as_str().unwrap_or("");
@@ -469,17 +487,29 @@ fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
             audited_bf2 += 1;
             let mut probe_points: Vec<(String, Point, bool)> = Vec::new();
             for (i, row) in sp_probe.runtime.phase.director.regions.iter().enumerate() {
+                bf2_regions_total += 1;
                 if row[region::SOUND] < 0.0 {
                     continue;
                 }
                 let sid = row[region::SOUND] as usize;
-                if sp_probe.runtime.phase.engine.sounds.get(sid).is_some_and(|s| !s.looping || s.interval > 0.0) {
-                    probe_points.push((format!("reg{i}"), [row[region::X], row[region::Y], row[region::Z]], false));
+                if let Some(s) = sp_probe.runtime.phase.engine.sounds.get(sid) {
+                    if !s.looping && s.interval == 0.0 && s.interval_dev == 0.0 {
+                        bf2_regions_non_loop_no_interval += 1;
+                    }
+                    if !s.looping || s.interval > 0.0 {
+                        probe_points.push((format!("reg{i}"), [row[region::X], row[region::Y], row[region::Z]], false));
+                    }
                 }
             }
             if let Some(sw) = sp_probe.runtime.phase.swbf2() {
                 for (i, tr) in sw.ambience.triggers.iter().enumerate() {
+                    bf2_triggers_total += 1;
                     if tr.sound != NONE {
+                        if let Some(s) = sp_probe.runtime.phase.engine.sounds.get(tr.sound) {
+                            if !s.looping && s.interval == 0.0 && s.interval_dev == 0.0 {
+                                bf2_triggers_non_loop_no_interval += 1;
+                            }
+                        }
                         probe_points.push((format!("trig{i}"), [tr.matrix[12], tr.matrix[13], tr.matrix[14]], true));
                     }
                 }
@@ -514,9 +544,16 @@ fn all_maps_2004_and_2005_five_minute_ambience_and_start_cue_audit() {
                 eprintln!("BF2 {map:<5} {sub:<8} @{tag:<7} | {}", summary.join(", "));
             }
         }
+        eprintln!(
+            "BF2 summary: audited={audited_bf2} sublevels, regions={bf2_regions_total} (non_loop_no_interval={bf2_regions_non_loop_no_interval}), triggers={bf2_triggers_total} (non_loop_no_interval={bf2_triggers_non_loop_no_interval})"
+        );
         assert!(audited_bf2 > 0, "no BF2 maps audited from {}", content_root.display());
     }
 
+    assert!(
+        audited_bf1 + audited_bf2 > 0,
+        "no content audited: set BFE_CONTENT_DIR and/or BFE_SWBF2_CONTENT_DIR"
+    );
     assert!(
         violations.is_empty(),
         "excessive ambient cue repeats detected:\n{}",
