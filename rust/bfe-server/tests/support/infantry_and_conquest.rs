@@ -1,4 +1,4 @@
-//! Player inputs and reinforcement counts through a two-player 2005 server.
+//! Player inputs and reinforcement counts through a multiplayer 2005 server.
 use super::{snapshot::snapshot_world_fields, spot, Battle};
 use bfe_sim::wire::{
     mission::{self, State, STATE_SCHEMA},
@@ -97,7 +97,14 @@ fn one_post(battle: &mut Battle) -> (usize, usize, f32) {
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
-    let mut battle = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 4);
+    // Keep bots off so deaths cannot mask a stopped timer. Battle::on
+    // enables Enhanced rules independently of the bot setting.
+    let query = "?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0";
+    check_one_post_clock(Battle::classic(query, 4));
+    check_one_post_clock(Battle::on(query, 4));
+}
+
+fn check_one_post_clock(mut battle: Battle) {
     let (defender, team, rate) = one_post(&mut battle);
     listen_as_players(&mut battle);
     let sent_before = watch_tickets(&mut battle, team, 60);

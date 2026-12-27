@@ -371,23 +371,26 @@ mod tests {
 
     #[test]
     fn a_running_bleed_clock_sees_the_hero_reservation_only_for_its_own_team() {
-        let (mut host, id, mut units) = paused_clock(1, "ObjectiveConquest");
-        units.living = 1;
-        units.hero = Some(1);
-        host.post_rules.set_rate(1, 0.125);
-        assert_eq!(bleed_team(&host, id), None, "a different rate is another clock");
-        host.post_rules.set_rate(1, 0.25);
-        let team = bleed_team(&host, id).unwrap();
-        assert_eq!(mission_living(&mut units, 1, None), Ok(1));
-        assert_eq!(mission_living(&mut units, 1, Some(2)), Ok(1));
-        assert_eq!(mission_living(&mut units, 1, Some(team)), Ok(2));
-        host.post_rules.set_rate(1, 0.);
-        remember_pause(&mut host, id, 0, team, &mut units);
-        resume_bleed(&mut host, &mut units);
-        assert!(units.starts.is_empty());
-        units.hero = None;
-        resume_bleed(&mut host, &mut units);
-        assert_eq!(units.starts, [(StrId(id), 4.)]);
+        for team in [1, 2] {
+            let (mut host, id, mut units) = paused_clock(team, "ObjectiveConquest");
+            units.living = 1;
+            units.hero = Some(team);
+            host.post_rules.set_rate(team, 0.125);
+            assert_eq!(bleed_team(&host, id), None, "a different rate is another clock");
+            host.post_rules.set_rate(team, 0.25);
+            let active = bleed_team(&host, id);
+            assert_eq!(active, Some(team));
+            assert_eq!(mission_living(&mut units, team as i32, None), Ok(1));
+            assert_eq!(mission_living(&mut units, team as i32, Some(3 - team)), Ok(1));
+            assert_eq!(mission_living(&mut units, team as i32, active), Ok(2));
+            host.post_rules.set_rate(team, 0.);
+            remember_pause(&mut host, id, 0, team, &mut units);
+            resume_bleed(&mut host, &mut units);
+            assert!(units.starts.is_empty());
+            units.hero = None;
+            resume_bleed(&mut host, &mut units);
+            assert_eq!(units.starts, [(StrId(id), 4.)]);
+        }
     }
 
     #[test]
