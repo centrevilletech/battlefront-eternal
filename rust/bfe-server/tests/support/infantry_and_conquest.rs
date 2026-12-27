@@ -147,7 +147,11 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_hero_claim_holds_its_reinforcement_until_deployment_or_timeout() {
     let query = "?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=1&heroUnlock=1&heroSeconds=50&heroReturn=0";
-    for (n, deploy) in [(1i32, true), (2, true), (2, false)] {
+    for (n, deploy, still_running) in [
+        (1i32, true, true), (2, true, true), (2, false, true),
+        (1, true, false), (2, true, false), (2, false, false),
+    ] {
+        println!("hero at {n} tickets, timer running {still_running}, deploy {deploy}");
         let mut b = Battle::classic(query, 2 * n as usize);
         let (defender, team, _) = one_post(&mut b);
         let places = b.places();
@@ -157,30 +161,44 @@ fn a_hero_claim_holds_its_reinforcement_until_deployment_or_timeout() {
             }).unwrap();
             b.deploy(peer);
         }
-        assert!(b.host.context.owned(|w| w.probe_set_tickets(defender, f64::from(n + 1))).unwrap());
         let claim = |b: &Battle| b.host.context.owned(|w| w.probe_hero_teams()[team]).unwrap();
         let counter = |b: &Battle| b.host.context.owned(|w| {
             let host = w.mission_view().unwrap().host;
             (host.reinforcements()[team], host.post_rules.rates[team])
         }).unwrap();
         for _ in 0..3600 {
-            if counter(&b) == (n, 0.) && claim(&b).0.is_some() { break; }
+            if claim(&b).0.is_some() { break; }
             b.idle(1);
         }
-        assert_eq!(counter(&b), (n, 0.));
         let taker = claim(&b).0.expect("a defender was offered a hero");
+        // The debit which brings the team down to its last soldiers leaves
+        // the mission clock running until it checks the living count again.
+        assert!(b.host.context.owned(|w| w.probe_set_tickets(defender, f64::from(n + 1))).unwrap());
+        for _ in 0..600 {
+            b.idle(1);
+            let (count, rate) = counter(&b);
+            if count == n && (rate > 0.) == still_running { break; }
+        }
+        assert_eq!(counter(&b).0, n);
+        assert_eq!(counter(&b).1 > 0., still_running);
         let who = places.iter().position(|&p| p == taker).unwrap();
         assert!(b.record(who, super::HERO_ACCEPT, serde_json::json!({})));
         b.idle(420);
+        assert_eq!(counter(&b), (n, 0.), "the hero is choosing a spawn, clock running at acceptance: {still_running}");
         assert_eq!(claim(&b).1, Some(taker));
-        assert_eq!(counter(&b), (n, 0.), "the hero is still choosing a spawn");
         if deploy {
             let hero = b.host.context.owned(|w| w.probe_roster(taker)).unwrap()
                 .into_iter().find(|(_, hero)| *hero).unwrap().0;
             let class = b.class_id(&hero);
             b.tick(who, vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
-            b.idle(720);
-            assert!(claim(&b).2, "the hero deployed");
+            // A network wave can be fifteen seconds away, depending on
+            // which side of the timer's last expiry the player accepted.
+            for _ in 0..1200 {
+                if claim(&b).2 { break; }
+                b.idle(1);
+            }
+            assert!(claim(&b).2, "the hero deployed, award state {:?}", claim(&b));
+            assert_eq!(b.soldier(taker).unwrap().class, hero);
             assert_eq!(counter(&b), (n, 0.));
         } else {
             b.idle(1800);

@@ -268,7 +268,8 @@ fn dispatch_single_event(
             if !ctx.host_mut().begin_timer_delivery(timer_id, arm_gen, current.next_listener_id) {
                 return Ok(true);
             }
-            let before = [ctx.host().post_rules.rates[1], ctx.host().post_rules.rates[2]];
+            let team = super::conquest::bleed_team(ctx.host(), timer_id);
+            ctx.host_mut().post_rules.active_bleed = team;
             let result = dispatch_family(
                 ctx,
                 query,
@@ -276,8 +277,9 @@ fn dispatch_single_event(
                 &mut current.next_listener_id,
                 call_out,
             );
-            if result.is_ok() && before != [0.; 2] {
-                with_actions(|a| super::conquest::remember_pause(ctx.host_mut(), timer_id, arm_gen, before, a));
+            ctx.host_mut().post_rules.active_bleed = None;
+            if let (Ok(_), Some(team)) = (&result, team) {
+                with_actions(|a| super::conquest::remember_pause(ctx.host_mut(), timer_id, arm_gen, team, a));
             }
             result
         }

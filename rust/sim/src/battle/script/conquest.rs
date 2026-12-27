@@ -67,6 +67,8 @@ pub struct PostRules {
     /// Timer and arm generation stopped by the two armies' Conquest callbacks
     /// when every remaining reinforcement was already on the field.
     paused: [Option<(u32, u32)>; 2],
+    /// Set only while dispatching this team's ObjectiveConquest timer.
+    pub(super) active_bleed: Option<usize>,
     pub victory_timer: Option<(u32, i32)>,
     pub defeat_timer: Option<(u32, i32)>,
     pub heroes: Vec<(i32, Rc<str>)>,
@@ -100,29 +102,50 @@ impl PostRules {
     }
 }
 
+/// Only the matching objective timer counts a reserved hero place.
+/// Other script queries see actual bodies.
+pub(super) fn bleed_team(host: &HostState, id: u32) -> Option<usize> {
+    let timer = host.timer(id)?;
+    let team = match timer.name_bytes.as_slice() {
+        b"bleed1" => 1,
+        b"bleed2" => 2,
+        _ => return None,
+    };
+    let rate = host.post_rules.rates[team];
+    (rate > 0. && rate == timer.rate as f32
+        && host.setup.loaded_scripts.iter().any(|s| s.eq_ignore_ascii_case("objectiveconquest")))
+        .then_some(team)
+}
+
+fn occupied_places(actions: &mut dyn RuleActions, team: usize) -> Result<u32, RuleError> {
+    let alive = actions.team_alive(team as f64)?;
+    Ok(alive.saturating_add(u32::from(actions.hero_reserved(team))))
+}
+
+fn mission_living(actions: &mut dyn RuleActions, team: i32, active_bleed: Option<usize>) -> Result<u32, RuleError> {
+    if let Some(side) = active_bleed.filter(|&side| side == team as usize) {
+        occupied_places(actions, side)
+    } else {
+        actions.team_alive(f64::from(team))
+    }
+}
+
 /// ObjectiveConquest stops its own repeating timer at the living count.
 /// A player leaving can return a reserve without changing a post, so there
 /// may be no capture event to start the clock again. Only remember a timer
 /// that the matching callback explicitly stopped at that boundary.
 pub(super) fn remember_pause(
-    host: &mut HostState, id: u32, expired_arm: u32, before: [f32; 2], actions: &dyn RuleActions,
+    host: &mut HostState, id: u32, expired_arm: u32, team: usize, actions: &mut dyn RuleActions,
 ) {
     let Some(timer) = host.timer(id) else { return };
     // Delivery alone stops a timer. An explicit StopTimer also changes its
     // generation. Leave a natural expiry or a replacement clock alone.
     if timer.running || timer.arm_gen != expired_arm.wrapping_add(1) || timer.remaining != 0. { return; }
-    let team = match timer.name_bytes.as_slice() {
-        b"bleed1" => 1,
-        b"bleed2" => 2,
-        _ => return,
-    };
-    if before[team - 1] <= 0. || before[team - 1] != timer.rate as f32 || host.post_rules.rates[team] != 0.
-        || !host.setup.loaded_scripts.iter().any(|s| s.eq_ignore_ascii_case("objectiveconquest"))
-    { return; }
-    if let (Ok(Reinforcements::Finite(n)), Ok(alive)) =
-        (actions.reinforcements(team as f64), actions.team_alive(team as f64))
+    if host.post_rules.rates[team] != 0. { return; }
+    if let (Ok(Reinforcements::Finite(n)), Ok(occupied)) =
+        (actions.reinforcements(team as f64), occupied_places(actions, team))
     {
-        if n > 0 && n <= alive {
+        if n > 0 && n <= occupied {
             host.post_rules.paused[team - 1] = Some((id, timer.arm_gen));
         }
     }
@@ -143,10 +166,7 @@ pub(super) fn resume_bleed(host: &mut HostState, actions: &mut dyn RuleActions) 
             host.post_rules.paused[index] = None;
             continue;
         };
-        let Ok(alive) = actions.team_alive(team as f64) else { continue };
-        // Accepting a hero takes the soldier out of the living count without
-        // returning a reserve. Keep the same place as the spawn wave does.
-        if n <= alive || (n - alive == 1 && actions.hero_reserved(team)) { continue; }
+        if !occupied_places(actions, team).is_ok_and(|occupied| n > occupied) { continue; }
         let rate = timer.rate;
         if !actions.start_timer(timer.rules_id(), 1. / rate) { continue; }
         let tick = host.tick;
@@ -214,7 +234,8 @@ fn get_bleed_rate(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptEr
 fn get_num_team_members_alive(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let team = check_int(ctx, 0)?;
-    match with_actions(|a| a.team_alive(f64::from(team))) {
+    let active_bleed = ctx.host().post_rules.active_bleed;
+    match with_actions(|a| mission_living(a, team, active_bleed)) {
         Some(Ok(n)) => ctx.push_return(ScriptValue::Number(n as f32)),
         Some(Err(err)) => {
             record_rule_error(ctx.host_mut(), err, "GetNumTeamMembersAlive");
@@ -299,10 +320,11 @@ mod tests {
         host.setup.loaded_scripts.push(script.to_owned());
         let id = host.create_timer(format!("bleed{team}").into_bytes()).unwrap();
         host.timer_mut(id).unwrap().rate = 0.25;
-        let units = Team { tickets: Reinforcements::Finite(2), living: 2, hero: None, starts: vec![] };
-        let mut before = [0.; 2];
-        before[team - 1] = 0.25;
-        remember_pause(&mut host, id, 0, before, &units);
+        let mut units = Team { tickets: Reinforcements::Finite(2), living: 2, hero: None, starts: vec![] };
+        host.post_rules.set_rate(team, 0.25);
+        let active = bleed_team(&host, id);
+        host.post_rules.set_rate(team, 0.);
+        if let Some(team) = active { remember_pause(&mut host, id, 0, team, &mut units); }
         (host, id, units)
     }
 
@@ -348,11 +370,32 @@ mod tests {
     }
 
     #[test]
+    fn a_running_bleed_clock_sees_the_hero_reservation_only_for_its_own_team() {
+        let (mut host, id, mut units) = paused_clock(1, "ObjectiveConquest");
+        units.living = 1;
+        units.hero = Some(1);
+        host.post_rules.set_rate(1, 0.125);
+        assert_eq!(bleed_team(&host, id), None, "a different rate is another clock");
+        host.post_rules.set_rate(1, 0.25);
+        let team = bleed_team(&host, id).unwrap();
+        assert_eq!(mission_living(&mut units, 1, None), Ok(1));
+        assert_eq!(mission_living(&mut units, 1, Some(2)), Ok(1));
+        assert_eq!(mission_living(&mut units, 1, Some(team)), Ok(2));
+        host.post_rules.set_rate(1, 0.);
+        remember_pause(&mut host, id, 0, team, &mut units);
+        resume_bleed(&mut host, &mut units);
+        assert!(units.starts.is_empty());
+        units.hero = None;
+        resume_bleed(&mut host, &mut units);
+        assert_eq!(units.starts, [(StrId(id), 4.)]);
+    }
+
+    #[test]
     fn a_natural_expiry_does_not_resume_a_mission_timer() {
         let (mut host, id, mut units) = paused_clock(1, "ObjectiveConquest");
         host.post_rules.set_rate(1, 0.);
         let current_arm = host.timer(id).unwrap().arm_gen;
-        remember_pause(&mut host, id, current_arm, [0.25, 0.], &units);
+        remember_pause(&mut host, id, current_arm, 1, &mut units);
         units.living = 1;
         resume_bleed(&mut host, &mut units);
         assert!(units.starts.is_empty());

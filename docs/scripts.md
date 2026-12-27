@@ -406,7 +406,8 @@ unknown-global path) rather than set as globals, so a mission that never calls t
   hero still holds a place until the claim expires or the hero deploys. A change in post control,
   a new rate or a replacement timer takes precedence. The script still decides each ticket loss.
 - `GetNumTeamMembersAlive(team)` counts the team's living soldiers, including heroes.
-  Bot waves count the same lives and reserve a place for a soldier changing into a hero.
+  During that team's Conquest bleed callback it also counts a soldier waiting to deploy as a hero.
+  Bot waves and the decision to restart a paused timer use the same count.
   A player can still deploy on the last positive ticket. At zero neither players nor bots deploy.
 - When both the general and team Conquest death callbacks charge a ticket for the same soldier,
   the team callback still runs and the second one-ticket charge is skipped. Other penalties,
