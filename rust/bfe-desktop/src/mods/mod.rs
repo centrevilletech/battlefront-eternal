@@ -163,10 +163,15 @@ impl InstalledMod {
     }
 }
 
-/// Whether battles leave `record`'s mod out because its prepared files are missing or damaged. A 2005
-/// mod of another generation is told apart by `ModRecord::needs_swbf2_refresh`.
+/// Whether battles leave `record`'s mod out because its prepared files are missing or damaged, and
+/// preparing it again can help: not while parts of its package are missing or do not match. A 2005 mod
+/// of another generation is told apart by `ModRecord::needs_swbf2_refresh`.
 pub fn is_left_out(record: &ModRecord, mods_dir: &Path) -> bool {
-    is_preparable(record) && !record.needs_swbf2_refresh() && record.clone().as_prepared().active_prepared_dir(mods_dir).is_none()
+    is_preparable(record)
+        && !record.needs_swbf2_refresh()
+        && record.missing_parts().is_empty()
+        && !record.problems.iter().any(|p| p.starts_with(PARTS_FROM_RELEASES))
+        && record.clone().as_prepared().active_prepared_dir(mods_dir).is_none()
 }
 
 /// Whether `record` has anything to prepare: add-on maps, preparable replacements or a Shader
@@ -4825,6 +4830,12 @@ echo '@@{"event":"finished"}'
             br#"{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":[".replaces.json","sides/rep/units.json"]}"#).unwrap();
         fs::write(prepared.join(format!("{}.replaces.json", generation - 1)), b"{}").unwrap();
         assert!(is_left_out(&record, &ctx.mods_dir), "the menus tell the player");
+        let mut parts = record.clone();
+        parts.package_parts = vec!["Part 1".into(), "Part 2".into()];
+        assert!(!is_left_out(&parts, &ctx.mods_dir), "it cannot be prepared before its parts are in");
+        let mut mixed = record.clone();
+        mixed.problems.push(format!("{PARTS_FROM_RELEASES}."));
+        assert!(!is_left_out(&mixed, &ctx.mods_dir), "it needs other parts, not preparing");
         ctx.set_enabled(&id, false).unwrap();
         assert!(ctx.repairable().is_empty(), "a mod that is off waits for the player");
         ctx.set_enabled(&id, true).unwrap();

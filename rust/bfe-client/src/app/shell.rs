@@ -2688,7 +2688,7 @@ impl ShellHost {
                 .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
                 .collect()
         };
-        let outdated = named(&|r| r.needs_swbf2_refresh());
+        let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
         let left_out = named(&|r| prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
         self.mod_refresh.update(outdated, left_out);
         self.app.mod_credits = records

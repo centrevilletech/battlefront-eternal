@@ -723,9 +723,15 @@ impl ModsManager {
 
     fn start_next_repair(&mut self) {
         static TRIED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        if self.classic_only {
+            self.repairs.clear();
+            return;
+        }
+        // Since the queue was made the player may have turned a mod off, or an update of it failed.
+        let repairable = self.ctx.repairable();
         while !self.repairs.is_empty() {
             let id = self.repairs.remove(0);
-            let Some(m) = self.installed.iter().find(|m| m.record.id == id && m.needs_prepare()) else { continue };
+            let Some(m) = self.installed.iter().find(|m| m.record.id == id && repairable.contains(&id)) else { continue };
             let (name, dir, game, outdated) = (m.record.name.clone(), m.dir.clone(), m.record.game, m.record.needs_swbf2_refresh());
             if TRIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir) {
                 eprintln!("mods: preparing {id} again, its prepared files are {}", if outdated { "from an earlier version" } else { "damaged or unfinished" });
@@ -738,8 +744,11 @@ impl ModsManager {
                     why.push_str(" Your other Battlefront II mods wait for it.");
                 }
                 // Its row is the one highlighted afterwards: a player who cancels can turn it off there.
-                self.game = game;
+                self.set_tab(Tab::Installed);
+                self.set_game(game);
                 self.row = self.shown_rows().iter().position(|m| m.record.id == id).unwrap_or(0);
+                self.zone = Zone::List;
+                self.action = 0;
                 self.start_prepare(id, name);
                 if let Some(Sheet::Progress(p)) = &mut self.sheet {
                     p.why = why;
@@ -2169,9 +2178,8 @@ impl ModsManager {
             Err(e) => self.status = Some((e, true)),
         }
         self.reload();
-        if !self.classic_only {
-            self.prepare_what_needs_it();
-        }
+        // Nothing with Classic only on.
+        self.prepare_what_needs_it();
     }
 
     pub(super) fn pick(&mut self, folder: bool) {
@@ -3510,25 +3518,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Both games prepared, with an empty game folder: every preparation starts and stops.
+    fn repair_context(dir: &Path) -> ModContext {
+        let mut ctx = ModContext::new(dir, &dir.join("content"));
+        ctx.prepared = Some([true, true]);
+        ctx.toolchain = Some(bfe_desktop::prepare::ToolchainOptions {
+            packaged: true,
+            resources_path: Some(dir.join("res")),
+            project_root: dir.join("res"),
+            platform: "linux".into(),
+            arch: "x64".into(),
+        });
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        ctx.game_dirs.insert(GameFamily::Swbf2, game);
+        ctx
+    }
+
+    /// A 2005 mod prepared by an earlier version, on.
+    fn install_outdated(ctx: &ModContext, id: &str, name: &str) {
+        let mut old = record(id, name, GameFamily::Swbf2, &["side/all.lvl"]);
+        old.installed_at = Some("2026-12-20".into());
+        old.prepared_generation = Some(ctx.current_generation(GameFamily::Swbf2) - 1);
+        install_record(ctx, &old);
+        ctx.set_enabled(id, true).unwrap();
+    }
+
+    fn preparing(manager: &ModsManager) -> Option<String> {
+        manager.job.as_ref().and_then(|job| job.prepares.clone())
+    }
+
+    fn finish(manager: &mut ModsManager) {
+        while manager.preparing() {
+            manager.poll();
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn mods_to_repair_are_prepared_one_after_the_other_and_once_a_start() {
         let dir = temp_profile("repairs");
-        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let ctx = repair_context(&dir);
+        install_record(&ctx, &record("good-sides", "Good Sides", GameFamily::Swbf2, &["side/all.lvl"]));
         for id in ["cobalt-sides", "umber-sides"] {
-            install_record(&ctx, &record(id, id, GameFamily::Swbf1, &["side/rep.lvl"]));
+            install_outdated(&ctx, id, id);
         }
-        let ids = || vec!["cobalt-sides".to_string(), "umber-sides".to_string()];
-        let finish = |manager: &mut ModsManager| {
-            while manager.job.is_some() && matches!(&manager.sheet, Some(Sheet::Progress(p)) if p.outcome.is_none()) {
-                manager.poll();
-                std::thread::yield_now();
-            }
-        };
-        let preparing = |manager: &ModsManager| manager.job.as_ref().and_then(|job| job.prepares.clone());
         let mut manager = ModsManager::new(ctx.clone(), [true, true]);
         manager.prepare_what_needs_it();
-        assert!(manager.repairs.is_empty(), "nothing is damaged");
-        manager.repairs = ids();
+        assert_eq!(manager.repairs, ["cobalt-sides", "umber-sides"]);
         manager.sheet = Some(Sheet::Message { eyebrow: String::new(), title: String::new(), text: String::new(), error: false });
         manager.poll();
         assert!(!manager.preparing(), "an open sheet comes first");
@@ -3536,7 +3573,7 @@ mod tests {
         manager.poll();
         assert!(manager.preparing());
         assert_eq!(preparing(&manager).as_deref(), Some("cobalt-sides"));
-        // There are no tools here: it stops, says so, and the next one follows its answer.
+        // The game's folder is empty here: it stops, says so, and the next one follows its answer.
         finish(&mut manager);
         assert!(matches!(&manager.sheet, Some(Sheet::Progress(p)) if matches!(p.outcome, Some(Err(_)))));
         manager.poll();
@@ -3548,11 +3585,12 @@ mod tests {
         manager.sheet_choose(0);
 
         let mut again = ModsManager::new(ctx, [true, true]);
-        again.repairs = ids();
+        again.prepare_what_needs_it();
         again.poll();
         assert!(!again.preparing() && again.sheet.is_none() && again.repairs.is_empty(), "each is tried once a start");
         // CANCEL stops the others of this visit too.
-        again.repairs = ids();
+        again.prepare_what_needs_it();
+        assert!(!again.repairs.is_empty());
         again.start_prepare("cobalt-sides".into(), "Cobalt".into());
         again.sheet_choose(0);
         assert!(again.repairs.is_empty());
@@ -3561,20 +3599,66 @@ mod tests {
     }
 
     #[test]
-    fn an_outdated_mod_says_why_it_is_prepared_and_can_be_cancelled_and_turned_off() {
-        let dir = temp_profile("outdated");
-        let ctx = ModContext::new(&dir, &dir.join("content"));
-        install_record(&ctx, &record("good-sides", "Good Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
-        let mut old = record("old-patch", "Old Patch", GameFamily::Swbf2, &["side/all.lvl"]);
-        old.installed_at = Some("2026-12-20".into());
-        old.prepared_generation = Some(ctx.current_generation(GameFamily::Swbf2) - 1);
-        install_record(&ctx, &old);
-        for id in ["good-sides", "old-patch"] {
-            ctx.set_enabled(id, true).unwrap();
+    fn classic_only_stops_the_mods_still_to_prepare() {
+        let dir = temp_profile("repairs-classic");
+        let ctx = repair_context(&dir);
+        for id in ["cobalt-sides", "umber-sides"] {
+            install_outdated(&ctx, id, id);
         }
         let mut manager = ModsManager::new(ctx, [true, true]);
+        manager.prepare_what_needs_it();
+        manager.poll();
+        finish(&mut manager);
+        assert_eq!(manager.repairs, ["umber-sides"]);
+        manager.toggle_classic();
+        assert!(manager.classic_only && manager.repairs.is_empty());
+        manager.sheet_choose(0);
+        manager.repairs = vec!["umber-sides".into()];
+        manager.poll();
+        assert!(!manager.preparing() && manager.repairs.is_empty(), "nothing plays, so nothing is prepared");
+        manager.toggle_classic();
+        manager.poll();
+        assert_eq!(preparing(&manager).as_deref(), Some("umber-sides"));
+        finish(&mut manager);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mod_whose_install_fails_while_it_waits_is_not_prepared_again() {
+        let dir = temp_profile("repairs-install");
+        let ctx = repair_context(&dir);
+        for id in ["cobalt-sides", "umber-sides"] {
+            install_outdated(&ctx, id, id);
+        }
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
         manager.set_game(GameFamily::Swbf1);
-        manager.repairs = vec!["old-patch".into(), "good-sides".into()];
+        manager.prepare_what_needs_it();
+        manager.set_tab(Tab::Add);
+        // The player's own archive updates the first one, and its preparation fails.
+        let mut failed = ctx.list_installed().unwrap().into_iter().find(|m| m.record.id == "cobalt-sides").unwrap().record;
+        failed.problems.push("Preparation: the tools stopped".into());
+        install_record(&ctx, &failed);
+        manager.sheet = Some(Sheet::Progress(Progress::new(String::new(), String::new(), false)));
+        manager.job_event(JobEvent::Installed(Err("the tools stopped".into())));
+        manager.sheet_choose(0);
+        manager.poll();
+        assert_eq!(preparing(&manager).as_deref(), Some("umber-sides"), "the failed one waits for the player");
+        assert!(manager.tab == Tab::Installed && manager.zone == Zone::List && manager.game == GameFamily::Swbf2);
+        assert_eq!(manager.shown_rows()[manager.row].record.id, "umber-sides");
+        finish(&mut manager);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outdated_mod_says_why_it_is_prepared_and_can_be_cancelled_and_turned_off() {
+        let dir = temp_profile("outdated");
+        let ctx = repair_context(&dir);
+        install_record(&ctx, &record("good-sides", "Good Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
+        ctx.set_enabled("good-sides", true).unwrap();
+        install_outdated(&ctx, "old-patch", "Old Patch");
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        manager.set_game(GameFamily::Swbf1);
+        manager.prepare_what_needs_it();
         manager.poll();
         let why = |manager: &ModsManager| match &manager.sheet {
             Some(Sheet::Progress(p)) => p.why.clone(),

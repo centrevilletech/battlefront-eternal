@@ -1228,6 +1228,23 @@ impl StandaloneWindowApp {
         self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
     }
 
+    /// Stops the optional work and the added files; the menus continue them.
+    fn pause_optional_work(additions: &mut content_additions::Additions, later: &mut Option<optional_later::Later>) {
+        additions.stop();
+        if let Some(later) = later.take() {
+            later.session.note("paused: the menus were left or MODS was opened; the menus continue it");
+            eprintln!("optional work: paused ({})", later.family.as_str());
+        }
+    }
+
+    /// Before the menus are synced: MODS prepares mods from there, so on the frame or input that
+    /// opened it the optional work stops first.
+    fn pause_optional_work_for_mods(&mut self) {
+        if self.shell.as_ref().is_some_and(|shell| shell.mods.is_some()) {
+            Self::pause_optional_work(&mut self.additions, &mut self.later);
+        }
+    }
+
     /// Cancels an active content preparation subprocess, deletes any staging
     /// folder so the existing library remains playable, and returns to YOUR
     /// GAME CONTENT or the Main Menu.
@@ -1241,14 +1258,10 @@ impl StandaloneWindowApp {
             && self.sound_content.is_none()
             && self.sound_left.is_empty()
             && !self.in_battle
-            // One preparation at a time: a mod being prepared in MODS goes first.
-            && !self.shell.as_ref().is_some_and(|shell| shell.mods.as_ref().is_some_and(|mods| mods.preparing()));
+            // One preparation at a time: MODS has the content for the whole visit.
+            && !self.shell.as_ref().is_some_and(|shell| shell.mods.is_some());
         if !in_menus {
-            self.additions.stop();
-            if let Some(later) = self.later.take() {
-                later.session.note("paused: the menus were left; the next visit to the menus continues it");
-                eprintln!("optional work: paused ({} left the menus)", later.family.as_str());
-            }
+            Self::pause_optional_work(&mut self.additions, &mut self.later);
             return;
         }
         // Files added since the content was prepared come first: seconds of work, under the
@@ -2601,6 +2614,7 @@ impl ApplicationHandler for StandaloneWindowApp {
         self.drain_slint_setup_actions();
         let in_shell = matches!(self.state, AppState::Shell);
         if !matches!(event, WindowEvent::CursorMoved { .. }) {
+            self.pause_optional_work_for_mods();
             if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
                 ui.sync_shell(shell, in_shell);
             }
@@ -2897,6 +2911,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                                     &self.audio_router,
                                 );
                                 self.apply_shell_transition(transition, event_loop);
+                                self.pause_optional_work_for_mods();
                                 let in_shell = matches!(self.state, AppState::Shell);
                                 if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
                                     ui.sync_shell(shell, in_shell);
@@ -4026,6 +4041,9 @@ impl StandaloneWindowApp {
                             self.updates.resume(shell);
                         }
                         let mut score_tape = false;
+                        if shell.mods.is_some() {
+                            Self::pause_optional_work(&mut self.additions, &mut self.later);
+                        }
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell_frame(shell, true);
                             if let Some(board)=&mut self.score_replay {
