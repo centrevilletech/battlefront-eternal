@@ -1801,7 +1801,7 @@ impl Sound {
             runtime.phase.items[id][item::PRESENT] = 0.;
         }
         for row in receiver.active().filter(|row| row[r::KIND] == k::ITEM as f64) {
-            let Some(out) = audio_item_row(row, &self.combat_classes, &self.item_timers) else {
+            let Some(out) = audio_item_row(row, &self.combat_classes, &self.item_timers, self.combat_count, self.deployed_ok) else {
                 continue;
             };
             let id = out[item::ID] as usize;
@@ -3590,13 +3590,24 @@ mod lock_tests {
 /// with a fuse and a sound class, at its place on the field. No remaining
 /// life travels on the wire, so the scene ages the fuse from first sight.
 /// An inactive item still yields its row, clearing the timer.
-fn audio_item_row(row: &[f64; r::STRIDE], classes: &[usize], timers: &[Option<f64>]) -> Option<[f64; item::STRIDE]> {
+fn audio_item_row(
+    row: &[f64; r::STRIDE],
+    classes: &[usize],
+    timers: &[Option<f64>],
+    combat_count: usize,
+    deployed_ok: bool,
+) -> Option<[f64; item::STRIDE]> {
     let id = row[r::ID];
     if !id.is_finite() || id < 0. || id.fract() != 0. {
         return None;
     }
     let definition = row[r::DEFINITION_ID];
     if !definition.is_finite() || definition < 0. || definition.fract() != 0. {
+        return None;
+    }
+    // The same guard every other definition sounding here keeps: past the
+    // combat registry only while the server names our deployed paths.
+    if !(definition as usize <= combat_count || deployed_ok) {
         return None;
     }
     let span = timers.get(definition as usize).copied().flatten()?;
@@ -3627,7 +3638,7 @@ mod item_timer_tests {
         row[r::ACTIVE] = 1.;
         row[r::DEFINITION_ID] = 3.;
         row[r::POSITION..r::POSITION + 3].copy_from_slice(&[1., 2., 3.]);
-        let out = audio_item_row(&row, &classes, &timers).expect("a timed mine is fed");
+        let out = audio_item_row(&row, &classes, &timers, 3, false).expect("a timed mine is fed");
         assert_eq!(out[item::ID], 5.);
         assert_eq!(out[item::CLASS], 9.);
         assert_eq!([out[item::X], out[item::Y], out[item::Z]], [1., 2., 3.]);
@@ -3639,14 +3650,18 @@ mod item_timer_tests {
         assert!(!out[item::LIFE].is_finite());
         // Gone from the field: the row clears the timer instead of ticking.
         row[r::ACTIVE] = 0.;
-        let out = audio_item_row(&row, &classes, &timers).expect("an inactive mine still clears");
+        let out = audio_item_row(&row, &classes, &timers, 3, false).expect("an inactive mine still clears");
         assert_eq!(out[item::PRESENT], 0.);
         // A mine with no fuse (a land mine) and an unknown class are not fed.
         row[r::ACTIVE] = 1.;
         row[r::DEFINITION_ID] = 2.;
-        assert_eq!(audio_item_row(&row, &classes, &timers), None);
+        assert_eq!(audio_item_row(&row, &classes, &timers, 3, false), None);
         row[r::DEFINITION_ID] = 3.;
-        assert_eq!(audio_item_row(&row, &[usize::MAX; 4], &timers), None);
+        assert_eq!(audio_item_row(&row, &[usize::MAX; 4], &timers, 3, false), None);
+        // An id past the combat registry sounds only while the server
+        // names this client's deployed paths, like every other definition.
+        assert_eq!(audio_item_row(&row, &classes, &timers, 2, false), None);
+        assert!(audio_item_row(&row, &classes, &timers, 2, true).is_some());
     }
 }
 

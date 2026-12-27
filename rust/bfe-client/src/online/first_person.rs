@@ -261,7 +261,7 @@ impl Views {
         // hand, a repair tool while it works, otherwise the primary. Every
         // weapon's row is kept current, the thrown one's too.
         let selected = prediction.selected();
-        let (mut primary, mut shown, mut throwing, mut repairing) = (0, None, None, None);
+        let (mut primary, mut shown, mut throwing) = (0, None, None);
         for weapon in prediction.weapons() {
             let index = weapon.def.0.saturating_sub(1) as usize;
             if index >= self.weapons.len() {
@@ -274,14 +274,14 @@ impl Views {
             if self.thrown[index] && weapon.busy() {
                 throwing.get_or_insert((index, weapon.throw_time));
             }
-            if self.repair[index] && weapon.busy() {
-                repairing.get_or_insert(index);
-            }
             if shown.is_none() && primary as f64 == selected[0] {
                 shown = Some(index);
             }
             primary += 1;
         }
+        // The replayed arsenal cannot say a repair tool is at work (it
+        // replays with no repair target): the restored one does.
+        let repairing = prediction.restored_repair(&receiver.own).filter(|&index| index < self.weapons.len());
         if let Some(index) = in_hand_weapon(throwing.map(|(i, _)| i), repairing, shown) {
             units.input[f::FIRST_PERSON_SHOWN] = index as f64;
         }
