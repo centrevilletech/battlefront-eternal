@@ -465,7 +465,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     let event_loop = new_event_loop()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     #[cfg(target_os = "linux")]
-    wayland_reader::start(event_loop.owned_display_handle());
+    let _wayland_reader = wayland_reader::start(event_loop.owned_display_handle());
 
     let platform_smoke = (opts.script.as_deref() == Some("platform-smoke"))
         .then(|| platform_smoke::Smoke::new(opts.shots_dir.clone()));
