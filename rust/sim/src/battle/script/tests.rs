@@ -1916,6 +1916,58 @@ fn only_a_duplicate_conquest_death_debit_is_suppressed() {
     }
 }
 
+/// Play both sides of the map's own objective. Leave a single post with
+/// each army in turn and hold it without combat, so only territory can
+/// change the count. The dedicated server test drives the captures in full.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED), all Conquest maps"]
+fn one_post_in_each_conquest_mission_costs_reserves_on_both_sides() {
+    use crate::battle::rules::events::Event;
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(prepared_root().join("missions.json")).unwrap()
+    ).unwrap();
+    let mut tested = 0;
+    for row in catalog["missions"].as_array().unwrap().iter().filter(|m| m["plays"].as_bool() == Some(true) && m["mode"] == "con") {
+        let mission = FlatMission {
+            map: row["map"].as_str().unwrap(), era: row["era"].as_str().unwrap(), mode: "con",
+            entry: row["script"].as_str().unwrap(), prepared: true,
+        };
+        let (mut w, admitted, telemetry) = prepared_world(mission, 42, 0);
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+        let mut tick = 0;
+        let mut advance = |w: &mut Root, ticks| {
+            for _ in 0..ticks {
+                tick += 1;
+                flat_step(w, admitted.units, &mut clock, tick);
+            }
+        };
+        advance(&mut w, 10);
+        let posts = w.sim.store.command_posts.posts.iter().copied().filter(|&r| {
+            let p = w.sim.store.post.get(r).unwrap();
+            p.active && (0.0..=2.0).contains(&p.team)
+        }).collect::<Vec<_>>();
+        for defender in [1usize, 2] {
+            for (i, &post) in posts.iter().enumerate() {
+                let team = if i == 0 { defender } else { 3 - defender } as f64;
+                let p = w.sim.store.post.get_mut(post).unwrap();
+                if p.team != team {
+                    p.team = team;
+                    w.battle.rule_events.as_mut().unwrap().push(Event::PostCaptured { post, team });
+                }
+            }
+            let before = telemetry.read().reinforcements[defender];
+            advance(&mut w, 395);
+            let after = telemetry.read().reinforcements[defender];
+            let host = w.mission_view().unwrap().host;
+            assert!(host.diagnostics.errors.is_empty(), "{}: {:?}", mission.entry, host.diagnostics.errors);
+            assert!(host.post_rules.rates[defender] > 0. && after < before,
+                "{} team {defender}: {before} to {after}", mission.entry);
+        }
+        tested += 1;
+    }
+    assert!(tested > 0, "no playable Conquest missions");
+}
+
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn death_star_conquest_spends_one_ticket_per_soldier_on_both_teams() {

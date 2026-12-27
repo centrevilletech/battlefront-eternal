@@ -51,12 +51,12 @@ fn watch_tickets(battle: &mut Battle, team: usize, ticks: usize) -> [Option<u32>
     latest
 }
 
-/// Two players on a dedicated server. Drive the real capture callbacks so
+/// Players on a dedicated server. Drive the real capture callbacks so
 /// the mission has to update both its bleed timer and the host's tickets.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
-    let mut battle = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 2);
+    let mut battle = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 4);
     let attacker = battle.deploy(0);
     let defender = battle.deploy(1);
     let active = battle.soldier(attacker).unwrap().team;
@@ -106,6 +106,37 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
     assert_eq!(after.tickets, f64::from(tickets));
     assert_eq!(sent_before, [Some(before.tickets as u32); 2]);
     assert_eq!(sent_after, [Some(after.tickets as u32); 2]);
+
+    // A second defender takes the field. At two tickets the objective
+    // must stop, leaving both soldiers alive. No command post changes
+    // hands while we disconnect that player and return a reserve.
+    let places = battle.places();
+    let peer = (2..4).find(|&p| {
+        battle.host.context.owned(|w| w.probe_team(places[p])).unwrap() == Some(other)
+    }).expect("a second defender");
+    battle.deploy(peer);
+    assert!(battle.host.context.owned(|w| w.probe_set_tickets(defender, 3.)).unwrap());
+    let team = other as usize;
+    let state = |b: &Battle| b.host.context.owned(|w| {
+        let counts = w.team_census()[team];
+        let host = w.mission_view().unwrap().host;
+        (counts.posts, counts.alive, host.post_rules.rates[team], host.reinforcements()[team])
+    }).unwrap();
+    assert_eq!(watch_tickets(&mut battle, team, 540), [Some(2); 2]);
+    assert_eq!(state(&battle), (1, 2, 0., 2));
+
+    battle.host.remove_player(&battle.peers[peer].id);
+    let sent = watch_tickets(&mut battle, team, 420);
+    println!("after disconnect (posts, living, rate, tickets) {:?}, players {sent:?}", state(&battle));
+    assert_eq!(state(&battle), (1, 1, 0., 1));
+    assert_eq!(sent, [Some(1); 2]);
+
+    // Mission script awards also restore reserves. Wait one full bleed
+    // period per ticket, without charging the pause retroactively.
+    assert!(battle.host.context.owned(|w| w.probe_set_tickets(defender, 6.)).unwrap());
+    assert_eq!(watch_tickets(&mut battle, team, 60), [Some(6); 2]);
+    assert_eq!(watch_tickets(&mut battle, team, 360), [Some(4); 2]);
+    assert_eq!(state(&battle), (1, 1, rate, 4));
 }
 
 /// A tap with the Spy's primary weapon should start a burst. At arm's

@@ -268,13 +268,18 @@ fn dispatch_single_event(
             if !ctx.host_mut().begin_timer_delivery(timer_id, arm_gen, current.next_listener_id) {
                 return Ok(true);
             }
-            dispatch_family(
+            let before = [ctx.host().post_rules.rates[1], ctx.host().post_rules.rates[2]];
+            let result = dispatch_family(
                 ctx,
                 query,
                 &[ScriptValue::Number(timer_id as f32)],
                 &mut current.next_listener_id,
                 call_out,
-            )
+            );
+            if result.is_ok() && before != [0.; 2] {
+                with_actions(|a| super::conquest::remember_pause(ctx.host_mut(), timer_id, arm_gen, before, a));
+            }
+            result
         }
         PendingEvent::Character { character, team, human, vehicle, .. } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
@@ -1367,6 +1372,7 @@ impl EventRules for ScriptRules {
         }
 
         self.check_decision_deadlines(actions);
+        super::conquest::resume_bleed(&mut self.host, actions);
         self.publish_actions(actions);
     }
 }
