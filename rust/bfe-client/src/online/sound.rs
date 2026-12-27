@@ -1794,28 +1794,19 @@ impl Sound {
             }
         }
         runtime.phase.post_count = self.posts.len().min(runtime.phase.posts.len());
-        // Timed mines tick in the audio scene: feed it the live items by
-        // their wire id, clearing last frame's first so a bomb that left
-        // the table stops ticking on the frame it goes.
-        for id in self.item_fed.drain(..) {
-            runtime.phase.items[id][item::PRESENT] = 0.;
-        }
-        for row in receiver.active().filter(|row| row[r::KIND] == k::ITEM as f64) {
-            let Some(out) = audio_item_row(row, &self.combat_classes, &self.item_timers, self.combat_count, self.deployed_ok) else {
-                continue;
-            };
-            let id = out[item::ID] as usize;
-            if id >= runtime.phase.items.len() || id >= self.item_lives.len() {
-                continue;
-            }
-            if self.item_lives[id] != Some(row[r::GENERATION]) {
-                self.item_lives[id] = Some(row[r::GENERATION]);
-                runtime.phase.item_state[id] = Default::default();
-            }
-            runtime.phase.items[id] = out;
-            runtime.phase.item_count = runtime.phase.item_count.max(id + 1);
-            self.item_fed.push(id);
-        }
+        // Timed mines tick in the audio scene: feed it the live items.
+        feed_item_timers(
+            &mut runtime.phase.items,
+            &mut runtime.phase.item_state,
+            &mut runtime.phase.item_count,
+            receiver.active().filter(|row| row[r::KIND] == k::ITEM as f64),
+            &self.combat_classes,
+            &self.item_timers,
+            self.combat_count,
+            self.deployed_ok,
+            &mut self.item_lives,
+            &mut self.item_fed,
+        );
         let mut seen = [false; OWN + 1];
         // Build the current pilot relation once. Looking through every unit
         // for every hull turns this frame into O(vehicles * actors), despite
@@ -3624,9 +3615,48 @@ fn audio_item_row(
     Some(out)
 }
 
+/// Feed one frame of live timed items to the audio scene, by their wire
+/// id. Last frame's are cleared first, so a bomb that left the table
+/// stops ticking on the frame it goes; a re-used id under a new
+/// generation restarts its fuse state. `lives` and `fed` are the caller's
+/// kept buffers, re-used every frame. With no fuses (`timers` empty, the
+/// 2005 battles this release) nothing is fed.
+fn feed_item_timers<'a>(
+    items: &mut [[f64; item::STRIDE]],
+    states: &mut [audio_control::scene::ItemState],
+    count: &mut usize,
+    rows: impl Iterator<Item = &'a [f64; r::STRIDE]>,
+    classes: &[usize],
+    timers: &[Option<f64>],
+    combat_count: usize,
+    deployed_ok: bool,
+    lives: &mut [Option<f64>],
+    fed: &mut Vec<usize>,
+) {
+    for id in fed.drain(..) {
+        items[id][item::PRESENT] = 0.;
+    }
+    for row in rows {
+        let Some(out) = audio_item_row(row, classes, timers, combat_count, deployed_ok) else {
+            continue;
+        };
+        let id = out[item::ID] as usize;
+        if id >= items.len() || id >= states.len() || id >= lives.len() {
+            continue;
+        }
+        if lives[id] != Some(row[r::GENERATION]) {
+            lives[id] = Some(row[r::GENERATION]);
+            states[id] = Default::default();
+        }
+        items[id] = out;
+        *count = (*count).max(id + 1);
+        fed.push(id);
+    }
+}
+
 #[cfg(test)]
 mod item_timer_tests {
-    use super::{audio_item_row, item, r};
+    use super::{audio_item_row, feed_item_timers, item, r};
 
     #[test]
     fn a_timed_mine_reaches_the_audio_scene_with_its_fuse() {
@@ -3662,6 +3692,51 @@ mod item_timer_tests {
         // names this client's deployed paths, like every other definition.
         assert_eq!(audio_item_row(&row, &classes, &timers, 2, false), None);
         assert!(audio_item_row(&row, &classes, &timers, 2, true).is_some());
+    }
+
+    fn bomb(id: f64, generation: f64) -> [f64; r::STRIDE] {
+        let mut row = [0.; r::STRIDE];
+        row[r::ID] = id;
+        row[r::GENERATION] = generation;
+        row[r::ACTIVE] = 1.;
+        row[r::DEFINITION_ID] = 3.;
+        row
+    }
+
+    #[test]
+    fn a_frame_feeds_its_bombs_and_the_next_clears_the_gone() {
+        let classes = [usize::MAX, usize::MAX, usize::MAX, 9];
+        let timers = [None, None, None, Some(5.0)];
+        let mut items = vec![[0.; item::STRIDE]; 8];
+        let mut states = vec![audio_control::scene::ItemState::default(); 8];
+        let mut lives = vec![None; 8];
+        let mut fed = Vec::new();
+        let mut count = 0;
+        // Two bombs on the field at once, each under its own wire id.
+        let rows = [bomb(3., 1.), bomb(5., 1.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        assert_eq!(items[3][item::PRESENT], 1.);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        assert_eq!(items[5][item::SPAN], 5.);
+        assert_eq!(count, 6);
+        assert_eq!(lives[3], Some(1.));
+        assert_eq!(lives[5], Some(1.));
+        // The next frame without the first bomb clears it on that frame;
+        // the second keeps ticking.
+        let rows = [bomb(5., 1.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        assert_eq!(items[3][item::PRESENT], 0.);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        // The same id back under a new generation starts a new life.
+        let rows = [bomb(5., 2.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        assert_eq!(lives[5], Some(2.));
+        // A 2005 battle carries no fuses this release: nothing is fed,
+        // and last frame's rows are still cleared.
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &[], 3, false, &mut lives, &mut fed);
+        assert_eq!(items[5][item::PRESENT], 0.);
+        assert!(fed.is_empty());
     }
 }
 
