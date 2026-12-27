@@ -1292,9 +1292,15 @@ impl StandaloneWindowApp {
                     optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::reticles_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::music_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
                         shell.refresh_backdrop(&self.settings);
+                        // Its music too, where the 2005 game's is the only one: read with the menu.
+                        let music = &shell.app.data;
+                        if music.missing && music.music.is_empty() {
+                            self.later_reload = Some(folder.clone());
+                        }
                     }
                 }
                 startup::record_sound_update(&folder, &self.settings);

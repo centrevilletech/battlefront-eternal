@@ -497,7 +497,7 @@ class ScriptChainTests(unittest.TestCase):
                 outputs = data["outputs"]
                 self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom",
                                                 "energy:loom", "attached:loom", "haze:loom", "movies:shell",
-                                                "reticles:hud", "*"})
+                                                "reticles:hud", "music:shell", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [len(COMMON_BYTES)])
@@ -533,7 +533,7 @@ class ScriptChainTests(unittest.TestCase):
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
                                   "energy/loom.json", "haze/loom/haze.json", "movies/manifest.json",
-                                  "reticles/shapes.json", "water/loom/water.json"])
+                                  "music/music.json", "reticles/shapes.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 

@@ -527,8 +527,10 @@ pub struct ShellAudioMixer {
 }
 
 impl ShellAudioMixer {
-    /// Creates a new `ShellAudioMixer` for `data` and optional `content_dir`.
+    /// Creates a new `ShellAudioMixer` for `data` and optional `content_dir` (the 2004 game's;
+    /// `data.sound_dir` takes its place when the menu has only the 2005 game's sound).
     pub fn new(data: &ShellData, content_dir: Option<&Path>) -> Self {
+        let content_dir = data.sound_dir.as_deref().or(content_dir);
         // Initialize the 2-bus `Frontend` DSP mixer at 48 kHz with default unit
         // volumes (`master = 1.0`, `music = 0.6`, `fx = 0.3`), matching `BUSES`.
         let mut frontend = Frontend::new(TARGET_RATE as f64);
