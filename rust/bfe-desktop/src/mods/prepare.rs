@@ -360,7 +360,10 @@ fn stop(child: &mut Child) {
     #[cfg(unix)]
     let _ = Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).status();
     #[cfg(windows)]
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).status();
+    let _ = {
+        use std::os::windows::process::CommandExt;
+        Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).creation_flags(0x0800_0000).status() // CREATE_NO_WINDOW
+    };
     let _ = child.kill();
 }
 

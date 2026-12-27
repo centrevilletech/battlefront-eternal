@@ -39,7 +39,7 @@ pub use bfe_content::mods::{
     ModOptionChoice, ModOptionGroup, ModOptionScope, ModPart, ModRecord, ModReplacement, ModState,
     ProfileModState, COMPOSED_OPTIONS_FILE, MOD_RECORD_FILE, MOD_RECORD_SCHEMA, MOD_STATE_FILE,
 };
-use bfe_content::mods_overlay::{overlay_error, validate_prepared};
+use bfe_content::mods_overlay::{overlay_error, validate_prepared, DAMAGED_FILE, TOOL_INPUT_FILES};
 use bfe_family::GameFamily;
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +161,17 @@ impl InstalledMod {
     pub fn release_conflict(&self) -> Option<&str> {
         self.record.problems.iter().find(|p| p.starts_with(PARTS_FROM_RELEASES)).map(String::as_str)
     }
+}
+
+/// Whether battles leave `record`'s mod out because its prepared files are missing or damaged, and
+/// preparing it again can help: not while parts of its package are missing or do not match. A 2005 mod
+/// of another generation is told apart by `ModRecord::needs_swbf2_refresh`.
+pub fn is_left_out(record: &ModRecord, mods_dir: &Path) -> bool {
+    is_preparable(record)
+        && !record.needs_swbf2_refresh()
+        && record.missing_parts().is_empty()
+        && !record.problems.iter().any(|p| p.starts_with(PARTS_FROM_RELEASES))
+        && record.clone().as_prepared().active_prepared_dir(mods_dir).is_none()
 }
 
 /// Whether `record` has anything to prepare: add-on maps, preparable replacements or a Shader
@@ -591,7 +602,7 @@ impl ModContext {
             };
             if let Err(error) = check {
                 prepared_ready = false;
-                record.problems.push(format!("{PREPARATION_FAILED}{error} This mod is skipped until prepared again."));
+                record.problems.push(format!("{PREPARATION_FAILED}{error}{SKIPPED_FOR_NOW}"));
             } else if let Some(error) = overlay_error(&root) {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}"));
             }
@@ -1294,7 +1305,29 @@ impl ModContext {
         &self,
         mod_id: &str,
         cancel: &CancelToken,
+        on_progress: impl FnMut(&ModInstallProgress),
+    ) -> Result<InstalledMod, String> {
+        let mut tools_finished = false;
+        let result = self.prepare_and_land(mod_id, cancel, on_progress, &mut tools_finished);
+        // What goes wrong after the tools is the record's to say too.
+        if let Some(err) = result.as_ref().err().filter(|err| tools_finished && *err != CANCELLED_MSG) {
+            let mod_dir = self.mods_dir.join(mod_id);
+            if let Ok(mut record) = read_mod_record(&mod_dir) {
+                record.problems.retain(|p| !p.starts_with(PREPARATION_FAILED));
+                record.problems.push(format!("{PREPARATION_FAILED}{err}"));
+                let _ = write_mod_record(&mod_dir, &record);
+            }
+        }
+        result
+    }
+
+    /// [`ModContext::prepare_mod`]; `tools_finished` once the tools are done and only their result is left to take in.
+    fn prepare_and_land(
+        &self,
+        mod_id: &str,
+        cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
+        tools_finished: &mut bool,
     ) -> Result<InstalledMod, String> {
         validate_mod_id(mod_id)?;
         let mod_dir = self.mods_dir.join(mod_id);
@@ -1361,6 +1394,12 @@ impl ModContext {
         // The tools write the mod's own files where a content root keeps its game's.
         let output = bfe_content::layout::family_dir(&work, family);
         fs::create_dir_all(&output).map_err(|e| format!("Failed creating {}: {e}", output.display()))?;
+        // What the tools are told lies beside the work folder: a 2004 work folder is the content
+        // root itself, whose every file the tools list as the mod's.
+        let [replaces_input, options_input] = TOOL_INPUT_FILES.map(|name| {
+            let _ = crate::busy::remove_file(&work.join(name));
+            prepared_root.join(format!("{generation}{name}"))
+        });
 
         let is_win = toolchain.platform == "win32" || toolchain.platform == "windows";
         let addons: Vec<String> = record
@@ -1382,16 +1421,14 @@ impl ModContext {
             if detect::recover_expanded_parts(&source_dir, &mut candidate)? {
                 sources = detect::resolve_replacement_sources(&source_dir, &candidate.addon_dirs, &candidate.data_roots)?;
             }
-            let file = work.join(".replaces.json");
-            prepare::write_replaces_map(&file, &sources)?;
-            Some(file)
+            prepare::write_replaces_map(&replaces_input, &sources)?;
+            Some(replaces_input)
         } else {
             None
         };
         let options_file = if !candidate.options.is_empty() {
-            let file = work.join(".options-spec.json");
-            options::write_options_spec(&file, &source_dir, &record.id, &candidate.options)?;
-            Some(file)
+            options::write_options_spec(&options_input, &source_dir, &record.id, &candidate.options)?;
+            Some(options_input)
         } else {
             None
         };
@@ -1487,11 +1524,12 @@ impl ModContext {
             return Err(err);
         }
         if let Some(file) = &replaces_file {
-            let _ = fs::remove_file(file);
+            let _ = crate::busy::remove_file(file);
         }
         if let Some(file) = &options_file {
-            let _ = fs::remove_file(file);
+            let _ = crate::busy::remove_file(file);
         }
+        *tools_finished = true;
         let mut record = candidate;
 
         // The mod's own files make its record; an add-on map root then links the library's
@@ -1506,6 +1544,9 @@ impl ModContext {
             if let Ok((_, _, old_problems, _)) = prepare::read_receipt(&old_output) {
                 record.problems.retain(|p| !old_problems.contains(p));
             }
+        }
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
         }
         // The files the mod plays with, so a server and a player match on them however each
         // installed it: from an archive or a folder, wrapped or not, under any id.
@@ -1536,29 +1577,30 @@ impl ModContext {
                 prepare::write_root_loading(&output, &record.missions)?;
             }
         }
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
         // Keep the previous generation until the new files and their record have both landed.
         validate_prepared(&record, &work)?;
         let aside = prepared_root.join(format!(".previous-{}", random_hex_suffix()));
         if finished.exists() {
-            fs::rename(&finished, &aside).map_err(|e| format!("Failed replacing {}: {e}", finished.display()))?;
+            crate::busy::rename(&finished, &aside).map_err(|e| format!("Failed replacing {}: {e}", finished.display()))?;
         }
-        if let Err(error) = fs::rename(&work, &finished) {
+        if let Err(error) = crate::busy::rename(&work, &finished) {
             if aside.exists() {
-                fs::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
+                crate::busy::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
             }
             return Err(format!("Failed finishing {}: {error}", finished.display()));
         }
         if let Err(error) = write_mod_record(&mod_dir, &record) {
-            fs::rename(&finished, &work).map_err(|e| format!("Failed rolling back {}: {e}", finished.display()))?;
+            crate::busy::rename(&finished, &work).map_err(|e| format!("Failed rolling back {}: {e}", finished.display()))?;
             if aside.exists() {
-                fs::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
+                crate::busy::rename(&aside, &finished).map_err(|e| format!("Failed restoring {}: {e}", finished.display()))?;
             }
             return Err(error);
         }
-        for entry in fs::read_dir(&prepared_root).map_err(|e| format!("Failed reading {}: {e}", prepared_root.display()))?.flatten() {
-            if entry.path() != finished {
-                let _ = fs::remove_dir_all(entry.path());
-            }
+        for path in fs::read_dir(&prepared_root).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| *path != finished) {
+            let _ = if path.is_dir() { crate::busy::remove_dir_all(&path) } else { crate::busy::remove_file(&path) };
         }
         prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
         if let Some(check) = self.play_check.filter(|_| !record.replaces.is_empty()) {
@@ -1580,6 +1622,52 @@ impl ModContext {
             .position(|id| id == mod_id)
             .and_then(|i| u32::try_from(i).ok());
         Ok(self.installed(record, order))
+    }
+
+    /// The mods that are on and only need preparing again from their kept files, with nothing for the
+    /// player to decide or fetch, the smallest first: a 2005 mod of another generation (every 2005
+    /// mod waits for it), one whose prepared files are damaged, and one whose preparation once
+    /// finished but never landed (previews 479 to 496 left every 2004 mod that replaces the game's
+    /// files so, with no reason in its record). A mod whose record says why its preparation failed
+    /// waits for the player, and with Classic only on nothing needs them.
+    pub fn repairable(&self) -> Vec<String> {
+        if self.toolchain.is_none() || self.classic_only() {
+            return Vec::new();
+        }
+        let prepared = self.prepared_games();
+        let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
+        let mut found: Vec<InstalledMod> = self.list_installed()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| {
+                let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
+                let to_repair = match m.record.prepared_generation {
+                    Some(_) if m.record.needs_swbf2_refresh() => failures.peek().is_none(),
+                    Some(_) => failures.peek().is_some() && failures.all(damaged),
+                    None => failures.peek().is_none() && self.finished_but_never_landed(m),
+                };
+                m.enabled
+                    && to_repair
+                    && m.needs_prepare()
+                    && m.release_conflict().is_none()
+                    && m.missing_parts.is_empty()
+                    && prepared[usize::from(m.record.game == GameFamily::Swbf2)]
+                    && self.game_dirs.get(&m.record.game).is_some_and(|dir| dir.is_dir())
+            })
+            .collect();
+        let size = |m: &InstalledMod| m.record.prepared_bytes.max(m.record.archive_bytes);
+        found.sort_by(|a, b| size(a).total_cmp(&size(b)));
+        found.into_iter().map(|m| m.record.id).collect()
+    }
+
+    /// Whether a work folder of the mod, of any generation, holds a finished preparation.
+    fn finished_but_never_landed(&self, m: &InstalledMod) -> bool {
+        fs::read_dir(m.dir.join("prepared")).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| name.ends_with(".work"))
+                    && prepare::read_receipt(&bfe_content::layout::family_dir(&entry.path(), m.record.game)).is_ok_and(|receipt| receipt.0)
+            })
+        })
     }
 
     /// Removes an installed mod: its folder `mods/<id>/` and its place in
@@ -2404,6 +2492,8 @@ fn releases_note(parts: &[ModPart], required: &[String]) -> Option<String> {
 
 /// How a record's entry starts when the mod's preparation failed.
 const PREPARATION_FAILED: &str = "Preparation: ";
+/// Ends what listing the mods finds wrong with prepared files; a record never holds it.
+const SKIPPED_FOR_NOW: &str = " This mod is skipped until prepared again.";
 /// How a package's note starts while parts of it are still to add.
 const PARTS_STILL_TO_ADD: &str = "Still to add from the mod's page: ";
 /// How a package's note starts while its parts come from different releases.
@@ -2433,8 +2523,8 @@ fn archive_file_name(url: &str) -> &'static str {
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let tmp = dir.join(format!(".{name}.{}.tmp", random_hex_suffix()));
     fs::write(&tmp, bytes).map_err(|e| format!("Failed writing {name}: {e}"))?;
-    fs::rename(&tmp, dir.join(name)).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
+    crate::busy::rename(&tmp, &dir.join(name)).map_err(|e| {
+        let _ = crate::busy::remove_file(&tmp);
         format!("Failed saving {name}: {e}")
     })
 }
@@ -4287,6 +4377,61 @@ echo '@@{"event":"finished"}'
 
     #[cfg(unix)]
     #[test]
+    fn an_outdated_2005_mod_holds_the_others_until_it_is_prepared_or_off() {
+        let root = temp("outdated2");
+        let ctx = preparation_context(&root);
+        let generation = ctx.current_generation(GameFamily::Swbf2);
+        for (id, bytes) in [("good", 10.0), ("old", 900.0), ("older", 50.0), ("off", 1.0)] {
+            let file = ctx.mods_dir.join(id).join("source/Pack/data/_LVL_PC/side/rep.lvl");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, id).unwrap();
+            put_record(&ctx, id, serde_json::json!({
+                "game": "swbf2", "installedAt": "2026-12-20", "archiveBytes": bytes, "dataRoots": ["Pack/data/_LVL_PC"], "kinds": ["side"],
+                "replaces": [{"kind": "side", "target": "side/rep.lvl"}]
+            }));
+            ctx.prepare_mod(id, &CancelToken::new(), |_| {}).unwrap();
+        }
+        let outdate = |id: &str| {
+            let dir = ctx.mods_dir.join(id);
+            let mut record = read_mod_record(&dir).unwrap();
+            record.prepared_generation = Some(generation - 1);
+            write_mod_record(&dir, &record).unwrap();
+            fs::rename(dir.join(format!("prepared/{generation}")), dir.join(format!("prepared/{}", generation - 1))).unwrap();
+        };
+        let playing = || -> Vec<String> {
+            bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).into_iter().map(|r| r.id).collect()
+        };
+        for id in ["old", "older", "off"] {
+            outdate(id);
+        }
+        ctx.set_enabled("good", true).unwrap();
+        assert_eq!(playing(), ["good"]);
+        assert!(ctx.repairable().is_empty(), "an outdated mod that is off is left alone");
+        ctx.set_enabled("old", true).unwrap();
+        ctx.set_enabled("older", true).unwrap();
+        assert!(playing().is_empty(), "the battle runs on the game's own files");
+        assert_eq!(ctx.repairable(), ["older", "old"], "the smallest first");
+        for id in ctx.repairable() {
+            ctx.prepare_mod(&id, &CancelToken::new(), |_| {}).unwrap();
+        }
+        assert_eq!(playing(), ["good", "old", "older"]);
+        assert!(ctx.repairable().is_empty());
+
+        // Cancelled and turned off, the others play.
+        outdate("old");
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert_eq!(ctx.prepare_mod("old", &cancel, |_| {}).unwrap_err(), CANCELLED_MSG);
+        assert!(playing().is_empty());
+        assert_eq!(ctx.repairable(), ["old"], "the next start offers it again");
+        ctx.set_enabled("old", false).unwrap();
+        assert_eq!(playing(), ["good", "older"]);
+        assert!(ctx.repairable().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn preparing_an_expanded_generation_20_install_recovers_only_its_sibling_parts() {
         let root = temp("expanded-upgrade");
         let ctx = preparation_context(&root);
@@ -4334,7 +4479,7 @@ echo '@@{"event":"finished"}'
         assert!(previous.join(".prepare-mod.json").is_file(), "the previous files are kept for recovery");
         assert_eq!(kept.prepared_generation, Some(20));
         assert!(kept.active_prepared_dir(&ctx.mods_dir).is_none(), "old layouts cannot overlay the updated game");
-        let inputs = dir.join(format!("prepared/{generation}.work/.replaces.json"));
+        let inputs = dir.join(format!("prepared/{generation}.replaces.json"));
         let resolved: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(inputs).unwrap()).unwrap();
         assert_eq!(resolved[shared], source.join(space).join(shared));
         assert_eq!(resolved.len(), 3);
@@ -4616,6 +4761,130 @@ exit 1
         ctx.set_enabled(&installed.record.id, true).unwrap();
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None), mod_root);
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "stock", None), ctx.content_root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Lists every file of its output as the mod's, as the real tools do.
+    #[cfg(unix)]
+    const STAND_IN_SIDE_TOOLS: &[u8] = br#"#!/bin/sh
+out="$BFE_CONTENT_DIR"
+[ -f "$BFE_MOD_REPLACES" ] || exit 1
+mkdir -p "$out/sides/rep"
+printf '{"units":{"trooper":{}}}' > "$out/sides/rep/units.json"
+files=$(cd "$out" && find . -type f ! -name .prepare-mod.json | sed 's|^\./|"|; s|$|"|' | paste -sd, -)
+printf '{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":[%s]}' "$files" > "$out/.prepare-mod.json"
+echo '@@{"event":"finished"}'
+"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_2004_side_mod_prepares_and_a_damaged_one_is_repaired_from_its_kept_files() {
+        let root = temp("sides1");
+        let res = root.join("res");
+        fs::create_dir_all(res.join("toolchain/python/bin")).unwrap();
+        fs::create_dir_all(res.join("tools")).unwrap();
+        crate::test_programs::write(&res.join("toolchain/python/bin/python3"), STAND_IN_SIDE_TOOLS);
+        fs::write(res.join("tools/prepare.py"), b"").unwrap();
+        fs::write(res.join("tools/content-version.json"), crate::prepare::CHECKOUT_CONTENT_VERSION_JSON).unwrap();
+        let game = root.join("game1");
+        fs::create_dir_all(game.join("GameData/Data/_LVL_PC/SIDE")).unwrap();
+        fs::create_dir_all(game.join("GameData/Data/_LVL_PC/Common/ENG")).unwrap();
+        fs::write(game.join("GameData/Data/_LVL_PC/Common/ENG/common.lvl"), b"invented").unwrap();
+        let mut ctx = context(&root, [true, true]);
+        ctx.toolchain = Some(ToolchainOptions {
+            packaged: true,
+            resources_path: Some(res.clone()),
+            project_root: res,
+            platform: "linux".into(),
+            arch: "x64".into(),
+        });
+        ctx.game_dirs.insert(GameFamily::Swbf1, game);
+        let archive = root.join("sides.zip");
+        zip(&archive, &[("Better Sides/Data/_LVL_PC/SIDE/rep.lvl", b"ucfb"), ("Better Sides/Data/_LVL_PC/Common/ENG/common.lvl", b"ucfb")]);
+        let installed = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap();
+        let id = installed.record.id.clone();
+        assert_eq!(installed.record.game, GameFamily::Swbf1);
+        assert!(installed.prepared_ready, "{:?}", installed.record.problems);
+        assert!(ctx.repairable().is_empty());
+
+        let generation = ctx.current_generation(GameFamily::Swbf1);
+        let units = installed.dir.join(format!("prepared/{generation}/sides/rep/units.json"));
+        fs::remove_file(&units).unwrap();
+        assert!(ctx.repairable().is_empty(), "a mod that is off waits for the player");
+        ctx.set_enabled(&id, true).unwrap();
+        assert_eq!(ctx.repairable(), [id.clone()]);
+        assert!(ctx.prepare_mod(&id, &CancelToken::new(), |_| {}).unwrap().prepared_ready);
+        assert!(units.is_file() && ctx.repairable().is_empty());
+
+        // What previews 479 to 496 left on disk (looked at after a real install with one): the work
+        // finished, its receipt lists the tools' input, that input is gone, and the record names no
+        // reason and no generation.
+        let mut record = read_mod_record(&installed.dir).unwrap();
+        record.prepared_generation = None;
+        write_mod_record(&installed.dir, &record).unwrap();
+        assert!(!record.problems.iter().any(|p| is_failure(p)), "{:?}", record.problems);
+        let prepared = installed.dir.join("prepared");
+        let old_work = prepared.join(format!("{}.work", generation - 1));
+        fs::rename(prepared.join(generation.to_string()), &old_work).unwrap();
+        fs::write(old_work.join(".prepare-mod.json"),
+            br#"{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":[".replaces.json","sides/rep/units.json"]}"#).unwrap();
+        fs::write(prepared.join(format!("{}.replaces.json", generation - 1)), b"{}").unwrap();
+        assert!(is_left_out(&record, &ctx.mods_dir), "the menus tell the player");
+        let mut parts = record.clone();
+        parts.package_parts = vec!["Part 1".into(), "Part 2".into()];
+        assert!(!is_left_out(&parts, &ctx.mods_dir), "it cannot be prepared before its parts are in");
+        let mut mixed = record.clone();
+        mixed.problems.push(format!("{PARTS_FROM_RELEASES}."));
+        assert!(!is_left_out(&mixed, &ctx.mods_dir), "it needs other parts, not preparing");
+        ctx.set_enabled(&id, false).unwrap();
+        assert!(ctx.repairable().is_empty(), "a mod that is off waits for the player");
+        ctx.set_enabled(&id, true).unwrap();
+        ctx.set_classic_only(true).unwrap();
+        assert!(ctx.repairable().is_empty(), "nothing plays, so nothing is needed");
+        ctx.set_classic_only(false).unwrap();
+        assert_eq!(ctx.repairable(), [id.clone()]);
+        let repaired = ctx.prepare_mod(&id, &CancelToken::new(), |_| {}).unwrap();
+        assert!(repaired.prepared_ready && !repaired.record.problems.iter().any(|p| is_failure(p)), "{:?}", repaired.record.problems);
+        assert_eq!(fs::read_dir(&prepared).unwrap().count(), 1, "nothing but the prepared folder is left");
+        // A stopped or never finished preparation is not a finished one.
+        fs::rename(prepared.join(generation.to_string()), &old_work).unwrap();
+        write_mod_record(&installed.dir, &record).unwrap();
+        fs::write(old_work.join(".prepare-mod.json"), br#"{"complete":false,"family":"swbf1","missions":[],"problems":[]}"#).unwrap();
+        assert!(ctx.repairable().is_empty());
+
+        // What goes wrong after the tools is in the record, and is the player's to see, not repeated at every start.
+        let res = root.join("res");
+        crate::test_programs::write(&res.join("toolchain/python/bin/python3"),
+            br#"#!/bin/sh
+printf '{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":["lost.json"]}' > "$BFE_CONTENT_DIR/.prepare-mod.json"
+printf x > "$BFE_CONTENT_DIR/lost.json"
+echo '@@{"event":"finished"}'
+"#);
+        let dir = installed.dir.clone();
+        let error = ctx.prepare_mod(&id, &CancelToken::new(), |p| {
+            // The file goes once the tools are done with it.
+            if p.phase == ModInstallPhase::Finishing {
+                let _ = fs::remove_file(dir.join(format!("prepared/{generation}.work/lost.json")));
+            }
+        }).unwrap_err();
+        assert!(read_mod_record(&installed.dir).unwrap().problems.contains(&format!("{PREPARATION_FAILED}{error}")), "{error}");
+        assert!(ctx.repairable().is_empty());
+
+        // So does a mod whose prepared files are damaged and whose own files are bad too.
+        record.prepared_generation = Some(generation);
+        record.problems = vec![format!("{PREPARATION_FAILED}rep: The mod's file side/rep.lvl is cut short.")];
+        write_mod_record(&installed.dir, &record).unwrap();
+        fs::create_dir_all(prepared.join(generation.to_string())).unwrap();
+        ctx.set_enabled(&id, true).unwrap();
+        assert!(ctx.list_installed().unwrap()[0].record.problems.iter().filter(|p| is_failure(p)).count() == 2);
+        assert!(ctx.repairable().is_empty());
+        record.problems.clear();
+        write_mod_record(&installed.dir, &record).unwrap();
+        fs::write(prepared.join(format!("{generation}/.prepare-mod.json")),
+            br#"{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":["sides/rep/units.json"]}"#).unwrap();
+        assert_eq!(ctx.repairable(), [id.clone()], "{:?}", ctx.list_installed().unwrap()[0].record.problems);
+        ctx.game_dirs.insert(GameFamily::Swbf1, root.join("unplugged"));
+        assert!(ctx.repairable().is_empty(), "the game's folder is not there");
         let _ = fs::remove_dir_all(&root);
     }
 

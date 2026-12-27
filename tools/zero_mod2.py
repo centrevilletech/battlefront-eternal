@@ -61,10 +61,10 @@ from zero_mod_options import (
     write_hud_fonts,
     write_hud_with_fallback,
 )
-from zero_mod_replace import (_link_or_copy, build_virtual_game, extra_languages, extra_string_archives,
+from zero_mod_replace import (_link_or_copy, bad_archives, build_virtual_game, extra_languages, extra_string_archives,
                               extract_replaced_streams, find_interface_addon_dir, is_user_script_target, load_replaces,
                               localized_table, merge_extra_strings,
-                              no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps,
+                              no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps, step_error,
                               user_script_has_effect, write_interface_scripts_config, write_user_scripts)
 from zero_paths import GAME, PUBLIC, child, extended, plain, resolve
 from zero_retry import replace, rmtree
@@ -1452,7 +1452,8 @@ def prepare_mod(args):
 
     plan = classify_replaces(replaces, interface_addon=interface_addon) if replaces else None
     contributed_strings = _extra_string_targets_with_locl(replaces, interface_addon=interface_addon) if replaces else []
-    problems = []
+    bad = bad_archives(replaces, GAME)
+    problems = [*bad.values()]
     if replaces:
         problems.extend(no_effect_notes(
             replaces,
@@ -2032,7 +2033,7 @@ def prepare_mod(args):
                 problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
                 say(problems[-1])
                 result = Ran(True, [])
-            error = "" if result else why(result)
+            error = "" if result else step_error(key, bad, why(result))
             if result:
                 done.add(key)
                 state["done"] = sorted(done)
@@ -2041,6 +2042,7 @@ def prepare_mod(args):
                 save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
             else:
                 failures.append({"id": key, "label": label, "error": error})
+                problems[:] = [note for note in problems if not error.startswith(note)]  # said once
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
                  seconds=round(time.time() - started, 1), error=error)
 

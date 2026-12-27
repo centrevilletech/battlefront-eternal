@@ -2186,6 +2186,42 @@ mod tests {
     }
 
     #[test]
+    fn a_2004_side_mod_whose_receipt_lists_the_tools_inputs_still_plays() {
+        let root = temp_dir("tool-inputs");
+        let (mods, library) = (root.join("mods"), root.join("library"));
+        put(&library, &[
+            ("sides/rep/units.json", r#"{"units":{"trooper":{"hp":1}}}"#),
+            ("common/shell/shell.json", r#"{"maps":[{"id":"qq1","extracted":true,"eras":{"cw":{"mission":"qq1r","extracted":true},"gcw":{"mission":"qq1a","extracted":true}}}]}"#),
+        ]);
+        let mut record = invented_record("looks", GameFamily::Swbf1, vec![ModKind::Side]);
+        record.installed_at = Some("2026-01-01".into());
+        record.prepared_generation = Some(16);
+        record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/rep.lvl".into() });
+        let prepared = mods.join("looks/prepared/16");
+        put(&prepared, &[
+            ("sides/rep/units.json", r#"{"units":{"trooper":{"hp":2}}}"#),
+            // Written where none of the game's own maps are, as the tools write it.
+            ("common/shell/shell.json", r#"{"maps":[{"id":"qq1","name":"New","extracted":false,"eras":{"cw":{"mission":"qq1r","extracted":false},"gcw":{"mission":"other","extracted":false}}}]}"#),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf1","overlayFiles":[".replaces.json",".options-spec.json","common/shell/shell.json","sides/rep/units.json"]}"#),
+        ]);
+        fs::write(mods.join("looks").join(MOD_RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        crate::mods_overlay::validate_prepared(&record, &prepared).unwrap();
+        enable(&mods, &["looks"], &[]);
+        let battle = battle_content_root(&mods, &library, GameFamily::Swbf1, "qq1", None);
+        assert!(text_of(&battle, "sides/rep/units.json").contains(r#""hp":2"#));
+        let catalog: serde_json::Value = serde_json::from_str(&text_of(&battle, "common/shell/shell.json")).unwrap();
+        let map = &catalog["maps"][0];
+        assert_eq!(map["name"], "New");
+        assert_eq!((&map["extracted"], &map["eras"]["cw"]["extracted"]), (&true.into(), &true.into()), "the game's map stays prepared");
+        assert_eq!(map["eras"]["gcw"]["extracted"], false, "another mission's battle is not the prepared one");
+        // A file the mod does play is still required.
+        fs::remove_file(prepared.join("sides/rep/units.json")).unwrap();
+        let error = crate::mods_overlay::validate_prepared(&record, &prepared).unwrap_err();
+        assert!(error.starts_with(crate::mods_overlay::DAMAGED_FILE) && error.contains("sides/rep/units.json"), "{error}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_missing_promised_file_rejects_the_whole_layer_even_when_cached() {
         let root = temp_dir("missing-overlay");
         let mods = root.join("mods");
