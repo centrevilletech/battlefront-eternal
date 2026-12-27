@@ -396,7 +396,7 @@ fn measure(name: &str, start: &dyn Fn() -> Pilot, label: &str, shaking: &mut Vec
             let rate = range(&mut steps.iter().map(|s| s.1));
             let mut corrected = [0f64; 2];
             let mut times = 0;
-            for f in &frames { for k in 0..2 { corrected[k] = corrected[k].max(f.corrected[k]); } times += usize::from(f.corrected[0] > 1e-3 || f.corrected[1] > 1e-4); }
+            for f in &frames { for (most, now) in corrected.iter_mut().zip(f.corrected) { *most = now.max(*most); } times += usize::from(f.corrected[0] > 1e-3 || f.corrected[1] > 1e-4); }
             let pending = frames.iter().map(|f| f.pending).fold(f64::INFINITY, f64::min);
             let still = frames.windows(2).filter(|w| gap(w[0].position, w[1].position) < 1e-9).count();
             let ticks = frames.windows(2).map(|w| w[1].tick - w[0].tick).fold(0f64, f64::max);
