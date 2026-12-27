@@ -25,6 +25,7 @@ sound) comes only from `zero_shell.py` (see [Regenerating](#regenerating)).
 | The loading screen's config | `Load/load.lvl` `load` chunk | `shell.json` `load` and `maps[].load` |
 | The loading screen's pictures (48) | `Load/load.lvl` and `Load/<map>.lvl` | `common/shell/load/<name>.png` |
 | The shell music (6 tracks) | `Sound/shell.lvl`, stream `shell_music` (Xbox ADPCM) | `audio/shell/<name>.opus`, `shell.json` `music` |
+| The 2005 game's menu music and transition sound, for a library without the 2004 game | its `sound/shell.lvl`, stream `shell_music`, and `meta_zoom_in` (`tools/zero_music2.py`) | `swbf2/.content/music/<name>.opus`, `meta_zoom_in.flac`, `music/music.json` |
 | The transition whooshes (10) | `Sound/shell.lvl` `SoundLayered`, samples in `Sound/common.bnk` | `audio/shell/shell_transition<N>.flac`, `shell.json` `whooshes` |
 | The shell's sound for the audio engine: buses, interface and loading sounds, whooshes | `core.lvl` and `Sound/shell.lvl` configs; `core.lvl`'s bank and `common.bnk` | `audio/shell/sound.json` and `bank.bin` |
 

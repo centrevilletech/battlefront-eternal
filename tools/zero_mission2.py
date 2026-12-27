@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 
@@ -1050,6 +1051,30 @@ def prepare_opening(args, *, initializing=False):
             finally:
                 rmtree(work, ignore_errors=True)
         steps.append(step("reticles:hud", "extra", "Aiming reticle shapes", 1, True, build_reticles))
+        # The menu's music, for a library of the 2005 game alone: an optional step like the movies' list, in music/.
+        def build_music():
+            import zero_music2
+            work = products.new_workspace(PUBLIC)
+            try:
+                zero_music2.write(GAME, work)
+                prefix = zero_music2.FOLDER + "/"
+                rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                        if row[0].startswith(prefix)]
+                if not any(row[0] == zero_music2.MANIFEST for row in rows):
+                    return Ran(False, [f"No {zero_music2.MANIFEST} was written."])
+                with water_lock:
+                    wanted = {row[0] for row in rows}
+                    installed = products.publish_shared(PUBLIC, work, rows)
+                    for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                        shared_out.pop(rel)
+                    shared_out.update((row[0], row) for row in installed)
+                    record_shared()
+                return Ran(True, [])
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                return Ran(False, [str(error)])
+            finally:
+                rmtree(work, ignore_errors=True)
+        steps.append(step("music:shell", "extra", "Menu music", 1, True, build_music))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -1152,6 +1177,8 @@ def prepare_opening(args, *, initializing=False):
                 cached = optional_listed(PUBLIC, "movies/", "manifest.json", prior.get("*"))
             elif key.startswith("reticles:"):
                 cached = optional_listed(PUBLIC, "reticles/", "shapes.json", prior.get("*"))
+            elif key.startswith("music:"):
+                cached = optional_listed(PUBLIC, "music/", "music.json", prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:

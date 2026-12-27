@@ -228,6 +228,10 @@ original's buses and rules:
   `shellmusic` comes back to 1 over a second, the screen's music is set
   and the screen shows. Between soundtrack screens
   (MAIN MENU and SINGLEPLAYER) there is no dip.
+  A library of the 2005 game alone plays that game's own menu music
+  (`swbf2/.content/music/`) and takes the menu sounds from its battles'
+  sound. Its whoosh is the planet zoom of its Galactic Conquest: the
+  original's whooshes are named there but have no samples.
 - **Menu sounds** (`shell_select_change`, `shell_menu_accept`,
   `shell_menu_exit`...) are asked for by name, as in a battle. They come
   from `shell.json`'s `sounds` when it has them; else from the front end's
