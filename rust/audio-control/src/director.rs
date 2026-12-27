@@ -190,24 +190,33 @@ impl Phase {
         self.line(index(row[if captured { p::CAPTURE11 } else { p::LOST11 } + (listener - 1) * 2 + actor - 1]));
     }
     fn ambience_options(row: &[f64; r::STRIDE]) -> Options {
-        let mut options = Options::new(index(row[r::SOUND]), AMBIENCE); options.ask.position = Some([row[r::X], row[r::Y], row[r::Z]]); options.ask.looping = Some(true);
+        let mut options = Options::new(index(row[r::SOUND]), AMBIENCE); options.ask.position = Some([row[r::X], row[r::Y], row[r::Z]]);
         options.ask.curve = Some(Curve { roll_in: 0.0, min: row[r::MIN_DISTANCE], max: row[r::MAX_DISTANCE], mute: row[r::MAX_DISTANCE], roll: 0.0 }); options.fade = 0.5; options
     }
-    /// ports Ambience.constructor/update. Static voices start once, whereas
-    /// stream regions retry only after the preceding stream handle has ended.
+    /// ports Ambience.constructor/update. Static emitters always loop once at
+    /// START (docs/formats.md), whereas stream regions retry only after the
+    /// preceding stream handle ends and honor authored looping, 3D range, and
+    /// interval/probability gates (keeping gapless looping when neither
+    /// looping nor any gate is set).
     pub fn start_ambience(&mut self) {
         for i in 0..self.director.static_emitters.len() {
             let row = self.director.static_emitters[i]; let mut options = Self::ambience_options(&row); let sound = options.ask.sound;
+            options.ask.looping = Some(true);
             if let Some(s) = self.engine.sounds.get(sound) { let mut curve = s.curve; curve.min = row[r::MIN_DISTANCE]; curve.max = row[r::MAX_DISTANCE]; curve.mute = curve.max; options.ask.curve = Some(curve); }
             let voice = self.play(options.ask); self.director.static_voices[i] = voice;
         }
     }
     pub fn ambience(&mut self) {
+        if self.paused { return; }
         for i in 0..self.director.regions.len() {
             if self.streams.playing(self.director.region_voices[i]) { continue; }
             let row = self.director.regions[i]; let mut options = Self::ambience_options(&row);
-            if let Some(s) = self.engine.sounds.get(options.ask.sound) { let mut curve = s.curve; curve.min = row[r::MIN_DISTANCE]; curve.max = row[r::MAX_DISTANCE]; curve.mute = curve.max; options.ask.curve = Some(curve); }
-            self.director.region_voices[i] = self.streams.play(&mut self.engine, options);
+            if let Some(s) = self.engine.sounds.get(options.ask.sound) {
+                let mut curve = s.curve; curve.min = row[r::MIN_DISTANCE]; curve.max = row[r::MAX_DISTANCE]; curve.mute = curve.max; options.ask.curve = Some(curve);
+                if !s.looping && !s.gated() { options.ask.looping = Some(true); }
+                else if !s.looping { options.fade = 0.0; }
+            }
+            self.director.region_voices[i] = self.streams.play_gated(&mut self.engine, options);
         }
     }
     pub fn streams_ended(&mut self) { for t in &mut self.director.tracks { if t.voice != SILENT && !self.streams.playing(t.voice) { t.ended(); } } }

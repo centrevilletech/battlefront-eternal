@@ -1838,3 +1838,123 @@ fn swbf2_classic_stereo_marks_2d_voices_for_the_linear_law_and_enhanced_trims_ev
         assert_eq!(rt.phase.engine.bus_gain(NONE), trim, "{family:?} enhanced={enhanced}: whole-mix level");
     }
 }
+
+#[test]
+fn swbf2_non_looping_ambient_regions_and_triggers_honor_play_interval_without_starvation() {
+    let mut rt = make_synth_swbf2();
+    let p = &mut rt.phase;
+    // 1-slot stream shared by two overlapping non-looping regions (like BF2 Endor ewokhorn1/2)
+    // plus a 1-slot stream for a non-looping soundtrigger (like BF2 space hangar loudspeakers).
+    let horn_stream = p.streams.definitions.len();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    let horn_seg = p.streams.segments.len();
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: horn_stream,
+        duration: 3.0,
+        channels: 2,
+        variants: [NONE; 4],
+    });
+    let trig_stream = p.streams.definitions.len();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 1 });
+    let trig_seg = p.streams.segments.len();
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: trig_stream,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    p.streams.configure();
+
+    let add_stream_snd = |p: &mut audio_control::phase::Phase, stream: usize, seg: usize, mode3d: bool, interval: f64, dev: f64| -> usize {
+        let id = p.engine.sounds.len();
+        let mut row = stream_sound_row(stream, 1.0, 0.5, false);
+        row[sound::MODE3D] = if mode3d { 1.0 } else { 0.0 };
+        row[sound::MIN_DISTANCE] = 16.0;
+        row[sound::MAX_DISTANCE] = 150.0;
+        row[sound::MUTE_DISTANCE] = 150.0;
+        row[sound::INTERVAL] = interval;
+        row[sound::INTERVAL_DEV] = dev;
+        p.engine.sounds.push(Sound::load(&row, vec![Entry { id: seg, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }]));
+        p.swbf2_mut().unwrap().sound_groups.push(0);
+        id
+    };
+    let horn1 = add_stream_snd(p, horn_stream, horn_seg, true, 50.0, 0.0);
+    let horn2 = add_stream_snd(p, horn_stream, horn_seg, true, 60.0, 0.0);
+    let speaker = add_stream_snd(p, trig_stream, trig_seg, false, 13.0, 3.0);
+
+    // Two overlapping regions on the same 1-slot stream: horn1 closer (x=10), horn2 farther (x=40), both reach 100 m.
+    for (snd, x) in [(horn1, 10.0), (horn2, 40.0)] {
+        let mut r_row = [0.0; region::STRIDE];
+        r_row[region::SOUND] = snd as f64;
+        r_row[region::X] = x;
+        r_row[region::MIN_DISTANCE] = 80.0;
+        r_row[region::MAX_DISTANCE] = 100.0;
+        p.director.regions.push(r_row);
+        p.director.region_voices.push(SILENT);
+    }
+    // Enable trigger region 0 with the non-looping loudspeaker stream sound.
+    {
+        let sw = p.swbf2_mut().unwrap();
+        sw.ambience.triggers[0].sound = speaker;
+        sw.ambience.triggers[0].enabled = true;
+    }
+
+    // Listener at origin: inside both horn regions AND inside trigger 0.
+    rt.phase.frame[frame::PX] = 0.0;
+    rt.phase.frame[frame::PZ] = 0.0;
+
+    let mut horn1_loads = Vec::new();
+    let mut horn2_loads = Vec::new();
+    let mut speaker_loads = Vec::new();
+    let mut t = 0.0;
+    let dt = 1.0 / 60.0;
+    for _ in 0..(180 * 60) {
+        t += dt;
+        rt.clear_output();
+        rt.phase.frame[frame::DT] = dt;
+        rt.phase.frame[frame::NOW] = t;
+        rt.phase.frame[frame::WALL_NOW] = t;
+        rt.step(&mut OpenRoom);
+        let reqs = rt.phase.streams.requests.clone();
+        for req in reqs {
+            if req.operation == request_kind::LOAD {
+                let dur = rt.phase.streams.segments[req.segment].duration;
+                let ch = rt.phase.streams.segments[req.segment].channels;
+                let v = req.voice as u64;
+                if rt.phase.streams.playing(rt.phase.director.region_voices[0])
+                    && rt.phase.director.region_voices[0] % audio_control::streams::STREAM_VOICES as u64 == v
+                {
+                    horn1_loads.push(rt.phase.engine.time);
+                } else if rt.phase.streams.playing(rt.phase.director.region_voices[1])
+                    && rt.phase.director.region_voices[1] % audio_control::streams::STREAM_VOICES as u64 == v
+                {
+                    horn2_loads.push(rt.phase.engine.time);
+                } else if rt.phase.streams.playing(rt.phase.swbf2().unwrap().ambience.triggers[0].voice)
+                    && rt.phase.swbf2().unwrap().ambience.triggers[0].voice % audio_control::streams::STREAM_VOICES as u64 == v
+                {
+                    speaker_loads.push(rt.phase.engine.time);
+                }
+                assert!(rt.phase.streams.ready(&mut rt.phase.engine, req.voice, req.generation, req.part, req.sample, dur, ch));
+            }
+        }
+    }
+
+    assert!(
+        (3..=4).contains(&horn1_loads.len()),
+        "50 s region must play 3-4 times in 180 s, got {} ({horn1_loads:?})",
+        horn1_loads.len()
+    );
+    assert!(
+        (3..=4).contains(&horn2_loads.len()),
+        "60 s overlapping region must not be starved while closer region cools down, got {} ({horn2_loads:?})",
+        horn2_loads.len()
+    );
+    assert!(
+        (10..=19).contains(&speaker_loads.len()),
+        "13 +/- 3 s trigger must play 10-19 times in 180 s (not ~90 back-to-back), got {} ({speaker_loads:?})",
+        speaker_loads.len()
+    );
+    for w in speaker_loads.windows(2) {
+        assert!(w[1] - w[0] >= 9.9, "trigger gap below 13-3=10 s: {:?}", w);
+    }
+}

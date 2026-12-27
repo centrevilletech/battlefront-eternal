@@ -183,6 +183,61 @@ impl Streams {
     pub fn play(&mut self, e: &mut Engine, options: Options) -> u64 {
         self.play_replacing(e, options, SILENT)
     }
+    /// Plays a stream sound while honoring its authored `PlayInterval`,
+    /// `PlayIntervalDev`, `PlayProbability`, per-entry intervals, and 3D range
+    /// for non-looping cues. Checks stream/voice/segment availability, range,
+    /// and entry readiness before consuming the gate so blocked or out-of-range
+    /// regions never steal a slot or spend their interval silently.
+    pub fn play_gated(&mut self, e: &mut Engine, mut options: Options) -> u64 {
+        let Some(sound) = e.sounds.get(options.ask.sound) else { return SILENT; };
+        if sound.kind != 4
+            || !self.free(sound.stream)
+            || !self.has_free_voice()
+            || !self.has_playable_segment(e, options.ask.sound)
+        {
+            return SILENT;
+        }
+        let looping = options.ask.looping.unwrap_or(sound.looping);
+        if !looping && sound.mode3d {
+            let curve = options.ask.curve.unwrap_or(sound.curve);
+            if options.ask.position.is_some_and(|p| curve.gain(length(sub(p, e.listener.ear))) <= 0.0) {
+                return SILENT;
+            }
+        }
+        if sound.gated() {
+            if !sound.interval_ready(e.time) {
+                return SILENT;
+            }
+            if options.segment != NONE {
+                if options.segment >= self.segments.len() || self.unavailable(e, options.segment) {
+                    return SILENT;
+                }
+            } else {
+                if !sound.has_ready_entry(e.time, |seg| seg < self.segments.len() && !self.unavailable(e, seg)) {
+                    return SILENT;
+                }
+                let Some(mut picked) = e.sounds[options.ask.sound].pick(e.time, &mut e.random) else {
+                    return SILENT;
+                };
+                if self.unavailable(e, picked) {
+                    let Some(alt) = self.first_playable_segment(e, options.ask.sound) else {
+                        return SILENT;
+                    };
+                    picked = alt;
+                }
+                options.segment = picked;
+            }
+            if !e.sounds[options.ask.sound].gate(e.time, &mut e.random) {
+                let s = &mut e.sounds[options.ask.sound];
+                if s.interval == 0.0 && s.interval_dev == 0.0 {
+                    let retry = self.segments[options.segment].duration.max(1.0);
+                    s.next = e.time + retry;
+                }
+                return SILENT;
+            }
+        }
+        self.play(e, options)
+    }
     pub(crate) fn play_replacing(&mut self, e: &mut Engine, options: Options, retiring: u64) -> u64 {
         let Some(sound) = e.sounds.get(options.ask.sound) else { return SILENT; };
         let stream = sound.stream;
