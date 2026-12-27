@@ -118,6 +118,10 @@ impl Options {
     /// Whether parked craft stop rounds where they are drawn: every battle but one that is Classic
     /// by the player's or the host's choice. One without bots has no Classic bots, so it counts too.
     pub fn drawn_hulls(&self) -> bool { self.enhanced || !self.bots.fielded }
+    /// The bots' word in the battle's query: `enhanced`, `off` when none are fielded, else `classic`.
+    pub fn ai(&self) -> &'static str {
+        if self.enhanced { "enhanced" } else if self.bots.fielded { "classic" } else { "off" }
+    }
     /// `['rep', 'cis'].includes(side) ? 'cw' : 'gcw'`.
     pub fn era(&self) -> &'static str {
         if self.side == "rep" || self.side == "cis" { "cw" } else { "gcw" }
@@ -126,7 +130,7 @@ impl Options {
     /// A 2005 battle adds `family=swbf2` and a mode other than conquest.
     pub fn query(&self) -> String {
         let mut query = format!("?map={}&side={}&era={}&ai={}&seed={}", self.map, self.side, self.era(),
-            if self.enhanced { "enhanced" } else { "classic" }, self.seed);
+            self.ai(), self.seed);
         if self.heroes { query.push_str("&heroes=1"); }
         if let Some(unit) = &self.unit { query.push_str("&unit="); query.push_str(unit); }
         if self.family == bfe_family::GameFamily::Swbf2 {
@@ -1057,19 +1061,23 @@ mod bot_settings {
         for (ai, drawn) in [("classic", false), ("off", true), ("enhanced", true)] {
             let options = Options { enhanced: ai == "enhanced", bots: Bots::read(ai, "medium", "full"), ..bay_options() };
             assert_eq!(options.drawn_hulls(), drawn);
-            assert_eq!(query_draws_hulls(&bfe_content::mission::Query::parse(&format!("?map=bay1&ai={ai}"))), drawn);
             let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+            assert_eq!(query_draws_hulls(&bfe_content::mission::Query::parse(&query)), drawn, "{query}");
             let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
                 options.family, &options.map, &query).unwrap();
             // The glow is light, not hull.
             let hull = &battle.swbf2.as_ref().unwrap().parked_hulls[0];
             assert_eq!((hull.craft.as_str(), &hull.positions[..]), ("rep/rep_fighter", &[0., 2., 0., 3., 2., 0., 0., 2., 4.][..]));
+            // The names and the reticle, which read the query, take the hull the rounds take.
+            let shown = crate::space::SpaceClientData::from_battle(&battle, &mut Default::default(), 0).unwrap();
             let content = bfe_content::content::Content::build(battle).unwrap();
             let mut w = World::new();
             sequence::run_into(&mut w, &content, &files, &options, &mut Rows::default()).unwrap();
-            let profile = w.space().unwrap().profiles.iter().find(|p| p.class_name == "rep_fighter").unwrap();
-            assert_eq!(profile.parked_hull.map(|h| (h.bounds_min, h.bounds_max)),
-                drawn.then_some(([0., 2., 0.], [3., 2., 4.])));
+            for profiles in [&shown.profiles, &w.space().unwrap().profiles] {
+                let profile = profiles.iter().find(|p| p.class_name == "rep_fighter").unwrap();
+                assert_eq!(profile.parked_hull.map(|h| (h.bounds_min, h.bounds_max)),
+                    drawn.then_some(([0., 2., 0.], [3., 2., 4.])), "{query}");
+            }
             assert_eq!(w.space().unwrap().drawn_hulls, drawn);
             rigs.push(w.craft_rigs_digest().unwrap());
         }

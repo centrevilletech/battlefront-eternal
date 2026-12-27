@@ -137,7 +137,8 @@ reproduce that.) Everywhere else:
 - a soldier's crosshair ray meets the hull his rounds meet;
 - nobody stays closed in that hull. A soldier inside a craft that stands
   landed, because it landed on him, was made round him or he got in, is put
-  where a person getting out of it stands, or on its top if no side is clear.
+  where a person getting out of it stands, or on its top if no side is clear,
+  and never inside that craft or one beside it.
 
 A library or a mod without craft rigs, or with a rig that cannot be posed,
 keeps the game's hull. The content fingerprint leaves the rigs out: online the

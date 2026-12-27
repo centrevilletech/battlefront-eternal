@@ -1021,7 +1021,7 @@ pub(super) fn prepare<T>(
     let side_reads = army_reads(&map, &order[0], setup);
     let (selected, mut battle) = load_starting_battle(declared, options.unit.as_deref(), |selected| {
         let side = selected.split('_').next().unwrap();
-        let ai = if options.enhanced { "enhanced" } else { "classic" };
+        let ai = options.ai();
         let mut query = format!(
             "?map={}&side={side}&era={}&ai={ai}&seed={}&unit={selected}&family=swbf2&mode={}&mission={}",
             selection.map, selection.era, selection.seed, selection.mode, order[0]

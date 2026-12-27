@@ -2340,6 +2340,19 @@ impl SpaceFighter {
         collision_world: usize,
         landed: bool,
     ) -> Option<[f64; 3]> {
+        self.dismount_on_deck_where(profile, bounds, collision, collision_world, landed, |_, _| true)
+    }
+
+    /// [`Self::dismount_on_deck`], passing over a side whose place `free` refuses.
+    pub fn dismount_on_deck_where(
+        &self,
+        profile: &SpaceFlightProfile,
+        bounds: &SpaceBounds,
+        collision: &mut CollisionOwner,
+        collision_world: usize,
+        landed: bool,
+        free: impl Fn(&crate::collision::State, [f64; 3]) -> bool,
+    ) -> Option<[f64; 3]> {
         let [nose, right] = self.level_axes();
         let (lo, hi) = (profile.contact_bounds_min, profile.contact_bounds_max);
         let side = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, v8math::max(-lo[0], hi[0]) + PROVISIONAL_DISMOUNT_WING_PAD);
@@ -2371,10 +2384,13 @@ impl SpaceFighter {
             let floor = collision.ray_hit(collision_world as u32, down, EXIT_DECK_ABOVE + EXIT_DECK_BELOW, ignore)
                 .filter(|(code, h)| *code != MISS && h.py.is_finite())
                 .map(|(_, h)| h.py);
-            match floor {
-                Some(y) => return Some([at[0], y, at[2]]),
-                None if !landed => return Some(at),
-                None => {}
+            let at = match floor {
+                Some(y) => [at[0], y, at[2]],
+                None if !landed => at,
+                None => continue,
+            };
+            if free(&collision.state, at) {
+                return Some(at);
             }
         }
         None
@@ -2738,6 +2754,13 @@ impl SpaceFighter {
                 tree_raycast_masked(s, tree as usize, &ray, 0., reach, bfe_content::collision::mask::SOLDIER).is_some()
             })
         })
+    }
+
+    /// A height nothing of this craft's box reaches, as it stands: nobody with
+    /// his feet there is [enclosed](Self::encloses).
+    pub fn clear_height(&self, profile: &SpaceFlightProfile) -> f64 {
+        let (lo, hi) = (profile.bounds_min, profile.bounds_max);
+        box_apply_matrix4(&[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]], &self.matrix)[4] + EXIT_HULL_TOP_PAD
     }
 
     /// Syncs this fighter's moving collision body in `collision`, showing

@@ -2294,12 +2294,19 @@ impl SpaceBattlefield {
     /// search and the earlier view put back. `landed` false: the eject hold in
     /// the air.
     fn exit_point(&mut self, collision: &mut CollisionOwner, idx: usize, landed: bool) -> Option<[f64; 3]> {
+        self.exit_point_where(collision, idx, landed, |_, _, _| true)
+    }
+
+    /// [`Self::exit_point`], passing over a side whose place `free` refuses.
+    fn exit_point_where(&mut self, collision: &mut CollisionOwner, idx: usize, landed: bool,
+        free: impl Fn(&Self, &crate::collision::State, [f64; 3]) -> bool) -> Option<[f64; 3]> {
         let prev = self.shown_hulls;
         if prev != HullMeets::Soldiers {
             self.show_hulls(collision, HullMeets::Soldiers);
         }
         let f = &self.fighters[idx];
-        let out = f.dismount_on_deck(&self.profiles[f.profile_index], &self.bounds, collision, self.collision_world, landed);
+        let out = f.dismount_on_deck_where(&self.profiles[f.profile_index], &self.bounds, collision, self.collision_world, landed,
+            |state, at| free(self, state, at));
         if prev != HullMeets::Soldiers {
             self.show_hulls(collision, prev);
         }
@@ -2316,7 +2323,7 @@ impl SpaceBattlefield {
 
     /// Nobody stays closed in the hull of a craft that stands landed, however he came to be there
     /// (it landed on him, was made round him, or he got in): he is put where a person getting out
-    /// of it stands. Classic leaves him.
+    /// of it stands, never inside this craft or one beside it. Classic leaves him.
     fn free_enclosed_soldiers(&mut self, world: &mut World) {
         if !self.drawn_hulls {
             return;
@@ -2334,15 +2341,38 @@ impl SpaceBattlefield {
                 if !f.encloses(&self.profiles[f.profile_index], &world.collision.state, position, middle) {
                     continue;
                 }
-                let exit = self.exit_point(&mut world.collision, idx, true).unwrap_or_else(|| self.hull_top(idx));
+                let exit = self.exit_point_where(&mut world.collision, idx, true, |space, state, at| space.encloser(state, at, middle).is_none())
+                    .unwrap_or_else(|| self.open_top(&world.collision.state, idx, middle));
                 match world.sim.store.unit.get_mut(unit).filter(|u| u.alive && u.generation == life).map(|u| &mut u.soldier) {
                     Some(UnitBody::Soldier(s)) => place_rider(s, exit, [0.0; 3]),
-                    Some(UnitBody::Droideka(d)) => (d.position, d.settled, d.velocity) = (exit, exit, [0.0; 3]),
+                    Some(UnitBody::Droideka(d)) => {
+                        (d.previous, d.position, d.settled, d.velocity) = (exit, exit, exit, [0.0; 3]);
+                    }
                     None => continue,
                 }
-                self.soldier_cache[i].position = exit;
+                let target = &mut self.soldier_cache[i];
+                target.center = std::array::from_fn(|k| center[k] + exit[k] - position[k]);
+                (target.position, target.velocity) = (exit, [0.0; 3]);
             }
         }
+    }
+
+    /// The craft that stands landed and closes in a soldier with his feet at `at`, as he holds
+    /// himself (`middle`) or upright.
+    fn encloser(&self, state: &crate::collision::State, at: [f64; 3], middle: f64) -> Option<usize> {
+        self.fighters.iter().position(|f| f.alive && f.state == SpaceFlightState::Landed
+            && [middle, flight::EXIT_CHEST_HEIGHT].iter().any(|m| f.encloses(&self.profiles[f.profile_index], state, at, *m)))
+    }
+
+    /// [`Self::hull_top`], over every craft that would close him in there. Each step clears one
+    /// craft for good, so it ends, and nobody is closed in where it ends.
+    fn open_top(&self, state: &crate::collision::State, idx: usize, middle: f64) -> [f64; 3] {
+        let mut at = self.hull_top(idx);
+        while let Some(over) = self.encloser(state, at, middle) {
+            let f = &self.fighters[over];
+            at[1] = f.clear_height(&self.profiles[f.profile_index]);
+        }
+        at
     }
 
     /// What the simulation takes from the craft rigs, as one word: each craft's drawn hull and the
@@ -5502,6 +5532,77 @@ pub(crate) mod tests {
                 } else {
                     assert!(now[1] > f.position[1] + 2.0, "{how}: on its top where no side has a floor, not {now:?}");
                 }
+            }
+        }
+    }
+
+    /// The place he is put is open: not the top of a hull that goes on above its contact box, and
+    /// not inside the craft beside it. He is moved once and then falls as anyone does.
+    #[test]
+    fn a_freed_soldier_is_never_put_inside_another_hull() {
+        // The hull soldiers meet reaches 5 m up, the contact box 2 m.
+        let tall = SpaceFlightProfile {
+            bounds_min: [-2.0; 3], bounds_max: [2.0, 5.0, 2.0], contact_bounds_min: [-2.0; 3], contact_bounds_max: [2.0; 3],
+            ..Default::default()
+        };
+        let rest = tall.rest_height();
+        let side = v8math::max(flight::PROVISIONAL_DISMOUNT_MIN_OFFSET, 2.0 + flight::PROVISIONAL_DISMOUNT_WING_PAD);
+        for droid in [false, true] {
+            // Where the craft beside it stands, if any, whether there is a deck, and where he is: in
+            // the third he leaves the later craft to its right, where the first one is.
+            for (beside, deck, at) in [(None, false, 0.0), (Some(side), true, 0.0), (Some(-side), true, -side), (Some(0.0), false, 0.0)] {
+                let mut craft = vec![(1, [0.0, rest, 0.0])];
+                // The last stands on the first one's top.
+                craft.extend(beside.map(|x| (1, if x == 0.0 { [0.0, rest + 6.0, 0.0] } else { [x, rest, 0.0] })));
+                let mut w = round_scene(tall.clone(), &craft, true, |w| {
+                    if deck {
+                        let world = f3::collision_world_in(&w.units);
+                        add_synthetic_box(w, world, [-30.0, -1.0, -30.0], [30.0, 0.0, 30.0], true);
+                    }
+                    vec![]
+                });
+                let tree = install_bounds_box_tree(&mut w.collision, [-2.0; 3], [2.0, 5.0, 2.0]);
+                name_craft(&mut w);
+                let man = add_synthetic_soldier(&mut w, 1.0, [at, 0.9, 0.0]);
+                if droid {
+                    w.sim.store.unit.get_mut(man).unwrap().soldier = UnitBody::Droideka(crate::gen::Droideka { position: [at, 0.0, 0.0], ..Default::default() });
+                }
+                let space = w.space_mut().unwrap();
+                space.drawn_hulls = true;
+                space.profiles[0].soldier_tree = Some(tree);
+                for f in &mut space.fighters { f.state = SpaceFlightState::Landed; }
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                let case = format!("droid={droid} beside={beside:?} deck={deck}");
+                let (now, previous) = match &w.sim.store.unit.get(man).unwrap().soldier {
+                    UnitBody::Soldier(s) => (s.position, None),
+                    UnitBody::Droideka(d) => (d.position, Some(d.previous)),
+                };
+                let space = w.space().unwrap();
+                assert!(space.encloser(&w.collision.state, now, 0.9).is_none(), "{case}: closed in at {now:?}");
+                let own = &space.fighters[0];
+                if deck {
+                    assert!(now[1].abs() < 1e-6 && v8math::hypot3(now[0] - at, 0.0, now[2]) > 2.0, "{case}: on the deck, not {now:?}");
+                } else {
+                    let top = own.position[1] + if beside.is_some() { 11.0 } else { 5.0 };
+                    assert!(now[1] > top && now[1] < top + 0.1, "{case}: on the top, not {now:?}");
+                }
+                // The rest of the tick aims at him where he now is, and nothing is drawn between.
+                let target = space.soldier_cache.iter().find(|t| t.unit == man).unwrap();
+                assert_eq!((target.position, target.velocity), (now, [0.0; 3]), "{case}");
+                assert!((0..3).all(|k| (target.center[k] - now[k] - [0.0, 0.9, 0.0][k]).abs() < 1e-9), "{case}: {:?}", target.center);
+                assert!(previous.is_none_or(|p| p == now), "{case}");
+                // He falls and steps as he likes from then on.
+                let moving = [0.5, -3.0, 0.25];
+                match &mut w.sim.store.unit.get_mut(man).unwrap().soldier {
+                    UnitBody::Soldier(s) => s.velocity = moving,
+                    UnitBody::Droideka(d) => d.velocity = moving,
+                }
+                for _ in 0..3 { assert!(w.space_step_tick(SPACE_FIXED_DT)); }
+                let after = match &w.sim.store.unit.get(man).unwrap().soldier {
+                    UnitBody::Soldier(s) => (s.position, s.velocity),
+                    UnitBody::Droideka(d) => (d.position, d.velocity),
+                };
+                assert_eq!(after, (now, moving), "{case}: moved once");
             }
         }
     }

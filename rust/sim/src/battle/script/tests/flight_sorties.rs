@@ -1150,7 +1150,10 @@ fn prepared_parked_craft_stop_rounds_alike_from_both_sides() {
         let selection = MissionSelection { family: GameFamily::Swbf2, map: "spa7".into(), era: "cw".into(), mode: "ass".into(), seed: 81 };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(0), direct_spawn: true, ..Default::default() };
-        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        let (admitted, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        // The display reads the mission's own query.
+        let query = &journal.resources.query;
+        assert_eq!(crate::world::admit::query_draws_hulls(&bfe_content::mission::Query::parse(query)), ai != "classic", "{query}");
         world.step_init(&admitted.setup);
         let id = crate::units::f3::collision_world_in(&world.units);
         let space = world.space().unwrap();
