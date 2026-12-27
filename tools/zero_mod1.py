@@ -422,7 +422,8 @@ def prepare_mod(args):
 
     # A run that was stopped leaves its copy of the game's tree here, which would count as the mod's files.
     for left in PUBLIC.glob(f"{SCRATCH}*"):
-        rmtree(left)
+        if left.is_dir() and not left.is_symlink():
+            rmtree(left)
     scratch = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=PUBLIC))
     try:
         if replaces:

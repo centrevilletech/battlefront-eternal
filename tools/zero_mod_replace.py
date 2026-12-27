@@ -927,7 +927,7 @@ def _keep_prepared(entry, base_entry):
     base_eras = base_entry.get("eras") if isinstance(base_entry.get("eras"), dict) else {}
     for era, battle in (entry.get("eras") if isinstance(entry.get("eras"), dict) else {}).items():
         known = base_eras.get(era)
-        if isinstance(known, dict) and known.get("mission") == battle.get("mission"):
+        if isinstance(known, dict) and isinstance(battle, dict) and known.get("mission") and known["mission"] == battle.get("mission"):
             pairs.append((battle, known))
     for ours, known in pairs:
         if ours.get("extracted") is False and "extracted" in known:

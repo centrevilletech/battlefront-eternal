@@ -55,7 +55,6 @@ mod slint_ui;
 mod sound_repair;
 mod battle_fault;
 mod content_additions;
-mod mod_repair;
 mod optional_later;
 mod sound_stage;
 mod text_language;
@@ -486,7 +485,6 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         host_watch: host_watch::HostWatch::default(),
         sound_session: None,
         additions: Default::default(),
-        mod_repair: Default::default(),
         later: None,
         later_resting: false,
         later_reload: None,
@@ -675,8 +673,6 @@ struct StandaloneWindowApp {
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
     /// Files added to prepared content since it was prepared, added in the menus.
     additions: content_additions::Additions,
-    /// Installed mods whose prepared files are damaged, prepared again in the menus.
-    mod_repair: mod_repair::ModRepair,
     /// The optional work PLAY NOW left for later, running while the player is in the menus.
     later: Option<optional_later::Later>,
     /// The optional work ended without finishing this session (or was far too slow before): the
@@ -1244,10 +1240,11 @@ impl StandaloneWindowApp {
             && self.sound_session.is_none()
             && self.sound_content.is_none()
             && self.sound_left.is_empty()
-            && !self.in_battle;
+            && !self.in_battle
+            // One preparation at a time: a mod being prepared in MODS goes first.
+            && !self.shell.as_ref().is_some_and(|shell| shell.mods.as_ref().is_some_and(|mods| mods.preparing()));
         if !in_menus {
             self.additions.stop();
-            self.mod_repair.stop();
             if let Some(later) = self.later.take() {
                 later.session.note("paused: the menus were left; the next visit to the menus continues it");
                 eprintln!("optional work: paused ({} left the menus)", later.family.as_str());
@@ -1259,20 +1256,6 @@ impl StandaloneWindowApp {
         if let Some(folder) = content.as_ref().filter(|_| self.later.is_none() && self.later_reload.is_none()) {
             if self.additions.step(folder, &self.settings) {
                 return;
-            }
-        }
-        // Then the mods that a start finds with damaged files. The mod manager owns them while it is open.
-        if self.later.is_none() && self.later_reload.is_none() {
-            if let Some(shell) = self.shell.as_mut() {
-                if shell.mods.is_some() {
-                    self.mod_repair.stop();
-                } else {
-                    match self.mod_repair.step(shell, &self.settings) {
-                        mod_repair::Step::Working => return,
-                        mod_repair::Step::Repaired => shell.refresh_mod_maps(&self.settings),
-                        mod_repair::Step::Idle => {}
-                    }
-                }
             }
         }
         if let Some(later) = &mut self.later {

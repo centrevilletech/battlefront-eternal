@@ -3092,7 +3092,7 @@ fn keep_prepared_maps(base: &Value, over: &mut Value) {
         let Some(known) = under.iter().find(|known| known.get("id").is_some() && known.get("id") == entry.get("id")) else { continue };
         keep(known, entry);
         for (era, battle) in entry.get_mut("eras").and_then(Value::as_object_mut).into_iter().flatten() {
-            if let Some(known) = known.get("eras").and_then(|eras| eras.get(era)).filter(|known| known.get("mission") == battle.get("mission")) {
+            if let Some(known) = known.get("eras").and_then(|eras| eras.get(era)).filter(|known| known.get("mission").is_some() && known.get("mission") == battle.get("mission")) {
                 keep(known, battle);
             }
         }

@@ -513,6 +513,8 @@ pub(super) struct ModsManager {
     pub(super) join: Option<JoinGate>,
     /// Every mod the server needs is in: the client joins with this.
     pub(super) join_ready: Option<bfe_shell::screens::MultiplayerLaunch>,
+    /// Mods with damaged prepared files, still to prepare again by themselves on this visit.
+    repairs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -695,6 +697,7 @@ impl ModsManager {
             then: None,
             join: None,
             join_ready: None,
+            repairs: Vec::new(),
         };
         manager.reload();
         // With nothing installed the manager opens on what can be installed.
@@ -707,6 +710,31 @@ impl ModsManager {
         }
         manager.settle_zone();
         manager
+    }
+
+    /// The player opened the screen: what only needs preparing again is prepared, one mod after the
+    /// other, as if they had pressed PREPARE. Each mod is tried once a start.
+    pub(super) fn repair_damaged(&mut self) {
+        self.repairs = self.ctx.repairable();
+    }
+
+    fn start_next_repair(&mut self) {
+        static TRIED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        while !self.repairs.is_empty() {
+            let id = self.repairs.remove(0);
+            let Some(m) = self.installed.iter().find(|m| m.record.id == id && m.needs_prepare()) else { continue };
+            let (name, dir) = (m.record.name.clone(), m.dir.clone());
+            if TRIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir) {
+                eprintln!("mods: preparing {id} again, its prepared files are damaged");
+                self.start_prepare(id, name);
+                return;
+            }
+        }
+    }
+
+    /// Whether the preparation tools run for a mod now.
+    pub(super) fn preparing(&self) -> bool {
+        self.job.is_some() && matches!(&self.sheet, Some(Sheet::Progress(p)) if p.outcome.is_none())
     }
 
     /// Reads the installed mods, their state and the conflicts again.
@@ -1380,6 +1408,10 @@ impl ModsManager {
             changed = true;
             self.job_event(event);
         }
+        if !self.repairs.is_empty() && self.job.is_none() && self.sheet.is_none() && self.dialog.is_none() && self.waiting.is_none() {
+            self.start_next_repair();
+            changed = true;
+        }
         changed
     }
 
@@ -1857,18 +1889,22 @@ impl ModsManager {
             self.status = Some((problem.to_owned(), true));
             return;
         }
-        let m = (selected.record.id.clone(), selected.record.name.clone());
-        let id = m.0.clone();
-        let mut progress = Progress::new(format!("PREPARING {}", m.1.to_uppercase()), m.1.clone(), false);
+        let (id, name) = (selected.record.id.clone(), selected.record.name.clone());
+        self.start_prepare(id, name);
+    }
+
+    fn start_prepare(&mut self, id: String, name: String) {
+        let mut progress = Progress::new(format!("PREPARING {}", name.to_uppercase()), name, false);
         progress.current = 2;
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
+        let worker_id = id.clone();
         let _ = std::thread::Builder::new().name("bfe-mods-prepare".into()).spawn(move || {
             let progress_tx = tx.clone();
-            let result = ctx.prepare_mod(&m.0, &worker_cancel, |p| {
+            let result = ctx.prepare_mod(&worker_id, &worker_cancel, |p| {
                 let _ = progress_tx.send(JobEvent::Progress(p.clone()));
             });
             let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
@@ -2220,7 +2256,8 @@ impl ModsManager {
             }
             Sheet::Progress(p) => match &p.outcome {
                 None => {
-                    // The only button while it runs is CANCEL.
+                    // The only button while it runs is CANCEL: the other repairs wait for the next visit too.
+                    self.repairs.clear();
                     if let Some(job) = &self.job {
                         job.cancel.cancel();
                     }
@@ -2689,6 +2726,17 @@ impl ModsManager {
 impl Drop for ModsManager {
     fn drop(&mut self) {
         self.cancel_all();
+        // The worker stops the tools' own processes: closing the program must not leave them running.
+        if self.preparing() {
+            if let Some(job) = &self.job {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                    if !matches!(job.rx.recv_timeout(left), Ok(JobEvent::Progress(_))) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3417,6 +3465,56 @@ mod tests {
         assert!(manager.shown_rows()[0].can_refresh_2004());
         assert_eq!(manager.footer_labels().1, "PREPARE AGAIN");
         assert!(build.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mods_to_repair_are_prepared_one_after_the_other_and_once_a_start() {
+        let dir = temp_profile("repairs");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for id in ["cobalt-sides", "umber-sides"] {
+            install_record(&ctx, &record(id, id, GameFamily::Swbf1, &["side/rep.lvl"]));
+        }
+        let ids = || vec!["cobalt-sides".to_string(), "umber-sides".to_string()];
+        let finish = |manager: &mut ModsManager| {
+            while manager.job.is_some() && matches!(&manager.sheet, Some(Sheet::Progress(p)) if p.outcome.is_none()) {
+                manager.poll();
+                std::thread::yield_now();
+            }
+        };
+        let preparing = |manager: &ModsManager| manager.job.as_ref().and_then(|job| job.prepares.clone());
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        manager.repair_damaged();
+        assert!(manager.repairs.is_empty(), "nothing is damaged");
+        manager.repairs = ids();
+        manager.sheet = Some(Sheet::Message { eyebrow: String::new(), title: String::new(), text: String::new(), error: false });
+        manager.poll();
+        assert!(!manager.preparing(), "an open sheet comes first");
+        manager.sheet = None;
+        manager.poll();
+        assert!(manager.preparing());
+        assert_eq!(preparing(&manager).as_deref(), Some("cobalt-sides"));
+        // There are no tools here: it stops, says so, and the next one follows its answer.
+        finish(&mut manager);
+        assert!(matches!(&manager.sheet, Some(Sheet::Progress(p)) if matches!(p.outcome, Some(Err(_)))));
+        manager.poll();
+        assert_eq!(manager.repairs, ["umber-sides"]);
+        manager.sheet_choose(0);
+        manager.poll();
+        assert_eq!(preparing(&manager).as_deref(), Some("umber-sides"));
+        finish(&mut manager);
+        manager.sheet_choose(0);
+
+        let mut again = ModsManager::new(ctx, [true, true]);
+        again.repairs = ids();
+        again.poll();
+        assert!(!again.preparing() && again.sheet.is_none() && again.repairs.is_empty(), "each is tried once a start");
+        // CANCEL stops the others of this visit too.
+        again.repairs = ids();
+        again.start_prepare("cobalt-sides".into(), "Cobalt".into());
+        again.sheet_choose(0);
+        assert!(again.repairs.is_empty());
+        drop(again);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
