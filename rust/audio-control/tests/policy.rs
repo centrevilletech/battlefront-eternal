@@ -537,3 +537,122 @@ fn an_early_stream_end_retires_only_the_matching_part_and_generation() {
     assert!(!p.streams.has_free_voice());
     for id in slots { p.streams.return_slot(id); }
 }
+
+#[test]
+fn non_looping_ambient_stream_regions_honor_interval_range_pause_respawn_and_online_resync() {
+    let mut p = phase();
+    // 1-slot stream shared by two non-looping 3D ambient regions (like Endor's two Ewok horns).
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    p.streams.segments.push(audio_control::streams::Segment {
+        stream: 0,
+        duration: 3.0,
+        channels: 2,
+        variants: [NONE; 4],
+    });
+    p.streams.configure();
+
+    for (sound_id, interval) in [(8usize, 50.0), (9usize, 60.0)] {
+        p.engine.sounds[sound_id].kind = 4;
+        p.engine.sounds[sound_id].stream = 0;
+        p.engine.sounds[sound_id].looping = false;
+        p.engine.sounds[sound_id].mode3d = true;
+        p.engine.sounds[sound_id].interval = interval;
+        p.engine.sounds[sound_id].interval_dev = 0.0;
+        p.engine.sounds[sound_id].probability = 1.0;
+        p.engine.sounds[sound_id].entries[0].id = 0;
+    }
+
+    // Region 0 at x=0 (reach 100 m, interval 50 s); Region 1 at x=300 (reach 100 m, interval 60 s).
+    for (sound_id, x) in [(8usize, 0.0), (9usize, 300.0)] {
+        let mut row = [0.0; region::STRIDE];
+        row[region::SOUND] = sound_id as f64;
+        row[region::X] = x;
+        row[region::MIN_DISTANCE] = 80.0;
+        row[region::MAX_DISTANCE] = 100.0;
+        p.director.regions.push(row);
+        p.director.region_voices.push(SILENT);
+    }
+
+    let step_and_load = |p: &mut Phase, dt: f64, events: &[[f64; event::STRIDE]], loads: &mut Vec<(f64, usize)>| {
+        tick(p, dt, events);
+        let reqs = p.streams.requests.clone();
+        for req in reqs {
+            if req.operation == request_kind::LOAD {
+                let snd = (0..p.director.regions.len())
+                    .find(|&i| p.streams.playing(p.director.region_voices[i]) && p.director.region_voices[i] % audio_control::streams::STREAM_VOICES as u64 == req.voice as u64)
+                    .map(|i| p.director.regions[i][region::SOUND] as usize)
+                    .unwrap_or(NONE);
+                loads.push((p.engine.time, snd));
+                assert!(p.streams.ready(&mut p.engine, req.voice, req.generation, req.part, req.sample, 3.0, 2));
+            }
+        }
+    };
+
+    // Stand inside Region 1 ONLY (x=300; Region 0 at x=0 is out of range):
+    // Region 0 must NOT steal the 1-slot stream while out of range, and Region 1 must play every 60 s.
+    p.frame[frame::PX] = 300.0;
+    let mut loads = Vec::new();
+    for _ in 0..(300 * 60) {
+        step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads);
+    }
+    let h0_plays: Vec<f64> = loads.iter().filter(|&&(_, s)| s == 8).map(|&(t, _)| t).collect();
+    let h1_plays: Vec<f64> = loads.iter().filter(|&&(_, s)| s == 9).map(|&(t, _)| t).collect();
+    assert_eq!(h0_plays.len(), 0, "out-of-range region 0 must not play or steal the shared stream");
+    assert!(
+        (5..=6).contains(&h1_plays.len()),
+        "60 s interval region must play 5-6 times in 300 s, got {} ({h1_plays:?})",
+        h1_plays.len()
+    );
+    for w in h1_plays.windows(2) {
+        assert!(w[1] - w[0] >= 59.9, "gap between repeats must respect 60 s interval: {:?}", w);
+    }
+
+    // Move into Region 0 (x=0), wait for first play, then test:
+    // - leaving and re-entering range before 50 s elapses
+    // - stopping/stealing the voice early
+    // - respawn (RETARGET)
+    // - pause and resume
+    // - online starting-ticket resend (set_starting_tickets)
+    loads.clear();
+    p.frame[frame::PX] = 0.0;
+    step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads);
+    assert_eq!(loads.len(), 1, "entering ready Region 0 plays once");
+    assert_eq!(loads[0].1, 8);
+    let first_t = loads[0].0;
+
+    // Steal/stop voice early at +1 s -> must NOT restart early.
+    for _ in 0..60 { step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads); }
+    p.streams.stop(&mut p.engine, p.director.region_voices[0], 0.05);
+    for _ in 0..60 { step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads); }
+    assert_eq!(loads.len(), 1, "stolen/stopped non-looping ambient voice must not restart before interval");
+
+    // Leave range (x=1000) for 5 s and re-enter (x=0) -> must NOT restart early.
+    p.frame[frame::PX] = 1000.0;
+    for _ in 0..(5 * 60) { step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads); }
+    p.frame[frame::PX] = 0.0;
+    for _ in 0..(5 * 60) { step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads); }
+    assert_eq!(loads.len(), 1, "leaving and re-entering range must not restart before interval");
+
+    // Respawn (RETARGET) and online ticket-start resend -> must NOT restart early.
+    let retarget = event(event_kind::RETARGET, 0, 0);
+    p.set_starting_tickets(200.0, 200.0);
+    step_and_load(&mut p, 1.0 / 60.0, &[retarget], &mut loads);
+    assert_eq!(loads.len(), 1, "respawn and ticket resend must not restart before interval");
+
+    // Pause for 5 s and resume -> must NOT play while paused or restart early on resume.
+    let mut pause_on = event(event_kind::PAUSE, 0, 0);
+    pause_on[event::VALUE] = 1.0;
+    step_and_load(&mut p, 1.0 / 60.0, &[pause_on], &mut loads);
+    for _ in 0..(5 * 60) { step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads); }
+    let mut pause_off = event(event_kind::PAUSE, 0, 0);
+    pause_off[event::VALUE] = 0.0;
+    step_and_load(&mut p, 1.0 / 60.0, &[pause_off], &mut loads);
+    assert_eq!(loads.len(), 1, "pause/resume must not restart before interval");
+
+    // Advance until past first_t + 50 s -> must play a second time cleanly.
+    while p.engine.time < first_t + 51.0 {
+        step_and_load(&mut p, 1.0 / 60.0, &[], &mut loads);
+    }
+    assert_eq!(loads.len(), 2, "must play again once 50 s interval elapses");
+    assert!(loads[1].0 - loads[0].0 >= 49.9);
+}

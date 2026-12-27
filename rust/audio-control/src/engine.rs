@@ -78,6 +78,10 @@ impl Sound {
             random_position: row[s::RANDOM_POSITION] == 1.0, cycle: if row[s::CYCLE] > 0.0 { -1 } else { -2 }, next: f64::NEG_INFINITY,
             stream: crate::phase::index(row[s::STREAM]), entries }
     }
+    /// True when this sound defines an interval or probability playback gate.
+    pub fn gated(&self) -> bool { self.interval != 0.0 || self.interval_dev != 0.0 || self.probability < 1.0 }
+    /// True when this sound's interval cooldown has elapsed at `now`.
+    pub fn interval_ready(&self, now: f64) -> bool { now >= self.next }
     /// ports props.js::gate. Even a failed probability roll consumes the
     /// interval, but an interval rejection does not draw randomness.
     pub fn gate(&mut self, now: f64, random: &mut Random) -> bool {

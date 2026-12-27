@@ -183,6 +183,32 @@ impl Streams {
     pub fn play(&mut self, e: &mut Engine, options: Options) -> u64 {
         self.play_replacing(e, options, SILENT)
     }
+    /// Plays a stream sound while honoring its authored `PlayInterval`,
+    /// `PlayIntervalDev`, `PlayProbability`, and 3D range for non-looping
+    /// cues. Checks stream/voice availability and range before consuming the
+    /// gate so out-of-range or blocked regions never steal a slot or burn
+    /// their cooldown silently.
+    pub fn play_gated(&mut self, e: &mut Engine, options: Options) -> u64 {
+        let Some(sound) = e.sounds.get(options.ask.sound) else { return SILENT; };
+        if sound.kind != 4
+            || !self.free(sound.stream)
+            || !self.has_free_voice()
+            || !self.has_playable_segment(e, options.ask.sound)
+        {
+            return SILENT;
+        }
+        let looping = options.ask.looping.unwrap_or(sound.looping);
+        if !looping && sound.mode3d {
+            let curve = options.ask.curve.unwrap_or(sound.curve);
+            if options.ask.position.is_some_and(|p| curve.gain(length(sub(p, e.listener.ear))) <= 0.0) {
+                return SILENT;
+            }
+        }
+        if sound.gated() && !e.sounds[options.ask.sound].gate(e.time, &mut e.random) {
+            return SILENT;
+        }
+        self.play(e, options)
+    }
     pub(crate) fn play_replacing(&mut self, e: &mut Engine, options: Options, retiring: u64) -> u64 {
         let Some(sound) = e.sounds.get(options.ask.sound) else { return SILENT; };
         let stream = sound.stream;
