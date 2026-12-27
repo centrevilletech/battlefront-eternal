@@ -4,7 +4,7 @@
 //! (our stretch, and the desktop compositor's copy of a smaller window).
 //!
 //! - X11 and Windows switch the mode through winit's exclusive full screen. Wayland gives a client no mode
-//!   switching: there no modes are listed and the option offers only DESKTOP (RENDER SCALE still draws the
+//!   switching: there no modes are listed and the option offers only AUTOMATIC (RENDER SCALE still draws the
 //!   scene smaller, and the compositor scales nothing extra). macOS is treated the same: a Mac game keeps the
 //!   desktop's mode in its full screen Space (Mission Control, Command-Tab and the menu bar keep working, which
 //!   a captured display with another mode takes away) and draws its scene smaller instead.
@@ -115,7 +115,7 @@ fn wayland(window: &Window) -> bool {
 
 /// The monitor's modes. winit asserts that Windows reports each mode's refresh rate; Wine (and some
 /// virtual or remote displays) leave it out, and that assertion used to end the game at start. Such a
-/// monitor offers no modes (the option keeps DESKTOP).
+/// monitor offers no modes (the option keeps AUTOMATIC).
 fn video_modes(monitor: &winit::monitor::MonitorHandle) -> Vec<winit::monitor::VideoModeHandle> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monitor.video_modes().collect())).unwrap_or_default()
 }

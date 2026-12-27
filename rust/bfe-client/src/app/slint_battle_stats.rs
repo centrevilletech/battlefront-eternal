@@ -808,6 +808,8 @@ mod tests {
     #[test]
     fn the_plan_keeps_every_part_in_the_window_and_its_rows_in_their_lists() {
         for (w, h) in [
+            (1024., 640.),
+            (1280., 800.),
             (1280., 720.),
             (1920., 1080.),
             (2560., 1440.),
@@ -861,7 +863,15 @@ mod tests {
 
     #[test]
     fn the_chat_band_meets_no_part_of_any_page_and_holds_an_entry_line_and_a_message() {
-        for (w, h) in [(1280., 720.), (1920., 1080.), (2560., 1440.), (1024., 768.), (1600., 1200.)] {
+        for (w, h) in [
+            (1024., 640.),
+            (1280., 800.),
+            (1280., 720.),
+            (1920., 1080.),
+            (2560., 1440.),
+            (1024., 768.),
+            (1600., 1200.),
+        ] {
             for ping in [false, true] {
                 let plan = Plan::new(w, h, ping);
                 let [x, y, width, height] = plan.chat;

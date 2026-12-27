@@ -370,17 +370,19 @@ pub fn active_renderer_id() -> &'static str {
     }
 }
 
-/// Full-screen display resolution choices (`displayMode`): the desktop's own mode, then the monitor's modes as
+/// Full-screen display resolution choices (`displayMode`): AUTOMATIC (the display's own mode), then the monitor's modes as
 /// the host lists them at run time ([`set_display_modes`]), as the 2004 game's RESOLUTION option offered them.
-const CHOICES_DISPLAY_MODE: [ChoiceItem; 1] = [ChoiceItem::s("desktop", "DESKTOP")];
+/// The saved value stays `"desktop"`. The page writes the size it gives beside it.
+pub(crate) const AUTOMATIC_MODE: ChoiceItem = ChoiceItem::s("desktop", "AUTOMATIC");
+const CHOICES_DISPLAY_MODE: [ChoiceItem; 1] = [AUTOMATIC_MODE];
 static DISPLAY_MODES: std::sync::RwLock<Option<&'static [ChoiceItem]>> = std::sync::RwLock::new(None);
 
-/// Installs the monitor's full-screen modes (width, height) as the `displayMode` choices, after DESKTOP. A
+/// Installs the monitor's full-screen modes (width, height) as the `displayMode` choices, after AUTOMATIC. A
 /// platform that cannot change the display mode lists none. A mode shaped unlike the desktop's (`desktop`)
 /// is labelled with its shape ("1280x960 4:3"): the monitor stretches it to the screen. The list lives for the
 /// process (a few entries).
 pub fn set_display_modes(modes: &[(u32, u32)], desktop: (u32, u32)) {
-    let mut items = vec![ChoiceItem::s("desktop", "DESKTOP")];
+    let mut items = vec![AUTOMATIC_MODE];
     for &(w, h) in modes {
         let value: &'static str = Box::leak(format!("{w}x{h}").into_boxed_str());
         let label: &'static str = match mode_shape(w, h, desktop) {
@@ -1860,7 +1862,20 @@ pub fn option_note(
         "brightness" => "LIGHTEN OR DARKEN THE GAME WORLD. 100% RESTORES THE ORIGINAL BRIGHTNESS".to_string(),
         "contrast" => "ADJUST THE DIFFERENCE BETWEEN LIGHT AND DARK. 100% RESTORES THE ORIGINAL CONTRAST".to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
-        "interfaceScale" => "AUTOMATIC FOLLOWS DISPLAY SCALE AND KEEPS HIGH-DENSITY SCREENS READABLE".to_string(),
+        "interfaceScale" => {
+            // Keep showing the saved step when the current screen cannot fit it.
+            let step = settings.get_string(key);
+            let limited = viewport.is_some_and(|size| {
+                step.parse::<f64>().is_ok_and(|requested| {
+                    requested > crate::effective_interface_scale(size.map(|v| v as i32), 1., &step)
+                })
+            });
+            if limited {
+                "SCALE LIMITED TO KEEP THE MENU ON SCREEN".to_string()
+            } else {
+                "AUTOMATIC FOLLOWS DISPLAY SCALE AND KEEPS HIGH-DENSITY SCREENS READABLE".to_string()
+            }
+        }
         "vehicleFieldOfView" => "100%: EACH VEHICLE AND TURRET AS THE GAME HAS IT".to_string(),
         "flightFieldOfView" => "100%: EACH STARFIGHTER AS THE GAME HAS IT".to_string(),
         "weaponFieldOfView" => "OFF: YOUR WEAPON KEEPS ITS OWN SIZE IN FIRST PERSON".to_string(),
@@ -1914,7 +1929,7 @@ pub fn format_option_value(
                 say(strings, choice.label_key, choice.label)
             } else if spec.key == "displayMode" {
                 // The saved mode may belong to another monitor or platform.
-                "DESKTOP".into()
+                AUTOMATIC_MODE.label.into()
             } else if matches!(spec.key, "audioLanguage" | "audioLanguage2004") {
                 // A profile may have come from a different installation.
                 ORIGINAL.label.to_string()
@@ -2017,6 +2032,16 @@ pub fn all_performance_presets_in_choices() -> bool {
 mod tests {
     use super::*;
     use crate::settings::{default_for, DEFAULTS};
+
+    #[test]
+    fn explains_when_the_saved_scale_is_limited_on_the_current_screen() {
+        let mut settings = Settings::new();
+        settings.set("interfaceScale", "2");
+        let note = |size| option_note("interfaceScale", &settings, &HashMap::new(), false, Some(size));
+        assert!(note([1280, 800]).contains("LIMITED"));
+        assert!(!note([2560, 1440]).contains("LIMITED"));
+        assert_eq!(settings.get_string("interfaceScale"), "2");
+    }
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {

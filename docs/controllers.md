@@ -90,6 +90,15 @@ triggers; LS and RS a click of the left and right stick.
 
 The menus work with the pad too: the D-pad moves, the confirm button selects, the opposite face button goes back, the right stick moves a pointer for anything else, and text boxes take letters from the D-pad.
 
+In **Instant Action**, open **Take a ready-made list** and use the D-pad
+to browse. Confirm to replace your playlist or go back to keep it. In
+**Host a Server**, use the shoulder buttons to move between fields.
+In a text box, Start moves to the next field. Open a list with the
+confirm button, then use the D-pad to choose a row. To launch the
+session, select **Start Server** and confirm.
+You can also hold the confirm button and drag with the right stick to
+scroll a panel.
+
 ## Flydigi controllers on Windows
 
 For a Vader 5 Pro or Apex 5, select **PC (XInput)** mode and connect the controller by USB or

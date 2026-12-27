@@ -32,7 +32,7 @@ export component ScreenFrame inherits Rectangle {
     callback right-selected();
     property <length> frame-width: root.layout == ScreenLayout.options ? Theme.options-frame : Theme.bfe-page-frame;
     property <length> pad-top: 7 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
     property <length> head-body-gap: root.layout == ScreenLayout.rows ? 5 * Theme.vh : Theme.head-gap;
     // The body's own size, for screens that lay out columns inside it (a child's `parent` is the frame, not the body).

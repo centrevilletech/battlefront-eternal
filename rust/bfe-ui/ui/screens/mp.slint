@@ -17,7 +17,7 @@ import { PageToggle } from "../components/option-row.slint";
 import { OfferDialog } from "../components/dialog.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
-import { PageList, ListEntry } from "../components/list.slint";
+import { PageList, ListEntry, PageScroll } from "../components/list.slint";
 import { PageDim } from "../components/scrim.slint";
 import { MatchSetup, PanelHead, PickTick, SettingRow } from "../components/match-setup.slint";
 
@@ -106,8 +106,10 @@ export global MpModel {
     in-out property <string> host-password: "";
     in property <[string]> host-network-options: ["INTERNET", "LAN"];
     in-out property <int> host-network-index: 0;
+    in-out property <bool> host-network-open: false;
     in property <[string]> host-relay-options: ["RELAY WHEN NEEDED", "ALWAYS THROUGH THE RELAY", "DIRECT ONLY, NO RELAY"];
     in-out property <int> host-relay-index: 0;
+    in-out property <bool> host-relay-open: false;
     in property <int> max-team-size: 32;
     in property <[HostLine]> host-lines;
     in property <[string]> host-game-options: ["BATTLEFRONT (2004)", "BATTLEFRONT II (2005)"];
@@ -203,6 +205,7 @@ export global MpModel {
 
     callback host-name-edited(string);
     callback host-password-edited(string);
+    callback host-field-focused(int);
     callback host-network-selected(int);
     callback host-relay-selected(int);
     callback host-game-selected(int);
@@ -279,7 +282,7 @@ export component MultiplayerScreen inherits Rectangle {
 
     // `.bfe-screen[data-screen="mp"] { padding-top: 5vh; }`
     property <length> pad-top: 5 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     property <length> pad-side: Theme.bfe-edge;
     property <length> inner-w: Theme.bfe-frame;
 
@@ -329,36 +332,61 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> ctrl-h: Theme.field-height;
     property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
     property <length> filters-y: root.bar-y + root.bar-pad-y;
+    property <length> row2-y: root.filters-y + root.ctrl-h + root.bar-pad-y;
     property <length> source-x: root.pad-side + root.bar-pad-x;
+    property <length> bar-inner-w: max(1px, root.inner-w - 2 * root.bar-pad-x);
     // The boxes were sized for a value 10px in; each grows by the room its value gained since,
-    // and the search field takes the difference.
+    // and the search field takes the difference. When a single row leaves under 160px for search
+    // (such as 1024x640, 960x720, or with the Mods filter shown on 1280px), split cleanly into
+    // two balanced rows: Source + Search + toggles on top, Map + Era + Ping [+ Mods] below.
     property <length> value-room: Theme.label-inset - 10px;
     property <length> source-w: 115px + root.value-room;
     property <length> filter-gap: 0.8 * Theme.vw;
-    property <length> map-w: 180px + root.value-room;
-    property <length> era-w: 164px + root.value-room;
-    property <length> ping-w: 128px + root.value-room;
-    property <length> mods-w: MpModel.mods-filter-shown ? 140px + root.value-room : 0px;
+    property <length> base-map-w: 180px + root.value-room;
+    property <length> base-era-w: 164px + root.value-room;
+    property <length> base-ping-w: 128px + root.value-room;
+    property <length> base-mods-w: MpModel.mods-filter-shown ? 140px + root.value-room : 0px;
     property <length> mods-gap: MpModel.mods-filter-shown ? root.filter-gap : 0px;
     property <length> toggle-full-w: full-toggle.preferred-width;
     property <length> toggle-empty-w: empty-toggle.preferred-width;
     property <length> search-x: root.source-x + root.source-w + root.filter-gap;
-    property <length> search-room: root.inner-w - 2 * root.bar-pad-x - root.source-w
-        - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - 4 * root.filter-gap;
+    property <length> search-room: root.bar-inner-w - root.source-w
+        - root.base-map-w - root.base-era-w - root.base-ping-w - root.base-mods-w - root.mods-gap - 4 * root.filter-gap;
     property <length> toggle-room: root.toggle-full-w + root.toggle-empty-w + 2 * root.filter-gap;
-    property <bool> wrap-toggles: root.search-room - root.toggle-room < 110px;
-    property <length> search-w: max(1px, root.search-room - (root.wrap-toggles ? 0px : root.toggle-room));
-    property <length> toggles-y: root.filters-y + (root.wrap-toggles ? root.ctrl-h + root.bar-pad-y : 0px);
-    property <length> map-x: root.search-x + root.search-w + root.filter-gap;
+    property <bool> wrap-toggles: root.search-room - root.toggle-room < 160px;
+    property <length> search-w: root.wrap-toggles
+        ? max(80px, root.bar-inner-w - root.source-w - root.toggle-full-w - root.toggle-empty-w - 3 * root.filter-gap)
+        : max(1px, root.search-room - root.toggle-room);
+    property <length> row2-avail: max(1px, root.bar-inner-w - (MpModel.mods-filter-shown ? 3 : 2) * root.filter-gap);
+    property <float> row2-sum: MpModel.mods-filter-shown ? 612.0 : 472.0;
+    property <length> map-w: root.wrap-toggles ? root.row2-avail * (180.0 / root.row2-sum) : root.base-map-w;
+    property <length> era-w: root.wrap-toggles ? root.row2-avail * (164.0 / root.row2-sum) : root.base-era-w;
+    property <length> ping-w: root.wrap-toggles
+        ? (MpModel.mods-filter-shown ? root.row2-avail * (128.0 / root.row2-sum) : max(1px, root.row2-avail - root.map-w - root.era-w))
+        : root.base-ping-w;
+    property <length> mods-w: !MpModel.mods-filter-shown ? 0px
+        : root.wrap-toggles ? max(1px, root.row2-avail - root.map-w - root.era-w - root.ping-w) : root.base-mods-w;
+    property <length> dropdowns-y: root.wrap-toggles ? root.row2-y : root.filters-y;
+    property <length> toggles-y: root.filters-y;
+    property <length> map-x: root.wrap-toggles ? root.source-x : root.search-x + root.search-w + root.filter-gap;
     property <length> era-x: root.map-x + root.map-w + root.filter-gap;
     property <length> ping-x: root.era-x + root.era-w + root.filter-gap;
     property <length> mods-x: root.ping-x + root.ping-w + root.filter-gap;
-    property <length> full-x: root.wrap-toggles ? root.source-x : root.mods-x + root.mods-w + root.mods-gap;
+    property <length> full-x: root.wrap-toggles
+        ? root.source-x + root.bar-inner-w - root.toggle-full-w - root.toggle-empty-w - root.filter-gap
+        : root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
-    // GAME INFO grows by the lines a long server name wraps to and by the rows its chips wrap to,
-    // so its facts stay whole; the list above gives up that height.
-    property <length> info-h: min(300px, max(160px, 26 * Theme.vh)) + root.info-name-extra + root.info-chips-extra;
+    property <length> table-head-h: min(40px, max(30px, 3.8 * Theme.vh));
+    property <length> status-h: 16px;
+    property <length> min-row-h: min(40px, max(28px, 3.7 * Theme.vh));
+    property <length> row-gap: 2px;
+    // GAME INFO grows for wrapped server names and extra chip rows, while keeping at least three
+    // visible rows in the server table above it on compact viewports (1024x640 / 960x720).
+    property <length> avail-split: max(0px, root.body-bottom - root.table-y - 2 * root.v-gap - root.status-h);
+    property <length> min-table-h: min(root.avail-split * 0.55, root.table-head-h + 3 * root.min-row-h + 2 * root.row-gap + 0.8 * Theme.vh);
+    property <length> natural-info-h: min(300px, max(144px, 26 * Theme.vh)) + root.info-name-extra + root.info-chips-extra;
+    property <length> info-h: min(root.natural-info-h, max(124px, root.avail-split - root.min-table-h));
     property <length> info-chips-extra: !MpModel.has-selected-server || root.info-details-w < 80px || MpModel.info-chips.length == 0 ? 0px
         : max(0px, info-chips-measure.preferred-height - 20px);
     // The chips as the details column lays them out, measured only.
@@ -397,11 +425,8 @@ export component MultiplayerScreen inherits Rectangle {
         font-weight: 800;
     }
     property <length> info-y: root.body-bottom - root.info-h;
-    property <length> status-h: 16px;
     property <length> status-y: root.info-y - root.v-gap - root.status-h;
     property <length> table-h: max(0px, root.status-y - root.v-gap - root.table-y);
-    property <length> row-h: min(40px, max(28px, 3.7 * Theme.vh));
-    property <length> row-pitch: root.row-h + 2px;
 
     property <bool> body-moves: clock.entering || clock.leaving;
     property <float> body-p: clock.leaving ? Motion.body-out : Motion.body-in;
@@ -609,25 +634,34 @@ export component MultiplayerScreen inherits Rectangle {
             height: max(0px, parent.height - table-head.height - 0.8 * Theme.vh);
             clip: true;
 
-            if MpModel.server-rows.length > 0 && MpModel.browser-state == "ready": list := Flickable {
+            if MpModel.server-rows.length > 0 && MpModel.browser-state == "ready": Rectangle {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                content-width: self.width;
-                content-height: 2px + MpModel.server-rows.length * root.row-pitch;
+                list := PageScroll {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    content-height: MpModel.server-rows.length * (self.row-height + self.row-spacing) - self.row-spacing;
+                    selected-index: MpModel.selected-row-index;
+                    // Ping replies can reorder the same servers under a
+                    // pointer that has scrolled away from the selected row.
+                    follow-selection: Theme.keyboard-nav;
+                    base-row-height: root.min-row-h;
+                    row-spacing: root.row-gap;
 
-                for row[idx] in MpModel.server-rows: BrowserServerRow {
-                    x: 0px;
-                    y: 2px + idx * root.row-pitch;
-                    width: parent.width;
-                    row-index: idx;
-                    item: row;
-                    // A hovered row paints over the rows after it, so its full-name tip shows whole.
-                    z: self.hovered ? 1 : 0;
-                    tip-above: self.y + list.content-y + root.row-h / 2 > list.height / 2;
-                    selected-row: idx == MpModel.selected-row-index;
-                    browser-focused: MpModel.footer-focus == 0 && !MpModel.modal-open;
-                    disabled: MpModel.modal-open;
-                    picked => { MpModel.row-selected(idx); }
-                    double-clicked => { MpModel.row-double-clicked(idx); }
+                    for row[idx] in MpModel.server-rows: BrowserServerRow {
+                        x: 0px;
+                        y: idx * (list.row-height + list.row-spacing);
+                        height: list.row-height;
+                        width: list.row-width;
+                        row-index: idx;
+                        item: row;
+                        // A hovered row paints over the rows after it, so its full-name tip shows whole.
+                        z: self.hovered ? 1 : 0;
+                        tip-above: self.y + list.content-y + self.height / 2 > list.height / 2;
+                        selected-row: idx == MpModel.selected-row-index;
+                        browser-focused: MpModel.footer-focus == 0 && !MpModel.modal-open;
+                        disabled: MpModel.modal-open;
+                        picked => { MpModel.row-selected(idx); }
+                        double-clicked => { MpModel.row-double-clicked(idx); }
+                    }
                 }
             }
 
@@ -835,76 +869,96 @@ export component MultiplayerScreen inherits Rectangle {
                     triggered => { info-body.swap-kick = false; }
                 }
                 changed server-key => {
+                    details-scroll.content-y = 0px;
                     if (MpModel.has-selected-server && (!root.body-moves || root.body-p > 0.99) && !clock.leaving) {
                         self.swap-kick = true;
                     }
                 }
                 opacity: 0.4 + 0.6 * self.swap-p;
+                // Keep three rows of server facts in view before scrolling
+                // when the minimum text sizes take up most of the panel.
+                property <bool> compact: Theme.vh < 7px;
+                property <length> body-pad-y: self.compact ? 4px : min(1.4 * Theme.vh, 10px);
                 HorizontalLayout {
                 x: 1.2 * Theme.vw;
-                y: 1.4 * Theme.vh + (1 - info-body.swap-p) * 1.0 * Theme.vh;
+                y: info-body.body-pad-y + (1 - info-body.swap-p) * 1.0 * Theme.vh;
                 width: parent.width - 2 * self.x;
-                height: parent.height - 2.8 * Theme.vh;
-                spacing: 1.6 * Theme.vw;
+                height: max(0px, parent.height - 2 * info-body.body-pad-y);
+                spacing: 1.4 * Theme.vw;
 
                 // 3:2 Map Preview Frame + caption below (`.bfe-browser-info .bfe-preview`)
                 BrowserPreviewCard {
                     height: parent.height;
+                    max-card-width: min(280px, root.inner-w * 0.24);
                     has-image: MpModel.has-preview-image;
                     preview-image: MpModel.preview-image;
                     caption: MpModel.preview-caption;
                     mark: MpModel.preview-mark;
                 }
 
-                // Details column (`.bfe-browser-details`)
-                details := VerticalLayout {
-                    init => { root.info-details-w = self.width; }
-                    changed width => { root.info-details-w = self.width; }
+                // Details column (`.bfe-browser-details`): scrolls if a wrapped name, chips and
+                // facts exceed the panel height on compact screens, keeping every fact reachable.
+                Rectangle {
                     horizontal-stretch: 1;
-                    spacing: 0.7 * Theme.vh;
-                    alignment: start;
+                    height: parent.height;
+                    init => { root.info-details-w = max(0px, self.width - 8px); }
+                    changed width => { root.info-details-w = max(0px, self.width - 8px); }
 
-                    // The whole name: a name wider than the column wraps to the next line, never cut.
-                    Text {
-                        text: MpModel.info-name;
-                        font-family: Theme.font-family;
-                        font-size: min(22px, max(15px, 2.2 * Theme.vh));
-                        font-weight: 800;
-                        letter-spacing: 0.02 * self.font-size;
-                        color: Theme.bfe-text;
-                        wrap: word-wrap;
-                    }
+                    details-scroll := PageScroll {
+                        x: 0px; y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: details.preferred-height;
 
-                    if MpModel.info-description != "": Text {
-                        text: MpModel.info-description;
-                        font-family: Theme.font-family;
-                        font-size: min(15px, max(12px, 1.55 * Theme.vh));
-                        font-weight: 500;
-                        color: Theme.bfe-text-dim;
-                        overflow: elide;
-                    }
+                        details := VerticalLayout {
+                            x: 0px; y: 0px;
+                            width: max(0px, details-scroll.width - 8px);
+                            spacing: info-body.compact ? 2px : 0.7 * Theme.vh;
+                            alignment: start;
 
-                    // Chips (`.bfe-chips` / `.bfe-chip`): as many rows as they need, a chip that does not
-                    // fit on a row starting the next, never cut off at the column's edge.
-                    if MpModel.info-chips.length > 0: FlexboxLayout {
-                        spacing-horizontal: 6px;
-                        spacing-vertical: 4px;
-                        alignment: start;
-                        cross-axis-alignment: start;
+                            // The whole name: a name wider than the column wraps to the next line, never cut.
+                            Text {
+                                text: MpModel.info-name;
+                                font-family: Theme.font-family;
+                                font-size: min(22px, max(15px, 2.2 * Theme.vh));
+                                font-weight: 800;
+                                letter-spacing: 0.02 * self.font-size;
+                                color: Theme.bfe-text;
+                                wrap: word-wrap;
+                            }
 
-                        for chip in MpModel.info-chips: InfoChip { label: chip; }
-                    }
+                            if MpModel.info-description != "": Text {
+                                text: MpModel.info-description;
+                                font-family: Theme.font-family;
+                                font-size: min(15px, max(12px, 1.55 * Theme.vh));
+                                font-weight: 500;
+                                color: Theme.bfe-text-dim;
+                                overflow: elide;
+                            }
 
-                    // 3-column facts grid (`.bfe-facts`)
-                    BrowserFactsGrid {
-                        facts: MpModel.info-facts;
-                        country: MpModel.info-country;
+                            // Chips (`.bfe-chips` / `.bfe-chip`): as many rows as they need, a chip that does not
+                            // fit on a row starting the next, never cut off at the column's edge.
+                            if MpModel.info-chips.length > 0: FlexboxLayout {
+                                spacing-horizontal: 6px;
+                                spacing-vertical: 4px;
+                                alignment: start;
+                                cross-axis-alignment: start;
+
+                                for chip in MpModel.info-chips: InfoChip { label: chip; }
+                            }
+
+                            // 3-column facts grid (`.bfe-facts`)
+                            BrowserFactsGrid {
+                                facts: MpModel.info-facts;
+                                country: MpModel.info-country;
+                            }
+                        }
                     }
                 }
 
                 // Optional sponsor column (`.bfe-sponsor`)
                 if MpModel.info-has-sponsor: BrowserSponsorBox {
-                    width: 15 * 16px;
+                    width: min(240px, max(165px, root.inner-w * 0.20));
                     height: parent.height;
                     sponsor-title: MpModel.info-sponsor-title;
                     sponsor-display-link: MpModel.info-sponsor-display-link;
@@ -921,6 +975,7 @@ export component MultiplayerScreen inherits Rectangle {
 
     // 8. Filter dropdowns placed last inside body so their open menus paint on top of the server table.
     SelectField {
+        z: self.open ? 10 : 0;
         x: root.source-x;
         y: root.filters-y;
         width: root.source-w;
@@ -937,8 +992,9 @@ export component MultiplayerScreen inherits Rectangle {
     }
 
     SelectField {
+        z: self.open ? 10 : 0;
         x: root.map-x;
-        y: root.filters-y;
+        y: root.dropdowns-y;
         width: root.map-w;
         height: root.ctrl-h;
         font-size: Theme.field-font-size;
@@ -950,8 +1006,9 @@ export component MultiplayerScreen inherits Rectangle {
     }
 
     SelectField {
+        z: self.open ? 10 : 0;
         x: root.era-x;
-        y: root.filters-y;
+        y: root.dropdowns-y;
         width: root.era-w;
         height: root.ctrl-h;
         font-size: Theme.field-font-size;
@@ -963,8 +1020,9 @@ export component MultiplayerScreen inherits Rectangle {
     }
 
     SelectField {
+        z: self.open ? 10 : 0;
         x: root.ping-x;
-        y: root.filters-y;
+        y: root.dropdowns-y;
         width: root.ping-w;
         height: root.ctrl-h;
         font-size: Theme.field-font-size;
@@ -976,8 +1034,9 @@ export component MultiplayerScreen inherits Rectangle {
     }
 
     if MpModel.mods-filter-shown: SelectField {
+        z: self.open ? 10 : 0;
         x: root.mods-x;
-        y: root.filters-y;
+        y: root.dropdowns-y;
         width: root.mods-w;
         height: root.ctrl-h;
         font-size: Theme.field-font-size;
@@ -1015,7 +1074,7 @@ export component MultiplayerScreen inherits Rectangle {
         middle-buttons := HorizontalLayout {
             x: root.wrap-footer ? (parent.width - self.preferred-width) / 2
                 : clamp((parent.width - self.preferred-width) / 2, back-button.width + Theme.footer-gap,
-                    join-buttons.x - Theme.footer-gap - self.preferred-width);
+                    max(back-button.width + Theme.footer-gap, join-buttons.x - Theme.footer-gap - self.preferred-width));
             width: self.preferred-width;
             y: 0px;
             height: root.footer-h;
@@ -1071,19 +1130,37 @@ export component MultiplayerScreen inherits Rectangle {
 // settings pages (`MatchSetup`) under them; how players reach this server at the right.
 export component HostScreen inherits Rectangle {
     in property <bool> use-underlay: true;
-    property <bool> is-active: MpModel.host-active;
-    changed is-active => {
-        if self.is-active {
-            name-input.focus-at-end();
+    in property <bool> covered: false;
+    property <bool> is-active: MpModel.host-active && !root.covered;
+    // A shoulder moves the host form's focus just like Tab. Release the editor so
+    // the next D-pad press moves a list instead of changing the typed character.
+    property <int> focused-field: MpModel.host-focus;
+    function sync-editor() {
+        if (root.is-active && root.focused-field == 0) {
+            if (!name-input.focused) { name-input.focus-at-end(); }
+        } else if (root.is-active && root.focused-field == 2) {
+            if (!password-input.focused) { password-input.focus-at-end(); }
+        } else {
+            if (name-input.focused) { name-input.release-focus(); }
+            if (password-input.focused) { password-input.release-focus(); }
         }
+        // A field can already have focus when its change listener is
+        // installed on the first frame. Publish that state immediately.
+        MpModel.host-name-focused = name-input.focused;
+        MpModel.host-password-focused = password-input.focused;
     }
+    init => { root.sync-editor(); }
+    changed is-active => { root.sync-editor(); }
+    changed focused-field => { root.sync-editor(); }
     property <bool> name-has-focus: name-input.focused;
     changed name-has-focus => {
         MpModel.host-name-focused = self.name-has-focus;
+        if (self.name-has-focus && self.focused-field != 0) { MpModel.host-field-focused(0); }
     }
     property <bool> password-has-focus: password-input.focused;
     changed password-has-focus => {
         MpModel.host-password-focused = self.password-has-focus;
+        if (self.password-has-focus && self.focused-field != 2) { MpModel.host-field-focused(2); }
     }
 
     BackdropMovies {
@@ -1110,7 +1187,7 @@ export component HostScreen inherits Rectangle {
         property <length> top-h: Theme.field-height + 2.6 * Theme.vh;
         property <length> conn-w: self.body-width * 0.16;
         property <length> setup-w: self.body-width - self.conn-w - 1.6 * Theme.vw;
-        property <length> left-w: max(150px, min(230px, 0.13 * self.setup-w));
+        property <length> left-w: max(128px, min(230px, 0.13 * self.setup-w));
 
         setup := MatchSetup {
             x: 0px;
@@ -1144,6 +1221,8 @@ export component HostScreen inherits Rectangle {
             picture-mark: MpModel.host-picture-mark;
             maps-focused: MpModel.host-focus == 4;
             playlist-focused: MpModel.host-focus == 6;
+            games-focused: Theme.keyboard-nav && MpModel.host-focus == 9;
+            ready-focused: Theme.keyboard-nav && MpModel.host-focus == 10;
             game-selected(index) => { MpModel.host-game-selected(index); }
             map-selected(index) => { MpModel.host-map-selected(index); }
             select-all => { MpModel.host-select-all(); }
@@ -1166,37 +1245,41 @@ export component HostScreen inherits Rectangle {
             y: frame.top-h;
             width: frame.conn-w;
             height: frame.body-height - frame.top-h;
-            clip: true;
             PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("CONNECTION"); }
-            VerticalLayout {
+            conn-scroll := PageScroll {
                 x: 0px;
                 y: 2 * Theme.field-height + 2.2 * Theme.vh;
                 width: parent.width;
-                height: parent.height - self.y;
-                spacing: 0.9 * Theme.vh;
-                alignment: start;
-                for line in MpModel.host-lines: HorizontalLayout {
-                    spacing: 0.7 * Theme.vw;
-                    Rectangle {
-                        width: 3px;
-                        background: line.warn ? Theme.bfe-note : Theme.bfe-accent-center-rule;
-                    }
-                    VerticalLayout {
-                        spacing: 0.3 * Theme.vh;
-                        PageText {
-                            role: TextRole.note;
-                            horizontal-alignment: left;
-                            color: line.warn ? Theme.bfe-note : Theme.bfe-text-faint;
-                            text: line.label;
+                height: max(0px, parent.height - self.y);
+                content-height: conn-col.preferred-height;
+                conn-col := VerticalLayout {
+                    x: 0px; y: 0px;
+                    width: max(0px, conn-scroll.width - 7px);
+                    spacing: 0.9 * Theme.vh;
+                    alignment: start;
+                    for line in MpModel.host-lines: HorizontalLayout {
+                        spacing: 0.7 * Theme.vw;
+                        Rectangle {
+                            width: 3px;
+                            background: line.warn ? Theme.bfe-note : Theme.bfe-accent-center-rule;
                         }
-                        PageText {
-                            role: TextRole.note;
-                            letter-spacing: 0.02 * self.font-size;
-                            wrap: word-wrap;
-                            horizontal-alignment: left;
-                            vertical-alignment: top;
-                            color: Theme.bfe-text;
-                            text: line.text;
+                        VerticalLayout {
+                            spacing: 0.3 * Theme.vh;
+                            PageText {
+                                role: TextRole.note;
+                                horizontal-alignment: left;
+                                color: line.warn ? Theme.bfe-note : Theme.bfe-text-faint;
+                                text: line.label;
+                            }
+                            PageText {
+                                role: TextRole.note;
+                                letter-spacing: 0.02 * self.font-size;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                                vertical-alignment: top;
+                                color: Theme.bfe-text;
+                                text: line.text;
+                            }
                         }
                     }
                 }
@@ -1207,9 +1290,14 @@ export component HostScreen inherits Rectangle {
                 y: Theme.field-height + 0.8 * Theme.vh;
                 width: parent.width;
                 height: Theme.field-height;
-                popup-width: self.width;
+                // The relay policies are longer than the connection column.
+                compact: parent.width < 17 * Theme.list-font-size;
+                align-popup-right: true;
+                popup-width: max(self.width, 24 * Theme.list-font-size);
                 choices: MpModel.host-relay-options;
                 current-index <=> MpModel.host-relay-index;
+                open <=> MpModel.host-relay-open;
+                highlighted: Theme.keyboard-nav && MpModel.host-focus == 5;
                 disabled: MpModel.host-busy;
                 selection-changed(idx) => { MpModel.host-relay-selected(idx); }
             }
@@ -1222,6 +1310,7 @@ export component HostScreen inherits Rectangle {
             width: frame.body-width;
             height: frame.top-h;
             property <length> name-x: frame.left-w + frame.gap;
+            property <length> inputs-avail: max(120px, frame.body-width - (name-label.x + name-label.preferred-width + 0.8 * Theme.vw) - frame.gap - pass-label.preferred-width - 0.8 * Theme.vw);
             name-label := PageText {
                 x: parent.name-x;
                 y: 0px;
@@ -1232,7 +1321,7 @@ export component HostScreen inherits Rectangle {
             name-input := InputField {
                 x: name-label.x + name-label.preferred-width + 0.8 * Theme.vw;
                 y: 0px;
-                width: (frame.setup-w - self.x) * 0.55;
+                width: parent.inputs-avail * 0.58;
                 height: Theme.field-height;
                 text <=> MpModel.host-name;
                 disabled: MpModel.host-busy;
@@ -1249,7 +1338,7 @@ export component HostScreen inherits Rectangle {
             password-input := InputField {
                 x: pass-label.x + pass-label.preferred-width + 0.8 * Theme.vw;
                 y: 0px;
-                width: frame.setup-w - self.x;
+                width: max(60px, frame.body-width - self.x);
                 height: Theme.field-height;
                 secret: true;
                 placeholder: Theme.localized("None: anyone may join");
@@ -1267,16 +1356,20 @@ export component HostScreen inherits Rectangle {
                 popup-width: self.width;
                 choices: MpModel.host-network-options;
                 current-index <=> MpModel.host-network-index;
+                open <=> MpModel.host-network-open;
+                highlighted: Theme.keyboard-nav && MpModel.host-focus == 1;
                 disabled: MpModel.host-busy;
                 selection-changed(idx) => { MpModel.host-network-selected(idx); }
             }
         }
     }
 
-    // Errors and the start's progress, above the footer.
+    // Errors and the start's progress, centred in the band between body and footer.
     if MpModel.host-status-text != "": PageText {
-        x: (root.width - self.width) / 2;
-        y: root.height - 6 * Theme.vh - max(34px, min(46px, 4.6 * Theme.vh)) - 3.2 * Theme.vh;
+        x: Theme.bfe-edge;
+        y: root.height - Theme.frame-bottom + max(2px, (3 * Theme.vh - self.preferred-height) / 2);
+        width: Theme.bfe-page-frame;
+        overflow: elide;
         role: TextRole.note;
         color: MpModel.host-status-error ? Theme.bfe-note : Theme.bfe-text;
         text: MpModel.host-status-text;

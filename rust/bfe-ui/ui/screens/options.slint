@@ -2,7 +2,7 @@ import { Motion } from "../motion.slint";
 import { Theme, ControlState } from "../theme.slint";
 import { PageButton } from "../components/button.slint";
 import { PopupBox, ReleaseNotesList } from "../components/dialog.slint";
-import { PageList, ListEntry } from "../components/list.slint";
+import { PageList, ListEntry, PageScroll } from "../components/list.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { OptionRow, OptionKind } from "../components/option-row.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
@@ -47,6 +47,23 @@ export global OptionsModel {
     in property <length> scroll-delta: 0px;
     in-out property <bool> can-scroll-down: false;
     in-out property <bool> scrolled-into-notes: false;
+    // An option page's body in the window, published by OptionsScreenHost from its frame (zero before
+    // the first). It is the same for every page and known on the hub, so a page's first frame has it.
+    in-out property <length> body-top: 0px;
+    in-out property <length> body-height: 0px;
+    // The page has tabs and a list of bindings. Kept, as the rows are, while the page leaves.
+    in property <bool> has-bindings: false;
+    // The page's panel, for the pages and for the blur the client draws under it. It never reaches past
+    // the body: the foot's buttons are right below.
+    out property <length> panel-pad-y: 2.4 * Theme.vh;
+    out property <length> panel-room: max(80px, self.body-height - 1.4 * Theme.note-font-size - 1.2 * Theme.vh);
+    out property <bool> panel-fills: self.has-bindings || self.notes-new.length > 0 || self.notes-fixes.length > 0;
+    out property <length> panel-height: self.panel-fills ? self.panel-room
+        : min(self.panel-room, self.option-rows.length * Theme.option-height + 2 * self.panel-pad-y + 2px);
+    out property <length> panel-y: (self.panel-room - self.panel-height) / 2;
+    // Whole rows in view, for PAGE UP and PAGE DOWN.
+    out property <int> visible-options: max(1, floor((self.panel-room - 2 * self.panel-pad-y - 2px) / Theme.option-height));
+    in-out property <int> visible-bindings: 1;
     in property <[OptionsTabItem]> tabs;
     in property <string> active-tab: "infantry";
     in property <int> selected-tab: 0;
@@ -93,12 +110,21 @@ component OptionsHubBody inherits Rectangle {
     init => { root.kept-title = OptionsModel.title; }
     property <string> hub-title: OptionsModel.title;
     changed hub-title => { if (!root.leaving) { root.kept-title = root.hub-title; } }
-    property <length> button-width: min(400px, min(86 * Theme.vw, 30 * Theme.vw)) - 16px;
+    // Wide enough for the longest label in a small window (the pause menu's rule).
+    pure function button-label(item: MenuRowItem) -> string {
+        return item.id == "text-language" ? (Theme.french-text ? "LANGUE : FRANÇAIS"
+            : Theme.german-text ? "SPRACHE: DEUTSCH" : "LANGUAGE: ENGLISH") : item.label;
+    }
+    m-hub := VerticalLayout {
+        visible: false; x: 0px; y: 0px;
+        for item in OptionsModel.hub-rows: PageButton { label: root.button-label(item); }
+    }
+    property <length> button-width: min(max(min(400px, 30 * Theme.vw) - 16px, m-hub.preferred-width), 86 * Theme.vw - 16px);
     // The earlier build puts 5.55vh between the title and the first button and keeps 0.55vh more
     // clear above the foot than the shared frame does. When both desktop rows are shown in a
     // short window, shrink gaps and row height to stay clear above BACK (same rule as main.slint).
     property <int> row-count: max(1, OptionsModel.hub-rows.length);
-    property <length> foot-limit: root.height - 6.55 * Theme.vh - max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> foot-limit: root.height - Theme.frame-bottom - 0.55 * Theme.vh;
     property <length> avail-height: max(1px, root.foot-limit - 7 * Theme.vh);
     property <length> natural-rows: max(0, OptionsModel.hub-rows.length) * Theme.button-height
         + max(0, OptionsModel.hub-rows.length - 1) * Theme.bfe-gap;
@@ -128,7 +154,7 @@ component OptionsHubBody inherits Rectangle {
         for item[index] in OptionsModel.hub-rows: PageButton {
             width: root.button-width;
             height: root.row-height;
-            label: item.id == "text-language" ? (Theme.french-text ? "LANGUE : FRANÇAIS" : (Theme.german-text ? "SPRACHE: DEUTSCH" : "LANGUAGE: ENGLISH")) : item.label;
+            label: root.button-label(item);
             disabled: item.disabled;
             focus-on-hover: false;
             motion-leaving: root.leaving;
@@ -145,22 +171,18 @@ component OptionsRowsPanel inherits Rectangle {
     in property <int> selected-index: OptionsModel.selected-option;
     property <bool> has-notes: OptionsModel.notes-new.length > 0 || OptionsModel.notes-fixes.length > 0;
     property <length> pad-x: 2.2 * Theme.vw;
-    property <length> pad-y: 2.4 * Theme.vh;
-    property <length> note-reserve: 1.4 * Theme.note-font-size + 1.2 * Theme.vh;
-    property <length> available-height: max(80px, root.height - root.note-reserve);
+    property <length> pad-y: OptionsModel.panel-pad-y;
     property <length> rows-height: OptionsModel.option-rows.length * Theme.option-height;
     property <length> notes-pad-top: min(20px, max(12px, 1.8 * Theme.vh));
     property <length> notes-total-h: root.has-notes ? root.notes-pad-top + notes-box.preferred-height + 8px : 0px;
-    property <length> natural-height: root.rows-height + root.notes-total-h + 2 * root.pad-y + 2px;
-    property <length> panel-height: root.has-notes ? max(180px, root.available-height) : min(root.available-height, root.natural-height);
-    property <length> panel-y: root.has-notes ? 0px : (root.available-height - root.panel-height) / 2;
     property <int> scroll-tick: OptionsModel.scroll-tick;
-    property <bool> more-below: scroll.viewport-height > scroll.height + 0.5px
-        && -scroll.viewport-y < scroll.viewport-height - scroll.height - 1px;
+    property <bool> more-below: scroll.content-height > scroll.height + 0.5px
+        && -scroll.content-y < scroll.content-height - scroll.height - 1px;
     property <bool> into-notes: root.has-notes
-        && scroll.viewport-y < -max(0px, root.rows-height - scroll.height) - 2px;
+        && scroll.content-y < -max(0px, root.rows-height - scroll.height) - 2px;
 
     init => {
+        root.reveal();
         OptionsModel.can-scroll-down = root.more-below;
         OptionsModel.scrolled-into-notes = root.into-notes;
     }
@@ -168,50 +190,42 @@ component OptionsRowsPanel inherits Rectangle {
     changed into-notes => { OptionsModel.scrolled-into-notes = root.into-notes; }
     changed scroll-tick => {
         if (OptionsModel.scroll-delta == 0px) {
-            scroll.viewport-y = 0px;
-        } else if (scroll.viewport-height > scroll.height + 0.5px) {
-            scroll.viewport-y = clamp(
-                scroll.viewport-y - OptionsModel.scroll-delta,
-                -(scroll.viewport-height - scroll.height),
+            scroll.content-y = 0px;
+        } else if (scroll.content-height > scroll.height + 0.5px) {
+            scroll.content-y = clamp(
+                scroll.content-y - OptionsModel.scroll-delta,
+                -(scroll.content-height - scroll.height),
                 0px
             );
         }
     }
 
-    changed first-index => {
+    // Keeps the selected row in view.
+    function reveal() {
         if (root.first-index <= 0 && root.selected-index <= 0) {
-            scroll.viewport-y = 0px;
-        } else if (root.selected-index * Theme.option-height < -scroll.viewport-y) {
-            scroll.viewport-y = -root.selected-index * Theme.option-height;
-        } else if ((root.selected-index + 1) * Theme.option-height > -scroll.viewport-y + scroll.height) {
-            scroll.viewport-y = -((root.selected-index + 1) * Theme.option-height - scroll.height);
+            scroll.content-y = 0px;
+        } else {
+            scroll.show-region(root.selected-index * Theme.option-height, Theme.option-height);
         }
     }
-    changed selected-index => {
-        if (root.selected-index <= 0 && root.first-index <= 0) {
-            scroll.viewport-y = 0px;
-        } else if (root.selected-index >= 0) {
-            if (root.selected-index * Theme.option-height < -scroll.viewport-y) {
-                scroll.viewport-y = -root.selected-index * Theme.option-height;
-            } else if ((root.selected-index + 1) * Theme.option-height > -scroll.viewport-y + scroll.height) {
-                scroll.viewport-y = -((root.selected-index + 1) * Theme.option-height - scroll.height);
-            }
-        }
-    }
+    changed first-index => { root.reveal(); }
+    changed selected-index => { root.reveal(); }
+    // A resized window or another INTERFACE SCALE changes the room under the selected row.
+    property <length> room: scroll.height;
+    changed room => { if (!root.has-notes) { root.reveal(); } }
 
     panel := Surface {
         x: 0px;
-        y: root.panel-y;
+        y: OptionsModel.panel-y;
         width: root.width;
-        height: root.panel-height;
-        scroll := Flickable {
+        height: OptionsModel.panel-height;
+        scroll := PageScroll {
             x: root.pad-x;
             y: root.pad-y;
             width: parent.width - 2 * root.pad-x;
             height: parent.height - 2 * root.pad-y;
-            interactive: self.viewport-height > self.height + 0.5px;
-            viewport-width: self.width;
-            viewport-height: root.rows-height + root.notes-total-h;
+            thumb-outset: root.pad-x - 2px;
+            content-height: root.rows-height + root.notes-total-h;
             VerticalLayout {
                 x: 0px;
                 y: 0px;
@@ -261,19 +275,11 @@ component OptionsRowsPanel inherits Rectangle {
                 }
             }
         }
-        if scroll.viewport-height > scroll.height + 0.5px: Rectangle {
-            x: parent.width - 7px;
-            y: root.pad-y + clamp(-scroll.viewport-y / max(1px, scroll.viewport-height - scroll.height), 0, 1) * (scroll.height - self.height);
-            width: 4px;
-            height: max(16px, scroll.height * (scroll.height / max(1px, scroll.viewport-height)));
-            background: Theme.bfe-scroll;
-            border-radius: 2px;
-        }
     }
 
     note-el := PageText {
         x: 0px;
-        y: root.panel-y + root.panel-height + 1.2 * Theme.vh;
+        y: panel.y + panel.height + 1.2 * Theme.vh;
         width: root.width;
         role: TextRole.note;
         text: OptionsModel.option-note;
@@ -283,25 +289,63 @@ component OptionsRowsPanel inherits Rectangle {
 component ControlsOptionsPanel inherits Rectangle {
     in property <bool> leaving: false;
     property <length> pad-x: 2.2 * Theme.vw;
-    property <length> pad-y: 2.4 * Theme.vh;
-    property <length> note-reserve: 1.4 * Theme.note-font-size + 1.2 * Theme.vh;
-    property <length> panel-height: max(180px, root.height - root.note-reserve);
+    property <length> pad-y: OptionsModel.panel-pad-y;
+    property <length> rows-height: OptionsModel.option-rows.length * Theme.option-height;
+    property <length> heading-y: root.rows-height + 2.4 * Theme.vh;
+    property <length> list-y: root.heading-y + heading-el.preferred-height + 1.2 * Theme.vh;
+    property <length> list-room: scroll.height - root.list-y;
+    // The bindings scroll in their own box under the option rows. Where fewer than five of them
+    // would fit there, the box takes its full height and the page scrolls as one instead.
+    property <bool> one-scroll: root.list-room < 5 * Theme.list-row-height + 8px;
+    property <length> list-height: root.one-scroll
+        ? OptionsModel.binding-entries.length * Theme.list-row-height + 8px : root.list-room;
+    property <int> visible-bindings: max(1, floor((root.one-scroll ? scroll.height : root.list-height - 8px) / Theme.list-row-height));
+
+    init => {
+        OptionsModel.visible-bindings = root.visible-bindings;
+        root.reveal-focused();
+    }
+    changed visible-bindings => { OptionsModel.visible-bindings = root.visible-bindings; }
+
+    // Keeps the focused row in view when the page scrolls as one.
+    function reveal-focused() {
+        if (!root.one-scroll) {
+            scroll.content-y = 0px;
+        } else if (OptionsModel.options-focused) {
+            scroll.show-region(OptionsModel.selected-option * Theme.option-height, Theme.option-height);
+        } else if (OptionsModel.bindings-focused) {
+            // The first binding brings its heading with it.
+            let top = OptionsModel.selected-binding <= 0 ? root.heading-y
+                : root.list-y + 4px + OptionsModel.selected-binding * Theme.list-row-height;
+            let bottom = root.list-y + 8px + (OptionsModel.selected-binding + 1) * Theme.list-row-height;
+            scroll.show-region(top, bottom - top);
+        }
+    }
+    property <int> chosen-option: OptionsModel.selected-option;
+    property <int> chosen-binding: OptionsModel.selected-binding;
+    property <bool> options-focused: OptionsModel.options-focused;
+    property <bool> bindings-focused: OptionsModel.bindings-focused;
+    property <string> chosen-tab: OptionsModel.active-tab;
+    property <length> room: scroll.height;
+    changed chosen-option => { root.reveal-focused(); }
+    changed chosen-binding => { root.reveal-focused(); }
+    // The pointer entering the list focuses it too: the rows must not move under the pointer then.
+    changed options-focused => { if (Theme.keyboard-nav) { root.reveal-focused(); } }
+    changed bindings-focused => { if (Theme.keyboard-nav) { root.reveal-focused(); } }
+    changed chosen-tab => { scroll.content-y = 0px; root.reveal-focused(); }
+    changed one-scroll => { root.reveal-focused(); }
+    changed room => { scroll.content-y = 0px; root.reveal-focused(); }
 
     panel := Surface {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.panel-height;
+        height: OptionsModel.panel-height;
         property <length> inner-w: self.width - 2 * root.pad-x;
-        property <length> tabs-y: root.pad-y;
-        property <length> rows-y: self.tabs-y + tabs-bar.height + 1 * Theme.vh;
-        property <length> top-options-h: OptionsModel.option-rows.length * Theme.option-height;
-        property <length> heading-y: self.rows-y + self.top-options-h + 2.4 * Theme.vh;
-        property <length> list-y: self.heading-y + heading-el.preferred-height + 1.2 * Theme.vh;
 
         tabs-bar := TabStrip {
             x: root.pad-x;
-            y: parent.tabs-y;
+            y: root.pad-y;
             width: parent.inner-w;
             for tab[index] in OptionsModel.tabs: PageTab {
                 label: tab.label;
@@ -314,60 +358,69 @@ component ControlsOptionsPanel inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        scroll := PageScroll {
             x: root.pad-x;
-            y: parent.rows-y;
+            y: root.pad-y + tabs-bar.height + 1 * Theme.vh;
             width: parent.inner-w;
-            height: parent.top-options-h;
-            spacing: 0px;
-            for item[index] in OptionsModel.option-rows: OptionRow {
-                width: parent.width;
-                label: item.label;
-                value-text: item.value-text;
-                kind: item.kind;
-                fraction: item.fraction;
-                step-slider: true;
-                disabled: item.disabled;
-                dim-value: item.dim-value;
-                focus-on-hover: false;
-                inert: root.leaving;
-                visual-state: item.disabled ? ControlState.disabled
-                    : (OptionsModel.options-focused && index == OptionsModel.selected-option) ? ControlState.focused
-                    : ControlState.idle;
-                selected => { if (!root.leaving) { OptionsModel.option-selected(index); } }
-                action => { if (!root.leaving) { OptionsModel.option-activated(index); } }
-                stepped(dir) => { if (!root.leaving) { OptionsModel.option-stepped(index, dir); } }
-                value-changed(val) => { if (!root.leaving) { OptionsModel.option-slider-changed(index, val); } }
+            height: max(1px, parent.height - self.y - root.pad-y);
+            thumb-outset: root.pad-x - 2px;
+            content-height: root.list-y + root.list-height;
+
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: scroll.width;
+                height: root.rows-height;
+                spacing: 0px;
+                for item[index] in OptionsModel.option-rows: OptionRow {
+                    width: scroll.width;
+                    label: item.label;
+                    value-text: item.value-text;
+                    kind: item.kind;
+                    fraction: item.fraction;
+                    step-slider: true;
+                    disabled: item.disabled;
+                    dim-value: item.dim-value;
+                    focus-on-hover: false;
+                    inert: root.leaving;
+                    visual-state: item.disabled ? ControlState.disabled
+                        : (OptionsModel.options-focused && index == OptionsModel.selected-option) ? ControlState.focused
+                        : ControlState.idle;
+                    selected => { if (!root.leaving) { OptionsModel.option-selected(index); } }
+                    action => { if (!root.leaving) { OptionsModel.option-activated(index); } }
+                    stepped(dir) => { if (!root.leaving) { OptionsModel.option-stepped(index, dir); } }
+                    value-changed(val) => { if (!root.leaving) { OptionsModel.option-slider-changed(index, val); } }
+                }
             }
-        }
 
-        heading-el := PageText {
-            x: root.pad-x;
-            y: parent.heading-y;
-            width: parent.inner-w;
-            role: TextRole.heading;
-            text: OptionsModel.controls-heading;
-        }
+            heading-el := PageText {
+                x: 0px;
+                y: root.heading-y;
+                width: scroll.width;
+                role: TextRole.heading;
+                text: OptionsModel.controls-heading;
+            }
 
-        PageList {
-            x: root.pad-x;
-            y: parent.list-y;
-            width: parent.inner-w;
-            height: max(120px, parent.height - parent.list-y - root.pad-y);
-            columns: [2, 3];
-            entries: OptionsModel.binding-entries;
-            model-focus: true;
-            list-focused: OptionsModel.bindings-focused;
-            selected-index <=> OptionsModel.selected-binding;
-            list-entered => { OptionsModel.binding-hovered(OptionsModel.selected-binding); }
-            row-selected(index) => { OptionsModel.binding-selected(index); }
-            row-activated(index) => { OptionsModel.binding-activated(index); }
+            PageList {
+                x: 0px;
+                y: root.list-y;
+                width: scroll.width;
+                height: root.list-height;
+                columns: [2, 3];
+                entries: OptionsModel.binding-entries;
+                model-focus: true;
+                list-focused: OptionsModel.bindings-focused;
+                selected-index <=> OptionsModel.selected-binding;
+                list-entered => { OptionsModel.binding-hovered(OptionsModel.selected-binding); }
+                row-selected(index) => { OptionsModel.binding-selected(index); }
+                row-activated(index) => { OptionsModel.binding-activated(index); }
+            }
         }
     }
 
     note-el := PageText {
         x: 0px;
-        y: root.panel-height + 1.2 * Theme.vh;
+        y: panel.height + 1.2 * Theme.vh;
         width: root.width;
         role: TextRole.note;
         text: OptionsModel.option-note;
@@ -423,7 +476,10 @@ export component OptionsScreenHost inherits Rectangle {
     property <string> kept-page;
     property <string> kept-title;
     property <string> kept-middle;
-    init => { root.keep(); }
+    init => {
+        root.keep();
+        root.publish-body();
+    }
     changed sub => { root.keep(); }
     function keep() {
         if (OptionsModel.subscreen != "options") {
@@ -441,6 +497,15 @@ export component OptionsScreenHost inherits Rectangle {
             : root.kept-page == "options-video" ? "video" : root.kept-page == "options-audio" ? "audio"
             : root.kept-page == "options-controls" ? "controls" : root.kept-page == "options-integrations" ? "integrations" : "page"));
     property <string> page: root.panel-leaving ? OptionsModel.subscreen : root.page-leaving ? root.kept-page : OptionsModel.subscreen;
+    // The hub's frame leaves 5vh under its title, a page's leaves Theme.head-gap.
+    property <length> page-body: frame.body-height + (root.page == "options" ? 5 * Theme.vh - Theme.head-gap : 0px);
+    property <length> page-body-top: root.height - Theme.frame-bottom - root.page-body;
+    function publish-body() {
+        OptionsModel.body-top = root.page-body-top;
+        OptionsModel.body-height = root.page-body;
+    }
+    changed page-body => { root.publish-body(); }
+    changed page-body-top => { root.publish-body(); }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: root.panel-leaving ? OptionsModel.title : root.page-leaving ? root.kept-title : OptionsModel.subscreen == "options" ? "" : OptionsModel.title;

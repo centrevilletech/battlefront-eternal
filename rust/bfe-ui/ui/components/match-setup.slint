@@ -9,7 +9,7 @@ import { Interaction } from "interaction.slint";
 import { PageText, TextRole } from "typography.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { SelectField } from "field.slint";
-import { PageList, ListEntry } from "list.slint";
+import { PageList, ListEntry, PageScroll } from "list.slint";
 import { OptionRow, OptionKind } from "option-row.slint";
 import { Surface } from "surface.slint";
 import { Motion, MotionClock } from "../motion.slint";
@@ -30,8 +30,10 @@ component TickRow inherits Interaction {
     focus-on-hover: false;
     height: Theme.list-row-height;
     property <length> box: 1.15 * Theme.list-font-size;
-    // The row sits 4px inside its panel: the box starts on the heading strip's word line.
-    property <length> box-x: Theme.label-inset - 4px;
+    // The extra connection panel on Host narrows this column. Give its
+    // mode and era names the space otherwise used for the heading inset.
+    property <bool> compact: root.width < 14 * Theme.list-font-size;
+    property <length> box-x: root.compact ? 0.4 * Theme.list-font-size : Theme.label-inset - 4px;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: root.active ? Theme.bfe-list-hover : transparent;
@@ -57,11 +59,12 @@ component TickRow inherits Interaction {
         height: root.playable ? root.height : 0.52 * root.height;
         text: root.label.to-uppercase();
         font-family: Theme.font-family;
-        font-size: Theme.list-font-size;
+        font-size: root.compact ? max(11px, 0.92 * Theme.list-font-size) : Theme.list-font-size;
         font-weight: 700;
-        letter-spacing: 0.08 * self.font-size;
+        letter-spacing: (root.compact ? 0.02 : 0.08) * self.font-size;
         color: root.playable ? Theme.bfe-text : Theme.bfe-text-faint;
         vertical-alignment: root.playable ? center : bottom;
+        wrap: root.playable ? word-wrap : no-wrap;
         overflow: elide;
     }
     if !root.playable: Text {
@@ -89,9 +92,10 @@ export component PanelHead inherits Rectangle {
         fill: Theme.bfe-panel-bg;
         bottom-cut: false;
     }
-    PageText {
+    head-label := PageText {
         x: Theme.label-inset;
-        width: parent.width - 2 * Theme.label-inset;
+        width: root.note == "" ? parent.width - 2 * Theme.label-inset
+            : min(self.preferred-width, max(0px, parent.width * 0.45 - Theme.label-inset));
         overflow: elide;
         y: 0px;
         height: parent.height;
@@ -100,9 +104,9 @@ export component PanelHead inherits Rectangle {
         text: root.label;
     }
     if root.note != "": PageText {
-        x: parent.width * 0.35;
+        x: max(parent.width * 0.35, Theme.label-inset + head-label.width + 8px);
         y: 0px;
-        width: parent.width * 0.65 - Theme.label-inset;
+        width: max(0px, parent.width - self.x - Theme.label-inset);
         height: parent.height;
         vertical-alignment: center;
         horizontal-alignment: right;
@@ -210,6 +214,8 @@ export component MatchSetup inherits Rectangle {
     // Without a picture: the name of the map's game in the frame, never an empty box.
     in property <string> picture-mark;
     in property <bool> maps-focused: false;
+    in property <bool> games-focused: false;
+    in property <bool> ready-focused: false;
     in property <bool> playlist-focused: false;
     in property <bool> disabled: false;
     // The picker is the panel leaving (a settings page opened): its three columns stay drawn
@@ -258,37 +264,48 @@ export component MatchSetup inherits Rectangle {
     }
 
     property <length> gap: 1.2 * Theme.vw;
-    property <length> left-w: max(150px, min(230px, 0.13 * root.width));
+    property <length> v-gap: max(8px, min(14px, 1.4 * Theme.vh));
+    property <length> left-w: max(128px, min(230px, 0.13 * root.width));
     property <length> area-x: root.left-w + root.gap;
     property <length> area-w: root.width - root.area-x;
-    property <length> desc-h: max(110px, 15 * Theme.vh);
+    property <length> desc-h: min(max(92px, 15 * Theme.vh), root.height * 0.24);
     property <length> btn-h: Theme.button-small-height;
-    property <length> panels-h: root.height - root.desc-h - root.btn-h - 2 * root.gap;
+    property <length> panels-h: max(0px, root.height - root.desc-h - root.btn-h - 2 * root.v-gap);
     property <length> map-w: (root.area-w - 2 * root.gap) * 0.27;
     property <length> mode-w: (root.area-w - 2 * root.gap) * 0.255;
     property <length> list-w: root.area-w - 2 * root.gap - root.map-w - root.mode-w;
     property <length> field-gap: 0.8 * Theme.vh;
+    property <length> pages-top: settings-head.y + settings-head.preferred-height + 0.8 * Theme.vh;
+    property <int> page-count: max(1, root.pages.length);
+    property <length> pages-room: max(root.btn-h, root.height - root.pages-top);
+    property <length> page-gap: min(1.0 * Theme.vh, max(3px,
+        (root.pages-room - root.page-count * root.btn-h) / max(1, root.page-count - 1)));
+    property <length> page-h: min(root.btn-h, max(24px,
+        (root.pages-room - (root.page-count - 1) * root.page-gap) / root.page-count));
 
     // SESSION and SETTINGS down the left.
     PageButton {
         x: 0px; y: 0px; width: root.left-w;
+        min-btn-width: 0px;
         variant: ButtonVariant.small;
         label: "SESSION";
         focus-on-hover: false;
         highlighted: root.page-index < 0;
         activated => { root.page-chosen(-1); }
     }
-    PageText {
+    settings-head := PageText {
         x: 0.4 * Theme.list-font-size;
-        y: root.btn-h + 1.6 * Theme.vh;
+        y: root.btn-h + 1.2 * Theme.vh;
         role: TextRole.note;
         horizontal-alignment: left;
         text: Theme.localized("SETTINGS:");
     }
     for page[i] in root.pages: PageButton {
         x: 0px;
-        y: 2 * root.btn-h + 2.6 * Theme.vh + i * (root.btn-h + 1.0 * Theme.vh);
+        y: root.pages-top + i * (root.page-h + root.page-gap);
         width: root.left-w;
+        height: root.page-h;
+        min-btn-width: 0px;
         variant: ButtonVariant.small;
         label: Theme.french-text && (page.to-uppercase() == "CAPTURE DU DRAPEAU" || page.to-uppercase() == "CAPTURE THE FLAG" || page.to-uppercase() == "CTF") ? "DRAPEAU" : page;
         focus-on-hover: false;
@@ -300,7 +317,7 @@ export component MatchSetup inherits Rectangle {
     if root.page-index < 0 || root.picker-leaving: picker-box := Rectangle {
         property <bool> leaving: root.page-index >= 0 && root.picker-leaving;
         property <bool> returning: root.page-index < 0 && root.picker-panel-move >= 0 && Motion.entering(root.picker-panel-move);
-        x: root.area-x; y: 0px; width: root.area-w; height: root.panels-h + root.gap + root.btn-h;
+        x: root.area-x; y: 0px; width: root.area-w; height: root.panels-h + root.v-gap + root.btn-h;
         opacity: self.leaving ? max(0, 1 - Motion.body-out) : self.returning ? Motion.body-in : 1;
         transform-scale-x: self.leaving ? 1 - 0.03 * Motion.body-out : self.returning ? 0.97 + 0.03 * Motion.body-in : 1;
         transform-scale-y: self.transform-scale-x;
@@ -314,6 +331,8 @@ export component MatchSetup inherits Rectangle {
     // MAP: the game's maps, a map with nothing playable marked "not yet".
     Rectangle {
         x: 0px; y: 0px; width: root.map-w; height: parent.height;
+        // The wide game picker can extend over the adjacent mode column.
+        z: root.games-open ? 1 : 0;
         PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("MAP"); }
         // A click sets the list's own index (and so drops its binding): the model's map, moved by
         // the keyboard too, is put back on the list whenever it changes.
@@ -323,7 +342,7 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: Theme.field-height + root.field-gap + Theme.field-height + root.field-gap;
             width: parent.width;
-            height: root.panels-h - self.y;
+            height: max(0px, root.panels-h - self.y);
             entries: root.maps;
             columns: [2.0, 1];
             panel-surface: true;
@@ -336,7 +355,9 @@ export component MatchSetup inherits Rectangle {
         }
         PageButton {
             x: (parent.width - self.width) / 2;
-            y: root.panels-h + root.gap;
+            y: root.panels-h + root.v-gap;
+            min-btn-width: min(Theme.button-small-min-width, parent.width);
+            width: min(self.preferred-width, parent.width);
             variant: ButtonVariant.small;
             label: (Theme.localized("SELECT ALL"));
             focus-on-hover: false;
@@ -350,10 +371,12 @@ export component MatchSetup inherits Rectangle {
             y: Theme.field-height + root.field-gap;
             width: parent.width;
             height: Theme.field-height;
-            popup-width: self.width;
+            compact: parent.width < 17 * Theme.list-font-size;
+            popup-width: max(self.width, min(root.area-w, 20 * Theme.list-font-size));
             choices: root.games;
             current-index <=> root.game-index;
             open <=> root.games-open;
+            highlighted: root.games-focused;
             disabled: root.disabled || picker-box.leaving;
             selection-changed(index) => { root.game-selected(index); }
         }
@@ -362,7 +385,10 @@ export component MatchSetup inherits Rectangle {
     // MODE and ERA of the highlighted map(s): tick what to add.
     Rectangle {
         x: root.map-w + root.gap; y: 0px; width: root.mode-w; height: parent.height;
-        property <length> mode-h: (root.panels-h - 2 * Theme.field-height - 2 * root.field-gap) * 0.6;
+        property <length> boxes-avail: max(0px, root.panels-h - 2 * Theme.field-height - 3 * root.field-gap);
+        property <length> era-need: root.eras.length * Theme.list-row-height + 8px;
+        property <length> era-h: min(self.boxes-avail * 0.45, max(self.boxes-avail * 0.4, self.era-need));
+        property <length> mode-h: max(0px, self.boxes-avail - self.era-h);
         PanelHead { x: 0px; y: 0px; width: parent.width; label: "MODE"; }
         Rectangle {
             x: 0px; y: Theme.field-height + root.field-gap; width: parent.width; height: parent.mode-h;
@@ -370,13 +396,21 @@ export component MatchSetup inherits Rectangle {
             border-width: Theme.bfe-panel-border.width;
             border-color: Theme.bfe-panel-border.color;
             clip: true;
-            for mode[i] in root.modes: TickRow {
-                x: 4px; y: 4px + i * Theme.list-row-height; width: parent.width - 8px;
-                label: mode.label;
-                ticked: mode.ticked;
-                playable: mode.playable;
-                disabled: root.disabled || picker-box.leaving;
-                activated => { root.mode-toggled(i); }
+            mode-scroll := PageScroll {
+                x: 4px; y: 4px;
+                width: parent.width - 8px;
+                height: max(0px, parent.height - 8px);
+                content-height: root.modes.length * self.row-height;
+                for mode[i] in root.modes: TickRow {
+                    x: 0px; y: i * self.height;
+                    height: mode-scroll.row-height;
+                    width: mode-scroll.row-width;
+                    label: mode.label;
+                    ticked: mode.ticked;
+                    playable: mode.playable;
+                    disabled: root.disabled || picker-box.leaving;
+                    activated => { root.mode-toggled(i); }
+                }
             }
         }
         PanelHead {
@@ -388,23 +422,33 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: 2 * Theme.field-height + 3 * root.field-gap + parent.mode-h;
             width: parent.width;
-            height: root.panels-h - self.y;
+            height: max(0px, root.panels-h - self.y);
             background: Theme.bfe-panel-bg;
             border-width: Theme.bfe-panel-border.width;
             border-color: Theme.bfe-panel-border.color;
             clip: true;
-            for era[i] in root.eras: TickRow {
-                x: 4px; y: 4px + i * Theme.list-row-height; width: parent.width - 8px;
-                label: era.label;
-                ticked: era.ticked;
-                playable: era.playable;
-                disabled: root.disabled || picker-box.leaving;
-                activated => { root.era-toggled(i); }
+            era-scroll := PageScroll {
+                x: 4px; y: 4px;
+                width: parent.width - 8px;
+                height: max(0px, parent.height - 8px);
+                content-height: root.eras.length * self.row-height;
+                for era[i] in root.eras: TickRow {
+                    x: 0px; y: i * self.height;
+                    height: era-scroll.row-height;
+                    width: era-scroll.row-width;
+                    label: era.label;
+                    ticked: era.ticked;
+                    playable: era.playable;
+                    disabled: root.disabled || picker-box.leaving;
+                    activated => { root.era-toggled(i); }
+                }
             }
         }
         PageButton {
             x: (parent.width - self.width) / 2;
-            y: root.panels-h + root.gap;
+            y: root.panels-h + root.v-gap;
+            min-btn-width: min(Theme.button-small-min-width, parent.width);
+            width: min(self.preferred-width, parent.width);
             variant: ButtonVariant.small;
             label: "ADD MAPS";
             focus-on-hover: false;
@@ -424,9 +468,10 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: Theme.field-height + root.field-gap;
             width: parent.width;
-            height: root.panels-h - self.y - Theme.field-height - root.field-gap;
+            height: max(0px, root.panels-h - self.y - Theme.field-height - root.field-gap);
             entries: root.playlist;
-            columns: [0.5, 2.6, 1.3, 0.5];
+            columns: parent.width < 30 * Theme.list-font-size
+                ? [0.68, 2.15, 1.5, 0.67] : [0.72, 2.4, 1.23, 0.65];
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;
@@ -434,26 +479,28 @@ export component MatchSetup inherits Rectangle {
             selected-index: root.playlist-index;
             row-selected(index) => { root.entry-selected(index); }
         }
-        property <length> b-gap: 0.5 * Theme.vw;
-        property <length> b-w: (self.width - 2 * root.btn-h - 3 * self.b-gap) / 2;
+        property <length> b-gap: max(4px, min(8px, 0.5 * Theme.vw));
+        property <length> b-w: max(0px, (self.width - 2 * root.btn-h - 3 * self.b-gap) / 2);
         PageButton {
-            x: 0px; y: root.panels-h + root.gap; width: parent.b-w * 0.82;
+            x: 0px; y: root.panels-h + root.v-gap; width: parent.b-w * 0.82;
+            min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove(); }
         }
         PageButton {
-            x: parent.b-w * 0.82 + parent.b-gap; y: root.panels-h + root.gap; width: parent.b-w * 1.18;
+            x: parent.b-w * 0.82 + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-w * 1.18;
+            min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE ALL"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove-all(); }
         }
         ArrowButton {
-            x: parent.width - 2 * root.btn-h - parent.b-gap; y: root.panels-h + root.gap;
+            x: parent.width - 2 * root.btn-h - parent.b-gap; y: root.panels-h + root.v-gap;
             width: root.btn-h; height: root.btn-h;
             up: true; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(-1); }
         }
         ArrowButton {
-            x: parent.width - root.btn-h; y: root.panels-h + root.gap;
+            x: parent.width - root.btn-h; y: root.panels-h + root.v-gap;
             width: root.btn-h; height: root.btn-h;
             up: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(1); }
@@ -469,6 +516,7 @@ export component MatchSetup inherits Rectangle {
             choices: root.ready-options;
             current-index <=> root.ready-index;
             open <=> root.ready-open;
+            highlighted: root.ready-focused;
             disabled: root.disabled || picker-box.leaving;
             selection-changed(index) => { root.ready-selected(index); }
         }
@@ -481,39 +529,49 @@ export component MatchSetup inherits Rectangle {
         property <bool> leaving: root.page-index < 0 && root.settings-leaving;
         property <bool> entering: !self.leaving && settings-clock.entering;
         property <length> col-w: min(root.area-w, 62 * Theme.option-font-size);
+        property <int> shown-page: root.page-index;
+        changed shown-page => { settings-scroll.content-y = 0px; }
         x: root.area-x + (root.area-w - self.col-w) / 2;
         y: 0px;
         width: self.col-w;
-        height: root.panels-h + root.gap + root.btn-h;
+        height: root.panels-h + root.v-gap + root.btn-h;
         opacity: self.leaving ? max(0, 1 - Motion.body-out) : self.entering ? Motion.body-in : 1;
         transform-scale-x: self.leaving ? 1 - 0.03 * Motion.body-out : self.entering ? 0.97 + 0.03 * Motion.body-in : 1;
         transform-scale-y: self.transform-scale-x;
-        Rectangle {
+        settings-page := Rectangle {
             x: 0px;
             y: settings-box.entering ? (1 - Motion.body-in) * 2 * Theme.vh : 0px;
             width: parent.width;
             height: parent.height;
             clip: true;
-            // The rows fit the room above the description box: each keeps its full height while they
-            // fit and all shrink together when they do not (ten rows at 1280x720), so no row is ever
-            // drawn under the box or left out.
+            // Keep rows at a readable height; where ten rows on Host exceed the room above
+            // the description box (e.g. 1024x640), scroll inside the page rather than crushing rows.
             property <length> rows-top: Theme.field-height + root.field-gap;
+            property <length> list-h: max(0px, self.height - self.rows-top);
             property <length> full-stride: Theme.option-height + 0.4 * Theme.vh;
-            property <length> stride: min(self.full-stride, (self.height - self.rows-top) / max(1, root.settings.length));
-            property <length> row-h: min(Theme.option-height, self.stride - 2px);
+            property <length> fit-stride: self.list-h / max(1, root.settings.length);
+            property <length> stride: max(32px, min(self.full-stride, self.fit-stride));
+            property <length> row-h: max(30px, min(Theme.option-height, self.stride - 2px));
             PanelHead {
                 x: 0px; y: 0px; width: parent.width;
                 label: settings-box.leaving ? root.kept-page-label : root.pages[root.page-index];
             }
-            for row[i] in root.settings: SettingLine {
+            settings-scroll := PageScroll {
                 x: 0px;
-                y: parent.rows-top + i * parent.stride;
+                y: settings-page.rows-top;
                 width: parent.width;
-                height: parent.row-h;
-                item: row;
-                hovered => { if (!settings-box.leaving) { root.hover-setting = i; } }
-                stepped(delta) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-stepped(i, delta); } }
-                moved(fraction) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-moved(i, fraction); } }
+                height: settings-page.list-h;
+                content-height: root.settings.length * settings-page.stride;
+                for row[i] in root.settings: SettingLine {
+                    x: 0px;
+                    y: i * settings-page.stride;
+                    width: settings-scroll.row-width;
+                    height: settings-page.row-h;
+                    item: row;
+                    hovered => { if (!settings-box.leaving) { root.hover-setting = i; } }
+                    stepped(delta) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-stepped(i, delta); } }
+                    moved(fraction) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-moved(i, fraction); } }
+                }
             }
         }
     }

@@ -177,6 +177,7 @@ export component InstantActionScreen inherits Rectangle {
             games: IaModel.setup-games;
             game-index <=> IaModel.setup-game-index;
             maps: IaModel.setup-maps;
+            maps-focused: Theme.keyboard-nav && !IaModel.setup-games-open && !IaModel.setup-ready-open;
             map-index <=> IaModel.setup-map-index;
             all-maps: IaModel.setup-all-maps;
             modes: IaModel.setup-modes;

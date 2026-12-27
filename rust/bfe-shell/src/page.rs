@@ -147,6 +147,12 @@ impl Page {
             entered: 0.,
         }
     }
+    /// Start each visit on the saved look, including after a cancelled preview.
+    pub fn open_theme_picker(&mut self, menu_theme: &str) {
+        self.dropdown = true;
+        self.dropdown_cursor = look_index(menu_theme);
+    }
+
     /// Native select keyboard behavior stays local to the theme control;
     /// it must not move a shell row or dismiss the underlying screen.
     pub fn dropdown_key(&mut self, key: &str) -> Option<Option<usize>> {
@@ -470,6 +476,24 @@ pub fn look_index(menu_theme: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_theme_picker_opens_on_the_saved_look_and_confirms_only_the_highlighted_row() {
+        let mut page = Page::new(Font::default(), Font::default());
+        for (idx, theme) in ["bf1", "bf2", "eternal"].into_iter().enumerate() {
+            page.open_theme_picker(theme);
+            assert_eq!(page.dropdown_cursor, idx);
+            assert_eq!(page.dropdown_key("ArrowDown"), Some(None));
+            assert_eq!(page.dropdown_cursor, (idx + 1) % 3);
+            assert_eq!(page.dropdown_key("Escape"), Some(None));
+            assert!(!page.dropdown);
+            page.open_theme_picker(theme);
+            page.dropdown_key("ArrowUp");
+            assert_eq!(page.dropdown_key("Enter"), Some(Some((idx + 2) % 3)));
+            assert!(!page.dropdown);
+        }
+    }
+
     #[test]
     fn media_frames_can_replace_handles_and_crops_without_named_artwork() {
         let mut app = ShellApp::new(crate::data::ShellData::default(), None);

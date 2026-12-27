@@ -28,6 +28,15 @@ impl PointerGate {
         self.rest.is_none()
     }
 
+    /// Changing interface scale moves the logical pointer and its resting
+    /// position together. It is not a motion event or a new key press.
+    pub(super) fn rescale(&mut self, factor: f32) {
+        if let Some([x, y]) = &mut self.rest {
+            *x *= factor;
+            *y *= factor;
+        }
+    }
+
     /// The pointer moved to `at`. `hidden`: a pad is the input in use and hid the cursor, so the
     /// player cannot see where it is. True when the pointer takes the highlight with this move.
     pub(super) fn moved(&mut self, at: [f32; 2], hidden: bool) -> bool {
@@ -91,5 +100,19 @@ mod tests {
         gate.keys([0.0, 0.0]);
         assert!(gate.take_keys_pressed());
         assert!(!gate.take_keys_pressed(), "one drain consumes it");
+    }
+
+    #[test]
+    fn changing_scale_keeps_the_pad_in_control_until_the_pointer_moves() {
+        let mut gate = PointerGate::default();
+        gate.keys([640., 400.]);
+        assert!(gate.take_keys_pressed());
+        gate.rescale(1. / 1.25);
+        assert!(!gate.take_keys_pressed());
+        assert!(!gate.moved([512., 320.], false));
+        assert!(!gate.moved([512., 327.], false));
+        assert!(gate.moved([512., 329.], false));
+        gate.rescale(1.25);
+        assert!(gate.pointer_has_it());
     }
 }
