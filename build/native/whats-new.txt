@@ -4,10 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Mouse sensitivity now goes down to 0.1 in both games, for high DPI mice. Your current setting keeps its feel.
-New: With only Battlefront II installed, the menus now play its music and button sounds. Existing installs add the music in the background.
-New: Thanks to pagea-dev for the menu sound and Linux fixes, and to Sheogorath, Varsyn, SmileyBMM and mezzo for their reports.
-Fixed: Battlefront II heroes no longer drop into a death pose while still alive and moving in multiplayer. Update clients and servers together.
-Fixed: The walls outside Echo Base on Hoth no longer slide around. Some Endor trees and rock at Jabba's Palace had the same fault. Your maps refresh after updating.
-Fixed: Scarif Beach no longer crashes when a battle starts, and the Order 66 missions in Ultimate Battlefront: The Clone Wars load.
-Fixed: On Linux with Wayland, moving the mouse while the game is busy, such as after changing graphics options, no longer closes it.
+New: Battlefront II has a Stats key, and its command posts show the logo of the side that holds them. Thanks to pagea-dev, who wrote these and two of the fixes.
+New: You can now see your pilot's repair tool while it works, and hear the time bomb tick in Battlefront.
+New: Mods that need attention after an update can be repaired or prepared again from the Mods screen.
+New: Thanks to En-REEEE-Kay, oli36akathatguy and Sheogorath, whose reports led to most of the fixes in this preview.
+Fixed: You can shoot through the open bay of a parked ship from both sides in Battlefront II. Battles set to Classic keep the original hulls. Update clients and servers together.
+Fixed: Ships no longer shake when you turn, and the view no longer shakes after a respawn. Battlefront II remembers first person on foot.
+Fixed: Sniper bolts in Battlefront now reach the target with the hit, and vehicle guns fire where the reticle points.
+Fixed: Side mods that replace the original game's files install again, and the horn on Endor no longer repeats without a pause.
