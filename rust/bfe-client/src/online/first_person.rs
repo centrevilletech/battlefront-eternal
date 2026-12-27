@@ -248,8 +248,8 @@ impl Views {
         }
         // The weapon in the hand (PlayerCombat.updateHeld): a thrown weapon
         // for the whole of its throw, its model gone once it has left the
-        // hand, otherwise the primary. Every weapon's row is kept current, the
-        // thrown one's too.
+        // hand, a repair tool while it works, otherwise the primary. Every
+        // weapon's row is kept current, the thrown one's too.
         let selected = prediction.selected();
         let (mut primary, mut shown, mut throwing) = (0, None, None);
         for weapon in prediction.weapons() {
@@ -269,7 +269,10 @@ impl Views {
             }
             primary += 1;
         }
-        if let Some(index) = throwing.map(|(i, _)| i).or(shown) {
+        // The replayed arsenal cannot say a repair tool is at work (it
+        // replays with no repair target): the restored one does.
+        let repairing = prediction.restored_repair(&receiver.own).filter(|&index| index < self.weapons.len());
+        if let Some(index) = in_hand_weapon(throwing.map(|(i, _)| i), repairing, shown) {
             units.input[f::FIRST_PERSON_SHOWN] = index as f64;
         }
         if let Some(index) = note_predicted_throw(
@@ -350,6 +353,12 @@ impl Views {
                 // that fired it, a throw for the grenade bank (a grenade or
                 // a dispenser letting go), not the gun in the other hand.
                 ("shot", Some(thrown)) => (thrown as f64, 1.),
+                // A repair tick fires the tool the same way: the arms play
+                // the tool's own shoot clip on the tool, not on the gun.
+                ("shot", _) if event.repair => match repair_clip_weapon(repairing, &guns.ids, event.weapon_id) {
+                    Some(tool) => (tool as f64, 0.),
+                    None => continue,
+                },
                 ("shot", _) if prediction.shots_ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
                 ("shot", _) => (units.input[f::FIRST_PERSON_SHOWN], 0.),
                 ("weaponAction", _) if event.prepare => {
@@ -421,6 +430,22 @@ impl Views {
     }
 }
 
+/// The weapon in the hand: a thrown weapon for its throw, then a repair
+/// tool while it works, otherwise the primary.
+fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Option<usize>) -> Option<usize> {
+    thrown.or(repairing).or(primary)
+}
+
+/// Which definition plays a repair tick's clip: the tool in the hand
+/// (`repairing`, the player's own class's entry), when the record names
+/// that same registry weapon. Classes sharing one cutter share its
+/// registry id but not its index, so compare ids, never look the id up
+/// in a per-class table. No tool in hand (a record arriving just after
+/// he let go) plays nothing.
+fn repair_clip_weapon(repairing: Option<usize>, ids: &[usize], event_weapon: usize) -> Option<usize> {
+    repairing.filter(|&index| ids.get(index) == Some(&event_weapon))
+}
+
 fn note_predicted_throw(
     state: &mut Option<(f64, f64, f64, usize, f64)>,
     active: bool,
@@ -450,6 +475,27 @@ fn note_predicted_throw(
 #[cfg(test)]
 mod throw_tests {
     use super::*;
+
+    #[test]
+    fn a_repair_tick_plays_on_the_tool_in_the_hand_not_a_sharing_class() {
+        // Two classes share cutter registry id 5 at indexes 1 and 3; the
+        // player is the first sharer, so his tick plays on index 1, not
+        // the other class's entry. With no tool in hand, nothing plays.
+        let ids = [1, 5, 2, 5];
+        assert_eq!(repair_clip_weapon(Some(1), &ids, 5), Some(1));
+        assert_eq!(repair_clip_weapon(Some(3), &ids, 5), Some(3));
+        assert_eq!(repair_clip_weapon(None, &ids, 5), None);
+        assert_eq!(repair_clip_weapon(Some(1), &ids, 2), None);
+    }
+
+    #[test]
+    fn a_busy_repair_tool_is_the_weapon_in_the_hand() {
+        // A throw in flight wins, then a repair tool at work, else the gun.
+        assert_eq!(in_hand_weapon(Some(3), Some(2), Some(0)), Some(3));
+        assert_eq!(in_hand_weapon(None, Some(2), Some(0)), Some(2));
+        assert_eq!(in_hand_weapon(None, None, Some(0)), Some(0));
+        assert_eq!(in_hand_weapon(None, None, None), None);
+    }
 
     #[test]
     fn predicted_throw_starts_once_tolerates_small_rollback_and_rearms_for_next_throw() {

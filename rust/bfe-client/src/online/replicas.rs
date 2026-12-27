@@ -159,6 +159,11 @@ struct Slot {
     // left his hand; and whether his state says he was blown apart.
     primary: usize,
     throwing: Option<(usize, usize, bool)>,
+    // A repair tool in his hand from his repair shot records, and his
+    // last repair tick (its weapon, tick and seed), whose sparks are
+    // still to play at the tool's fire point.
+    repair_hand: presented::RepairHand,
+    repair_fx: (usize, f64, u32),
     // A toss whose clip outlasts its throw (a dispenser that lets go at
     // once): the bank it plays in, kept with an empty hand until it ends.
     toss: Option<usize>,
@@ -181,6 +186,9 @@ struct Slot {
     flash: (usize, f64, f64, [f64; 4]),
     // The tick of the round whose flash light is lit (each lit once).
     flash_lit: f64,
+    // The record tick of his last ordinary (non-repair) shot shown: a
+    // kept repair record older than it raises no tool over that gun shot.
+    last_shot: f64,
     // A droideka's last cast for its guns' point: what it was cast from
     // (the unit, its feet, yaw, pitch, line and the tick) and the point.
     walker_cast: ([f64; 8], Option<[f64; 3]>),
@@ -714,6 +722,8 @@ impl Replicas {
                     class: 0,
                     primary: 0,
                     throwing: None,
+                    repair_hand: Default::default(),
+                    repair_fx: (0, -1., 0),
                     toss: None,
                     held: None,
                     blown: false,
@@ -724,6 +734,7 @@ impl Replicas {
                     gone: None,
                     flash: (0, -1., 0., [0.; 4]),
                     flash_lit: -1.,
+                    last_shot: -1.,
                     walker_cast: ([f64::NAN; 8], None),
                     glow: None,
                 });
@@ -939,7 +950,15 @@ impl Replicas {
         let weapon_banks = defs
             .weapons
             .iter()
-            .map(|w| (w.registry_id.map_or(0, usize::from), text(w, "AnimationBank").unwrap_or("rifle"), text(w, "base").unwrap_or("")));
+            .map(|w| {
+                (
+                    w.registry_id.map_or(0, usize::from),
+                    text(w, "AnimationBank").unwrap_or("rifle"),
+                    text(w, "base").unwrap_or(""),
+                    text(w, "MuzzleFlashEffect"),
+                    w.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.),
+                )
+            });
         let presented = presented::Presented::new(sets, weapon_banks, registry.weapons.len(), &combat.effect_names);
         for model in &mut models {
             model.weapon_clips = presented.clips(sets, &model.clips);
@@ -1205,6 +1224,9 @@ impl Replicas {
                 self.slots[slot].gone = None;
                 self.slots[slot].flash.1 = -1.;
                 self.slots[slot].throwing = None;
+                self.slots[slot].repair_hand.clear();
+                self.slots[slot].last_shot = -1.;
+                self.slots[slot].repair_fx.1 = -1.;
                 self.slots[slot].toss = None;
                 self.slots[slot].blown = false;
                 self.slots[slot].mount = None;
@@ -2205,6 +2227,7 @@ impl Replicas {
         dt: f64,
         bridge: &mut Bridge,
     ) {
+        self.present_repair_effects(receiver);
         if self.combat.mission_effects.is_none() {
             self.present_rig_flashes(receiver, dt, bridge);
             return;

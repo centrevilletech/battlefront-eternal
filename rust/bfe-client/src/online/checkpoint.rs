@@ -437,6 +437,55 @@ mod mounted_display_tests {
     }
 
     #[test]
+    fn a_restored_cutter_shared_by_two_classes_reports_the_players_own_entry() {
+        use super::super::replay::{restored_repair_in, History};
+        use bfe_content::defs::{ClassDef, WeaponDef};
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
+        // Two pilot classes share cutter registry id 5: first at def 1,
+        // second at def 3. The player is the second sharer.
+        let mut defs = Defs::default();
+        defs.registry.classes.extend(["pilot_a".into(), "pilot_b".into()]);
+        let cutter = r#"{"base":"repair","channel":1,"ShotDelay":0.5}"#;
+        for (owner, (name, side, registry_id)) in [("pilot_a", "a", 1u16), ("pilot_b", "b", 2)].into_iter().enumerate() {
+            let start = defs.weapons.len();
+            for (slot, record, reg) in [(0, "{}", (owner + 1) as u16), (1, cutter, 5u16)] {
+                defs.weapons.push(WeaponDef {
+                    owner, slot, class: None, base: None, geometry: None, muzzle: None, item: None,
+                    record: bfe_content::json::parse(record).unwrap(), registry_id: Some(reg),
+                });
+            }
+            defs.classes.push(ClassDef {
+                name: defs.names.intern(name), side: defs.names.intern(side), base: None, record: Value::Null, body: None, clips: None,
+                walker_clips: None, weapons: (start..defs.weapons.len()).collect(), award_weapons: vec![],
+                drops: vec![], getup_time: 0., dive_time: 0., droideka_guns: vec![], registry_id: Some(registry_id),
+            });
+        }
+        let mut arsenal = Arsenal::new(&defs, &mut ClientPrediction::default()).unwrap();
+        // As a correction restores it: his own loadout, cutter firing
+        // just before its next tick. Rows do not decay between frames.
+        arsenal.rows = vec![arsenal.initial[2].clone(), arsenal.initial[3].clone()];
+        arsenal.rows[1].firing = true;
+        arsenal.rows[1].timer = 0.49;
+        let facts = [(false, 0, 0.), (true, 1, 0.5), (false, 0, 0.), (true, 1, 0.5)];
+        let mut history = History::default();
+        let command = |held: u32| ClientCommand { held, ..Default::default() };
+        history.push(&command(1u32 << ClientHeld::Secondary as u8), &ClientLook::default(), &ClientFlightCommand::default(), 1., 1., 1.);
+        for frame in 0..30 {
+            history.push(&command(1u32 << ClientHeld::Secondary as u8), &ClientLook::default(), &ClientFlightCommand::default(), 2. + frame as f64, 1., 2. + frame as f64);
+            assert_eq!(
+                restored_repair_in(&arsenal.rows, &facts, true, [history.firing(1.), history.secondary_held(1.)]),
+                Some(3),
+                "frame {frame}: his own class's entry, not the first sharer's"
+            );
+        }
+        // Even at the ShotDelay boundary, then gone the frame he lets go.
+        arsenal.rows[1].timer = 0.5;
+        assert_eq!(restored_repair_in(&arsenal.rows, &facts, true, [history.firing(1.), history.secondary_held(1.)]), Some(3));
+        history.push(&command(0), &ClientLook::default(), &ClientFlightCommand::default(), 99., 1., 99.);
+        assert_eq!(restored_repair_in(&arsenal.rows, &facts, true, [history.firing(1.), history.secondary_held(1.)]), None);
+    }
+
+    #[test]
     fn mounted_weapon_defs_follow_the_arsenals_id_order() {
         use bfe_content::defs::{PropDef, SeatDef, VehicleClassDef};
         let mut defs = Defs::default();
