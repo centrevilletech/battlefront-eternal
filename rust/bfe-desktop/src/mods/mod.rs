@@ -4812,7 +4812,7 @@ echo '@@{"event":"finished"}'
         fs::remove_file(&units).unwrap();
         assert!(ctx.repairable().is_empty(), "a mod that is off waits for the player");
         ctx.set_enabled(&id, true).unwrap();
-        assert_eq!(ctx.repairable(), [id.clone()]);
+        assert_eq!(ctx.repairable(), std::slice::from_ref(&id));
         assert!(ctx.prepare_mod(&id, &CancelToken::new(), |_| {}).unwrap().prepared_ready);
         assert!(units.is_file() && ctx.repairable().is_empty());
 
@@ -4842,7 +4842,7 @@ echo '@@{"event":"finished"}'
         ctx.set_classic_only(true).unwrap();
         assert!(ctx.repairable().is_empty(), "nothing plays, so nothing is needed");
         ctx.set_classic_only(false).unwrap();
-        assert_eq!(ctx.repairable(), [id.clone()]);
+        assert_eq!(ctx.repairable(), std::slice::from_ref(&id));
         let repaired = ctx.prepare_mod(&id, &CancelToken::new(), |_| {}).unwrap();
         assert!(repaired.prepared_ready && !repaired.record.problems.iter().any(|p| is_failure(p)), "{:?}", repaired.record.problems);
         assert_eq!(fs::read_dir(&prepared).unwrap().count(), 1, "nothing but the prepared folder is left");
@@ -4882,7 +4882,7 @@ echo '@@{"event":"finished"}'
         write_mod_record(&installed.dir, &record).unwrap();
         fs::write(prepared.join(format!("{generation}/.prepare-mod.json")),
             br#"{"complete":true,"family":"swbf1","missions":[],"problems":[],"overlayFiles":["sides/rep/units.json"]}"#).unwrap();
-        assert_eq!(ctx.repairable(), [id.clone()], "{:?}", ctx.list_installed().unwrap()[0].record.problems);
+        assert_eq!(ctx.repairable(), std::slice::from_ref(&id), "{:?}", ctx.list_installed().unwrap()[0].record.problems);
         ctx.game_dirs.insert(GameFamily::Swbf1, root.join("unplugged"));
         assert!(ctx.repairable().is_empty(), "the game's folder is not there");
         let _ = fs::remove_dir_all(&root);
