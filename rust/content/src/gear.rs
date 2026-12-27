@@ -254,7 +254,7 @@ pub(crate) fn parked_surface(rig: &Value, parts: &[Part], clip: Option<&Clip>) -
         let count = positions.len() / 3 - first;
         // Every index below is under the vertex count, checked here once.
         u32::try_from(positions.len() / 3).ok()?;
-        for tri in part.index.chunks_exact(3) {
+        for tri in part.index.as_chunks::<3>().0 {
             let solid = tri.iter().all(|&i| {
                 let i = i as usize;
                 i < count && positions[(first + i) * 3..][..3].iter().all(|v| v.is_finite())

@@ -1165,7 +1165,7 @@ fn prepared_parked_craft_stop_rounds_alike_from_both_sides() {
             let tree = &world.collision.state.trees[hull.tree as usize];
             let crate::collision::Corners::F32(p) = &world.collision.state.positions[tree.positions] else { panic!("f32") };
             let at = |i: u32| -> [f64; 3] { std::array::from_fn(|k| f64::from(p[i as usize * 3 + k])) };
-            let triangles: Vec<[[f64; 3]; 3]> = tree.index.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])]).collect();
+            let triangles: Vec<[[f64; 3]; 3]> = tree.index.as_chunks::<3>().0.iter().map(|t| [at(t[0]), at(t[1]), at(t[2])]).collect();
             drawn.entry(profile.class_name.clone()).or_insert(triangles);
         }
         for craft in parked {

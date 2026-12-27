@@ -5509,7 +5509,8 @@ pub(crate) mod tests {
                     assert!(w.space_step_tick(SPACE_FIXED_DT));
                     let f = &w.space().unwrap().fighters[0];
                     if f.alive && f.state == SpaceFlightState::Landed { break; }
-                    assert_eq!(feet(&w, men[0].0).map(|v| (v * 1e6).round()), men[0].1.map(|v| (v * 1e6).round()), "{how}: nobody moves before the craft stands");
+                    let now = feet(&w, men[0].0);
+                    assert!((0..3).all(|k| (now[k] - men[0].1[k]).abs() < 1e-6), "{how}: nobody moves before the craft stands");
                     ticks += 1;
                     assert!(ticks < 600, "{how} deck={deck}: the craft never stands");
                 }
