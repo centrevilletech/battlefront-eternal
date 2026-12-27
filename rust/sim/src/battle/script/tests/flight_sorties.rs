@@ -1126,6 +1126,126 @@ fn prepared_parked_craft_heights() {
     }
 }
 
+// Every craft of a prepared Clone Wars space mission standing on its pad: rounds
+// along lines from the middle of its bay outwards and back. Each is stopped alike
+// both ways. Of the lines that cross nothing drawn (each drawn triangle tried in
+// turn, apart from the hull the rounds meet), all pass the Republic gunship but in
+// Classic, where its closed hull stops them. Lines something else in the hangar
+// stops are left out.
+#[test]
+#[ignore = "requires the prepared Space Assault missions"]
+fn prepared_parked_craft_stop_rounds_alike_from_both_sides() {
+    if !prepared() {
+        return;
+    }
+    let mut drawn = std::collections::BTreeMap::new();
+    let mut bay = Vec::new();
+    for ai in ["enhanced", "off", "classic"] {
+        let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        let options = Options {
+            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: "spa7".into(),
+            side: "rep".into(), unit: None, seed: 81, heroes: false, enhanced: ai == "enhanced", name: None,
+            bots: Bots::read(ai, "medium", "full"),
+        };
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: "spa7".into(), era: "cw".into(), mode: "ass".into(), seed: 81 };
+        let mut world = World::new();
+        let preferences = MissionPreferences { bots_per_team: Some(0), direct_spawn: true, ..Default::default() };
+        let (admitted, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        // The display reads the mission's own query.
+        let query = &journal.resources.query;
+        assert_eq!(crate::world::admit::query_draws_hulls(&bfe_content::mission::Query::parse(query)), ai != "classic", "{query}");
+        world.step_init(&admitted.setup);
+        let id = crate::units::f3::collision_world_in(&world.units);
+        let space = world.space().unwrap();
+        let parked: Vec<usize> = space.fighters.iter().filter(|f| f.alive && f.state == SpaceFlightState::Landed).map(|f| f.id).collect();
+        assert!(!parked.is_empty());
+        for f in &space.fighters {
+            let profile = &space.profiles[f.profile_index];
+            let Some(hull) = profile.parked_hull else { continue };
+            let tree = &world.collision.state.trees[hull.tree as usize];
+            let crate::collision::Corners::F32(p) = &world.collision.state.positions[tree.positions] else { panic!("f32") };
+            let at = |i: u32| -> [f64; 3] { std::array::from_fn(|k| f64::from(p[i as usize * 3 + k])) };
+            let triangles: Vec<[[f64; 3]; 3]> = tree.index.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])]).collect();
+            drawn.entry(profile.class_name.clone()).or_insert(triangles);
+        }
+        for craft in parked {
+            let space = world.space().unwrap();
+            let f = space.fighters[craft].clone();
+            let profile = space.profiles[f.profile_index].clone();
+            let class = profile.class_name.clone();
+            // The places a player enters the battle at in a craft that stands here.
+            let spawns: Vec<_> = (0..profile.spawn_point_count).filter_map(|slot| f.mobile_spawn_on_deck(&profile, slot, &mut world.collision, id)).collect();
+            let spawns = spawns.iter().filter(|p| f.encloses(&profile, &world.collision.state, [p[0], p[1], p[2]], 0.9)).count();
+            // Where a man standing on the deck round it is closed in.
+            let deck = f.position[1] - profile.rest_height();
+            let closed = (-20..=20).flat_map(|x| (-20..=20).map(move |z| (x, z)))
+                .filter(|&(x, z)| f.encloses(&profile, &world.collision.state, [f.position[0] + f64::from(x) * 0.5, deck, f.position[2] + f64::from(z) * 0.5], 0.9)).count();
+            let world_at = |p| crate::collision::apply_matrix4(&f.matrix, p);
+            let mut lines = Vec::new();
+            for z in [0.5, 1.75, 3.0] {
+                for y in [-1.4, -1.0, -0.6, -0.2] {
+                    for pitch in [-0.2, 0.0, 0.2] {
+                        for i in 0..36 {
+                            let turn = f64::from(i) * std::f64::consts::PI / 18. + 0.01;
+                            let flat = 12. * v8math::cos(pitch);
+                            lines.push(([0., y, z], [flat * v8math::cos(turn), y + 12. * v8math::sin(pitch), z + flat * v8math::sin(turn)]));
+                        }
+                    }
+                }
+            }
+            let mut cast = |alive: bool| -> Vec<[bool; 2]> {
+                let mut space = world.space.take().unwrap();
+                space.fighters[craft].alive = alive;
+                space.fighters[craft].sync_collision_body(&profile, &mut world.collision, id, world.movement.flags_mut());
+                world.space = Some(space);
+                lines.iter().map(|&(a, b)| {
+                    let (a, b) = (world_at(a), world_at(b));
+                    let mut stopped = |a: [f64; 3], b: [f64; 3]| {
+                        let d: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+                        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                        crate::units::native::ordnance_cast_in(&mut world, id, a, d.map(|v| v / length), length, None, false, false).is_some()
+                    };
+                    [stopped(a, b), stopped(b, a)]
+                }).collect()
+            };
+            let (without, with) = (cast(false), cast(true));
+            let (mut clear, mut open, mut solid, mut through) = (0, 0, 0, 0);
+            for ((&(a, b), without), with) in lines.iter().zip(without).zip(with) {
+                if without != [false; 2] { continue; }
+                assert_eq!(with[0], with[1], "{class} ai={ai} {a:?} {b:?}");
+                if drawn[&class].iter().any(|t| crosses(a, b, t)) {
+                    solid += 1;
+                    through += usize::from(!with[0]);
+                } else {
+                    clear += 1;
+                    open += usize::from(!with[0]);
+                }
+            }
+            println!("BAY {class:32} ai={ai:8} nothing drawn: {open}/{clear} pass; something drawn: {through}/{solid} pass; closed-in places {closed}, spawns {spawns}");
+            if class.contains("gunship") && class.starts_with("rep") { bay.push((ai, clear, open)); }
+        }
+    }
+    assert!(!bay.is_empty());
+    for (ai, clear, open) in bay {
+        assert!(clear > 100 && open == if ai == "classic" { 0 } else { clear }, "{ai}: {open}/{clear}");
+    }
+}
+
+// Whether the line from `a` to `b` crosses triangle `t`, from either side.
+fn crosses(a: [f64; 3], b: [f64; 3], t: &[[f64; 3]; 3]) -> bool {
+    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (d, e1, e2) = (sub(b, a), sub(t[1], t[0]), sub(t[2], t[0]));
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det == 0. { return false; }
+    let from = sub(a, t[0]);
+    let q = cross(from, e1);
+    let (u, v, at) = (dot(from, p) / det, dot(d, q) / det, dot(e2, q) / det);
+    u >= 0. && v >= 0. && u + v <= 1. && (0. ..=1.).contains(&at)
+}
+
 // Measurement, not a check: each Space craft's drawn lowest point in its parked
 // pose (the takeoff clip's first frame, posed as the client poses it), against
 // its LandedHeight: how far the drawn craft would hang over (+) or sink into (-)

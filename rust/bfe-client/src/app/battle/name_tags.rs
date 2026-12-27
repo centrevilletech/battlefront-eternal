@@ -1,12 +1,11 @@
 //! Match identities are roster slots. A body or a seat only locates the current life.
 //! Recheck visual aim and cover each frame, independently of weapon lock memory.
 use super::{BattleAuthority, BattleController, Receiver, Replay, View};
-use crate::{graphics::eye_hud, local::space::Hull, online::{mission, replicas::Replicas, roster::Character}};
+use crate::{graphics::eye_hud, online::{mission, replicas::Replicas, roster::Character, space_hulls::{self, Ship}}};
 use arrayvec::{ArrayString, ArrayVec};
 use bfe_battle_ui::battle2::{name_alpha, NameTag};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
-use bfe_sim::{collision, space::flight::SpaceFlightProfile, wire::space::MAX_FIGHTERS};
-use std::cell::OnceCell;
+use bfe_sim::collision;
 
 /// Where a point of the battle is on the window (0 to 1 across and down) and how far it is from
 /// the camera; none behind the camera or off the picture, where the game draws no name.
@@ -156,67 +155,8 @@ fn occupied_mount<'a>(row: &Record, receiver: &'a Receiver) -> Option<&'a Record
     (hull[r::DEAD] == 0. && hull[r::HEALTH] > 0. && (neutral_gun || hull[r::TEAM] == row[r::TEAM])).then_some(hull)
 }
 
-// Fighter bodies are disabled in ordinary camera queries. All sight lines
-// this frame share the sampled hulls, including ships without human crews.
-struct Ship<'a> {
-    hull: &'a Hull,
-    profile: &'a SpaceFlightProfile,
-    center: Point,
-    fraction: f64,
-    reach_sq: f64,
-    inverse: OnceCell<three::Matrix4>,
-}
-
-impl<'a> Ship<'a> {
-    fn new(hull: &'a Hull, profile: &'a SpaceFlightProfile, fraction: f64) -> Self {
-        let (a, b) = (hull.previous.position, hull.current.position);
-        let center = std::array::from_fn(|i| a[i] + fraction * (b[i] - a[i]));
-        // A sphere around the root enclosing every corner of the collision
-        // bounds, even for a banking craft or an off-centre model.
-        let reach_sq = (0..3).map(|i| {
-            let extent = profile.bounds_min[i].abs().max(profile.bounds_max[i].abs());
-            (extent + 0.001).powi(2)
-        }).sum();
-        Self { hull, profile, center, fraction, reach_sq, inverse: OnceCell::new() }
-    }
-
-    fn key(&self) -> Life {
-        (self.hull.id as u32, self.hull.generation)
-    }
-}
-
 fn first_craft(state: &collision::State, view: &View, to: Point, ships: &[Ship<'_>]) -> Option<Life> {
-    let eye = [view.values[32], view.values[33], view.values[34]];
-    let delta = std::array::from_fn(|i| to[i] - eye[i]);
-    let mut far = collision::dot(delta, delta).sqrt();
-    if !far.is_finite() || far <= 0. {
-        return None;
-    }
-    let dir = delta.map(|d| d / far);
-    let mut first = None;
-    for ship in ships {
-        let Some(tree) = ship.profile.collision_tree else { continue };
-        let offset = std::array::from_fn(|i| ship.center[i] - eye[i]);
-        let along = collision::dot(offset, dir).clamp(0., far);
-        let miss = std::array::from_fn(|i| offset[i] - along * dir[i]);
-        if collision::dot(miss, miss) > ship.reach_sq {
-            continue;
-        }
-        // Only ships a ray could hit ever need their full drawn transform.
-        let inverse = ship.inverse.get_or_init(|| {
-            let mut pose = ship.hull.previous.matrix(&ship.hull.current, ship.fraction);
-            pose.invert();
-            pose
-        });
-        let [ox, oy, oz] = collision::apply_matrix4(&inverse.elements, eye);
-        let [dx, dy, dz] = collision::transform_direction(&inverse.elements, delta);
-        let ray = collision::Ray { ox, oy, oz, dx, dy, dz };
-        if let Some(hit) = collision::tree_raycast_masked(state, tree as usize, &ray, 0., far, bfe_content::collision::mask::ORDNANCE) {
-            first = Some(ship.key());
-            far = hit.distance;
-        }
-    }
-    first
+    space_hulls::first_craft(state, [view.values[32], view.values[33], view.values[34]], to, ships)
 }
 
 // Leave a few alternatives for crowded groups with overlapping labels.
@@ -293,17 +233,7 @@ pub(super) fn players(battle: &BattleController, view: &View, playing: bool, eye
         BattleAuthority::InstantAction { replay, .. } => replay,
         BattleAuthority::Online { client, .. } => &client.replay,
     };
-    let mut ships = ArrayVec::<Ship<'_>, MAX_FIGHTERS>::new();
-    if let (Some((frame, f)), Some(space)) = (receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)), &replay.space) {
-        // The shared snapshot carries at most MAX_FIGHTERS. Exclude our own
-        // ship from both the displayed names and sight obstructions.
-        for h in frame.hulls.iter().take(MAX_FIGHTERS).filter(|h| h.health > 0. && frame.mount != Some(h.id)) {
-            let Some(i) = space.meta.profile_hashes.iter().position(|class| *class == h.class) else { continue };
-            if let Some(profile) = space.meta.data.profiles.get(i) {
-                ships.push(Ship::new(h, profile, f));
-            }
-        }
-    }
+    let ships = space_hulls::shown_craft(receiver, replay.space.as_ref().map(|space| &*space.meta));
     let craft_on_ray = |to| first_craft(&replay.collision.borrow().state, view, to, &ships);
     let mut aimed_craft = None;
     let hud = &replicas.hud;
@@ -366,6 +296,8 @@ pub(super) fn players(battle: &BattleController, view: &View, playing: bool, eye
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::space::Hull;
+    use bfe_sim::space::flight::{ParkedShots, SpaceFlightProfile, SpaceFlightState};
 
     fn camera() -> View {
         let mut v = View { values: [0.; bfe_render::shader::FRAME_FLOATS] };
@@ -558,6 +490,18 @@ mod tests {
         assert!(Subject::craft(&passenger, &ships, 9, 2).is_none());
         let next = hulls.each_ref().map(|h| Ship::new(h, &profile, 1.));
         assert_eq!(first_craft(&world.state, &camera(), [0., 0., -100.], &next), Some((9, 3)), "new frame, new pose");
+
+        // A craft that stands landed hides whom its drawn hull hides, where the battle's rounds
+        // meet that: seen through its open side, a person behind the closed hull is not hidden.
+        let mut parked = profile.clone();
+        parked.parked_hull = ParkedShots::install(&mut world, &[4., -1., 0., 6., -1., 0., 5., 1., 0.], &index);
+        let mut craft = ship(7, 0., -25.);
+        for (state, open, beside) in [(SpaceFlightState::Landed, None, Some((7, 3))), (SpaceFlightState::Flying, Some((7, 3)), None)] {
+            craft.state = state;
+            let ships = [Ship::new(&craft, &parked, 1.)];
+            let at = |to| first_craft(&world.state, &camera(), to, &ships);
+            assert_eq!((at([0., 0., -50.]), at([10., 0., -50.])), (open, beside), "{state:?}");
+        }
     }
 
     #[test]

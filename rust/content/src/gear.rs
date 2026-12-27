@@ -227,6 +227,49 @@ pub(crate) fn parked_foot(rig: &Value, batches: &[Batch], clip: &Clip) -> Option
 }
 
 fn foot_at_start(rig: &Value, batches: &[Batch], clip: &Clip, swbf2: bool) -> Option<f64> {
+    let mut low = f64::INFINITY;
+    skinned_points(&skin_at_start(rig, clip, swbf2)?, batches, |p| {
+        if p[1] < low {
+            low = p[1];
+        }
+    });
+    low.is_finite().then_some(-low)
+}
+
+/// The surface a parked 2005 craft is drawn with, in the model's space: every
+/// solid part's triangles, posed as the flight view poses a landed craft (the
+/// first frame of its takeoff clip, or the bind pose without one). Additive
+/// parts are light, not surface; glass is surface. None without a triangle, or
+/// with more vertices than an index can name.
+pub(crate) fn parked_surface(rig: &Value, parts: &[Part], clip: Option<&Clip>) -> Option<(Vec<f32>, Vec<u32>)> {
+    let (mut positions, mut indices) = (Vec::new(), Vec::new());
+    let skin = clip.and_then(|clip| skin_at_start(rig, clip, true));
+    for part in parts.iter().filter(|p| !p.field("additive").is_some_and(Value::truthy)) {
+        let bound = vehicle_batches(rig, std::slice::from_ref(part));
+        let first = positions.len() / 3;
+        match &skin {
+            Some(skin) => skinned_points(skin, &bound, |p| positions.extend(p.map(|v| v as f32))),
+            None => positions.extend(bound.iter().flat_map(|b| &b.positions)),
+        }
+        let count = positions.len() / 3 - first;
+        // Every index below is under the vertex count, checked here once.
+        u32::try_from(positions.len() / 3).ok()?;
+        for tri in part.index.chunks_exact(3) {
+            let solid = tri.iter().all(|&i| {
+                let i = i as usize;
+                i < count && positions[(first + i) * 3..][..3].iter().all(|v| v.is_finite())
+            });
+            if solid {
+                indices.extend(tri.iter().map(|&i| first as u32 + i));
+            }
+        }
+    }
+    (!indices.is_empty()).then_some((positions, indices))
+}
+
+/// Each bone's skin matrix in the clip's first frame, then the identity for a
+/// vertex without a bone. None without frames or bones.
+fn skin_at_start(rig: &Value, clip: &Clip, swbf2: bool) -> Option<Vec<[f64; 16]>> {
     let frames = clip.frames_f64();
     if frames == 0.0 || frames.is_nan() {
         return None;
@@ -268,29 +311,29 @@ fn foot_at_start(rig: &Value, batches: &[Batch], clip: &Clip, swbf2: bool) -> Op
     let posed_world = chain(&local);
     let mut skin: Vec<[f64; 16]> = (0..count).map(|i| Matrix4::multiply_matrices(&posed_world[i], &bind_world[i].inverted()).elements).collect();
     skin.push(Matrix4::identity().elements);
-    let mut low = f64::INFINITY;
+    Some(skin)
+}
+
+/// Visits every vertex of `batches` as `skin` ([`skin_at_start`]) poses it.
+fn skinned_points(skin: &[[f64; 16]], batches: &[Batch], mut visit: impl FnMut([f64; 3])) {
+    let still = skin.len() - 1;
     for batch in batches {
         let n = batch.positions.len() / 3;
         for v in 0..n {
             let (x, y, z) = (batch.positions[v * 3] as f64, batch.positions[v * 3 + 1] as f64, batch.positions[v * 3 + 2] as f64);
-            let mut height = 0.0;
+            let mut at = [0.0; 3];
             for k in 0..4 {
                 let w = batch.weights[v * 4 + k] as f64;
                 if w == 0.0 || w.is_nan() {
                     continue;
                 }
                 let joint = batch.joints[v * 4 + k] as usize;
-                let e = skin.get(joint).unwrap_or(&skin[count]);
-                height += w * (e[1] * x + e[5] * y + e[9] * z + e[13]);
+                let e = skin.get(joint).unwrap_or(&skin[still]);
+                for (axis, sum) in at.iter_mut().enumerate() {
+                    *sum += w * (e[axis] * x + e[axis + 4] * y + e[axis + 8] * z + e[axis + 12]);
+                }
             }
-            if height < low {
-                low = height;
-            }
+            visit(at);
         }
-    }
-    if low.is_finite() {
-        Some(-low)
-    } else {
-        None
     }
 }

@@ -5,7 +5,7 @@
 //! The search itself is bfe_sim::combat::page_targeting::Query; this module
 //! gives it each unit as the client's registry would (a soldier's hit-shape
 //! bounds, a hull's box, a turret's sphere) and answers its sight lines.
-use super::{collision::Bodies, radar::Teams, receiver::Receiver};
+use super::{collision::Bodies, radar::Teams, receiver::Receiver, space_hulls::{first_craft, Ship}};
 use bfe_content::Value;
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_sim::collision::{CollisionOwner, Ray};
@@ -317,7 +317,8 @@ impl Targets {
     /// updateTargetHud for a living player. `ray`: where the search starts
     /// and which way it looks; `viewer`: the unit he controls (his own, or
     /// the vehicle or turret he sits in), which is never its own target;
-    /// `weapons`: channel 0's weapon and, in a vehicle seat, channel 1's.
+    /// `weapons`: channel 0's weapon and, in a vehicle seat, channel 1's;
+    /// `craft`: the craft of a Space battle that may stand between.
     #[allow(clippy::too_many_arguments)]
     pub fn find(
         &mut self,
@@ -329,6 +330,7 @@ impl Targets {
         ray: ([f64; 3], [f64; 3]),
         viewer: (u32, u32),
         weapons: [Option<Aimed>; 2],
+        craft: &[Ship<'_>],
     ) -> Found {
         self.rows(receiver, teams, bodies, viewer);
         let mut found = Found { relations: [NOTHING; 2], hover: None };
@@ -338,7 +340,7 @@ impl Targets {
             let kept = self.sights.iter().position(|sight| {
                 sight.key.0 as f64 == aimed.lock.0 && sight.key.1 as f64 == aimed.lock.1 && sight.alive
             });
-            let Some(target) = kept.or_else(|| self.search(bodies, collision, world, ray, &aimed.reticle)) else { continue };
+            let Some(target) = kept.or_else(|| self.search(bodies, collision, world, ray, &aimed.reticle, craft)) else { continue };
             let sight = self.sights[target];
             let code = super::hud_feed::relation_code(sight.relation);
             found.relations[channel] = code;
@@ -475,7 +477,7 @@ impl Targets {
     // findReticleTarget for one weapon: the query proposes each candidate
     // that would beat the best so far, and reticleLos answers whether the
     // way to it is clear.
-    fn search(&mut self, bodies: &Bodies, collision: &mut CollisionOwner, world: u32, ray: ([f64; 3], [f64; 3]), reticle: &Reticle) -> Option<usize> {
+    fn search(&mut self, bodies: &Bodies, collision: &mut CollisionOwner, world: u32, ray: ([f64; 3], [f64; 3]), reticle: &Reticle, craft: &[Ship<'_>]) -> Option<usize> {
         F {
             origin: ray.0,
             direction: ray.1,
@@ -503,7 +505,9 @@ impl Targets {
                 let row = R::take(&self.query.rows[candidate as usize * R::WORDS..][..R::WORDS], &[]);
                 clear_swbf1(&hulls, collision, world, ray.0, point, row.radius)
             } else {
+                // Craft have no body in this world: the hull a round would meet hides a target too.
                 clear(collision, world, ray.0, point, &self.sights[candidate as usize])
+                    && first_craft(&collision.state, ray.0, point, craft).is_none()
             };
         }
         usize::try_from(F::take(&self.query.frame, &[]).best).ok()
@@ -596,6 +600,45 @@ mod tests {
     fn a_mark_names_a_soldier_by_slot_and_anything_else_by_id() {
         assert_eq!(marked_key((7, 3)), (7, 3));
         assert_eq!(marked_key((0x8000 | 41, 2)), (41, 2));
+    }
+
+    // A man stands 20 m off, a craft that rests landed 10 m off with its drawn hull in the way or
+    // beside the line. The reticle is on him only where a round would reach him.
+    #[test]
+    fn a_man_behind_a_parked_crafts_solid_hull_is_not_under_the_reticle() {
+        use crate::local::space::Hull;
+        use bfe_content::install::CollisionKernel;
+        use bfe_sim::space::flight::{ParkedShots, SpaceFlightProfile, SpaceFlightState};
+        let mut collision = Box::new(CollisionOwner::new());
+        let triangle = [-3., -3., 0., 3., -3., 0., 0., 3., 0.];
+        let indices = [0, 1, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&triangle), &indices);
+        let positions = collision.positions(&triangle);
+        let closed = collision.tree(positions, &indices, &bvh);
+        let empty = collision.positions(&[]);
+        let nothing = collision.tree(empty, &[], &bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&[]), &[]));
+        let world = collision.world(nothing, -1, -1);
+        let bodies = Bodies::new(&mut collision, world, &[], 0);
+        let profile = SpaceFlightProfile { collision_tree: Some(closed), bounds_min: [-3., -3., 0.], bounds_max: [3., 3., 0.], ..Default::default() };
+        let mut open = profile.clone();
+        open.parked_hull = ParkedShots::install(&mut collision, &[4., -3., 0., 6., -3., 0., 5., 3., 0.], &indices);
+        let mut hull = Hull { generation: 1, state: SpaceFlightState::Landed, ..Default::default() };
+        hull.current.position = [0., 1., -10.];
+        hull.current.rotation[3] = 1.;
+        hull.previous = hull.current;
+        let mut receiver = Box::new(Receiver::new(serde_json::json!({})));
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::HEALTH]) = (k::SOLDIER as f64, 3., 1., 100.);
+        row[r::POSITION + 2] = -20.;
+        receiver.set_test_row(1, row);
+        let def = bfe_content::json::parse(r#"{"ordnance":{"Velocity":200,"LifeSpan":1.5},"TargetEnemy":1,"TargetFriendly":1,"TargetNeutral":1}"#).unwrap();
+        let aimed = Aimed { reticle: Reticle::new_for_family(bfe_family::GameFamily::Swbf2, &def), lock: (-1., 0.) };
+        let mut targets = Targets::new(vec![], vec![]);
+        let mut on_him = |craft: &[Ship<'_>]| targets.find(&receiver, &Teams::default(), &bodies, &mut collision, world,
+            ([0., 1., 0.], [0., 0., -1.]), (0, 0), [Some(aimed), None], craft).hover.is_some_and(|h| h.key == (3, 1));
+        assert!(on_him(&[]), "nothing between");
+        assert!(!on_him(&[Ship::new(&hull, &profile, 1.)]), "behind the hull");
+        assert!(on_him(&[Ship::new(&hull, &open, 1.)]), "through the opening rounds pass");
     }
 
     // The wall stands at z = 0 and a hull at z = 5, seen from z = 10.

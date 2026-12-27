@@ -117,6 +117,36 @@ most.
 Space battles without critical systems (Capture the Flag) keep the missions'
 own roles.
 
+### Rounds and parked craft
+
+Not a bot rule, but chosen by the same setting: it holds in a 2005 Space
+battle with Enhanced bots or with no bots (`ai=enhanced`, `ai=off`), and not in
+a Classic one. A server whose `config.json` names no `ai` is Classic.
+
+The 2005 game's own hull for a craft can close an opening that is drawn open:
+the Republic gunship's troop bay is sealed by a surface nobody sees. Classic
+keeps that hull, and rounds stop on it from either side. (In the original
+program a hull made of a mesh stops only rounds that meet its outer face, so a
+man in the bay could shoot out and nobody could shoot in. Classic does not
+reproduce that.) Everywhere else:
+
+- a craft that stands landed stops rounds where it is drawn (`ParkedShots`,
+  `rust/sim/src/space/flight.rs`): what is seen through an open bay can be shot
+  through it, in and out. Glass stops rounds. A craft taking off, flying or
+  landing, and every soldier's footing against one, keep the original hull;
+- a soldier's crosshair ray meets the hull his rounds meet;
+- nobody stays closed in that hull. A soldier inside a craft that stands
+  landed, because it landed on him, was made round him or he got in, is put
+  where a person getting out of it stands, or on its top if no side is clear,
+  and never inside that craft or one beside it.
+
+A library or a mod without craft rigs, or with a rig that cannot be posed,
+keeps the game's hull. The content fingerprint leaves the rigs out: online the
+server alone decides what a round strikes, and a client uses the drawn hull
+only for names over people and the reticle's colour. A recording of an Instant
+Action battle is simulated again, so it keeps a digest of what its battle took
+from the rigs, and does not play with others.
+
 ### Objective focus
 
 On the objective run (walking to the post, or the patrol taking a post that
