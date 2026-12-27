@@ -760,6 +760,13 @@ historical headless measurements, docs/ai.md "Stuck bots"; paths under
   the path so the turn analog is 0, and a hull against a wall cannot turn
   (the push-out restores its yaw when a probe sinks more than 0.15 m), so a
   tauntaun wedged facing away from its path stood for over 3 minutes.
+  A 2005 walker frees itself at 4 m/s at most, and backs off for 3 s at most.
+  Before, a tauntaun backed at its full 20 m/s until it had turned 90 degrees
+  (about 80 m), and for good against a wall that kept it from turning.
+  A small 2005 walker (AISizeType SMALL, a tauntaun) also looks up to 10 m
+  ahead, no farther than its steering target, and heads 2 m beside what stands
+  there: the planning barriers round Hoth's health droids carry only the
+  soldier and hover flags, so its route runs through them.
   Only status earned while pressing on counts: the walker must have asked to
   walk for the executor's 3 s stationary window first. That count also runs
   while a walker turns on the spot before it walks, and a slow turner (an
