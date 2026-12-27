@@ -70,6 +70,7 @@ struct State {
     tick: f64,
     blown: bool,
     throwing: Option<(usize, bool)>,
+    repairing: Option<usize>,
 }
 // The payload's own names, borrowed. A field a kind doesn't carry is absent
 // or null; both read as None.
@@ -129,6 +130,14 @@ pub struct Presented {
     pub(super) definitions: Vec<(usize, bool, usize)>,
     // Whether each definition in `definitions` has base `"dispenser"`.
     dispensers: Vec<bool>,
+    // Whether each registry weapon, and each definition, is a repair tool
+    // (base `"repair"`): the one secondary that is in the hand while it
+    // works rather than while it is thrown.
+    repair_weapons: Vec<bool>,
+    definition_repairs: Vec<bool>,
+    // Each registry weapon's `MuzzleFlashEffect` group, where the battle's
+    // effect library has it (the fusion cutter's `repairkit` sparks).
+    muzzle_effects: Vec<Option<usize>>,
     // Last predicted own throw `(epoch, id, generation, weapon_def_idx, throw_time)`.
     own_throw: Option<(f64, u32, u32, usize, f64)>,
     // The death blasts' effect groups, None where the library lacks one.
@@ -155,7 +164,7 @@ impl Presented {
     // registry id (0 when the registry lacks it), bank and base.
     pub(super) fn new<'a>(
         sets: Option<&Value>,
-        weapons: impl Iterator<Item = (usize, &'a str, &'a str)>,
+        weapons: impl Iterator<Item = (usize, &'a str, &'a str, Option<&'a str>)>,
         registered: usize,
         effects: &[(String, usize)],
     ) -> Self {
@@ -165,9 +174,12 @@ impl Presented {
             banks.push((name.to_string(), banks.len()));
         }
         let mut table = vec![None; registered + 1];
+        let mut repair_weapons = vec![false; registered + 1];
+        let mut muzzle_effects = vec![None; registered + 1];
         let mut definitions = Vec::new();
         let mut dispensers = Vec::new();
-        for (id, bank, base) in weapons {
+        let mut definition_repairs = Vec::new();
+        for (id, bank, base, muzzle_effect) in weapons {
             let known = banks.iter().position(|(name, _)| name == bank).unwrap_or_else(|| {
                 banks.push((bank.to_string(), 0));
                 banks.len() - 1
@@ -175,8 +187,11 @@ impl Presented {
             let facts = (known, ["grenade", "dispenser", "remote"].contains(&base));
             definitions.push((facts.0, facts.1, id));
             dispensers.push(base == "dispenser");
+            definition_repairs.push(base == "repair");
             if let Some(entry) = table.get_mut(id).filter(|entry| id != 0 && entry.is_none()) {
                 *entry = Some(facts);
+                repair_weapons[id] = base == "repair";
+                muzzle_effects[id] = muzzle_effect.and_then(|name| effects.iter().find(|(n, _)| n == name).map(|(_, group)| *group));
             }
         }
         Self {
@@ -184,6 +199,9 @@ impl Presented {
             weapons: table,
             definitions,
             dispensers,
+            repair_weapons,
+            definition_repairs,
+            muzzle_effects,
             own_throw: None,
             blasts: BLASTS.map(|name| effects.iter().find(|(n, _)| n == name).map(|(_, id)| *id)),
             pending: Vec::with_capacity(PENDING),
@@ -263,16 +281,19 @@ impl Presented {
     }
 }
 // decodeUnitState, as far as a drawn body
-// needs it: whose state it is, whether a dead droid was blown apart, and
-// the selected secondary weapon while a throw is under way (`throwTime >=
-// 0`, the replicated part of Weapon.busy). None for a malformed payload.
-fn unit_state(payload: &[u8]) -> Option<(u32, bool, Option<(usize, bool)>)> {
+// needs it: whose state it is, whether a dead droid was blown apart, the
+// selected secondary weapon while a throw is under way (`throwTime >=
+// 0`, the replicated part of Weapon.busy), and that secondary while a
+// repair lock is held (the header's lock key is not empty: the tool is
+// the weapon in the hand then, not the gun). None for a malformed payload.
+fn unit_state(payload: &[u8]) -> Option<(u32, bool, Option<(usize, bool)>, Option<usize>)> {
     let u8_at = |at: usize| payload.get(at).copied();
     let u16_at = |at: usize| Some(u16::from_le_bytes(payload.get(at..at + 2)?.try_into().ok()?));
     let id = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?);
     let flags = u8_at(4)?;
     let secondary = u16_at(17)? as usize;
     let count = u8_at(19)?;
+    let repairing = (u8_at(20)? > 0 && secondary != 0).then_some(secondary);
     let mut at = 21 + u8_at(20)? as usize;
     let mut throwing = None;
     for _ in 0..count {
@@ -296,7 +317,7 @@ fn unit_state(payload: &[u8]) -> Option<(u32, bool, Option<(usize, bool)>)> {
             at += 6;
         }
     }
-    (at == payload.len() && flags <= 15).then_some((id, flags & 8 != 0, throwing))
+    (at == payload.len() && flags <= 15).then_some((id, flags & 8 != 0, throwing, repairing))
 }
 impl Replicas {
     // applyUnitState and PlayerCombat.updateHeld for the bodies drawn. A
@@ -432,13 +453,14 @@ impl Replicas {
             if field.row[r::KIND] != k::SUMMARY as f64 || field.row[r::SCHEMA] != 6. {
                 continue;
             }
-            let Some((id, blown, throwing)) = unit_state(&field.bytes[..field.length]) else {
+            let Some((id, blown, throwing, repairing)) = unit_state(&field.bytes[..field.length]) else {
                 continue;
             };
             if field.row[r::ID] != 100000. + id as f64 {
                 continue;
             }
-            let state = State { owner: (id, field.row[r::GENERATION] as u32), tick: field.row[r::TICK], blown, throwing };
+            let repairing = repairing.filter(|weapon| self.presented.repair_weapons.get(*weapon).copied().unwrap_or(false));
+            let state = State { owner: (id, field.row[r::GENERATION] as u32), tick: field.row[r::TICK], blown, throwing, repairing };
             let states = &mut self.presented.states;
             if let Some(held) = states.iter_mut().find(|held| held.owner.0 == id) {
                 *held = state;
@@ -458,6 +480,9 @@ impl Replicas {
                 self.slots[slot].throwing = state
                     .throwing
                     .and_then(|(weapon, hidden)| Some((self.presented.weapons.get(weapon).copied().flatten()?.0, weapon, hidden)));
+                self.slots[slot].repairing = state
+                    .repairing
+                    .and_then(|weapon| Some((self.presented.weapons.get(weapon).copied().flatten()?.0, weapon)));
             } else if tick - state.tick <= EXPIRY {
                 at += 1;
                 continue;
@@ -471,6 +496,17 @@ impl Replicas {
             .filter_map(|weapon| Some((self.presented.definitions.get((weapon.def.0 as usize).checked_sub(1)?).copied()?, weapon.hand_empty())))
             .find(|((_, thrown, _), _)| *thrown)
             .map(|((bank, _, id), hidden)| (bank, id, hidden));
+        // The player's own repair tool at work, ahead of his replicated lock.
+        let own_repair = prediction
+            .weapons()
+            .filter(|weapon| weapon.busy())
+            .filter_map(|weapon| {
+                let index = (weapon.def.0 as usize).checked_sub(1)?;
+                self.presented.definition_repairs.get(index).copied().filter(|repair| *repair)?;
+                let (bank, _, id) = self.presented.definitions.get(index).copied()?;
+                Some((bank, id))
+            })
+            .next();
         for at in 0..self.slots.len() {
             let slot = &mut self.slots[at];
             if !slot.active {
@@ -489,11 +525,27 @@ impl Replicas {
             if let Some((_, weapon, hidden)) = throwing {
                 slot.held = if hidden { None } else { self.weapon_classes.get(weapon).copied().flatten() };
             }
+            // A repair tool under its lock is the model in the hand while
+            // it works, in its own bank; the gun waits as for a throw. The
+            // player's own tool follows his prediction alone, so it leaves
+            // the hand the frame he lets go (or the target is whole), not
+            // a replicated lock up to a publication later.
+            let repairing = if throwing.is_some() {
+                None
+            } else if slot.identity == Some(own) {
+                own_repair
+            } else {
+                slot.repairing
+            };
+            if let Some((_, weapon)) = repairing {
+                slot.held = self.weapon_classes.get(weapon).copied().flatten();
+            }
             let actor = slot.actor;
             // A toss still playing after its throw: its bank, nothing in hand.
             let banks = &self.presented.banks;
             let toss = slot.toss.filter(|&bank| {
                 throwing.is_none()
+                    && repairing.is_none()
                     && self.units.actor_animation(actor).is_some_and(|a| a.bank == banks[bank].1 && a.acting().is_some_and(|act| act >= 2))
             });
             slot.toss = toss.or(throwing.and(slot.toss));
@@ -501,7 +553,7 @@ impl Replicas {
                 slot.held = None;
             }
             let primary = self.presented.weapons.get(slot.primary).copied().flatten().map_or(0, |(bank, _)| bank);
-            let bank = self.presented.banks[throwing.map(|(bank, _, _)| bank).or(toss).unwrap_or(primary)].1;
+            let bank = self.presented.banks[throwing.map(|(bank, _, _)| bank).or_else(|| repairing.map(|(bank, _)| bank)).or(toss).unwrap_or(primary)].1;
             if self.units.actor_animation(actor).is_some_and(|animator| animator.bank != bank) {
                 if let Some(row) = self.command(actor, kind::BANK) {
                     row[command::BANK] = bank as f64;
@@ -714,6 +766,12 @@ impl Replicas {
                 if repair || melee || !thrown {
                     self.command(actor, kind::FIRE);
                 }
+                // Each repair tick plays the tool's MuzzleFlashEffect at
+                // its fire point as drawn; the frame's flash pass has the
+                // posed hand for it (present_repair_effects).
+                if repair {
+                    self.slots[slot].repair_fx = (weapon, self.tick.floor(), event.seed);
+                }
                 // flash: each round restarts its gun's flash.
                 if !repair && !melee {
                     let (length, color) = self.guns.flashes.get(weapon).copied().unwrap_or((0.1, [1.; 4]));
@@ -790,6 +848,57 @@ impl Replicas {
             }
         }
         true
+    }
+    // presentRepairTick's sparks: a repair tick's MuzzleFlashEffect at the
+    // tool's fire point as drawn (the hand that holds it this frame, the
+    // arms' hand in first person), once for each tick. A tick whose tool
+    // is not drawn yet waits a frame or two, then is forgotten.
+    pub(super) fn present_repair_effects(&mut self, receiver: &Receiver) {
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        for at in 0..self.slots.len() {
+            let (active, dead, actor, model, identity, held, weapon, fired, seed) = {
+                let slot = &self.slots[at];
+                (slot.active, slot.dead, slot.actor, slot.model, slot.identity, slot.held, slot.repair_fx.0, slot.repair_fx.1, slot.repair_fx.2)
+            };
+            if !active || fired < 0. {
+                continue;
+            }
+            // A soldier killed mid-repair drops the tick with the tool.
+            if dead {
+                self.slots[at].repair_fx.1 = -1.;
+                continue;
+            }
+            if self.tick.floor() - fired > 30. {
+                self.slots[at].repair_fx.1 = -1.;
+                continue;
+            }
+            let Some(group) = self.presented.muzzle_effects.get(weapon).copied().flatten() else {
+                self.slots[at].repair_fx.1 = -1.;
+                continue;
+            };
+            let eyes = identity == Some(own) && self.first_person.enabled && !dead;
+            let hand = if eyes {
+                self.first_person
+                    .hand_node(&self.units)
+                    .filter(|_| self.units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_VISIBLE] != 0.)
+            } else if held.is_some() && held == self.weapon_classes.get(weapon).copied().flatten() {
+                self.models[model].hand.map(|hand| self.units.actor_node_start(actor) + hand)
+            } else {
+                None
+            };
+            let Some(hand) = hand else {
+                continue;
+            };
+            self.units.refresh_actor(actor);
+            let node_at = hand * node::STRIDE + node::WORLD;
+            let mut matrix = three::Matrix4::default();
+            matrix.elements.copy_from_slice(&self.units.nodes[node_at..node_at + 16]);
+            let local = self.guns.muzzles.get(weapon).copied().flatten().unwrap_or([0.; 3]);
+            let mut point = three::Vector3::new(local[0], local[1], local[2]);
+            point.apply_matrix4(&matrix);
+            self.combat.present_effect(Some(group), [point.x, point.y, point.z], seed);
+            self.slots[at].repair_fx.1 = -1.;
+        }
     }
     // One unit command for an actor, or None when this frame's batch is full.
     fn command(&mut self, actor: usize, operation: u32) -> Option<&mut [f64]> {
@@ -878,15 +987,25 @@ mod tests {
     #[test]
     fn banks_list_the_sets_then_other_weapon_banks_as_the_rifle() {
         let sets = sets();
-        let presented = Presented::new(Some(&sets), [(1, "pistol", "cannon"), (2, "bazooka", "launcher"), (3, "grenade", "grenade")].into_iter(), 3, &[]);
+        let presented = Presented::new(
+            Some(&sets),
+            [(1, "pistol", "cannon", None), (2, "bazooka", "launcher", None), (3, "grenade", "grenade", None), (4, "tool", "repair", Some("repairkit"))].into_iter(),
+            4,
+            &[("repairkit".to_string(), 7)],
+        );
         let names: Vec<_> = presented.banks.iter().map(|(name, bank)| (name.as_str(), *bank)).collect();
-        assert_eq!(names, [("rifle", 0), ("pistol", 1), ("grenade", 2), ("bazooka", 0)]);
-        assert_eq!(presented.weapons, [None, Some((1, false)), Some((3, false)), Some((2, true))]);
+        assert_eq!(names, [("rifle", 0), ("pistol", 1), ("grenade", 2), ("bazooka", 0), ("tool", 0)]);
+        assert_eq!(presented.weapons, [None, Some((1, false)), Some((3, false)), Some((2, true)), Some((4, false))]);
+        // A repair weapon is neither thrown nor a dispenser, and its muzzle
+        // effect resolves against the battle's effect library.
+        assert_eq!(presented.repair_weapons, [false, false, false, false, true]);
+        assert_eq!(presented.definition_repairs, [false, false, false, true]);
+        assert_eq!(presented.muzzle_effects, [None, None, None, None, Some(7)]);
     }
     #[test]
     fn weapon_clips_follow_the_animator_fallbacks() {
         let sets = sets();
-        let presented = Presented::new(Some(&sets), [(1, "rifle", "cannon")].into_iter(), 1, &[]);
+        let presented = Presented::new(Some(&sets), [(1, "rifle", "cannon", None)].into_iter(), 1, &[]);
         let table = presented.clips(Some(&sets), &clips());
         // The bank's named clip, then the rifle's name for the same action.
         assert_eq!(table[1][1][2], 2.);
@@ -911,20 +1030,37 @@ mod tests {
         payload.extend([3, 0, 0, 0, 8 | 128]);
         payload.extend(0.25f32.to_le_bytes());
         payload.extend([9, 0, 0, 0, 1, 0]);
-        assert_eq!(unit_state(&payload), Some((7, true, Some((3, false)))));
+        assert_eq!(unit_state(&payload), Some((7, true, Some((3, false)), None)));
         // Its `hidden` flag says the grenade has left the hand.
         let bits = payload.len() - 12;
         payload[bits] = 4;
-        assert_eq!(unit_state(&payload), Some((7, true, Some((3, true)))));
+        assert_eq!(unit_state(&payload), Some((7, true, Some((3, true)), None)));
         // A throw of a weapon that is not the selected secondary shows nothing.
         payload[17] = 4;
-        assert_eq!(unit_state(&payload), Some((7, true, None)));
+        assert_eq!(unit_state(&payload), Some((7, true, None, None)));
         assert_eq!(unit_state(&payload[..payload.len() - 1]), None);
+    }
+    #[test]
+    fn unit_states_name_the_secondary_under_a_repair_lock() {
+        // The same header with a repair lock on building 3 ("l3") and no
+        // weapon in a throw: the selected secondary (3) is in the hand.
+        let mut payload = vec![7, 0, 0, 0, 0];
+        payload.extend([0u8; 8]);
+        payload.extend([255, 255, 2, 0, 3, 0, 2, 2]);
+        payload.extend(b"l3");
+        payload.extend([2, 0, 0, 0, 1]);
+        payload.extend(0.5f32.to_le_bytes());
+        payload.extend([3, 0, 0, 0, 0]);
+        assert_eq!(unit_state(&payload), Some((7, false, None, Some(3))));
+        // No lock (the empty key): nothing is in the hand but the primary.
+        payload[20] = 0;
+        payload.drain(21..23);
+        assert_eq!(unit_state(&payload), Some((7, false, None, None)));
     }
     #[test]
     fn records_decode_to_validated_actions() {
         let sets = sets();
-        let presented = Presented::new(Some(&sets), [(1, "rifle", "cannon")].into_iter(), 1, &[]);
+        let presented = Presented::new(Some(&sets), [(1, "rifle", "cannon", None)].into_iter(), 1, &[]);
         let read = |json: &str| presented.decode(&serde_json::from_str::<Input>(json).unwrap());
         assert!(matches!(
             read(r#"{"kind":"weaponAction","action":"shoot2","bank":"grenade","posture":"prone","prepare":true,"ownerId":4,"ownerGeneration":2}"#),

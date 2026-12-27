@@ -1350,6 +1350,7 @@ struct SoundInputs {
     registry_classes: Vec<String>,
     registry_weapons: Vec<String>,
     registry_combat: Vec<(String, String)>,
+    registry_item_timers: Vec<Option<f64>>,
     // A 2005 auto turret round's wire definition id and its gun's class.
     registry_turret_guns: Vec<(usize, String)>,
     // The combat registry's size and the deployed definitions' paths after it.
@@ -1597,6 +1598,12 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
+    let registry_item_timers = std::iter::once(None).chain(defs.registry.definitions().map(|(_, def)| {
+        (text(def.get("base")) == "mine")
+            .then(|| def.get("LifeSpan").and_then(Value::as_f64))
+            .flatten()
+            .filter(|span| span.is_finite() && *span > 0.)
+    })).collect();
     let mut registry_turret_guns = Vec::new();
     for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
         let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
@@ -1694,6 +1701,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_classes,
         registry_weapons,
         registry_combat,
+        registry_item_timers,
         registry_turret_guns,
         registry_combat_count: defs.registry.combat.len(),
         registry_deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
@@ -3209,6 +3217,7 @@ impl SoundInputs {
             actor_classes,
             weapon_classes,
             combat_classes,
+            item_timers: self.registry_item_timers,
             turret_fire,
             combat_count: self.registry_combat_count,
             deployed: self.registry_deployed.clone(),

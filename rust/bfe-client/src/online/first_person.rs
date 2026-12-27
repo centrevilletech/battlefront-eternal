@@ -45,6 +45,9 @@ pub struct Views {
     // Each weapon definition's: whether it is thrown (a grenade, a
     // dispenser or a remote), so the hand holds it for its throw.
     thrown: Vec<bool>,
+    // Each weapon definition's: whether it is a repair tool, so the hand
+    // holds it while it works.
+    repair: Vec<bool>,
     // Each registry weapon id's definition, as a shot names its weapon.
     by_id: Vec<Option<usize>>,
     // Last predicted own throw `(epoch, id, generation, weapon, throw_time)` so
@@ -147,6 +150,7 @@ impl Prepared {
         let mut weapons = Vec::new();
         let mut banks = Vec::new();
         let mut thrown = Vec::new();
+        let mut repair = Vec::new();
         let mut by_id = vec![None; defs.registry.weapons.len() + 1];
         for (id, weapon) in defs.weapons.iter().enumerate() {
             if id >= units.weapon_input.len() / w::STRIDE {
@@ -169,6 +173,7 @@ impl Prepared {
             weapons.push(Model::new(content, bridge, textures, name, 0)?);
             banks.push(bank.to_string());
             thrown.push(matches!(def["base"].as_str(), Some("grenade" | "dispenser" | "remote")));
+            repair.push(def["base"].as_str() == Some("repair"));
             if let Some(slot) = weapon.registry_id.and_then(|registry| by_id.get_mut(usize::from(registry))) {
                 *slot = Some(id);
             }
@@ -178,6 +183,7 @@ impl Prepared {
             weapons,
             banks,
             thrown,
+            repair,
             by_id,
             predicted_throw: None,
             active: None,
@@ -201,6 +207,10 @@ impl Views {
     /// The definition of a registry weapon in the grenade bank.
     fn grenade_bank(&self, registry: usize) -> Option<usize> {
         self.by_id.get(registry).copied().flatten().filter(|&index| self.banks.get(index).is_some_and(|bank| bank == "grenade"))
+    }
+    /// The definition of a registry weapon that is a repair tool.
+    fn repair_def(&self, registry: usize) -> Option<usize> {
+        self.by_id.get(registry).copied().flatten().filter(|&index| self.repair.get(index).copied().unwrap_or(false))
     }
     /// Where the view's hand (hp_weapons) is in the units' node bank, while
     /// a class with a view is played.
@@ -248,10 +258,10 @@ impl Views {
         }
         // The weapon in the hand (PlayerCombat.updateHeld): a thrown weapon
         // for the whole of its throw, its model gone once it has left the
-        // hand, otherwise the primary. Every weapon's row is kept current, the
-        // thrown one's too.
+        // hand, a repair tool while it works, otherwise the primary. Every
+        // weapon's row is kept current, the thrown one's too.
         let selected = prediction.selected();
-        let (mut primary, mut shown, mut throwing) = (0, None, None);
+        let (mut primary, mut shown, mut throwing, mut repairing) = (0, None, None, None);
         for weapon in prediction.weapons() {
             let index = weapon.def.0.saturating_sub(1) as usize;
             if index >= self.weapons.len() {
@@ -264,12 +274,15 @@ impl Views {
             if self.thrown[index] && weapon.busy() {
                 throwing.get_or_insert((index, weapon.throw_time));
             }
+            if self.repair[index] && weapon.busy() {
+                repairing.get_or_insert(index);
+            }
             if shown.is_none() && primary as f64 == selected[0] {
                 shown = Some(index);
             }
             primary += 1;
         }
-        if let Some(index) = throwing.map(|(i, _)| i).or(shown) {
+        if let Some(index) = in_hand_weapon(throwing.map(|(i, _)| i), repairing, shown) {
             units.input[f::FIRST_PERSON_SHOWN] = index as f64;
         }
         if let Some(index) = note_predicted_throw(
@@ -350,6 +363,12 @@ impl Views {
                 // that fired it, a throw for the grenade bank (a grenade or
                 // a dispenser letting go), not the gun in the other hand.
                 ("shot", Some(thrown)) => (thrown as f64, 1.),
+                // A repair tick fires the tool the same way: the arms play
+                // the tool's own shoot clip on the tool, not on the gun.
+                ("shot", _) if event.repair => match self.repair_def(event.weapon_id) {
+                    Some(tool) => (tool as f64, 0.),
+                    None => continue,
+                },
                 ("shot", _) if prediction.shots_ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
                 ("shot", _) => (units.input[f::FIRST_PERSON_SHOWN], 0.),
                 ("weaponAction", _) if event.prepare => {
@@ -421,6 +440,12 @@ impl Views {
     }
 }
 
+/// The weapon in the hand: a thrown weapon for its throw, then a repair
+/// tool while it works, otherwise the primary.
+fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Option<usize>) -> Option<usize> {
+    thrown.or(repairing).or(primary)
+}
+
 fn note_predicted_throw(
     state: &mut Option<(f64, f64, f64, usize, f64)>,
     active: bool,
@@ -450,6 +475,15 @@ fn note_predicted_throw(
 #[cfg(test)]
 mod throw_tests {
     use super::*;
+
+    #[test]
+    fn a_busy_repair_tool_is_the_weapon_in_the_hand() {
+        // A throw in flight wins, then a repair tool at work, else the gun.
+        assert_eq!(in_hand_weapon(Some(3), Some(2), Some(0)), Some(3));
+        assert_eq!(in_hand_weapon(None, Some(2), Some(0)), Some(2));
+        assert_eq!(in_hand_weapon(None, None, Some(0)), Some(0));
+        assert_eq!(in_hand_weapon(None, None, None), None);
+    }
 
     #[test]
     fn predicted_throw_starts_once_tolerates_small_rollback_and_rearms_for_next_throw() {

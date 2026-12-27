@@ -159,6 +159,11 @@ struct Slot {
     // left his hand; and whether his state says he was blown apart.
     primary: usize,
     throwing: Option<(usize, usize, bool)>,
+    // The bank and registry weapon of a repair tool in his hand under a
+    // repair lock, and his last repair tick (its weapon, tick and seed),
+    // whose sparks are still to play at the tool's fire point.
+    repairing: Option<(usize, usize)>,
+    repair_fx: (usize, f64, u32),
     // A toss whose clip outlasts its throw (a dispenser that lets go at
     // once): the bank it plays in, kept with an empty hand until it ends.
     toss: Option<usize>,
@@ -714,6 +719,8 @@ impl Replicas {
                     class: 0,
                     primary: 0,
                     throwing: None,
+                    repairing: None,
+                    repair_fx: (0, -1., 0),
                     toss: None,
                     held: None,
                     blown: false,
@@ -939,7 +946,7 @@ impl Replicas {
         let weapon_banks = defs
             .weapons
             .iter()
-            .map(|w| (w.registry_id.map_or(0, usize::from), text(w, "AnimationBank").unwrap_or("rifle"), text(w, "base").unwrap_or("")));
+            .map(|w| (w.registry_id.map_or(0, usize::from), text(w, "AnimationBank").unwrap_or("rifle"), text(w, "base").unwrap_or(""), text(w, "MuzzleFlashEffect")));
         let presented = presented::Presented::new(sets, weapon_banks, registry.weapons.len(), &combat.effect_names);
         for model in &mut models {
             model.weapon_clips = presented.clips(sets, &model.clips);
@@ -1205,6 +1212,8 @@ impl Replicas {
                 self.slots[slot].gone = None;
                 self.slots[slot].flash.1 = -1.;
                 self.slots[slot].throwing = None;
+                self.slots[slot].repairing = None;
+                self.slots[slot].repair_fx.1 = -1.;
                 self.slots[slot].toss = None;
                 self.slots[slot].blown = false;
                 self.slots[slot].mount = None;
@@ -2205,6 +2214,7 @@ impl Replicas {
         dt: f64,
         bridge: &mut Bridge,
     ) {
+        self.present_repair_effects(receiver);
         if self.combat.mission_effects.is_none() {
             self.present_rig_flashes(receiver, dt, bridge);
             return;
