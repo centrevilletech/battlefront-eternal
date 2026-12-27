@@ -132,6 +132,10 @@ fn records_time(s: &Store, c: &Character, mission_waves: impl FnOnce() -> bool) 
 }
 
 impl<S: Services> RulesWorld for World<'_, S> {
+    fn hero_claim(&mut self, team: usize) -> Option<Ref<Character>> {
+        self.services.pending_hero_holder(team)
+    }
+
     /// Whose end-of-match record tallies this tick: every bot, and a player
     /// from his spawn until his body is gone and his spawn screen opens. A
     /// player who joined like an online one (Instant Action's own player

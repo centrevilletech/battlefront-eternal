@@ -233,6 +233,8 @@ pub trait RulesWorld {
     fn unit_alive(&mut self, s: &Store, unit: Ref<crate::gen::Unit>) -> bool;
     fn observe(&mut self, s: &Store, character: Ref<Character>, unit: Option<Ref<crate::gen::Unit>>) -> Option<Seen>;
     fn living(&mut self, s: &Store, team: f64) -> Option<f64>;
+    /// Hero claim between the soldier's quiet departure and the hero's deployment.
+    fn hero_claim(&mut self, _team: usize) -> Option<Ref<Character>> { None }
     fn owned_values(&mut self, s: &mut Store, team: f64) -> Vec<Option<f64>>;
     fn battle_over(&mut self, s: &mut Store, loser: f64);
     /// Exposes the native object service for queries and property writes.

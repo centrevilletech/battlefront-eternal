@@ -4120,6 +4120,27 @@ fn a_straight_walk_off_a_floor_edge_is_not_made() {
     assert!(!walk([-20.0, -20.0, 20.0, 20.0], Vec3::new(8.0, 0.0, 6.0)), "a wide deck: the same walk is made");
 }
 
+#[test]
+fn a_straight_or_direct_walk_ends_at_the_last_checked_piece_of_floor() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    for mode in [GotoMode::Straight, GotoMode::Direct] {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(9);
+        world.deck = Some([-3., -3., 31., 3.]);
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        let target = Vec3::new(57., 0., 0.);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, target, mode);
+        assert!(!h.failed && nav.control_following(h.control));
+        assert_eq!(h.destination.x, super::goto::DROP_CHECK_REACH);
+        assert_eq!(nav.controls[h.control].executor.as_ref().unwrap().waypoint.x, h.destination.x);
+        unit.position = h.destination;
+        nav.swbf2_ground_stop(&mut h, &mut unit, &mut world);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, target, mode);
+        assert!(h.failed, "the next leg would step off the deck");
+    }
+}
+
 /// A rule of ours: a soldier off the graph whose cheaper end of the nearest arc lies across a pit starts his route
 /// at the arc's other end, whose way is clear. The Death Star's CP3 spawn stands on a narrow bridge; the straight
 /// walk to the far end of the nearest arc took soldiers off it into the pit.

@@ -51,12 +51,9 @@ fn watch_tickets(battle: &mut Battle, team: usize, ticks: usize) -> [Option<u32>
     latest
 }
 
-/// Players on a dedicated server. Drive the real capture callbacks so
-/// the mission has to update both its bleed timer and the host's tickets.
-#[test]
-#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
-fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
-    let mut battle = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 4);
+/// Drive the real capture callbacks so the mission has to update both
+/// its bleed timer and the host's tickets.
+fn one_post(battle: &mut Battle) -> (usize, usize, f32) {
     let attacker = battle.deploy(0);
     let defender = battle.deploy(1);
     let active = battle.soldier(attacker).unwrap().team;
@@ -94,12 +91,20 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
         (posts, rate)
     }).unwrap();
     assert_eq!(count, 1, "the defender kept the home post");
+    (defender, other as usize, rate)
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
+    let mut battle = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 4);
+    let (defender, team, rate) = one_post(&mut battle);
     listen_as_players(&mut battle);
-    let sent_before = watch_tickets(&mut battle, other as usize, 60);
+    let sent_before = watch_tickets(&mut battle, team, 60);
     let before = battle.soldier(defender).unwrap();
-    let sent_after = watch_tickets(&mut battle, other as usize, 600);
+    let sent_after = watch_tickets(&mut battle, team, 600);
     let after = battle.soldier(defender).unwrap();
-    let tickets = battle.host.context.owned(|w| w.mission_view().unwrap().host.reinforcements()[other as usize]).unwrap();
+    let tickets = battle.host.context.owned(|w| w.mission_view().unwrap().host.reinforcements()[team]).unwrap();
     println!("one post, bleed rate {rate}, host tickets {} -> {}, mission tickets {tickets}", before.tickets, after.tickets);
     assert_eq!(after.deaths, before.deaths);
     assert!(after.tickets < before.tickets);
@@ -112,11 +117,10 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
     // hands while we disconnect that player and return a reserve.
     let places = battle.places();
     let peer = (2..4).find(|&p| {
-        battle.host.context.owned(|w| w.probe_team(places[p])).unwrap() == Some(other)
+        battle.host.context.owned(|w| w.probe_team(places[p])).unwrap() == Some(team as f64)
     }).expect("a second defender");
     battle.deploy(peer);
     assert!(battle.host.context.owned(|w| w.probe_set_tickets(defender, 3.)).unwrap());
-    let team = other as usize;
     let state = |b: &Battle| b.host.context.owned(|w| {
         let counts = w.team_census()[team];
         let host = w.mission_view().unwrap().host;
@@ -137,6 +141,80 @@ fn a_conquest_team_with_one_post_loses_reinforcements_without_deaths() {
     assert_eq!(watch_tickets(&mut battle, team, 60), [Some(6); 2]);
     assert_eq!(watch_tickets(&mut battle, team, 360), [Some(4); 2]);
     assert_eq!(state(&battle), (1, 1, rate, 4));
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_hero_claim_holds_its_reinforcement_until_deployment_or_timeout() {
+    let query = "?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=1&heroUnlock=1&heroSeconds=50&heroReturn=0";
+    for (n, deploy) in [(1i32, true), (2, true), (2, false)] {
+        let mut b = Battle::classic(query, 2 * n as usize);
+        let (defender, team, _) = one_post(&mut b);
+        let places = b.places();
+        if n == 2 {
+            let peer = (2..4).find(|&p| {
+                b.host.context.owned(|w| w.probe_team(places[p])).unwrap() == Some(team as f64)
+            }).unwrap();
+            b.deploy(peer);
+        }
+        assert!(b.host.context.owned(|w| w.probe_set_tickets(defender, f64::from(n + 1))).unwrap());
+        let claim = |b: &Battle| b.host.context.owned(|w| w.probe_hero_teams()[team]).unwrap();
+        let counter = |b: &Battle| b.host.context.owned(|w| {
+            let host = w.mission_view().unwrap().host;
+            (host.reinforcements()[team], host.post_rules.rates[team])
+        }).unwrap();
+        for _ in 0..3600 {
+            if counter(&b) == (n, 0.) && claim(&b).0.is_some() { break; }
+            b.idle(1);
+        }
+        assert_eq!(counter(&b), (n, 0.));
+        let taker = claim(&b).0.expect("a defender was offered a hero");
+        let who = places.iter().position(|&p| p == taker).unwrap();
+        assert!(b.record(who, super::HERO_ACCEPT, serde_json::json!({})));
+        b.idle(420);
+        assert_eq!(claim(&b).1, Some(taker));
+        assert_eq!(counter(&b), (n, 0.), "the hero is still choosing a spawn");
+        if deploy {
+            let hero = b.host.context.owned(|w| w.probe_roster(taker)).unwrap()
+                .into_iter().find(|(_, hero)| *hero).unwrap().0;
+            let class = b.class_id(&hero);
+            b.tick(who, vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+            b.idle(720);
+            assert!(claim(&b).2, "the hero deployed");
+            assert_eq!(counter(&b), (n, 0.));
+        } else {
+            b.idle(1800);
+            assert_ne!(claim(&b).1, Some(taker));
+            assert_eq!(counter(&b), (n - 1, 0.), "the expired claim released a reserve");
+        }
+    }
+}
+
+/// The finite-ticket guard must still admit a second life in missions
+/// where the script chose unlimited reinforcements.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn players_can_redeploy_outside_conquest() {
+    for (map, era, mode) in [
+        ("tat2", "gcw", "ctf"), ("dea1", "cw", "1flag"), ("end1", "gcw", "hunt"),
+        ("spa3", "cw", "ass"), ("tat2", "gcw", "eli"),
+    ] {
+        let side = if era == "cw" { "rep" } else { "all" };
+        let query = format!("?map={map}&era={era}&mode={mode}&side={side}&seed=3&ai=off&heroes=0");
+        println!("deploying twice on {map} {era} {mode}");
+        let mut b = Battle::classic(&query, 2);
+        let place = b.deploy(0);
+        let first = b.soldier(place).unwrap();
+        b.idle(20);
+        b.tick(0, vec![(4, vec![])]);
+        b.idle(300);
+        assert!(b.soldier(place).is_none(), "{map} {mode}: the first life ended");
+        assert_eq!(b.deploy(0), place);
+        let second = b.soldier(place).unwrap();
+        assert_eq!(second.team, first.team);
+        assert!(second.alive && second.deaths > first.deaths, "{map} {mode}: a new life");
+        assert_eq!(b.host.context.world_battle_faults().unwrap(), 0);
+    }
 }
 
 /// A tap with the Spy's primary weapon should start a burst. At arm's

@@ -2385,7 +2385,7 @@ impl Views {
                         ch_counts[0] += 1;
                     } else if meta.channel == 1 {
                         if meta.thrown.is_some() && (w.charging || w.busy()) {
-                            preparing_throw = w.charging;
+                            preparing_throw = w.charging && !meta.holds_grenade_low();
                             throwing_charging = w.charging;
                             throwing_charge = w.charge;
                             throwing_weapon = idx;
@@ -2557,7 +2557,7 @@ impl Views {
                 }
                 let act = if let Some(style) = meta.thrown {
                     let charge = if w_idx == throwing_weapon { throwing_charge } else { 1.0 };
-                    (style != ThrowStyle::QuickGrenade || meta.no_fire_anim).then_some(ActionEvent::Throw {
+                    (!meta.holds_grenade_low()).then_some(ActionEvent::Throw {
                         weapon: w_idx,
                         set: meta.set,
                         high: style.high(charge),
@@ -2579,7 +2579,7 @@ impl Views {
                     self.controller.apply_event(act, bank);
                 }
             } else if ev.kind == "weaponAction" {
-                let act = if ev.prepare && meta.thrown == Some(ThrowStyle::QuickGrenade) && !meta.no_fire_anim {
+                let act = if ev.prepare && meta.holds_grenade_low() {
                     Some(ActionEvent::HoldGrenade { weapon: w_idx, set: meta.set })
                 } else if ev.prepare && meta.thrown.is_some() {
                     Some(ActionEvent::PrepareThrow {
@@ -3313,6 +3313,10 @@ mod tests {
         row.charging = true;
         row.held = 0.17;
         check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_CHARGE, 0.17);
+        meta.thrown = Some(ThrowStyle::QuickGrenade);
+        assert!(meta.holds_grenade_low());
+        assert!(meta.checkpoint_phase(&row).is_none(), "an instant grenade stays low across correction");
+        meta.thrown = Some(ThrowStyle::ChargedGrenade);
         // A high-charge grenade recovers SLOT_SHOOT2 from throw_time.
         row.charging = false;
         row.charge = 1.0;

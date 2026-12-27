@@ -359,11 +359,7 @@ impl Waves {
             // for the soldier changing into a hero between waves.
             if !human && tickets.is_finite() {
                 let count = *living[t].get_or_insert_with(|| living_members(s, t));
-                let reserved = world.pending_hero_holder(t).is_some_and(|holder| {
-                    holder != r && s.character.get(holder).is_some_and(|h| {
-                        h.team == t as f64 && !has_living_body(s, h)
-                    })
-                });
+                let reserved = hero_reservation(s, t, world.pending_hero_holder(t)).is_some_and(|holder| holder != r);
                 if tickets <= (count + usize::from(reserved)) as f64 {
                     continue;
                 }
@@ -462,6 +458,12 @@ struct Population {
 
 fn has_living_body(s: &Store, c: &Character) -> bool {
     c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead)
+}
+
+/// A soldier taken off the field quietly keeps one place until the hero
+/// deploys or the claim lapses. A living holder is already in the roster count.
+pub(crate) fn hero_reservation(s: &Store, team: usize, holder: Option<Ref<Character>>) -> Option<Ref<Character>> {
+    holder.filter(|&r| s.character.get(r).is_some_and(|c| c.team == team as f64 && !has_living_body(s, c)))
 }
 
 /// Both the wave and the mission's `GetNumTeamMembersAlive` count the

@@ -48,6 +48,22 @@ pub(crate) fn drop_check_reaches(from: Vec3, to: Vec3) -> bool {
     v8math::hypot(to.x - from.x, to.z - from.z) <= DROP_CHECK_REACH
 }
 
+/// A straight push ends where its last floor probe lands. A longer order
+/// can ask for another leg from there, with a fresh view of the floor.
+fn checked_endpoint(unit: &NavUnit, origin: Vec3, end: Vec3) -> Vec3 {
+    if !matches!(unit.kind, kind::SOLDIER | kind::DROIDEKA)
+        || h2(origin.x, origin.z, end.x, end.z) <= DROP_CHECK_REACH * DROP_CHECK_REACH
+    {
+        return end;
+    }
+    let t = DROP_CHECK_REACH / v8math::hypot(end.x - origin.x, end.z - origin.z);
+    Vec3::new(
+        origin.x + (end.x - origin.x) * t,
+        origin.y + (end.y - origin.y) * t,
+        origin.z + (end.z - origin.z) * t,
+    )
+}
+
 /// What the drop check of a soldier's straight walk answered ([`Swbf2GotoWorld::drop_between`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropCheck {
@@ -1541,6 +1557,7 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
+        let end = checked_endpoint(unit, origin, end);
         let min_sq = if origin_clear { 0.04 } else { 1e-4 };
         let progressed = h2(origin.x, origin.z, end.x, end.z) >= min_sq;
         // A recovery walk has no route to follow. If it would take a soldier
@@ -1626,6 +1643,7 @@ impl super::super::route::MapNavigation {
                 end = push_out_of_barriers(&mut self.common.barriers, origin, radius, mask);
             }
         }
+        let end = checked_endpoint(unit, origin, end);
         // A rule of ours for soldiers and droidekas: a slide that would take the body off a drop or floor edge
         // is not made (the fight's move that asked for it picks again).
         if (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA)

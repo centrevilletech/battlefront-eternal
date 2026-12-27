@@ -7,8 +7,13 @@ use bfe_sim::movement::soldier::swbf2::Roll;
 use std::collections::VecDeque;
 
 impl WeaponGpu {
+    pub(super) fn holds_grenade_low(&self) -> bool {
+        self.thrown == Some(ThrowStyle::QuickGrenade) && !self.no_fire_anim
+    }
+
     pub(super) fn checkpoint_phase(&self, w: &Weapon) -> Option<(usize, f64)> {
         let (slot, elapsed) = if self.thrown.is_some() && w.charging {
+            if self.holds_grenade_low() { return None; }
             (SLOT_CHARGE, w.held)
         } else if let Some(style) = self.thrown.filter(|_| w.throw_time >= 0.) {
             let slot = if self.no_fire_anim {

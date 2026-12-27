@@ -143,7 +143,10 @@ pub(super) fn resume_bleed(host: &mut HostState, actions: &mut dyn RuleActions) 
             host.post_rules.paused[index] = None;
             continue;
         };
-        if n == 0 || !actions.team_alive(team as f64).is_ok_and(|alive| n > alive) { continue; }
+        let Ok(alive) = actions.team_alive(team as f64) else { continue };
+        // Accepting a hero takes the soldier out of the living count without
+        // returning a reserve. Keep the same place as the spawn wave does.
+        if n <= alive || (n - alive == 1 && actions.hero_reserved(team)) { continue; }
         let rate = timer.rate;
         if !actions.start_timer(timer.rules_id(), 1. / rate) { continue; }
         let tick = host.tick;
@@ -276,6 +279,7 @@ mod tests {
     struct Team {
         tickets: Reinforcements,
         living: u32,
+        hero: Option<usize>,
         starts: Vec<(StrId, f64)>,
     }
 
@@ -283,6 +287,7 @@ mod tests {
         fn score(&self, _: f64) -> Option<u32> { None }
         fn reinforcements(&self, _: f64) -> RuleResult<Reinforcements> { Ok(self.tickets) }
         fn team_alive(&self, _: f64) -> RuleResult<u32> { Ok(self.living) }
+        fn hero_reserved(&mut self, team: usize) -> bool { self.hero == Some(team) }
         fn start_timer(&mut self, id: StrId, seconds: f64) -> bool {
             self.starts.push((id, seconds));
             true
@@ -294,7 +299,7 @@ mod tests {
         host.setup.loaded_scripts.push(script.to_owned());
         let id = host.create_timer(format!("bleed{team}").into_bytes()).unwrap();
         host.timer_mut(id).unwrap().rate = 0.25;
-        let units = Team { tickets: Reinforcements::Finite(2), living: 2, starts: vec![] };
+        let units = Team { tickets: Reinforcements::Finite(2), living: 2, hero: None, starts: vec![] };
         let mut before = [0.; 2];
         before[team - 1] = 0.25;
         remember_pause(&mut host, id, 0, before, &units);
@@ -318,6 +323,27 @@ mod tests {
             assert_eq!((timer.started_tick, timer.remaining), (81, 1.));
             assert_eq!(host.post_rules.rates[team], 0.25);
             assert_eq!(units.tickets, Reinforcements::Finite(2));
+        }
+    }
+
+    #[test]
+    fn a_hero_change_does_not_return_a_reserve_until_the_claim_lapses() {
+        for n in [1, 2] {
+            for deploys in [true, false] {
+                let (mut host, _, mut units) = paused_clock(1, "ObjectiveConquest");
+                units.tickets = Reinforcements::Finite(n);
+                units.living = n - 1;
+                units.hero = Some(1);
+                for _ in 0..300 {
+                    host.tick += 1;
+                    resume_bleed(&mut host, &mut units);
+                }
+                assert!(units.starts.is_empty());
+                units.living += u32::from(deploys);
+                units.hero = None;
+                resume_bleed(&mut host, &mut units);
+                assert_eq!(units.starts.len(), usize::from(!deploys));
+            }
         }
     }
 

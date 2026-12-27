@@ -216,6 +216,8 @@ pub trait RuleActions {
     fn character_team(&self, _character: Ref<Character>) -> RuleResult<f64> { Err(RuleError::NotAvailable) }
     /// The team's characters with a living body, heroes among them.
     fn team_alive(&self, _team: f64) -> RuleResult<u32> { Err(RuleError::NotAvailable) }
+    /// A claim with no living body still occupies a reinforcement slot.
+    fn hero_reserved(&mut self, _team: usize) -> bool { false }
     /// Total characters registered on `team` (alive or awaiting spawn).
     fn team_size(&self, _team: f64) -> RuleResult<u32> { Err(RuleError::NotAvailable) }
     /// Zero-based `index`-th character on `team`.
@@ -963,6 +965,9 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn team_alive(&self, team: f64) -> RuleResult<u32> {
         let slot = score_slot(team).ok_or(RuleError::InvalidValue)?;
         Ok(crate::battle::spawning::mission::living_members(self.s, slot) as u32)
+    }
+    fn hero_reserved(&mut self, team: usize) -> bool {
+        crate::battle::spawning::mission::hero_reservation(self.s, team, self.world.hero_claim(team)).is_some()
     }
     fn team_size(&self, team: f64) -> RuleResult<u32> {
         score_slot(team).ok_or(RuleError::InvalidValue)?;

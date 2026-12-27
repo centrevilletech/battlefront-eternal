@@ -271,8 +271,7 @@ pub(super) fn edge_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
         return false;
     }
     let length = v8math::hypot(b.x - a.x, b.z - a.z);
-    // Too short to step off anything, or too long to be a soldier's straight walk (not checked).
-    if length <= 0.25 || length > 256. {
+    if length <= 0.25 || !length.is_finite() {
         return false;
     }
     // Match the routed walk's lookahead. Bound the immediate check to
@@ -1880,6 +1879,7 @@ mod tests {
             assert!(!edge_between(world, from, off), "a battle makes no check while the switch is off");
             world.ai.edge_walks = true;
             assert!(edge_between(world, from, off), "past z = -6 there is no floor");
+            assert!(edge_between(world, from, Vec3::new(from.x, from.y, -300.)));
             assert!(!edge_between(world, from, along));
         })
         .unwrap();

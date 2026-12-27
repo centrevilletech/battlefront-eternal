@@ -201,13 +201,7 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
                 let (ux, uz) = (dx / len, dz / len);
                 let landed = [3.5, 5.5, 7.5].into_iter().any(|d| {
                     let probe = Vec3::new(start.x + ux * d, start.y, start.z + uz * d);
-                    super::walk::floor_at(
-                        self.rows.w,
-                        probe,
-                        2.5,
-                        crate::ai::nav::swbf2::walk::MAX_DROP,
-                    )
-                    .is_some()
+                    super::walk::landing_floor(self.rows.w, probe).is_some()
                 });
                 if !landed {
                     return false;
