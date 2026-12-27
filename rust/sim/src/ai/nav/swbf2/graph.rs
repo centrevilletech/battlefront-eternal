@@ -892,13 +892,13 @@ impl Swbf2Graph {
         best.map(|(_, sh, eh, q)| (sh, eh, q, s_att, e_att))
     }
 
-    /// For a start attached to its nearest arc (`plain`'s start attachment of kind 0, starting at one end of that
+    /// For a start attached to an arc (`plain`'s start attachment of kind 0 or 2, starting at one end of that
     /// arc): the best route to `to` from the arc's other end instead, if that end may start it (a one-way arc is
     /// entered only at its start) and reaches one of `to`'s hubs. A rule of ours, for a start whose way to the plain
     /// choice is not clear.
     pub fn route_from_other_end(&self, plain: HubRoute, to: Vec3, mask: u32, can_jet: bool) -> Option<HubRoute> {
         let (s_hub, _, _, s_att, _) = plain;
-        let arc = self.arcs.get(s_att.arc.filter(|_| s_att.kind == 0)?)?;
+        let arc = self.arcs.get(s_att.arc.filter(|_| s_att.kind == 0 || s_att.kind == 2)?)?;
         if arc.start != s_hub && arc.end != s_hub {
             return None;
         }

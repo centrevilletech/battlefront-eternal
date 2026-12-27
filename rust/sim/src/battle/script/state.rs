@@ -937,6 +937,9 @@ pub(crate) enum PendingEvent {
     },
     /// Extended character death filtered by team (`OnCharacterDeathTeam`).
     CharacterDeathTeam {
+        /// The general death callback already spent this life. Keep this
+        /// with the delivery even if the team callback runs a tick later.
+        ticket_charged: bool,
         victim_ref: Ref<Character>,
         victim_team: i32,
         victim_human: Option<bool>,
@@ -1065,6 +1068,7 @@ impl ScriptInspector {
 /// character changed teams or no longer exists).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ActiveDeathContext {
+    pub ticket_charged: bool,
     pub victim_handle: u32,
     pub victim_team: i32,
     pub victim_human: bool,

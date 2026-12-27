@@ -61,6 +61,9 @@ impl<T: BattleWorld + ?Sized> PostsWorld for T {
 /// and class choices remain in the caller's store.
 pub trait SpawningWorld: PostsWorld {
     fn unlimited_reinforcements(&mut self) -> bool { false }
+    /// A character holding `team`'s 2005 hero award who has not yet fielded as the hero,
+    /// so ordinary bots do not steal the reinforcement slot freed by its quiet exit.
+    fn pending_hero_holder(&mut self, _team: usize) -> Option<Ref<Character>> { None }
     /// Whether a soldier is set down clear of the hulls standing on the map: a spawn point a living hull covers
     /// is passed over for the next point of its path. The 2005 game's missions keep clear; a 2004 battle does not.
     fn avoids_hulls(&mut self) -> bool { false }

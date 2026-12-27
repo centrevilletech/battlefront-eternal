@@ -724,6 +724,7 @@ mod tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: crate::units::infantry::cloak::CloakState::new(),
         });
         let hero = Hero::new(0, &weapon.machine, 0);
         let sample = Sample {
@@ -765,6 +766,7 @@ mod tests {
                 tuning,
                 acceleration: None,
                 offhand_guns: Vec::new(),
+                cloak: None,
             }],
             lives,
             bot_inputs: BotInputs::new(capacity),

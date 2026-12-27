@@ -218,6 +218,7 @@ fn dispatch_single_event(
                 }
             };
             ctx.host_mut().active_death = Some(ActiveDeathContext {
+                ticket_charged: false,
                 victim_handle: victim_h,
                 victim_team,
                 victim_human: resolved_victim_human,
@@ -335,6 +336,7 @@ fn dispatch_single_event(
             result
         }
         PendingEvent::CharacterDeathTeam {
+            ticket_charged,
             victim_ref,
             victim_team,
             victim_human,
@@ -374,6 +376,7 @@ fn dispatch_single_event(
                 }
             };
             ctx.host_mut().active_death = Some(ActiveDeathContext {
+                ticket_charged,
                 victim_handle: victim_h,
                 victim_team,
                 victim_human: resolved_victim_human,
@@ -893,6 +896,7 @@ impl ScriptRules {
                         && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
                     {
                         extra.push(PendingEvent::CharacterDeathTeam {
+                            ticket_charged: false,
                             victim_ref,
                             victim_team: v_team,
                             victim_human: v_human,
@@ -950,6 +954,7 @@ impl ScriptRules {
                         && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
                     {
                         extra.push(PendingEvent::CharacterDeathTeam {
+                            ticket_charged: false,
                             victim_ref: *victim,
                             victim_team: *victim_team,
                             victim_human: Some(*human),

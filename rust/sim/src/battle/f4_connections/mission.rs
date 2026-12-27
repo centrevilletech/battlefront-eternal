@@ -119,7 +119,11 @@ impl World {
         let character = self.battle.connections.as_ref()?.local_mission?;
         let c = self.sim.store.character.get(character)?;
         let view = self.local_mission_connection()?;
-        if self.sim.store.battle.over || view.ended || !spawning::awaiting_human(c) {
+        if self.sim.store.battle.over
+            || self.sim.store.battle.reinforcements.at(c.team) == Some(0.0)
+            || view.ended
+            || !spawning::awaiting_human(c)
+        {
             return None;
         }
         Some(HsCommand {
@@ -195,6 +199,7 @@ pub(super) fn request(
     let again = spawning::chosen_human(c);
     if full
         || store.battle.over
+        || store.battle.reinforcements.at(c.team) == Some(0.0)
         || !(again || spawning::awaiting_human(c))
         || !listed
         || hero_refused
@@ -615,5 +620,51 @@ mod tests {
         crate::battle::rules::hero_award::advance(&mut w);
         assert_eq!(pick(&w), (Some(scout), true), "his earlier pick, still ready for his wave");
         assert_eq!(w.sim.store.character.get(human).unwrap().hero, Some(false));
+    }
+
+    #[test]
+    fn mission_requests_and_choices_stop_at_zero_finite_tickets_but_allow_positive_and_unlimited() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        crate::battle::f4_connections::f4_connections_init_in(&mut w, 8);
+        let scout = w.sim.strings.intern_str("scout");
+        w.sim.store.spawning.teams = make_teams(8.0);
+        w.sim.store.spawning.teams[1].classes.push(SpawnClass { name: scout, target: 1.0, hero: false });
+        let body = w.sim.store.unit.insert(Unit { alive: true, team: 1.0, class_name: scout, ..Default::default() });
+        let ally = w.sim.store.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
+        let human = w.sim.store.character.insert(Character {
+            team: 1.0,
+            human: true,
+            spawn: Some(Spawn { timer: 0.0, ready: false, ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.teams[1].characters.extend([ally, human]);
+        let entry = || Entry {
+            handle: F4Handle::default(),
+            ordinal: 1.0,
+            view: F4ConnectionView { class_name: Some(scout), ..Default::default() },
+            mission: Some(1),
+        };
+        w.battle.connections.as_mut().unwrap().rows[human.slot as usize] = Some(entry());
+        w.battle.connections.as_mut().unwrap().local_mission = Some(human);
+        let mut entry = entry();
+
+        // Finite zero tickets (including the tick before OnTicketCountChange sets battle.over):
+        // both deployment prompt and spawn request are refused.
+        w.sim.store.battle.reinforcements.set(1.0, 0.0);
+        assert!(w.mission_deployment_choice().is_none());
+        assert!(!request(&mut w, &mut entry, human, Some(scout), None));
+        assert!(!w.sim.store.character.get(human).unwrap().spawn.as_ref().unwrap().ready);
+
+        // One remaining ticket with a living ally still accepts human requests (preserving #77).
+        w.sim.store.battle.reinforcements.set(1.0, 1.0);
+        assert!(w.mission_deployment_choice().is_some());
+        assert!(request(&mut w, &mut entry, human, Some(scout), None));
+        withdraw(&mut w, human);
+
+        // Unlimited reinforcements (-1.0) remain unrestricted.
+        w.sim.store.battle.reinforcements.set(1.0, -1.0);
+        assert!(w.mission_deployment_choice().is_some());
+        assert!(request(&mut w, &mut entry, human, Some(scout), None));
     }
 }

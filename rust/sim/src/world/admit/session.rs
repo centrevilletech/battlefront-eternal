@@ -298,7 +298,11 @@ impl FieldCounts {
         ];
         producers.extend(summaries(self.posts, players));
         if let Some(specialists) = self.specialists {
+            use crate::wire::store_world::cloak;
             producers.extend(mission_producers(players, specialists));
+            // A cloak can be active on any page of soldier slots. Include
+            // these pages when sizing a mission's largest snapshot.
+            producers.push(Producer { schema: cloak::SCHEMA, count: cloak::PAGES, largest: cloak::MAX_BYTES });
         }
         if self.space {
             producers.extend(space_producers(battle));
@@ -1080,6 +1084,9 @@ mod census_tests {
         let full = super::FieldCounts { weapons: 3, props: 150 + 512, asteroids: 512, space: true,
             world_anims: true, specialists: Some(2), ..rocks };
         let fields = full.producers(cx.battle, 64, 128, 0);
+        use crate::wire::store_world::cloak;
+        let stealth = fields.iter().find(|p| p.schema == cloak::SCHEMA).unwrap();
+        assert_eq!((stealth.count, stealth.largest), (cloak::PAGES, cloak::MAX_BYTES));
         assert_eq!(fields.iter().find(|p| p.schema == 7).unwrap().count, 150);
         assert_eq!(fields.iter().filter(|p| p.schema == crate::wire::world_anim::SCHEMA)
             .map(|p| (p.count, p.largest)).collect::<Vec<_>>(),

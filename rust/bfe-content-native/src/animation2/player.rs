@@ -10,11 +10,8 @@ use three::{Matrix4, Quaternion, Vector3};
 const HISTORY: usize = 16;
 /// Maximum torso aim pitch, matching the authored 0.7 * pi/2 vertical limit.
 const MAX_AIM_PITCH: f64 = 0.7 * std::f64::consts::FRAC_PI_2;
-/// How far the whole body turns from the aim toward its travel, in radians (72 degrees).
+/// How far the hips turn from the aim toward travel before thighs take the remainder (72 degrees).
 const MAX_TRAVEL_TURN: f64 = 0.8 * std::f64::consts::FRAC_PI_2;
-/// How far the spine turns back toward the aim from there (36 degrees): a soldier running to the
-/// side leads with his shoulder, as in the 2005 game, his chest between his travel and his aim.
-const MAX_WAIST_TURN: f64 = 0.4 * std::f64::consts::FRAC_PI_2;
 /// How long after its jump clip starts the 2005 game draws a soldier leaving the ground (seconds): its animator starts
 /// the clip as soon as an update has entered the jump, the take-off moves him only in the next update (0.05 s), and
 /// the drawn time sits 0 to 1/3 of the way into an update at 60 frames a second, so 0.033 to 0.05 s; the middle.
@@ -136,8 +133,6 @@ pub struct Player {
     take_off: Option<TakeOff>,
     steering: [f64; HISTORY],
     body_turn: [f64; HISTORY],
-    /// Where the chest faces from the aim.
-    chest: [f64; HISTORY],
     aim_weights: [[f64; 2]; HISTORY],
     aim_from: [f64; 2],
     pub trail: bool,
@@ -302,27 +297,24 @@ impl Player {
             && s.action != Action::Death
             && !sample.combo_action;
         let torso_gate = c.tables.aims(s.weapon) || sample.action.is_some_and(|a| a.aims);
-        let tumble_spin_q = if s.action != Action::Death {
-            s.tumble
-                .filter(|t| t.phase == TumblePhase::Thrown)
-                .map(|t| t.angle)
-                .filter(|a| a.is_finite() && a.abs() > 1e-6)
-                .map(|a| {
-                    let (sy, cy) = s.yaw.sin_cos();
-                    let fwd = (s.velocity[0] * sy + s.velocity[2] * cy).abs();
-                    let right = (s.velocity[2] * sy - s.velocity[0] * cy).abs();
-                    let len = fwd.hypot(right);
-                    let (ax, az) = if len > 1e-4 {
-                        (fwd / len, right / len)
-                    } else {
-                        (1., 0.)
-                    };
-                    let (sa, ca) = (a * 0.5).sin_cos();
-                    Quaternion::new(sa * ax, 0., sa * az, ca)
-                })
-        } else {
-            None
-        };
+        let tumble_spin_q = s
+            .tumble
+            .filter(|t| t.phase == TumblePhase::Thrown)
+            .map(|t| t.angle)
+            .filter(|a| a.is_finite() && a.abs() > 1e-6)
+            .map(|a| {
+                let (sy, cy) = s.yaw.sin_cos();
+                let fwd = (s.velocity[0] * sy + s.velocity[2] * cy).abs();
+                let right = (s.velocity[2] * sy - s.velocity[0] * cy).abs();
+                let len = fwd.hypot(right);
+                let (ax, az) = if len > 1e-4 {
+                    (fwd / len, right / len)
+                } else {
+                    (1., 0.)
+                };
+                let (sa, ca) = (a * 0.5).sin_cos();
+                Quaternion::new(sa * ax, 0., sa * az, ca)
+            });
         let aim_weights;
         let mut locks_body_yaw = false;
         if s.action == Action::Death && sample.action.is_none() && sample.tumble_turn.is_none() {
@@ -517,7 +509,7 @@ impl Player {
             && self.fallback.is_none()
             && (sample.action.is_none() || upper_action)
         {
-            sample.travel_yaw.clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN) + dive
+            sample.travel_yaw + dive
         } else {
             0.
         };
@@ -537,18 +529,13 @@ impl Player {
                 toward(self.body_turn[self.newest], dive),
             )
         };
-        // The chest follows the hips more slowly than they turn, and no farther from them than the waist gives.
-        let faced = yaw + (body - yaw).clamp(-MAX_WAIST_TURN, MAX_WAIST_TURN);
-        let chest = if previous.is_some() && sample.tumble_turn.is_none() {
-            let old = self.chest[self.newest];
-            old + (faced - old) * (1. - v8math::pow(0.85, 30. * advance))
-        } else {
-            faced
-        };
         self.newest = (self.newest + 1) % HISTORY;
         self.count = (self.count + 1).min(HISTORY);
         self.states[self.newest] = s;
-        let clip_sample = if s.action == Action::Death && sample.action.is_none() {
+        let clip_sample = if s.action == Action::Death
+            && sample.action.is_none()
+            && sample.tumble_turn.is_none()
+        {
             ClipSample::default()
         } else {
             let (row, raw_time) = match sample.action {
@@ -580,7 +567,13 @@ impl Player {
                 clip: clip_id,
                 action: action_id,
                 time,
-                rate: if sample.gait_clock { sample.rate } else { 1. },
+                rate: if s.action == Action::Reload && sample.action.is_some() && !upper_action {
+                    c.tables.reload_rate(&c.animation, s.weapon, row)
+                } else if sample.gait_clock {
+                    sample.rate
+                } else {
+                    1.
+                },
                 blend: self.blend,
                 blend_progress: progress,
                 repeats: row.repeats,
@@ -590,16 +583,27 @@ impl Player {
         self.clips[self.newest] = clip_sample;
         self.steering[self.newest] = yaw;
         self.body_turn[self.newest] = body;
-        self.chest[self.newest] = chest;
         self.aim_weights[self.newest] = aim_weights;
         let start = self.newest * pose.next.len();
         let shown = &mut pose.history[start..start + pose.next.len()];
         shown.copy_from_slice(pose.next);
         if let Some((row, time, weight)) = sample.overlay {
-            // Keep the stride and root of a gunner. A melee combo keeps its
-            // existing whole-body reaction except during a full-body swing.
-            let upper = s.combo.is_none()
-                || (rig.torso.is_some() && sample.action.is_some_and(|a| a.full_body));
+            // A melee flinch takes the whole body when standing still so the recoil
+            // visibly rocks the soldier, and layers onto the upper body when moving,
+            // airborne, rolling, crouched-borrowing-stand, or mid-swing.
+            // Ranged hits keep the stride and root of a gunner, and keep a melee
+            // combo's existing reaction except during a full-body swing.
+            let upper = if s.melee_hit {
+                rig.torso.is_some()
+                    && (speed > 0.3
+                        || s.air != Air::Ground
+                        || row.stood
+                        || s.roll.is_some()
+                        || sample.combo_action)
+            } else {
+                s.combo.is_none()
+                    || (rig.torso.is_some() && sample.action.is_some_and(|a| a.full_body))
+            };
             // Only the drawn frame takes the hit. The next transition starts
             // from the underlying pose even if another shot lands this tick.
             apply_row(c, row, time, upper, shown);
@@ -709,7 +713,8 @@ impl Player {
                 } else {
                     p.blend_progress
                 };
-                (l_id, t, p.rate + a * (q.rate - p.rate), p.blend, bp)
+                let blend = if a >= 1. { q.blend } else { p.blend };
+                (l_id, t, p.rate + a * (q.rate - p.rate), blend, bp)
             }
             _ => {
                 let s = if a >= 1. || (a > 0. && self.replaced_within_tick(left, right)) { q } else { p };
@@ -810,11 +815,10 @@ impl Player {
         let w0 = self.states[left].swing_turn;
         let wdelta = (self.states[right].swing_turn - w0).sin().atan2((self.states[right].swing_turn - w0).cos());
         let swing = w0 + a * wdelta;
-        let c0 = self.chest[left];
-        let chest = c0 + a * v8math::atan2(v8math::sin(self.chest[right] - c0), v8math::cos(self.chest[right] - c0));
         let faces = b0 + a * bdelta + swing;
-        // The hips follow a swing only past what the body above them can turn.
-        let hips = if rig.thighs.iter().all(Option::is_some) {
+        // Hips turn toward travel up to MAX_TRAVEL_TURN; thighs carry any remainder so feet stay planted.
+        let has_thighs = rig.thighs.iter().all(Option::is_some);
+        let hips = if has_thighs || rig.torso.is_some() {
             faces + (travel - faces).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN)
         } else {
             travel
@@ -825,7 +829,16 @@ impl Player {
             m
         };
         let lower = turn(hips);
-        let upper = turn(if swing != 0. { faces - hips } else { 0. });
+        let foot_turn = if has_thighs { travel - hips } else { 0. };
+        let foot = turn(foot_turn);
+        let counter = if state.seat.is_none() && state.seat_clip.is_none() {
+            faces - hips
+        } else {
+            0.
+        };
+        let use_spine = swing == 0. && rig.spine.iter().any(Option::is_some);
+        let waist = if use_spine { counter } else { 0. };
+        let upper = turn(if !use_spine { counter } else { 0. });
         let torso_weight = self.aim_weights[left][0]
             + a * (self.aim_weights[right][0] - self.aim_weights[left][0]);
         let head_weight = self.aim_weights[left][1]
@@ -845,8 +858,6 @@ impl Player {
         } else {
             0.
         };
-        // The turn back toward the aim is spread over the same joints as its pitch.
-        let waist = if swing == 0. && state.seat.is_none() && state.seat_clip.is_none() { chest - travel } else { 0. };
         // The joints show a clip that replaced the last one within a tick from the frame that first sees it.
         let lower_a = if a > 0. && self.replaced_within_tick(left, right) { 1. } else { a };
         let upper_a = if a > 0. && self.upper_replaced_within_tick(left, right) { 1. } else { lower_a };
@@ -874,37 +885,60 @@ impl Player {
             } else {
                 m
             };
-            if hips != 0. || swing != 0. {
+            if j.parent.is_none() && hips != 0. {
+                pose.model_space[i].premultiply(&lower);
+            }
+            if !use_spine && counter != 0. && Some(i) == rig.torso {
                 let model = &mut pose.model_space[i];
-                if j.parent.is_none() {
-                    model.premultiply(&lower);
-                }
-                if Some(i) == rig.torso {
-                    let e = &model.elements;
-                    let pivot = Vector3::new(e[12], e[13], e[14]);
-                    model.premultiply(&upper).set_position_v3(&pivot);
-                }
+                let e = &model.elements;
+                let pivot = Vector3::new(e[12], e[13], e[14]);
+                model.premultiply(&upper).set_position_v3(&pivot);
+            } else if has_thighs && foot_turn != 0. && rig.thighs.contains(&Some(i)) {
+                let model = &mut pose.model_space[i];
+                let e = &model.elements;
+                let pivot = Vector3::new(e[12], e[13], e[14]);
+                model.premultiply(&foot).set_position_v3(&pivot);
             }
             if waist != 0. {
-                let share = waist * (torso_weight * rig.aim_share(i) + head_weight * rig.head_aim_share(i));
+                let share = waist * rig.aim_share(i);
                 if share != 0. {
+                    let mut prev_pitch = 0.;
+                    if torso_pitch != 0. || head_pitch != 0. {
+                        let mut p = j.parent;
+                        while let Some(a) = p {
+                            prev_pitch += torso_pitch * rig.aim_share(a)
+                                + head_pitch * rig.head_aim_share(a);
+                            p = rig.joints[a].parent;
+                        }
+                    }
                     let model = &mut pose.model_space[i];
                     let e = &model.elements;
                     let pivot = Vector3::new(e[12], e[13], e[14]);
-                    model.premultiply(&turn(share)).set_position_v3(&pivot);
+                    let mut rot = Matrix4::default();
+                    if prev_pitch != 0. {
+                        rot.make_rotation_x(-prev_pitch);
+                        rot.multiply(&turn(share));
+                        let mut unpitch = Matrix4::default();
+                        unpitch.make_rotation_x(prev_pitch);
+                        rot.multiply(&unpitch);
+                    } else {
+                        rot.make_rotation_y(share);
+                    }
+                    model.premultiply(&rot).set_position_v3(&pivot);
                 }
             }
-            if torso_pitch != 0. || head_pitch != 0. {
-                let joint_pitch = torso_pitch * rig.aim_share(i)
-                    + head_pitch * rig.head_aim_share(i);
-                if joint_pitch != 0. {
-                    let model = &mut pose.model_space[i];
-                    let e = &model.elements;
-                    let pivot = Vector3::new(e[12], e[13], e[14]);
-                    let mut tilt = Matrix4::default();
-                    tilt.make_rotation_x(-joint_pitch);
-                    model.premultiply(&tilt).set_position_v3(&pivot);
-                }
+            let joint_pitch = if torso_pitch != 0. || head_pitch != 0. {
+                torso_pitch * rig.aim_share(i) + head_pitch * rig.head_aim_share(i)
+            } else {
+                0.
+            };
+            if joint_pitch != 0. {
+                let model = &mut pose.model_space[i];
+                let e = &model.elements;
+                let pivot = Vector3::new(e[12], e[13], e[14]);
+                let mut tilt = Matrix4::default();
+                tilt.make_rotation_x(-joint_pitch);
+                model.premultiply(&tilt).set_position_v3(&pivot);
             }
         }
     }
@@ -2345,23 +2379,240 @@ mod jump_tests {
     }
 
     #[test]
-    fn sideways_the_body_turns_72_degrees_and_the_spine_gives_36_back() {
-        let class = spine_aim_fixture();
-        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
-        let mut pose = arena.slot(0, class.animation.rig.joints.len());
-        let mut player = Player::default();
-        for tick in 1..200 {
-            let state = State { tick, action: Action::Fire, velocity: [6., 0., 0.1], ..Default::default() };
-            player.publish(&class, state, &mut pose);
-        }
-        player.place_at(&class, 199., false, &mut pose);
-        let faces = |joint: usize| {
-            let e = &pose.world[joint].elements;
-            e[8].atan2(e[10]).to_degrees()
+    fn strafing_with_lateral_clip_uses_lateral_step_without_turning_body_and_keeps_gun_on_aim() {
+        let bone = |name: &str, parent: i32, y: f64, z: f64| {
+            serde_json::json!({
+                "name": name,
+                "parent": parent,
+                "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,y,z,1]
+            })
         };
-        // Hips, the three spine joints (an eighth, three eighths and half of the way back), chest.
-        for (joint, want) in [(1, 72.), (2, 67.5), (3, 54.), (4, 36.)] {
-            assert!((faces(joint).abs() - want).abs() < 0.5, "joint {joint}: {} for {want}", faces(joint));
+        let mesh = json::parse(
+            &serde_json::json!({
+                "attach": "hp_weapons",
+                "bones": [
+                    bone("DummyRoot", -1, 0.0, 0.0),
+                    bone("bone_pelvis", 0, 1.0, 0.0),
+                    bone("bone_l_thigh", 1, -0.1, 0.0),
+                    bone("bone_r_thigh", 1, -0.1, 0.0),
+                    bone("bone_a_spine", 1, 0.1, 0.0),
+                    bone("bone_b_spine", 4, 0.15, 0.0),
+                    bone("bone_ribcage", 5, 0.2, 0.0),
+                    bone("bone_head", 6, 0.35, 0.0),
+                    bone("hp_weapons", 6, -0.05, 0.45)
+                ],
+                "parts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let root = zero_hash::crc_hex("DummyRoot");
+        let thigh = zero_hash::crc_hex("bone_l_thigh");
+        let rib = zero_hash::crc_hex("bone_ribcage");
+        let wep = zero_hash::crc_hex("hp_weapons");
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let mut samples = Vec::<f32>::new();
+        let mut clips = Vec::new();
+        let mut add_stride = |suffix: &str, dx: f32, dz: f32| {
+            clips.push(serde_json::json!({
+                "crc": zero_hash::crc_hex(&format!("quartz_rifle_{suffix}")),
+                "flags": 1,
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [&root, &thigh, &rib, &wep]
+            }));
+            samples.extend([0., 0., 0., 1., 0., 0., 0.]);
+            samples.extend([0., 0., 0., 1., dx, 0., dz]);
+            samples.extend([0., 0., 0., 1., 0., -0.1, 0.]);
+            samples.extend([q, 0., 0., q, 0., -0.1, 0.]);
+            for _ in 0..2 {
+                samples.extend([0., 0., 0., 1., 0., 0.2, 0.]);
+            }
+            for _ in 0..2 {
+                samples.extend([0., 0., 0., 1., 0., -0.05, 0.45]);
+            }
+        };
+        add_stride("stand_idle_full", 0.0, 0.0);
+        add_stride("stand_runforward_full", 0.0, 0.6);
+        add_stride("stand_runbackward_full", 0.0, -0.5);
+        add_stride("stand_walkleft_full", 0.4, 0.0);
+        add_stride("stand_walkright_full", -0.4, 0.0);
+        let mut add_upper = |suffix: &str| {
+            clips.push(serde_json::json!({
+                "crc": zero_hash::crc_hex(&format!("quartz_rifle_{suffix}")),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [&rib, &wep]
+            }));
+            for _ in 0..2 {
+                samples.extend([0., 0., 0., 1., 0., 0.2, 0.]);
+            }
+            for _ in 0..2 {
+                samples.extend([0., 0., 0., 1., 0., -0.05, 0.45]);
+            }
+        };
+        add_upper("standalert_walkleft_upper");
+        add_upper("stand_shoot_full");
+
+        let meta = json::parse(
+            &serde_json::json!({"fps": 10, "banks": {"quartz": {"clips": clips}}}).to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"MaxSpeed":6.5,"MaxStrafeSpeed":4.5,"weapons":[{"AnimationBank":"rifle"}]}"#).unwrap();
+        let sets = json::parse(
+            r#"{"set":[
+                {"values":["stand_walkleft_lower"],"children":[{"key":"Loop","values":[1.0]}]},
+                {"values":["stand_walkleft_upper"],"children":[{"key":"AimType","values":["Head"]}]},
+                {"values":["standalert_walkleft_upper"],"children":[{"key":"AimType","values":["Torso"]}]},
+                {"values":["stand_shoot_upper"],"children":[{"key":"AimType","values":["Torso"]},{"key":"BlendInTime","values":[0.0]},{"key":"BlendOutTime","values":[0.0]}]}
+            ]}"#,
+        )
+        .unwrap();
+        let animation = Character::bind(
+            "strafer",
+            &def,
+            &["quartz".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &sets, &bfe_content::Value::Null).unwrap();
+        let class = Class { side: String::new(), name: "strafer".into(), model: String::new(), animation, tables };
+        let rig = &class.animation.rig;
+        let pelvis = rig.joint("bone_pelvis").unwrap();
+        let rib_i = rig.joint("bone_ribcage").unwrap();
+        let wep_i = rig.joint("hp_weapons").unwrap();
+
+        for yaw in [0.0_f64, 1.1, -1.7] {
+            let (sy, cy) = yaw.sin_cos();
+            for (side, want_clip) in [(1.0_f64, "stand_walkleft"), (-1.0_f64, "stand_walkright")] {
+                for (alert, action, pitch) in [(false, Action::None, 0.0), (true, Action::Fire, 0.35)] {
+                    let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+                    let mut pose = arena.slot(0, rig.joints.len());
+                    let mut player = Player::default();
+                    let velocity = [side * 4.5 * cy, 0.0, -side * 4.5 * sy];
+                    for tick in 1..=60 {
+                        player.publish(
+                            &class,
+                            State { tick, yaw, pitch, alert, action, velocity, ..Default::default() },
+                            &mut pose,
+                        );
+                    }
+                    player.place_at(&class, 60., false, &mut pose);
+                    assert_eq!(player.clip_at(&class, 60.).unwrap().name, want_clip);
+                    // Body/pelvis must not turn sideways when a lateral step animation plays.
+                    let pe = &pose.world[pelvis].elements;
+                    let pelvis_err = (pe[8].atan2(pe[10]) - yaw).sin().atan2((pe[8].atan2(pe[10]) - yaw).cos());
+                    assert!(pelvis_err.abs() < 1e-6, "pelvis turned {pelvis_err} rad at yaw={yaw} side={side}");
+                    // Chest and gun must point straight down the aim (yaw and pitch).
+                    let want_fwd = [sy * pitch.cos(), pitch.sin(), cy * pitch.cos()];
+                    for (label, joint) in [("ribcage", rib_i), ("weapon", wep_i)] {
+                        let e = &pose.world[joint].elements;
+                        let err = ((e[8] - want_fwd[0]).powi(2) + (e[9] - want_fwd[1]).powi(2) + (e[10] - want_fwd[2]).powi(2)).sqrt();
+                        assert!(err < 1e-5, "{label} off aim by {err} at yaw={yaw} pitch={pitch} side={side}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagonals_and_fallback_strafes_keep_gun_on_aim_while_shooting_and_pitching() {
+        let class = spine_aim_fixture();
+        let rig = &class.animation.rig;
+        for (yaw, pitch, local_vel) in [
+            (0.0_f64, 0.0_f64, [6.0, 0.0, 0.1]),
+            (0.7, 0.4, [6.0, 0.0, 0.1]),
+            (-1.2, -0.35, [-4.0, 0.0, 4.0]),
+            (1.5, 0.45, [4.0, 0.0, 4.0]),
+        ] {
+            let (sy, cy) = yaw.sin_cos();
+            let velocity = [
+                local_vel[0] * cy + local_vel[2] * sy,
+                0.0,
+                local_vel[2] * cy - local_vel[0] * sy,
+            ];
+            let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+            let mut pose = arena.slot(0, rig.joints.len());
+            let mut player = Player::default();
+            for tick in 1..200 {
+                let state = State { tick, yaw, pitch, action: Action::Fire, velocity, ..Default::default() };
+                player.publish(&class, state, &mut pose);
+            }
+            player.place_at(&class, 199., false, &mut pose);
+            // Chest (4) and weapon (6) must point straight down the aim even while pitching and strafing.
+            let want_fwd = [sy * pitch.cos(), pitch.sin(), cy * pitch.cos()];
+            for joint in [4usize, 6] {
+                let e = &pose.world[joint].elements;
+                let err = ((e[8] - want_fwd[0]).powi(2) + (e[9] - want_fwd[1]).powi(2) + (e[10] - want_fwd[2]).powi(2)).sqrt();
+                assert!(err < 1e-4, "joint {joint} off aim by {err} at yaw={yaw} pitch={pitch}");
+            }
+            if pitch == 0.0 && yaw == 0.0 {
+                // Hips at 72 deg; spine distributes full counter-turn (1/8, 3/8, 4/8 -> 63, 36, 0 deg).
+                let faces = |joint: usize| {
+                    let e = &pose.world[joint].elements;
+                    e[8].atan2(e[10]).to_degrees()
+                };
+                for (joint, want) in [(1, 72.), (2, 63.), (3, 36.), (4, 0.)] {
+                    assert!((faces(joint).abs() - want).abs() < 0.5, "joint {joint}: {} for {want}", faces(joint));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reload_through_player_tracks_scaled_clip_progress_and_rate() {
+        let bone = zero_hash::crc_hex("bone_root");
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"bone_root","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let mut samples = Vec::<f32>::new();
+        let mut clips = Vec::new();
+        // Idle (2 frames) and 1.0 s reload (11 frames at 10 fps) whose root rises linearly from y=1 to y=2.
+        clips.push(j!({"crc": zero_hash::crc_hex("oak_rifle_stand_idle"), "flags": 0, "offset": 0, "frames": 2, "tracks": [&bone]}));
+        samples.extend([0., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.]);
+        clips.push(j!({"crc": zero_hash::crc_hex("oak_rifle_stand_reload"), "flags": 0, "offset": samples.len(), "frames": 11, "tracks": [&bone]}));
+        for f in 0..11 {
+            samples.extend([0f32, 0., 0., 1., 0., 1. + f as f32 * 0.1, 0.]);
+        }
+        let meta = json::parse(&j!({"fps": 10, "banks": {"oak": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({"weapons": [
+                {"AnimationBank": "rifle", "ReloadTime": 2.0},
+                {"AnimationBank": "rifle", "ReloadTime": 0.5}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let animation = Character::bind("reloader", &def, &["oak".into()], &build_actor(&mesh, &[]).unwrap(), &archive, &archive).unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        let class = Class { side: String::new(), name: "reloader".into(), model: String::new(), animation, tables };
+        let root_i = class.animation.rig.joint("bone_root").unwrap();
+        for (weapon, reload_time, want_rate) in [(0, 2.0, 0.5), (1, 0.5, 2.0)] {
+            let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
+            let mut pose = arena.slot(0, class.animation.rig.joints.len());
+            let mut player = Player::default();
+            let mid = reload_time * 0.5;
+            player.publish(
+                &class,
+                State { tick: 1, weapon, action: Action::Reload, elapsed: mid, ..Default::default() },
+                &mut pose,
+            );
+            player.place_at(&class, 1., false, &mut pose);
+            let frame = player.clip_at(&class, 1.).unwrap();
+            assert!((frame.rate - want_rate).abs() < 1e-9, "weapon {weapon}: rate {}", frame.rate);
+            assert!((frame.time - 0.5).abs() < 1e-9, "weapon {weapon}: time {}", frame.time);
+            assert!((pose.world[root_i].elements[13] - 1.5).abs() < 1e-5, "weapon {weapon}: midpoint y");
         }
     }
 
@@ -2583,7 +2834,8 @@ mod jump_tests {
             "tumble spin must overwrite bone_root local rotation, not premultiply: col0=({rx}, {}, {rz})",
             pose.world[root_i].elements[1]
         );
-        // 2. Death while Thrown selects thrown_restbacksoft (root_y = 0.12) with ZERO spin.
+        // 2. Death while airborne Thrown still plays thrown_flyingback with somersault spin;
+        //    once settled into RestDead it selects thrown_restbacksoft (root_y = 0.12) with ZERO spin.
         player.publish(
             &class,
             State {
@@ -2605,13 +2857,47 @@ mod jump_tests {
         );
         player.place_at(&class, 2., false, &mut pose);
         assert!(
+            (pose.world[root_i].elements[13] - 1.5).abs() < 1e-4,
+            "airborne death must keep thrown_flying clip, got root_y={}",
+            pose.world[root_i].elements[13]
+        );
+        assert!(
+            pose.world[root_i].elements[5].abs() < 1e-4,
+            "airborne death must keep somersault spin while Thrown, got up.y={}",
+            pose.world[root_i].elements[5]
+        );
+        assert_eq!(
+            player.clip_at(&class, 2.).map(|f| f.name),
+            Some("thrown_flyingback")
+        );
+        player.publish(
+            &class,
+            State {
+                tick: 3,
+                action: Action::Death,
+                velocity: [0., 0., 0.],
+                tumble: Some(TumblePose {
+                    phase: TumblePhase::RestDead,
+                    front: false,
+                    bounce: false,
+                    fly_dir: 1,
+                    elapsed: 0.1,
+                    angle: std::f64::consts::FRAC_PI_2,
+                    heading: 0.,
+                }),
+                ..Default::default()
+            },
+            &mut pose,
+        );
+        player.place_at(&class, 3., false, &mut pose);
+        assert!(
             (pose.world[root_i].elements[13] - 0.12).abs() < 1e-4,
-            "airborne death must select thrown_rest clip, got root_y={}",
+            "RestDead must select thrown_rest clip, got root_y={}",
             pose.world[root_i].elements[13]
         );
         assert!(
             (pose.world[head_i].elements[13] - 0.62).abs() < 1e-4,
-            "airborne death must apply zero somersault spin, got head_y={}",
+            "RestDead must apply zero somersault spin, got head_y={}",
             pose.world[head_i].elements[13]
         );
         // 3. Without TumblePose (Air::Thrown fallback) or in Recover, no invented fallback spin is applied.
@@ -3198,5 +3484,182 @@ mod jump_tests {
             (pitch_mid - 0.4).abs() < 1e-4,
             "upper snaps between tick 2 and 3 on a <=1/60s blend, got {pitch_mid}"
         );
+    }
+
+    #[test]
+    fn melee_flinch_rocks_whole_body_standing_and_upper_body_when_moving() {
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"bone_root","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},
+                {"name":"bone_l_thigh","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,-0.5,0,1]},
+                {"name":"bone_r_thigh","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,-0.5,0,1]},
+                {"name":"bone_a_spine","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0.2,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let root_h = zero_hash::crc_hex("bone_root");
+        let thigh_h = zero_hash::crc_hex("bone_l_thigh");
+        let spine_h = zero_hash::crc_hex("bone_a_spine");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        let mut add = |name: &str, root_y: f32, pitch: f32, thigh_z: f32| {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 4,
+                "tracks": [&root_h, &thigh_h, &spine_h]
+            }));
+            for _ in 0..4 { samples.extend([0f32, 0., 0., 1., 0., root_y, 0.]); }
+            for f in 0..4 { samples.extend([0f32, 0., 0., 1., 0., -0.5, thigh_z * f as f32]); }
+            // A spine keeps its bind length. The reaction changes its rotation.
+            let (x, w) = (pitch * 0.5).sin_cos();
+            for _ in 0..4 { samples.extend([x, 0., 0., w, 0., 0.2, 0.]); }
+        };
+        add("maple_rifle_stand_idle", 1.0, 0.2, 0.0);
+        add("maple_rifle_stand_runforward", 1.2, 0.3, 0.1);
+        add("maple_rifle_stand_hitfront", 2.5, 0.9, 0.0);
+        let meta = json::parse(&j!({"fps": 10, "banks": {"maple": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"MaxSpeed": 6.0, "weapons": [{"AnimationBank": "rifle"}]}"#).unwrap();
+        let animation = Character::bind(
+            "trooper",
+            &def,
+            &["maple".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        let class = Class { side: String::new(), name: "trooper".into(), model: String::new(), animation, tables };
+        let rig = &class.animation.rig;
+        let root_i = rig.joint("bone_root").unwrap();
+        let spine_i = rig.joint("bone_a_spine").unwrap();
+        let joints = rig.joints.len();
+        let mut arena = Arena::new(1, joints).unwrap();
+        let mut pose = arena.slot(0, joints);
+
+        // Standing melee hit: whole body takes stand_hitfront (root moves to 2.5, spine pitch to 0.9).
+        let mut p_stand = Player::default();
+        p_stand.publish(
+            &class,
+            State { tick: 1, hit_elapsed: Some(0.05), melee_hit: true, impact: Some(Direction::Forward), ..Default::default() },
+            &mut pose,
+        );
+        let h_stand = &pose.history[p_stand.newest * joints..][..joints];
+        assert!((h_stand[root_i].position.y - 2.5).abs() < 1e-6, "standing melee flinch moves root");
+        assert!((h_stand[spine_i].rotation.x - 0.45_f64.sin()).abs() < 1e-6, "standing melee flinch moves spine");
+
+        // Running melee hit: lower body keeps runforward (root = 1.2), upper body takes hit (spine pitch = 0.9).
+        let mut p_run = Player::default();
+        p_run.publish(
+            &class,
+            State {
+                tick: 1,
+                velocity: [0., 0., 5.0],
+                hit_elapsed: Some(0.05),
+                melee_hit: true,
+                impact: Some(Direction::Forward),
+                ..Default::default()
+            },
+            &mut pose,
+        );
+        let h_run = &pose.history[p_run.newest * joints..][..joints];
+        assert!((h_run[root_i].position.y - 1.2).abs() < 1e-6, "running melee flinch preserves stride root");
+        assert!((h_run[spine_i].rotation.x - 0.45_f64.sin()).abs() < 1e-6, "running melee flinch recoils upper body");
+    }
+
+    #[test]
+    fn consecutive_same_direction_contact_clip_restarts_its_blend() {
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let root_h = zero_hash::crc_hex("root");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for (name, ys) in [
+            ("ash_sabre_stand_idle", [0.0f32, 0.0, 0.0, 0.0]),
+            ("ash_sabre_deflect_loop", [1.0, 1.0, 1.0, 1.0]),
+            ("ash_sabre_deflect_left", [2.0, 3.0, 4.0, 5.0]),
+        ] {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 4,
+                "tracks": [&root_h]
+            }));
+            for y in ys { samples.extend([0f32, 0., 0., 1., 0., y, 0.]); }
+        }
+        let meta = json::parse(
+            &j!({"fps": 10, "banks": {"ash": {"clips": clips}, "ash_sabre": {"clips": []}}}).to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({
+                "weapons": [{
+                    "AnimationBank": "sabre",
+                    "comboBindings": [{
+                        "combo": "guard2",
+                        "bank": "ash_sabre",
+                        "mode": "melee",
+                        "stateAnimations": {
+                            "DEFLECT": [
+                                {"key": "Animation", "name": "deflect_loop", "playback": "loop"},
+                                {"key": "DeflectAnimation", "name": "deflect_left"}
+                            ]
+                        },
+                        "clipTiming": {
+                            "deflect_loop": {"bank": "ash", "crc": zero_hash::crc_hex("ash_sabre_deflect_loop"), "frames": 4, "fps": 10},
+                            "deflect_left": {"bank": "ash", "crc": zero_hash::crc_hex("ash_sabre_deflect_left"), "frames": 4, "fps": 10}
+                        }
+                    }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let machines = json::parse(
+            &j!({
+                "guard2": {
+                    "states": [{"values": ["DEFLECT"], "children": []}],
+                    "animations": [
+                        {"values": ["deflect_left"], "children": [{"key": "BlendInTime", "values": [0.05]}]}
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let animation = Character::bind(
+            "duelist",
+            &def,
+            &["ash".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &machines).unwrap();
+        let class = Class { side: String::new(), name: "duelist".into(), model: String::new(), animation, tables };
+        let react = class.animation.named_clip("ash_sabre_deflect_left").unwrap();
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        // First block progresses to 0.25 s.
+        player.publish(&class, State { tick: 1, combo: Some(0), contact_clip: Some(react), anim_time: 0.0, ..Default::default() }, &mut pose);
+        player.publish(&class, State { tick: 16, combo: Some(0), contact_clip: Some(react), anim_time: 0.25, ..Default::default() }, &mut pose);
+        // Second block from the same direction restarts anim_time to 0.0: player detects restart and blends cleanly.
+        player.publish(&class, State { tick: 17, combo: Some(0), contact_clip: Some(react), anim_time: 0.0, ..Default::default() }, &mut pose);
+        let frame = player.clip_at(&class, 17.).expect("restarted deflect clip");
+        assert!((frame.time - 0.0).abs() < 1e-6);
+        assert!((frame.blend - 0.05).abs() < 1e-6);
+        assert!(frame.blend_progress < 1.0, "restarted reaction starts a fresh blend");
     }
 }

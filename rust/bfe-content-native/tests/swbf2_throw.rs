@@ -45,12 +45,14 @@ fn a_prepared_soldiers_grenade_throw_is_overhand() {
     let battle = loader.load_for_family(GameFamily::Swbf2, map.get("map"), &query).unwrap();
     let class = animation2::admit(&battle).unwrap().into_iter().find(|c| c.name == name).unwrap();
     for crouch in [false, true] {
-        // The 2005 game's throw: the free hand back and down, then over the head about half a second in.
-        let (above, at) = hand_peak(&class, Action::FireSecondary, crouch);
-        println!("{name} throw crouch={crouch}: hand {above:+.2} m above the head at {at:.2} s");
+        // Standard 2005 grenade (state 2 -> FireSecondary2 -> shoot_secondary2):
+        // overhand throw, free hand rises over the head about half a second in.
+        let (above, at) = hand_peak(&class, Action::FireSecondary2, crouch);
+        println!("{name} high throw crouch={crouch}: hand {above:+.2} m above the head at {at:.2} s");
         assert!(above > 0. && (0.4..0.65).contains(&at), "{name} crouch={crouch}: {above} at {at}");
-        // A FireAnim 1 weapon's cast keeps the hand below the head.
-        let (above, _) = hand_peak(&class, Action::FireSecondary2, crouch);
-        assert!(above < 0., "{name} crouch={crouch} cast: {above}");
+        // Heavy mines, detpacks, supplies and FireAnim 0 offhand (state 1 -> FireSecondary -> shoot_secondary):
+        // lower underhand throw keeps the hand below the head.
+        let (above, _) = hand_peak(&class, Action::FireSecondary, crouch);
+        assert!(above < 0., "{name} crouch={crouch} low throw: {above}");
     }
 }

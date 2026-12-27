@@ -96,7 +96,7 @@ impl Fixture {
         let class = StrId(1);
         let infantry = Infantry {
             power_kits: vec![None],
-            classes: vec![Class { name: class, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new() }],
+            classes: vec![Class { name: class, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new(), cloak: None }],
             lives: vec![None; 2],
             bot_inputs: bot_input::BotInputs::new(2),
             mailbox: 0,

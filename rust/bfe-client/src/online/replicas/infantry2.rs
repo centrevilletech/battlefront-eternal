@@ -1,5 +1,27 @@
 use super::*;
 
+fn resolve_swbf2_charge(
+    dead: bool,
+    mounted: bool,
+    is_own: bool,
+    own_charge: Option<Option<(usize, f64, f64)>>,
+    wire_weapon: usize,
+    wire_charge_step: f64,
+    holds: &[f64],
+) -> Option<(usize, f64, f64)> {
+    if dead || mounted {
+        return None;
+    }
+    if is_own {
+        if let Some(predicted) = own_charge {
+            return predicted.filter(|&(_, held, most)| held > 0. && most > 0.);
+        }
+    }
+    let most = holds.get(wire_weapon).copied().unwrap_or(0.);
+    (wire_charge_step > 0. && most > 0.)
+        .then(|| (wire_weapon, wire_charge_step / 63. * most, most))
+}
+
 impl Replicas {
     fn present_swbf2_charges(
         &mut self,
@@ -9,50 +31,36 @@ impl Replicas {
         mut characters: Option<&mut crate::characters::Characters>,
     ) {
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let own_charge = self.predicted_primary_charge(prediction);
         for entry in &mut self.swbf2_glows {
-            entry.2 = false;
+            entry.3 = false;
         }
         for row in receiver
             .active()
             .filter(|row| row[r::KIND] as u32 == k::SOLDIER)
         {
             let id = (row[r::ID] as u32, row[r::GENERATION] as u32);
-            let charge = if id == own {
-                prediction
-                    .weapons()
-                    .nth(prediction.selected()[0] as usize)
-                    .filter(|w| w.charging)
-                    .and_then(|w| {
-                        let weapon = self
-                            .presented
-                            .definitions
-                            .get((w.def.0 as usize).checked_sub(1)?)?
-                            .2;
-                        let most = self.guns.holds.get(weapon).copied().unwrap_or(0.);
-                        Some((weapon, w.held, most))
-                    })
-                    .or_else(|| {
-                        let weapon = row[r::WEAPON] as usize;
-                        let most = self.guns.holds.get(weapon).copied().unwrap_or(0.);
-                        (row[r::CHARGE] > 0. && most > 0.)
-                            .then(|| (weapon, row[r::CHARGE] / 63. * most, most))
-                    })
-            } else {
-                let weapon = row[r::WEAPON] as usize;
-                let most = self.guns.holds.get(weapon).copied().unwrap_or(0.);
-                (row[r::CHARGE] > 0. && most > 0.)
-                    .then(|| (weapon, row[r::CHARGE] / 63. * most, most))
-            };
+            let dead = row[r::DEAD] != 0. || matches!(row[r::STATE] as u32, 7 | 8);
+            let mounted = row[r::SEAT_PRESENT] != 0.;
+            let charge = resolve_swbf2_charge(
+                dead,
+                mounted,
+                id == own,
+                own_charge,
+                row[r::WEAPON] as usize,
+                row[r::CHARGE],
+                &self.guns.holds,
+            );
             let Some((weapon, held, most)) = charge else {
                 continue;
             };
             let Some(group) = self.charge_effects.get(weapon).copied().flatten() else {
                 continue;
             };
+            let fallback = self.guns.muzzles.get(weapon).copied().flatten();
             let matrix = if id == own && arms.is_visible() {
-                arms.fire_point_matrix(weapon)
+                arms.fire_point_matrix_with_fallback(weapon, fallback)
             } else if let Some(chars) = characters.as_deref_mut() {
-                let fallback = self.guns.muzzles.get(weapon).copied().flatten();
                 chars.weapon_fire_matrix(id, weapon, fallback)
             } else {
                 None
@@ -66,17 +74,24 @@ impl Replicas {
                 three::Vector3::default(),
             );
             matrix.decompose(&mut position, &mut turn, &mut scale);
-            let tint = (held / if most > 0. { most } else { 1. }).min(1.);
+            let tint = (held / if most > 0. { most } else { 1. }).clamp(0., 1.);
             if let Some(entry) = self.swbf2_glows.iter_mut().find(|e| e.0 == id) {
+                let existing = if entry.1 == group {
+                    Some(entry.2)
+                } else {
+                    self.combat.end_glow(entry.2);
+                    None
+                };
                 if let Some(handle) = self.combat.glow(
-                    Some(entry.1),
+                    existing,
                     group,
                     [position.x, position.y, position.z],
                     [turn.x, turn.y, turn.z, turn.w],
                     tint,
                 ) {
-                    entry.1 = handle;
-                    entry.2 = true;
+                    entry.1 = group;
+                    entry.2 = handle;
+                    entry.3 = true;
                 }
             } else if self.swbf2_glows.len() < self.swbf2_glows.capacity() {
                 if let Some(handle) = self.combat.glow(
@@ -86,16 +101,16 @@ impl Replicas {
                     [turn.x, turn.y, turn.z, turn.w],
                     tint,
                 ) {
-                    self.swbf2_glows.push((id, handle, true));
+                    self.swbf2_glows.push((id, group, handle, true));
                 }
             }
         }
         let mut idx = 0;
         while idx < self.swbf2_glows.len() {
-            if self.swbf2_glows[idx].2 {
+            if self.swbf2_glows[idx].3 {
                 idx += 1;
             } else {
-                let (_, handle, _) = self.swbf2_glows.swap_remove(idx);
+                let (_, _, handle, _) = self.swbf2_glows.swap_remove(idx);
                 self.combat.end_glow(handle);
             }
         }
@@ -206,5 +221,43 @@ impl Replicas {
                 * (1. - 0.5f64.powf(self.dt.max(0.) * 30.));
         }
         super::first_person_look(self.family, self.light.at(receiver.own.position), self.sun_seen)
+    }
+}
+
+#[cfg(test)]
+mod charge_tests {
+    use super::resolve_swbf2_charge;
+
+    #[test]
+    fn predicted_own_charge_leads_wire_and_clears_immediately_on_release_or_cancel() {
+        let holds = [0., 3.0];
+        // Local hold starts immediately even while the server snapshot still reports 0.
+        assert_eq!(
+            resolve_swbf2_charge(false, false, true, Some(Some((1, 0.75, 3.0))), 1, 0., &holds),
+            Some((1, 0.75, 3.0))
+        );
+        // Releasing or cancelling clears immediately instead of falling back to stale wire charge.
+        assert_eq!(
+            resolve_swbf2_charge(false, false, true, Some(None), 1, 42., &holds),
+            None
+        );
+        // Unpredicted own or remote soldier uses replicated wire charge step.
+        assert_eq!(
+            resolve_swbf2_charge(false, false, true, None, 1, 21., &holds),
+            Some((1, 1.0, 3.0))
+        );
+        assert_eq!(
+            resolve_swbf2_charge(false, false, false, Some(Some((1, 2.0, 3.0))), 1, 63., &holds),
+            Some((1, 3.0, 3.0))
+        );
+        // Dead or seated soldiers never keep a charge glow.
+        assert_eq!(
+            resolve_swbf2_charge(true, false, true, Some(Some((1, 2.0, 3.0))), 1, 63., &holds),
+            None
+        );
+        assert_eq!(
+            resolve_swbf2_charge(false, true, false, None, 1, 63., &holds),
+            None
+        );
     }
 }

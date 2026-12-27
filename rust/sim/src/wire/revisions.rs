@@ -114,6 +114,9 @@ pub const BUFFS: Kind = 39;
 /// of, carried only in his own datagram (`BNO1` personal fields, schema `0x0228`,
 /// `wire::missile_warning`) and only while such a missile flies.
 pub const MISSILE_WARNING: Kind = 40;
+/// Active stealth field visibility level and hidden state on soldier lives
+/// (`store_world::cloak`). Optional display state.
+pub const CLOAK: Kind = 41;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +129,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
-        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS | MISSILE_WARNING => Some(Writer::Server),
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS | MISSILE_WARNING | CLOAK => Some(Writer::Server),
         _ => None,
     }
 }
@@ -185,6 +188,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
     Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
     Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
+    Entry { kind: CLOAK, revision: super::store_world::cloak::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -219,6 +223,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
     Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
     Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
+    Entry { kind: CLOAK, revision: super::store_world::cloak::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes, in a battle in Space
@@ -257,6 +262,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
     Support { kind: BUFFS, min: super::store_world::buffs::REVISION, max: super::store_world::buffs::REVISION },
     Support { kind: MISSILE_WARNING, min: super::missile_warning::REVISION, max: super::missile_warning::REVISION },
+    Support { kind: CLOAK, min: super::store_world::cloak::REVISION, max: super::store_world::cloak::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -805,6 +811,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
             (WORLD_ANIM, super::world_anim::CLOCKS_ONLY) if id == 0 => super::world_anim::validate(id, body),
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (BUFFS, super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
+            (CLOAK, super::store_world::cloak::REVISION) => super::store_world::cloak::read(id, payload).map(drop),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;
                 if u32::from(offer.slot) != id { return Err(RECORD); }

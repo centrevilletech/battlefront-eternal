@@ -1866,6 +1866,92 @@ fn prepared_world_with_heroes(files: &dyn bfe_content::files::Files, mission: Fl
 }
 
 #[test]
+fn only_a_duplicate_conquest_death_debit_is_suppressed() {
+    use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
+
+    // Both callbacks run for every victim. Keep the team listener's score
+    // change and any explicit larger penalty, plus the next victim's debit.
+    let ret = abc(27, 0, 1, 0);
+    let call = abc(25, 0, 3, 1);
+    for (entry, penalty, expected) in [
+        ("objectiveconquest", -1., 8.),
+        ("objectiveconquest", -2., 4.),
+        ("other_objective", -1., 6.),
+    ] {
+        let general = chunk(
+            &[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), call, ret],
+            &["AddReinforcements"], &[1., -1.], 2, &[],
+        );
+        let filtered = chunk(
+            &[
+                abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 3), call,
+                abx(5, 0, 1), abx(1, 1, 2), abx(1, 2, 2), call, ret,
+            ],
+            &["AddReinforcements", "AddTeamPoints"], &[1., penalty], 2, &[],
+        );
+        let registration = chunk(
+            &[
+                abx(5, 0, 0), abx(1, 1, 3), abx(1, 2, 4), call,
+                abx(5, 0, 1), abx(34, 1, 0), abc(25, 0, 2, 1),
+                abx(5, 0, 2), abx(34, 1, 1), abx(1, 2, 3), call, ret,
+            ],
+            &["SetReinforcementCount", "OnCharacterDeath", "OnCharacterDeathTeam"],
+            &[1., 10.], 0, &[general, filtered],
+        );
+        let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptInit"], &[], 0, &[registration]);
+        let mut w = synthetic_world();
+        let victims = [spawn_soldier(&mut w, 1., false).0, spawn_soldier(&mut w, 1., false).0];
+        let (_, telemetry, inspector) = admit_test_script(
+            &mut w, probe_chain(entry, &script), Default::default(), "con", None, Vec::new(),
+        );
+        for victim in victims {
+            damage_kill_soldier(&mut w, victim, Attacker::Null);
+        }
+        tick_world(&mut w, 1. / 60.);
+        assert!(inspector.snapshot().diagnostics.errors.is_empty());
+        assert_eq!(telemetry.read().scores[1], 2);
+        assert_eq!(w.sim.store.battle.reinforcements.at(1.), Some(expected), "{entry} {penalty}");
+    }
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn death_star_conquest_spends_one_ticket_per_soldier_on_both_teams() {
+    for (era, entry) in [("gcw", "dea1g_con"), ("cw", "dea1c_con")] {
+        let mission = FlatMission { map: "dea1", era, mode: "con", entry, prepared: true };
+        let (mut world, admitted, telemetry) = prepared_world(mission, 42, 4);
+        let mut clock = WorldClockState {
+            hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default()
+        };
+        let deployed = |w: &Root, team| {
+            w.sim.store.unit.iter().filter(|(_, u)| {
+                u.team == team && u.alive && !u.dead && !u.removed && u.character.is_some()
+            }).map(|(r, _)| r).take(2).collect::<Vec<_>>()
+        };
+        let mut tick = 0;
+        while tick < 400 && (deployed(&world, 1.).len() < 2 || deployed(&world, 2.).len() < 2) {
+            tick += 1;
+            flat_step(&mut world, admitted.units, &mut clock, tick);
+        }
+        let before = telemetry.read().reinforcements;
+        // Two deaths on the same team in the same tick must both count.
+        for team in [1., 2.] {
+            let victims = deployed(&world, team);
+            assert_eq!(victims.len(), 2, "{era} team {team}");
+            for victim in victims {
+                damage_kill_soldier(&mut world, victim, Attacker::Null);
+            }
+        }
+        flat_step(&mut world, admitted.units, &mut clock, tick + 1);
+        let after = telemetry.read().reinforcements;
+        for team in [1, 2] {
+            assert_eq!(after[team], before[team] - 2, "{era} team {team}");
+            assert_eq!(world.sim.store.battle.reinforcements.at(team as f64), Some(f64::from(after[team])));
+        }
+    }
+}
+
+#[test]
 fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
     use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
     use crate::battle::{posts::post_ref, spawning};

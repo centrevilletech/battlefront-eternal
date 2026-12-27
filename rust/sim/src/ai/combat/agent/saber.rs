@@ -233,6 +233,7 @@ mod leap_tests {
     }
 
     struct LeapTestWorld {
+        swbf2: bool,
         acquisitions: usize,
         now: f64,
         uniform_a: f64,
@@ -260,7 +261,7 @@ mod leap_tests {
     }
 
     impl World for LeapTestWorld {
-        fn uses_swbf2(&self) -> bool { true }
+        fn uses_swbf2(&self) -> bool { self.swbf2 }
         fn swbf2_leap_clear(&mut self, _unit: super::super::Obj, _from: &Vector3, _to: &Vector3) -> bool { self.leap_clear }
         fn time(&self) -> f64 { self.now }
         fn difficulty(&self) -> super::super::super::world::DifficultyView { Default::default() }
@@ -378,6 +379,7 @@ mod leap_tests {
             def: None,
         });
         let mut w = LeapTestWorld {
+            swbf2: true,
             acquisitions: 0,
             now: 1.0,
             uniform_a,
@@ -604,5 +606,41 @@ mod leap_tests {
         assert!(agent_blk.saber_engagement(&mut w_blk, &mut combat_blk, 1.0 / 60.0, Phase::Behave));
         assert!(w_blk.jets.is_empty());
         assert!((agent_blk.patterns.melee_leap_at - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn swbf2_evade_and_flank_do_not_emit_2004_jump_dodge_while_2004_keeps_it() {
+        // Hazard to the south while facing east: in 2004 a 0.0 draw dives sideways and stops;
+        // in 2005 it must route away instead of triggering an in-place jump.
+        let (mut w2, mut agent2, _) = leap_world(0.0, true);
+        w2.swbf2 = true;
+        w2.unreachable = true;
+        agent2.hazard = Vector3 { x: 0.0, y: 0.0, z: -5.0 };
+        agent2.evade(&mut w2, 1.0);
+        assert_eq!(w2.ctl.dodge, None, "2005 evade must not emit 2004 dodge");
+        assert_eq!(w2.gotos.len(), 1, "2005 evade must route away from the hazard");
+
+        let (mut w1, mut agent1, _) = leap_world(0.0, true);
+        w1.swbf2 = false;
+        w1.unreachable = true;
+        agent1.hazard = Vector3 { x: 0.0, y: 0.0, z: -5.0 };
+        agent1.evade(&mut w1, 1.0);
+        assert_eq!(w1.ctl.dodge, Some(1.0), "2004 evade keeps its sideways dive");
+        assert!(w1.gotos.is_empty());
+
+        // Flank dodge roll (draw_int(1..=5) == 2 at uniform 0.25): suppressed in 2005, kept in 2004.
+        let (mut wf2, mut af2, _) = leap_world(0.25, true);
+        wf2.swbf2 = true;
+        wf2.unreachable = true;
+        af2.tracker.point = Vector3 { x: 10.0, y: 0.0, z: 0.0 };
+        af2.flank(&mut wf2);
+        assert_eq!(wf2.ctl.dodge, None, "2005 flank must not emit 2004 dodge");
+
+        let (mut wf1, mut af1, _) = leap_world(0.25, true);
+        wf1.swbf2 = false;
+        wf1.unreachable = true;
+        af1.tracker.point = Vector3 { x: 10.0, y: 0.0, z: 0.0 };
+        af1.flank(&mut wf1);
+        assert!(wf1.ctl.dodge.is_some(), "2004 flank keeps its sideways dive");
     }
 }

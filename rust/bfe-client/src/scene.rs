@@ -3576,6 +3576,7 @@ impl Scene {
             if let Some(characters) = &mut self.characters {
                 resources.present_swbf2_arcs(
                     receiver,
+                    replay,
                     characters,
                     None,
                     dt.min(8. / 60.),

@@ -1,7 +1,7 @@
 //! Numeric movement, weapon and combo choices, resolved at character admission.
 use super::{array, field, Character};
 use bfe_content::{zero_hash, Value};
-use bfe_pose::character::stance::{layers, layers_from, legs_inherited, stance_chain, RollSlot};
+use bfe_pose::character::stance::{layers, legs_inherited, stance_chain, RollSlot};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -134,6 +134,8 @@ pub struct State {
     pub impact: Option<Direction>,
     /// A hit can coincide with a weapon action. It has its own clock.
     pub hit_elapsed: Option<f64>,
+    /// True when the active hit came from a melee/lightsaber contact rather than a ranged shot.
+    pub melee_hit: bool,
     pub hard_landing: bool,
     pub seat: Option<(u32, u32, usize)>,
     pub seat_clip: Option<usize>,
@@ -231,21 +233,49 @@ pub fn strides(velocity: [f64; 3], was_striding: bool) -> bool {
     speed_sq >= if was_striding { STRIDE_HELD_SQ } else { STRIDE_FROM_STAND_SQ }
 }
 fn number(v: &Value, k: &str) -> Option<f64> {
-    v.get(k)
-        .and_then(|n| n.as_f64().or_else(|| n.as_str()?.parse().ok()))
+    let direct = v.get(k).or_else(|| {
+        v.as_object()?
+            .entries()
+            .find(|(key, _)| key.eq_ignore_ascii_case(k))
+            .map(|(_, val)| val)
+    });
+    direct
+        .and_then(|n| n.as_f64().or_else(|| n.as_str()?.trim().parse().ok()))
         .filter(|n| n.is_finite())
+        .or_else(|| {
+            array(v, "properties")
+                .iter()
+                .rev()
+                .filter_map(Value::as_array)
+                .find_map(|a| {
+                    (a.first()?.as_str()?.eq_ignore_ascii_case(k)).then(|| {
+                        let val = a.get(1)?;
+                        val.as_f64().or_else(|| val.as_str()?.trim().parse().ok())
+                    })?
+                })
+                .filter(|n| n.is_finite())
+        })
 }
 fn prop<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(Value::as_str).or_else(|| {
-        array(v, "properties")
-            .iter()
-            .filter_map(Value::as_array)
-            .find_map(|a| {
-                (a.first()?.as_str()?.eq_ignore_ascii_case(k))
-                    .then(|| a.get(1)?.as_str())
-                    .flatten()
-            })
-    })
+    v.get(k)
+        .and_then(Value::as_str)
+        .or_else(|| {
+            v.as_object()?
+                .entries()
+                .find(|(key, _)| key.eq_ignore_ascii_case(k))
+                .and_then(|(_, val)| val.as_str())
+        })
+        .or_else(|| {
+            array(v, "properties")
+                .iter()
+                .rev()
+                .filter_map(Value::as_array)
+                .find_map(|a| {
+                    (a.first()?.as_str()?.eq_ignore_ascii_case(k))
+                        .then(|| a.get(1)?.as_str())
+                        .flatten()
+                })
+        })
 }
 fn active_combo_binding(w: &Value) -> Option<&Value> {
     let bindings = array(w, "comboBindings");
@@ -276,7 +306,6 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
         (false, true) => "standalert",
         (true, true) => "crouchalert",
     };
-    let upright = if alert { "standalert" } else { "stand" };
     let dir = d.suffix();
     match m {
         Motion::Idle => vec![format!("{stance}_idle_emote"), format!("{stance}_idle")],
@@ -287,8 +316,18 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
                 format!("{stance}_{g}{dir}"),
                 format!("{stance}_{other}{dir}"),
             ];
+            if alert {
+                let plain = if crouch { "crouch" } else { "stand" };
+                forms.extend([format!("{plain}_{g}{dir}"), format!("{plain}_{other}{dir}")]);
+            }
             if crouch {
-                forms.extend([format!("{upright}_{g}{dir}"), format!("{upright}_{other}{dir}")]);
+                if alert {
+                    forms.extend([
+                        format!("standalert_{g}{dir}"),
+                        format!("standalert_{other}{dir}"),
+                    ]);
+                }
+                forms.extend([format!("stand_{g}{dir}"), format!("stand_{other}{dir}")]);
             }
             forms
         }
@@ -315,25 +354,25 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
         ],
         Motion::Fire if crouch => vec!["crouch_shoot".into(), "stand_shoot".into()],
         Motion::Fire => vec![format!("{stance}_shoot")],
-        // On the shared rig a thrown or dropped offhand weapon (a grenade, a mine, a dispenser) plays the bank's
-        // shoot_secondary2, the overhand throw: the free hand goes back and down, then over the head and forward,
-        // letting go about half a second in. A weapon with FireAnim 1 (a buff, a wrist rocket) plays
-        // shoot_secondary, the free arm brought forward at chest height. A character's own
-        // offhand override takes its numbered slot instead (see bind_offhand_slots).
+        // Offhand state 1 plays shoot_secondary (lower underhand throw for mines,
+        // detpacks, supplies, dispensers and remotes, or a FireAnim 0 cast/launcher).
+        // Offhand state 2 plays shoot_secondary2 (high overhand grenade throw, or a
+        // FireAnim 1 cast/launcher). Missing slots mirror the present one in bind_offhand_slots.
         Motion::FireSecondary => {
-            let mut forms = vec![format!("{stance}_shoot_secondary2")];
-            if crouch {
-                forms.push("stand_shoot_secondary2".into());
-            }
-            forms
-        }
-        Motion::FireSecondary2 => {
             let mut forms = vec![format!("{stance}_shoot_secondary")];
             if crouch {
                 forms.push("stand_shoot_secondary".into());
             }
             forms
         }
+        Motion::FireSecondary2 => {
+            let mut forms = vec![format!("{stance}_shoot_secondary2")];
+            if crouch {
+                forms.push("stand_shoot_secondary2".into());
+            }
+            forms
+        }
+        Motion::Reload if crouch => vec!["crouch_reload".into(), "stand_reload".into()],
         Motion::Reload => vec![format!("{stance}_reload")],
         Motion::Hit => {
             let side = match d {
@@ -443,48 +482,16 @@ impl Row {
     }
 }
 
-/// A character bank can override just one offhand action. The wrist
-/// launcher is shoot_secondary on one rig (FireAnim 0), shoot_secondary2
-/// on another (FireAnim 1). Keep that authored slot ahead of the shared
-/// throw/cast pair. Numbered partitions of a single bank are one family.
-fn bind_offhand_slots(c: &Character, chain: &[String], motions: &mut [Row], mut record_name: impl FnMut(Option<usize>, &str)) {
-    use bfe_content::clips::bank_stem;
-    let bank = |row: Row| {
-        let id = row.upper.or(row.base)?;
-        let index = c.clips[id].bank;
-        Some((index, bank_stem(&c.banks[index])))
-    };
-    for (block, rows) in motions.as_chunks_mut::<{ MOTIONS.len() * DIRECTIONS.len() }>().0.iter_mut().enumerate() {
+/// If a rig defines only one of shoot_secondary / shoot_secondary2, mirror it
+/// into the missing offhand slot so neither offhand action is left blank.
+fn bind_offhand_slots(motions: &mut [Row]) {
+    for rows in motions.as_chunks_mut::<{ MOTIONS.len() * DIRECTIONS.len() }>().0.iter_mut() {
         let first = Motion::FireSecondary as usize * DIRECTIONS.len();
         let second = Motion::FireSecondary2 as usize * DIRECTIONS.len();
-        let (overhand, cast) = (rows[first], rows[second]);
-        match (bank(overhand), bank(cast)) {
-            (Some((i, a)), Some((j, b))) if a != b => {
-                // A custom secondary2 launcher must not take away a shared
-                // secondary2 throw from the same soldier's grenades.
-                let (custom, other, motion, shared, mut fallback) = if i < j {
-                    (second, first, Motion::FireSecondary, b, overhand)
-                } else {
-                    (first, second, Motion::FireSecondary2, a, cast)
-                };
-                let other_slot = rows[custom];
-                rows[custom..custom + DIRECTIONS.len()].fill(fallback);
-                rows[other..other + DIRECTIONS.len()].fill(other_slot);
-                let start = c.banks.iter().position(|name| bank_stem(name) == shared).unwrap_or(i.max(j));
-                let crouch = block % 2 == 1;
-                for form in names(motion, Direction::Forward, crouch, false) {
-                    let layers = layers_from(c, chain, &form, false, false, start);
-                    if layers == [None; 3] { continue; }
-                    [fallback.base, fallback.lower, fallback.upper] = layers;
-                    fallback.inherited_gait = legs_inherited(c, layers);
-                    fallback.stood = crouch && form.starts_with("stand_");
-                    for id in layers { record_name(id, &form); }
-                    rows[other..other + DIRECTIONS.len()].fill(fallback);
-                    break;
-                }
-            }
-            (None, Some(_)) => rows[first..first + DIRECTIONS.len()].fill(cast),
-            (Some(_), None) => rows[second..second + DIRECTIONS.len()].fill(overhand),
+        let (primary, secondary) = (rows[first], rows[second]);
+        match (primary.exists(), secondary.exists()) {
+            (false, true) => rows[first..first + DIRECTIONS.len()].fill(secondary),
+            (true, false) => rows[second..second + DIRECTIONS.len()].fill(primary),
             _ => {}
         }
     }
@@ -524,6 +531,7 @@ struct Weapon {
     offhand: [Row; 4],
     throw_anim: Row,
     transitions: HashMap<(usize, usize), f64>,
+    reaction_tuning: HashMap<usize, (f64, f64)>,
     saber: bool,
     /// A lightsaber or another melee weapon.
     melee: bool,
@@ -576,9 +584,18 @@ pub struct Sample {
 /// A hit starts at half weight and fades out over an eighth of a second.
 const HIT_OVERLAY_WEIGHT: f64 = 0.5;
 pub const HIT_OVERLAY_SECONDS: f64 = 0.125;
+/// Weight of a melee hit flinch when layered over an active combo swing.
+const MELEE_HIT_COMBO_WEIGHT: f64 = 0.75;
 /// The longest of a row's clips, in seconds.
 fn row_seconds(c: &Character, row: Row) -> f64 {
     [row.base, row.lower, row.upper].into_iter().flatten().map(|i| c.clips[i].duration()).fold(0., f64::max)
+}
+/// The duration of the weapon's own reload clip (its upper/base clip when present, else lower).
+fn reload_clip_seconds(c: &Character, row: Row) -> f64 {
+    row.upper
+        .or(row.base)
+        .or(row.lower)
+        .map_or(0., |i| c.clips[i].duration())
 }
 fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
@@ -679,6 +696,7 @@ impl Tables {
             .or_else(|| prop(def, "FleeLikeAHero")?.parse().ok())
             .is_some_and(|v| v != 0.);
         let mut weapons = Vec::new();
+        let mut tumble_chain: Option<Vec<String>> = None;
         let mut clip_names = vec![String::new(); c.clips.len()];
         let mut record_name = |id: Option<usize>, label: &str| {
             if let Some(i) = id {
@@ -700,6 +718,9 @@ impl Tables {
             let stance = weapon_stance(equipped).unwrap_or("rifle");
             let parent = binding.map(|b| field(b, "mode"));
             let chain = stance_chain(stance, parent);
+            if tumble_chain.is_none() {
+                tumble_chain = Some(chain.clone());
+            }
             let saber =
                 !array(w, "saberHilts").is_empty() || stance.to_ascii_lowercase().contains("sabr");
             let melee = saber || chain.iter().any(|s| s == "melee");
@@ -784,9 +805,11 @@ impl Tables {
                             motions.push(row);
                             continue;
                         }
+                        let reaction = matches!(m, Motion::NeutralHit | Motion::Hit);
+                        let gait = matches!(m, Motion::Walk | Motion::Run | Motion::Sprint);
+                        let mut upper_form: Option<&str> = None;
+                        let mut matched_form: Option<&str> = None;
                         for form in &forms {
-                            let reaction = matches!(m, Motion::NeutralHit | Motion::Hit);
-                            let gait = matches!(m, Motion::Walk | Motion::Run | Motion::Sprint);
                             let layers = *cache
                                 .entry((form.clone(), reaction, gait))
                                 .or_insert_with(|| layers(c, &chain, form, reaction, gait));
@@ -796,6 +819,9 @@ impl Tables {
                                 row.base = layers[0];
                                 row.lower = layers[1];
                                 row.upper = layers[2];
+                                if gait && row.upper.is_some() && !row.exists_stride() {
+                                    upper_form = Some(form.as_str());
+                                }
                             }
                             if gait && !row.exists_stride() {
                                 continue;
@@ -817,33 +843,75 @@ impl Tables {
                                 legs_inherited(c, layers)
                             };
                             if row.exists() {
-                                for id in [row.base, row.lower, row.upper] {
-                                    record_name(id, form);
-                                }
-                                // A crouched shot or throw borrowing a standing clip
-                                // owns only the upper body. The legs stay crouched.
-                                row.stood = posture
-                                    && form.starts_with("stand_")
-                                    && matches!(m, Motion::Fire | Motion::FireSecondary | Motion::FireSecondary2);
-                                if let Some(block) = config.get(form.as_str()) {
+                                matched_form = Some(form.as_str());
+                                break;
+                            }
+                        }
+                        if let Some(form) = matched_form {
+                            let upper_label = upper_form.unwrap_or(form);
+                            record_name(row.base, form);
+                            record_name(row.lower, form);
+                            record_name(row.upper, upper_label);
+                            // A crouched shot, throw, reload or hit borrowing a standing clip
+                            // owns only the upper body. The legs stay crouched.
+                            row.stood = posture
+                                && form.starts_with("stand_")
+                                && matches!(
+                                    m,
+                                    Motion::Fire
+                                        | Motion::FireSecondary
+                                        | Motion::FireSecondary2
+                                        | Motion::Reload
+                                        | Motion::Hit
+                                        | Motion::NeutralHit
+                                );
+                            if upper_form.is_some_and(|u| u != form) {
+                                if let Some(block) = config
+                                    .get(format!("{form}_lower").as_str())
+                                    .or_else(|| config.get(form))
+                                {
                                     tuning(&mut row, block);
+                                }
+                                if let Some(block) = config
+                                    .get(format!("{upper_label}_upper").as_str())
+                                    .or_else(|| config.get(upper_label))
+                                {
+                                    row.aim_type = aim_type(block);
+                                    row.aims = row.aim_type == AimType::Torso;
+                                }
+                            } else if let Some(block) = config.get(form) {
+                                tuning(&mut row, block);
+                            } else {
+                                let lower_block = config.get(format!("{form}_lower").as_str());
+                                let upper_block = config.get(format!("{form}_upper").as_str());
+                                if matches!(
+                                    m,
+                                    Motion::Fire
+                                        | Motion::Reload
+                                        | Motion::FireSecondary
+                                        | Motion::FireSecondary2
+                                ) {
+                                    if let Some(block) = upper_block.or(lower_block) {
+                                        tuning(&mut row, block);
+                                    }
                                 } else {
-                                    let lower_block = config.get(format!("{form}_lower").as_str());
-                                    let upper_block = config.get(format!("{form}_upper").as_str());
-                                    if matches!(m, Motion::Fire | Motion::Reload | Motion::FireSecondary | Motion::FireSecondary2) {
-                                        if let Some(block) = upper_block.or(lower_block) {
-                                            tuning(&mut row, block);
-                                        }
-                                    } else {
-                                        if let Some(block) = lower_block {
-                                            tuning(&mut row, block);
-                                        }
-                                        if let Some(block) = upper_block {
-                                            row.aim_type = aim_type(block);
-                                        }
+                                    if let Some(block) = lower_block {
+                                        tuning(&mut row, block);
+                                    }
+                                    if let Some(block) = upper_block {
+                                        row.aim_type = aim_type(block);
+                                        row.aims = row.aim_type == AimType::Torso;
                                     }
                                 }
-                                break;
+                            }
+                        } else if let Some(upper_label) = upper_form {
+                            record_name(row.upper, upper_label);
+                            if let Some(block) = config
+                                .get(format!("{upper_label}_upper").as_str())
+                                .or_else(|| config.get(upper_label))
+                            {
+                                row.aim_type = aim_type(block);
+                                row.aims = row.aim_type == AimType::Torso;
                             }
                         }
                         if alert && !row.exists() {
@@ -853,11 +921,12 @@ impl Tables {
                     }
                 }
             }
-            bind_offhand_slots(c, &chain, &mut motions, &mut record_name);
+            bind_offhand_slots(&mut motions);
             let mut combo = Vec::new();
             let mut offhand = [Row::default(); 4];
             let mut throw_anim = Row::default();
             let mut transitions = HashMap::new();
+            let mut reaction_tuning = HashMap::new();
             if let Some(binding) = binding {
                 let machine = machines
                     .get(field(binding, "combo"))
@@ -900,6 +969,19 @@ impl Tables {
                             .map_err(|e| format!("combo state {label}: {e}"))?;
                         record_name(Some(id), name);
                         if field(a, "key") == "DeflectAnimation" {
+                            if let Some(block) = array(machine, "animations").iter().find(|r| {
+                                array(r, "values").first().and_then(Value::as_str) == Some(name)
+                            }) {
+                                let mut tuned = Row::default();
+                                tuning(&mut tuned, block);
+                                reaction_tuning.insert(id, (tuned.blend_in, tuned.blend_out));
+                                blend_targets(
+                                    block,
+                                    id,
+                                    |target| c.weapon_clip(binding, target).ok(),
+                                    &mut transitions,
+                                );
+                            }
                             let dir = if name.contains("left") {
                                 1
                             } else if name.contains("right") {
@@ -994,9 +1076,13 @@ impl Tables {
             let offhand_weapon = number(w, "OffhandWeapon")
                 .or_else(|| prop(w, "OffhandWeapon")?.parse().ok())
                 .is_some_and(|v| v != 0.);
-            let fire_anim = number(w, "FireAnim")
-                .or_else(|| prop(w, "FireAnim")?.parse().ok())
-                .map_or(0, |v| v.clamp(0., 3.) as u8);
+            let fire_anim = if field(w, "base").eq_ignore_ascii_case("grenade") {
+                1
+            } else {
+                number(w, "FireAnim")
+                    .or_else(|| prop(w, "FireAnim")?.parse().ok())
+                    .map_or(0, |v| v.clamp(0., 3.) as u8)
+            };
             let instant_anim = number(w, "InstantPlayFireAnim")
                 .or_else(|| prop(w, "InstantPlayFireAnim")?.parse().ok())
                 .is_some_and(|v| v != 0.);
@@ -1006,6 +1092,7 @@ impl Tables {
                 offhand,
                 throw_anim,
                 transitions,
+                reaction_tuning,
                 saber,
                 melee,
                 has_alert,
@@ -1016,9 +1103,9 @@ impl Tables {
                 instant_anim,
             });
         }
-        let rifle_chain = ["rifle".to_owned()];
-        let resolve_tumble = |form: &str, default_repeats: bool| {
-            let [base, lower, upper] = layers(c, &rifle_chain, form, false, false);
+        let tumble_chain = tumble_chain.unwrap_or_else(|| vec!["rifle".to_owned()]);
+        let mut resolve_tumble = |form: &str, default_repeats: bool| {
+            let [base, lower, upper] = layers(c, &tumble_chain, form, false, false);
             let mut row = Row {
                 base,
                 lower,
@@ -1027,6 +1114,9 @@ impl Tables {
                 ..Row::default()
             };
             if row.exists() {
+                for id in [row.base, row.lower, row.upper] {
+                    record_name(id, form);
+                }
                 if let Some(block) = config.get(form) {
                     tuning(&mut row, block);
                 }
@@ -1126,9 +1216,43 @@ impl Tables {
             action,
             ..Default::default()
         };
-        let clip = self.sample(c, &probe, 0.).action.map_or(0., |row| row_seconds(c, row));
+        let row = self.sample(c, &probe, 0.).action;
+        let clip = row.map_or(0., |row| {
+            if action == Action::Reload {
+                reload_clip_seconds(c, row)
+            } else {
+                row_seconds(c, row)
+            }
+        });
         let reload = self.weapons.get(weapon).unwrap_or(&self.weapons[0]).reload_time;
         if action == Action::Reload && clip > 0. && reload > 0. { reload } else { clip }
+    }
+    /// Authored duration of the directional (or neutral fallback) hit clip for `weapon`.
+    pub fn hit_duration(
+        &self,
+        c: &Character,
+        weapon: usize,
+        crouch: bool,
+        impact: Option<Direction>,
+    ) -> f64 {
+        let w = self.weapons.get(weapon).unwrap_or(&self.weapons[0]);
+        let directed = |m: Motion, direction: Direction| {
+            w.motions[(usize::from(crouch) * MOTIONS.len() + m as usize) * 4 + direction as usize]
+        };
+        let row = impact.map_or_else(
+            || directed(Motion::NeutralHit, Direction::Forward),
+            |d| {
+                let r = directed(Motion::Hit, d);
+                if r.exists() { r } else { directed(Motion::NeutralHit, Direction::Forward) }
+            },
+        );
+        row_seconds(c, row).max(HIT_OVERLAY_SECONDS)
+    }
+    /// Apply the same clock to the drawn pose and the clip shown by the animation inspector.
+    pub(super) fn reload_rate(&self, c: &Character, weapon: usize, row: Row) -> f64 {
+        let reload = self.weapons.get(weapon).unwrap_or(&self.weapons[0]).reload_time;
+        let clip = reload_clip_seconds(c, row);
+        if reload > 0. && clip > 0. { clip / reload } else { 1. }
     }
     pub(super) fn blend_time(&self, weapon: usize, old: Row, new: Row) -> f64 {
         let transitions = &self
@@ -1250,6 +1374,7 @@ impl Tables {
         }
         if let Some(t) = s.tumble {
             let side = usize::from(!t.front);
+            let dead = s.action == Action::Death;
             let pick_thrown = |elapsed: f64, fly_dir: u8| {
                 let dir = usize::from(fly_dir.min(3));
                 if elapsed <= 0.30 && self.tumble.flying[dir].exists() {
@@ -1262,104 +1387,89 @@ impl Tables {
                     get(Motion::Fall)
                 }
             };
-            if s.action == Action::Death {
-                let row = if self.tumble.rest[side].exists() {
-                    Some(self.tumble.rest[side])
-                } else if self.tumble.land[side].exists() {
-                    Some(self.tumble.land[side])
-                } else {
-                    None
-                };
-                if let Some(motion) = row {
-                    return Sample {
-                        motion,
-                        motion_time: t.elapsed,
-                        action: None,
-                        action_time: 0.,
-                        rate: 0.,
-                        travel_yaw: 0.,
-                        backward: false,
-                        gait_clock: false,
-                        combo_action: false,
-                        tumble_turn: Some(t.heading),
-                        overlay: None,
-                    };
-                }
+            let rest_row = if self.tumble.rest[side].exists() {
+                self.tumble.rest[side]
             } else {
-                let chosen = match t.phase {
-                    TumblePhase::Thrown => {
-                        let motion = pick_thrown(t.elapsed, t.fly_dir);
-                        motion.exists().then_some((motion, t.elapsed, 1., false, 0.))
-                    }
-                    TumblePhase::Tumble => {
-                        let motion = if self.tumble.tumble[side].exists() {
-                            self.tumble.tumble[side]
-                        } else if self.tumble.flail.exists() {
-                            self.tumble.flail
-                        } else {
-                            get(Motion::Fall)
-                        };
-                        let rate = motion
-                            .base
-                            .or(motion.lower)
-                            .map(|i| c.clips[i].speed * c.clips[i].stride_scale)
-                            .filter(|stride| stride.is_finite() && *stride > 1e-4)
-                            .map_or(1., |stride| speed / stride);
-                        motion.exists().then_some((motion, gait_phase, rate, true, t.heading))
-                    }
-                    TumblePhase::Landed => {
-                        let motion = if t.bounce && self.tumble.bounce[side].exists() {
-                            self.tumble.bounce[side]
-                        } else if self.tumble.land[side].exists() {
-                            self.tumble.land[side]
-                        } else {
-                            get(Motion::Idle)
-                        };
-                        motion.exists().then_some((motion, t.elapsed, 0., false, t.heading))
-                    }
-                    TumblePhase::GetUp => {
-                        let motion = if self.tumble.getup[side].exists() {
-                            self.tumble.getup[side]
-                        } else {
-                            get(Motion::Idle)
-                        };
-                        motion.exists().then_some((motion, t.elapsed, 0., false, t.heading))
-                    }
-                    TumblePhase::Recover => {
-                        let motion = if get(Motion::Fall).exists() {
-                            get(Motion::Fall)
-                        } else {
-                            self.tumble.flail
-                        };
-                        motion.exists().then_some((motion, t.elapsed, 1., false, 0.))
-                    }
-                    TumblePhase::RestDead => {
-                        let motion = if self.tumble.rest[side].exists() {
-                            self.tumble.rest[side]
-                        } else {
-                            self.tumble.land[side]
-                        };
-                        motion.exists().then_some((motion, t.elapsed, 0., false, t.heading))
-                    }
-                    TumblePhase::None => None,
-                };
-                if let Some((motion, motion_time, rate, gait_clock, heading)) = chosen {
-                    return Sample {
-                        motion,
-                        motion_time,
-                        action: None,
-                        action_time: 0.,
-                        rate,
-                        travel_yaw: 0.,
-                        backward: false,
-                        gait_clock,
-                        combo_action: false,
-                        tumble_turn: Some(heading),
-                        overlay: None,
-                    };
+                self.tumble.land[side]
+            };
+            let chosen = match t.phase {
+                TumblePhase::Thrown => {
+                    let motion = pick_thrown(t.elapsed, t.fly_dir);
+                    motion.exists().then_some((motion, t.elapsed, 1., false, 0.))
                 }
+                TumblePhase::Tumble => {
+                    let motion = if self.tumble.tumble[side].exists() {
+                        self.tumble.tumble[side]
+                    } else if self.tumble.flail.exists() {
+                        self.tumble.flail
+                    } else {
+                        get(Motion::Fall)
+                    };
+                    let rate = motion
+                        .base
+                        .or(motion.lower)
+                        .map(|i| c.clips[i].speed * c.clips[i].stride_scale)
+                        .filter(|stride| stride.is_finite() && *stride > 1e-4)
+                        .map_or(1., |stride| speed / stride);
+                    motion.exists().then_some((motion, gait_phase, rate, true, t.heading))
+                }
+                TumblePhase::Landed => {
+                    let motion = if t.bounce && self.tumble.bounce[side].exists() {
+                        self.tumble.bounce[side]
+                    } else if self.tumble.land[side].exists() {
+                        self.tumble.land[side]
+                    } else if dead {
+                        rest_row
+                    } else {
+                        get(Motion::Idle)
+                    };
+                    motion.exists().then_some((motion, t.elapsed, 0., false, t.heading))
+                }
+                TumblePhase::GetUp => {
+                    let motion = if dead {
+                        rest_row
+                    } else if self.tumble.getup[side].exists() {
+                        self.tumble.getup[side]
+                    } else {
+                        get(Motion::Idle)
+                    };
+                    motion.exists().then_some((motion, t.elapsed, 0., false, t.heading))
+                }
+                TumblePhase::Recover => {
+                    let motion = if dead {
+                        if self.tumble.flail.exists() {
+                            self.tumble.flail
+                        } else {
+                            get(Motion::Fall)
+                        }
+                    } else if get(Motion::Fall).exists() {
+                        get(Motion::Fall)
+                    } else {
+                        self.tumble.flail
+                    };
+                    motion.exists().then_some((motion, t.elapsed, 1., false, 0.))
+                }
+                TumblePhase::RestDead => {
+                    rest_row.exists().then_some((rest_row, t.elapsed, 0., false, t.heading))
+                }
+                TumblePhase::None => None,
+            };
+            if let Some((motion, motion_time, rate, gait_clock, heading)) = chosen {
+                return Sample {
+                    motion,
+                    motion_time,
+                    action: None,
+                    action_time: 0.,
+                    rate,
+                    travel_yaw: 0.,
+                    backward: false,
+                    gait_clock,
+                    combo_action: false,
+                    tumble_turn: Some(heading),
+                    overlay: None,
+                };
             }
-        } else if s.air == Air::Thrown && s.action != Action::Death {
+        } else if s.air == Air::Thrown {
             let elapsed = s.phase_time.unwrap_or(s.elapsed);
             let fly_dir = match Direction::from_velocity(s.velocity, s.yaw) {
                 Direction::Forward => 0,
@@ -1483,10 +1593,15 @@ impl Tables {
             reverse = backward;
         }
         if lateral && axis != dir && motion.exists_stride() {
-            if let Some(upper) = get(m).upper {
+            let side = get(m);
+            if let Some(upper) = side.upper {
                 motion.lower = motion.lower.or(motion.base.take());
                 motion.upper = Some(upper);
                 motion.inherited_gait = true;
+                if side.aims {
+                    motion.aim_type = side.aim_type;
+                    motion.aims = true;
+                }
             }
         }
         if !motion.exists() {
@@ -1516,6 +1631,14 @@ impl Tables {
                     row.base = Some(id);
                     row.upper = None;
                     row.lower = None;
+                    row.repeats = false;
+                    row.full_body = false;
+                    if let Some(&(blend_in, blend_out)) = w.reaction_tuning.get(&id) {
+                        row.blend_in = blend_in;
+                        row.blend_out = blend_out;
+                    } else {
+                        row.blend_in = row.blend_in.min(0.05);
+                    }
                 } else if let Some(id) = s
                     .reaction
                     .checked_sub(1)
@@ -1524,7 +1647,12 @@ impl Tables {
                     .flatten()
                 {
                     row.base = Some(id);
+                    row.repeats = false;
                     row.full_body = false;
+                    if let Some(&(blend_in, blend_out)) = w.reaction_tuning.get(&id) {
+                        row.blend_in = blend_in;
+                        row.blend_out = blend_out;
+                    }
                 }
                 row
             })
@@ -1567,12 +1695,42 @@ impl Tables {
         combo_action &= action.is_some();
         // An explicit hit sample uses its action clock. Live hits run independently
         // of the weapon, so a shot or reload can continue through the reaction.
+        // Melee hits play their full authored hit clip at full weight (blending out
+        // smoothly at the tail), while ranged hits stay a brief half-weight flinch.
         let overlay = s.hit_elapsed
             .or((s.action == Action::Hit).then_some(s.elapsed))
-            .filter(|&time| s.action != Action::Death && (0.0..HIT_OVERLAY_SECONDS).contains(&time))
+            .filter(|&time| s.action != Action::Death && time >= 0.0)
             .and_then(|time| {
-                let row = s.impact.map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d));
-                row.exists().then_some((row, time, HIT_OVERLAY_WEIGHT * (1. - time / HIT_OVERLAY_SECONDS)))
+                if s.melee_hit {
+                    let row = s.impact.map_or_else(
+                        || get(Motion::NeutralHit),
+                        |d| {
+                            let r = directed(Motion::Hit, d);
+                            if r.exists() { r } else { get(Motion::NeutralHit) }
+                        },
+                    );
+                    if !row.exists() {
+                        return None;
+                    }
+                    let duration = row_seconds(c, row).max(HIT_OVERLAY_SECONDS);
+                    if time >= duration {
+                        return None;
+                    }
+                    let peak = if combo_action { MELEE_HIT_COMBO_WEIGHT } else { 1.0 };
+                    let fade = row.blend_out.max(0.1).min(duration * 0.4);
+                    let remaining = duration - time;
+                    let weight = if fade > 0. && remaining < fade {
+                        peak * (remaining / fade)
+                    } else {
+                        peak
+                    };
+                    Some((row, time, weight))
+                } else if time < HIT_OVERLAY_SECONDS {
+                    let row = s.impact.map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d));
+                    row.exists().then_some((row, time, HIT_OVERLAY_WEIGHT * (1. - time / HIT_OVERLAY_SECONDS)))
+                } else {
+                    None
+                }
             });
         let stride = motion.lower.or(motion.base).map(|i| &c.clips[i]);
         let rate = stride
@@ -1608,8 +1766,7 @@ impl Tables {
                 s.anim_time
             } else if s.action == Action::Reload && w.reload_time > 0. {
                 // The clip is played faster or slower to last as long as the weapon's own reload.
-                let clip = action.map_or(0., |row| row_seconds(c, row));
-                s.elapsed * clip / w.reload_time
+                s.elapsed * action.map_or(1., |row| self.reload_rate(c, s.weapon, row))
             } else {
                 s.elapsed
             },
@@ -1661,6 +1818,7 @@ pub(super) mod blend_tests {
                 offhand: [Row::default(); 4],
                 throw_anim: Row::default(),
                 transitions,
+                reaction_tuning: HashMap::new(),
                 saber: false,
                 melee: false,
                 has_alert: true,
@@ -1886,20 +2044,23 @@ pub(super) mod blend_tests {
         let fallback_sample = no_offhand_tables.sample(&character, &swinging, 0.);
         assert!(fallback_sample.combo_action);
         assert_eq!(fallback_sample.action.unwrap().base, character.named_clip("cedar_sabre_swing_full"));
-        // A gun hero's throw (an offhand weapon without FireAnim) is the bank's overhand shoot_secondary2, along
-        // pistol -> tool with crouch fallback and upper tuning.
-        let gun_off = State { weapon: 1, crouch: true, action: Action::FireSecondary, elapsed: 0.1, ..Default::default() };
-        let gun_sample = tables.sample(&character, &gun_off, 0.);
-        let gun_row = gun_sample.action.expect("gun throw row");
-        assert_eq!(gun_row.base, character.named_clip("cedar_tool_stand_shoot_secondary2"));
-        assert!(gun_row.aims && gun_row.blend_in == 0.15 && gun_row.blend_out == 0.15);
+        // Offhand state 1 (mines, detpacks, supplies, FireAnim 0) plays shoot_secondary along
+        // pistol -> tool with crouch fallback.
+        let gun_low = State { weapon: 1, crouch: true, action: Action::FireSecondary, elapsed: 0.1, ..Default::default() };
+        let low_row = tables.sample(&character, &gun_low, 0.).action.expect("gun low throw row");
+        assert_eq!(low_row.base, character.named_clip("cedar_tool_stand_shoot_secondary"));
         // Borrowed from the standing stance while crouched: upper body only.
-        assert!(gun_row.stood);
-        let standing = tables.sample(&character, &State { crouch: false, ..gun_off }, 0.);
-        assert!(!standing.action.expect("standing throw row").stood);
-        // A FireAnim 1 weapon (a buff, a wrist rocket) brings the arm forward: shoot_secondary.
-        let cast = tables.sample(&character, &State { action: Action::FireSecondary2, ..gun_off }, 0.);
-        assert_eq!(cast.action.expect("gun cast row").base, character.named_clip("cedar_tool_stand_shoot_secondary"));
+        assert!(low_row.stood);
+        let standing_low = tables.sample(&character, &State { crouch: false, ..gun_low }, 0.);
+        assert!(!standing_low.action.expect("standing low throw row").stood);
+        // Offhand state 2 (standard grenades, FireAnim 1) plays shoot_secondary2 with upper tuning.
+        let gun_high = State { action: Action::FireSecondary2, ..gun_low };
+        let high_row = tables.sample(&character, &gun_high, 0.).action.expect("gun high throw row");
+        assert_eq!(high_row.base, character.named_clip("cedar_tool_stand_shoot_secondary2"));
+        assert!(high_row.aims && high_row.blend_in == 0.15 && high_row.blend_out == 0.15);
+        assert!(high_row.stood);
+        let standing_high = tables.sample(&character, &State { crouch: false, ..gun_high }, 0.);
+        assert!(!standing_high.action.expect("standing high throw row").stood);
         assert!(tables.offhand_weapon(2) && tables.fire_anim(2) == 1 && tables.instant_anim(2));
         assert!(!tables.offhand_weapon(1));
         // Throw action resolves the combo machine's throwAnimations clip.
@@ -1928,6 +2089,7 @@ pub(super) mod blend_tests {
                 offhand: Default::default(),
                 throw_anim: Row::default(),
                 transitions: HashMap::new(),
+                reaction_tuning: HashMap::new(),
                 saber: false,
                 melee: false,
                 has_alert: true,
@@ -2043,12 +2205,59 @@ pub(super) mod blend_tests {
             ..Default::default()
         };
         assert_eq!(tables.sample(&character, &s_flail, 0.).motion.base, flail);
-        // Death while Thrown selects thrown_rest{front,back}soft (not flying/flail).
+        // Death while airborne Thrown still plays thrown_flying / thrown_flail,
+        // ground Tumble keeps rolling, and RestDead settles into thrown_rest{front,back}soft.
+        let s_dead_air = State {
+            action: Action::Death,
+            tumble: Some(TumblePose {
+                phase: TumblePhase::Thrown,
+                front: false,
+                fly_dir: 1,
+                elapsed: 0.10,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(tables.sample(&character, &s_dead_air, 0.).motion.base, expected_flying[1]);
+        let s_dead_flail = State {
+            action: Action::Death,
+            tumble: Some(TumblePose {
+                phase: TumblePhase::Thrown,
+                front: false,
+                fly_dir: 1,
+                elapsed: 0.35,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(tables.sample(&character, &s_dead_flail, 0.).motion.base, flail);
+        let s_dead_tumble = State {
+            action: Action::Death,
+            velocity: [4.0, 0., 0.],
+            tumble: Some(TumblePose {
+                phase: TumblePhase::Tumble,
+                front: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            tables.sample(&character, &s_dead_tumble, 0.).motion.base,
+            character.named_clip("elm_rifle_thrown_tumblefront")
+        );
+        let s_dead_fallback = State {
+            action: Action::Death,
+            air: Air::Thrown,
+            velocity: [0., 2., -8.],
+            elapsed: 0.10,
+            ..Default::default()
+        };
+        assert_eq!(tables.sample(&character, &s_dead_fallback, 0.).motion.base, expected_flying[1]);
         for (front, name) in [(true, "elm_rifle_thrown_restfrontsoft"), (false, "elm_rifle_thrown_restbacksoft")] {
-            let s_dead = State {
+            let s_dead_rest = State {
                 action: Action::Death,
                 tumble: Some(TumblePose {
-                    phase: TumblePhase::Thrown,
+                    phase: TumblePhase::RestDead,
                     front,
                     fly_dir: 1,
                     elapsed: 0.10,
@@ -2056,7 +2265,7 @@ pub(super) mod blend_tests {
                 }),
                 ..Default::default()
             };
-            assert_eq!(tables.sample(&character, &s_dead, 0.).motion.base, character.named_clip(name));
+            assert_eq!(tables.sample(&character, &s_dead_rest, 0.).motion.base, character.named_clip(name));
         }
         // Ground tumble playback rate scales proportionally with speed with no 0.5..2.0 clamp.
         let slow = State {
@@ -2251,12 +2460,12 @@ pub(super) mod blend_tests {
         }}).to_string()).unwrap();
         let archive = Archive::new(&meta, &[]).unwrap();
         for (bank, action, expected) in [
-            (None, Action::FireSecondary, "elm_rifle_stand_shoot_secondary2_full"),
-            (None, Action::FireSecondary2, "elm_rifle_stand_shoot_secondary_full"),
+            (None, Action::FireSecondary, "elm_rifle_stand_shoot_secondary_full"),
+            (None, Action::FireSecondary2, "elm_rifle_stand_shoot_secondary2_full"),
             (Some("birch"), Action::FireSecondary, "birch_rifle_stand_shoot_secondary_full"),
-            (Some("birch"), Action::FireSecondary2, "elm_rifle_stand_shoot_secondary_full"),
+            (Some("birch"), Action::FireSecondary2, "elm_rifle_stand_shoot_secondary2_full"),
             (Some("cedar"), Action::FireSecondary2, "cedar_rifle_stand_shoot_secondary2_full"),
-            (Some("cedar"), Action::FireSecondary, "elm_rifle_stand_shoot_secondary2_full"),
+            (Some("cedar"), Action::FireSecondary, "elm_rifle_stand_shoot_secondary_full"),
         ] {
             let mut banks = vec!["elm_0".into(), "elm_1".into()];
             banks.extend(bank.map(str::to_owned));
@@ -2269,6 +2478,25 @@ pub(super) mod blend_tests {
                 assert_eq!(row.stood, crouch);
             }
         }
+        // A rig with only one offhand clip mirrors it into the missing slot, and
+        // grenades default their FireAnim slot to 1 while dispensers/detonators/remotes stay 0.
+        let def = json::parse(r#"{"weapons":[
+            {"base":"grenade","OffhandWeapon":1},
+            {"base":"dispenser","OffhandWeapon":1},
+            {"base":"detonator","OffhandWeapon":1},
+            {"base":"remote","OffhandWeapon":1},
+            {"base":"dispenser","OffhandWeapon":1,"FireAnim":1}
+        ]}"#).unwrap();
+        let single = Character::bind("guard", &def, &["elm_0".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&single, &def, &Value::Null, &Value::Null).unwrap();
+        for action in [Action::FireSecondary, Action::FireSecondary2] {
+            let row = tables.sample(&single, &State { action, ..Default::default() }, 0.).action.unwrap();
+            assert_eq!(row.base, single.named_clip("elm_rifle_stand_shoot_secondary_full"));
+        }
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|w| tables.fire_anim(w)),
+            [1, 0, 0, 0, 1]
+        );
     }
 
     #[test]
@@ -2487,5 +2715,357 @@ pub(super) mod blend_tests {
             2,
             "client selects the first non-missing melee binding, matching simulation"
         );
+    }
+
+    #[test]
+    fn alert_lateral_gait_keeps_lateral_stride_and_alert_aim_type() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let id = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        let mesh = json::parse(
+            &j!({
+                "attach": "hp_weapons",
+                "bones": [
+                    {"name": "DummyRoot", "parent": -1, "local": id},
+                    {"name": "bone_l_thigh", "parent": 0, "local": id},
+                    {"name": "bone_r_thigh", "parent": 0, "local": id},
+                    {"name": "bone_a_spine", "parent": 0, "local": id},
+                    {"name": "bone_ribcage", "parent": 3, "local": id},
+                    {"name": "bone_head", "parent": 4, "local": id},
+                    {"name": "hp_weapons", "parent": 4, "local": id}
+                ],
+                "parts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let root = zero_hash::crc_hex("DummyRoot");
+        let thigh = zero_hash::crc_hex("bone_l_thigh");
+        let spine = zero_hash::crc_hex("bone_a_spine");
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let mut samples = Vec::<f32>::new();
+        let mut clips = Vec::new();
+        let mut add_stride = |name: &str, dx: f32, dz: f32| {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 1,
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [&root, &thigh]
+            }));
+            samples.extend([0., 0., 0., 1., 0., 0., 0.]);
+            samples.extend([0., 0., 0., 1., dx, 0., dz]);
+            samples.extend([0., 0., 0., 1., 0., 0., 0.]);
+            samples.extend([q, 0., 0., q, 0., 0., 0.]);
+        };
+        add_stride("alder_rifle_stand_idle", 0.0, 0.0);
+        add_stride("alder_rifle_stand_walkforward_full", 0.0, 0.4);
+        add_stride("alder_rifle_stand_runforward_full", 0.0, 0.6);
+        add_stride("alder_rifle_stand_walkleft_full", 0.4, 0.0);
+        add_stride("alder_rifle_stand_walkright_full", -0.4, 0.0);
+        add_stride("alder_rifle_crouch_walkleft_full", 0.3, 0.0);
+        let mut add_upper = |name: &str| {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [&spine]
+            }));
+            samples.extend([0., 0., 0., 1., 0., 0., 0.]);
+            samples.extend([0., q, 0., q, 0., 0., 0.]);
+        };
+        add_upper("alder_rifle_standalert_walkleft_upper");
+
+        let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(&j!({"MaxSpeed": 6.5, "MaxStrafeSpeed": 4.5, "weapons": [{"AnimationBank": "rifle"}]}).to_string()).unwrap();
+        let sets = json::parse(
+            &j!({"set": [
+                {"values": ["stand_walkleft_lower"], "children": [{"key": "Loop", "values": [1.0]}]},
+                {"values": ["stand_walkleft_upper"], "children": [{"key": "AimType", "values": ["Head"]}]},
+                {"values": ["standalert_walkleft_upper"], "children": [{"key": "AimType", "values": ["Torso"]}]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let character = Character::bind("trooper", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &sets, &bfe_content::Value::Null).unwrap();
+
+        let walk_left = character.named_clip("alder_rifle_stand_walkleft_full");
+        let walk_right = character.named_clip("alder_rifle_stand_walkright_full");
+        let alert_left = character.named_clip("alder_rifle_standalert_walkleft_upper");
+        let crouch_left = character.named_clip("alder_rifle_crouch_walkleft_full");
+
+        // Camera-relative lateral movement across arbitrary yaws uses the lateral stride with zero body turn,
+        // both when walking slowly and at full strafe speed, and both relaxed and alert.
+        for yaw in [0.0_f64, 1.2, -2.1] {
+            let (sy, cy) = yaw.sin_cos();
+            let left_dir = [cy, 0.0, -sy];
+            let right_dir = [-cy, 0.0, sy];
+            for speed in [2.0, 4.5] {
+                let plain_l = tables.sample(
+                    &character,
+                    &State { yaw, velocity: left_dir.map(|v| v * speed), ..Default::default() },
+                    0.,
+                );
+                assert_eq!(plain_l.motion.base, walk_left);
+                assert!(plain_l.travel_yaw.abs() < 1e-9, "yaw={yaw} speed={speed}");
+
+                let alert_l = tables.sample(
+                    &character,
+                    &State { yaw, alert: true, velocity: left_dir.map(|v| v * speed), ..Default::default() },
+                    0.,
+                );
+                assert_eq!(alert_l.motion.lower, walk_left, "alert must keep lateral lower stride");
+                assert_eq!(alert_l.motion.upper, alert_left, "alert must keep alert upper pose");
+                assert!(alert_l.motion.inherited_gait);
+                assert_eq!(alert_l.motion.aim_type, AimType::Torso);
+                assert!(alert_l.travel_yaw.abs() < 1e-9, "alert lateral travel_yaw must stay zero");
+
+                let alert_r = tables.sample(
+                    &character,
+                    &State { yaw, alert: true, velocity: right_dir.map(|v| v * speed), ..Default::default() },
+                    0.,
+                );
+                assert_eq!(alert_r.motion.base, walk_right, "missing alert right falls back to plain lateral right");
+                assert!(alert_r.travel_yaw.abs() < 1e-9);
+            }
+            let crouch_l = tables.sample(
+                &character,
+                &State { yaw, crouch: true, alert: true, velocity: left_dir.map(|v| v * 2.5), ..Default::default() },
+                0.,
+            );
+            assert_eq!(crouch_l.motion.base, crouch_left, "crouched strafe keeps crouched lateral stride");
+            assert!(crouch_l.travel_yaw.abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn reload_playback_speed_matches_authored_reload_time_and_crouch_fallback() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let id = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        let mesh = json::parse(
+            &j!({
+                "bones": [
+                    {"name": "DummyRoot", "parent": -1, "local": id},
+                    {"name": "bone_l_thigh", "parent": 0, "local": id},
+                    {"name": "bone_r_thigh", "parent": 0, "local": id},
+                    {"name": "bone_a_spine", "parent": 0, "local": id}
+                ],
+                "parts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let thigh = zero_hash::crc_hex("bone_l_thigh");
+        let spine = zero_hash::crc_hex("bone_a_spine");
+        let mut samples = Vec::<f32>::new();
+        let mut clips = Vec::new();
+        let mut add = |name: &str, frames: usize, tracks: &[String]| {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": frames,
+                "tracks": tracks
+            }));
+            for _ in 0..(tracks.len() * frames) {
+                samples.extend([0f32, 0., 0., 1., 0., 0., 0.]);
+            }
+        };
+        // At 10 fps: 11 frames -> 1.0 s clip; 7 frames -> 0.6 s clip.
+        add("alder_rifle_stand_idle", 2, &[thigh.clone(), spine.clone()]);
+        add("alder_rifle_stand_reload", 11, &[thigh.clone(), spine.clone()]);
+        add("alder_pistol_stand_reload", 7, &[spine.clone()]);
+
+        let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({
+                "MaxSpeed": 6.0,
+                "weapons": [
+                    // Child property override (2.0) must override inherited parent property (0.4).
+                    {"AnimationBank": "rifle", "properties": [["ReloadTime", "0.4"], ["ReloadTime", "2.0"]]},
+                    {"AnimationBank": "rifle", "ReloadTime": 0.5},
+                    // Pistol reload (0.6 s upper over 1.0 s rifle legs) scales to its own 0.6 s upper clip.
+                    {"AnimationBank": "pistol", "ReloadTime": 1.8}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let character = Character::bind("trooper", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+
+        // Slower than clip (2.0 s for 1.0 s clip -> 0.5x).
+        assert_eq!(tables.action_duration(&character, 0, false, Action::Reload), 2.0);
+        let slow = tables.sample(&character, &State { weapon: 0, action: Action::Reload, elapsed: 1.0, ..Default::default() }, 0.);
+        assert!((slow.action_time - 0.5).abs() < 1e-9);
+        assert!((tables.reload_rate(&character, 0, slow.action.unwrap()) - 0.5).abs() < 1e-9);
+
+        // Faster than clip (0.5 s for 1.0 s clip -> 2.0x).
+        assert_eq!(tables.action_duration(&character, 1, false, Action::Reload), 0.5);
+        let fast = tables.sample(&character, &State { weapon: 1, action: Action::Reload, elapsed: 0.25, ..Default::default() }, 0.);
+        assert!((fast.action_time - 0.5).abs() < 1e-9);
+        assert!((tables.reload_rate(&character, 1, fast.action.unwrap()) - 2.0).abs() < 1e-9);
+
+        // Inherited legs with different duration: pistol reload scales its own 0.6 s upper clip across 1.8 s.
+        assert_eq!(tables.action_duration(&character, 2, false, Action::Reload), 1.8);
+        let pistol = tables.sample(&character, &State { weapon: 2, action: Action::Reload, elapsed: 0.9, ..Default::default() }, 0.);
+        assert!((pistol.action_time - 0.3).abs() < 1e-9);
+        assert!((tables.reload_rate(&character, 2, pistol.action.unwrap()) - (0.6 / 1.8)).abs() < 1e-9);
+
+        // Crouched reload without crouch_reload borrows stand_reload on upper body only (stood = true).
+        let crouched = tables.sample(&character, &State { weapon: 0, crouch: true, action: Action::Reload, elapsed: 1.0, ..Default::default() }, 0.);
+        let row = crouched.action.expect("crouched reload falls back to stand_reload");
+        assert!(row.stood);
+        assert!((crouched.action_time - 0.5).abs() < 1e-9);
+        assert_eq!(tables.action_duration(&character, 0, true, Action::Reload), 2.0);
+    }
+
+    #[test]
+    fn melee_hit_plays_full_authored_clip_and_fades_at_tail_while_ranged_stays_brief() {
+        let (character, tables) = melee_fixture();
+        // cedar_sabre_stand_hitfront has 4 frames at 10 fps = 0.3 s duration.
+        assert!((tables.hit_duration(&character, 0, false, Some(Direction::Forward)) - 0.3).abs() < 1e-9);
+        // Missing directional hit falls back to NeutralHit -> stand_hitfront (0.3 s).
+        assert!((tables.hit_duration(&character, 0, false, Some(Direction::Left)) - 0.3).abs() < 1e-9);
+
+        let melee_idle = State {
+            weapon: 0,
+            combo: Some(0),
+            hit_elapsed: Some(0.15),
+            melee_hit: true,
+            impact: Some(Direction::Left),
+            ..Default::default()
+        };
+        let mid = tables.sample(&character, &melee_idle, 0.).overlay.expect("active past 0.125 s");
+        assert!((mid.2 - 1.0).abs() < 1e-12, "full weight before tail fade, got {}", mid.2);
+
+        // Tail fade over last 0.1 s (from 0.2 to 0.3): halfway through tail is 0.5.
+        let tail = tables
+            .sample(&character, &State { hit_elapsed: Some(0.25), ..melee_idle }, 0.)
+            .overlay
+            .expect("active in tail fade");
+        assert!((tail.2 - 0.5).abs() < 1e-9, "expected 0.5 tail fade, got {}", tail.2);
+        assert!(
+            tables.sample(&character, &State { hit_elapsed: Some(0.30), ..melee_idle }, 0.).overlay.is_none(),
+            "ends cleanly at clip duration"
+        );
+
+        // Layered over an active combo swing, melee hit uses MELEE_HIT_COMBO_WEIGHT (0.75).
+        let over_swing = tables
+            .sample(&character, &State { combo: Some(1), anim_time: 0.1, hit_elapsed: Some(0.10), ..melee_idle }, 0.)
+            .overlay
+            .expect("melee hit over combo swing");
+        assert!((over_swing.2 - MELEE_HIT_COMBO_WEIGHT).abs() < 1e-12);
+
+        // Crouched melee hit borrowing stand_hitfront marks row.stood so legs stay crouched.
+        let crouched = tables
+            .sample(&character, &State { crouch: true, hit_elapsed: Some(0.05), ..melee_idle }, 0.)
+            .overlay
+            .expect("crouched melee hit");
+        assert!(crouched.0.stood);
+    }
+
+    #[test]
+    fn contact_clip_clears_loop_and_full_body_and_uses_deflect_animation_tuning() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let bone = zero_hash::crc_hex("root");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for name in ["cedar_sabre_stand_idle", "cedar_sabre_deflect_loop", "cedar_sabre_deflect_left"] {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 4,
+                "tracks": [&bone]
+            }));
+            for _ in 0..4 {
+                samples.extend([0f32, 0., 0., 1., 0., 1., 0.]);
+            }
+        }
+        let meta = json::parse(
+            &j!({"fps": 10, "banks": {"cedar": {"clips": clips}, "cedar_sabre": {"clips": []}}}).to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({
+                "weapons": [{
+                    "AnimationBank": "sabre",
+                    "comboBindings": [{
+                        "combo": "guard1",
+                        "bank": "cedar_sabre",
+                        "mode": "melee",
+                        "stateAnimations": {
+                            "DEFLECT": [
+                                {"key": "Animation", "name": "deflect_loop", "playback": "loop"},
+                                {"key": "DeflectAnimation", "name": "deflect_left"}
+                            ]
+                        },
+                        "clipTiming": {
+                            "deflect_loop": {"bank": "cedar", "crc": zero_hash::crc_hex("cedar_sabre_deflect_loop"), "frames": 4, "fps": 10},
+                            "deflect_left": {"bank": "cedar", "crc": zero_hash::crc_hex("cedar_sabre_deflect_left"), "frames": 4, "fps": 10}
+                        }
+                    }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let machines = json::parse(
+            &j!({
+                "guard1": {
+                    "states": [{
+                        "values": ["DEFLECT"],
+                        "children": [{"key": "AnimatedMove", "values": [1.0]}]
+                    }],
+                    "animations": [
+                        {"values": ["deflect_loop"], "children": [{"key": "BlendInTime", "values": [0.25]}]},
+                        {"values": ["deflect_left"], "children": [{"key": "BlendInTime", "values": [0.04]}, {"key": "BlendOutTime", "values": [0.12]}]}
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let character = Character::bind("duelist", &def, &["cedar".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &machines).unwrap();
+        let react_id = character.named_clip("cedar_sabre_deflect_left").unwrap();
+
+        let idle_guard = tables.sample(&character, &State { combo: Some(0), ..Default::default() }, 0.);
+        let guard_row = idle_guard.action.expect("guard loop row");
+        assert!(guard_row.repeats && guard_row.full_body);
+        assert!((guard_row.blend_in - 0.25).abs() < 1e-9);
+
+        let blocked = tables.sample(
+            &character,
+            &State { combo: Some(0), contact_clip: Some(react_id), anim_time: 0.05, ..Default::default() },
+            0.,
+        );
+        let react_row = blocked.action.expect("guard reaction row");
+        assert_eq!(react_row.base, Some(react_id));
+        assert!(!react_row.repeats, "reaction clip must not inherit looping from DEFLECT");
+        assert!(!react_row.full_body, "reaction clip must not freeze legs when moving");
+        assert!((react_row.blend_in - 0.04).abs() < 1e-9);
+        assert!((react_row.blend_out - 0.12).abs() < 1e-9);
     }
 }

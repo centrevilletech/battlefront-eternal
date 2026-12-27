@@ -68,6 +68,10 @@ pub trait Targets {
     fn large(&self, _target: Self::Key) -> bool {
         false
     }
+    /// Whether `target` is currently concealed by a 2005 stealth field.
+    fn stealthed(&self, _target: Self::Key) -> bool {
+        false
+    }
 }
 
 /// The 2004 game's cone test, the same for every kind of target: a ball half its box's
@@ -344,7 +348,8 @@ fn find<W: Targets>(
         if !facts.alive || facts.seated || facts.health <= 0.0 || facts.kind == 10.0 {
             continue;
         }
-        if !allowed(rule, &facts, world.relation(team, facts.team)) {
+        let relation = world.relation(team, facts.team);
+        if (relation < 0.0 && world.stealthed(key)) || !allowed(rule, &facts, relation) {
             continue;
         }
         let volume = world.volume(key);
@@ -390,7 +395,8 @@ pub fn lock_pick<W: Targets>(
     if let Some(target) = bot {
         return target.filter(|&key| {
             let f = world.facts(key);
-            f.alive && allowed(rule, &f, world.relation(team, f.team))
+            let relation = world.relation(team, f.team);
+            f.alive && !(relation < 0.0 && world.stealthed(key)) && allowed(rule, &f, relation)
         });
     }
     if !(rule.range > 0.0) {

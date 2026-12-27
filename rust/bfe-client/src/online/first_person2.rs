@@ -149,11 +149,12 @@ struct PreparedWeapon {
     channel: usize,
     set: usize,
     thrown: bool,
-    charged: bool,
-    release_delays: Vec<f64>,
+    grenade: bool,
+    fire_anim: bool,
     repair: bool,
     no_fire_anim: bool,
     offhand: bool,
+    reload_time: f64,
     fire_point: Option<[f64; 3]>,
     flash_length: f64,
     flash_color: [f64; 4],
@@ -182,7 +183,6 @@ pub struct Prepared {
 mod cockpits;
 use super::seat_cockpit::{self, begin_parts, blended_part, canonical, Cockpits};
 mod limits;
-use observations::release_delays;
 use limits::Budget;
 
 fn finite_f64(v: &Value, what: &str) -> Result<f64, String> {
@@ -892,6 +892,21 @@ fn load_weapon_parts(
     Ok(out)
 }
 
+fn muzzle_point(muzzle: Option<&bfe_content::derived::Muzzle>) -> Option<[f64; 3]> {
+    match muzzle {
+        Some(bfe_content::derived::Muzzle::Found(point)) => {
+            point.iter().all(|x| x.is_finite()).then_some(*point)
+        }
+        Some(bfe_content::derived::Muzzle::Authored(Some(bfe_content::Value::Array(list))))
+            if list.len() >= 3 =>
+        {
+            let v = std::array::from_fn(|i| list[i].as_f64().unwrap_or(f64::NAN));
+            v.iter().all(|x| x.is_finite()).then_some(v)
+        }
+        _ => None,
+    }
+}
+
 fn weapon_fire_point(
     side: &SideFiles,
     all_sides: &[SideFiles],
@@ -1202,7 +1217,9 @@ impl Prepared {
                     parts = load_weapon_parts(s, all_sides, texture_paths, geom, &mut content.textures, &mut budget)?;
                 }
             }
-            let fire_point = side.and_then(|s| weapon_fire_point(s, all_sides, hires, geom));
+            let fire_point = side
+                .and_then(|s| weapon_fire_point(s, all_sides, hires, geom))
+                .or_else(|| muzzle_point(weapon.muzzle.as_ref()));
             let flash_length = def["FlashLength"]
                 .as_str()
                 .and_then(|s| s.parse::<f64>().ok())
@@ -1229,24 +1246,27 @@ impl Prepared {
                     _ => None,
                 }
             };
-            // A throw is held (wind-up, then the swing at the release) only when the
-            // weapon can be held: the 2005 detonator's MaxPressedTime is 0.
-            let charged = thrown
-                && def["MaxPressedTime"]
-                    .as_str()
+            let grenade = base == "grenade";
+            let fire_anim = odf_flag(weapon.record.get("FireAnim"))
+                || prop_last("FireAnim")
                     .and_then(|s| s.trim().parse::<f64>().ok())
-                    .or_else(|| def["MaxPressedTime"].as_f64())
-                    .is_some_and(|v| v.is_finite() && v > 0.0);
+                    .is_some_and(|v| v.is_finite() && v != 0.0);
+            let reload_time = prop_last("ReloadTime")
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .or_else(|| def["ReloadTime"].as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0);
             let registry_id = weapon.registry_id.map_or(0, usize::from);
             weapons.push(PreparedWeapon {
                 channel,
                 set,
                 thrown,
-                charged,
-                release_delays: if thrown { release_delays(&def)? } else { Vec::new() },
+                grenade,
+                fire_anim,
                 repair,
                 no_fire_anim,
                 offhand,
+                reload_time,
                 fire_point,
                 flash_length,
                 flash_color,
@@ -1328,11 +1348,12 @@ impl Prepared {
                 channel: w.channel,
                 set: w.set,
                 thrown: w.thrown,
-                charged: w.charged,
-                release_delays: w.release_delays,
+                grenade: w.grenade,
+                fire_anim: w.fire_anim,
                 repair: w.repair,
                 no_fire_anim: w.no_fire_anim,
                 offhand: w.offhand,
+                reload_time: w.reload_time,
                 fire_point: w.fire_point,
                 flash_length: w.flash_length,
                 flash_color: w.flash_color,
@@ -1379,6 +1400,8 @@ impl Prepared {
             poses: Poses::new(), rendered: false, last_flash: None,
             motion_time: std::array::from_fn(|i| self.camera_motions[i].time.iter().sum()),
             curves: self.camera_motions,
+            cloak_fade: 0.0,
+            fade_blends: std::cell::RefCell::new(crate::characters::near::Blends::default()),
         })
     }
 }
@@ -1531,12 +1554,12 @@ struct WeaponGpu {
     channel: usize,
     set: usize,
     thrown: bool,
-    /// A throw held before it goes (wind-up, then the swing at the release).
-    charged: bool,
-    release_delays: Vec<f64>,
+    grenade: bool,
+    fire_anim: bool,
     repair: bool,
     no_fire_anim: bool,
     offhand: bool,
+    reload_time: f64,
     fire_point: Option<[f64; 3]>,
     flash_length: f64,
     flash_color: [f64; 4],
@@ -1555,6 +1578,8 @@ pub struct Observation {
     pub weapon: usize,
     pub weapon_set: usize,
     pub reloading: bool,
+    /// Weapon reload duration in seconds when known (scales reload playback to match authored ReloadTime).
+    pub reload_time: f64,
     pub repairing: bool,
     pub preparing_throw: bool,
     pub hand_empty: bool,
@@ -1571,10 +1596,12 @@ pub struct Observation {
 pub enum ActionEvent {
     Shoot { weapon: usize, set: usize, no_fire_anim: bool },
     Repair { weapon: usize, set: usize },
-    /// The press of a thrown weapon: a held one winds up (charge) until its
-    /// release; any other throws at once (shoot, the release half-way in).
-    PrepareThrow { weapon: usize, set: usize, charged: bool },
-    Throw { weapon: usize, set: usize },
+    /// Start of a thrown weapon: a held one winds up (SLOT_CHARGE) until release;
+    /// otherwise it enters SLOT_SHOOT (low underhand: mines, detpacks, supplies,
+    /// remotes) or SLOT_SHOOT2 (high overhand: grenades, FireAnim=1), or
+    /// SLOT_HANDS_DOWN when NoFirstPersonFireAnim is set.
+    PrepareThrow { weapon: usize, set: usize, charged: bool, high: bool, no_fire_anim: bool },
+    Throw { weapon: usize, set: usize, high: bool, no_fire_anim: bool },
     Reload { weapon: usize, set: usize },
 }
 
@@ -1591,9 +1618,9 @@ pub struct Controller {
     pub was_active: bool,
     action: usize,
     tossing: bool,
-    /// The weapon of a throw that cannot be held, from its press to its
-    /// release: the hand holds it on the set's idle and plays no throw clip.
-    quick_throw: Option<usize>,
+    /// Weapon whose throw clip already started at PrepareThrow so the subsequent
+    /// release "shot" notice does not restart the clip.
+    throw_started: Option<usize>,
     forced_slot: usize,
     forced_left: f64,
     was_air: u8,
@@ -1630,7 +1657,7 @@ impl Controller {
             was_active: false,
             action: NONE,
             tossing: false,
-            quick_throw: None,
+            throw_started: None,
             forced_slot: NONE,
             forced_left: 0.0,
             was_air: 0,
@@ -1659,7 +1686,7 @@ impl Controller {
         self.was_active = false;
         self.action = NONE;
         self.tossing = false;
-        self.quick_throw = None;
+        self.throw_started = None;
         self.forced_slot = NONE;
         self.forced_left = 0.0;
         self.was_air = 0;
@@ -1715,28 +1742,34 @@ impl Controller {
         if !self.was_active {
             return;
         }
-        // The round of a throw that cannot be held goes from the hand already
-        // showing it: no swing follows.
+        // A throw whose clip already started at PrepareThrow lets go without
+        // restarting on the subsequent release "shot" notice.
         if let ActionEvent::Throw { weapon, .. } = ev {
-            if self.quick_throw == Some(weapon) {
-                self.quick_throw = None;
+            if self.throw_started == Some(weapon) {
+                self.throw_started = None;
                 return;
             }
         }
         self.action_elapsed = 0.0;
-        self.quick_throw = None;
+        self.throw_started = None;
         match ev {
-            ActionEvent::PrepareThrow { weapon, set, charged: false } => {
-                // The 2005 detonator: the gun leaves the view at the click and
-                // the hand holds the detonator low on the right until the gun
-                // comes back (stock first-person film); the set's idle.
+            ActionEvent::PrepareThrow { weapon, set, charged: false, high, no_fire_anim } => {
                 self.holding = weapon;
                 self.holding_set = set;
-                self.tossing = false;
-                self.action = NONE;
-                self.quick_throw = Some(weapon);
+                self.tossing = true;
+                let slot = if no_fire_anim {
+                    SLOT_HANDS_DOWN
+                } else if high {
+                    SLOT_SHOOT2
+                } else {
+                    SLOT_SHOOT
+                };
+                self.action = slot;
+                self.throw_started = Some(weapon);
+                let clip = Self::clip_for(bank, set, slot);
+                self.start(slot, clip, !no_fire_anim);
             }
-            ActionEvent::PrepareThrow { weapon, set, charged: true } => {
+            ActionEvent::PrepareThrow { weapon, set, charged: true, .. } => {
                 self.holding = weapon;
                 self.holding_set = set;
                 self.tossing = true;
@@ -1744,13 +1777,20 @@ impl Controller {
                 let clip = Self::clip_for(bank, set, SLOT_CHARGE);
                 self.start(SLOT_CHARGE, clip, false);
             }
-            ActionEvent::Throw { weapon, set } => {
+            ActionEvent::Throw { weapon, set, high, no_fire_anim } => {
                 self.holding = weapon;
                 self.holding_set = set;
                 self.tossing = true;
-                self.action = SLOT_SHOOT2;
-                let clip = Self::clip_for(bank, set, SLOT_SHOOT2);
-                self.start(SLOT_SHOOT2, clip, true);
+                let slot = if no_fire_anim {
+                    SLOT_HANDS_DOWN
+                } else if high {
+                    SLOT_SHOOT2
+                } else {
+                    SLOT_SHOOT
+                };
+                self.action = slot;
+                let clip = Self::clip_for(bank, set, slot);
+                self.start(slot, clip, !no_fire_anim);
             }
             ActionEvent::Repair { weapon, set } => {
                 self.holding = weapon;
@@ -1874,7 +1914,7 @@ impl Controller {
             let dur = bank.clips[self.clip].duration;
             let done = if self.action == SLOT_HANDS_DOWN {
                 self.blend <= 0.0 && self.action_elapsed >= 0.28
-            } else if self.action == SLOT_SHOOT && (obs.sprint || matches!(obs.air, 1 | 2)) {
+            } else if !self.tossing && self.action == SLOT_SHOOT && (obs.sprint || matches!(obs.air, 1 | 2)) {
                 true
             } else if self.action == SLOT_CHARGE {
                 !obs.preparing_throw && self.time >= dur
@@ -1889,6 +1929,9 @@ impl Controller {
                 self.tossing = false;
             }
         }
+        if self.throw_started.is_some_and(|w| !self.tossing && obs.weapon != w) {
+            self.throw_started = None;
+        }
 
         // Choose target slot according to 2005 priority rules.
         let v2 = obs.velocity[0] * obs.velocity[0] + obs.velocity[2] * obs.velocity[2];
@@ -1896,8 +1939,8 @@ impl Controller {
             // A correction can arrive halfway through an action without its start edge.
             self.holding = obs.weapon;
             self.holding_set = obs.weapon_set;
-            self.tossing = matches!(slot, SLOT_CHARGE | SLOT_SHOOT2);
-            self.action = if self.tossing || slot == SLOT_REPAIR { slot } else { NONE };
+            self.tossing = obs.weapon_set == SET_GRENADE && matches!(slot, SLOT_CHARGE | SLOT_SHOOT | SLOT_SHOOT2);
+            self.action = if self.tossing || slot == SLOT_REPAIR || slot == SLOT_HANDS_DOWN { slot } else { NONE };
             self.action_elapsed = elapsed;
             self.repair_was_held = slot == SLOT_REPAIR;
             self.forced_slot = NONE;
@@ -1908,7 +1951,7 @@ impl Controller {
             (SLOT_HANDS_DOWN, false, 1.0)
         } else if self.action != NONE {
             (self.action, self.action == SLOT_REPAIR && obs.repairing, 1.0)
-        } else if obs.preparing_throw && self.quick_throw.is_none() {
+        } else if obs.preparing_throw && self.throw_started.is_none() {
             (SLOT_CHARGE, false, 1.0)
         } else if obs.repairing {
             (SLOT_REPAIR, true, 1.0)
@@ -1940,12 +1983,29 @@ impl Controller {
         }
 
         let target_clip = Self::clip_for(bank, self.holding_set, target_slot);
+        let reload_dur = if target_slot == SLOT_RELOAD && target_clip != NONE {
+            bank.clips[target_clip].duration
+        } else {
+            0.0
+        };
+        let scaled_reload = target_slot == SLOT_RELOAD
+            && obs.reload_time.is_finite()
+            && obs.reload_time > 0.0
+            && reload_dur > 0.0;
+        let rate = if scaled_reload { reload_dur / obs.reload_time } else { rate };
+        if scaled_reload {
+            looping = false;
+        }
         self.start(target_slot, target_clip, fresh || obs.recovered_phase.is_some());
 
         // Elapsed time between completed observations.
         if self.clip != NONE {
             let dur = bank.clips[self.clip].duration;
-            self.time = obs.recovered_phase.map_or(self.time + dt * rate, |(_, elapsed)| elapsed);
+            self.time = match obs.recovered_phase {
+                Some((SLOT_RELOAD, elapsed)) if scaled_reload => elapsed * rate,
+                Some((_, elapsed)) => elapsed,
+                None => self.time + dt * rate,
+            };
             if looping && dur > 0.0 {
                 self.time = self.time.rem_euclid(dur);
             } else if dur > 0.0 {
@@ -2126,6 +2186,8 @@ pub struct Views {
     last_flash: Option<(usize, f64)>,
     motion_time: [f64; 7],
     curves: [MotionKeys; 7],
+    cloak_fade: f64,
+    fade_blends: std::cell::RefCell<crate::characters::near::Blends>,
 }
 
 fn weapon_for_class(ids: &[Vec<(usize, usize)>], class: usize, wire: usize) -> Option<usize> {
@@ -2182,9 +2244,18 @@ impl Views {
     }
 
     pub fn fire_point_matrix(&self, registry_weapon: usize) -> Option<Matrix4> {
+        self.fire_point_matrix_with_fallback(registry_weapon, None)
+    }
+
+    pub fn fire_point_matrix_with_fallback(
+        &self,
+        registry_weapon: usize,
+        fallback: Option<[f64; 3]>,
+    ) -> Option<Matrix4> {
         let hand = self.hand_world()?;
-        let w = weapon_for_class(&self.by_weapon_id, self.active_class?.registry, registry_weapon)?;
-        let local = self.weapons[w].fire_point?;
+        let local = weapon_for_class(&self.by_weapon_id, self.active_class?.registry, registry_weapon)
+            .and_then(|w| self.weapons[w].fire_point)
+            .or(fallback)?;
         let mut mat = Matrix4 { elements: hand };
         let mut offset = Matrix4::default();
         offset.make_translation(local[0], local[1], local[2]);
@@ -2193,7 +2264,15 @@ impl Views {
     }
 
     pub fn fire_point_world(&self, registry_weapon: usize) -> Option<[f64; 3]> {
-        let m = self.fire_point_matrix(registry_weapon)?;
+        self.fire_point_world_with_fallback(registry_weapon, None)
+    }
+
+    pub fn fire_point_world_with_fallback(
+        &self,
+        registry_weapon: usize,
+        fallback: Option<[f64; 3]>,
+    ) -> Option<[f64; 3]> {
+        let m = self.fire_point_matrix_with_fallback(registry_weapon, fallback)?;
         Some([m.elements[12], m.elements[13], m.elements[14]])
     }
 
@@ -2210,6 +2289,7 @@ impl Views {
             self.flash_weapon = None;
             self.last_flash = None;
             self.hand_world = None;
+            self.cloak_fade = 0.0;
             return;
         };
         let life = (
@@ -2217,6 +2297,7 @@ impl Views {
             receiver.own.generation as u32,
             receiver.own.class,
         );
+        self.cloak_fade = receiver.swbf2_cloak_fade((life.0, life.1), true);
 
         let previous_tick = self.poses.last_tick();
         let same_subject = self.epoch == receiver.epoch
@@ -2238,8 +2319,11 @@ impl Views {
         let mut throwing_weapon = NONE;
         let mut secondary_active = NONE;
         let mut reloading = false;
+        let mut reload_time = 0.0;
         let mut repairing = false;
         let mut preparing_throw = false;
+        let mut throwing_charging = false;
+        let mut throwing_charge = 1.0;
         let mut hand_empty = false;
         let mut checkpoint_received = false;
 
@@ -2262,6 +2346,9 @@ impl Views {
                             repairing = meta.repair && w.firing;
                             if w.reload_left > 0.0 {
                                 reloading = true;
+                                if w.limit.is_finite() && w.limit > 0.0 {
+                                    reload_time = w.limit;
+                                }
                             }
                             if w.hand_empty() {
                                 hand_empty = true;
@@ -2270,13 +2357,18 @@ impl Views {
                         ch_counts[0] += 1;
                     } else if meta.channel == 1 {
                         if meta.thrown && (w.charging || w.busy()) {
-                            preparing_throw = w.charging || (w.throw_time >= 0. && !w.released);
+                            preparing_throw = w.charging;
+                            throwing_charging = w.charging;
+                            throwing_charge = w.charge;
                             throwing_weapon = idx;
                             hand_empty = w.hand_empty();
                         } else if !meta.thrown && !meta.offhand && ch_counts[1] == sel1 && (w.firing || w.reload_left > 0.0 || w.busy()) {
                             secondary_active = idx;
                             repairing = meta.repair && w.firing;
                             reloading = w.reload_left > 0.0;
+                            if reloading && w.limit.is_finite() && w.limit > 0.0 {
+                                reload_time = w.limit;
+                            }
                             hand_empty = w.hand_empty();
                         }
                         ch_counts[1] += 1;
@@ -2301,6 +2393,9 @@ impl Views {
             primary_weapon
         };
         let weapon_set = if shown_weapon != NONE && shown_weapon < self.weapons.len() {
+            if reload_time <= 0.0 {
+                reload_time = self.weapons[shown_weapon].reload_time;
+            }
             self.weapons[shown_weapon].set
         } else {
             SET_RIFLE
@@ -2329,6 +2424,7 @@ impl Views {
             weapon: shown_weapon,
             weapon_set,
             reloading,
+            reload_time,
             repairing,
             preparing_throw,
             hand_empty,
@@ -2413,7 +2509,7 @@ impl Views {
             let w_idx = match ev.weapon_id {
                 Some(id) => weapon_for_class(&self.by_weapon_id, binding.registry, id),
                 None if ev.kind == "weaponAction" => {
-                    if ev.prepare && preparing_throw {
+                    if ev.prepare && throwing_weapon != NONE {
                         Some(throwing_weapon)
                     } else if (ev.action == Some("reload") && reloading)
                         || (ev.action == Some("repair") && repairing)
@@ -2432,7 +2528,13 @@ impl Views {
                     flash_triggered = Some((w_idx, tick));
                 }
                 let act = if meta.thrown {
-                    Some(ActionEvent::Throw { weapon: w_idx, set: meta.set })
+                    let charge = if w_idx == throwing_weapon { throwing_charge } else { 1.0 };
+                    Some(ActionEvent::Throw {
+                        weapon: w_idx,
+                        set: meta.set,
+                        high: meta.throw_is_high(charge),
+                        no_fire_anim: meta.no_fire_anim,
+                    })
                 } else if ev.repair || meta.repair {
                     Some(ActionEvent::Repair { weapon: w_idx, set: meta.set })
                 } else if meta.offhand && !meta.no_fire_anim && meta.parts.is_empty() {
@@ -2450,7 +2552,13 @@ impl Views {
                 }
             } else if ev.kind == "weaponAction" {
                 let act = if ev.prepare && meta.thrown {
-                    Some(ActionEvent::PrepareThrow { weapon: w_idx, set: meta.set, charged: meta.charged })
+                    Some(ActionEvent::PrepareThrow {
+                        weapon: w_idx,
+                        set: meta.set,
+                        charged: throwing_charging,
+                        high: ev.action.is_some_and(|a| a != "shoot"),
+                        no_fire_anim: meta.no_fire_anim,
+                    })
                 } else if ev.action == Some("reload") {
                     Some(ActionEvent::Reload { weapon: w_idx, set: meta.set })
                 } else if ev.action == Some("repair") || (meta.repair && ev.action == Some("shoot")) {
@@ -2627,6 +2735,7 @@ impl Views {
             }
             rig.bones.len()
         } else { 0 };
+        let cloak_fade = self.cloak_fade;
         let mut push_part = |template: &Row, blended: bool, matrix: &[f64; 16], part_id: usize| {
             if records >= draw::MAX_RECORDS {
                 bridge.r.instances.overflow.note_record_drop(1);
@@ -2639,8 +2748,14 @@ impl Views {
             row[draw::REC_MOTION_PART] = part_id as f64;
             let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+            let index = records;
             records += 1;
-            if blended {
+            let mut is_blended = blended;
+            if cockpit.is_none() && cloak_fade > 0. {
+                self.fade_blends.borrow_mut().apply(bridge, index, records, cloak_fade);
+                is_blended = true;
+            }
+            if is_blended {
                 blended_part(bridge, blended_idx);
                 blended_idx += 1;
             }
@@ -3056,11 +3171,11 @@ mod tests {
             preparing_throw: true, ..Default::default() };
         let camera = Matrix4::default().elements;
         driver.frame(&obs, 0., &camera);
-        driver.apply(ActionEvent::PrepareThrow { weapon: 1, set: SET_GRENADE, charged: true });
+        driver.apply(ActionEvent::PrepareThrow { weapon: 1, set: SET_GRENADE, charged: true, high: false, no_fire_anim: false });
         for _ in 0..180 { driver.frame(&obs, 1./60., &camera); }
         assert_eq!(driver.controller.slot, SLOT_CHARGE);
         assert_eq!(driver.controller.time, driver.bank.clips[driver.controller.clip].duration);
-        driver.apply(ActionEvent::Throw { weapon: 1, set: SET_GRENADE });
+        driver.apply(ActionEvent::Throw { weapon: 1, set: SET_GRENADE, high: true, no_fire_anim: false });
         driver.frame(&Observation { preparing_throw: false, ..obs }, 1./60., &camera);
         assert_eq!(driver.controller.slot, SLOT_SHOOT2);
     }
@@ -3080,24 +3195,38 @@ mod tests {
     }
 
     #[test]
-    fn a_throw_that_cannot_be_held_keeps_the_hand_on_its_idle_through_the_release() {
-        // The 2005 detonator (MaxPressedTime 0): the gun leaves at the click and
-        // the hand holds the detonator on the set's idle, before and after the
-        // round goes; no wind-up, no swing.
-        let mut driver = HotPoseDriver::synthetic();
-        let obs = Observation { life: (1, 2, 0), active: true, weapon: 1, weapon_set: SET_GRENADE,
-            preparing_throw: true, ..Default::default() };
+    fn first_person_throw_selects_low_or_high_slot_from_press_without_restarting_on_release() {
         let camera = Matrix4::default().elements;
+        // Low underhand (mine, detpack, supplies, recon droid) uses SLOT_SHOOT and
+        // survives jumping/sprinting as well as the subsequent release "shot" event.
+        // High overhand (standard grenade) uses SLOT_SHOOT2 without restarting on release.
+        for (high, expected_slot) in [(false, SLOT_SHOOT), (true, SLOT_SHOOT2)] {
+            let mut driver = HotPoseDriver::synthetic();
+            let obs = Observation { life: (1, 2, 0), active: true, weapon: 1, weapon_set: SET_GRENADE,
+                ..Default::default() };
+            driver.frame(&obs, 0., &camera);
+            driver.apply(ActionEvent::PrepareThrow { weapon: 1, set: SET_GRENADE, charged: false, high, no_fire_anim: false });
+            for _ in 0..5 {
+                driver.frame(&Observation { sprint: true, air: 1, ..obs }, 1./60., &camera);
+            }
+            assert_eq!(driver.controller.slot, expected_slot, "high={high}");
+            assert_eq!(driver.controller.clip, driver.bank.sets[SET_GRENADE][expected_slot]);
+            assert_eq!(driver.controller.holding, 1);
+            let before_release = driver.controller.time;
+            assert!(before_release > 0.0);
+            driver.apply(ActionEvent::Throw { weapon: 1, set: SET_GRENADE, high, no_fire_anim: false });
+            driver.frame(&obs, 1./60., &camera);
+            assert_eq!(driver.controller.slot, expected_slot);
+            assert!(driver.controller.time > before_release, "release notice must not restart the throw clip");
+        }
+
+        // NoFirstPersonFireAnim lowers arms via SLOT_HANDS_DOWN.
+        let mut driver = HotPoseDriver::synthetic();
+        let obs = Observation { life: (1, 2, 0), active: true, weapon: 1, weapon_set: SET_GRENADE, ..Default::default() };
         driver.frame(&obs, 0., &camera);
-        driver.apply(ActionEvent::PrepareThrow { weapon: 1, set: SET_GRENADE, charged: false });
-        for _ in 0..30 { driver.frame(&obs, 1./60., &camera); }
-        assert_eq!(driver.controller.slot, SLOT_IDLE);
-        assert_eq!(driver.controller.clip, driver.bank.sets[SET_GRENADE][SLOT_IDLE]);
-        assert_eq!(driver.controller.holding, 1);
-        driver.apply(ActionEvent::Throw { weapon: 1, set: SET_GRENADE });
-        for _ in 0..30 { driver.frame(&Observation { preparing_throw: false, ..obs }, 1./60., &camera); }
-        assert_eq!(driver.controller.slot, SLOT_IDLE);
-        assert_eq!(driver.controller.clip, driver.bank.sets[SET_GRENADE][SLOT_IDLE]);
+        driver.apply(ActionEvent::PrepareThrow { weapon: 1, set: SET_GRENADE, charged: false, high: false, no_fire_anim: true });
+        driver.frame(&obs, 1./60., &camera);
+        assert_eq!(driver.controller.slot, SLOT_HANDS_DOWN);
     }
 
     #[test]
@@ -3123,8 +3252,8 @@ mod tests {
         let meta = &mut view.weapons[0];
         let mut driver = fixture::HotPoseDriver::synthetic();
         let camera = Matrix4::default().elements;
-        let mut check = |phase: Option<(usize, f64)>, slot, seconds: f64| {
-            let obs = Observation { active: true, weapon: 0, weapon_set: SET_TOOL,
+        let mut check = |phase: Option<(usize, f64)>, weapon_set, slot, seconds: f64| {
+            let obs = Observation { active: true, weapon: 0, weapon_set,
                 recovered_phase: phase, ..Default::default() };
             driver.frame(&obs, 2., &camera);
             assert_eq!(driver.controller.slot, slot);
@@ -3132,30 +3261,41 @@ mod tests {
         };
         row.limit = 0.94;
         row.reload_left = 0.75;
-        check(meta.checkpoint_phase(&row), SLOT_RELOAD, 0.19);
+        check(meta.checkpoint_phase(&row), SET_TOOL, SLOT_RELOAD, 0.19);
         row.reload_left = 0.;
         meta.thrown = true;
-        meta.charged = true;
-        meta.release_delays = release_delays(&json!({
-            "InitialSalvoDelay": "0.09", "charges": [{}, {"InitialSalvoDelay": 0.12}]
-        })).unwrap();
+        meta.grenade = true;
+        meta.fire_anim = false;
         row.charging = true;
         row.held = 0.17;
-        check(meta.checkpoint_phase(&row), SLOT_CHARGE, 0.17);
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_CHARGE, 0.17);
+        // Standard or high-charge grenade recovers SLOT_SHOOT2 from throw_time.
         row.charging = false;
-        row.level = 2.;
+        row.charge = 1.0;
         row.throw_time = 0.26;
         row.released = true;
-        check(meta.checkpoint_phase(&row), SLOT_SHOOT2, 0.14);
-        // A throw that cannot be held has no clip to recover: the hand rests on the idle.
-        meta.charged = false;
-        assert_eq!(meta.checkpoint_phase(&row), None);
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT2, 0.26);
+        // Low-charge grenade (<= 0.4) recovers SLOT_SHOOT.
+        row.charge = 0.4;
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT, 0.26);
+        // Dispenser / detpack / remote with default FireAnim 0 recovers SLOT_SHOOT,
+        // and FireAnim 1 recovers SLOT_SHOOT2; NoFirstPersonFireAnim recovers SLOT_HANDS_DOWN.
+        meta.grenade = false;
+        row.charge = 1.0;
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT, 0.26);
+        meta.fire_anim = true;
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_SHOOT2, 0.26);
+        meta.no_fire_anim = true;
+        assert_eq!(meta.checkpoint_phase(&row), Some((SLOT_HANDS_DOWN, 0.26)));
+        check(meta.checkpoint_phase(&row), SET_GRENADE, SLOT_HANDS_DOWN, 0.0);
+        meta.no_fire_anim = false;
+        meta.fire_anim = false;
         row.throw_time = -1.;
         meta.thrown = false;
         meta.repair = true;
         row.firing = true;
         row.timer = 0.23;
-        check(meta.checkpoint_phase(&row), SLOT_REPAIR, 0.23);
+        check(meta.checkpoint_phase(&row), SET_TOOL, SLOT_REPAIR, 0.23);
     }
 
     #[test]
@@ -3288,9 +3428,9 @@ mod tests {
         ctrl.action = NONE;
 
         // Held grenade prepare -> SLOT_CHARGE, throw -> SLOT_SHOOT2.
-        ctrl.apply_event(ActionEvent::PrepareThrow { weapon: 4, set: SET_GRENADE, charged: true }, &bank);
+        ctrl.apply_event(ActionEvent::PrepareThrow { weapon: 4, set: SET_GRENADE, charged: true, high: false, no_fire_anim: false }, &bank);
         assert_eq!(ctrl.slot, SLOT_CHARGE);
-        ctrl.apply_event(ActionEvent::Throw { weapon: 4, set: SET_GRENADE }, &bank);
+        ctrl.apply_event(ActionEvent::Throw { weapon: 4, set: SET_GRENADE, high: true, no_fire_anim: false }, &bank);
         assert_eq!(ctrl.slot, SLOT_SHOOT2);
         ctrl.action = NONE;
         ctrl.tossing = false;
@@ -3530,5 +3670,48 @@ mod tests {
         ctrl.step(&obs, 1.0 / 60.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
         assert_eq!(ctrl.action, NONE, "sprint must end active 1P shoot action immediately");
         assert_eq!(ctrl.slot, SLOT_RUN, "1P arms must return to sprint run pose immediately");
+    }
+
+    #[test]
+    fn first_person_reload_scales_to_authored_reload_time_without_looping() {
+        let (bank, anims, bones) = synthetic_bank_and_anims();
+        let reload_clip = bank.sets[SET_RIFLE][SLOT_RELOAD];
+        let dur = bank.clips[reload_clip].duration;
+        assert!(dur > 0.0);
+
+        // Slower than authored clip (2.0 s): midpoint at 1.0 s, clamps at end instead of wrapping.
+        let mut slow = Controller::new();
+        let mut pos = [Vector3::default(); MAX_BONES];
+        let mut rot = [Quaternion::default(); MAX_BONES];
+        let mut obs = Observation {
+            life: (1, 1, 1),
+            active: true,
+            weapon: 0,
+            weapon_set: SET_RIFLE,
+            reloading: true,
+            reload_time: 2.0,
+            ..Default::default()
+        };
+        slow.step(&obs, 0.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert_eq!(slow.slot, SLOT_RELOAD);
+        slow.step(&obs, 1.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert!((slow.time - dur * 0.5).abs() < 1e-9, "slow reload midpoint: {}", slow.time);
+        slow.step(&obs, 1.5, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert!((slow.time - dur).abs() < 1e-9, "slow reload must hold final frame without looping: {}", slow.time);
+
+        // Faster than authored clip (0.25 s): reaches midpoint at 0.125 s.
+        let mut fast = Controller::new();
+        obs.reload_time = 0.25;
+        fast.step(&obs, 0.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        fast.step(&obs, 0.125, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert!((fast.time - dur * 0.5).abs() < 1e-9, "fast reload midpoint: {}", fast.time);
+
+        // Checkpoint recovery scales elapsed seconds into the reload clip using reload_time.
+        let mut recovered = Controller::new();
+        obs.reload_time = 2.0;
+        obs.recovered_phase = Some((SLOT_RELOAD, 1.0));
+        recovered.step(&obs, 1.0 / 60.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert_eq!(recovered.slot, SLOT_RELOAD);
+        assert!((recovered.time - dur * 0.5).abs() < 1e-9, "recovered reload midpoint: {}", recovered.time);
     }
 }

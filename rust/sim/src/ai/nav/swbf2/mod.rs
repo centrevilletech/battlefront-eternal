@@ -119,6 +119,9 @@ pub struct Swbf2Nav {
     /// Per-control one-shot jump triggers for 2005 jump arcs. Pre-sized on
     /// admission so runtime updates perform zero heap allocations.
     pub(crate) jump_pending: Vec<bool>,
+    /// Optional horizontal launch direction paired with `jump_pending` so
+    /// 2005 jump arcs launch toward their landing instead of on the spot.
+    pub(crate) jump_direction: Vec<Option<super::math::Vec3>>,
     pub(crate) held: Vec<bool>,
     pub(crate) orders: Vec<Option<(usize, usize)>>,
     pub(crate) wall_press: Vec<WallPress>,
@@ -186,6 +189,7 @@ impl Swbf2Nav {
             barrier_toggles,
             boundary_polygon_count,
             jump_pending: Vec::new(),
+            jump_direction: Vec::new(),
             held: Vec::new(),
             orders: Vec::new(),
             wall_press: Vec::new(),
@@ -473,6 +477,7 @@ impl Swbf2Nav {
     pub fn reserve_controls(&mut self, capacity: usize) {
         if self.jump_pending.len() < capacity {
             self.jump_pending.resize(capacity, false);
+            self.jump_direction.resize(capacity, None);
             self.held.resize(capacity, false);
             self.legs.resize(capacity, None);
             self.orders.resize(capacity, None);
@@ -498,17 +503,32 @@ impl Swbf2Nav {
     pub(crate) fn set_jump_pending(&mut self, control: usize, value: bool) {
         if control < self.jump_pending.len() {
             self.jump_pending[control] = value;
+            if !value {
+                self.jump_direction[control] = None;
+            }
         }
     }
 
-    pub(crate) fn take_jump_pending(&mut self, control: usize) -> bool {
-        if let Some(slot) = self.jump_pending.get_mut(control) {
-            let was = *slot;
-            *slot = false;
-            was
-        } else {
-            false
+    pub(crate) fn set_jump_pending_directed(
+        &mut self,
+        control: usize,
+        direction: super::math::Vec3,
+    ) {
+        if control < self.jump_pending.len() {
+            self.jump_pending[control] = true;
+            self.jump_direction[control] = Some(direction);
         }
+    }
+
+    pub(crate) fn take_jump_pending_directed(
+        &mut self,
+        control: usize,
+    ) -> Option<Option<super::math::Vec3>> {
+        let slot = self.jump_pending.get_mut(control)?;
+        let was = *slot;
+        *slot = false;
+        let dir = self.jump_direction.get_mut(control).and_then(Option::take);
+        was.then_some(dir)
     }
 
     /// Block dynamic planning arcs matching `name` (either a `plnp` group arc

@@ -262,8 +262,8 @@ pub struct Replicas {
     walker_flash: Option<[f64; 3]>,
     // Each registry weapon's ChargeUpEffect group, where the library has it.
     charge_effects: Vec<Option<usize>>,
-    // Active 2005 Characters ChargeUpEffect glow handles: (unit, handle, seen).
-    swbf2_glows: Vec<((u32, u32), u32, bool)>,
+    // Active 2005 Characters ChargeUpEffect glow handles: (unit, group, handle, seen).
+    swbf2_glows: Vec<((u32, u32), usize, u32, bool)>,
     bound: Index,
     pub visible: usize,
     /// BFE_AI_TRACE: the drawn soldiers' census, beside the world's.
@@ -1869,11 +1869,51 @@ impl Replicas {
             bridge,
         );
     }
+    /// The local player's predicted primary weapon charge state:
+    /// - `Some(Some((registry_weapon, held, max_pressed)))` while holding a charge
+    /// - `Some(None)` when predicted and not charging (clears immediately on fire/cancel
+    ///   without falling back to a stale wire snapshot)
+    /// - `None` when no predicted primary weapon is present
+    pub(crate) fn predicted_primary_charge(
+        &self,
+        prediction: &super::replay::Replay,
+    ) -> Option<Option<(usize, f64, f64)>> {
+        let wanted = prediction.selected()[0];
+        let mut count = 0usize;
+        for weapon in prediction.weapons() {
+            let channel = self.hud.weapon_channel(weapon.def.0).unwrap_or(0);
+            if channel != 0 {
+                continue;
+            }
+            if count as f64 == wanted {
+                if !weapon.charging {
+                    return Some(None);
+                }
+                let id = self
+                    .presented
+                    .definitions
+                    .get((weapon.def.0 as usize).checked_sub(1)?)?
+                    .2;
+                let most = self.guns.holds.get(id).copied().unwrap_or(0.);
+                let most = if most > 0. {
+                    most
+                } else if weapon.limit.is_finite() && weapon.limit > 0. {
+                    weapon.limit
+                } else {
+                    return Some(None);
+                };
+                return Some(Some((id, weapon.held, most)));
+            }
+            count += 1;
+        }
+        None
+    }
     /// Lightning arcs for a 2005 battle whose soldiers live in `Characters` rather than `Units`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_swbf2_arcs(
         &mut self,
         receiver: &Receiver,
+        prediction: &super::replay::Replay,
         characters: &mut crate::characters::Characters,
         arms: Option<&super::first_person2::Views>,
         dt: f64,
@@ -1889,6 +1929,7 @@ impl Replicas {
         let arms_visible = arms.is_some_and(|a| a.is_visible());
         self.arcs.begin(dt, eye, [turn.x, turn.y, turn.z, turn.w], arms.and_then(|a| a.arc_pose()));
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let own_charge = self.predicted_primary_charge(prediction);
         let guns = &self.guns;
         if self.arcs.reads_units() {
             let mission = self.combat.mission_effects.as_deref();
@@ -1896,6 +1937,7 @@ impl Replicas {
                 receiver,
                 guns,
                 arms,
+                own_charge,
                 |class| mission.and_then(|m| m.powers.class_lightning_cone(class)),
                 &mut self.arcs,
             );
@@ -1913,7 +1955,9 @@ impl Replicas {
             let class = characters.class_registry(id)?;
             let caster = guns.casters.get(class).copied().flatten();
             Some(match caster {
-                Some((weapon, _)) if id == own && arms_visible => arms?.fire_point_world(weapon),
+                Some((weapon, _)) if id == own && arms_visible => {
+                    arms?.fire_point_world_with_fallback(weapon, guns.muzzles[weapon])
+                }
                 Some((weapon, _)) => characters.weapon_fire_point_world(id, weapon, guns.muzzles[weapon]),
                 None => characters.hand_world(id),
             })

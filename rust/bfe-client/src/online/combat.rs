@@ -1247,11 +1247,8 @@ impl Combat {
     /// charge. `handle` is the one this gave last frame for the same gun
     /// (None starts it); call before `draw`.
     pub fn glow(&mut self, handle: Option<u32>, group: usize, position: [f64; 3], turn: [f64; 4], tint: f64) -> Option<u32> {
-        let handle = match handle {
-            Some(handle) => {
-                self.effects.sync(handle, position, Some(turn), None);
-                Some(handle)
-            }
+        let handle = match handle.filter(|&h| self.effects.playing(h)) {
+            Some(handle) => Some(handle),
             None => self.effects.start_turned(group, position, [0.; 3], turn, 0),
         };
         if let Some(handle) = handle {

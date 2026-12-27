@@ -4584,3 +4584,144 @@ fn a_younger_waiting_walk_with_rays_to_spare_does_not_start_ahead_of_older_ones(
     assert_eq!(started, [walks[0].0], "only the oldest");
     assert!(walks[5].1.cursor.is_none() && nav.swbf2_ground_waiting(&walks[5].1));
 }
+
+#[test]
+fn a_2005_jump_arc_waits_for_edge_launches_toward_landing_and_aborts_unlandable_chasms() {
+    // Valid 3 m gap (x = 5..8) on a 12 m jump arc: must not jump early from x = 0,
+    // and must jump with a directed horizontal vector toward the landing at the rim (x = 4).
+    let valid_data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[12,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true,"jump":true}]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&valid_data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(31);
+    world.deck = Some([-5.0, -5.0, 20.0, 5.0]);
+    world.pits.push([5.0, -5.0, 8.0, 5.0]);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(12.0, 0.0, 0.0), GotoMode::Route);
+    let early = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    assert!(!early.jump, "must not jump 5 m before the gap");
+    unit.position = Vec3::new(4.0, 0.0, 0.0);
+    let at_rim = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    assert!(at_rim.jump, "must jump at the rim of a landable 3 m gap");
+    let dir = at_rim.jet_direction.flatten().expect("jump arc must emit a directed launch vector");
+    let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    let (dx, dz) = (wp.x - unit.position.x, wp.z - unit.position.z);
+    let len = v8math::hypot(dx, dz);
+    assert!(
+        dir.x > 0.9 && (dir.x - dx / len).abs() < 1e-5 && (dir.z - dz / len).abs() < 1e-5,
+        "launch must point toward landing waypoint {wp:?}: {dir:?}"
+    );
+
+    // Unlandable 10 m chasm (x = 5..15) on an 18 m jump arc: must refuse the jump and stop at the rim.
+    let chasm_data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[18,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true,"jump":true}]
+    }}"#).unwrap();
+    let mut nav2 = MapNavigation::new_swbf2(&chasm_data, None, None, Default::default()).unwrap();
+    let mut world2 = TestWorld::new(32);
+    world2.deck = Some([-5.0, -5.0, 25.0, 5.0]);
+    world2.pits.push([5.0, -5.0, 15.0, 5.0]);
+    let mut unit2 = make_soldier(2, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h2 = Swbf2GroundGoto::new(nav2.new_control());
+    nav2.swbf2_ground_goto(&mut h2, &mut unit2, &mut world2, Vec3::new(18.0, 0.0, 0.0), GotoMode::Route);
+    unit2.position = Vec3::new(4.0, 0.0, 0.0);
+    let aborted = nav2.swbf2_navigation_input(h2.control, &mut unit2, 1.0 / 60.0, None, true, &mut world2);
+    assert!(!aborted.jump, "must not jump across an unlandable 10 m chasm");
+    assert!(!nav2.controls[h2.control].request.valid, "must halt immediately at the rim");
+    assert!(nav2.swbf2.as_ref().unwrap().legs[h2.control].unwrap().barrier_blocked);
+}
+
+#[test]
+fn landing_stick_reprojects_planning_plane_waypoint_height_instead_of_braking_backward() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    let mut world = TestWorld::new(41);
+    world.flat = true;
+    // Waypoint sits on a planning plane at y = -73 while the soldier jumps across y = 0.
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(0.0, -73.0, 4.0), GotoMode::Straight);
+    unit.soldier.as_mut().unwrap().air = Air::Jump;
+    unit.position = Vec3::new(0.0, 0.5, 0.0);
+    unit.velocity = Vec3::new(0.0, 6.0, 4.0);
+    let intent = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    assert!(
+        intent.forward > 0.0,
+        "planning-plane hub y = -73 must not make landing_stick brake backward: {intent:?}"
+    );
+}
+
+#[test]
+fn a_sampled_hub_waypoint_over_a_pit_snaps_back_to_the_supported_hub_center() {
+    // Narrow bridge (z in -1.5..1.5); middle hub has radius 5 extending far out over the pit.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[
+            {"position":[0,0,0],"radius":1},
+            {"position":[15,0,0],"radius":5},
+            {"position":[35,0,0],"radius":1}
+        ],
+        "arcs":[
+            {"start":0,"end":1,"filterFlags":1},
+            {"start":1,"end":2,"filterFlags":1}
+        ]
+    }}"#).unwrap();
+    for seed in 1..20u32 {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(seed);
+        world.deck = Some([-5.0, -1.5, 40.0, 1.5]);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(35.0, 0.0, 0.0), GotoMode::Route);
+        let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+        assert!(
+            wp.z.abs() <= 1.5,
+            "seed {seed}: hub waypoint must stay on the bridge instead of hanging over the pit: {wp:?}"
+        );
+    }
+}
+
+#[test]
+fn a_corridor_start_whose_first_hub_crosses_a_pit_switches_ends_or_fails_safely() {
+    // Wide corridor between Hub 0 (0,0,0, r=6) and Hub 1 (20,0,0, r=6): a soldier at (10, 0, 4)
+    // attaches with kind == 2 (inside corridor). A pit between (10, 4) and Hub 1 (20, 0) must
+    // divert the route to Hub 0; pits toward both ends must fail instead of marching into a pit.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[
+            {"position":[0,0,0],"radius":6},
+            {"position":[20,0,0],"radius":6},
+            {"position":[60,0,0],"radius":3}
+        ],
+        "arcs":[
+            {"start":0,"end":1,"filterFlags":1},
+            {"start":1,"end":2,"filterFlags":1}
+        ]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let start = Vec3::new(10.0, 0.0, 4.0);
+    assert_eq!(
+        nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap().attach_2d(start, 1, false).kind,
+        2,
+        "start must lie inside the tapered corridor"
+    );
+    let mut world = TestWorld::new(51);
+    world.pits.push([12.0, 1.0, 18.0, 5.0]);
+    let mut unit = make_soldier(1, start, false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60.0, 0.0, 0.0), GotoMode::Route);
+    assert!(!h.failed && nav.control_following(h.control));
+    let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    assert!(wp.x < 7.0, "corridor start over pit toward Hub 1 must switch to Hub 0: {wp:?}");
+
+    // With pits blocking both ends of the corridor and no other hub clear, the route must fail cleanly.
+    let mut nav2 = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world2 = TestWorld::new(52);
+    world2.pits.push([12.0, 1.0, 18.0, 5.0]);
+    world2.pits.push([2.0, 1.0, 8.0, 5.0]);
+    world2.pits.push([10.0, -2.0, 58.0, 2.0]);
+    let mut unit2 = make_soldier(2, start, false);
+    let mut h2 = Swbf2GroundGoto::new(nav2.new_control());
+    nav2.swbf2_ground_goto(&mut h2, &mut unit2, &mut world2, Vec3::new(60.0, 0.0, 0.0), GotoMode::Route);
+    assert!(h2.failed, "corridor start with pits blocking every reachable hub must fail cleanly");
+}

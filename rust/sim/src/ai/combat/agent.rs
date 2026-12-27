@@ -872,7 +872,7 @@ impl CombatAgent {
         let n = normalize_xz(f(p.x - self.hazard.x), f(p.z - self.hazard.z));
         let ca = Vector3 { x: f(p.x + f(n.x * 20.0)), y: f(p.y + f(n.y * 20.0)), z: f(p.z + f(n.z * 20.0)) };
         let mut dived = false;
-        if draw_int(w, Gen::A, 0.0, 1.0) == 0.0 {
+        if !w.uses_swbf2() && draw_int(w, Gen::A, 0.0, 1.0) == 0.0 {
             let cn = normalize_xz(f(ca.x - p.x), f(ca.z - p.z));
             let fwd = w.forward(unit);
             let cm = normalize_xz(fwd.x, fwd.z);
@@ -1699,7 +1699,7 @@ impl CombatAgent {
         };
         let pa = Vector3 { x: f(p.x + pa.x), y: f(p.y + pa.y), z: f(p.z + pa.z) };
         self.pattern_goto(w, &pa);
-        if draw_int(w, Gen::A, 1.0, 5.0) == 2.0 {
+        if !w.uses_swbf2() && draw_int(w, Gen::A, 1.0, 5.0) == 2.0 {
             w.ctl_mut(c).dodge = Some(if self.patterns.side == 0.0 { -1.0 } else { 1.0 });
         }
     }

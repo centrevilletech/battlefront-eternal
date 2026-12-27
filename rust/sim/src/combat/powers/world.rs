@@ -115,6 +115,8 @@ pub trait PowerHost {
     fn pay_guard(&mut self, _w: &mut World, _life: LifeKey, cost: f64) -> bool {
         cost <= 0.0
     }
+    /// A guard stopped a power: trigger the defender's directional deflect reaction if authored.
+    fn blocked(&mut self, _w: &mut World, _life: LifeKey, _reaction: Option<u16>) {}
     /// A push threw this soldier: its movement must end any roll or sprint.
     fn thrown(&mut self, _w: &mut World, _life: LifeKey) {}
     /// A fast flat push put this soldier straight into ground tumble.
@@ -339,7 +341,7 @@ fn footing_of(u: &Unit) -> Footing {
 /// Commit the resulting velocity and the soldier's reaction together. A blade,
 /// a blast and a cone can give different velocities for the same strength.
 pub(crate) fn apply_push_in(w: &mut World, host: &mut dyn PowerHost, key: LifeKey, velocity: V3, strength: f64) -> bool {
-    let Some(unit) = key.unit(&w.sim.store).filter(|u| alive(u)) else { return false };
+    let Some(unit) = key.unit(&w.sim.store).filter(|u| !u.removed && !(u.dead && u.combat.blow_apart)) else { return false };
     let footing = host.footing(w, key).unwrap_or_else(|| footing_of(unit));
     let Some(UnitBody::Soldier(s)) = key.unit_mut(&mut w.sim.store).map(|u| &mut u.soldier) else { return false };
     let Some(reaction) = geometry::reaction(footing, velocity, strength, s.normal) else { return false };
@@ -581,6 +583,16 @@ impl Powers {
 
     fn row(&self, life: LifeKey) -> Option<&LifeRow> {
         self.lives.get(life.slot as usize)?.as_ref().filter(|r| r.life == life)
+    }
+
+    /// A timed attachment can be purely visual, as on the incinerator.
+    /// Publishing it separately preserves the lifetime and owner of any
+    /// damaging burn the victim already has.
+    pub(crate) fn show_smolder(&mut self, caster: LifeKey, target: LifeKey, effect: StrId, seconds: f64) {
+        if seconds > 0.0 && self.published.len() < self.published.capacity() {
+            let event = PowerEvent { sequence: 0, tick: self.tick, caster, target: Some(target), weapon: 0, kind: PowerEventKind::Hit, bot: false };
+            self.published.push((event, Some((effect, seconds))));
+        }
     }
 
     fn event(&mut self, caster: LifeKey, target: Option<LifeKey>, weapon: u32, kind: PowerEventKind, bot: bool) {
@@ -827,7 +839,13 @@ impl Powers {
         let Some(t) = target.key.unit(&w.sim.store) else { return false };
         let UnitBody::Soldier(s) = &t.soldier else { return false };
         let angle = relative_horizontal_angle_deg(s.aim_yaw, om::sub(from, target.feet));
-        angle_in_range_deg(angle, guard.min_angle_deg, guard.max_angle_deg) && host.pay_guard(w, target.key, guard.energy_cost)
+        if angle_in_range_deg(angle, guard.min_angle_deg, guard.max_angle_deg) && host.pay_guard(w, target.key, guard.energy_cost) {
+            let (_, reaction) = guard.reaction(angle);
+            host.blocked(w, target.key, reaction);
+            true
+        } else {
+            false
+        }
     }
 
     fn hurt(&mut self, w: &mut World, host: &mut dyn PowerHost, c: &Caster, target: Body, weapon: u32, amount: f64) {
@@ -901,7 +919,7 @@ impl Powers {
     /// then the lifted direction is added. Returns whether the body was thrown.
     fn shove(&mut self, w: &mut World, host: &mut dyn PowerHost, origin: V3, target: Body, strength: f64) -> bool {
         let Some(t) = target.key.unit(&w.sim.store) else { return false };
-        if !alive(t) {
+        if t.removed || (t.dead && t.combat.blow_apart) {
             return false;
         }
         let UnitBody::Soldier(s) = &t.soldier else { return false };
@@ -1162,7 +1180,8 @@ impl Powers {
         w.combat.power_effects.tick_burns(dt, |life, burn, emit_fx| {
             self.burn_scratch.push((life, burn, emit_fx));
         });
-        for &(life, burn, emit_fx) in &self.burn_scratch {
+        for index in 0..self.burn_scratch.len() {
+            let (life, burn, emit_fx) = self.burn_scratch[index];
             if !life.unit(&w.sim.store).is_some_and(alive) {
                 w.combat.power_effects.clear_slot(life.slot);
                 continue;
@@ -1182,10 +1201,9 @@ impl Powers {
             }
             // The burn's effect travels with the burning life (the viewer puts
             // it on the bones the weapon names) for the seconds it has left.
-            if emit_fx && burn.seconds > 0.0 && self.published.len() < self.published.capacity() {
+            if emit_fx {
                 if let Some(fx) = burn.effect.filter(|_| life.unit(&w.sim.store).is_some_and(alive)) {
-                    let event = PowerEvent { sequence: 0, tick: self.tick, caster: burn.attacker, target: Some(life), weapon: 0, kind: PowerEventKind::Hit, bot: false };
-                    self.published.push((event, Some((fx, burn.seconds))));
+                    self.show_smolder(burn.attacker, life, fx, burn.seconds);
                 }
             }
         }

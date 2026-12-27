@@ -331,6 +331,10 @@ struct Slot {
     arrive: Option<f64>,
     /// When this body's death began, if it has.
     died_at: Option<f64>,
+    /// Visual fade (`0..=1`) applied by a 2005 stealth field for the current viewer.
+    cloak_fade: f64,
+    /// True when a stealthed enemy should hide attached buff glows from this viewer.
+    cloak_hidden: bool,
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Drawn {
@@ -777,6 +781,8 @@ impl Characters {
                 leaving: None,
                 arrive: None,
                 died_at: None,
+                cloak_fade: 0.,
+                cloak_hidden: false,
             })
             .collect();
         Ok(Self {
@@ -956,6 +962,8 @@ impl Characters {
             s.weapon_pose = None;
             s.aim_bones = None;
             s.cloth_cut = true;
+            s.cloak_fade = 0.;
+            s.cloak_hidden = false;
             s.leaving = None;
             s.arrive = None;
             s.died_at = None;
@@ -1077,6 +1085,9 @@ impl Characters {
                 network::ShotReplay { rounds: &replay.shots, ids: &guns.ids, ahead: &guns.ahead }
             })
             .unwrap_or_default();
+        let own_charging = replay.zip(resources).is_some_and(|(replay, resources)| {
+            matches!(resources.predicted_primary_charge(replay), Some(Some(_)))
+        });
         // Where the camera follows him: the prediction and its smoothing offset.
         let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
@@ -1180,8 +1191,8 @@ impl Characters {
                 let model = &self.models[slot.model];
                 let weapon = model.weapon_index(e.weapon_id);
                 let predicted = e.owner == own_life && shots.predicts(e.weapon_id);
-                if let Some(ahead) = self.ahead.filter(|a| a.id == e.owner && e.shot) {
-                    // A world-only round must begin on the clock used by the body.
+                if let Some(ahead) = self.ahead.filter(|a| a.id == e.owner) {
+                    // World events (reloads, throws, world-only rounds) must begin on the predicted body clock.
                     e.tick = ahead.newest(f64::from(e.tick));
                 }
                 slot.clocks.published(e, &model.class, weapon, predicted);
@@ -1198,6 +1209,17 @@ impl Characters {
             let slot = &mut self.slots[i];
             let own =
                 receiver.own.id == row[r::ID] && receiver.own.generation == row[r::GENERATION];
+            let friendly_or_self = own || {
+                let unit_team = row[r::TEAM] as usize;
+                let viewer_team = receiver.own.team;
+                if let Some(resources) = resources {
+                    resources.hud.team_relation(viewer_team, unit_team) >= 0.
+                } else {
+                    viewer_team == 0 || unit_team == usize::from(viewer_team)
+                }
+            };
+            slot.cloak_fade = receiver.swbf2_cloak_fade(id, friendly_or_self);
+            slot.cloak_hidden = !friendly_or_self && receiver.swbf2_stealthed(id);
             let ahead = self.ahead.filter(|ahead| own && ahead.id == id);
             let mut ahead_row;
             let row = match ahead {
@@ -1262,7 +1284,7 @@ impl Characters {
             // relaxes 2.5 s plus the weapon's shot delay after their last round.
             if !model.class.tables.has_alert(weapon) {
                 state.alert = false;
-            } else if own && eyes {
+            } else if own && (eyes || own_charging) {
                 state.alert = true;
             }
             if local.is_none() {
@@ -1310,7 +1332,12 @@ impl Characters {
                 state.anim_time = melee.anim_time;
                 state.blades_off = melee.blades_off;
                 state.swing_turn = melee.swing_turn;
-                if let Some((clip, time)) = slot.clocks.melee.and_then(|p| p.reaction_at(f64::from(state.tick))) {
+                if let Some((clip, time)) = slot
+                    .clocks
+                    .melee
+                    .filter(|p| p.state == melee.state)
+                    .and_then(|p| p.reaction_at(f64::from(world_tick)))
+                {
                     state.contact_clip = Some(clip);
                     state.anim_time = time;
                 }
@@ -1357,12 +1384,12 @@ impl Characters {
                     })
             } else if let Some(swbf2) = ahead_swbf2 {
                 swbf2.tumble.and_then(|tumble| {
-                    use bfe_content_native::animation2::state::{TumblePhase, TumblePose};
-                    let phase_code = if state.action == Action::Death || tumble.dead {
-                        6
-                    } else {
-                        tumble.phase as u8
-                    };
+                    use bfe_content_native::animation2::state::{Air, TumblePhase, TumblePose};
+                    let phase_code = tumble.display_phase(
+                        state.action != Action::Death && !tumble.dead,
+                        state.air == Air::Ground,
+                        state.velocity,
+                    );
                     decode_tumble_phase(phase_code).map(|phase| TumblePose {
                         phase,
                         front: tumble.front,
@@ -1517,7 +1544,13 @@ impl Characters {
         (s.id == Some(id)).then(|| self.models[s.model].registry)
     }
     pub(crate) fn body_hidden(&self, id: (u32, u32)) -> bool {
-        self.hidden_own == Some(id) || self.hidden_crew.contains(&id) || self.blown.contains(&id)
+        self.hidden_own == Some(id)
+            || self.hidden_crew.contains(&id)
+            || self.blown.contains(&id)
+            || self
+                .leases
+                .get(&id)
+                .is_some_and(|&i| self.slots[i].id == Some(id) && self.slots[i].cloak_hidden)
     }
     pub(crate) fn weapon_fire_matrix(
         &mut self,
@@ -1763,11 +1796,13 @@ impl Characters {
         p[1] += 2.25;
         Some(p)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn list_for_arcs(
         &mut self,
         receiver: &Receiver,
         guns: &crate::online::lightning::Guns,
         arms: Option<&crate::online::first_person2::Views>,
+        own_charge: Option<Option<(usize, f64, f64)>>,
         cone_of: impl Fn(usize) -> Option<f64>,
         arcs: &mut crate::online::lightning::Arcs,
     ) {
@@ -1791,16 +1826,27 @@ impl Characters {
             let muzzle = match caster {
                 _ if dead || mounted || cone.is_none() => None,
                 Some((weapon, _)) if id == own && arms.is_some_and(|a| a.is_visible()) => {
-                    arms.and_then(|a| a.fire_point_world(weapon))
+                    arms.and_then(|a| a.fire_point_world_with_fallback(weapon, guns.muzzles[weapon]))
                 }
                 Some((weapon, _)) => self.weapon_fire_point_world(id, weapon, guns.muzzles[weapon]),
                 None => self.hand_world(id),
             };
-            let charge = caster.and_then(|(weapon, _)| {
-                let row = receiver.record(k::SOLDIER, id.0.into(), id.1.into())?;
-                (row[r::WEAPON] as usize == weapon && guns.holds[weapon] > 0.)
-                    .then_some(row[r::CHARGE] / 63.)
-            }).unwrap_or(0.);
+            let (pressed, max_pressed) = match caster {
+                Some((weapon, _)) => {
+                    let row = receiver.record(k::SOLDIER, id.0.into(), id.1.into());
+                    arc_charge_state(
+                        dead,
+                        mounted,
+                        id == own,
+                        own_charge,
+                        weapon,
+                        row.map(|r| r[r::WEAPON] as usize),
+                        row.map_or(0., |r| r[r::CHARGE]),
+                        &guns.holds,
+                    )
+                }
+                None => (0., 1.),
+            };
             let hidden = self.hidden_own == Some(id) || self.hidden_crew.contains(&id) || self.blown.contains(&id)
                 || (mounted && (state.seat_clip.is_none() || self.slots[i].seat.is_none()));
             let facts = crate::online::lightning::Unit {
@@ -1818,9 +1864,9 @@ impl Characters {
                 current_muzzle: muzzle,
                 cone,
                 color: caster.and_then(|(weapon, _)| guns.colors[weapon]),
-                charging: charge > 0. && muzzle.is_some(),
-                pressed: charge,
-                max_pressed: 1.,
+                charging: !dead && !mounted && pressed > 0. && muzzle.is_some(),
+                pressed,
+                max_pressed,
                 shield: None,
             };
             arcs.list(i, &facts);
@@ -1924,7 +1970,8 @@ impl Characters {
                 (Some(at), _) => fade.max(((self.shown - at) / FADE_TICKS).clamp(0., 1.)),
                 (None, Some(at)) => fade.max(1. - ((self.shown - at) / FADE_TICKS).clamp(0., 1.)),
                 _ => fade,
-            };
+            }
+            .max(s.cloak_fade);
             let body_visible = body_visible.filter(|_| fade < 1.);
             let raw_thrown = s.thrown.matrix_at(shown);
             let hide_primary_in_hand = raw_thrown.is_some();
@@ -2110,6 +2157,9 @@ impl Characters {
                     for row in rows {
                         if row[draw::REC_FLAGS] as u32 & draw::NO_SHADOW == 0 {
                             row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&light);
+                        }
+                        if s.cloak_fade > 0.25 {
+                            row[draw::REC_FLAGS] = f64::from(row[draw::REC_FLAGS] as u32 | draw::NO_SHADOW);
                         }
                     }
                 }
@@ -2885,5 +2935,71 @@ mod thrown_tests {
         assert!(chars.carrier_pose(unit, None).unwrap().hidden);
         chars.hidden_own = None;
         assert!(!chars.carrier_pose(unit, None).unwrap().hidden);
+    }
+
+    #[test]
+    fn arc_charge_state_tracks_predicted_own_and_remote_wire_and_clears_on_end() {
+        let holds = [0., 3.0];
+        // Local predicted charge ramps immediately and ignores stale 0 on wire.
+        assert_eq!(
+            arc_charge_state(false, false, true, Some(Some((1, 1.5, 3.0))), 1, Some(1), 0., &holds),
+            (1.5, 3.0)
+        );
+        // Local release or cancel clears immediately even while wire still carries stale charge.
+        assert_eq!(
+            arc_charge_state(false, false, true, Some(None), 1, Some(1), 63., &holds),
+            (0., 1.)
+        );
+        // Switching away from the caster weapon clears immediately.
+        assert_eq!(
+            arc_charge_state(false, false, true, Some(Some((2, 1.0, 3.0))), 1, Some(1), 63., &holds),
+            (0., 1.)
+        );
+        // Remote soldier reads replicated charge step when holding the caster.
+        assert_eq!(
+            arc_charge_state(false, false, false, None, 1, Some(1), 42., &holds),
+            (2.0, 3.0)
+        );
+        // Dead or seated clears immediately.
+        assert_eq!(
+            arc_charge_state(true, false, true, Some(Some((1, 2.0, 3.0))), 1, Some(1), 63., &holds),
+            (0., 1.)
+        );
+        assert_eq!(
+            arc_charge_state(false, true, false, None, 1, Some(1), 63., &holds),
+            (0., 1.)
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arc_charge_state(
+    dead: bool,
+    mounted: bool,
+    is_own: bool,
+    own_charge: Option<Option<(usize, f64, f64)>>,
+    caster_weapon: usize,
+    wire_weapon: Option<usize>,
+    wire_charge_step: f64,
+    holds: &[f64],
+) -> (f64, f64) {
+    if dead || mounted {
+        return (0., 1.);
+    }
+    if is_own {
+        if let Some(predicted) = own_charge {
+            return match predicted {
+                Some((weapon, held, most)) if weapon == caster_weapon && held > 0. && most > 0. => {
+                    (held, most)
+                }
+                _ => (0., 1.),
+            };
+        }
+    }
+    let most = holds.get(caster_weapon).copied().unwrap_or(0.);
+    if wire_weapon == Some(caster_weapon) && most > 0. && wire_charge_step > 0. {
+        (wire_charge_step / 63. * most, most)
+    } else {
+        (0., 1.)
     }
 }

@@ -520,7 +520,7 @@ fn each_gait_uses_its_own_banks_reference_skeleton() {
 }
 
 #[test]
-fn all_eight_inputs_plant_the_contact_foot_and_turn_the_body_toward_the_travel() {
+fn all_eight_inputs_plant_the_contact_foot_and_keep_the_upper_body_on_aim() {
     let (class, def) = stride_fixture(1.);
     let name = "umber_test_stand_runforward_full";
     for yaw in [0., 1.1, -1.7] {
@@ -559,17 +559,15 @@ fn all_eight_inputs_plant_the_contact_foot_and_turn_the_body_toward_the_travel()
                 if tick >= 43 {
                     let foot = pose.world[1].elements;
                     let first = *anchor.get_or_insert([foot[12], foot[14]]);
-                    // Straight to the side his body stops 18 degrees short of his travel, and his feet slip.
                     assert!(
-                        sample.travel_yaw.abs() > 72_f64.to_radians() ||
                         (first[0] - foot[12]).hypot(first[1] - foot[14]) < 1e-8,
                         "input {forward}/{right} at {yaw}, tick {tick}"
                     );
-                    // His clips take no aim here, so his chest runs along with his hips.
                     let chest = pose.world[4].elements;
-                    let off = (chest[8] * yaw.cos() - chest[10] * yaw.sin()).atan2(chest[8] * yaw.sin() + chest[10] * yaw.cos());
-                    let share = sample.travel_yaw.abs().min(72_f64.to_radians());
-                    assert!((off.abs() - share).abs() < 0.02, "input {forward}/{right} at {yaw}, tick {tick}: {off} against {share}");
+                    assert!(
+                        (chest[8] - yaw.sin()).hypot(chest[10] - yaw.cos()) < 1e-8,
+                        "chest drifted off aim for {forward}/{right} at {yaw}, tick {tick}"
+                    );
                 }
             }
         }
@@ -1272,4 +1270,144 @@ fn idle_on_legs(banks: &[&str], legless: &str, legged: &str, weapon: &str) {
 fn a_legless_idle_stands_on_the_next_idles_legs() {
     idle_on_legs(&["umber"], "umber_pistol_stand_idle_emote", "umber_tool_stand_idle_emote", "pistol");
     idle_on_legs(&["umber", "ochre"], "ochre_rifle_stand_idle_emote", "umber_rifle_stand_idle_emote", "rifle");
+}
+
+#[test]
+fn camera_relative_lateral_and_diagonal_movement_with_shooting_keeps_lateral_clip_and_aim() {
+    let bone = |name: &str, parent: i32, y: f64, z: f64| {
+        json!({"name": name, "parent": parent, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,y,z,1]})
+    };
+    let mesh = json::parse(
+        &json!({
+            "attach": "hp_weapons",
+            "bones": [
+                bone("DummyRoot", -1, 0.0, 0.0),
+                bone("bone_pelvis", 0, 1.0, 0.0),
+                bone("bone_l_thigh", 1, -0.1, 0.0),
+                bone("bone_r_thigh", 1, -0.1, 0.0),
+                bone("bone_a_spine", 1, 0.1, 0.0),
+                bone("bone_b_spine", 4, 0.15, 0.0),
+                bone("bone_ribcage", 5, 0.2, 0.0),
+                bone("bone_head", 6, 0.35, 0.0),
+                bone("hp_weapons", 6, -0.05, 0.45)
+            ],
+            "parts": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let actor = build_actor(&mesh, &[]).unwrap();
+    let root = zero_hash::crc_hex("DummyRoot");
+    let thigh = zero_hash::crc_hex("bone_l_thigh");
+    let rib = zero_hash::crc_hex("bone_ribcage");
+    let wep = zero_hash::crc_hex("hp_weapons");
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    let mut samples = Vec::<f32>::new();
+    let mut clips = Vec::new();
+    let mut add_stride = |name: &str, dx: f32, dz: f32| {
+        clips.push(json!({
+            "crc": zero_hash::crc_hex(name),
+            "flags": 1,
+            "offset": samples.len(),
+            "frames": 2,
+            "tracks": [&root, &thigh, &rib, &wep]
+        }));
+        samples.extend([0., 0., 0., 1., 0., 0., 0.]);
+        samples.extend([0., 0., 0., 1., dx, 0., dz]);
+        samples.extend([0., 0., 0., 1., 0., -0.1, 0.]);
+        samples.extend([q, 0., 0., q, 0., -0.1, 0.]);
+        for _ in 0..2 {
+            samples.extend([0., 0., 0., 1., 0., 0.2, 0.]);
+        }
+        for _ in 0..2 {
+            samples.extend([0., 0., 0., 1., 0., -0.05, 0.45]);
+        }
+    };
+    add_stride("umber_rifle_stand_idle_full", 0.0, 0.0);
+    add_stride("umber_rifle_stand_runforward_full", 0.0, 0.6);
+    add_stride("umber_rifle_stand_runbackward_full", 0.0, -0.5);
+    add_stride("umber_rifle_stand_walkleft_full", 0.4, 0.0);
+    add_stride("umber_rifle_stand_walkright_full", -0.4, 0.0);
+    let mut add_upper = |name: &str| {
+        clips.push(json!({
+            "crc": zero_hash::crc_hex(name),
+            "flags": 0,
+            "offset": samples.len(),
+            "frames": 2,
+            "tracks": [&rib, &wep]
+        }));
+        for _ in 0..2 {
+            samples.extend([0., 0., 0., 1., 0., 0.2, 0.]);
+        }
+        for _ in 0..2 {
+            samples.extend([0., 0., 0., 1., 0., -0.05, 0.45]);
+        }
+    };
+    add_upper("umber_rifle_standalert_walkleft_upper");
+    add_upper("umber_rifle_stand_shoot_full");
+
+    let meta = json::parse(&json!({"fps": 10, "banks": {"umber": {"clips": clips}}}).to_string()).unwrap();
+    let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+    let archive = Archive::new(&meta, &bytes).unwrap();
+    let def = json::parse(
+        &json!({
+            "MaxSpeed": 6.5,
+            "MaxStrafeSpeed": 4.5,
+            "properties": [["MaxSpeed", "6.5"], ["MaxStrafeSpeed", "4.5"]],
+            "weapons": [{"AnimationBank": "rifle"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sets = json::parse(
+        &json!({"set": [
+            {"values": ["standalert_walkleft_upper"], "children": [{"key": "AimType", "values": ["Torso"]}]},
+            {"values": ["stand_shoot_upper"], "children": [{"key": "AimType", "values": ["Torso"]}, {"key": "BlendInTime", "values": [0.0]}, {"key": "BlendOutTime", "values": [0.0]}]}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let animation = Character::bind("trooper", &def, &["umber".into()], &actor, &archive, &archive).unwrap();
+    let tables = Tables::new(&animation, &def, &sets, &bfe_content::Value::Null).unwrap();
+    let class = Class { side: String::new(), name: "trooper".into(), model: String::new(), animation, tables };
+    let rig = &class.animation.rig;
+    let pelvis = rig.joint("bone_pelvis").unwrap();
+    let wep_i = rig.joint("hp_weapons").unwrap();
+
+    for yaw in [0.0_f64, 1.2, -1.9] {
+        for (forward, right, want_clip, lateral) in [
+            (0.0, -1.0, "stand_walkleft", true),
+            (0.0, 1.0, "stand_walkright", true),
+            (1.0, -1.0, "stand_runforward", false),
+            (1.0, 1.0, "stand_runforward", false),
+            (-1.0, -0.7, "stand_runbackward", false),
+            (-1.0, 0.7, "stand_runbackward", false),
+        ] {
+            let mut trial = Trial::new(&def, 10, yaw);
+            let mut player = Player::default();
+            let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+            let mut pose = arena.slot(0, rig.joints.len());
+            let input = Input { forward, right, ..Default::default() };
+            let pitch = 0.3_f64;
+            for tick in 0..80 {
+                let mut s = trial.advance(tick, input, Actions::default());
+                s.alert = true;
+                s.action = Action::Fire;
+                s.pitch = pitch;
+                player.publish(&class, s, &mut pose);
+            }
+            player.place_at(&class, 79., false, &mut pose);
+            assert_eq!(player.clip_at(&class, 79.).unwrap().name, want_clip);
+            if lateral {
+                let pe = &pose.world[pelvis].elements;
+                let pelvis_err = (pe[8].atan2(pe[10]) - yaw).sin().atan2((pe[8].atan2(pe[10]) - yaw).cos());
+                assert!(pelvis_err.abs() < 1e-6, "lateral step turned pelvis by {pelvis_err} at yaw={yaw}");
+            }
+            let (sy, cy) = yaw.sin_cos();
+            let want_fwd = [sy * pitch.cos(), pitch.sin(), cy * pitch.cos()];
+            let we = &pose.world[wep_i].elements;
+            let err = ((we[8] - want_fwd[0]).powi(2) + (we[9] - want_fwd[1]).powi(2) + (we[10] - want_fwd[2]).powi(2)).sqrt();
+            assert!(err < 1e-4, "gun off aim by {err} for {forward}/{right} at yaw={yaw}");
+        }
+    }
 }

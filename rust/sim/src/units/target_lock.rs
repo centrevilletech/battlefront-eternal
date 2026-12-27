@@ -90,6 +90,10 @@ pub(crate) trait Field {
     fn sight(&mut self, from: &Vector3, to: &Vector3, key: Self::Key) -> bool;
     /// The vehicle or turret a seated soldier is in.
     fn mount(&mut self, key: Self::Key) -> Option<Self::Key>;
+    /// Whether `key` is concealed by a 2005 stealth field.
+    fn stealthed(&self, _key: Self::Key) -> bool {
+        false
+    }
 }
 
 /// How a place in the battle marks targets: the cosine a press needs, the one
@@ -283,6 +287,7 @@ fn eligible<F: Field>(field: &mut F, viewer: &Viewer<F::Key>, key: F::Key) -> bo
     let facts = field.facts(key);
     // Kind 10 is a removed body.
     facts.alive && !facts.seated && facts.health > 0.0 && facts.kind != 10.0
+        && !field.stealthed(key)
         && facts.category < 32 && viewer.categories & (1 << facts.category) != 0
         && field.relation(viewer.team, facts.team) < 0.0
 }
@@ -360,6 +365,12 @@ impl Field for Sensors<'_> {
         }
     }
     fn relation(&self, team: f64, other: f64) -> f64 { Targets::relation(self, team, other) }
+    fn stealthed(&self, key: Target) -> bool {
+        match key {
+            Target::Member(member) => Targets::stealthed(self, member),
+            Target::Craft(_) => false,
+        }
+    }
     fn sight(&mut self, from: &Vector3, to: &Vector3, key: Target) -> bool {
         let world = f3::collision_world_in(&self.w.units);
         if !has_map(self.w) {
@@ -877,5 +888,66 @@ mod tests {
         assert_eq!(step(&mut w, super::super::droideka::FOLD, false), None);
         assert_eq!(step(&mut w, super::super::droideka::BALL, true), None);
         assert_eq!(step(&mut w, 13.0, true), marked, "unfolding, as in the original");
+    }
+
+    #[test]
+    fn stealthed_enemy_cannot_be_marked_and_drops_existing_mark() {
+        struct StealthField {
+            stealthed: bool,
+        }
+        impl Field for StealthField {
+            type Key = u32;
+            fn count(&self) -> usize { 2 }
+            fn key(&self, index: usize) -> u32 { index as u32 }
+            fn known(&self, key: u32) -> bool { key < 2 }
+            fn life(&mut self, _: u32) -> f64 { 1.0 }
+            fn facts(&mut self, key: u32) -> Facts {
+                Facts {
+                    alive: true,
+                    seated: false,
+                    exposed: false,
+                    health: 100.0,
+                    team: if key == 0 { 1.0 } else { 2.0 },
+                    category: 0,
+                    kind: 0.0,
+                    position: Vector3::new(0.0, 0.0, if key == 0 { 0.0 } else { 15.0 }),
+                }
+            }
+            fn point(&mut self, key: u32) -> Vector3 {
+                Vector3::new(0.0, 1.0, if key == 0 { 0.0 } else { 15.0 })
+            }
+            fn relation(&self, team: f64, other: f64) -> f64 {
+                if team == other { 1.0 } else { -1.0 }
+            }
+            fn sight(&mut self, _: &Vector3, _: &Vector3, _: u32) -> bool { true }
+            fn mount(&mut self, _: u32) -> Option<u32> { None }
+            fn stealthed(&self, key: u32) -> bool { key == 1 && self.stealthed }
+        }
+        let mut lock = TargetLock::default();
+        let mut field = StealthField { stealthed: false };
+        let mut viewer = Viewer {
+            key: 0,
+            team: 1.0,
+            eye: Vector3::new(0.0, 1.6, 0.0),
+            aim: Vector3::new(0.0, 0.0, 1.0),
+            categories: 1,
+            range: MARK_RANGE,
+            pressed: true,
+            held: true,
+            reach: ON_FOOT,
+        };
+        lock.step(&mut field, &viewer);
+        assert_eq!(lock.target(), Some((1, 1.0)), "uncloaked enemy can be marked");
+        // Spy cloaks: existing mark drops immediately on the next tick.
+        field.stealthed = true;
+        viewer.pressed = false;
+        viewer.held = false;
+        lock.step(&mut field, &viewer);
+        assert_eq!(lock.target(), None, "mark drops when enemy becomes stealthed");
+        // Pressing lock while enemy is stealthed cannot acquire it.
+        viewer.pressed = true;
+        viewer.held = true;
+        lock.step(&mut field, &viewer);
+        assert_eq!(lock.target(), None, "stealthed enemy cannot be marked");
     }
 }

@@ -226,13 +226,20 @@ fn stance_layers(
                             [base, lower, upper]
                         };
                         if c.clips[stride].speed > 1e-4 {
-                            return layers;
+                            if layers[0].is_some() || layers[2].is_some() {
+                                return layers;
+                            }
+                            result[1] = result[1].or(Some(stride));
+                        } else {
+                            // Keep a genuinely moving in-place gait if the whole
+                            // chain lacks a measured stride for this form.
+                            in_place.get_or_insert(layers);
                         }
-                        // Keep a genuinely moving in-place gait if the whole
-                        // chain lacks a measured stride for this form.
-                        in_place.get_or_insert(layers);
                     }
                     result[2] = result[2].or(upper).or(base);
+                    if result[1].is_some() && result[2].is_some() {
+                        return [None, result[1], result[2]];
+                    }
                 } else {
                     result = [result[0].or(base), result[1].or(lower), result[2].or(upper)];
                     if result[0].is_some() || (result[1].is_some() && result[2].is_some()) {
@@ -242,7 +249,16 @@ fn stance_layers(
             }
         }
     }
-    in_place.unwrap_or(result)
+    if result[1].is_some() {
+        result
+    } else if let Some(mut layers) = in_place {
+        if layers[0].is_none() && layers[2].is_none() {
+            layers[2] = result[2];
+        }
+        layers
+    } else {
+        result
+    }
 }
 
 #[cfg(test)]
@@ -300,5 +316,80 @@ mod tests {
         assert_eq!(live.frames, 6);
         assert_eq!(live.in_rig(&c), c.named_clip(fixed));
         assert!(RollSlot::movement(None).resolve("forward").is_none());
+    }
+
+    #[test]
+    fn split_bank_lateral_gait_pairs_lower_and_upper_across_banks() {
+        let identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        let mesh = json::parse(
+            &json!({
+                "bones": [
+                    {"name": "DummyRoot", "parent": -1, "local": identity},
+                    {"name": "bone_l_thigh", "parent": 0, "local": identity},
+                    {"name": "bone_r_thigh", "parent": 0, "local": identity},
+                    {"name": "bone_a_spine", "parent": 0, "local": identity}
+                ],
+                "parts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let root = zero_hash::crc_hex("DummyRoot");
+        let thigh = zero_hash::crc_hex("bone_l_thigh");
+        let spine = zero_hash::crc_hex("bone_a_spine");
+        let lower_name = "chalk_rifle_stand_walkleft_lower";
+        let upper_name = "chalk_rifle_stand_walkleft_upper";
+        // Bank chalk_1 (higher priority in reversed bank order) holds _lower;
+        // bank chalk_0 (scanned second) holds _upper.
+        let meta = json::parse(
+            &json!({
+                "fps": 10,
+                "banks": {
+                    "chalk_0": {"clips": [{
+                        "crc": zero_hash::crc_hex(upper_name),
+                        "frames": 2,
+                        "offset": 28,
+                        "flags": 0,
+                        "tracks": [spine]
+                    }]},
+                    "chalk_1": {"clips": [{
+                        "crc": zero_hash::crc_hex(lower_name),
+                        "frames": 2,
+                        "offset": 0,
+                        "flags": 1,
+                        "tracks": [root, thigh]
+                    }]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let samples: Vec<f32> = vec![
+            // root: moves +0.5 along +X (left)
+            0., 0., 0., 1., 0., 0., 0.,
+            0., 0., 0., 1., 0.5, 0., 0.,
+            // thigh: rotates so moves_legs is true
+            0., 0., 0., 1., 0., 0., 0.,
+            q, 0., 0., q, 0., 0., 0.,
+            // spine: upper pose
+            0., q, 0., q, 0., 0., 0.,
+            0., q, 0., q, 0., 0., 0.,
+        ];
+        let bytes: Vec<u8> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let c = Character::bind(
+            "strafer",
+            &Value::Null,
+            &["chalk_0".into(), "chalk_1".into()],
+            &actor,
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let chain = stance_chain("rifle", None);
+        let resolved = layers(&c, &chain, "stand_walkleft", false, true);
+        assert_eq!(resolved, [None, c.named_clip(lower_name), c.named_clip(upper_name)]);
     }
 }

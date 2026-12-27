@@ -160,11 +160,12 @@ pub(super) fn admitted() -> Views {
             channel,
             set: SET_TOOL,
             thrown: false,
-            charged: false,
-            release_delays: Vec::new(),
+            grenade: false,
+            fire_anim: false,
             repair: false,
             no_fire_anim: false,
             offhand: false,
+            reload_time: 0.0,
             fire_point: Some([1.0, 2.0, 3.0]),
             flash_length: 0.08,
             flash_color: [1.0; 4],
@@ -174,6 +175,8 @@ pub(super) fn admitted() -> Views {
         .collect();
     Views {
         cockpits: Default::default(),
+        cloak_fade: 0.0,
+        fade_blends: Default::default(),
         anims: f.anims,
         banks: vec![f.bank],
         rigs: vec![rig],

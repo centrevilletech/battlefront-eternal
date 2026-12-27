@@ -147,11 +147,76 @@ pub struct Guns {
     /// held at a charge.
     pub charge_effects: Vec<Option<String>>,
 }
+fn non_empty_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Resolve a weapon's authored `ChargeUpEffect` from its base record, `NextCharge`
+/// tiers, ordered ODF `properties` pairs, or (for 2005) the mission effect pack's
+/// `bindings["wpnc/<weapon>"]["ChargeUpEffect"]`.
+fn charge_up_effect_name(
+    record: &Value,
+    charges: Option<&[Value]>,
+    bindings: Option<&Value>,
+    class_name: &str,
+    registry_name: &str,
+) -> Option<String> {
+    if let Some(name) = non_empty_text(record.get("ChargeUpEffect")) {
+        return Some(name);
+    }
+    if let Some(levels) = charges {
+        for level in levels {
+            if let Some(name) = non_empty_text(level.get("ChargeUpEffect")) {
+                return Some(name);
+            }
+        }
+    }
+    if let Some(props) = record.get("properties").and_then(Value::as_array) {
+        for pair in props.iter().rev() {
+            if let Some([k, v]) = pair.as_array() {
+                if k.as_str().is_some_and(|k| k.eq_ignore_ascii_case("ChargeUpEffect")) {
+                    if let Some(name) = non_empty_text(Some(v)) {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+    }
+    let bindings = bindings.and_then(Value::as_object)?;
+    for candidate in [class_name, registry_name] {
+        if candidate.is_empty() {
+            continue;
+        }
+        let key = format!("wpnc/{candidate}");
+        let entry = bindings.get(&key).or_else(|| {
+            bindings
+                .entries()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                .map(|(_, v)| v)
+        });
+        if let Some(list) = entry
+            .and_then(|e| e.get("ChargeUpEffect"))
+            .and_then(Value::as_array)
+        {
+            if let Some(name) = list.iter().find_map(|v| non_empty_text(Some(v))) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 impl Guns {
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         use bfe_content::derived::Muzzle;
         let defs = content.defs()?;
         let bolts = definitions(content);
+        let swbf2 = content.content.battle.family == bfe_family::GameFamily::Swbf2;
+        let effect_bindings = swbf2.then(|| content.visual_effects().get("bindings")).flatten();
         let weapons = defs.registry.weapons.len() + 1;
         let mut guns = Self {
             muzzles: vec![None; weapons],
@@ -205,8 +270,21 @@ impl Guns {
                 let a = rgba[3] / 255.;
                 guns.flash_lights[id] = Some(([rgba[0] / 255. * a, rgba[1] / 255. * a, rgba[2] / 255. * a], radius, duration));
             }
+            let charges = weapon.record.get("charges").and_then(Value::as_array);
             if guns.charge_effects[id].is_none() {
-                guns.charge_effects[id] = weapon.record.get("ChargeUpEffect").and_then(Value::as_str).map(str::to_string);
+                let class_name = weapon.record.get("class").and_then(Value::as_str).unwrap_or("");
+                let registry_name = id
+                    .checked_sub(1)
+                    .and_then(|i| defs.registry.weapons.get(i))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                guns.charge_effects[id] = charge_up_effect_name(
+                    &weapon.record,
+                    charges,
+                    effect_bindings,
+                    class_name,
+                    registry_name,
+                );
             }
             let ordnance = weapon.record.get("ordnance");
             let base = ordnance.and_then(|o| o.get("base")).and_then(Value::as_str);
@@ -216,7 +294,7 @@ impl Guns {
             }
             // A charged gun can name its lightning only on a charge level.
             let caster = ordnance.into_iter().chain(
-                weapon.record.get("charges").and_then(Value::as_array).into_iter().flatten()
+                charges.into_iter().flatten()
                     .filter_map(|level| level.get("ordnance"))
             ).find_map(|o| {
                 let effect = o.get("LightningEffect")?.as_str()?;
@@ -226,9 +304,12 @@ impl Guns {
             guns.colors[id] = caster.and_then(|(name, _)| bolts.iter().find(|(known, _, _)| known.eq_ignore_ascii_case(name)))
                 .and_then(|(_, bolt, _)| bolt.color);
             // `weapon.levels[0].MaxPressedTime`.
-            guns.holds[id] = weapon.record.get("MaxPressedTime").and_then(Value::as_f64).unwrap_or(0.);
-            if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
-                if let Some(charges) = weapon.record.get("charges").and_then(Value::as_array) {
+            let hold = bfe_content::odf::num(weapon.record.get("MaxPressedTime"), 0.).max(0.);
+            if hold > guns.holds[id] {
+                guns.holds[id] = hold;
+            }
+            if swbf2 {
+                if let Some(charges) = charges {
                     let class = defs.classes.get(weapon.owner).and_then(|c| c.registry_id);
                     for level in charges {
                         if let (Some(round), Some(class)) = (
@@ -240,16 +321,9 @@ impl Guns {
                                 guns.shooters[round as usize].push(pair);
                             }
                         }
-                        if guns.charge_effects[id].is_none() {
-                            guns.charge_effects[id] = level
-                                .get("ChargeUpEffect")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
-                        }
-                        if let Some(t) = level.get("MaxPressedTime").and_then(Value::as_f64) {
-                            if t > guns.holds[id] {
-                                guns.holds[id] = t;
-                            }
+                        let t = bfe_content::odf::num(level.get("MaxPressedTime"), 0.);
+                        if t > guns.holds[id] {
+                            guns.holds[id] = t;
                         }
                     }
                 }

@@ -1,8 +1,7 @@
 # Dedicated server fair play
 
-Use matching `bfe-sim-56` clients and servers. Application protocol 5, the
-input tables and the correction format stay the same. Both games change how the dedicated server resolves
-actions and what each client receives. Offline play retains its deterministic rules.
+Use matching `bfe-sim-57` clients and servers. Application protocol 5, the
+input tables and the correction format stay the same. The dedicated server resolves Battlefront II hits and reinforcement counts. Offline play retains its deterministic rules.
 
 Trust the operator and machine running the match. A signed handshake proves
 control of a key. Players can create new keys and modify their clients. A

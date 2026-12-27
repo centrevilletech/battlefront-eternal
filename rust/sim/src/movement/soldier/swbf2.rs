@@ -455,6 +455,32 @@ impl Tumble {
             && self.cycle_phase.is_finite()
             && self.fly_dir < 4
     }
+
+    /// Wire/display tumble phase code (`1..=6`): a dead soldier keeps playing
+    /// `Thrown` (`1`), `Tumble` (`2`) and `Landed` (`3`) until he comes to rest
+    /// on the ground, when he enters `RestDead` (`6`).
+    pub fn display_phase(&self, alive: bool, grounded: bool, velocity: [f64; 3]) -> u8 {
+        if alive && !self.dead {
+            return self.phase as u8;
+        }
+        match self.phase {
+            TumblePhase::Thrown => TumblePhase::Thrown as u8,
+            TumblePhase::Tumble => TumblePhase::Tumble as u8,
+            TumblePhase::Landed => {
+                let speed_xz_sq = velocity[0] * velocity[0] + velocity[2] * velocity[2];
+                if grounded
+                    && (self.elapsed > LANDED_MAX_TIME
+                        || (self.elapsed >= 0.25 && speed_xz_sq < LANDED_STOP_SPEED_SQ))
+                {
+                    6
+                } else {
+                    TumblePhase::Landed as u8
+                }
+            }
+            TumblePhase::GetUp => 6,
+            TumblePhase::Recover => TumblePhase::Thrown as u8,
+        }
+    }
 }
 
 /// What a body says about its footing, as the world left it for this tick.
@@ -1386,7 +1412,7 @@ impl Mover {
             TumblePhase::GetUp => {
                 if t.dead {
                     t.phase = TumblePhase::Landed;
-                    t.elapsed = 0.0;
+                    t.elapsed = LANDED_MAX_TIME + 0.01;
                     self.lock = 0.0;
                     self.posture = Posture::Crouch;
                     return Ok(Some(t));
@@ -1422,6 +1448,12 @@ impl Mover {
                 }
             }
             TumblePhase::Recover => {
+                if t.dead {
+                    t.phase = TumblePhase::Thrown;
+                    t.elapsed = THROWN_MIN_AIR_TIME;
+                    self.air = Air::Thrown;
+                    return Ok(Some(t));
+                }
                 self.posture = Posture::Stand;
                 self.air = Air::Fall;
                 self.apply_tumble_drag(dt);

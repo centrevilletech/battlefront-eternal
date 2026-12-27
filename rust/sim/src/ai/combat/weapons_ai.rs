@@ -1015,7 +1015,7 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
 /// as a mine layer, a remote or detonator, a melee weapon): the Enhanced friend-in-line check does not hold it.
 pub(crate) fn harmless_along_its_line<W: World + ?Sized>(w: &W, controller: Obj, unit: Obj) -> bool {
     selected_weapon(w, unit, Some(controller)).is_some_and(|i| {
-        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee"))
+        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility"))
     })
 }
 
@@ -1624,7 +1624,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         let dst = fire_mut(w, controller).unwrap();
         dst.single_waiting = waiting;
         dst.single_deadline = deadline;
-        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield")) {
+        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1641,7 +1641,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         return count == 1.0;
     }
     if count == -1.0 {
-        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield")) {
+        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1868,7 +1868,7 @@ pub fn rebuild_protected_humans<W: World + ?Sized>(w: &mut W) {
 /// `protectedVeto(controller, unit, weapon)`.
 pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>) -> bool {
     let base = weapon.map(|i| def_at(w, unit, i).get("base").clone()).unwrap_or_default();
-    if matches!(base.str(), Some("repair" | "dispenser" | "remote" | "detonator")) {
+    if matches!(base.str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility")) {
         return false;
     }
     let protected = match w.ctl(controller).perception.as_ref() {

@@ -179,12 +179,37 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
                 _ => None,
             })
             .unwrap_or(0.5);
-        self.rows.state.navigation.nav.barriers.leap_clear(
-            Vec3::new(from.x, from.y, from.z),
-            Vec3::new(to.x, to.y, to.z),
+        let start = Vec3::new(from.x, from.y, from.z);
+        let end = Vec3::new(to.x, to.y, to.z);
+        if !self.rows.state.navigation.nav.barriers.leap_clear(
+            start,
+            end,
             radius,
             crate::ai::goals::reach::SOLDIER_MASK,
-        )
+        ) {
+            return false;
+        }
+        if self.rows.w.ai.ground_probe.is_some() {
+            let (dx, dz) = (end.x - start.x, end.z - start.z);
+            let len = v8math::hypot(dx, dz);
+            if len > 0.5 {
+                let (ux, uz) = (dx / len, dz / len);
+                let landed = [3.5, 5.5, 7.5].into_iter().any(|d| {
+                    let probe = Vec3::new(start.x + ux * d, start.y, start.z + uz * d);
+                    super::walk::floor_at(
+                        self.rows.w,
+                        probe,
+                        2.5,
+                        crate::ai::nav::swbf2::walk::MAX_DROP,
+                    )
+                    .is_some()
+                });
+                if !landed {
+                    return false;
+                }
+            }
+        }
+        true
     }
     fn time(&self)-> f64 { self.time }
     fn difficulty(&self)-> DifficultyView { {let d=self.settings.difficulty.borrow();let row=d.danger_row();DifficultyView {present:true,enemy_skill:Some(d.effective().1),hard:Some(d.hard()),tier:Some(d.tier),danger_row:Some((row[0],row[1]))}} }
