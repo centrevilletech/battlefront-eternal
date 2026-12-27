@@ -364,7 +364,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page).into_iter().filter_map(|spec| ctx.visible_option(spec)) {
-        if spec.key == "displayMode" {
+        if spec.key == "fullscreen" {
             // Keep the VR sizing control beside its renderer, even before restarting.
             items.extend(renderer::restart_row(settings, ctx));
         }
@@ -395,7 +395,8 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         } else {
             0.0
         };
-        let dim = spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
+        let windowed = spec.key == "displayMode" && !settings.get_bool("fullscreen");
+        let dim = windowed || spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
         let voice_note = ctx.audio_language_note(spec.key);
         let no_voices = voice_note.is_some() && spec.choices.len() == 1;
         let note = if let Some(note) = voice_note {
@@ -421,7 +422,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             min: spec.min,
             max: spec.max,
             step: spec.step,
-            disabled: spec.kind == OptionKind::Fixed,
+            disabled: windowed || spec.kind == OptionKind::Fixed,
             dim,
             hidden: false,
             note,
@@ -961,7 +962,15 @@ impl OptionsController {
             if let Some(Widget::Options(opts)) = top.widget_mut("rows") {
                 // A reset can remove the VR slider and restart button above this row.
                 let sel = opts.items.get(opts.selected)
-                    .and_then(|old| new_items.iter().position(|row| row.id == old.id))
+                    .and_then(|old| {
+                        // F11 can disable RESOLUTION while the player is on it.
+                        let id = if old.id == "displayMode" && !self.settings.get_bool("fullscreen") {
+                            "fullscreen"
+                        } else {
+                            old.id.as_str()
+                        };
+                        new_items.iter().position(|row| row.id == id)
+                    })
                     .unwrap_or_else(|| opts.selected.min(new_items.len().saturating_sub(1)));
                 let first = opts.first;
                 opts.items = new_items;
@@ -1025,14 +1034,18 @@ impl OptionsController {
             }
             return false;
         }
-        if let Some((before, _)) = self.display_trial.take() {
-            self.settings.set("displayMode", before);
-        }
+        self.cancel_display_trial();
+        true
+    }
+
+    /// Timeout or leaving fullscreen before confirming the new resolution.
+    pub fn cancel_display_trial(&mut self) {
+        let Some((before, _)) = self.display_trial.take() else { return };
+        self.settings.set("displayMode", before);
         if self.stack.top().is_some_and(|s| s.id == "confirm") {
             self.stack.pop();
         }
         self.refresh_active_screen();
-        true
     }
 
     /// Dispatches a [`MenuInputEvent`] produced by [`MenuInput`].
@@ -1449,6 +1462,37 @@ mod tests {
 
 
     #[test]
+    fn fullscreen_toggles_live_in_the_menu_and_both_paused_battles() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let context = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
+            let mut ctrl = OptionsController::new(Settings::new(), context);
+            ctrl.settings.set("performancePreset", "balanced");
+            ctrl.open_page("video");
+            let row = |ctrl: &OptionsController, key: &str| {
+                let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+                opts.items.iter().find(|item| item.id == key).unwrap().clone()
+            };
+            let fullscreen = row(&ctrl, "fullscreen");
+            assert_eq!(fullscreen.kind, OptionKind::Toggle);
+            assert_eq!(fullscreen.value_text, "ON");
+            assert!(fullscreen.note.contains("F11"));
+            ctrl.on_key_down("ArrowDown", false);
+            ctrl.on_key_down("ArrowDown", false);
+            ctrl.on_key_down("Enter", false);
+            assert_eq!(row(&ctrl, "fullscreen").value_text, "OFF");
+            assert!(row(&ctrl, "displayMode").disabled);
+            assert_eq!(row(&ctrl, "displayMode").value_text, "WINDOWED");
+            ctrl.apply_event(MenuInputEvent::StepOption { key: "displayMode".into(), dir: 1 });
+            assert!(ctrl.display_trial.is_none());
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(row(&ctrl, "fullscreen").value_text, "ON");
+            assert!(!row(&ctrl, "displayMode").disabled);
+            assert_eq!(ctrl.settings.get_string("performancePreset"), "balanced");
+            assert!(ctrl.display_trial.is_none());
+        }
+    }
+
+    #[test]
     fn a_new_resolution_goes_back_unless_the_player_keeps_it() {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720)], (1920, 1080));
         let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
@@ -1471,6 +1515,21 @@ mod tests {
         let spec = crate::options::option_entry("displayMode").unwrap();
         let labels: Vec<_> = crate::options::choices_of(spec).iter().map(|c| c.label).collect();
         assert_eq!(labels, ["DESKTOP", "1920x1080", "1280x720", "1280x960 4:3"]);
+
+        // Leaving fullscreen via F11 while trying a mode keeps the last confirmed
+        // choice and returns focus to the toggle above the now-disabled resolution.
+        for _ in 0..3 {
+            ctrl.on_key_down("ArrowDown", false);
+        }
+        ctrl.on_key_down("ArrowRight", false);
+        assert!(ctrl.display_trial.is_some());
+        ctrl.settings.set("fullscreen", false);
+        ctrl.cancel_display_trial();
+        assert!(ctrl.display_trial.is_none());
+        assert_eq!(ctrl.settings.get_string("displayMode"), "1280x720");
+        let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+        assert_eq!(opts.items[opts.selected].id, "fullscreen");
+        assert_eq!(opts.items[opts.selected].value_text, "OFF");
     }
 
     #[test]
@@ -1624,19 +1683,20 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 44);
+            assert_eq!(opts.items.len(), 45);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
-            assert_eq!(opts.items[2].id, "displayMode");
-            assert_eq!(opts.items[3].id, "interfaceScale");
-            assert_eq!(opts.items[4].id, "brightness");
-            assert_eq!(opts.items[5].id, "contrast");
-            assert_eq!(opts.items[6].id, "fieldOfView");
-            assert_eq!(opts.items[10].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[2].id, "fullscreen");
+            assert_eq!(opts.items[3].id, "displayMode");
+            assert_eq!(opts.items[4].id, "interfaceScale");
+            assert_eq!(opts.items[5].id, "brightness");
+            assert_eq!(opts.items[6].id, "contrast");
+            assert_eq!(opts.items[7].id, "fieldOfView");
+            assert_eq!(opts.items[11].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[41].id, "deathCamera");
-            assert_eq!(opts.items[42].id, "reticleEffects");
+            assert_eq!(opts.items[42].id, "deathCamera");
+            assert_eq!(opts.items[43].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

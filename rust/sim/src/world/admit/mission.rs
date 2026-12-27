@@ -7,7 +7,7 @@ use crate::battle::script::{
     DEFAULT_SCRIPT_COMMAND_LIMIT, DEFAULT_SCRIPT_TIMER_LIMIT,
 };
 use crate::world::owner::World;
-use bfe_content::battle::{Battle, Loader};
+use bfe_content::battle::{Battle, Loader, MissionSides};
 use bfe_content::files::Files;
 use bfe_family::GameFamily;
 use bfe_content::value::{Object, Value as ContentValue};
@@ -568,6 +568,40 @@ fn retain_infantry(team: &mut crate::battle::script::state::TeamSetup, roster: &
     });
 }
 
+// The script's first slot can be an optional specialist or a walker droid.
+// Only an implicit selection may move to another slot, and only within the
+// player's declared team. Explicit choices keep the normal admission checks.
+fn load_starting_battle<'a>(
+    classes: &'a [crate::battle::script::state::UnitClassSetup],
+    requested: Option<&str>,
+    mut load: impl FnMut(&str) -> Result<Battle, AdmitError>,
+) -> Result<(&'a str, Battle), AdmitError> {
+    let mut checked = |name: &str| {
+        if !basename(name) { return Err(error("invalid mission class")); }
+        load(name)
+    };
+    let mut names = classes.iter().map(|c| c.class_name.as_str());
+    if let Some(unit) = requested {
+        let selected = names.find(|name| name.eq_ignore_ascii_case(unit))
+            .ok_or_else(|| error("selected class is outside the mission roster"))?;
+        return Ok((selected, checked(selected)?));
+    }
+    let first = names.next().ok_or_else(|| error("selected team has no classes"))?;
+    let battle = checked(first)?;
+    let roster = battle.roster_report().ok_or_else(|| error("missing prepared roster"))?;
+    let available = |name: &str| roster.classes.iter().find(|entry| entry.class == name)
+        .is_some_and(|entry| entry.has_actor && entry.base == "soldier");
+    if !available(first) {
+        if let Some(selected) = names.find(|name| available(name)) {
+            // Load the same packages in the same order as a client using
+            // the final query. Release the first world's buffers first.
+            drop(battle);
+            return Ok((selected, checked(selected)?));
+        }
+    }
+    Ok((first, battle))
+}
+
 fn team_rows(
     rules: &ScriptRules,
     battle: &Battle,
@@ -691,9 +725,17 @@ fn admit_player_heroes(spawning: &mut crate::gen::Spawning) {
 pub struct SceneSetup {
     pub asteroid_fills: Vec<bfe_content::asteroids::Fill>,
     pub skin_requests: Vec<String>,
+    pub side_reads: Vec<String>,
     pub factions: [Option<String>; 2],
     pub camera_shots: ContentValue,
     pub bird_flock: Option<ContentValue>,
+}
+
+fn army_reads(map: &Value, entry: &str, setup: &crate::battle::script::state::LoadSetup) -> Vec<String> {
+    if map["missions"][entry].get("sideReads").is_none() {
+        return Vec::new();
+    }
+    setup.data_files.iter().map(|read| read.path.clone()).collect()
 }
 
 /// A type table alone does not ask for a flock. The signed height stays
@@ -803,6 +845,7 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
     Ok(SceneSetup {
         asteroid_fills: rules.host().asteroid_fills.clone(),
         skin_requests: rules.host().skin_requests.clone(),
+        side_reads: army_reads(&map, &order[0], setup),
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
         camera_shots: camera_shots(&setup.camera_shots),
         bird_flock: bird_flock(&rules.host().birds),
@@ -975,26 +1018,23 @@ pub(super) fn prepare<T>(
     }
     let declared = &setup.teams.get(&own)
         .ok_or_else(|| error("selected team has no classes"))?.classes;
-    let selected = match &options.unit {
-        Some(unit) if declared.iter().any(|c| &c.class_name == unit) => unit.as_str(),
-        Some(_) => return Err(error("selected class is outside the mission roster")),
-        None => &declared.first().ok_or_else(|| error("selected team has no classes"))?.class_name,
-    };
-    if !basename(selected) {
-        return Err(error("invalid mission class"));
-    }
-    let side = selected.split('_').next().unwrap();
-    let ai = if options.enhanced { "enhanced" } else { "classic" };
-    let mut query = format!(
-        "?map={}&side={side}&era={}&ai={ai}&seed={}&unit={selected}&family=swbf2&mode={}&mission={}",
-        selection.map, selection.era, selection.seed, selection.mode, order[0]
-    );
-    if !network && !preferences.direct_spawn {
-        query.push_str("&spawnscreen=1");
-    }
-    let mut battle = Battle::load_swbf2(
-        &Loader::new(&tracked), &selection.map, &query, &rules.host().asteroid_fills,
-    ).map_err(error)?;
+    let side_reads = army_reads(&map, &order[0], setup);
+    let (selected, mut battle) = load_starting_battle(declared, options.unit.as_deref(), |selected| {
+        let side = selected.split('_').next().unwrap();
+        let ai = if options.enhanced { "enhanced" } else { "classic" };
+        let mut query = format!(
+            "?map={}&side={side}&era={}&ai={ai}&seed={}&unit={selected}&family=swbf2&mode={}&mission={}",
+            selection.map, selection.era, selection.seed, selection.mode, order[0]
+        );
+        if !network && !preferences.direct_spawn {
+            query.push_str("&spawnscreen=1");
+        }
+        Battle::load_swbf2_with_sides(
+            &Loader::new(&tracked), &selection.map, &query, &rules.host().asteroid_fills,
+            MissionSides::Reads(&side_reads),
+        ).map_err(error)
+    })?;
+    let query = battle.query_text.clone();
     // The pads' craft for the two teams' factions and roles (a ground map only: space craft fly
     // in the space battlefield).
     let vehicle_teams = bfe_content::vehicle_swbf2::TeamSetup {
@@ -1015,7 +1055,12 @@ pub(super) fn prepare<T>(
     }
     let setup = &rules.host().setup;
     if !setup.teams[&own].classes.iter().any(|c| c.class_name == selected) {
-        return Err(error("selected mission soldier could not be loaded"));
+        let available = setup.teams[&own].classes.iter().take(8)
+            .map(|entry| entry.class_name.as_str()).collect::<Vec<_>>();
+        return Err(error(format!(
+            "map {} mission {}: selected mission soldier {selected:?} could not be loaded \
+             for team {own} (available {available:?})", selection.map, order[0],
+        )));
     }
     let building_sources = super::rows::props::live_sources(&battle);
     let bots = preferences.bots_per_team.or(rules.host().match_flags.num_bots)
@@ -1127,7 +1172,10 @@ pub(super) fn prepare<T>(
     let resolved = ContentValue::Object(Rc::new(mission));
     battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&resolved));
     if battle.unit != battle.policy.class_name {
-        return Err(error("selected mission soldier could not be loaded"));
+        return Err(error(format!(
+            "map {} mission {}: selected mission soldier {:?} could not be loaded \
+             for team {own} (resolved {:?})", selection.map, order[0], battle.unit, battle.policy.class_name,
+        )));
     }
     let mut world_data = battle
         .world
@@ -1392,6 +1440,113 @@ mod tests {
     use serde_json::json;
     use super::*;
     use bfe_content::files::MemFiles;
+
+    #[test]
+    fn a_seeded_army_read_selects_the_same_soldier_model_for_the_host_join_and_local_scene() {
+        let mut files = super::super::bot_settings::bay_files();
+        let entry = "bay1c_ass";
+        let body = crate::battle::script::tests::army_variants_fixture();
+        let digest = format!("{:x}", Sha256::digest(&body));
+        let file = format!("scripts/{digest}.luac");
+        let path = "maps/bay1/scripts/cw-ass.json";
+        let rows = json!([{"name":entry,"id":entry,"archive":"mission.lvl","file":file,
+            "length":body.len(),"sha256":digest}]);
+        files.insert(&file, body);
+        files.insert(path, serde_json::to_vec(&json!({
+            "version":1,"family":"swbf2","map":"bay1","era":"cw","mode":"ass",
+            "entry":entry,"chunks":[entry],"scripts":rows
+        })).unwrap());
+        let map_path = "maps/bay1/map.json";
+        let mut map: Value = serde_json::from_slice(&files.read(map_path).unwrap()).unwrap();
+        map["name"] = json!("bay1");
+        map["missions"][entry] = json!({"layers":[], "scripts":rows,"scriptManifest":path,
+            "sides":{"rep":["bay_demo"],"gold":["bay_demo"]},
+            "sideReads":[{"recorded":"rep","paths":{"dc:sides/guard/blue.lvl":"rep","dc:sides/guard/gold.lvl":"gold"}}]});
+        files.insert(map_path, serde_json::to_vec(&map).unwrap());
+        for (path, data) in files.files.clone() {
+            if let Some(rel) = path.strip_prefix("sides/rep/") {
+                let bytes = if rel == "units.json" {
+                    let mut side: Value = serde_json::from_slice(&data).unwrap();
+                    side["units"]["bay_demo"]["model"] = json!("gold_rig");
+                    side["units"]["bay_demo"]["actor"] = json!("actors/gold_rig.json");
+                    serde_json::to_vec(&side).unwrap()
+                } else { data.to_vec() };
+                files.insert(&format!("sides/gold/{}", rel.replace("demo_rig", "gold_rig")), bytes);
+            }
+        }
+        let loader = Loader::new(&files);
+        fn load(loader: &Loader, sides: MissionSides<'_>) -> Battle {
+            Battle::load_swbf2_with_sides(loader, "bay1",
+                "?mission=bay1c_ass&side=rep&unit=bay_demo", &[], sides).unwrap()
+        }
+        assert_eq!(load(&loader, MissionSides::Recorded).sides[0].name, "rep");
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 1..=32 {
+            let selection = MissionSelection {
+                family: GameFamily::Swbf2, map: "bay1".into(), era: "cw".into(), mode: "ass".into(), seed,
+            };
+            let (chain, _) = selection.read_chain(&files, &map).unwrap();
+            let mut host = ScriptRules::new(chain, ScriptRulesConfig { seed, ..Default::default() }).unwrap();
+            let paths = army_reads(&map, entry, host.run_load().unwrap());
+            let scene = scene_setup(&files, &selection).unwrap();
+            assert_eq!(scene.side_reads, paths);
+            let battle = load(&loader, MissionSides::Reads(&paths));
+            let admitted = battle.world.get("mission").unwrap().get("sides").unwrap().as_array().unwrap();
+            let local = load(&loader, MissionSides::Admitted(admitted));
+            let expected = if paths[0].contains("Gold") { "gold_rig" } else { "demo_rig" };
+            for b in [&battle, &local] {
+                assert_eq!(b.sides.len(), 1);
+                assert_eq!(b.soldier_def.get("model").and_then(ContentValue::as_str), Some(expected));
+            }
+            seen.insert(expected);
+            if seen.len() == 2 { break; }
+        }
+        assert_eq!(seen.len(), 2);
+        assert_eq!(load(&loader, MissionSides::Recorded).sides[0].name, "rep");
+    }
+
+    #[test]
+    fn missing_opening_slot_uses_the_first_loaded_soldier_of_the_same_team() {
+        use crate::battle::script::state::UnitClassSetup;
+        let mut files = super::super::bot_settings::bay_files();
+        let path = "sides/rep/units.json";
+        let mut side: Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+        let mut other = side["units"]["bay_demo"].clone();
+        other["class"] = json!("opponent");
+        side["units"]["opponent"] = other;
+        side["units"]["guard"] = json!({"class":"guard","base":"soldier","actor":null});
+        side["units"]["roller"] = json!({"class":"roller","base":"walkerdroid",
+            "model":"demo_rig","actor":"actors/demo_rig.json"});
+        files.insert(path, serde_json::to_vec(&side).unwrap());
+        let path = "maps/bay1/map.json";
+        let mut map: Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["opponent","guard","roller","bay_demo"]);
+        files.insert(path, serde_json::to_vec(&map).unwrap());
+        let classes = ["missing", "guard", "roller", "bay_demo"].map(|name| UnitClassSetup {
+            class_name: name.into(), min_units: 0, max_units: None, points_to_unlock: 0,
+        });
+        let load = |name: &str| Battle::load_swbf2(&Loader::new(&files), "bay1",
+            &format!("?mission=bay1c_ass&side=rep&unit={name}"), &[]).map_err(error);
+        let mut attempts = Vec::new();
+        let (selected, battle) = load_starting_battle(&classes, None, |name| {
+            attempts.push(name.to_owned());
+            load(name)
+        }).unwrap();
+        assert_eq!(attempts, ["missing", "bay_demo"]);
+        assert_eq!(selected, "bay_demo");
+        assert_eq!(battle.unit, selected);
+        assert_eq!(battle.query.get("unit"), selected);
+        // An explicit choice or a team with no available soldiers is left
+        // to normal admission. Never substitute the opposing team's soldier.
+        for (requested, expected) in [(Some("BAY_DEMO"), "bay_demo"), (Some("roller"), "roller"),
+                                      (Some("guard"), "guard"), (None, "missing")] {
+            let team = if requested.is_some() { &classes[..] } else { &classes[..3] };
+            let (selected, battle) = load_starting_battle(team, requested, load).unwrap();
+            assert_eq!(selected, expected);
+            assert_eq!(battle.query.get("unit"), expected);
+        }
+        assert!(load_starting_battle(&classes, Some("opponent"), load).is_err());
+    }
 
     #[test]
     fn admitted_classes_keep_script_order_and_omit_unavailable_specialists() {

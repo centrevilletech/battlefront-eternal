@@ -51,6 +51,7 @@ REMASTER_VERSION = 21
 # Each stock Space map gains path group metadata. A map and its mission
 # effects also need the meshes and explosions requested only by script.
 SCRIPTED_FIELDS_VERSION = 22
+MOD_SIDES_VERSION = 23
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -65,6 +66,7 @@ GENERATION_RULES = {
     HUD_ART_VERSION: "shared HUD and map overrides with stale equipment art (checked by catalog)",
     REMASTER_VERSION: "maps, armies, mission effects, scenery and shared first-person and HUD data",
     SCRIPTED_FIELDS_VERSION: "stock Space maps and mission effects (path groups and asteroid fields)",
+    MOD_SIDES_VERSION: "mod sides and missions, plus shared data with missing font pages (checked by catalog)",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -554,11 +556,17 @@ def merged_assets(manifests, map_id):
 
 
 def interface_current(root):
-    """The shared interface includes the current language tables and each army's equipment pictures."""
+    """Keep complete HUDs. Retry older incomplete font exports once with the new reader."""
     from zero_battle_ui2 import EQUIPMENT_ART, LANGUAGE_TABLES
+    from zero_font import incomplete_hud_fonts
     try:
         catalog = json.loads((root / "common/hud/presentation.json").read_bytes())
-    except (OSError, ValueError):
+        common = json.loads((root / "common/common.json").read_bytes())
+        # A source with no usable fonts at all uses the client's built-in
+        # lettering. Don't extract the same source on every maintenance run.
+        if common.get("fontCatalogVersion") != 1 and incomplete_hud_fonts(common["fonts"], common["textures"]):
+            return False
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return False
     return (isinstance(catalog, dict) and catalog.get("languageTables") == LANGUAGE_TABLES
             and catalog.get("equipmentArt") == EQUIPMENT_ART)

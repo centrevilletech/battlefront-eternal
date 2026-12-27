@@ -212,15 +212,26 @@ impl Cameras {
     /// Whether something solid stands between the camera and a target of this radius. The
     /// player's own craft and the target itself do not count.
     pub(crate) fn covered(&self, view: &crate::scene::View, target: [f64; 3], radius: f64) -> bool {
+        self.obstructed(view, target, radius.max(1.), None)
+    }
+
+    /// Trace all the way to the body for a name, even beside thin cover.
+    /// A hit on the named vehicle itself is a clear view of that vehicle.
+    pub(crate) fn name_visible(&self, view: &crate::scene::View, target: [f64; 3], hull: Option<u32>) -> bool {
+        !self.obstructed(view, target, 0., hull)
+    }
+
+    fn obstructed(&self, view: &crate::scene::View, target: [f64; 3], inset: f64, hull: Option<u32>) -> bool {
         let eye: [f64; 3] = std::array::from_fn(|i| view.values[32 + i]);
         let d: [f64; 3] = std::array::from_fn(|i| target[i] - eye[i]);
         let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let far = length - radius.max(1.);
+        let far = length - inset;
         if !far.is_finite() || far <= 0. {
             return false;
         }
         let ray = bfe_sim::collision::Ray { ox: eye[0], oy: eye[1], oz: eye[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
-        self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::ORDNANCE).is_some()
+        self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::ORDNANCE)
+            .is_some_and(|(body, _)| hull.is_none_or(|id| id as i32 != body))
     }
     /// The headset owns its field of view. Carry over only the current
     /// optical magnification, without the desktop aspect or camera preset.
@@ -900,6 +911,11 @@ mod mounted_tests {
             collision.enable_body(body, true);
             body
         };
+        let view = crate::scene::View { values: [0.; bfe_render::shader::FRAME_FLOATS] };
+        assert!(cameras.name_visible(&view, [0., 0., 1.], None));
+        assert!(!cameras.name_visible(&view, [0., 0., 2.1], None), "even cover 10 cm from the soldier counts");
+        assert!(cameras.name_visible(&view, [0., 0., 3.], Some(body)), "a label over the hull itself");
+        assert!(!cameras.name_visible(&view, [0., 0., 3.], Some(body + 1)), "another hull is in the way");
         let mut queries = Queries { collision: cameras.collision, world: cameras.world, ignored: -1 };
         let from = Vector3::new(0., 0., 0.);
         let ahead = Vector3::new(0., 0., 1.);

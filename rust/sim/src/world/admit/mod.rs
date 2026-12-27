@@ -362,7 +362,7 @@ mod bot_settings {
     /// A small 2005 battle on a Space-style map (no terrain): a moving ship,
     /// a crate, one Republic soldier with a rocket, a guided droid and a
     /// detpack.
-    fn bay_files() -> bfe_content::files::MemFiles {
+    pub(super) fn bay_files() -> bfe_content::files::MemFiles {
         use bfe_content::{files::MemFiles, zero_hash};
 
         let f32b = |xs: &[f32]| -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() };

@@ -55,6 +55,7 @@ pub mod jetpacks;
 pub mod fountains;
 pub mod hull_effects;
 pub mod lightning;
+pub(crate) mod mounted_feedback;
 pub mod map_effects;
 pub(crate) mod shields;
 pub(crate) mod holograms;

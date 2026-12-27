@@ -145,14 +145,18 @@ fn shot_budget_requires_the_shooters_captured_life_and_a_finite_current_view() {
         h.capture(tick, &mut w);
     }
     assert_eq!(
-        h.shot_tick(0, 1.0, true, true, false, 1.0, Some(0.0), Some(0.0)),
+        h.shot_tick((0, 1.0), true, true, 1.0, Some(0.0), Some(0.0)),
         Some(67.0)
     );
-    assert_eq!(h.shot_tick(0, 1.0, true, true, false, 1.0, None, None), Some(51.0));
-    assert!(h.shot_tick(0, 2.0, true, true, false, 90.0, None, None).is_none());
-    assert!(h.shot_tick(0, 1.0, true, true, true, 90.0, None, None).is_none());
-    assert!(h.shot_tick(0, 1.0, true, true, false, f64::NAN, None, None).is_none());
-    assert!(h.shot_tick(0, 1.0, true, true, false, 100.0, None, None).is_none());
+    assert_eq!(h.shot_tick((0, 1.0), true, true, 1.0, None, None), Some(51.0));
+    // A network human's bounded view is rewound on the same budget whether
+    // he stands or crews a seat; the seated fact is no longer consulted.
+    assert_eq!(h.shot_tick((0, 1.0), true, true, 90.0, None, None), Some(90.0));
+    assert!(h.shot_tick((0, 2.0), true, true, 90.0, None, None).is_none());
+    assert!(h.shot_tick((0, 1.0), false, true, 90.0, None, None).is_none());
+    assert!(h.shot_tick((0, 1.0), true, false, 90.0, None, None).is_none());
+    assert!(h.shot_tick((0, 1.0), true, true, f64::NAN, None, None).is_none());
+    assert!(h.shot_tick((0, 1.0), true, true, 100.0, None, None).is_none());
 }
 
 

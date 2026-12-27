@@ -281,6 +281,19 @@ struct Aimer {
     /// Its turn (yaw, pitch), the phase's own.
     yaw: f64,
     pitch: f64,
+    // Keep the pre-clamp result, which cannot be recovered from the final
+    // angles when the gun sits exactly on a stop.
+    in_limits: bool,
+}
+
+/// The result of posing one barrel's aimer for a local shot.
+#[derive(Clone, Copy, Debug)]
+pub struct PosedAimer {
+    pub facing: [f64; 3],
+    pub on_target: bool,
+    pub posed: bool,
+    pub in_limits: bool,
+    pub split_pitch: Option<[f64; 2]>,
 }
 /// A seat's turret and its weapons' aimers.
 struct Seat {
@@ -572,6 +585,7 @@ impl Vehicles {
                     wrap_yaw: a.wrap_yaw,
                     yaw: a.yaw,
                     pitch: a.pitch,
+                    in_limits: true,
                 });
             }
             weapons.push(start..aimers.len());
@@ -673,6 +687,37 @@ impl Vehicles {
                     })
                 })
             })
+        })
+    }
+
+    /// The heading placed for this frame before the seat aims are posed.
+    pub fn placed_heading(&self, rig: usize) -> f64 {
+        let r = &self.rigs[rig];
+        let q = r.tree.node(r.root).quaternion;
+        math::atan2(2.0 * (q.x * q.z + q.w * q.y), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+    }
+
+    /// Read the same pose that supplied the muzzle matrices. Leg-side
+    /// outputs and the number of aimers vary with the vehicle class.
+    pub fn posed_aimer(&self, rig: usize, slot: usize, seat: usize, weapon: usize, index: usize) -> Option<PosedAimer> {
+        let r = self.rigs.get(rig)?;
+        let s = r.seats.get(seat)?;
+        let k = s.weapons.get(weapon)?.clone().nth(index)?;
+        let a = &r.aimers[k];
+        let bone = a.bone?;
+        let at = r.slots.get(slot)?.1 + r.out_aimers() + k * ao::STRIDE;
+        let out = self.stream_out.get(at..at + ao::STRIDE)?;
+        if out[ao::WRITTEN] == 0. { return None; }
+        let limits = s.rider.map_or([0.; 2], |view| view.pitch_limits);
+        let split = seat > 0 && r.tree.node(bone).parent.is_some_and(|parent| {
+            follows_seat_pitch(s.turret, parent, [s.yaw_factor, s.pitch_factor], limits, a.owner, a.yaw_limits, a.pitch_limits)
+        });
+        Some(PosedAimer {
+            facing: std::array::from_fn(|i| out[ao::FACING + i]),
+            on_target: out[ao::ON_TARGET] != 0.,
+            posed: out[ao::POSED] > 0.,
+            in_limits: a.in_limits,
+            split_pitch: split.then_some(limits),
         })
     }
 
@@ -864,6 +909,7 @@ fn place_alive(r: &mut Rig, slot: usize, x: &[f64], out: &mut [f64], block: &mut
         for a in &mut r.aimers {
             a.yaw = 0.0;
             a.pitch = 0.0;
+            a.in_limits = true;
         }
     }
     let alpha = x[ve::ALPHA];
@@ -1309,6 +1355,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             sp.rider.map_or([0.; 2], |seat| seat.pitch_limits), a.owner, a.yaw_limits, a.pitch_limits) {
             yaw_now = 0.0;
             pitch_now = pitch;
+            r.aimers[k].in_limits = true;
         } else if dt > 0.0 {
             let mut v;
             let mut q = Quaternion::default();
@@ -1334,6 +1381,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             }
             let p = approach(pitch_now, math::atan2(v.y, v8math::hypot(v.x, v.z)), a.pitch_rate * dt);
             let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
+            r.aimers[k].in_limits = (y0 == y1 || (y0..=y1).contains(&yaw)) && (p0 == p1 || (p0..=p1).contains(&p));
             yaw_now = clamp(yaw, y0, y1);
             pitch_now = clamp(p, p0, p1);
         }

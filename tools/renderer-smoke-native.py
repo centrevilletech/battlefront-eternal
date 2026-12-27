@@ -696,7 +696,8 @@ def driver_messages(variant_results: list[dict]) -> dict:
 DRIVER_SWITCH = "BFE_DEV_DRIVER_WITHOUT"
 # multi-draw: render-smoke draws each range by its own call either way, so its pictures cannot
 # differ; the case holds the switch's name to the client's list.
-DRIVER_NAMES = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw"]
+# shared-context likewise runs on the window context in this tool.
+DRIVER_NAMES = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw", "shared-context"]
 DRIVER_CASES = DRIVER_NAMES + ["all"]
 
 

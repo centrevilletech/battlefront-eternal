@@ -1894,25 +1894,44 @@ mod particle_tests {
         ];
         let batch = bridge.fx_add_batch(program, -1, &blend, location("corner"), &attributes, -1);
         bridge.fx_batch_interleaved(batch);
-        bridge.r.effects.prepare_batch(&bridge.r.core, batch, 8);
+        bridge.r.effects.prepare_batch(&bridge.r.core, batch, 8)?;
         bridge.fx_reserve(8 * 21);
-        let broken = unsafe { bridge.r.core.gl.create_framebuffer()? };
+        // Keep ownership in the core even if the test exits on an early error.
+        let broken = bridge.r.core.hold_framebuffer(unsafe { bridge.r.core.gl.create_framebuffer()? });
         let (_, failed) = loading_frames(bridge.r.effects.warm_particle_batches(
             &mut bridge.r.core, broken, [(batch, 0)].into_iter(), next_loading_frame,
         ));
         assert!(failed.is_err());
         assert_eq!(gl_error(&bridge.r.core.gl), glow::NO_ERROR);
-        unsafe { bridge.r.core.gl.delete_framebuffer(broken) };
         bridge.r.core.canvas_framebuffer = Some(canvas.framebuffer);
         bridge.r.core.bind_framebuffer(glow::FRAMEBUFFER, None);
-        // A failed warm draw keeps the ordinary resizing path available.
-        bridge.r.effects.draw_view_batch(&mut bridge.r.core, batch as usize, 2, 0, 2);
-        bridge.r.effects.prepare_batch(&bridge.r.core, batch, 8);
+        // A failed warm draw may still grow beyond its admission. It must
+        // never shrink or reallocate the buffer for a smaller live burst.
+        bridge.r.core.upload_frame(bfe_render::core::VIEW_NEAR);
+        bridge.r.core.gl = context.gl_without(&["glBufferData"]);
+        for count in [2, 7, 1] {
+            bridge.r.effects.draw_view_batch(&mut bridge.r.core, batch as usize, count, 0, count);
+        }
+        assert_eq!(gl_error(&bridge.r.core.gl), glow::NO_ERROR);
+        bridge.r.core.gl = load();
+        // The loading screen owns the same context between draws. It needn't
+        // leave a frame block bound, including after the last battle was dropped.
+        let loading = load();
+        let mut yields = 0;
+        let loading_screen = || {
+            let bindings = bfe_client::headless::interrupt_frame(&loading, true);
+            if matches!(yields, 1 | 2) {
+                assert!(bindings.frame_bound, "particle draw {yields} had no BfeFrame buffer");
+            }
+            yields += 1;
+            next_loading_frame()
+        };
         let (frames, result) = loading_frames(bridge.r.effects.warm_particle_batches(
-            &mut bridge.r.core, canvas.framebuffer, [(batch, 0)].into_iter(), next_loading_frame,
+            &mut bridge.r.core, canvas.framebuffer, [(batch, 0); 2].into_iter(), loading_screen,
         ));
         result?;
-        assert!(frames >= 2);
+        assert!(frames >= 3);
+        bridge.r.core.upload_frame(bfe_render::core::VIEW_NEAR);
 
         // Use the same current device with build calls absent from its dispatch.
         // A resize, new object or shader compilation on the first burst fails here.

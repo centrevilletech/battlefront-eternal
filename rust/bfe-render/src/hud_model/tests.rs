@@ -726,3 +726,43 @@ fn visor_radar_keeps_pins_and_flashes_and_the_full_map_keeps_names() {
         assert_eq!(h.input[MAP_DRAW + M::SIZE], 450.);
     }
 }
+
+#[test]
+fn player_tags_use_the_classic_font_and_stop_with_the_combat_hud() {
+    let mut h = model();
+    h.batch.track_anchors = true;
+    h.fonts[1].glyphs.insert(b'Q' as u16, Glyph {
+        page: 301, advance: 9., bounds: [0., -1., 8., 26.], uv: UV,
+    });
+    let tag = NameTag { name: "Q", at: [0.5, 0.4], friendly: true, pinned: false, alpha: 1. };
+    let labels = |h: &HudModel| h.batch.anchors.iter()
+        .filter_map(|(range, a)| matches!(a, Anchor::Name(_, _)).then_some(range.len()))
+        .collect::<Vec<_>>();
+    h.build_with_names(0, &[tag, tag]);
+    assert_eq!(labels(&h), [9], "one chevron, shaded glyph and shadows");
+    assert_eq!(h.batch.draws.iter().find(|d| d.texture == 301).unwrap().count, 12);
+    assert_eq!(h.batch.tint[8 * 16..8 * 16 + 4], tag.ink(GREEN).map(|v| v as f32));
+    // In clip space +Y is up. The shadow of a deep descender still
+    // clears both arms of the chevron in the first four quads.
+    let highest_tip = h.batch.position[..4 * 12].as_chunks::<3>().0.iter()
+        .map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
+    let lowest_ink = h.batch.position[7 * 12..9 * 12].as_chunks::<3>().0.iter()
+        .map(|v| v[1]).fold(f32::INFINITY, f32::min);
+    assert!(lowest_ink > highest_tip);
+    h.build_with_names(0, &[NameTag { pinned: true, ..tag }]);
+    assert_eq!(labels(&h), [16]);
+    h.build_with_names(0, &[NameTag { friendly: false, alpha: 0.4, ..tag }]);
+    assert_eq!(labels(&h), [7]);
+    assert!((h.batch.tint[6 * 16 + 3] - 0.64).abs() < 1e-6);
+    h.build(0);
+    assert!(labels(&h).is_empty(), "no retained identity");
+    for input in [H::DEAD, H::LAYER, H::COVERED] {
+        h.input[input] = 1.;
+        h.build_with_names(0, &[tag]);
+        assert!(labels(&h).is_empty());
+        h.input[input] = 0.;
+    }
+    h.event(C::TOGGLE_MAP, 0., 0., 0., 0.);
+    h.build_with_names(0, &[tag]);
+    assert!(labels(&h).is_empty());
+}

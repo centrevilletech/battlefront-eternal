@@ -284,19 +284,21 @@ impl<K: Copy + PartialEq> History<K> {
 
     /// shotTick: the owner's pipeline bounds the rewind. A stale edge cannot
     /// retain an old rendered tick, and the shooter must occur in that life.
-    #[allow(clippy::too_many_arguments)]
+    /// A seated network shooter (a vehicle's pilot or gunner, a turret's
+    /// gunner) is rewound like one on foot: his client drew the same delayed
+    /// snapshot stream, and capture records his seated body in every frame,
+    /// so the life check below still bounds him. Bots and the local player
+    /// pass `network: false` and keep current geometry, as before.
     pub fn shot_tick(
         &mut self,
-        owner: K,
-        life: f64,
+        (owner, life): (K, f64),
         network: bool,
         alive: bool,
-        seated: bool,
         view: f64,
         lead: Option<f64>,
         playout: Option<f64>,
     ) -> Option<f64> {
-        if !network || !alive || seated || !view.is_finite() || view < 0.0 || view > self.tick {
+        if !network || !alive || !view.is_finite() || view < 0.0 || view > self.tick {
             return None;
         }
         // The budget includes round trip, accepted input lead, playout delay,

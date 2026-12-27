@@ -38,7 +38,7 @@ from zero_atmosphere import atmosphere_textures, parse_atmosphere
 from zero_config import configs, section, value
 from zero_end_picture import write_end_picture
 from zero_sun import write_suns
-from zero_font import collect_fonts
+from zero_font import collect_fonts, incomplete_hud_fonts, normalize_hud_font_keys
 from zero_foliage import foliage_layers, terrain_foliage
 from zero_fx import effect, effects, textures as effect_textures
 from zero_locl import localization, localize
@@ -2470,11 +2470,12 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     core = resolve(GAME, "core.lvl")
     core_data = read_archive(core) if core.exists() else b""
     fonts, pages = collect_fonts(core_data)
-    fonts = {name: font for name, font in fonts.items() if name in HUD_FONTS}
+    fonts = {name: font for name, font in normalize_hud_font_keys(fonts).items() if name in HUD_FONTS}
     for font in fonts.values():
         for page in font["pages"]:
-            textures.setdefault(page, pages[page])
-        used |= set(font["pages"])
+            if page and page in pages:
+                textures.setdefault(page, pages[page])
+                used.add(page)
     locl = zero_addon.localization(GAME)
     strings = {key: localize(locl, key) for key in HUD_STRINGS if localize(locl, key)}
     strings.update({key: locl[h] for key, h in HUD_HASHED_STRINGS.items() if h in locl})
@@ -2493,6 +2494,10 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
 
     wanted = set(HUD_TEXTURES) | set(SPAWN_TEXTURES) | set(SCOREBOARD_TEXTURES) | set(SHELL_COMMON_TEXTURES) | used
     paths = write_textures(textures, wanted, out / "textures")
+    if core_data:
+        font_problems = incomplete_hud_fonts(fonts, paths)
+        if font_problems:
+            print(f"  common: font catalog warning: {', '.join(font_problems)}", flush=True)
     write_text_lf(out / "common.json", json.dumps({
         "holograms": holograms, "textures": paths, "fonts": fonts, "strings": strings, "cameraMotions": motions,
         # Art tools/upscale_hud.py enlarges besides its name rule: the spawn

@@ -2,7 +2,7 @@
 use super::ScreenArt;
 use crate::{app::shell::ShellHost, render_bridge::Bridge, scene::Scene};
 use bfe_battle_ui::battle2::Screens;
-use bfe_render::{hud_model2::catalog::child, interface::Asset};
+use bfe_render::{hud_model2::catalog::{child, Catalog}, interface::Asset};
 use std::{io::Read, path::Path};
 
 pub(in crate::app::battle) struct Live {
@@ -64,7 +64,7 @@ fn upload(bridge: &mut Bridge, path: &Path) -> Result<(u32, u32, u32), String> {
 }
 
 impl Live {
-    pub fn admit(
+    pub async fn admit(
         scene: &mut Scene,
         root: &Path,
         map: &str,
@@ -77,6 +77,7 @@ impl Live {
         let mut screens = Screens::new(bfe_render::hud_model2::catalog::Catalog::open_for_viewport(
             root, &locale, scene.size,
         )?);
+        scene.loading_step().await;
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
@@ -85,13 +86,12 @@ impl Live {
             upload_rgba(bridge, w, h, rgba)
         })?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
-        let mut art = ScreenArt::load(&screens.catalog, fonts, solid, |path| upload(bridge, path))?;
         let catalog = &mut screens.catalog;
-        load_map_hud_catalog(root, map, &mut catalog.meshes, &mut catalog.bounds, |key, path| {
-            catalog.textures.insert(key.to_owned(), path.to_owned());
-            art.insert(key.to_owned(), upload(bridge, path)?);
-            Ok(())
-        })?;
+        load_map_hud_catalog(root, map, catalog)?;
+        let mut art = ScreenArt::load_paced(catalog, fonts, solid, |path, resumed| {
+            if resumed { bridge.r.core.state.reset(); }
+            upload(bridge, path)
+        }).await?;
         // Look up the actual strip from the mission layout, including map
         // overrides. Its transparent margins can occupy most of the image.
         catalog.tooltip_rows = catalog.layout.binding("text", "player1.tooltips")
@@ -338,13 +338,11 @@ struct MapHudCatalog {
 }
 
 /// Merge per-map class/weapon HUD icons prepared in `maps/<map>/hud/catalog.json`
-/// into the active battle catalog and uploaded screen textures.
+/// into the active battle catalog before any of its pictures are uploaded.
 fn load_map_hud_catalog(
     root: &Path,
     map_id: &str,
-    meshes: &mut std::collections::HashMap<String, String>,
-    bounds: &mut std::collections::HashMap<String, [f64; 4]>,
-    mut upload: impl FnMut(&str, &Path) -> Result<(), String>,
+    active: &mut Catalog,
 ) -> Result<(), String> {
     let rel = format!("maps/{map_id}/hud/catalog.json");
     if !root.join(&rel).try_exists().map_err(|e| e.to_string())? {
@@ -371,13 +369,13 @@ fn load_map_hud_catalog(
         if Path::new(file).file_name() != Some(std::ffi::OsStr::new(file)) {
             return Err("expected a map hud texture basename".into());
         }
-        upload(&key.to_ascii_lowercase(), &child(folder, file)?)?;
+        active.textures.insert(key.to_ascii_lowercase(), child(folder, file)?);
     }
     for (alias, target) in index.meshes {
-        meshes.insert(alias.to_ascii_lowercase(), target.to_ascii_lowercase());
+        active.meshes.insert(alias.to_ascii_lowercase(), target.to_ascii_lowercase());
     }
     for (key, extent) in index.bounds {
-        bounds.insert(key.to_ascii_lowercase(), extent);
+        active.bounds.insert(key.to_ascii_lowercase(), extent);
     }
     Ok(())
 }
@@ -395,38 +393,35 @@ mod tests {
         std::fs::write(folder.join("flame.png"), []).unwrap();
         std::fs::write(
             folder.join("catalog.json"),
-            br#"{"textures":{"mesh.hud_imp_flamethrower":"flame.png"},"meshes":{"hud_imp_flamethrower":"mesh.hud_imp_flamethrower"},"bounds":{"mesh.hud_imp_flamethrower":[-1.5,-0.25,2,0.5]}}"#,
+            br#"{"textures":{"mesh.hud_imp_flamethrower":"flame.png","other":"flame.png"},"meshes":{"hud_imp_flamethrower":"mesh.hud_imp_flamethrower"},"bounds":{"mesh.hud_imp_flamethrower":[-1.5,-0.25,2,0.5]}}"#,
         )
         .unwrap();
-        let mut meshes = std::collections::HashMap::new();
-        let mut bounds = std::collections::HashMap::new();
-        let mut uploaded = Vec::new();
-        load_map_hud_catalog(&root, "tat2", &mut meshes, &mut bounds, |key, path| {
-            uploaded.push((key.to_owned(), path.to_owned()));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            meshes.get("hud_imp_flamethrower").map(String::as_str),
-            Some("mesh.hud_imp_flamethrower")
-        );
-        assert_eq!(bounds["mesh.hud_imp_flamethrower"], [-1.5, -0.25, 2., 0.5]);
-        assert_eq!(
-            uploaded,
-            [(
-                "mesh.hud_imp_flamethrower".into(),
-                folder.join("flame.png").canonicalize().unwrap()
-            )]
-        );
-        // Missing map catalog is a clean no-op.
-        load_map_hud_catalog(&root, "absent", &mut meshes, &mut bounds, |_, _| panic!()).unwrap();
+        let mut catalog = Catalog::default();
+        let key = "mesh.hud_imp_flamethrower";
+        catalog.textures.insert(key.into(), folder.join("unused.png"));
+        load_map_hud_catalog(&root, "tat2", &mut catalog).unwrap();
+        assert_eq!(catalog.meshes["hud_imp_flamethrower"], key);
+        assert_eq!(catalog.bounds[key], [-1.5, -0.25, 2., 0.5]);
+
+        // The override wins before decoding, and two names for the same
+        // file share one texture, including the saved pixels used on resize.
+        let mut uploads = Vec::new();
+        let art = ScreenArt::load(&catalog, Default::default(), 1, |path| {
+            uploads.push(path.to_owned());
+            Ok((42, 16, 16))
+        }).unwrap();
+        assert_eq!(uploads, [folder.join("flame.png").canonicalize().unwrap()]);
+        assert_eq!(art.handle(key), Some(42));
+        assert_eq!(art.handle("other"), Some(42));
+        load_map_hud_catalog(&root, "absent", &mut catalog).unwrap();
+        assert_eq!(catalog.textures.len(), 2);
         // Traversal filename is rejected.
         std::fs::write(
             folder.join("catalog.json"),
             br#"{"textures":{"bad":"../flame.png"},"meshes":{}}"#,
         )
         .unwrap();
-        assert!(load_map_hud_catalog(&root, "tat2", &mut meshes, &mut bounds, |_, _| Ok(())).is_err());
+        assert!(load_map_hud_catalog(&root, "tat2", &mut catalog).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -140,7 +140,14 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
             // A new mount starts with human view acquisition, like reset_life.
             // Zero is a real registry target: the enclosing tick protects native
             // hints and would otherwise reject its first foreign view input.
-            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted { random:None, lock_angles, state: birth.state.clone(), birth, class: Some(class), missile_lock, homes, reach, keys, input: FfWeaponInput {target:-2,..Default::default()}, shots: Vec::with_capacity(32), dirty: true, random_binding:u32::MAX, fired: 0 });
+            // The first human gunner can fire before an AI bind or a life
+            // reset. Attribute that first salvo to the same trigger as later ones.
+            let input = FfWeaponInput { target: -2, channel: birth.channel, ..Default::default() };
+            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted {
+                random: None, lock_angles, state: birth.state.clone(), birth, class: Some(class),
+                missile_lock, homes, reach, keys, input, shots: Vec::with_capacity(32),
+                dirty: true, random_binding: u32::MAX, fired: 0,
+            });
             refs.push(r);
         }
         craft.seats.push(refs);

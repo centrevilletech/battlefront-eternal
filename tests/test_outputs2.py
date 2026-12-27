@@ -206,6 +206,28 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(still_done(done, previous), keep)
         self.assertEqual(still_done(done, REMASTER_VERSION), done)
 
+    def test_mod_sides_refresh_keeps_stock_and_repairs_old_font_exports_once(self):
+        from zero_battle_ui2 import EQUIPMENT_ART, LANGUAGE_TABLES
+        from zero_font import HUD_FONT_ROLES
+        from zero_mission2 import interface_current, SCRIPTED_FIELDS_VERSION, still_done
+        done = ["map:geo1", "map:spa3", "side:rep", "common", "effects:geo1", "movies:shell"]
+        self.assertEqual(still_done(done, SCRIPTED_FIELDS_VERSION), done)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "common/hud").mkdir(parents=True)
+            (root / "common/hud/presentation.json").write_text(json.dumps(
+                {"languageTables": LANGUAGE_TABLES, "equipmentArt": EQUIPMENT_ART}))
+            face = {"glyphs": [[65, 0, 6, 0, 5, 0, 7, 0, 1, 0, 1]], "pages": ["atlas"]}
+            path = root / "common/common.json"
+            common = {"fonts": dict.fromkeys(HUD_FONT_ROLES, face), "textures": {"atlas": "textures/atlas.png"}}
+            path.write_text(json.dumps(common))
+            self.assertTrue(interface_current(root))
+            common["textures"].clear()
+            path.write_text(json.dumps(common))
+            self.assertFalse(interface_current(root))
+            path.write_text(json.dumps(dict(common, fontCatalogVersion=1)))
+            self.assertTrue(interface_current(root))
+
     def test_scripted_fields_refresh_space_maps_and_their_effects_once(self):
         from zero_mission2 import REMASTER_VERSION, SCRIPTED_FIELDS_VERSION, still_done
         keep = ["map:geo1", "effects:geo1", "map:spa10", "side:all", "common",

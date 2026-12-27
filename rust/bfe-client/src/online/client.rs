@@ -9,9 +9,35 @@ use crate::{
 };
 use bfe_presentation::{aim::View as AimView, cameras::math::V8};
 use bfe_transport::{connection::Lane, endpoint::Endpoint, layout::close_code};
-pub(super) fn join_timed_out(start: f64, now: f64, admitted: bool) -> bool {
-    !admitted && now - start >= 30_000.
+/// The endpoint clock starts before the battle has finished loading.
+/// The first pump sends the handshake. Only then is the server on the clock.
+pub(super) fn join_timed_out(start: &mut Option<f64>, now: f64, admitted: bool) -> bool {
+    let first = *start.get_or_insert(now);
+    !admitted && now - first >= 30_000.
 }
+// Loading and the live connection have to agree on when a join is complete.
+// A changed match can send its next battle in place of a welcome.
+fn admitted(authenticated: bool, receiver: &Receiver) -> bool {
+    authenticated && (receiver.welcomed || receiver.next_match.is_some())
+}
+
+#[test]
+fn a_slow_first_draw_waits_for_both_authentication_and_the_welcome_or_rotation() {
+    let mut r = Receiver::new(serde_json::Value::Null);
+    assert!(!admitted(false, &r));
+    assert!(!admitted(true, &r));
+    r.welcomed = true;
+    assert!(!admitted(false, &r));
+    assert!(admitted(true, &r));
+    r.welcomed = false;
+    r.next_match = Some(super::rotation::NextMatch {
+        query: String::new(), family: bfe_family::GameFamily::Swbf1, map: "kas2".into(),
+        side: "rep".into(), era: "cw".into(), ready_at: 1000.,
+    });
+    assert!(!admitted(false, &r));
+    assert!(admitted(true, &r));
+}
+
 /// How long after the next battle was due the client waits for it before giving up.
 const NEXT_BATTLE_PATIENCE_MS: f64 = 60_000.;
 /// Whether the announced next battle (due at `ready_at`) is so late that the server is gone.
@@ -28,9 +54,12 @@ fn an_end_table_waits_a_minute_for_the_next_battle_then_gives_up() {
 #[cfg(test)]
 #[test]
 fn a_join_has_a_deadline_until_game_admission() {
-    assert!(!join_timed_out(500., 30_499., false));
-    assert!(join_timed_out(500., 30_500., false));
-    assert!(!join_timed_out(500., 130_500., true));
+    // Shader compilation and asset uploads can take longer than a join.
+    let mut start = None;
+    assert!(!join_timed_out(&mut start, 82_000., false));
+    assert!(!join_timed_out(&mut start, 111_999., false));
+    assert!(join_timed_out(&mut start, 112_000., false));
+    assert!(!join_timed_out(&mut start, 130_500., true));
 }
 mod bfe_server_reason {
     /// The refusal a server sends for a 2005 match that ended while joining.
@@ -64,7 +93,7 @@ pub struct Client {
     dt: f64,
     started: bool,
     authenticated: bool,
-    connecting_at: f64,
+    connecting_at: Option<f64>,
     pub frames: u64,
     /// A 2005 join: the match asked for, the match joined once its signed
     /// answer checked out, and the messages that arrived before that check.
@@ -129,7 +158,6 @@ impl Client {
                 effects.reserve_fleet(meta.counts.fighters);
             }
         }
-        let connecting_at = endpoint.now();
         Ok(Self {
             watch_expected: false,
             receiver,
@@ -147,7 +175,7 @@ impl Client {
             dt: 0.,
             started: false,
             authenticated: false,
-            connecting_at,
+            connecting_at: None,
             frames: 0,
             swbf2: None,
             sat_out: false,
@@ -165,6 +193,11 @@ impl Client {
     /// Whether the server's signed answer gave this join the sit-out role
     /// (its verified content is not the content this client loaded).
     pub fn sits_out(&self) -> bool { self.sat_out }
+    /// Keep pumping the connection until the server sends its welcome or
+    /// directs the client to a different match or the sit-out screen.
+    pub fn awaiting_welcome(&self) -> bool {
+        !self.sat_out && !self.rotation_ready && !admitted(self.authenticated, &self.receiver)
+    }
     /// The map-free session of a join the server gave the sit-out role: this
     /// connection, the messages held while its signed answer was checked (read
     /// there under the same check), the notice that the battle's game data is
@@ -305,8 +338,8 @@ impl Client {
             info::authenticated(&self.endpoint.server_hello)?;
             self.authenticated = true;
         }
-        let admitted = self.authenticated && (receiver.welcomed || receiver.next_match.is_some());
-        if join_timed_out(self.connecting_at, self.endpoint.now(), admitted) {
+        let admitted = admitted(self.authenticated, receiver);
+        if join_timed_out(&mut self.connecting_at, self.endpoint.now(), admitted) {
             return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out waiting for admission".into()));
         }
         if let Some(error) = receiver.error() {

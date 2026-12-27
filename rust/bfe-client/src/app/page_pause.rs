@@ -55,8 +55,9 @@ impl PagePause {
         size: [i32; 2],
         settings: &AppSettingsStore,
     ) -> Result<Self, String> {
-        let blur = super::page_blur::PageBlur::new(&scene.bridge.r.core.gl, size)?;
+        let blur = super::page_blur::PageBlur::new(scene.canvas.shared_gl(), size);
         scene.bridge.r.core.state.reset();
+        let blur = blur?;
         Ok(Self {
             blur,
             blur_epoch: Instant::now(),

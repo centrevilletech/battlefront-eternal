@@ -307,7 +307,28 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    their own copies of the shared mode scripts) and runs the game's own map,
    effects and army steps for them. A mission's `dc:` files are the add-on's;
    an army it reads with `dc:` is the add-on's own even when one of the game's
-   has the same name. An army of the game's that the library already holds
+   has the same name. Nested armies in SIDE, SIDES or Entity keep separate names.
+   A mission can check for files in its own add-on or name another add-on
+   explicitly. Soldiers and heroes declared by the script can come from
+   the archive root or a package the mission loaded under a different name.
+   A declaration alone cannot load an extra package. When a recorded setup
+   script uses random choices, preparation checks literal filenames from its
+   loaded helpers against the installed files and class and package names
+   against the armies it reads. It can include up to 32 other army archives
+   alongside a recorded read. If several supply the same soldier, `sideReads`
+   in the mission's map record associates filenames with prepared sides.
+   Each variant keeps its own requested and declared classes, including
+   soldiers in the root or in a package named after another soldier.
+   The host and joining client follow the seeded script's `ReadDataFile` calls.
+   An optional read can be absent, and several archives can take its place
+   in read order if their selected packages supply distinct classes. Two
+   competing definitions of one class give an error naming both armies.
+   Local scenes use the host's admitted sides, and static previews use the
+   recorded side. The fingerprint covers all prepared choices.
+   This requires literal archive paths and an unambiguous recorded army to
+   replace. The recorded script chain stays in its original order.
+   A mission with an unusable army path is reported separately.
+   An army of the game's that the library already holds
    with every class and package the mod's missions ask for is not prepared
    again. One that is stands in for the library's in every battle, so it is
    prepared with all the names the library asked for as well. An add-on
@@ -533,7 +554,9 @@ root its own menu catalog listing the mod's maps.
   files of the map are laid. Each mod adding missions there, before or after
   it, adds over that world (or the library's) what of its `map.json` and
   lists differs from the library's, entry by entry: its missions, world
-  layers, classes and textures. A world file a mod brings as the library has
+  layers, classes and textures. An added vehicle class also brings any of
+  its own models missing from the active world, including collision and
+  attachment models. A world file a mod brings as the library has
   it is passed over, so the world that plays stays; and
   a bank's sound settings a mod made for its own missions there
   (`audio/<bank>/sound.json` without a `bank.bin`) add what they name to the

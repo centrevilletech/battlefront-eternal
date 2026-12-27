@@ -99,6 +99,7 @@ use screens::HeroRow;
 #[cfg(test)]
 mod admission_controls;
 mod change_screen;
+mod name_tags;
 mod shortcuts;
 pub(crate) mod spawn_answer;
 #[cfg(feature = "host-stills")]
@@ -1848,7 +1849,79 @@ pub struct BattleController {
     pub modifiers_chat: bool,
 }
 
+/// Generates a fresh non-zero 32-bit battle seed at the app boundary for an
+/// ordinary Instant Action launch or playlist handoff, distinct from `previous`
+/// when given.
+pub(super) fn fresh_instant_action_seed(previous: Option<u32>) -> u32 {
+    use std::{
+        collections::hash_map::RandomState,
+        hash::{BuildHasher, Hasher},
+        sync::atomic::{AtomicU32, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    static COUNTER: AtomicU32 = AtomicU32::new(1);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u32(std::process::id());
+    if let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        hasher.write_u32(since.subsec_nanos());
+        hasher.write(&since.as_secs().to_le_bytes());
+    }
+    let bytes = hasher.finish().to_le_bytes();
+    let low = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let high = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let mixed = low ^ high;
+    let candidate = if mixed == 0 { 1 } else { mixed };
+    if previous == Some(candidate) {
+        let next = candidate.wrapping_add(0x9e37_79b9);
+        if next == 0 { 1 } else { next }
+    } else {
+        candidate
+    }
+}
+
+/// Assigns a fresh app-boundary battle seed to an ordinary Instant Action
+/// launch unless the request already carries an explicit seed.
+pub(super) fn seed_instant_action_launch(mut request: BattleRequest) -> BattleRequest {
+    if request.seed.is_none() {
+        request.seed = Some(fresh_instant_action_seed(None));
+    }
+    request
+}
+
+/// Resolves the battle seed for Instant Action admission:
+/// an explicit `BFE_BENCH` `seed=` override always wins, followed by the
+/// request's app-boundary seed, falling back to `playlist_index + 1` for
+/// deterministic bench/script/fixture requests.
+fn instant_action_seed(
+    bench_seed: Option<u32>,
+    request_seed: Option<u32>,
+    playlist_index: usize,
+) -> u32 {
+    bench_seed.or(request_seed).unwrap_or(playlist_index as u32 + 1)
+}
+
+/// Advances an Instant Action request to the next playlist round, preserving
+/// its seeding mode: an ordinary seeded session rolls a fresh seed for the
+/// next battle (including across playlist wraps), while an unseeded
+/// deterministic/bench/script request stays unseeded.
+fn advance_instant_action_request(
+    current: &BattleRequest,
+    rand: impl FnMut() -> f64,
+    mut next_seed: impl FnMut() -> u32,
+) -> BattleRequest {
+    let mut next = current.next(rand);
+    if current.seed.is_some() {
+        next.seed = Some(next_seed());
+    }
+    next
+}
+
 impl BattleController {
+    fn is_friend(&self, slot: usize, name: &str) -> bool {
+        self.pause_menu.is_friend(slot, name)
+    }
+
     pub(super) fn deployment_icons(&self, class: &str) -> &[slint::Image] {
         self.mission_screen.as_ref().and_then(|screen| screen.weapon_icons.get(class))
             .map(Vec::as_slice).unwrap_or_default()
@@ -1900,6 +1973,7 @@ impl BattleController {
         let played = super::instant::battle_root(content_dir, family, &map_id);
         let root = played.root.clone();
         let content_dir = root.as_path();
+        let seed = instant_action_seed(super::bench::seed(), request.seed, playlist_index);
         if family == GameFamily::Swbf2 {
             use bfe_content_native::setup::{Ai, BattleOptions};
             use bfe_sim::world::admit::mission::{MissionPreferences, MissionSelection};
@@ -1908,7 +1982,6 @@ impl BattleController {
                 &era,
                 std::env::var("BFE_DEV_SWBF2_TEAM").ok().as_deref(),
             )?;
-            let seed = super::bench::seed().unwrap_or(playlist_index as u32 + 1);
             let selection = MissionSelection { family, map: map_id.clone(), era: era.clone(), mode: mode.clone(), seed };
             // The Hero page: heroes on or off, and the award's unlock, choice and return.
             let no_values = bfe_shell::screens::match_pages::Values::new();
@@ -2011,7 +2084,7 @@ impl BattleController {
         let mut arguments = vec![
             "--map".to_string(), map_id.clone(), "--side".to_string(), side,
             "--unit".to_string(), unit, "--seed".to_string(),
-            super::bench::seed().unwrap_or(playlist_index as u32 + 1).to_string(),
+            seed.to_string(),
             "--ai".to_string(), if bots.mode == "enhanced" { "enhanced" } else { "classic" }.to_string(),
         ];
         if bots.heroes { arguments.push("--heroes".to_string()); }
@@ -2078,9 +2151,11 @@ impl BattleController {
         // scene opens). The lamp lighting's program rebuild needs the scene
         // alone, so it is made now rather than after the world arrives; the
         // settings applied at the opening then find it done.
+        eprintln!("battle loading: applying scene lighting");
         if let Err(err) = scene.set_lamp_lighting(settings.interface.get_bool("lampLighting")).await {
             eprintln!("battle settings: lamp lighting not applied: {err}");
         }
+        eprintln!("battle loading: scene ready for local world");
         let InstantAdmission {
             setup: _, playback, played,
             request,
@@ -2093,6 +2168,7 @@ impl BattleController {
             admitted,
             ai,
         } = world.await?;
+        eprintln!("battle loading: connecting local world to scene");
         // Route the live battle sound mixer into `SharedAudioRouter`.
         let replicas = scene.online.as_mut().ok_or("missing online replicas")?;
         if world.stream.is_none() && replicas.wire_bounds != admitted.wire_bounds {
@@ -2146,6 +2222,7 @@ impl BattleController {
 
         // Drain the initial tick-0 publication so `replicas.hud` has the mission's
         // authoritative command posts, unit classes, and reinforcement counts.
+        eprintln!("battle loading: reading initial world state");
         scene.infantry.poll(&mut world, &mut receiver, 0.0)?;
         crate::loading_work::frame().await;
         eprintln!("local welcome received: welcomed={} packets={} corrections={} alive={}",
@@ -2538,17 +2615,14 @@ impl BattleController {
         let pause_page = super::page_pause::PagePause::admit(&mut scene,size,settings)?;
 
         scene.loading_step().await;
-        let page_battle = match super::page_battle::PageBattle::new(&mut scene,size,settings) {
-            Ok(page) => page,
-            Err(err) => { let mut pause_page = pause_page; pause_page.blur.dispose(&scene.bridge.r.core.gl); return Err(err); }
-        };
+        let page_battle = super::page_battle::PageBattle::new(&mut scene,size,settings)?;
         scene.loading_step().await;
         if page_battle.spawn { spawn_ctrl.view.theme_hotspots=Some(Vec::with_capacity(64)); }
         if page_battle.scoreboard { scoreboard_ctrl.view.theme_hotspots=Some(Vec::with_capacity(128)); }
         let mission_screen = match &authority {
             BattleAuthority::InstantAction { family:GameFamily::Swbf2, map_id, mode, .. }
             | BattleAuthority::Online { family:GameFamily::Swbf2, map_id, mode, .. } =>
-                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name)?)),
+                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name).await?)),
             _ => None,
         };
         scene.loading_step().await;
@@ -2636,9 +2710,16 @@ impl BattleController {
     /// emblems, and the launcher itself for a player who is not alive (a
     /// joining player chooses his team, class and post there). Instant Action
     /// observes its mission before the battle is built; an online battle on the
-    /// first frame after its first state.
+    /// first frame after both the world and its own player have arrived.
     fn start_launcher(&mut self) -> Result<(), String> {
-        if self.scene.spectator.is_some() || self.launcher_started || !self.feed_launcher() {
+        if self.scene.spectator.is_some() || self.launcher_started {
+            return Ok(());
+        }
+        // A shared snapshot can arrive before our own team assignment.
+        // Opening with the default team then offers the wrong classes.
+        if matches!(&self.authority, BattleAuthority::Online { client, .. } if !client.receiver.has_player_state())
+            || !self.feed_launcher()
+        {
             return Ok(());
         }
         self.launcher_started = true;
@@ -2722,7 +2803,7 @@ impl BattleController {
         self.size = new_size;
         self.aspect = new_size[0].max(1) as f64 / new_size[1].max(1) as f64;
         self.height = interface_height(new_size[0] as f64, new_size[1] as f64);
-        self.pause_page.blur.resize(&self.scene.bridge.r.core.gl, new_size);
+        self.pause_page.blur.resize(new_size)?;
         self.scene.resize(new_size, make_gl)?;
         if let Some(screen) = &mut self.mission_screen {
             screen.resize_fonts(&mut self.scene.bridge, new_size);
@@ -3961,7 +4042,11 @@ impl BattleController {
                         .unwrap_or_default().as_nanos() as u32;
                     let mut random = jsrt::ClassicRandom::from_state(seed);
                     Ok(Some(BattleTransition::NextPlaylistBattle {
-                        request: current.next(|| random.next_f64()),
+                        request: advance_instant_action_request(
+                            &current,
+                            || random.next_f64(),
+                            || fresh_instant_action_seed(current.seed),
+                        ),
                     }))
                 },
                 BattleAuthority::Online { .. } => Ok(None),
@@ -4504,6 +4589,8 @@ impl BattleController {
             None
         };
         self.scene.bridge.hud_model.batch.track_anchors = eyes.is_some();
+        let players = name_tags::players(self, &view, !overlay_active && !mission_entry, eyes.as_ref());
+        let tags = players.project(&view, eyes.as_mut());
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
@@ -4515,7 +4602,7 @@ impl BattleController {
             }
             screen.apply_bindings(&settings.interface);
             let held = replicas.animated.held(receiver.own.id as u32, receiver.own.generation as u32).is_some();
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,held,replicas.flags.anchors(),&view,
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,held,replicas.flags.anchors(),&tags,&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0,eyes.as_mut(),
                 |target, radius| replicas.cameras.covered(&view, target, radius))
@@ -4549,7 +4636,7 @@ impl BattleController {
             self.update_and_build_overlays(dt);
         } else {
             self.scene.bridge.hud_model_update();
-            self.scene.bridge.hud_model.build(0);
+            self.scene.bridge.hud_model.build_with_names(0, &tags);
             if self.frames > 2 {
                 self.steady_frames += 1;
             }
@@ -4598,7 +4685,7 @@ impl BattleController {
             && if self.scene.modern.is_some() {
                 graphics.reuse_page(&mut self.scene, Page::Pause)?
             } else {
-                self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl, self.scene.canvas.framebuffer)
+                self.pause_page.blur.show_kept(self.scene.canvas.framebuffer)
             };
         let behind = if !kept && behind == super::page_battle::Backdrop::Reuse
             && !graphics.reuse_deployment(&mut self.scene) {
@@ -4643,7 +4730,7 @@ impl BattleController {
                     }
                 }
             } else if !graphics.blur_page(&mut self.scene, Page::Pause, 4.)? {
-                self.pause_page.blur.apply(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer,4.);
+                self.pause_page.blur.apply(self.scene.canvas.framebuffer, 4.);
             }
             self.scene.bridge.r.core.state.reset();
             self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=pause_groups;
@@ -4652,16 +4739,15 @@ impl BattleController {
             if !kept {
                 let sigma = 6. * pause_blur;
                 let filtered = sigma > 0.05 && graphics.blur_page(&mut self.scene, Page::Pause, sigma)?;
-                let gl=&self.scene.bridge.r.core.gl;
                 if sigma > 0.05 && !filtered {
-                    self.pause_page.blur.apply(gl,self.scene.canvas.framebuffer,sigma);
+                    self.pause_page.blur.apply(self.scene.canvas.framebuffer, sigma);
                 }
                 self.pause_page.modal=None;
                 self.pause_page.kept=None;
                 if frozen && pause_blur >= 0.999 && filtered {
                     self.pause_page.kept=Some(key);
                 } else if frozen && pause_blur >= 0.999 && self.scene.modern.is_none() {
-                    match self.pause_page.blur.keep(gl) {
+                    match self.pause_page.blur.keep() {
                         Ok(())=>self.pause_page.kept=Some(key),
                         Err(err)=>eprintln!("pause backdrop not kept: {err}"),
                     }
@@ -4673,7 +4759,7 @@ impl BattleController {
             }
         } else if self.pause_page.kept.take().is_some() {
             self.pause_page.modal=None;
-            self.pause_page.blur.forget(&self.scene.bridge.r.core.gl);
+            self.pause_page.blur.forget();
         }
         if measure_steady && !overlay_active {
             self.steady_frames_measured += 1;
@@ -4736,7 +4822,7 @@ impl BattleController {
             );
         }
         if self.pause_menu.show_player_list {
-            self.pause_menu.players = self.scoreboard_port.players().unwrap_or_default();
+            self.pause_menu.set_players(self.scoreboard_port.players().unwrap_or_default());
         }
     }
 
@@ -6222,7 +6308,8 @@ impl Drop for BattleController {
             if let Some(stats)=self.world_tick_stats() {eprintln!("graphics world tick: {:?}",stats);}
         }
         self.scene.finish_profile();
-        self.page_battle.dispose(&self.scene);self.pause_page.blur.dispose(&self.scene.bridge.r.core.gl);}
+        self.page_battle.dispose(&self.scene);
+    }
 }
 
 #[cfg(test)]
@@ -6953,5 +7040,204 @@ mod flight_direction {
         assert!(stick_for_mouse_up(&settings) > 0.);
         settings.set("invertFlightY", true);
         assert!(stick_for_mouse_up(&settings) < 0.);
+    }
+}
+
+#[cfg(test)]
+mod instant_action_seed_tests {
+    use super::{
+        advance_instant_action_request, fresh_instant_action_seed, instant_action_seed,
+        seed_instant_action_launch,
+    };
+    use bfe_family::GameFamily;
+    use bfe_script::ScriptRng as _;
+    use bfe_shell::launch::{parse_rotation, BattleRequest};
+    use bfe_sim::{
+        battle::script::rng::SimScriptRng,
+        world::admit::{
+            mission::{MissionPreferences, MissionSelection},
+            Options,
+        },
+    };
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn seed_precedence_honors_bench_override_then_request_seed_then_playlist_fallback() {
+        // Explicit BFE_BENCH seed override wins over both request.seed and playlist_index.
+        assert_eq!(instant_action_seed(Some(4), Some(999), 0), 4);
+        assert_eq!(instant_action_seed(Some(4), Some(999), 2), 4);
+        assert_eq!(instant_action_seed(Some(4), None, 0), 4);
+
+        // App-boundary request seed wins when no bench override is present.
+        assert_eq!(instant_action_seed(None, Some(12_345), 0), 12_345);
+        assert_eq!(instant_action_seed(None, Some(12_345), 3), 12_345);
+
+        // Unseeded requests (script, bench without seed, test fixtures) keep playlist_index + 1.
+        assert_eq!(instant_action_seed(None, None, 0), 1);
+        assert_eq!(instant_action_seed(None, None, 1), 2);
+        assert_eq!(instant_action_seed(None, None, 4), 5);
+    }
+
+    #[test]
+    fn fresh_seed_never_returns_zero_or_repeats_previous() {
+        for prev in [None, Some(1), Some(u32::MAX), Some(0x61c8_8647)] {
+            let seed = fresh_instant_action_seed(prev);
+            assert_ne!(seed, 0);
+            assert_ne!(Some(seed), prev);
+        }
+
+        let mut prev = None;
+        let mut seen = BTreeSet::new();
+        for _ in 0..16 {
+            let seed = fresh_instant_action_seed(prev);
+            assert_ne!(seed, 0);
+            assert_ne!(Some(seed), prev);
+            seen.insert(seed);
+            prev = Some(seed);
+        }
+        assert!(seen.len() > 1);
+    }
+
+    #[test]
+    fn ordinary_launches_vary_across_sessions_and_preserve_explicit_seeds() {
+        let entries = parse_rotation(Some("swbf2/tat2:cw:con,swbf2/nab2:cw:con"));
+        let mut session_seeds = BTreeSet::new();
+        for _ in 0..16 {
+            let launched = BattleRequest::launch(&entries, false, || 0.5).unwrap();
+            assert_eq!(launched.seed, None);
+            let seeded = seed_instant_action_launch(launched);
+            let seed = seeded.seed.expect("ordinary launch assigns a fresh seed");
+            assert_ne!(seed, 0);
+            session_seeds.insert(seed);
+        }
+        assert!(session_seeds.len() > 1);
+
+        let mut explicit = BattleRequest::launch(&entries, false, || 0.5).unwrap();
+        explicit.seed = Some(77);
+        assert_eq!(seed_instant_action_launch(explicit).seed, Some(77));
+    }
+
+    #[test]
+    fn playlist_handoff_re_seeds_ordinary_sessions_and_preserves_unseeded_determinism() {
+        let entries = parse_rotation(Some("swbf2/tat2:cw:con,swbf2/nab2:cw:con"));
+        let mut req = seed_instant_action_launch(
+            BattleRequest::launch(&entries, false, || 0.5).unwrap(),
+        );
+        let first_seed = req.seed.unwrap();
+        assert_eq!(req.restart().seed, Some(first_seed));
+
+        // Walk map 1 -> map 2 -> wrap back to map 1 -> map 2: every handoff gets a fresh seed.
+        let mut prev_seed = first_seed;
+        for expected_round in [1usize, 0, 1] {
+            let prev = req.seed;
+            req = advance_instant_action_request(
+                &req,
+                || 0.5,
+                || fresh_instant_action_seed(prev),
+            );
+            let round = req.playlist.as_ref().unwrap().round;
+            assert_eq!(round, expected_round);
+            let next_seed = req.seed.expect("ordinary playlist handoff keeps seeding enabled");
+            assert_ne!(next_seed, 0);
+            assert_ne!(next_seed, prev_seed);
+            assert_eq!(instant_action_seed(None, req.seed, round), next_seed);
+            // BFE_BENCH seed override still wins on every map in the playlist.
+            assert_eq!(instant_action_seed(Some(4), req.seed, round), 4);
+            prev_seed = next_seed;
+        }
+
+        // Single-map playlist wraps 0 -> 0 and still rolls a fresh seed.
+        let one = parse_rotation(Some("swbf2/tat2:cw:con"));
+        let single = seed_instant_action_launch(
+            BattleRequest::launch(&one, false, || 0.5).unwrap(),
+        );
+        let single_seed = single.seed.unwrap();
+        let wrapped = advance_instant_action_request(
+            &single,
+            || 0.5,
+            || fresh_instant_action_seed(single.seed),
+        );
+        assert_eq!(wrapped.playlist.as_ref().unwrap().round, 0);
+        assert_ne!(wrapped.seed, Some(single_seed));
+        assert_ne!(wrapped.seed, Some(0));
+
+        // Deterministic script/bench/fixture requests (seed == None) stay unseeded across handoffs.
+        let mut scripted = super::super::script::script_request("swbf2/tat2:cw:con").unwrap();
+        assert_eq!(scripted.seed, None);
+        assert_eq!(instant_action_seed(None, scripted.seed, 0), 1);
+        scripted = advance_instant_action_request(&scripted, || 0.5, || 999);
+        assert_eq!(scripted.seed, None);
+        assert_eq!(instant_action_seed(None, scripted.seed, 0), 1);
+
+        let mut unseeded = BattleRequest::launch(&entries, false, || 0.5).unwrap();
+        assert_eq!(unseeded.seed, None);
+        unseeded = advance_instant_action_request(&unseeded, || 0.5, || 999);
+        assert_eq!(unseeded.seed, None);
+        assert_eq!(
+            instant_action_seed(None, unseeded.seed, unseeded.playlist.as_ref().unwrap().round),
+            2
+        );
+    }
+
+    #[test]
+    fn ordinary_seeds_drive_distinct_script_rng_and_replay_setup_roundtrips() {
+        let sample = |seed: u32| -> [u32; 4] {
+            let mut rng = SimScriptRng::from_battle_seed(seed);
+            [
+                rng.next_unit().to_bits(),
+                rng.next_unit().to_bits(),
+                rng.next_unit().to_bits(),
+                rng.next_unit().to_bits(),
+            ]
+        };
+
+        // Fixed override seed reproduces bit-identical mission script RNG draws.
+        let s4 = instant_action_seed(Some(4), Some(111), 0);
+        let s4_again = instant_action_seed(Some(4), Some(222), 1);
+        assert_eq!(sample(s4), sample(s4_again));
+
+        // Fresh ordinary seeds produce distinct script RNG streams across sessions/maps.
+        let first = fresh_instant_action_seed(None);
+        let second = fresh_instant_action_seed(Some(first));
+        assert_ne!(sample(first), sample(second));
+
+        // Replay LocalSetup preserves the recorded battle seed and still reads legacy JSON without `request.seed`.
+        let mut request = BattleRequest::single("swbf2/tat2", Some("cw")).unwrap();
+        request.mode = "con".into();
+        request.seed = Some(first);
+        let selection = MissionSelection {
+            family: GameFamily::Swbf2,
+            map: "tat2".into(),
+            era: "cw".into(),
+            mode: "con".into(),
+            seed: first,
+        };
+        let setup = super::super::replays::LocalSetup {
+            options: Options {
+                family: GameFamily::Swbf2,
+                map: "tat2".into(),
+                side: "rep".into(),
+                mode: "con".into(),
+                seed: first,
+                ..Default::default()
+            },
+            mission: Some((selection, MissionPreferences::default())),
+            request,
+            index: 0,
+            era: "cw".into(),
+        };
+        let mut value = serde_json::to_value(&setup).unwrap();
+        let restored: super::super::replays::LocalSetup =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(restored.options.seed, first);
+        assert_eq!(restored.mission.as_ref().unwrap().0.seed, first);
+        assert_eq!(restored.request.seed, Some(first));
+
+        // Simulate a legacy recording whose `request` JSON omitted `"seed"`.
+        value["request"].as_object_mut().unwrap().remove("seed");
+        let legacy: super::super::replays::LocalSetup = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.request.seed, None);
+        assert_eq!(legacy.options.seed, first);
+        assert_eq!(legacy.mission.as_ref().unwrap().0.seed, first);
     }
 }

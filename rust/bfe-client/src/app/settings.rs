@@ -426,6 +426,7 @@ impl PersistedPlayerSettings {
     fn sync_pause_kv(&mut self, interface: &InterfaceSettings) {
         // Complete profiles omit some default preferences. A reset must
         // remove their old values from the pause menu's projection too.
+        self.pause_kv.remove("fullscreen");
         self.pause_kv.remove("renderer");
         self.pause_kv.remove("vrHudScale");
         self.pause_kv.remove("brightness");
@@ -673,7 +674,8 @@ impl AppSettingsStore {
         let desktop_store = SettingsStore::new(&paths.settings_file);
         let desktop = desktop_store.load();
         let saved_games = desktop.extra.get("games").cloned();
-        let (player, interface) = Self::load_player_file(&paths.player_settings_file);
+        let (player, mut interface) = Self::load_player_file(&paths.player_settings_file);
+        interface.fullscreen_default = super::display_mode::fullscreen_default();
         Self {
             paths,
             desktop_store,
@@ -902,6 +904,8 @@ impl AppSettingsStore {
     ) -> Result<bool, String> {
         if self.interface.values == interface.values
             && self.interface.complete == interface.complete
+            // Toggling out of a launch override can return to the already saved value.
+            && self.interface.overrides.get("fullscreen") == interface.overrides.get("fullscreen")
         {
             return Ok(false);
         }
@@ -1458,6 +1462,47 @@ mod tests {
         reset.interface.reset_keys(["audioLanguage2004"]);
         reset.save_player().unwrap();
         assert!(!reset.player.pause_kv.contains_key("audioLanguage2004"));
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn fullscreen_uses_the_desktop_until_chosen_and_preserves_both_explicit_modes() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let legacy = br#"{"complete":false,"values":{"shadows":"medium"}}"#;
+        for chosen in [true, false] {
+            fs::write(&paths.player_settings_file, legacy).unwrap();
+            let mut store = AppSettingsStore::load(paths.clone());
+            store.interface.fullscreen_default = chosen;
+            assert_eq!(store.interface.get_bool("fullscreen"), chosen);
+            assert_eq!(fs::read(&paths.player_settings_file).unwrap(), legacy);
+            assert!(!store.interface.to_desktop_snapshot().values.contains_key("fullscreen"));
+            store.interface.override_value("fullscreen", !chosen);
+            let mut page = store.interface.clone();
+            page.set("fullscreen", chosen);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+            let mut saved = AppSettingsStore::load(paths.clone());
+            saved.interface.fullscreen_default = !chosen;
+            assert_eq!(saved.interface.get_bool("fullscreen"), chosen);
+            assert_eq!(saved.player.values["fullscreen"], chosen);
+            assert_eq!(saved.player.pause_kv["fullscreen"], chosen.to_string());
+            assert_eq!(saved.interface.get_string("shadows"), "medium");
+
+            // A launcher or compositor override alone must never rewrite the preference.
+            saved.interface.override_value("fullscreen", !chosen);
+            saved.interface.set("frameLimit", "60");
+            saved.save_player().unwrap();
+            assert_eq!(saved.player.values["fullscreen"], chosen);
+            let mut page = saved.interface.clone();
+            page.set("fullscreen", chosen);
+            assert!(saved.capture_from_interface_settings(&page, &mut app).unwrap());
+            assert_eq!(saved.interface.get_bool("fullscreen"), chosen);
+            bfe_interface::options::reset_page("video", &mut page);
+            assert!(saved.capture_from_interface_settings(&page, &mut app).unwrap());
+            assert_eq!(saved.interface.get_bool("fullscreen"), !chosen);
+            assert!(!saved.player.values.contains_key("fullscreen"));
+            assert!(!saved.player.pause_kv.contains_key("fullscreen"));
+        }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 

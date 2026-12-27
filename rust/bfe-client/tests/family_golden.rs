@@ -230,9 +230,12 @@ fn a_released_player_settings_file_reads_and_saves_byte_for_byte() {
     store.save_player().unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("player-settings.json")).unwrap(), RELEASED_SETTINGS);
     store.interface.set("renderer", "modern");
+    store.interface.set("fullscreen", true);
     store.save_player().unwrap();
     let mut reopened = AppSettingsStore::load(paths(&dir));
     assert_eq!(reopened.interface.get_string("renderer"), "modern");
+    assert_eq!(reopened.player.values["fullscreen"], true);
+    reopened.interface.reset_keys(["fullscreen"]);
     reopened.interface.set("renderer", "opengl");
     reopened.save_player().unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("player-settings.json")).unwrap(), RELEASED_SETTINGS);

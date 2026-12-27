@@ -12,7 +12,7 @@ pub struct LobbyClient {
     joined: Option<Joined>,
     held: match2005::Held,
     pub lobby: Lobby,
-    connecting_at: f64,
+    connecting_at: Option<f64>,
     changed: bool,
     // The server's refusal that closed this join, given if the server still
     // runs the battle it refused.
@@ -31,9 +31,8 @@ impl LobbyClient {
     /// signed answer: held until the answer is checked here, by the same rule,
     /// then read in order.
     pub fn resume(endpoint: Box<Endpoint>, expected: Expected, held: match2005::Held) -> Self {
-        let connecting_at = endpoint.now();
         let lobby = Lobby::new(&expected.token, &expected.mode);
-        Self { endpoint, expected, joined: None, held, lobby, connecting_at, changed: false, refusal: None }
+        Self { endpoint, expected, joined: None, held, lobby, connecting_at: None, changed: false, refusal: None }
     }
     pub fn joined(&self) -> Option<&Joined> { self.joined.as_ref() }
     /// The game of the battle sat out: a 2005 match names a qualified map.
@@ -111,7 +110,7 @@ impl LobbyClient {
             }
         }
         let admitted = self.joined.is_some() && (self.lobby.notice.is_some() || self.lobby.next.is_some());
-        if super::client::join_timed_out(self.connecting_at, self.endpoint.now(), admitted) {
+        if super::client::join_timed_out(&mut self.connecting_at, self.endpoint.now(), admitted) {
             return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out waiting for admission".into()));
         }
         // The server drops a peer it has not started after three minutes of

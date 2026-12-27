@@ -15,8 +15,92 @@
 //! - A new choice must be confirmed within 15 seconds (OptionsController::display_trial) or it reverts, so a
 //!   mode the monitor cannot show never leaves the player stuck.
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Fullscreen, Window};
+
+/// Leave window placement to Hyprland and Omarchy by default, including XWayland clients.
+/// Other Wayland sessions use the same borderless default as Windows and macOS.
+pub(super) fn fullscreen_default() -> bool {
+    !cfg!(target_os = "linux") || !windowed_desktop(
+        bfe_battle_ui::system_name::system_name(),
+        |key| std::env::var(key).unwrap_or_default(),
+    )
+}
+
+fn windowed_desktop(system: &str, env: impl Fn(&str) -> String) -> bool {
+    system == "OMARCHY"
+        || !env("HYPRLAND_INSTANCE_SIGNATURE").trim().is_empty()
+        || !env("OMARCHY_PATH").trim().is_empty()
+        || ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"].iter().any(|key| {
+            // Desktop lists and session launchers include e.g. "Hyprland:GNOME" and "hyprland-uwsm".
+            env(key).split(|c: char| !c.is_ascii_alphanumeric()).any(|name| {
+                name.eq_ignore_ascii_case("hyprland") || name.eq_ignore_ascii_case("omarchy")
+            })
+        })
+}
+
+/// Requests may take several frames to reach the window, especially during a macOS Space transition.
+#[derive(Default)]
+pub(super) struct WindowMode {
+    pub fullscreen: bool,
+    transition: Transition,
+}
+
+#[derive(Default)]
+enum Transition {
+    #[default]
+    Opening,
+    Requested(Instant),
+    Settled,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum ModeChange {
+    Request,
+    Desktop,
+    None,
+}
+
+impl WindowMode {
+    pub(super) fn opening(fullscreen: bool) -> Self {
+        Self { fullscreen, transition: Transition::Opening }
+    }
+
+    /// Send each menu edit once. A compositor shortcut (or a refused request)
+    /// changes the live menu value without overwriting the player's preference.
+    pub(super) fn sync(&mut self, selected: bool, actual: bool, now: Instant) -> ModeChange {
+        if self.fullscreen != selected {
+            self.fullscreen = selected;
+            self.transition = Transition::Requested(now);
+            return ModeChange::Request;
+        }
+        if actual == selected {
+            self.transition = Transition::Settled;
+            return ModeChange::None;
+        }
+        match self.transition {
+            // A slow first frame can keep the event loop from observing the
+            // compositor's answer. Start the grace period at that first poll.
+            Transition::Opening => self.transition = Transition::Requested(now),
+            Transition::Requested(start) if now.duration_since(start) < Duration::from_secs(2) => {}
+            Transition::Requested(_) | Transition::Settled => {
+                self.fullscreen = actual;
+                self.transition = Transition::Settled;
+                return ModeChange::Desktop;
+            }
+        }
+        ModeChange::None
+    }
+}
+
+/// Borrow the selected resolution for each frame without cloning the profile string.
+pub(super) fn choice(settings: &bfe_interface::Settings) -> &str {
+    settings.overrides.get("displayMode")
+        .or_else(|| settings.values.get("displayMode"))
+        .and_then(bfe_interface::SettingValue::as_str)
+        .unwrap_or("desktop")
+}
 
 /// `"WxH"` as (width, height); `"desktop"` and anything else is `None`.
 pub fn parse(choice: &str) -> Option<(u32, u32)> {
@@ -145,6 +229,72 @@ fn watcher(window: &Window) -> Option<Child> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fullscreen_default_only_exempts_omarchy_and_hyprland_on_linux() {
+        let windowed = |system, key, value: &str| super::windowed_desktop(system, |name| {
+            if key == name { value.to_owned() } else { String::new() }
+        });
+        assert!(windowed("OMARCHY", "", ""));
+        assert!(windowed("ARCH", "OMARCHY_PATH", "/usr/share/omarchy"));
+        assert!(windowed("LINUX", "HYPRLAND_INSTANCE_SIGNATURE", "instance"));
+        assert!(windowed("ARCH", "XDG_CURRENT_DESKTOP", "GNOME:HyPrLaNd"));
+        assert!(windowed("LINUX", "XDG_SESSION_DESKTOP", "hyprland-uwsm"));
+        assert!(windowed("LINUX", "DESKTOP_SESSION", "omarchy"));
+        assert!(!windowed("ARCH", "HYPRLAND_INSTANCE_SIGNATURE", " "));
+        assert!(!windowed("LINUX", "XDG_CURRENT_DESKTOP", "GNOME:ubuntu"));
+        assert!(!windowed("ARCH", "XDG_SESSION_DESKTOP", "plasmawayland"));
+        assert!(!windowed("ARCH", "XDG_SESSION_TYPE", "wayland"));
+        assert!(!windowed("LINUX", "DESKTOP_SESSION", "myhyprlandclone"));
+    }
+
+    #[test]
+    fn a_slow_first_frame_does_not_consume_the_initial_fullscreen_grace_period() {
+        use super::{Duration, Instant, ModeChange, WindowMode};
+        for selected in [false, true] {
+            let mut mode = WindowMode::opening(selected);
+            let first = Instant::now() + Duration::from_secs(30);
+            assert_eq!(mode.sync(selected, !selected, first), ModeChange::None);
+            assert_eq!(mode.sync(selected, !selected, first + Duration::from_secs(1)), ModeChange::None);
+            assert_eq!(mode.sync(selected, selected, first + Duration::from_secs(2)), ModeChange::None);
+            assert_eq!(mode.fullscreen, selected);
+            assert_eq!(mode.sync(selected, !selected, first + Duration::from_secs(3)), ModeChange::Desktop);
+        }
+    }
+
+    #[test]
+    fn fullscreen_waits_for_the_window_and_respects_external_changes() {
+        use super::{Duration, Instant, ModeChange, WindowMode};
+        let now = Instant::now();
+        let mut mode = WindowMode::opening(true);
+        assert_eq!(mode.sync(true, false, now), ModeChange::None);
+        assert_eq!(mode.sync(true, true, now), ModeChange::None);
+        assert_eq!(mode.sync(true, false, now), ModeChange::Desktop);
+        assert!(!mode.fullscreen);
+        assert_eq!(mode.sync(false, false, now), ModeChange::None);
+        assert_eq!(mode.sync(true, false, now), ModeChange::Request);
+        assert_eq!(mode.sync(true, false, now), ModeChange::None);
+        // A refused request settles on the compositor's actual mode without retrying forever.
+        assert_eq!(mode.sync(true, false, now + Duration::from_secs(3)), ModeChange::Desktop);
+        assert_eq!(mode.sync(false, false, now + Duration::from_secs(4)), ModeChange::None);
+    }
+
+    #[test]
+    fn fullscreen_and_resolution_polling_do_not_allocate() {
+        let mut settings = bfe_interface::Settings::new();
+        let now = super::Instant::now();
+        let mut mode = super::WindowMode::opening(true);
+        for expected in ["desktop", "1280x720"] {
+            settings.set("displayMode", expected);
+            let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                for _ in 0..100 {
+                    assert_eq!(mode.sync(settings.get_bool("fullscreen"), true, now), super::ModeChange::None);
+                    assert_eq!(super::choice(&settings), expected);
+                }
+            });
+            assert_eq!(allocations, 0);
+        }
+    }
+
     #[test]
     fn choices_read_as_width_and_height() {
         assert_eq!(super::parse("1280x720"), Some((1280, 720)));

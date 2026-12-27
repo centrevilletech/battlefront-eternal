@@ -364,6 +364,7 @@ fn open_stream(
         side: None,
         playlist: None,
         ai: None,
+        seed: None,
     };
     let admitted = crate::local::thread::AdmittedWorldInfo {
         space_counts: Default::default(),

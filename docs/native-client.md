@@ -34,8 +34,9 @@ USAGE:
   - `--content-dir <DIR>` (or `BFE_CONTENT_DIR`): Prepared content root.
   - `--no-audio`: Disables `cpal` audio device initialization.
   - `--desktop-gl`: Requests a desktop OpenGL 3.3 context instead of OpenGL ES 3.0.
-  - `--width <PX>`, `--height <PX>`, `--fullscreen`: Initial window geometry and
-    borderless fullscreen mode (`F11` toggles fullscreen at runtime).
+  - `--fullscreen` and `--windowed` override the saved mode for one launch.
+    An explicit `--width <PX>` or `--height <PX>`, a script or a benchmark
+    starts windowed unless you also pass `--fullscreen`.
   - `--skip-update-check`: Skips the startup check for a newer release.
   - `--script ia:<MAP>` (`--shots-dir <DIR>`): Runs Instant Action rounds on one
     map with generated combat input for `BFE_GATE_BATTLE_SECONDS` (default 300)

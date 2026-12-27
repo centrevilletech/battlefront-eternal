@@ -24,6 +24,33 @@ struct State {
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
 }
+/// A backup command belongs to the body or seat that produced it. Never
+/// replay an infantry turn on the tick that boards a vehicle, or vice versa.
+#[derive(Clone, Copy)]
+struct LastInput {
+    state: State,
+    edge: u32,
+    mount: Option<(u32, u32, usize)>,
+    kind: u32,
+    space: bool,
+}
+
+impl LastInput {
+    fn new(state: State, edge: u32, receiver: &Receiver, space: bool) -> Self {
+        Self { state, edge, mount: receiver.own.mount, kind: receiver.own.mount_kind, space }
+    }
+
+    fn previous(&self, latest: State, receiver: &Receiver, space: bool) -> Option<State> {
+        (self.space == space
+            && self.mount == receiver.own.mount
+            && (self.mount.is_none() || self.kind == receiver.own.mount_kind)
+            && self.state.sequence < latest.sequence
+            && self.state.tick <= latest.tick
+            && self.state.sequence > receiver.corrected_sequence)
+            .then_some(self.state)
+    }
+}
+
 /// Per-class look constants used by [`Sender::preview`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClassTurn {
@@ -59,6 +86,9 @@ pub struct Sender {
     sequence: u32,
     edge_id: u32,
     edges: [[f64; e::STRIDE]; 32],
+    // Deployment and an in-person class change share a wire kind. Only a
+    // pending deployment selection is still valid across a long frame.
+    deployment: [bool; 32],
     edge_count: usize,
     latest: Option<State>,
     backup: Option<State>,
@@ -80,8 +110,7 @@ pub struct Sender {
     // Reused scratch buffers for `PILOT` rev 1 section encoding (zero per-packet alloc).
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
-    prev_space_state: Option<State>,
-    last_sent_swbf2: Option<(f64, u32)>,
+    last_sent: Option<LastInput>,
     /// The lane each `entity-edge-ack` goes on: `events`, which every server reads. Clients up to
     /// Preview 395 sent it as text on `state`, which servers up to Preview 395 drop, so they re-sent
     /// results already delivered; tests set `state` to replay that wire.
@@ -280,6 +309,7 @@ impl Sender {
             sequence: 0,
             edge_id: 0,
             edges: [[0.; e::STRIDE]; 32],
+            deployment: [false; 32],
             edge_count: 0,
             latest: None,
             backup: None,
@@ -294,8 +324,7 @@ impl Sender {
             use_held: false,
             pilot_buf: Vec::with_capacity(64),
             records_buf: Vec::with_capacity(96),
-            prev_space_state: None,
-            last_sent_swbf2: None,
+            last_sent: None,
             edge_ack_lane: Lane::Events,
             flight: None,
             turret_pad: [0.; 4],
@@ -480,14 +509,25 @@ impl Sender {
     // EntityEdgeSender bounds outstanding retries. Preserve the newest tail
     // when a paused input burst exceeds the window, without growing a map.
     fn edge(&mut self, kind: f64, tick: f64) -> &mut [f64; e::STRIDE] {
+        self.queue_edge(kind, tick, false)
+    }
+
+    fn deployment_edge(&mut self, kind: f64, receiver: &Receiver) -> &mut [f64; e::STRIDE] {
+        let tick = self.last_tick.max(receiver.latest + 1.);
+        self.queue_edge(kind, tick, !self.local && !receiver.own.alive)
+    }
+
+    fn queue_edge(&mut self, kind: f64, tick: f64, deployment: bool) -> &mut [f64; e::STRIDE] {
         if self.edge_count == 32 {
             self.edges.copy_within(1..32, 0);
+            self.deployment.copy_within(1..32, 0);
             self.edge_count -= 1;
             self.refused += 1;
         }
         self.edge_id = self.edge_id.wrapping_add(1).max(1);
         let at = self.edge_count;
         self.edge_count += 1;
+        self.deployment[at] = deployment;
         let row = &mut self.edges[at];
         row.fill(0.);
         row[e::LIFE_MATCHES] = 1.;
@@ -512,8 +552,7 @@ impl Sender {
             self.replayed_combo_turn = 1.0;
             self.latest = None;
             self.backup = None;
-            self.prev_space_state = None;
-            self.last_sent_swbf2 = None;
+            self.last_sent = None;
             self.pointer_count = 0;
             self.pointer_at = 0;
             self.infantry_count = 0;
@@ -530,6 +569,7 @@ impl Sender {
             let row = self.edges[at];
             if !receiver.received.values[..receiver.received.count].contains(&(row[e::ID] as u32)) {
                 self.edges[n] = row;
+                self.deployment[n] = self.deployment[at];
                 n += 1;
             }
         }
@@ -1404,7 +1444,7 @@ impl Sender {
         self.history.loose = super::replay::Loose { x: look.x, y: look.y, scale, invert, alpha };
     }
     pub fn spawn(&mut self, receiver: &Receiver) {
-        if self.spawned || !receiver.complete || receiver.corrections == 0 || receiver.spectator {
+        if self.spawned || !receiver.has_player_state() || receiver.spectator {
             return;
         }
         // A pick made before this first correction is the player's choice:
@@ -1429,17 +1469,15 @@ impl Sender {
         if receiver.own.alive {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(3., tick);
+        let edge = self.deployment_edge(3., receiver);
         edge[e::CLASS_ID] = receiver.own.class as f64;
         edge[e::POST_ID] = 0.;
     }
     pub fn request_team(&mut self, receiver: &Receiver, team: u8) {
-        if !receiver.complete || receiver.corrections == 0 {
+        if !receiver.has_player_state() {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(2., tick);
+        let edge = self.deployment_edge(2., receiver);
         edge[e::TEAM] = team as f64;
         edge[e::TEAM_RANGE_VALID] = 1.;
     }
@@ -1451,7 +1489,7 @@ impl Sender {
         if receiver.spectator || receiver.own.alive {
             return;
         }
-        if !receiver.complete || receiver.corrections == 0 {
+        if !receiver.has_player_state() {
             // Nothing can be sent before the server's first correction: keep
             // the pick for `spawn`, which sends it once one has come.
             self.pick = Some((team, class_id, post_id));
@@ -1462,7 +1500,7 @@ impl Sender {
     /// Ask to change unit to `class_id` at the command post he stands in, while he lives: a spawn request
     /// sent alive, which a server with the rule takes as the change and an older one ignores.
     pub fn request_change(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
-        if receiver.spectator || !receiver.own.alive || !receiver.complete || receiver.corrections == 0 {
+        if receiver.spectator || !receiver.own.alive || !receiver.has_player_state() {
             return;
         }
         let tick = self.last_tick.max(receiver.latest + 1.);
@@ -1473,27 +1511,56 @@ impl Sender {
     fn send_spawn(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
         self.spawned = true;
         self.pick = None;
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(3., tick);
+        let edge = self.deployment_edge(3., receiver);
         edge[e::CLASS_ID] = if class_id != 0 { class_id } else { receiver.own.class.max(1) } as f64;
         edge[e::POST_ID] = post_id as f64;
     }
     /// Takes back a pick that waits for the spawn wave (Back on the page that waits), as both games do: a
     /// server that knows the rule stops holding the player ready until he picks again; an older one ignores it.
     pub fn request_cancel(&mut self, receiver: &Receiver) {
-        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || receiver.own.alive {
+        if receiver.spectator || receiver.own.alive {
             return;
         }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let _ = self.edge(5., tick);
+        // Back can arrive before the first correction. Do not let spawn()
+        // send a deferred choice after the player has taken it back.
+        if self.pick.take().is_some() {
+            self.spawned = true;
+        }
+        if receiver.has_player_state() {
+            self.deployment_edge(5., receiver);
+        }
     }
     pub fn request_suicide(&mut self, receiver: &Receiver) {
-        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || !receiver.own.alive {
+        if !receiver.has_player_state() || receiver.spectator || !receiver.own.alive {
             return;
         }
         let tick = self.last_tick.max(receiver.latest + 1.);
         let _ = self.edge(4., tick);
     }
+
+    // A player can commit just before receive drains a backlog from the
+    // first draw. Stamp unreceipted team, spawn and cancel requests together
+    // at send time. Their IDs keep the order and let the server deduplicate
+    // retries. Combat inputs still expire at their original ticks.
+    fn prepare_edges(&mut self, receiver: &Receiver, tick: f64) {
+        let mut count = 0;
+        for at in 0..self.edge_count {
+            let mut edge = self.edges[at];
+            if self.deployment[at] {
+                if receiver.own.alive || receiver.spectator {
+                    continue;
+                }
+                edge[e::TICK] = tick.max(receiver.latest + 1.);
+            } else if edge[e::TICK] < tick - 30. {
+                continue;
+            }
+            self.edges[count] = edge;
+            self.deployment[count] = self.deployment[at];
+            count += 1;
+        }
+        self.edge_count = count;
+    }
+
     pub fn send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_send(endpoint, receiver),
@@ -1501,112 +1568,126 @@ impl Sender {
         }
     }
     fn released_send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
-        let network = receiver.network.borrow();
-        let epoch = network.header[h::EPOCH];
-        let ack = network.header[h::ACK_TICK];
+        let now = endpoint.now();
+        self.released_send_with(now, receiver, |lane, text, bytes| {
+            endpoint.send(lane, text, bytes).map_err(|e| e.to_string())
+        })
+    }
+    pub(crate) fn released_send_with(
+        &mut self,
+        now: f64,
+        receiver: &mut Receiver,
+        mut send: impl FnMut(Lane, bool, &[u8]) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let (epoch, ack) = {
+            let network = receiver.network.borrow();
+            (network.header[h::EPOCH], network.header[h::ACK_TICK])
+        };
         // Spawn screens and spectators still acknowledge complete snapshots.
         // A keepalive carries no synthetic movement command or new sequence.
         let Some(latest) = self.latest else {
-            if receiver.welcomed && endpoint.now() - self.last_ack >= 100. {
-                self.last_ack = endpoint.now();
+            if receiver.welcomed && now - self.last_ack >= 100. {
+                self.last_ack = now;
                 let mut bytes = [0; 1100];
                 let n = encode(op::ACK, &mut Words::new(&[epoch, ack]), &mut bytes).map_err(str::to_string)?;
-                endpoint.send(Lane::State, false, &bytes[..n]).map_err(|e| e.to_string())?;
+                send(Lane::State, false, &bytes[..n])?;
             }
             return Ok(());
         };
-        if !self.owner.allow(latest.tick, self.edge_count, 2) {
-            return Ok(());
-        }
-        let mut count = 0;
-        for at in 0..self.edge_count {
-            if self.edges[at][e::TICK] >= latest.tick - 30. {
-                self.edges[count] = self.edges[at];
-                count += 1;
-            }
-        }
-        self.edge_count = count;
-        // A held transition retains one predecessor until acknowledged.
-        // Both commands refer to a single validated view context on the wire.
-        let backup = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence);
-        let states = [backup.unwrap_or(latest), latest];
-        let commands = if backup.is_some() { 2 } else { 1 };
-        let mut edges = self.edge_count;
-        loop {
-            let mut x = [0.; 2048];
-            let mut at = 0;
-            for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
-                put(&mut x, &mut at, n);
-            }
-            let start = at;
-            at += v::STRIDE;
-            x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
-            x[start + v::PROFILE_FOUND] = 1.;
-            x[start + v::MOUSE_SCALE] = self.mouse_scale;
-            x[start + v::ASPECT] = self.aspect;
-            x[start + v::VIEW_TICK] = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
-            // A pilot's flight settings and pad, as the Instant Action
-            // mailbox gets them: the server's stick reads them as the
-            // prediction does.
-            if let Some(flight) = &self.flight {
-                let mut flags = 4. + if flight.invert { 8. } else { 0. };
-                // Settings outside the wire's ranges stay home: the server
-                // then reads its own defaults rather than refusing the packet.
-                if flight.scale > 0. && flight.scale <= 10. {
-                    flags += 256.;
-                    x[start + v::SENSITIVITY] = flight.scale;
-                }
-                if (0.1..=4.).contains(&flight.curve) {
-                    flags += 512.;
-                    x[start + v::CURVE] = flight.curve;
-                }
-                if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
-                    flags += 16.;
-                    for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
-                        *out = axis.clamp(-1., 1.);
-                    }
-                    x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
-                }
-                x[start + v::FLAGS] += flags;
-            }
-            for state in &states[..commands] {
-                for n in [1., state.sequence, state.tick, 0.] {
+        // Rendering can run several times between 60 Hz simulation ticks. Never
+        // re-send an already transmitted command/edge pair on redraw frames, or
+        // an in-flight edge at high FPS floods the server's datagram rate limit.
+        let sent = self.last_sent;
+        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
+        let turning = receiver.own.remote.is_none()
+            && latest.look != sent.map_or([0.; 2], |last| last.state.look);
+        let interval = if turning { 1 } else { 2 };
+        if !repeated && self.owner.allow(latest.tick, self.edge_count, interval) {
+            self.prepare_edges(receiver, latest.tick);
+            // A held transition takes priority. During an active turn
+            // carry the last unacknowledged look through one lost packet.
+            let backup = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence)
+                .or_else(|| sent.filter(|_| turning).and_then(|last| last.previous(latest, receiver, false)));
+            let states = [backup.unwrap_or(latest), latest];
+            let commands = if backup.is_some() { 2 } else { 1 };
+            let mut edges = self.edge_count;
+            loop {
+                let mut x = [0.; 2048];
+                let mut at = 0;
+                for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
                     put(&mut x, &mut at, n);
                 }
-                let count = at;
-                put(&mut x, &mut at, 0.);
-                let first = at;
-                for bit in 0..KEYS.len() {
-                    if state.held & (1 << bit) != 0 {
-                        put(&mut x, &mut at, self.held[bit] as f64);
+                let start = at;
+                at += v::STRIDE;
+                x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
+                x[start + v::PROFILE_FOUND] = 1.;
+                x[start + v::MOUSE_SCALE] = self.mouse_scale;
+                x[start + v::ASPECT] = self.aspect;
+                x[start + v::VIEW_TICK] = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
+                // A pilot's flight settings and pad, as the Instant Action
+                // mailbox gets them: the server's stick reads them as the
+                // prediction does.
+                if let Some(flight) = &self.flight {
+                    let mut flags = 4. + if flight.invert { 8. } else { 0. };
+                    // Settings outside the wire's ranges stay home: the server
+                    // then reads its own defaults rather than refusing the packet.
+                    if flight.scale > 0. && flight.scale <= 10. {
+                        flags += 256.;
+                        x[start + v::SENSITIVITY] = flight.scale;
                     }
-                }
-                x[count] = (at - first) as f64;
-                put(&mut x, &mut at, state.look[0]);
-                put(&mut x, &mut at, state.look[1]);
-            }
-            for row in &self.edges[..edges] {
-                x[at..at + e::STRIDE].copy_from_slice(row);
-                at += e::STRIDE;
-            }
-            for code in 0..128 {
-                put(&mut x, &mut at, if code < INPUT_CODES.len() { 1. } else { 0. });
-            }
-            let mut bytes = [0; 1100];
-            match encode(op::INPUT, &mut Words::new(&x[..at]), &mut bytes) {
-                Ok(length) => {
-                    if endpoint.send(Lane::State, false, &bytes[..length]).map_err(|e| e.to_string())? {
-                        self.sent += 1;
-                        let mut result = [0.; 4];
-                        let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
-                        self.owner
-                            .run(op::OUTBOUND_SENT, &mut Words::new(&words), &mut Output { values: &mut result, at: 0 })
-                            .map_err(str::to_string)?;
+                    if (0.1..=4.).contains(&flight.curve) {
+                        flags += 512.;
+                        x[start + v::CURVE] = flight.curve;
                     }
-                    break;
+                    if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
+                        flags += 16.;
+                        for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
+                            *out = axis.clamp(-1., 1.);
+                        }
+                        x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
+                    }
+                    x[start + v::FLAGS] += flags;
                 }
-                Err("input packet exceeds bounds") if edges != 0 => edges -= 1,
-                Err(error) => return Err(error.into()),
+                for state in &states[..commands] {
+                    for n in [1., state.sequence, state.tick, 0.] {
+                        put(&mut x, &mut at, n);
+                    }
+                    let count = at;
+                    put(&mut x, &mut at, 0.);
+                    let first = at;
+                    for bit in 0..KEYS.len() {
+                        if state.held & (1 << bit) != 0 {
+                            put(&mut x, &mut at, self.held[bit] as f64);
+                        }
+                    }
+                    x[count] = (at - first) as f64;
+                    put(&mut x, &mut at, state.look[0]);
+                    put(&mut x, &mut at, state.look[1]);
+                }
+                for row in &self.edges[..edges] {
+                    x[at..at + e::STRIDE].copy_from_slice(row);
+                    at += e::STRIDE;
+                }
+                for code in 0..128 {
+                    put(&mut x, &mut at, if code < INPUT_CODES.len() { 1. } else { 0. });
+                }
+                let mut bytes = [0; 1100];
+                match encode(op::INPUT, &mut Words::new(&x[..at]), &mut bytes) {
+                    Ok(length) => {
+                        if send(Lane::State, false, &bytes[..length])? {
+                            self.sent += 1;
+                            self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, false));
+                            let mut result = [0.; 4];
+                            let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
+                            self.owner
+                                .run(op::OUTBOUND_SENT, &mut Words::new(&words), &mut Output { values: &mut result, at: 0 })
+                                .map_err(str::to_string)?;
+                        }
+                        break;
+                    }
+                    Err("input packet exceeds bounds") if edges != 0 => edges -= 1,
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         // Result ACKs retire server-side edge outcomes, independently of
@@ -1632,7 +1713,7 @@ impl Sender {
                 },
             )
             .map_err(|e| e.to_string())?;
-            if endpoint.send(self.edge_ack_lane, true, &bytes.values[..bytes.at]).map_err(|e| e.to_string())? {
+            if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
                 receiver.outcomes.count = 0;
             }
         }
@@ -1650,9 +1731,10 @@ impl Sender {
         receiver: &mut Receiver,
         mut send: impl FnMut(Lane, bool, &[u8]) -> Result<bool, String>,
     ) -> Result<(), String> {
-        let network = receiver.network.borrow();
-        let epoch = network.header[h::EPOCH];
-        let ack = network.header[h::ACK_TICK];
+        let (epoch, ack) = {
+            let network = receiver.network.borrow();
+            (network.header[h::EPOCH], network.header[h::ACK_TICK])
+        };
         let Some(latest) = self.latest else {
             if receiver.welcomed && now - self.last_ack >= 100. {
                 self.last_ack = now;
@@ -1664,158 +1746,139 @@ impl Sender {
         };
         // Rendering can run several times between simulation ticks. Retry a pending edge
         // with the next command, and send a newly generated edge immediately.
-        let sent_key = (latest.sequence, self.edge_id);
-        if self.last_sent_swbf2 == Some(sent_key) && receiver.outcomes.count == 0 {
-            return Ok(());
-        }
         let space_mounted = receiver.space_mounted();
-        if !space_mounted && !self.owner.allow(latest.tick, self.edge_count, 2) {
-            return Ok(());
-        }
-        let mut count = 0;
-        for at in 0..self.edge_count {
-            if self.edges[at][e::TICK] >= latest.tick - 30. {
-                self.edges[count] = self.edges[at];
-                count += 1;
-            }
-        }
-        self.edge_count = count;
-        // Mounted 2005 Space controls carry the immediately preceding
-        // unacknowledged tick so one lost UDP datagram loses zero pilot ticks.
-        let space_prev = space_mounted
-            .then_some(self.prev_space_state)
-            .flatten()
-            .filter(|s| {
-                s.sequence < latest.sequence
-                    && s.tick <= latest.tick
-                    && s.sequence > receiver.corrected_sequence
-            });
-        let backup = space_prev.or_else(|| {
-            self.backup
-                .filter(|s| self.use_backup && s.sequence < latest.sequence)
-        });
-        let states = [backup.unwrap_or(latest), latest];
-        let commands = if backup.is_some() { 2 } else { 1 };
-        let mut edges = self.edge_count;
-        loop {
-            let mut x = [0.; 2048];
-            let mut at = 0;
-            for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
-                put(&mut x, &mut at, n);
-            }
-            let start = at;
-            at += v::STRIDE;
-            x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
-            x[start + v::PROFILE_FOUND] = 1.;
-            x[start + v::MOUSE_SCALE] = self.mouse_scale;
-            x[start + v::ASPECT] = self.aspect;
-            x[start + v::VIEW_TICK] = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
-            if let Some(flight) = &self.flight {
-                let mut flags = 4. + if flight.invert { 8. } else { 0. };
-                if flight.scale > 0. && flight.scale <= 10. {
-                    flags += 256.;
-                    x[start + v::SENSITIVITY] = flight.scale;
-                }
-                if (0.1..=4.).contains(&flight.curve) {
-                    flags += 512.;
-                    x[start + v::CURVE] = flight.curve;
-                }
-                if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
-                    flags += 16.;
-                    for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
-                        *out = axis.clamp(-1., 1.);
-                    }
-                    x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
-                }
-                x[start + v::FLAGS] += flags;
-            } else if self.turret_pad.iter().any(|a| *a != 0.) {
-                // A 2005 turret gunner's look stick, as a turning speed: only sent when the
-                // server turns turrets by their class speeds (the controller sends looks otherwise).
-                x[start + v::FLAGS] += 16.;
-                for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(self.turret_pad) {
-                    *out = axis.clamp(-1., 1.);
-                }
-            }
-            for state in &states[..commands] {
-                for n in [1., state.sequence, state.tick, 0.] {
+        let sent = self.last_sent;
+        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
+        let turning = !space_mounted && receiver.own.remote.is_none()
+            && latest.look != sent.map_or([0.; 2], |last| last.state.look);
+        let interval = if turning { 1 } else { 2 };
+        if !repeated && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
+            self.prepare_edges(receiver, latest.tick);
+            // Space pilot controls always prefer the previous tick. On
+            // ground maps preserve a held transition ahead of a turn backup.
+            let previous = sent.and_then(|last| last.previous(latest, receiver, space_mounted));
+            let held = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence);
+            let backup = if space_mounted { previous.or(held) } else { held.or(previous.filter(|_| turning)) };
+            let states = [backup.unwrap_or(latest), latest];
+            let commands = if backup.is_some() { 2 } else { 1 };
+            let mut edges = self.edge_count;
+            loop {
+                let mut x = [0.; 2048];
+                let mut at = 0;
+                for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
                     put(&mut x, &mut at, n);
                 }
-                let count = at;
-                put(&mut x, &mut at, 0.);
-                let first = at;
-                for bit in 0..KEYS.len() {
-                    if state.held & (1 << bit) != 0 {
-                        put(&mut x, &mut at, self.held[bit] as f64);
+                let start = at;
+                at += v::STRIDE;
+                x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
+                x[start + v::PROFILE_FOUND] = 1.;
+                x[start + v::MOUSE_SCALE] = self.mouse_scale;
+                x[start + v::ASPECT] = self.aspect;
+                x[start + v::VIEW_TICK] = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
+                if let Some(flight) = &self.flight {
+                    let mut flags = 4. + if flight.invert { 8. } else { 0. };
+                    if flight.scale > 0. && flight.scale <= 10. {
+                        flags += 256.;
+                        x[start + v::SENSITIVITY] = flight.scale;
+                    }
+                    if (0.1..=4.).contains(&flight.curve) {
+                        flags += 512.;
+                        x[start + v::CURVE] = flight.curve;
+                    }
+                    if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
+                        flags += 16.;
+                        for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
+                            *out = axis.clamp(-1., 1.);
+                        }
+                        x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
+                    }
+                    x[start + v::FLAGS] += flags;
+                } else if self.turret_pad.iter().any(|a| *a != 0.) {
+                    // A 2005 turret gunner's look stick, as a turning speed: only sent when the
+                    // server turns turrets by their class speeds (the controller sends looks otherwise).
+                    x[start + v::FLAGS] += 16.;
+                    for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(self.turret_pad) {
+                        *out = axis.clamp(-1., 1.);
                     }
                 }
-                x[count] = (at - first) as f64;
-                put(&mut x, &mut at, state.look[0]);
-                put(&mut x, &mut at, state.look[1]);
-            }
-            for row in &self.edges[..edges] {
-                x[at..at + e::STRIDE].copy_from_slice(row);
-                at += e::STRIDE;
-            }
-            let codes = self.inputs.codes().len();
-            for code in 0..128 {
-                put(&mut x, &mut at, if code < codes { 1. } else { 0. });
-            }
-            let mut bytes = [0; 1100];
-            let mut pilot_entries = [bfe_sim::wire::space::PilotEntry::default(); 2];
-            let mut pilot_count = 0usize;
-            if receiver.swbf2_plan.as_ref().is_some_and(|p| {
-                p.of(bfe_sim::wire::revisions::PILOT)
-                    == bfe_sim::wire::revisions::Use::Revision(bfe_sim::wire::space::REVISION)
-            }) {
-                for st in &states[..commands] {
-                    if let Some(controls) = st.pilot {
-                        pilot_entries[pilot_count] = bfe_sim::wire::space::PilotEntry {
-                            sequence: st.sequence as u32,
-                            controls,
-                        };
-                        pilot_count += 1;
+                for state in &states[..commands] {
+                    for n in [1., state.sequence, state.tick, 0.] {
+                        put(&mut x, &mut at, n);
+                    }
+                    let count = at;
+                    put(&mut x, &mut at, 0.);
+                    let first = at;
+                    for bit in 0..KEYS.len() {
+                        if state.held & (1 << bit) != 0 {
+                            put(&mut x, &mut at, self.held[bit] as f64);
+                        }
+                    }
+                    x[count] = (at - first) as f64;
+                    put(&mut x, &mut at, state.look[0]);
+                    put(&mut x, &mut at, state.look[1]);
+                }
+                for row in &self.edges[..edges] {
+                    x[at..at + e::STRIDE].copy_from_slice(row);
+                    at += e::STRIDE;
+                }
+                let codes = self.inputs.codes().len();
+                for code in 0..128 {
+                    put(&mut x, &mut at, if code < codes { 1. } else { 0. });
+                }
+                let mut bytes = [0; 1100];
+                let mut pilot_entries = [bfe_sim::wire::space::PilotEntry::default(); 2];
+                let mut pilot_count = 0usize;
+                if receiver.swbf2_plan.as_ref().is_some_and(|p| {
+                    p.of(bfe_sim::wire::revisions::PILOT)
+                        == bfe_sim::wire::revisions::Use::Revision(bfe_sim::wire::space::REVISION)
+                }) {
+                    for st in &states[..commands] {
+                        if let Some(controls) = st.pilot {
+                            pilot_entries[pilot_count] = bfe_sim::wire::space::PilotEntry {
+                                sequence: st.sequence as u32,
+                                controls,
+                            };
+                            pilot_count += 1;
+                        }
                     }
                 }
-            }
-            self.pilot_buf.clear();
-            self.records_buf.clear();
-            if pilot_count > 0 {
-                bfe_sim::wire::space::write_pilot_entries(
-                    &pilot_entries[..pilot_count],
-                    &mut self.pilot_buf,
-                )
-                .map_err(|e| e.to_string())?;
-                let sec = [bfe_sim::wire::revisions::Section {
-                    kind: bfe_sim::wire::revisions::PILOT,
-                    revision: bfe_sim::wire::space::REVISION,
-                    body: &self.pilot_buf,
-                }];
-                bfe_sim::wire::revisions::write_section(&sec, &mut self.records_buf)
+                self.pilot_buf.clear();
+                self.records_buf.clear();
+                if pilot_count > 0 {
+                    bfe_sim::wire::space::write_pilot_entries(
+                        &pilot_entries[..pilot_count],
+                        &mut self.pilot_buf,
+                    )
                     .map_err(|e| e.to_string())?;
-            }
-            match encode_swbf2(op::INPUT, &mut Words::new(&x[..at]), &mut bytes, self.inputs.actions().len(), &self.records_buf) {
-                Ok(length) => {
-                    if send(Lane::State, false, &bytes[..length])? {
-                        self.sent += 1;
-                        for st in &states[..commands] {
-                            if st.pilot.is_some() {
-                                self.history.mark_space_sent(st.sequence as u32);
-                            }
-                        }
-                        self.last_sent_swbf2 = Some(sent_key);
-                        if space_mounted {
-                            self.prev_space_state = Some(latest);
-                        }
-                        let mut result = [0.; 4];
-                        let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
-                        self.owner
-                            .run(op::OUTBOUND_SENT, &mut Words::new(&words), &mut Output { values: &mut result, at: 0 })
-                            .map_err(str::to_string)?;
-                    }
-                    break;
+                    let sec = [bfe_sim::wire::revisions::Section {
+                        kind: bfe_sim::wire::revisions::PILOT,
+                        revision: bfe_sim::wire::space::REVISION,
+                        body: &self.pilot_buf,
+                    }];
+                    bfe_sim::wire::revisions::write_section(&sec, &mut self.records_buf)
+                        .map_err(|e| e.to_string())?;
                 }
-                Err("input packet exceeds bounds") if edges != 0 => edges -= 1,
-                Err(error) => return Err(error.into()),
+                match encode_swbf2(op::INPUT, &mut Words::new(&x[..at]), &mut bytes, self.inputs.actions().len(), &self.records_buf) {
+                    Ok(length) => {
+                        if send(Lane::State, false, &bytes[..length])? {
+                            self.sent += 1;
+                            for st in &states[..commands] {
+                                if st.pilot.is_some() {
+                                    self.history.mark_space_sent(st.sequence as u32);
+                                }
+                            }
+                            self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, space_mounted));
+                            let mut result = [0.; 4];
+                            let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
+                            self.owner
+                                .run(op::OUTBOUND_SENT, &mut Words::new(&words), &mut Output { values: &mut result, at: 0 })
+                                .map_err(str::to_string)?;
+                        }
+                        break;
+                    }
+                    Err("input packet exceeds bounds") if edges != 0 => edges -= 1,
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         if receiver.outcomes.count != 0 {
@@ -1863,6 +1926,9 @@ impl std::io::Write for Bytes {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod deployment_tests;
 
 #[cfg(test)]
 #[path = "sender_corpus.rs"]
@@ -2897,6 +2963,140 @@ mod tests {
         sender.edge(4., sender.latest.unwrap().tick);
         sender.swbf2_send_with(13., &mut receiver, |_,_,_| { messages += 1; Ok(true) }).unwrap();
         assert_eq!(messages, 3);
+    }
+
+    #[test]
+    fn released_redraws_between_input_ticks_do_not_flood_outstanding_edges_or_resend_on_ack() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf1));
+        sender.feedback(&mut receiver);
+        sender.tick(&Default::default(), &Default::default(), &Default::default(), &receiver, 85., 0.);
+        // Pending fire/grenade edge awaits server entity-edge-results across multiple redraw frames.
+        sender.edge(1., sender.latest.unwrap().tick);
+        let mut bni = 0;
+        for accepted in [false, true, true, true, true] {
+            sender.released_send_with(12., &mut receiver, |lane, text, _| {
+                if lane == Lane::State && !text {
+                    bni += 1;
+                }
+                Ok(accepted)
+            }).unwrap();
+        }
+        assert_eq!(bni, 2, "BF1 must retry a refused send once and skip redraw duplicates");
+        // Arriving edge outcome must flush entity-edge-ack without re-sending an identical BNI1 packet.
+        receiver.outcomes.add(42);
+        let mut acks = 0;
+        sender.released_send_with(16., &mut receiver, |lane, text, _| {
+            if lane == Lane::State && !text {
+                bni += 1;
+            } else if text {
+                acks += 1;
+            }
+            Ok(true)
+        }).unwrap();
+        assert_eq!((bni, acks, receiver.outcomes.count), (2, 1, 0));
+        // A newly generated edge on the same tick sends immediately.
+        sender.edge(1., sender.latest.unwrap().tick);
+        sender.released_send_with(17., &mut receiver, |lane, text, _| {
+            if lane == Lane::State && !text {
+                bni += 1;
+            }
+            Ok(true)
+        }).unwrap();
+        assert_eq!(bni, 3);
+    }
+
+    #[test]
+    fn active_turns_on_foot_and_in_a_seat_send_every_tick_with_backup_in_both_games() {
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.welcomed = true;
+            receiver.complete = true;
+            receiver.corrections = 1;
+            receiver.epoch = 1.;
+            receiver.own.generation = 1.;
+            receiver.own.alive = true;
+            receiver.latest = 100.;
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            sender.feedback(&mut receiver);
+
+            let send_once = |sender: &mut Sender, receiver: &mut Receiver, now: f64| -> Vec<u8> {
+                let mut counts = Vec::new();
+                let mut capture = |lane: Lane, text: bool, bytes: &[u8]| -> Result<bool, String> {
+                    if lane == Lane::State && !text && bytes.starts_with(b"BNI1") {
+                        counts.push(bytes[13]);
+                    }
+                    Ok(true)
+                };
+                match family {
+                    bfe_family::GameFamily::Swbf1 => sender.released_send_with(now, receiver, &mut capture).unwrap(),
+                    bfe_family::GameFamily::Swbf2 => sender.swbf2_send_with(now, receiver, &mut capture).unwrap(),
+                }
+                counts
+            };
+
+            // Four consecutive 60 Hz ticks while turning on foot: every tick sends,
+            // and ticks 2..4 carry the immediately preceding unacknowledged tick as backup.
+            let mut turn_counts = Vec::new();
+            for step in 0..4 {
+                let now = 1000. + step as f64 * (1000. / 60.);
+                sender.tick(
+                    &ClientCommand::default(),
+                    &ClientLook { x: 8., y: 0. },
+                    &ClientFlightCommand::default(),
+                    &receiver,
+                    85.,
+                    now,
+                );
+                turn_counts.extend(send_once(&mut sender, &mut receiver, now));
+            }
+            assert_eq!(turn_counts, vec![1, 2, 2, 2], "{family:?}: active on-foot turns must send at 60 Hz with 1-tick backup");
+
+            // Stopping mouse motion returns to the 30 Hz (interval=2) idle cadence.
+            let mut idle_sends = 0usize;
+            for step in 4..8 {
+                let now = 1000. + step as f64 * (1000. / 60.);
+                sender.tick(
+                    &ClientCommand::default(),
+                    &ClientLook::default(),
+                    &ClientFlightCommand::default(),
+                    &receiver,
+                    85.,
+                    now,
+                );
+                idle_sends += send_once(&mut sender, &mut receiver, now).len();
+            }
+            assert_eq!(idle_sends, 2, "{family:?}: idle on-foot must keep 30 Hz cadence");
+
+            // The first mounted packet must not repeat the old infantry input.
+            receiver.own.mount = Some((7, 1, 0));
+            let mut mounted_counts = Vec::new();
+            for step in 8..12 {
+                let now = 1000. + step as f64 * (1000. / 60.);
+                sender.tick(
+                    &ClientCommand::default(),
+                    &ClientLook { x: 8., y: 0. },
+                    &ClientFlightCommand::default(),
+                    &receiver,
+                    85.,
+                    now,
+                );
+                mounted_counts.extend(send_once(&mut sender, &mut receiver, now));
+                assert!(send_once(&mut sender, &mut receiver, now + 1.).is_empty());
+            }
+            assert_eq!(mounted_counts, vec![1, 2, 2, 2], "{family:?}: active vehicle turns");
+            let sent = sender.last_sent.unwrap();
+            let next = State { sequence: sent.state.sequence + 1., tick: sent.state.tick + 1., ..sent.state };
+            receiver.own.mount = Some((7, 1, 1));
+            assert!(sent.previous(next, &receiver, false).is_none(), "seat changed");
+            receiver.own.mount = Some((7, 1, 0));
+            receiver.corrected_sequence = sent.state.sequence;
+            assert!(sent.previous(next, &receiver, false).is_none(), "already acknowledged");
+        }
     }
 
     // Results the server reported are acknowledged on `events`, which every

@@ -35,16 +35,17 @@ pub(super) fn draw(
         return;
     }
     let body = v.body.as_ref();
+    let show_reticle = v.vehicle.is_some()
+        || body.is_some_and(|b| {
+            !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
+        });
+    // Like the world beneath them, names disappear behind the scope surround.
+    names(p, v, show_reticle && v.aim.visible);
     let first = p.surface.batch_mut().count;
     let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
-    let show_reticle = v.vehicle.is_some()
-        || body.is_some_and(|b| {
-            !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
-        });
-    names(p, v);
     flag_world_marks(p, v);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
@@ -187,19 +188,35 @@ fn switched(fade: [f64; 3], on: bool, age: f64) -> f64 {
 
 /// The names over other players: the HUD's small font, centred over the point with its foot
 /// on it, with a drop shadow, in the team's colour at the name's fade.
-fn names(p: &mut Painter<'_>, v: &BattleView<'_>) {
+fn names(p: &mut Painter<'_>, v: &BattleView<'_>, show_reticle: bool) {
     if v.names.is_empty() {
         return;
     }
     p.place(CENTRE);
-    let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 1., spacing: super::paint::TEXT_SPACING };
-    for (i, tag) in v.names.iter().enumerate().filter(|(_, tag)| tag.alpha > 0.) {
+    let mut layout = bfe_render::interface::NameLayout::default();
+    let solid = p.surface.solid_texture();
+    let sight = v.aim.position.filter(|_| v.vehicle.is_some() || v.aim.scope.is_none())
+        .map(|xy| p.viewport_point(xy.map(f64::from)))
+        .unwrap_or_else(|| p.catalog.layout.named("player1reticule").map_or([512., 384.], |w| w.at));
+    for (i, &tag) in v.names.iter().enumerate().filter(|(_, tag)| tag.alpha > 0.) {
+        let scale = 1.14 * tag.scale();
+        let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale, spacing: super::paint::TEXT_SPACING * scale };
+        let mut at = p.viewport_point(tag.at.map(f64::from));
+        let width = p.text_width(setting, format_args!("{}", tag.name));
+        let height = p.line_height(setting.font) * scale;
+        if show_reticle {
+            at = bfe_render::interface::NameLayout::clear_sight(at, sight, 56., width);
+        }
+        if !layout.admit(tag, at, width, height) {
+            continue;
+        }
         let first = p.surface.batch_mut().count;
-        let at = p.viewport_point([f64::from(tag.at[0]), f64::from(tag.at[1])]);
-        let mut color = team_color(tag.friendly);
-        color[3] *= f64::from(tag.alpha);
-        p.set_line(setting, at, [0., 0.], color, format_args!("{}", tag.name));
-        p.surface.batch_mut().mark(first, Anchor::Name(i, tag.at.map(f64::from)));
+        let color = team_color(tag.friendly);
+        let origin = translate(p.matrix, at[0], at[1], 0.);
+        tag.marker(p.surface.batch_mut(), origin, solid, color);
+        tag.shade(p.surface.batch_mut(), origin, solid, width, height);
+        p.set_line(setting, [at[0], at[1] - tag.gap()], [0., 0.], tag.ink(color), format_args!("{}", tag.name));
+        p.surface.batch_mut().mark(first, tag.anchor(i));
     }
 }
 

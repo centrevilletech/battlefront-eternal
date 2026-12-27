@@ -2,6 +2,7 @@
 //! near-eye billboard fade shaders, routed through the safe `Bridge` and
 //! `GpuResources` particle draw pipeline.
 use crate::{
+    headless::{gl_error, interrupt_frame},
     render_bridge::Bridge,
     resources::{Ranges, Resources},
 };
@@ -39,12 +40,13 @@ const NO_BLEND: [u32; 7] = [
     glow::ZERO,
 ];
 
-type Context = (glow::Context, glow::Context, glow::Context, Option<Surface<PbufferSurface>>, PossiblyCurrentContext);
+type Context = (glow::Context, glow::Context, glow::Context, glow::Context, Option<Surface<PbufferSurface>>, PossiblyCurrentContext);
 
 struct HeadlessRender {
     bridge: Bridge,
     gpu: Resources,
     target_tex: u32,
+    loading: glow::Context,
     _surface: Option<Surface<PbufferSurface>>,
     _context: PossiblyCurrentContext,
 }
@@ -63,8 +65,8 @@ impl HeadlessRender {
     /// The same, with the kinds of context to try: the first of them this machine offers.
     fn open_api_or_skip(test_name: &str, apis: &[ContextApi]) -> Option<Self> {
         match Self::open_context(apis) {
-            Ok((gl_core, gl_ranges, gl_gpu, surface, context)) => Some(
-                Self::init(gl_core, gl_ranges, gl_gpu, surface, context)
+            Ok((gl_core, gl_ranges, gl_gpu, loading, surface, context)) => Some(
+                Self::init(gl_core, gl_ranges, gl_gpu, loading, surface, context)
                     .unwrap_or_else(|e| panic!("{test_name}: draw target setup failed: {e}")),
             ),
             Err(err) => {
@@ -128,7 +130,7 @@ impl HeadlessRender {
                                         display.get_proc_address(name)
                                     })
                                 };
-                                found = Ok((make_gl(), make_gl(), make_gl(), surface, context));
+                                found = Ok((make_gl(), make_gl(), make_gl(), make_gl(), surface, context));
                                 break 'configs;
                             }
                             Err(e) => found = Err(e),
@@ -149,6 +151,7 @@ impl HeadlessRender {
         gl_core: glow::Context,
         gl_ranges: glow::Context,
         gl_gpu: glow::Context,
+        loading: glow::Context,
         surface: Option<Surface<PbufferSurface>>,
         context: PossiblyCurrentContext,
     ) -> Result<Self, String> {
@@ -209,6 +212,7 @@ impl HeadlessRender {
             bridge,
             gpu,
             target_tex,
+            loading,
             _surface: surface,
             _context: context,
         })
@@ -443,7 +447,7 @@ fn refraction_shader_renders_opacity_curve_blur_shift_and_near_fade() {
             .r
             .effects
             .batch_constants(&ctx.bridge.r.core, handle, &[("blurSettings", &blur)]);
-        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1);
+        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1).unwrap();
         handle
     };
     let batch_plain = make_batch(&mut ctx, [0.0, 0.0]);
@@ -546,7 +550,7 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
         ctx.bridge.fx_batch_interleaved(handle);
         ctx.bridge.fx_batch_side(handle, 2);
         ctx.bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
-        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1);
+        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1).unwrap();
 
         let px_08 = ctx.draw_and_read(handle, 16, &cpu_row([0.0, 0.0, -0.8], [1.0, 1.0, 1.0, 1.0], 2.0, 0.0));
         assert_eq!(pixel_at(&px_08, 32, 32), [0, 0, 0, 0], "cpu billboard at 0.8 m must cull");
@@ -596,7 +600,7 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
         ctx.bridge.fx_batch_interleaved(handle);
         ctx.bridge.fx_batch_side(handle, 2);
         ctx.bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
-        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1);
+        ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1).unwrap();
 
         let analytic_row = |z: f32, size: f32| -> [f32; 18] {
             [
@@ -698,7 +702,7 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     ctx.bridge.fx_batch_interleaved(paint);
     ctx.bridge.fx_batch_side(paint, 2);
     ctx.bridge.fx_batch_depth(paint, 0, glow::ALWAYS);
-    ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, paint, 1);
+    ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, paint, 1).unwrap();
 
     // A particle set with nothing but the haze, its one material bending hard and not softening,
     // so that a bent pixel is one taken from near the frame's limit away.
@@ -723,6 +727,19 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
         words: 32,
         epochs: Vec::new(),
     };
+    // A second distortion material can fail after the first already has
+    // a GPU batch. No offsets may escape into the following haze draw.
+    let masks = [0, 1].map(|image| super::refraction::Material {
+        definition: 0, image, settings: [1., 0.],
+    });
+    let refused = super::refraction::Refraction::new(
+        &masks, &mut particles, &[white_map], &mut ctx.gpu, &mut ctx.bridge,
+    );
+    assert!(matches!(refused, Err(render::WarmError::Unavailable(ref msg)) if msg == "missing refraction texture"));
+    assert_eq!(particles.words, 32);
+    assert!(particles.batches.is_empty());
+    assert_eq!(particles.effect_batches, [None]);
+
     let hot_air = [super::haze::Material::bending(0, [1.0, 0.0])];
     let haze = super::haze::Haze::new(&hot_air, &mut particles, &[white_map], &mut ctx.gpu, &mut ctx.bridge)
         .unwrap_or_else(|e| panic!("{label}: the heat haze was not admitted: {e}"));
@@ -791,4 +808,261 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     let (before, after) = frame(&mut particles, [0.0, 0.0, 5.0]);
     assert!(!particles.haze_drawn(), "{label}: hot air out of view still draws haze");
     assert!(before == after, "{label}: hot air out of view changed the frame");
+}
+
+/// Exercise both warm-up paths and the more severe case of an entirely
+/// zeroed camera. Culled and zero-size draws must not leave visible pixels.
+#[test]
+fn particle_shaders_handle_zero_warmup_and_culled_paths_on_gl_and_gles() {
+    let _guard = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "particle_shaders_handle_zero_warmup_and_culled_paths_on_gl_and_gles";
+    for api in [
+        ContextApi::OpenGl(Some(Version::new(3, 3))),
+        ContextApi::Gles(Some(Version::new(3, 0))),
+    ] {
+        let Some(mut ctx) = HeadlessRender::open_api_or_skip(name, &[api]) else {
+            continue;
+        };
+        let label = format!("{api:?}");
+        let white_map = ctx.add_rgba8_texture(1, 1, &[255, 255, 255, 255], false).unwrap();
+        let depth_tex = ctx
+            .add_rgba32f_texture(1, 1, &[1.0, 0.0, 0.0, 1.0])
+            .unwrap();
+        let tracks = [0.0f32; 64 * 4];
+        let tracks_tex = ctx.add_rgba32f_texture(64, 1, &tracks).unwrap();
+        let owner = ctx.bridge.fx_add_owner(tracks_tex, 1.0);
+        ctx.bridge.r.effects.prepare_owner(&mut ctx.bridge.r.core, owner, 1);
+        ctx.bridge.fx_reserve(128);
+        ctx.bridge.r.effects.input[render::IN_SOFT..render::IN_SOFT + 6]
+            .copy_from_slice(&[0.0, SIZE as f64, SIZE as f64, 0.1, 100.0, depth_tex as f64]);
+
+        let cpu_spec = bfe_render::programs::spec("effects/particle-cpu").unwrap();
+        let cpu_fields = [
+            attr_loc(cpu_spec, "iPosition"), 3,
+            attr_loc(cpu_spec, "iColor"), 4,
+            attr_loc(cpu_spec, "iShape"), 4,
+            attr_loc(cpu_spec, "iAxis"), 3,
+            attr_loc(cpu_spec, "iAxis2"), 3,
+            attr_loc(cpu_spec, "iFrame"), 4,
+        ];
+        let cpu_corner = attr_loc(cpu_spec, "corner");
+        let make_cpu_batch = |ctx: &mut HeadlessRender, program: u32| -> u32 {
+            render::begin_particle_setup(&ctx.bridge.r.core.gl).unwrap();
+            let handle = ctx.bridge.fx_add_batch(
+                program,
+                white_map as i32,
+                &NO_BLEND,
+                cpu_corner,
+                &cpu_fields,
+                -1,
+            );
+            ctx.bridge.fx_batch_interleaved(handle);
+            ctx.bridge.fx_batch_side(handle, 2);
+            ctx.bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
+            render::check_warm_errors(&ctx.bridge.r.core.gl).unwrap();
+            ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1).unwrap();
+            handle
+        };
+
+        let swbf2_cpu_prog = super::swbf2_particle_program(&mut ctx.bridge, cpu_spec).unwrap();
+        // A rejected capability probe predates the first allocation. The
+        // same error produced inside an operation must still be reported.
+        assert_eq!(gl_error(&ctx.bridge.r.core.gl), glow::NO_ERROR);
+        ctx.bridge.r.core.bind_framebuffer(u32::MAX, None);
+        assert!(render::check_warm_errors(&ctx.bridge.r.core.gl).is_err());
+        ctx.bridge.r.core.bind_framebuffer(u32::MAX, None);
+        let swbf2_cpu_batch = make_cpu_batch(&mut ctx, swbf2_cpu_prog);
+        assert_eq!(gl_error(&ctx.bridge.r.core.gl), glow::NO_ERROR);
+
+        let bolt_prog = ctx.bridge.add_owned_program("effects/particle-bolt").unwrap();
+        let bolt_batch = make_cpu_batch(&mut ctx, bolt_prog);
+
+        let (cpu_base_vs, _) = bfe_render::programs::sources(cpu_spec);
+        let cpu_attribs: Vec<_> = cpu_spec
+            .attributes
+            .iter()
+            .map(|(n, slot)| ((*n).to_owned(), *slot))
+            .collect();
+
+        let refract_vs = super::refraction::refraction_vertex(&cpu_base_vs).unwrap();
+        let refract_uniforms = [
+            "modelViewMatrix",
+            "projectionMatrix",
+            "map",
+            "sceneColor",
+            "blurSettings",
+        ]
+        .map(str::to_owned);
+        let refract_prog = ctx
+            .bridge
+            .r
+            .core
+            .add_program(
+                bfe_render::shader::Kind::Effect,
+                &refract_vs,
+                include_str!("refraction.frag"),
+                &cpu_attribs,
+                &refract_uniforms,
+            )
+            .unwrap();
+        let refract_batch = make_cpu_batch(&mut ctx, refract_prog);
+        ctx.bridge.fx_batch_sampler(refract_batch, "sceneColor", 12, white_map as i32);
+        ctx.bridge
+            .r
+            .effects
+            .batch_constants(&ctx.bridge.r.core, refract_batch, &[("blurSettings", &[1.0f32, 0.0][..])]);
+
+        let haze_vs = super::haze::haze_vertex(&cpu_base_vs).unwrap();
+        let haze_uniforms = [
+            "modelViewMatrix",
+            "projectionMatrix",
+            "map",
+            "cameraRange",
+            "hazeSettings",
+        ]
+        .map(str::to_owned);
+        let haze_prog = ctx
+            .bridge
+            .r
+            .core
+            .add_program(
+                bfe_render::shader::Kind::Effect,
+                &haze_vs,
+                include_str!("haze.frag"),
+                &cpu_attribs,
+                &haze_uniforms,
+            )
+            .unwrap();
+        let haze_batch = make_cpu_batch(&mut ctx, haze_prog);
+        ctx.bridge
+            .r
+            .effects
+            .batch_constants(&ctx.bridge.r.core, haze_batch, &[("hazeSettings", &[1.0f32, 0.0][..])]);
+
+        let analytic_spec = bfe_render::programs::spec("effects/particle-analytic").unwrap();
+        let analytic_fields = [
+            attr_loc(analytic_spec, "spawnPosition"), 3,
+            attr_loc(analytic_spec, "spawnVelocity"), 3,
+            attr_loc(analytic_spec, "spawnColor"), 4,
+            attr_loc(analytic_spec, "spawnShape"), 4,
+            attr_loc(analytic_spec, "spawnMeta"), 4,
+        ];
+        let analytic_corner = attr_loc(analytic_spec, "corner");
+        let make_analytic_batch = |ctx: &mut HeadlessRender, program: u32| -> u32 {
+            render::begin_particle_setup(&ctx.bridge.r.core.gl).unwrap();
+            let handle = ctx.bridge.fx_add_batch(
+                program,
+                white_map as i32,
+                &NO_BLEND,
+                analytic_corner,
+                &analytic_fields,
+                owner as i32,
+            );
+            ctx.bridge.fx_batch_interleaved(handle);
+            ctx.bridge.fx_batch_side(handle, 2);
+            ctx.bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
+            render::check_warm_errors(&ctx.bridge.r.core.gl).unwrap();
+            ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, handle, 1).unwrap();
+            handle
+        };
+        let stock_analytic_prog = ctx.bridge.add_owned_program("effects/particle-analytic").unwrap();
+        let stock_analytic_batch = make_analytic_batch(&mut ctx, stock_analytic_prog);
+        let swbf2_analytic_prog = super::swbf2_particle_program(&mut ctx.bridge, analytic_spec).unwrap();
+        let swbf2_analytic_batch = make_analytic_batch(&mut ctx, swbf2_analytic_prog);
+
+        // Use the shared queue's private target and then the window queue's
+        // scene target. Neither may depend on a previous view still being bound.
+        let handles = [swbf2_cpu_batch, bolt_batch, refract_batch, haze_batch,
+            stock_analytic_batch, swbf2_analytic_batch];
+        let renderer = &mut ctx.bridge.r;
+        let core = &mut renderer.core;
+        let shared = renderer.effects.shared_batches(core, handles.into_iter());
+        interrupt_frame(&core.gl, false);
+        shared.draw(&core.gl).unwrap();
+        assert!(!interrupt_frame(&core.gl, false).program_bound, "{label}: the shared queue retained a scene program");
+        let id = core.framebuffer(Some(ctx.target_tex), None).unwrap();
+        core.bind_framebuffer(glow::FRAMEBUFFER, Some(id));
+        let target = interrupt_frame(&core.gl, false).target.unwrap();
+        let saved_soft = renderer.effects.input[render::IN_SOFT..render::OWNER_AT].to_vec();
+        let mut yields = 0;
+        let during_load = || {
+            let bindings = interrupt_frame(&ctx.loading, true);
+            if (1..=handles.len()).contains(&yields) {
+                assert!(bindings.frame_bound, "{label}: draw {yields} had no frame binding");
+                assert_eq!(bindings.target, None, "{label}: draw {yields} leaked its target");
+            }
+            yields += 1;
+            crate::loading_work::idle()
+        };
+        crate::loading_work::finish(renderer.effects.warm_particle_batches(
+            core, target, handles.into_iter().map(|handle| (handle, 0)), during_load,
+        )).unwrap();
+        assert!(yields > handles.len(), "{label}: no fence wait");
+        core.bind_framebuffer(glow::FRAMEBUFFER, Some(id));
+        assert_eq!(renderer.effects.input[render::IN_SOFT..render::OWNER_AT], saved_soft);
+        assert_eq!(gl_error(&core.gl), glow::NO_ERROR, "{label}");
+
+        // 1. Degenerate input: zeroed BfeFrame UBO + zeroed instance rows + zero streak shape.
+        let saved_frame = ctx.bridge.r.core.input.clone();
+        ctx.bridge.r.core.input.fill(0.0);
+        ctx.bridge.r.core.upload_frame(0);
+
+        let zero_cpu = [0.0f32; 21];
+        let mut zero_streak = [0.0f32; 21];
+        zero_streak[10] = 1.0; // streak branch under zero modelViewMatrix/projectionMatrix
+        let zero_analytic = [0.0f32; 18];
+
+        for (tag, batch, row) in [
+            ("swbf2-cpu zero", swbf2_cpu_batch, &zero_cpu[..]),
+            ("swbf2-cpu streak-zero", swbf2_cpu_batch, &zero_streak[..]),
+            ("bolt zero", bolt_batch, &zero_cpu[..]),
+            ("bolt streak-zero", bolt_batch, &zero_streak[..]),
+            ("refraction zero", refract_batch, &zero_cpu[..]),
+            ("haze zero", haze_batch, &zero_cpu[..]),
+            ("stock-analytic zero", stock_analytic_batch, &zero_analytic[..]),
+            ("swbf2-analytic zero", swbf2_analytic_batch, &zero_analytic[..]),
+        ] {
+            let pixels = ctx.draw_and_read(batch, 16, row);
+            assert_eq!(ctx.bridge.r.core.fault.take(), None, "{label} {tag}");
+            assert!(
+                render::check_warm_errors(&ctx.bridge.r.core.gl).is_ok(),
+                "{label} {tag}: GL error after dummy warm-up draw"
+            );
+            assert!(
+                pixels.iter().all(|&b| b == 0),
+                "{label} {tag}: zeroed warm-up draw must produce no pixels"
+            );
+        }
+
+        // 2. Real camera: culled near/small/zero-size paths produce no pixels and no GL errors,
+        // while a visible sprite still draws normally.
+        ctx.bridge.r.core.input.copy_from_slice(&saved_frame);
+        ctx.bridge.r.core.upload_frame(0);
+
+        let near_culled = cpu_row([0.0, 0.0, -0.5], [1.0, 1.0, 1.0, 1.0], 2.0, 0.0);
+        let tiny_haze = cpu_row([0.0, 0.0, -10.0], [1.0, 1.0, 1.0, 1.0], 0.01, 0.0);
+        for (tag, batch, row) in [
+            ("swbf2-cpu near-culled", swbf2_cpu_batch, &near_culled[..]),
+            ("refraction near-culled", refract_batch, &near_culled[..]),
+            ("haze near-culled", haze_batch, &near_culled[..]),
+            ("haze tiny-culled", haze_batch, &tiny_haze[..]),
+            ("stock-analytic zero-size", stock_analytic_batch, &zero_analytic[..]),
+            ("swbf2-analytic zero-size", swbf2_analytic_batch, &zero_analytic[..]),
+        ] {
+            let pixels = ctx.draw_and_read(batch, 16, row);
+            assert_eq!(ctx.bridge.r.core.fault.take(), None, "{label} {tag}");
+            assert!(
+                render::check_warm_errors(&ctx.bridge.r.core.gl).is_ok(),
+                "{label} {tag}: GL error on culled draw"
+            );
+            assert_eq!(pixel_at(&pixels, 32, 32), [0, 0, 0, 0], "{label} {tag}");
+        }
+
+        let visible = ctx.draw_and_read(
+            swbf2_cpu_batch,
+            16,
+            &cpu_row([0.0, 0.0, -5.0], [1.0, 1.0, 1.0, 1.0], 2.0, 0.0),
+        );
+        assert_eq!(pixel_at(&visible, 32, 32), [255, 255, 255, 255], "{label}: visible draw");
+    }
 }

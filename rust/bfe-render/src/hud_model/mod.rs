@@ -696,6 +696,12 @@ impl HudModel {
     }
 
     pub fn build(&mut self, mode: u32) {
+        self.build_with_names(mode, &[]);
+    }
+
+    /// The labels last one frame. They never enter the persistent text bank
+    /// or survive a change of target, layer, or battle.
+    pub fn build_with_names(&mut self, mode: u32, names: &[NameTag<'_>]) {
         self.commands();
         self.batch.begin();
         // The shell holomap requests only battlefield geometry with its own matrix.
@@ -733,6 +739,9 @@ impl HudModel {
             self.instrument(Instrument::Messages, Self::messages);
             self.instrument(Instrument::Stats, Self::stats);
         } else {
+            if !self.expanded && self.banner == 0 && !names.is_empty() {
+                self.names(names);
+            }
             let first = self.batch.count;
             self.scope();
             self.batch.mark(first, Anchor::Aim([0.5, 0.5]));
@@ -768,6 +777,54 @@ impl HudModel {
         }
         self.draw_banner();
     }
+    fn names(&mut self, names: &[NameTag<'_>]) {
+        let mut layout = NameLayout::default();
+        let height = self.input[H::HEIGHT];
+        let solid = self.texture(SOLID);
+        let font = &self.fonts[1];
+        let sight = [1024. * self.input[H::RETICLE_X], height * self.input[H::RETICLE_Y]];
+        for (i, &tag) in names.iter().enumerate() {
+            let mut label = Label::default();
+            let scale = 0.98 * tag.scale();
+            // Classic bitmap fonts can draw below the nominal line height.
+            // Leave the entire ink box and its one-pixel shadow above the marker.
+            let mut upper = 0_f64;
+            let mut lower = (font.height * scale).ceil();
+            for ch in tag.name.chars().filter(|c| !c.is_control()).take(32) {
+                let code = u16::try_from(ch as u32).ok()
+                    .filter(|code| font.glyphs.contains_key(code))
+                    .unwrap_or(u16::from(b'?'));
+                if let Some(glyph) = font.glyphs.get(&code) {
+                    let [_, start, _, end] = glyph.scaled_bounds(scale);
+                    upper = upper.min(start);
+                    lower = lower.max(end);
+                }
+                label.chars[label.len] = code;
+                label.len += 1;
+            }
+            let width = font.width(label.text(), scale, 1.);
+            let line = lower - upper + 2.;
+            let [x, y] = tag.at.map(f64::from);
+            let mut point = [1024. * x, height * y];
+            if self.input[H::RETICLE] != 0. {
+                point = NameLayout::clear_sight(point, sight, 40., width);
+            }
+            if !layout.admit(tag, point, width, line) {
+                continue;
+            }
+            let first = self.batch.count;
+            let m = self.at(x, point[1] / height, false);
+            let team = if tag.friendly { GREEN } else { RED };
+            tag.marker(&mut self.batch, m, solid, team);
+            tag.shade(&mut self.batch, m, solid, width, line);
+            let top = -lower - 2. - tag.gap();
+            let ink = tag.ink(team);
+            font.draw(&mut self.batch, m, 1., top + 1., label.text(), alpha(SHADOW, ink[3]), 2, scale, 1., 0.);
+            font.draw(&mut self.batch, m, 0., top, label.text(), ink, 2, scale, 1., 0.);
+            self.batch.mark(first, tag.anchor(i));
+        }
+    }
+
     // The 2004 game's end of battle: the VICTORY (upper) or DEFEAT (lower) half of its picture,
     // 256 by 64 at the middle of the view, green or red. The words where there is no picture.
     fn draw_banner(&mut self) {

@@ -1,12 +1,13 @@
 //! Submit cold particle materials on an independent driver queue. The window
 //! can keep presenting the loading movie while a driver specializes a shader.
+use bfe_render::effects::WarmError;
 use glutin::{
     config::GetGlConfig,
     context::{AsRawContext, ContextApi, ContextAttributesBuilder, GlContext, RawContext, PossiblyCurrentContext, Version},
     display::{GetGlDisplay, GlDisplay},
 };
 #[cfg(not(target_os = "macos"))]
-use glutin::context::NotCurrentGlContext;
+use glutin::context::{NotCurrentGlContext, PossiblyCurrentGlContext};
 #[cfg(not(target_os = "macos"))]
 use glutin::surface::{PbufferSurface, SurfaceAttributesBuilder};
 #[cfg(not(target_os = "macos"))]
@@ -43,7 +44,7 @@ impl AsRawContext for Share {
 
 // Cancelling scene admission must finish all reads of that scene's buffers,
 // textures and programs before dropping the scene on the window thread.
-struct Worker(Option<thread::JoinHandle<Result<(), String>>>);
+struct Worker(Option<thread::JoinHandle<Result<(), WarmError>>>);
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(worker) = self.0.take() {
@@ -52,10 +53,25 @@ impl Drop for Worker {
     }
 }
 
+// Destroying a current EGL context can leave it and its references alive
+// until the thread explicitly releases it. Detach before the surface or
+// context drops, including on errors and unwinding. CGL's detach calls
+// AppKit synchronously and can deadlock a window cancelling the worker.
+#[cfg(not(target_os = "macos"))]
+struct Detach<'a>(&'a PossiblyCurrentContext);
+#[cfg(not(target_os = "macos"))]
+impl Drop for Detach<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.make_not_current_in_place() {
+            eprintln!("battle loading: releasing the particle context failed: {error}");
+        }
+    }
+}
+
 pub(crate) async fn precache(
     bridge: &crate::render_bridge::Bridge,
     batches: impl Iterator<Item = u32>,
-) -> Result<(), String> {
+) -> Result<(), WarmError> {
     // Creating a second CGL context can synchronously dispatch to AppKit.
     // A synchronous host (fixed camera, tooling) cannot pump its main queue
     // here. The normal warm-up on the window context still runs.
@@ -102,6 +118,8 @@ pub(crate) async fn precache(
                 (current, Some(surface))
             }
         };
+        #[cfg(not(target_os = "macos"))]
+        let _detach = Detach(&_context);
         let gl = unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) };
         batches.draw(&gl)
     }).map_err(|e| e.to_string())?;

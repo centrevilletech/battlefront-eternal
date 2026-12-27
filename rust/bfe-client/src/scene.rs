@@ -1174,6 +1174,14 @@ async fn release_value(value: serde_json::Value) {
     }
 }
 
+impl Drop for Scene {
+    fn drop(&mut self) {
+        // A cancelled admission or an early return by a standalone viewer
+        // can skip the battle controller's normal end-of-round report.
+        self.release_resolution_timers();
+    }
+}
+
 impl Scene {
     pub fn load(
         root: &Path,
@@ -1238,6 +1246,7 @@ impl Scene {
         let mut bird_flock = None;
         if let Some(setup) = setup {
             loader.skin_requests = Some(setup.skin_requests);
+            loader.side_reads = Some(setup.side_reads);
             loader.asteroid_fills = setup.asteroid_fills;
             loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: setup.factions });
             shots = Some(setup.camera_shots);
@@ -1741,7 +1750,7 @@ impl Scene {
     ) -> Result<(Self, MapCamera), String> {
         let (mut scene, camera) = Self::open_prepared_shared(prepared, size, load).await?;
         if !scene.gl_targets_deferred {
-            scene.warm_gl_particles().await;
+            scene.warm_gl_particles().await?;
         }
         Ok((scene, camera))
     }
@@ -2632,7 +2641,7 @@ impl Scene {
         if !gl_targets_deferred {
             bridge.r.world.depth_prepass(&mut bridge.r.core, shadows_active)?;
         }
-        while !bridge.r.frame_reserve_role() {
+        while !bridge.r.frame_reserve_battle_role(water_host.is_some(), flyers.is_some()) {
             crate::loading_work::frame().await;
         }
         crate::loading_work::frame().await;
@@ -2752,8 +2761,7 @@ impl Scene {
     }
     pub fn finish_profile(&mut self) {
         self.resolution_gpu_end();
-        if let Some((fence,_))=self.resolution_fence.take(){unsafe{self.bridge.r.core.gl.delete_sync(fence);}}
-        self.delete_resolution_queries();
+        self.release_resolution_timers();
         self.profile_memory("battle end");
         self.bridge.r.core.profile.report(&self.bridge.r.core.gl);
     }
@@ -3078,8 +3086,7 @@ impl Scene {
         let target=if limit>0.{target.min(limit)}else{target};
         let changed=!self.resolution_configured||self.render_scale!=base||self.resolution_target!=target||self.resolution_limit!=limit;
         if !changed{return Ok(());}
-        self.delete_resolution_queries();
-        if let Some((fence,_))=self.resolution_fence.take(){unsafe{self.bridge.r.core.gl.delete_sync(fence);}}
+        self.release_resolution_timers();
         self.modern_resolution = None;
         self.resolution_last_frame=None;self.resolution_cpu_ms=f64::NAN;self.resolution_gpu_ms=f64::NAN;self.resolution_scene_ms=f64::NAN;self.resolution_query_active=false;
         self.resolution_configured=true;self.resolution_target=target;self.resolution_limit=limit;self.render_scale=base;self.adaptive_scale=1.;
@@ -3102,9 +3109,18 @@ impl Scene {
         if let Some(sample)=self.resolution_cpu_sample.take(){self.adapt_resolution(sample.elapsed_ms(),paused)?;}
         Ok(())
     }
-    fn delete_resolution_queries(&mut self){
-        let core=&mut self.bridge.r.core;core.scene_end_mark=None;
-        if let Some((q,_,_))=self.resolution_queries.take(){for q in q{unsafe{core.gl.delete_query(q);}}}
+    fn release_resolution_timers(&mut self) {
+        self.resolution_query_active = false;
+        let core = &mut self.bridge.r.core;
+        core.scene_end_mark = None;
+        // The scene owns the fence and all three timestamps. The core only
+        // borrows the middle one for the scene boundary.
+        unsafe {
+            if let Some((fence, _)) = self.resolution_fence.take() { core.gl.delete_sync(fence); }
+            if let Some((queries, _, _)) = self.resolution_queries.take() {
+                for query in queries { core.gl.delete_query(query); }
+            }
+        }
     }
     fn resolution_gpu_begin(&mut self){
         if self.modern.is_some() || !self.resolution_enabled(){return;}

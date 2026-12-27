@@ -269,7 +269,7 @@ impl LightKit {
     }
 }
 
-/// An in-process authoritative 2005 battle and its connected clients, stepped
+/// An in-process authoritative battle and its connected clients, stepped
 /// tick by tick on a virtual clock (`now += 1000 / 60` ms).
 struct SteppedBattle {
     host: bfe_server::world_worker::NativeWorldHost,
@@ -289,7 +289,7 @@ impl SteppedBattle {
         let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
         let query = bfe_server::config::with_friendly_fire(&query, friendly_fire);
         let host = bfe_server::world_worker::NativeWorldHost::load_battle(
-            root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN,
+            root, bfe_server::config::rotation_family(entry), &query, 1, bfe_test_gate::OPEN,
         ).unwrap();
         Self { host, now: 1000., clients: Vec::new(), taping: Default::default() }
     }
@@ -315,33 +315,48 @@ impl SteppedBattle {
     ) -> usize {
         use bfe_sim::wire::revisions::{self, Supports, Table, WRITES, WRITES_SPACE};
         let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
-        let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
-        let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
-        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
-        let folder = GameFamily::Swbf2.content_dir(root);
-        let content = crate::scene::Scene::online_content_swbf2(&folder, &bare_map, &content_query, textures, None).unwrap();
+        let family = self.host.family;
+        let content = match family {
+            GameFamily::Swbf1 => {
+                let map = bfe_content::mission::Query::parse(&query);
+                let (mut loader, map) = bfe_content_native::loader::Loader::for_map(root, map.get("map"));
+                (loader.compressed, loader.max_texture_size) = (false, 4096);
+                loader.load_for_family(family, map, &query).unwrap()
+            }
+            GameFamily::Swbf2 => {
+                let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
+                let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
+                let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+                let folder = family.content_dir(root);
+                crate::scene::Scene::online_content_swbf2(&folder, &bare_map, &content_query, textures, None).unwrap()
+            }
+        };
         let replay = Replay::new(&content).unwrap();
         let defs = content.defs().unwrap();
-        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
-        let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, family);
+        let bounds = bfe_sim::wire::bounds::for_battle(family, &content.content.battle.map_data).unwrap();
         let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
         receiver.clock = crate::online::clock::Clock::online();
-        receiver.control_family = GameFamily::Swbf2;
+        receiver.control_family = family;
         if let Some(space) = &replay.space {
             let meta = space.meta.clone();
             receiver.space = Some(crate::local::space::History::new(meta.counts));
             receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
         }
-        let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
-        let plan = revisions::plan(&table, &Supports::of(supports)).unwrap();
-        receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
-        receiver.swbf2_plan = Some(plan.clone());
+        if family == GameFamily::Swbf2 {
+            let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
+            let plan = revisions::plan(&table, &Supports::of(supports)).unwrap();
+            receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
+            receiver.swbf2_plan = Some(plan);
+        }
         let now = self.now;
         let mut tape = self.taping.contains(id).then(Vec::new);
         let registry = serde_json::to_vec(&self.host.registry_message()).unwrap();
         receiver.message(true, &registry, now);
         let welcome = self.host.add_player(id, id, false, auto_spawn, !auto_assign_teams).unwrap();
-        self.host.set_plan(id, Some(plan));
+        if let Some(plan) = &receiver.swbf2_plan {
+            self.host.set_plan(id, Some(plan.clone()));
+        }
         let welcome = serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap();
         receiver.message(true, &welcome, now);
         if let Some(tape) = &mut tape {
@@ -349,7 +364,7 @@ impl SteppedBattle {
         }
         self.host.handle_start(id, now);
         assert_eq!(receiver.error(), None);
-        let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(GameFamily::Swbf2)));
+        let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(family)));
         self.clients.push(SteppedClient {
             id: id.to_owned(),
             receiver,
@@ -408,7 +423,13 @@ impl SteppedBattle {
 
     /// Advances the authoritative world and every connected client by one 60 Hz
     /// virtual tick, delivering due packets on both sides.
-    fn step(&mut self, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+    fn step(&mut self, command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+        self.step_with_rtt(None, command);
+    }
+
+    /// An explicit RTT lets the sender and host use the same measured link
+    /// time. Existing loss/jitter scenarios retain their conservative estimates.
+    fn step_host(&mut self, rtt: Option<f64>) {
         self.now += 1000. / 60.;
         let now = self.now;
         // 1. Server drains client inputs and edge ACKs due by `now`.
@@ -431,7 +452,7 @@ impl SteppedBattle {
                 self.host.links.push(bfe_sim::gen::WirePublicationLink {
                     id: native_id,
                     discarded_actions: 0.,
-                    rtt: client.delay_ms.max(1.),
+                    rtt: rtt.unwrap_or(client.delay_ms.max(1.)),
                     has_kind: true,
                     relay: false,
                     has_family: true,
@@ -470,6 +491,11 @@ impl SteppedBattle {
             }
             true
         });
+    }
+
+    fn step_with_rtt(&mut self, rtt: Option<f64>, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+        self.step_host(rtt);
+        let now = self.now;
         // 3. Each client receives due packets (reordered by arrival time on a rough link),
         //    ticks its clock and sender, and sends its next command packet.
         for (i, client) in self.clients.iter_mut().enumerate() {
@@ -485,7 +511,8 @@ impl SteppedBattle {
             client.sender.feedback(&mut client.receiver);
             client.receiver.clock.advance(1. / 60.).unwrap();
             let (cmd, look) = command(i, &client.receiver);
-            client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, 30. + client.delay_ms + client.up_ms, now);
+            let measured = rtt.unwrap_or(30. + client.delay_ms + client.up_ms);
+            client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, measured, now);
             client.sender.spawn(&client.receiver);
             let to_server = &mut client.to_server;
             let lost = client.burst.is_some_and(|(from, to)| (from..to).contains(&now));
@@ -493,14 +520,359 @@ impl SteppedBattle {
             if client.up_batch_ms > 0. {
                 at = (at / client.up_batch_ms).ceil() * client.up_batch_ms;
             }
-            client.sender.swbf2_send_with(now, &mut client.receiver, |_lane, text, bytes| {
+            let send = |_lane, text: bool, bytes: &[u8]| {
                 if !(lost && !text) {
                     to_server.push_back((at, text, bytes.to_vec()));
                 }
                 Ok(true)
-            }).unwrap();
+            };
+            match client.receiver.control_family {
+                GameFamily::Swbf1 => client.sender.released_send_with(now, &mut client.receiver, send),
+                GameFamily::Swbf2 => client.sender.swbf2_send_with(now, &mut client.receiver, send),
+            }.unwrap();
         }
     }
+}
+
+/// Two independently decoded clients on a symmetric link. Only positioning
+/// uses the test probes. Turning, boarding and firing cross the input wire.
+mod latency {
+    use super::*;
+    use std::{collections::BTreeMap, path::PathBuf};
+
+    const RTT: f64 = 85.;
+
+    fn step(battle: &mut SteppedBattle, command: ClientCommand, look: ClientLook) {
+        for c in &mut battle.clients { c.receiver.publications.clear(); }
+        battle.step_with_rtt(Some(RTT), |i, _| {
+            if i == 0 { (command.clone(), look.clone()) } else { Default::default() }
+        });
+        for c in &mut battle.clients {
+            c.sender.preview(&c.receiver);
+            c.replay.frame(&c.receiver, &c.sender);
+        }
+    }
+
+    fn idle(battle: &mut SteppedBattle, ticks: usize) {
+        for _ in 0..ticks { step(battle, Default::default(), Default::default()); }
+    }
+
+    fn start(family: GameFamily, emplacement: bool) -> SteppedBattle {
+        let (root, entry) = match family {
+            GameFamily::Swbf1 => {
+                // Theed has tanks but no manned emplacements.
+                let entry = if emplacement { "swbf1/geo1:rep:conquest" } else { "swbf1/nab2:rep:conquest" };
+                (PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR")), entry)
+            }
+            GameFamily::Swbf2 => {
+                let data = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+                (data.parent().and_then(|p| p.parent()).unwrap().to_path_buf(), "swbf2/kas2:cw:con")
+            }
+        };
+        let mut battle = SteppedBattle::start(&root, entry, "off");
+        for id in ["driver", "watcher"] {
+            let i = battle.join(&root, entry, "off", id, true, true, RTT / 2., false);
+            battle.clients[i].up_ms = RTT / 2.;
+        }
+        for _ in 0..900 {
+            idle(&mut battle, 1);
+            if battle.clients.iter().all(|c| c.receiver.own.alive && c.replay.body.is_some()) {
+                idle(&mut battle, 60);
+                return battle;
+            }
+        }
+        panic!("{entry}: both players must deploy and predict");
+    }
+
+    // A 2004 network player need not have a named character on the roster.
+    // Use his wire slot after confirming this is still the same soldier life.
+    fn stand(battle: &SteppedBattle, client: usize, feet: [f64; 3], yaw: f64) {
+        let own = battle.clients[client].receiver.own;
+        let slot = own.id as u32;
+        let soldier = server_soldier(&battle.host, slot).expect("living network soldier");
+        assert_eq!(soldier.generation, own.generation, "stale life for soldier {slot}");
+        let placed = battle.host.context.owned(|w| w.probe_stand(slot, feet, yaw, 0, None)).unwrap();
+        assert!(placed, "could not stand soldier {slot} at {feet:?}");
+    }
+
+    fn board(battle: &mut SteppedBattle) -> u32 {
+        let (slot, at) = battle.host.context.owned(|w| {
+            let mut tank = None;
+            w.vehicle_positions(|slot, name, alive, at, _| {
+                if alive && name.iter().copied().eq("rep_hover_fightertank".encode_utf16()) {
+                    tank.get_or_insert((slot, at));
+                }
+            });
+            tank
+        }).unwrap().expect("live Republic fighter tank");
+        // Approach the parked hull from an open side. Ground and line of
+        // sight are still the server's to check when Use arrives.
+        for side in 0..4 {
+            let yaw = f64::from(side) * std::f64::consts::FRAC_PI_2;
+            stand(battle, 0, [at[0] - 4.5 * yaw.sin(), at[1], at[2] - 4.5 * yaw.cos()], yaw);
+            stand(battle, 1, [at[0] + 10., at[1], at[2]], yaw);
+            idle(battle, 40);
+            step(battle, ClientCommand { actions: 1 << ClientAction::Use as u8, ..Default::default() }, Default::default());
+            idle(battle, 30);
+            let driver = &battle.clients[0];
+            if let Some((id, generation, seat)) = driver.receiver.own.mount {
+                assert_eq!((driver.receiver.own.mount_kind, seat), (k::VEHICLE, 0));
+                assert_eq!(driver.replay.fleet.identity, Some((f64::from(id), f64::from(generation))));
+                assert!(driver.replay.fleet.prediction_tick > driver.receiver.own.tick);
+                return slot;
+            }
+        }
+        panic!("could not board fighter tank {slot} at {at:?}");
+    }
+
+    fn fired(battle: &SteppedBattle, hull: u32, slot: usize) -> u32 {
+        let (_, _, occupied) = battle.clients[0].receiver.own.mount.expect("still in the tank");
+        battle.host.context.owned(|w| {
+            let mut rounds = None;
+            w.vehicle_weapons(hull, |seat, weapon, fired, _, _| {
+                if seat == occupied && weapon == slot { rounds = Some(fired); }
+            });
+            rounds
+        }).unwrap().expect("fighter tank seat's weapon")
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Launch {
+        owner: (u32, u32),
+        channel: u32,
+        definition: u32,
+        tick: u32,
+        grenade: bool,
+    }
+
+    // Every position of a missile or grenade shares its launch's identity.
+    type Launches = BTreeMap<(u32, u32, u32), Launch>;
+
+    fn receive(rx: &Receiver, launches: &mut Launches) {
+        use bfe_sim::wire::cosmetics::{decode_bolt_into, Compact};
+        for f in rx.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::COMBAT)) {
+            let schema = f.row[r::SCHEMA] as u32;
+            let bytes = &f.bytes[..f.length];
+            let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+            let (who, button, tick) = match schema {
+                1 => {
+                    let mut bolt = Compact::default();
+                    decode_bolt_into(1., f.row[r::TICK], bytes, &mut bolt).unwrap();
+                    ((bolt.view.owner.value as u32, bolt.owner_generation as u32), bolt.channel as u32, bolt.execution_tick as u32)
+                }
+                6 => {
+                    assert_eq!(bytes.len(), 82);
+                    ((word(9), word(13)), u32::from(bytes[81]), word(21))
+                }
+                _ => continue,
+            };
+            let grenade = schema == 6 && u32::from(bytes[8]) == bfe_presentation::ordnance_layout::net_type::GRENADE;
+            let key = (schema, f.row[r::ID] as u32, f.row[r::GENERATION] as u32);
+            let launch = Launch { owner: who, channel: button, definition: word(4), tick, grenade };
+            assert_eq!(*launches.entry(key).or_insert(launch), launch);
+        }
+    }
+
+    // A selected index counts weapons on that channel only. The 2004 CIS
+    // soldier starts with a wrist rocket in the secondary slot on Theed.
+    fn selected_grenade(battle: &SteppedBattle, player: usize) -> Option<usize> {
+        let replay = &battle.clients[player].replay;
+        let defs = &battle.host.defs;
+        let index = replay.weapons().filter_map(|weapon| {
+            let index = weapon.def.0.checked_sub(1)? as usize;
+            let record = &defs.weapons.get(index)?.record;
+            (record.get("channel")?.as_f64()? == 1.).then_some(index)
+        }).nth(replay.selected()[1] as usize)?;
+        let record = &defs.weapons[index].record;
+        matches!(record.get("ordnance")?.get("base")?.as_str()?, "grenade" | "sticky").then_some(index)
+    }
+
+    fn tap(battle: &mut SteppedBattle, hull: Option<u32>, channel: u32) {
+        let own = battle.clients[0].receiver.own;
+        let owner = (own.id as u32, own.generation as u32);
+        let grenade = own.mount.is_none().then(|| selected_grenade(battle, 0).expect("thrower has a grenade selected"));
+        let before = hull.map(|slot| fired(battle, slot, channel as usize));
+        // Resolve the notice's weapon index the way Combat builds its
+        // tracer and launcher tables. Both fixtures use uncharged weapons.
+        let defs = &battle.host.defs;
+        let rounds: Vec<_> = defs.weapons.iter().map(|w| &w.record)
+            .chain(crate::online::checkpoint::mounted_weapon_defs(defs))
+            .map(|weapon| {
+                let id = weapon.get("ordnance").and_then(|round| defs.combat_id(round)).map(u32::from);
+                // A gunner's first trigger may credit another channel. For
+                // example, the 2005 tank laser fires from slot 0 on channel 1.
+                let wire = weapon.get("channel").and_then(|c| c.as_f64()).map_or(channel, |c| c as u32);
+                (id, wire)
+            })
+            .collect();
+        let (action, held) = if channel == 0 { (ClientAction::FirePrimary, ClientHeld::Primary) }
+            else { (ClientAction::FireSecondary, ClientHeld::Secondary) };
+        let press = ClientCommand {
+            actions: 1 << action as u8, held: 1 << held as u8,
+            primary_count: u32::from(channel == 0), secondary_count: u32::from(channel == 1),
+            ..Default::default()
+        };
+        let press_tick = battle.host.tick + 1;
+        let mut launches = [Launches::new(), Launches::new()];
+        let mut live_rounds = BTreeMap::new();
+        let mut predicted = Vec::new();
+        let mut first_received = None;
+        for frame in 0..90 {
+            step(battle, if frame == 0 { press.clone() } else { Default::default() }, Default::default());
+            let now = battle.host.tick;
+            let driver = &mut battle.clients[0];
+            if let Some(index) = grenade.filter(|_| frame == 0) {
+                let w = driver.replay.weapons().find(|w| w.def.0 as usize == index + 1).expect("selected grenade");
+                assert!(w.throw_time >= 0., "throw windup on the press frame for weapon {index}, clip {}, wait {}, charging {}", w.clip, w.wait, w.charging);
+            }
+            for shot in &driver.replay.shots {
+                let (definition, wire) = rounds[shot.weapon];
+                assert_eq!(shot.button, wire, "prediction must keep the authored attribution");
+                assert_eq!(shot.mount_key(), own.mount);
+                if let Some(index) = grenade { assert_eq!(shot.weapon, index); }
+                if let Some(gun) = shot.vehicle { assert_eq!((gun.kind, gun.slot), (own.mount_kind, channel as usize)); }
+                let definition = definition.expect("predicted weapon has a registered round");
+                predicted.push((now, shot.tick as u32, definition, shot.button));
+            }
+            // A redraw of the same command must not play the muzzle or throw again.
+            if !driver.replay.shots.is_empty() {
+                driver.replay.frame(&driver.receiver, &driver.sender);
+                assert!(driver.replay.shots.is_empty(), "replayed the same shot twice");
+            }
+            assert!(battle.clients[1].replay.shots.is_empty(), "observer predicted someone else's shot");
+            if hull.is_some() && channel == 1 && frame < 15 {
+                for (id, life, at, shooter, spent) in battle.host.context.owned(|w| w.probe_rounds()).unwrap() {
+                    live_rounds.entry((id, life)).or_insert((now, shooter, at, spent));
+                }
+            }
+            for (c, seen) in battle.clients.iter().zip(&mut launches) {
+                receive(&c.receiver, seen);
+                if seen.values().any(|shot| shot.owner == owner && shot.tick >= press_tick) { first_received.get_or_insert(now); }
+            }
+        }
+        for seen in &mut launches {
+            seen.retain(|_, shot| shot.owner == owner && shot.tick >= press_tick);
+        }
+        // A placed turret can fire an authored burst from one press. It
+        // has no vehicle counter, so count its distinct authoritative rounds
+        // on the watcher's stream, independently of the shooter's prediction.
+        let count = match hull.zip(before) {
+            Some((slot, old)) => fired(battle, slot, channel as usize) - old,
+            None if own.mount_kind == k::TURRET => launches[1].len() as u32,
+            None => 1,
+        };
+        eprintln!("owner {owner:?}, channel {channel}: press {press_tick}, predicted (host, replay, round, wire) {predicted:?}, server {count}, first delivery {first_received:?}, launches {launches:?}");
+        assert!(count > 0, "a tap must fire");
+        assert_eq!(predicted.len(), count as usize, "one prediction per server shot");
+        assert_eq!(launches[0], launches[1], "shooter and watcher agree on every projectile");
+        assert_eq!(launches[0].len(), count as usize, "server rounds (tick, shooter, position, spent) {live_rounds:?}");
+        let received = first_received.unwrap();
+        let one_way = (RTT / 2. * 60. / 1000.).ceil() as u32;
+        assert!(received >= press_tick + 2 * one_way, "combat record bypassed a delayed leg");
+        assert!(predicted[0].0 < received, "feedback waited for the echo");
+        let mut confirmed: Vec<_> = launches[0].values().copied().collect();
+        confirmed.sort_unstable_by_key(|shot| shot.tick);
+        for ((shown, predicted_tick, round, wire), shot) in predicted.into_iter().zip(confirmed) {
+            let tick = shot.tick;
+            assert_eq!(shot.channel, wire, "the shooter and server must attribute the round to the same channel");
+            assert_eq!(shot.grenade, grenade.is_some());
+            assert_eq!(round, shot.definition, "the server must confirm the predicted tracer or launcher");
+            assert!(shown < tick, "feedback waited for the server to fire");
+            assert!(predicted_tick.abs_diff(tick) <= 1, "predicted {predicted_tick}, fired {tick}");
+        }
+    }
+
+    fn mounted(family: GameFamily) {
+        let mut battle = start(family, false);
+        let hull = board(&mut battle);
+        tap(&mut battle, Some(hull), 0);
+        tap(&mut battle, Some(hull), 1);
+        // The passenger's weapon uses the seat lease and a separate replay
+        // path. The hull and the shooter's own soldier life stay unchanged.
+        let (id, life, _) = battle.clients[0].receiver.own.mount.unwrap();
+        step(&mut battle, ClientCommand { actions: 1 << ClientAction::NextPrimary as u8, ..Default::default() }, Default::default());
+        idle(&mut battle, 40);
+        assert_eq!(battle.clients[0].receiver.own.mount, Some((id, life, 1)), "switched to the gunner");
+        tap(&mut battle, Some(hull), 0);
+    }
+
+    fn emplacement(family: GameFamily) {
+        let mut battle = start(family, true);
+        let sites = battle.host.context.owned(|w| {
+            let mut sites = Vec::new();
+            w.turret_aims(|_, at, alive, gunner, _| {
+                if alive && gunner.is_none() { sites.push(at); }
+            });
+            sites
+        }).unwrap();
+        for at in &sites {
+            for side in 0..4 {
+                let yaw = f64::from(side) * std::f64::consts::FRAC_PI_2;
+                stand(&battle, 0, [at[0] - 2. * yaw.sin(), at[1], at[2] - 2. * yaw.cos()], yaw);
+                stand(&battle, 1, [at[0] + 10., at[1], at[2]], yaw);
+                idle(&mut battle, 40);
+                step(&mut battle, ClientCommand { actions: 1 << ClientAction::Use as u8, ..Default::default() }, Default::default());
+                idle(&mut battle, 30);
+                let own = battle.clients[0].receiver.own;
+                if let Some((id, generation, _)) = own.mount {
+                    assert_eq!(own.mount_kind, k::TURRET);
+                    let watcher = &battle.clients[1].receiver;
+                    let gun = watcher.record(k::TURRET, id.into(), generation.into()).expect("the manned gun is visible");
+                    let soldier = watcher.record(k::SOLDIER, own.id, own.generation).expect("the watcher sees the operator");
+                    assert_eq!(soldier[r::SEAT_VEHICLE_ID], gun[r::ID]);
+                    assert_eq!(soldier[r::SEAT_VEHICLE_GENERATION], gun[r::GENERATION]);
+                    tap(&mut battle, None, 0);
+                    return;
+                }
+            }
+        }
+        panic!("could not man any of {} emplacements", sites.len());
+    }
+
+    fn infantry(family: GameFamily) {
+        let mut battle = start(family, false);
+        let thrower = (0..2).find(|&i| selected_grenade(&battle, i).is_some())
+            .expect("one of the two starting loadouts must have a grenade selected");
+        // Put the thrower's complete endpoint first, preserving both players'
+        // identities, input histories and packets already in flight.
+        battle.clients.swap(0, thrower);
+        let p = battle.clients[0].receiver.own;
+        let feet = [p.position[0] - 6. * p.yaw.sin(), p.position[1], p.position[2] - 6. * p.yaw.cos()];
+        stand(&battle, 1, feet, p.yaw);
+        idle(&mut battle, 30);
+        let distance = |a: f64, b: f64| (a - b).sin().atan2((a - b).cos()).abs();
+        let before = battle.clients[0].receiver.own;
+        step(&mut battle, Default::default(), ClientLook { x: 30., y: 0. });
+        let driver = &battle.clients[0];
+        let predicted = driver.replay.body.as_ref().unwrap().aim_yaw;
+        assert!(distance(predicted, before.yaw) > 0.01, "turn on the input frame");
+        assert!(distance(driver.receiver.own.yaw, before.yaw) < 0.001);
+        idle(&mut battle, 30);
+        let own = battle.clients[0].receiver.own;
+        let seen = battle.clients[1].receiver.record(k::SOLDIER, own.id, own.generation).expect("watcher sees the thrower");
+        assert!(distance(predicted, own.yaw) < 0.01 && distance(seen[r::YAW], own.yaw) < 0.01,
+            "predicted {predicted}, corrected {}, watcher {}", own.yaw, seen[r::YAW]);
+        tap(&mut battle, None, 1);
+    }
+
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_mounted_fire_at_85ms() { mounted(GameFamily::Swbf1); }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_mounted_fire_at_85ms() { mounted(GameFamily::Swbf2); }
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_emplacement_fire_at_85ms() { emplacement(GameFamily::Swbf1); }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_emplacement_fire_at_85ms() { emplacement(GameFamily::Swbf2); }
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_turn_and_grenade_at_85ms() { infantry(GameFamily::Swbf1); }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_turn_and_grenade_at_85ms() { infantry(GameFamily::Swbf2); }
 }
 
 fn observe(receiver: &mut Receiver, seen: &mut Seen, team: &mut u8) {
@@ -803,6 +1175,7 @@ struct FirePress {
 /// What the server's world has of a player's living soldier.
 #[derive(Clone, Copy, Debug, Default)]
 struct ServerSoldier {
+    generation: f64,
     /// Weapon 0's clip and the rounds of its salvo still to come.
     clip: f64,
     salvos: f64,
@@ -822,7 +1195,7 @@ fn server_soldier(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> 
         unit.take_full(row, heap);
         let thrown = matches!(&unit.soldier, bfe_sim::gen::UnitBody::Soldier(s) if s.air == Some(bfe_sim::gen::Air::Thrown));
         let weapon = unit.combat.weapons.first()?;
-        unit.alive.then_some(ServerSoldier { clip: weapon.clip, salvos: weapon.salvos_left, thrown })
+        unit.alive.then_some(ServerSoldier { generation: unit.generation, clip: weapon.clip, salvos: weapon.salvos_left, thrown })
     })
 }
 
@@ -2640,6 +3013,47 @@ fn a_password_check_answers_before_loading_and_leaves_nothing() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(server.stats().is_empty(), "a replayed check admits nobody");
     drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The first draw blocks both clients while the server keeps advancing.
+// Each player commits once, without automatic spawning or a UI retry.
+#[test]
+fn two_first_deployments_survive_a_slow_draw_at_85ms() {
+    let dir = std::env::temp_dir().join(format!("bfe-client-first-draw-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let entry = "swbf2/yard:cw:eli";
+    let mut battle = SteppedBattle::start(&root, entry, "off");
+    for id in ["one", "two"] {
+        let i = battle.join(&root, entry, "off", id, false, true, 42.5, false);
+        battle.clients[i].sender.auto_spawn = false;
+        battle.clients[i].up_ms = 42.5;
+    }
+    let idle = |_: usize, _: &Receiver| (ClientCommand::default(), ClientLook::default());
+    for _ in 0..180 {
+        battle.step_with_rtt(Some(85.), idle);
+        if battle.clients.iter().all(|c| c.receiver.has_player_state()) {
+            break;
+        }
+    }
+    for client in &mut battle.clients {
+        let r = &client.receiver;
+        assert!(r.has_player_state() && !r.own.alive && r.own.team != 0);
+        client.sender.request_spawn(r, r.own.team, r.own.class, 0);
+    }
+    for _ in 0..60 {
+        battle.step_host(Some(85.));
+    }
+    let deployed = |b: &SteppedBattle| b.clients.iter().all(|c| c.receiver.own.alive);
+    for _ in 0..360 {
+        battle.step_with_rtt(Some(85.), idle);
+        if deployed(&battle) {
+            break;
+        }
+    }
+    assert!(deployed(&battle), "a deployment was lost while receiving the backlog");
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -75,8 +75,8 @@ in vec2 uv;
   in vec4 spawnColor, spawnShape, spawnMeta;
   uniform sampler2D tracks, emitters;
   uniform float trackRows, emitterRows;
-  vec4 track(float column) { return texture(tracks, vec2((column + 0.5) / 64.0, (spawnMeta.w + 0.5) / trackRows)); }
-  vec4 emitter(float column) { return texture(emitters, vec2((column + 0.5) / 3.0, (spawnMeta.z + 0.5) / emitterRows)); }
+  vec4 track(float column) { return texture(tracks, vec2((column + 0.5) / 64.0, (spawnMeta.w + 0.5) / max(trackRows, 1.0))); }
+  vec4 emitter(float column) { return texture(emitters, vec2((column + 0.5) / 3.0, (spawnMeta.z + 0.5) / max(emitterRows, 1.0))); }
   vec3 rotateBy(vec3 p, vec4 q) { return p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p); }
 
   out vec2 vUv;
@@ -84,7 +84,11 @@ in vec2 uv;
   out float vDepth;
   out float vSoftDistance;
   void main() {
-    
+    vUv = vec2(0.0);
+    vColor = vec4(0.0);
+    vDepth = 0.0;
+    vSoftDistance = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   vec4 origin = emitter(0.0), turn = emitter(1.0), clock = emitter(2.0);
   float age = max(0.0, clock.x - spawnMeta.x);
   vec4 counts = track(0.0), settings = track(1.0), atlas = track(2.0);
@@ -94,7 +98,7 @@ in vec2 uv;
     if (float(k) >= counts.x || left <= 0.0) break;
     vec4 key = track(4.0 + float(k) * 2.0), value = track(5.0 + float(k) * 2.0);
     float span = key.x, op = key.y;
-    if (span <= 0.0) {
+    if (!(span > 0.0)) {
       if (op == 1.0) velocity += value.xyz;
       else if (op == 2.0) velocity = value.xyz;
       else if (op == 3.0) velocity *= value.x;
@@ -152,34 +156,39 @@ in vec2 uv;
     iAxis2 = rotateBy(vec3(-sin(rotation), 0.0, cos(rotation)), turn);
   } else if (settings.x > 0.5 && speed > 0.0) iAxis = velocity / speed;
   vec4 iFrame = vec4(0.0, 0.0, 1.0, 1.0);
-  if (atlas.x > 0.0) {
+  if (atlas.x > 0.0 && atlas.y > 0.0) {
     float frame = floor(age / atlas.x);
-    float index = atlas.w < 0.0 ? mod(frame, atlas.z) : min(frame, atlas.z - 1.0);
-    float rows = atlas.w == 0.0 ? atlas.y : abs(atlas.w);
+    float index = (atlas.w < 0.0 && atlas.z > 0.0) ? mod(frame, atlas.z) : min(frame, max(atlas.z - 1.0, 0.0));
+    float rows = abs(atlas.w) > 0.0 ? abs(atlas.w) : atlas.y;
     iFrame = vec4(mod(index, atlas.y), floor(index / atlas.y), 1.0, 1.0) / vec2(atlas.y, rows).xyxy;
   }
   // The CPU owns expiry: a float-rounded GPU lifetime comparison can remove
   // a still-live flash one frame early. Only invisible shapes are clipped here.
-  if (particleSize <= 0.0 || (settings.x == 1.0 && speed < 0.0001)) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
-  }
-
+  if (particleSize > 0.0 && (settings.x != 1.0 || speed >= 0.0001)) {
     bool dome = spawnShape.w >= 4.0;
     vColor = iColor;
     // Keep flat decals/shockwaves attached; soften volumetric sprites only.
     vSoftDistance = iShape.w > 1.5 ? 0.0 : clamp(iShape.x * 0.6, 0.04, 0.6);
     float size = iShape.x;
     vec2 uv = corner * 0.5 + 0.5;
-    vec4 mv;
+    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);
     if (iShape.w > 1.5) {
       vec3 p = iPosition + iAxis * (corner.x * size) + iAxis2 * (corner.y * size);
       mv = modelViewMatrix * vec4(p, 1.0);
     } else if (iShape.w > 0.5) {
       float head = corner.y * 0.5 + 0.5;
-      vec3 dir = normalize(iAxis + vec3(0.0, 1e-6, 0.0));
+      vec3 dirRaw = iAxis + vec3(0.0, 1e-6, 0.0);
+      float dirLen = length(dirRaw);
+      vec3 dir = dirLen > 0.0 ? dirRaw / dirLen : vec3(0.0, 1.0, 0.0);
       mv = modelViewMatrix * vec4(iPosition - dir * ((1.0 - head) * iShape.z), 1.0);
-      vec3 along = normalize((modelViewMatrix * vec4(dir, 0.0)).xyz);
-      vec3 side = normalize(cross(along, normalize(mv.xyz)) + vec3(1e-6, 0.0, 0.0));
+      vec3 alongRaw = (modelViewMatrix * vec4(dir, 0.0)).xyz;
+      float alongLen = length(alongRaw);
+      vec3 along = alongLen > 1e-6 ? alongRaw / alongLen : vec3(0.0, 0.0, -1.0);
+      float mvLen = length(mv.xyz);
+      vec3 viewDir = mvLen > 1e-6 ? mv.xyz / mvLen : vec3(0.0, 0.0, -1.0);
+      vec3 sideRaw = cross(along, viewDir) + vec3(1e-6, 0.0, 0.0);
+      float sideLen = length(sideRaw);
+      vec3 side = sideLen > 0.0 ? sideRaw / sideLen : vec3(1.0, 0.0, 0.0);
       mv.xyz += side * corner.x * size * mix(iAxis2.x, 1.0, head);
       uv = vec2(1.0 - head, corner.x * 0.5 + 0.5);
     } else {
@@ -197,4 +206,8 @@ in vec2 uv;
       vSoftDistance = 0.0;
       vDepth = 0.0;
     }
+    if (gl_Position == vec4(0.0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    }
+  }
   }

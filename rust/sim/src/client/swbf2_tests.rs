@@ -25,7 +25,7 @@ mod guard_table;
 mod record_way;
 
 // Invented class numbers chosen to exercise ramps, drains and rolls quickly.
-fn tuning() -> Tuning {
+pub(super) fn tuning() -> Tuning {
     let row = |forward, strafe, turn| ControlSpeed { forward, strafe, turn };
     Tuning {
         stand: row(1.0, 0.9, 1.0), crouch: row(0.6, 0.5, 0.9), sprint: row(1.6, 0.45, 0.6),

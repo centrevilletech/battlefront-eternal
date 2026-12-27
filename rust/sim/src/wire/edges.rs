@@ -108,8 +108,20 @@ impl Host {
     }
     pub fn begin(&mut self, tick: f64) -> Vec<WeEdge> { self.tick = tick; self.receiver.take(tick) }
     pub fn prepare(&mut self, edge: &WeEdge, tick: f64, actions: f64, fire: f64, strings: &mut Strings) -> Option<(bool, f64)> {
-        if edge.tick < tick - 30. {
-            let status = strings.intern_str("expired"); self.result(edge.id, status, self.tick); return None;
+        let oldest = tick - self.receiver.max_age;
+        if edge.tick < oldest {
+            // Network admission checks the completed tick. The first
+            // opportunity to act is the next tick. A deployment accepted
+            // exactly on the boundary already has a receipt, so discarding
+            // it here would prevent both execution and a same-ID retry.
+            let on_boundary = edge.tick + 1. == oldest
+                && self.receiver.seen.contains(&edge.id)
+                && ["team", "spawn", "cancel"].iter().any(|kind| named(strings, edge.kind, kind));
+            if !on_boundary {
+                let status = strings.intern_str("expired");
+                self.result(edge.id, status, self.tick);
+                return None;
+            }
         }
         if named(strings, edge.kind, "fire") {
             self.fire_serial = js_max(self.fire_serial, fire) + 1.;
@@ -204,6 +216,30 @@ mod tests {
         WeEdge { epoch: 1., generation: 3., id, tick, kind: strings.intern_str("action"),
             action: Some(strings.intern_str("jump")), ..WeEdge::default() }
     }
+    #[test]
+    fn a_deployment_accepted_at_the_age_limit_survives_one_host_step() {
+        let mut strings = Strings::default();
+        for kind in ["team", "spawn", "cancel", "action", "fire", "suicide"] {
+            let mut host = Host::default();
+            host.reset(1., 3., 0., 0.);
+            let mut request = edge(&mut strings, 7., 69.);
+            request.kind = strings.intern_str(kind);
+            host.receive(1., 3., std::slice::from_ref(&request), 100., &mut strings);
+            assert!(host.received.is_empty() && host.receiver.seen.is_empty());
+            assert!(named(&strings, host.results[0].status, "expired"));
+            request.tick = 70.;
+            host.receive(1., 3., std::slice::from_ref(&request), 100., &mut strings);
+            assert_eq!(host.received, [7.]);
+            let pending = host.begin(101.);
+            assert_eq!(pending.len(), 1);
+            let ready = host.prepare(&pending[0], 101., 0., 0., &mut strings).is_some();
+            assert_eq!(ready, matches!(kind, "team" | "spawn" | "cancel"), "{kind}");
+            host.receive(1., 3., &[request], 102., &mut strings);
+            assert!(host.begin(102.).is_empty(), "duplicate {kind}");
+            assert!(host.prepare(&pending[0], 102., 0., 0., &mut strings).is_none());
+        }
+    }
+
     #[test]
     fn receipt_is_not_execution_and_duplicate_age_does_not_change_receipts() {
         let mut strings = Strings::default(); let mut receiver = Receiver::new(2., 256., 30., 120.);

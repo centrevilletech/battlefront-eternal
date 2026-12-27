@@ -3042,6 +3042,84 @@ mod tests {
     }
 
     #[test]
+    fn an_added_vehicle_keeps_its_own_models_when_a_replacement_world_omits_them() {
+        use crate::vehicle_pack::Swbf2VehiclePack;
+
+        let root = temp_dir("era-vehicle");
+        let mods = root.join("mods");
+        let library = root.join("library");
+        let lib = family(library.clone());
+        invented_library(&lib);
+        let path = "maps/qq1/vehicles/vehicles.json";
+        let models = serde_json::json!({"hull": {}, "frame": {}, "pod": {"skeleton":[{"name":"joint"}]},
+            "unused": {}, "shared": {}, "remote": {}});
+        let stock = serde_json::json!({"version":1, "models":models, "classes":{"old":{"model":"unused"}}});
+        put(&lib, &[(path, &stock.to_string())]);
+
+        let mut world = invented_record("world", GameFamily::Swbf2, vec![ModKind::Map]);
+        world.replaces.push(ModReplacement { kind: ModKind::Map, target: "qq1/qq1.lvl".into() });
+        add_delta_mod(&mods, &world, &[
+            ("maps/qq1/map.json", r#"{"world":"new"}"#),
+            (path, r#"{"version":1,"models":{"shared":{"skeleton":[{"name":"new"}]},"pod":{"skeleton":[],"meshes":[],"nodes":{},"primitives":[]}},"classes":{}}"#),
+        ]);
+        let mut addon = invented_record("era", GameFamily::Swbf2, vec![ModKind::Map]);
+        addon.addon_dirs.push("addon/era".into());
+        addon.missions.push(invented_mission("qq1", "xa", "con", "Quarry"));
+        let added = serde_json::json!({"version":1, "models":models, "classes":{
+            "carrier":{"model":"hull", "collisionModel":"frame", "points":[{"model":"pod","joint":0}]},
+            "cart":{"model":"shared"},
+            "com_weap_inf_remotedroid_ord":{"model":"Remote","collisionModel":"REMOTE"}
+        }});
+        add_root_mod(&mods, &addon, &lib, &[(path, &added.to_string())]);
+        let read = |order: &[&str]| {
+            enable(&mods, order, &[]);
+            let dir = family(battle_content_root(&mods, &library, GameFamily::Swbf2, "qq1", None));
+            Swbf2VehiclePack::from_value(&crate::json::parse(&text_of(&dir, path)).unwrap(), path)
+        };
+        let single = read(&["era"]).unwrap();
+        assert!(single.classes.contains_key("carrier") && single.classes.contains_key("old"));
+        for order in [["world", "era"], ["era", "world"]] {
+            let pack = read(&order).unwrap();
+            assert_eq!(pack.classes["carrier"].model.as_deref(), Some("hull"));
+            assert_eq!(pack.models["shared"].skeleton[0].name, "new");
+            assert_eq!(pack.models["pod"].skeleton[0].name, "joint");
+            assert!(pack.models.contains_key("remote"));
+            assert!(!pack.models.contains_key("unused"));
+        }
+        // One add-on can ship both the world and the extra missions. This
+        // exercises a pack that is laid whole, without a library merge.
+        let mut ner = world.clone();
+        ner.id = "single".into();
+        ner.addon_dirs.push("addon/ner".into());
+        ner.missions.clone_from(&addon.missions);
+        add_delta_mod(&mods, &ner, &[
+            ("maps/qq1/map.json", r#"{"world":"complete"}"#),
+            (path, &added.to_string()),
+        ]);
+        let only = read(&["single"]).unwrap();
+        assert!(only.classes.contains_key("com_weap_inf_remotedroid_ord"));
+        assert!(!only.classes.contains_key("old"));
+        // Older world records may omit one or both tables when they had no vehicles.
+        let mut empty = world.clone();
+        empty.id = "empty".into();
+        add_delta_mod(&mods, &empty, &[
+            ("maps/qq1/map.json", r#"{"world":"empty"}"#),
+            (path, r#"{"version":1}"#),
+        ]);
+        let filled = read(&["empty", "era"]).unwrap();
+        assert_eq!(filled.models["pod"].skeleton[0].name, "joint");
+        assert!(!filled.models.contains_key("unused"));
+        // Only the library has this model. An incomplete add-on must still fail validation.
+        let mut broken = addon.clone();
+        broken.id = "broken".into();
+        add_root_mod(&mods, &broken, &lib, &[(path,
+            r#"{"version":1,"models":{},"classes":{"cart":{"model":"unused"}}}"#)]);
+        assert!(read(&["world", "broken"]).unwrap_err().contains("cart: unknown vehicle model"));
+        assert_eq!(json(&lib.join(path)), stock);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_mod_making_a_stock_map_over_plays_its_own_manifests_with_the_missions_others_add() {
         let root = temp_dir("stock-map-madeover");
         let mods_dir = root.join("mods");

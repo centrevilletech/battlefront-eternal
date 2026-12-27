@@ -1001,6 +1001,19 @@ pub fn read_fonts(
     raster: Option<&Value>,
 ) -> (BTreeMap<String, ShellFont>, BTreeMap<String, String>) {
     let file = texture_files(common, raster);
+    // Some localized catalogs vary the case of atlas names. Keep exact
+    // matches first and index the texture keys once on the first miss.
+    let folded = std::cell::LazyCell::new(|| {
+        let mut keys = BTreeMap::new();
+        for key in file.common_textures().keys() {
+            keys.entry(key.to_ascii_lowercase()).or_insert(key.as_str());
+        }
+        keys
+    });
+    let page_url = |name: &str| {
+        file.get(name)
+            .or_else(|| file.get(folded.get(&name.to_ascii_lowercase())?))
+    };
     let mut fonts = BTreeMap::new();
     let mut pages = BTreeMap::new();
 
@@ -1028,9 +1041,13 @@ pub fn read_fonts(
                 for p in p_arr {
                     if let Some(page_name) = p.as_str() {
                         font_pages.push(page_name.to_string());
-                        if let Some(url) = file.get(page_name) {
-                            pages.insert(page_name.to_string(), url);
+                        if !page_name.is_empty() {
+                            if let Some(url) = page_url(page_name) {
+                                pages.insert(page_name.to_string(), url);
+                            }
                         }
+                    } else {
+                        font_pages.push(String::new());
                     }
                 }
             }
@@ -2478,6 +2495,34 @@ mod tests {
         );
         assert_eq!(data.fonts["gamefont_medium"].glyphs[0].len(), 11);
         Ok(())
+    }
+
+    #[test]
+    fn read_fonts_matches_page_textures_case_insensitively_and_keeps_slot_alignment() {
+        let common = json!({
+            "textures": {
+                "gamefont_medium_tex1": "textures/gamefont_medium_tex1.png",
+                "INK": "textures/first.png",
+                "ink": "textures/exact.png"
+            },
+            "fonts": {
+                "GameFont_Medium": {
+                    "lineHeight": 23,
+                    "baseline": 18,
+                    "pages": [null, "GameFont_Medium_Tex1", "ink", ""],
+                    "glyphs": [[65, 1, 10, 0, 8, 2, 16, 0.0, 0.0, 0.5, 0.5]]
+                }
+            }
+        });
+        let (fonts, pages) = read_fonts(Some(&common), None);
+        assert_eq!(fonts["GameFont_Medium"].pages, vec!["", "GameFont_Medium_Tex1", "ink", ""]);
+        assert_eq!(
+            pages.get("GameFont_Medium_Tex1").map(String::as_str),
+            Some("/common/textures/gamefont_medium_tex1.png")
+        );
+        assert!(!pages.contains_key(""));
+        assert_eq!(pages["ink"], "/common/textures/exact.png");
+        assert!(texture_files(Some(&common), None).get("Ink").is_none());
     }
 
     #[test]

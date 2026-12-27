@@ -223,7 +223,7 @@ impl Fleet {
             correction_metres: 0.,
             shown_tick: 0.,
             shown_position: [0.; 3],
-            shown_source: -1.,
+            shown_source: 0.,
             alpha: 1.,
             active: None,
             frozen_weapons: false,
@@ -257,11 +257,16 @@ impl Fleet {
     fn active_owner(&self) -> Option<&ClientPrediction> {
         self.active.map(|i| &self.hulls[i].owner)
     }
+    /// The piloted hull owner's latest frame output (its weapon rows and
+    /// mounted shot notices), for the replay to draw its rounds ahead.
+    pub fn active_output(&self) -> Option<&[f64]> {
+        self.active_owner().map(|owner| owner.output.as_slice())
+    }
     /// Predicts the vehicle the player pilots. Prediction only runs ahead of the
     /// server: when it cannot run for this vehicle, the player sees and drives
     /// the vehicle where the server has it, and the reason is logged once.
-    pub fn frame(&mut self, receiver: &Receiver, sender: &Sender, words: &mut Vec<f64>, collision: &mut CollisionOwner) {
-        let Err(reason) = self.predict(receiver, sender, words, collision) else { return };
+    pub fn frame(&mut self, receiver: &Receiver, sender: &Sender, words: &mut Vec<f64>, collision: &mut CollisionOwner, source: f64) {
+        let Err(reason) = self.predict(receiver, sender, words, collision, source) else { return };
         self.state = None;
         self.identity = None;
         self.continued = false;
@@ -296,6 +301,7 @@ impl Fleet {
         sender: &Sender,
         words: &mut Vec<f64>,
         collision: &mut CollisionOwner,
+        source: f64,
     ) -> Result<(), &'static str> {
         self.bodies.frame(receiver,collision,self.world);
         if let Some(water)=&mut self.water{water.step((receiver.clock.shown-self.last_water).max(0.)/60.);}self.last_water=receiver.clock.shown;
@@ -332,7 +338,6 @@ impl Fleet {
         hull.walk_from_phase = hull.walk_phase;
         hull.walk_from_blend = hull.walk_blend;
         // Ask the replay where the hull is at the tick drawn last, to compare after a rewind.
-        let source = receiver.own.vehicle_generation * 65536. + receiver.own.vehicle;
         if source != self.shown_source {
             self.smoother.reset();
             self.shown_tick = 0.;
@@ -367,7 +372,7 @@ impl Fleet {
             epoch: receiver.epoch,
             identity: receiver.own.id,
             generation: receiver.own.generation,
-            source: receiver.own.vehicle_generation * 65536. + receiver.own.vehicle,
+            source,
             authority_tick: receiver.own.tick,
             ignored: -1.,
             hull_at,
@@ -498,7 +503,7 @@ mod tests {
         let sender = Sender::default();
         let mut words = Vec::new();
         for _ in 0..2 {
-            fleet.frame(&receiver, &sender, &mut words, &mut collision);
+            fleet.frame(&receiver, &sender, &mut words, &mut collision, 0.);
             assert!(fleet.state.is_none() && fleet.identity.is_none());
             assert_eq!(fleet.failed, 65536. + 2.);
         }

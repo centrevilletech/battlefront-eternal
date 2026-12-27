@@ -157,13 +157,18 @@ struct Seat {
     class: usize,
     index: usize,
     definitions: Vec<Weapon>,
-    advance: Vec<bool>,
+    tow: [bool; 2],
+}
+impl Seat {
+    fn suppressed_tows(&self, fields: &super::publications::Publications, id: u32, generation: u32) -> [bool; 2] {
+        if self.tow.contains(&true) && fields.tow_attached(id, generation) { self.tow } else { [false; 2] }
+    }
 }
 pub struct Mounted {
     seats: Vec<Seat>,
     pub rows: Vec<Weapon>,
     barrels: [f64; 2],
-    advance: [bool; 2],
+    suppressed_tows: [bool; 2],
 }
 impl Mounted {
     // `buildings`: the props.json instances that are live buildings, in the
@@ -182,7 +187,7 @@ impl Mounted {
             }
             for (index, seat) in vehicle.seats.iter().enumerate() {
                 let mut definitions = Vec::new();
-                let mut advance = Vec::new();
+                let mut tow = [false; 2];
                 for weapon in &seat.weapons {
                     let Some(def) = weapon.get("def") else {
                         continue;
@@ -191,11 +196,14 @@ impl Mounted {
                     words.push(id as f64);
                     value(def, &mut words);
                     owner.configure_weapon(&words).map_err(str::to_string)?;
+                    // Same per-weapon check as the world's firing_birth.
+                    if let Some(slot) = tow.get_mut(definitions.len()) {
+                        *slot = def.get("ordnance").and_then(|o| o.get("base")).and_then(Value::as_str) == Some("towcable");
+                    }
                     definitions.push(owner.initial_weapon(DefId(id as u32)).ok_or("missing mounted definition")?);
-                    advance.push(weapon.get("muzzles").and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
                     id += 1;
                 }
-                seats.push(Seat { kind: 3, class: class as usize, index, definitions, advance });
+                seats.push(Seat { kind: 3, class: class as usize, index, definitions, tow });
             }
         }
         if only.is_none() {
@@ -203,7 +211,7 @@ impl Mounted {
                 if prop.base.map(|name| defs.names.text(name)) != Some("armedbuilding") {
                     continue;
                 }
-                let Some(def) = prop.record.get("weapon") else {
+                let Some(def) = prop.record.get("weapon").filter(|w| w.truthy()) else {
                     continue;
                 };
                 words.clear();
@@ -214,10 +222,10 @@ impl Mounted {
                 id += 1;
                 // A turret no record can name still takes its weapon's id.
                 let building = buildings.iter().position(|source| *source == prop.index).unwrap_or(usize::MAX);
-                seats.push(Seat { kind: 4, class: building, index: 0, definitions: vec![weapon], advance: vec![true] });
+                seats.push(Seat { kind: 4, class: building, index: 0, definitions: vec![weapon], tow: [false; 2] });
             }
         }
-        Ok(Self { seats, rows: Vec::with_capacity(2), barrels: [0.; 2], advance: [false; 2] })
+        Ok(Self { seats, rows: Vec::with_capacity(2), barrels: [0.; 2], suppressed_tows: [false; 2] })
     }
     pub fn restore(&mut self, receiver: &super::receiver::Receiver) -> Result<(), &'static str> {
         use bfe_presentation::network_layout::{net_kind as k, net_record as r};
@@ -241,12 +249,12 @@ impl Mounted {
         else {
             return Ok(());
         };
+        self.suppressed_tows = seat.suppressed_tows(&receiver.publications, mount.id, mount.generation);
         for (i, entry) in mount.weapons[..mount.weapon_count].iter().enumerate() {
             let initial = seat.definitions.get(i).ok_or("mounted arsenal slot mismatch")?;
             let payload = bytes.get(entry.offset..entry.offset + entry.length).ok_or("truncated mounted weapon")?;
             self.rows.push(restore_arsenal_weapon(payload, initial)?);
             self.barrels[i] = entry.barrel;
-            self.advance[i] = seat.advance.get(i).copied().unwrap_or(false);
         }
         Ok(())
     }
@@ -270,13 +278,47 @@ impl Mounted {
         out.extend_from_slice(&self.barrels[..rows.len()]);
         let len = out.len() - at;
         let mounts = out.len();
-        for i in 0..rows.len() {
+        // Fire points are discovered on the rig, including descendant
+        // markers absent from the authored weapon. Advance the local cursor
+        // for every gun. Markerless guns ignore it, and the next checkpoint
+        // always restores the authoritative count.
+        for &tow in &self.suppressed_tows[..rows.len()] {
             let at = out.len();
             out.resize(at + bfe_sim::gen::ClientMount::WORDS, 0.);
-            bfe_sim::gen::ClientMount { advance: self.advance[i], tow: false }.put(&mut out[at..], &mut heap);
+            bfe_sim::gen::ClientMount { advance: true, tow }.put(&mut out[at..], &mut heap);
         }
         (at as u32, len as u32, mounts as u32, rows.len() as u32)
     }
+}
+
+/// Every mounted weapon's authored definition in the order `Mounted::new`
+/// ids them: a vehicle's seats in order (vehicles the wire cannot name take
+/// no id), then the armed buildings. The battle's weapon list continues at
+/// `defs.weapons.len()` with these, which is how a predicted mounted shot's
+/// weapon (its definition id minus one) finds its drawn round.
+pub fn mounted_weapon_defs(defs: &Defs) -> Vec<&Value> {
+    let mut out = Vec::new();
+    for vehicle in &defs.vehicles {
+        if vehicle.registry_id.is_none() {
+            continue;
+        }
+        for seat in &vehicle.seats {
+            for weapon in &seat.weapons {
+                if let Some(def) = weapon.get("def") {
+                    out.push(def);
+                }
+            }
+        }
+    }
+    for prop in &defs.props {
+        if prop.base.map(|name| defs.names.text(name)) != Some("armedbuilding") {
+            continue;
+        }
+        if let Some(def) = prop.record.get("weapon").filter(|w| w.truthy()) {
+            out.push(def);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -294,7 +336,7 @@ mod mounted_display_tests {
             seats: vec![],
             rows: vec![weapon.clone()],
             barrels: [0.; 2],
-            advance: [true; 2],
+            suppressed_tows: [false; 2],
         };
         let mut words = Vec::new();
         let (at, _, _, count) = mounted.write(&mut words, false);
@@ -304,9 +346,69 @@ mod mounted_display_tests {
         // Takeoff restores prediction from the same preserved checkpoint,
         // including heat/reload timers and ammunition shown while landed.
         words.clear();
-        let (at, _, _, count) = mounted.write(&mut words, true);
+        let (at, _, mounts, count) = mounted.write(&mut words, true);
         assert_eq!(count, 1);
         assert_eq!(Weapon::take(&words[at as usize + 1..], &[]), weapon);
+        assert!(bfe_sim::gen::ClientMount::take(&words[mounts as usize..], &[]).advance);
+    }
+
+    #[test]
+    fn attached_tow_suppresses_only_its_launcher_until_release() {
+        use bfe_content::defs::{SeatDef, VehicleClassDef};
+        use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+        use bfe_sim::gen::{ClientAction, ClientCommand, ClientFrame, ClientMode, ClientResult, ClientShot};
+        use super::super::publications::Publications;
+
+        let mut defs = Defs::default();
+        let gun = |base| bfe_content::json::parse(&format!(
+            r#"{{"def":{{"base":"cannon","ShotDelay":0.05,"ordnance":{{"base":"{base}"}}}}}}"#
+        )).unwrap();
+        defs.vehicles.push(VehicleClassDef {
+            name: defs.names.intern("speeder"), base: None, model: None, record: Value::Null, template: None,
+            seats: vec![SeatDef { name: None, record: Value::Null, weapons: vec![gun("bolt"), gun("towcable")], weapon_ids: vec![] }],
+            registry_id: Some(4),
+        });
+        let mut owner = ClientPrediction::default();
+        owner.configure_actor(&[0.]).unwrap();
+        let mut mounted = Mounted::new(&defs, &mut owner, Some(4), &[]).unwrap();
+        mounted.rows.clone_from(&mounted.seats[0].definitions);
+        let mut collision = bfe_sim::collision::CollisionOwner::new();
+        let mut fire = |fields: &Publications, tick: f64| {
+            mounted.suppressed_tows = mounted.seats[0].suppressed_tows(fields, 9, 3);
+            let mut words = vec![0.; ClientFrame::WORDS];
+            let (weapons_at, weapons_words, mounts_at, mounts_count) = mounted.write(&mut words, true);
+            let commands_at = words.len();
+            words.resize(commands_at + ClientCommand::WORDS, 0.);
+            let held = bfe_sim::client::PRIMARY | bfe_sim::client::SECONDARY;
+            ClientCommand {
+                generation: 2., tick, sequence: tick, sent: true, held,
+                actions: (1 << ClientAction::FirePrimary as u8) | (1 << ClientAction::FireSecondary as u8),
+                ..Default::default()
+            }.put(&mut words[commands_at..], &mut Vec::new());
+            ClientFrame {
+                mode: ClientMode::Mounted, epoch: 1., identity: 1., generation: 2., source: -1.,
+                authority_tick: tick - 1., ignored: -1., weapons_at, weapons_words, mounts_at, mounts_count,
+                commands_at: commands_at as u32, commands_count: 1, held, ..Default::default()
+            }.put(&mut words, &mut Vec::new());
+            owner.predict_session(&words, &mut collision.state).unwrap();
+            let result = ClientResult::take(&owner.output, &[]);
+            owner.output[result.shots_at as usize..].as_chunks::<{ ClientShot::WORDS }>().0.iter()
+                .take(result.shots_count as usize).map(|row| ClientShot::take(row, &[]).weapon).collect::<Vec<_>>()
+        };
+
+        let mut fields = Publications::default();
+        let mut summary = [0.; r::STRIDE];
+        summary[r::KIND] = f64::from(k::SUMMARY);
+        summary[r::SCHEMA] = 8.;
+        summary[r::ID] = 300009.;
+        summary[r::GENERATION] = 3.;
+        fields.push(&summary, br#"[9,21,4,[1,2,3],"left",0,0]"#);
+        // The gunner enters after the frame that delivered the attachment.
+        fields.clear();
+        assert_eq!(fire(&fields, 101.), [0]);
+        assert!(fire(&fields, 101.).is_empty());
+        fields.push(&summary, br#"[9,0,0,[0,0,0],"",0,0]"#);
+        assert_eq!(fire(&fields, 113.), [0, 1]);
     }
 
     #[test]
@@ -332,6 +434,61 @@ mod mounted_display_tests {
         let arsenal = Arsenal::new(&defs, &mut ClientPrediction::default()).unwrap();
         assert_eq!(arsenal.classes[1].resolve(0, 1), Some(0));
         assert_eq!(arsenal.classes[1].resolve(1, 2), Some(1));
+    }
+
+    #[test]
+    fn mounted_weapon_defs_follow_the_arsenals_id_order() {
+        use bfe_content::defs::{PropDef, SeatDef, VehicleClassDef};
+        let mut defs = Defs::default();
+        let record = |text: &str| bfe_content::json::parse(text).unwrap();
+        let seat = |weapons: Vec<&str>| SeatDef {
+            name: None,
+            record: Value::Null,
+            weapons: weapons.into_iter().map(record).collect(),
+            weapon_ids: vec![],
+        };
+        // A vehicle the wire cannot name takes no ids; the next one's seats
+        // and only its defined weapons follow, then the armed buildings.
+        defs.vehicles.push(VehicleClassDef {
+            name: defs.names.intern("unnamed"), base: None, model: None, record: Value::Null, template: None,
+            seats: vec![seat(vec![r#"{"def":{"tag":"skipped"}}"#])], registry_id: None,
+        });
+        defs.vehicles.push(VehicleClassDef {
+            name: defs.names.intern("tank"), base: None, model: None, record: Value::Null, template: None,
+            seats: vec![
+                seat(vec![r#"{"def":{"tag":"cannon"}}"#, "{}"]),
+                seat(vec![r#"{"def":{"tag":"gunner"}}"#]),
+            ],
+            registry_id: Some(4),
+        });
+        defs.props.push(PropDef {
+            index: 0, class: None, base: Some(defs.names.intern("armedbuilding")), model: None,
+            record: record(r#"{"weapon":{"tag":"turret"}}"#), bodies: None, weapon_id: None,
+        });
+        defs.props.push(PropDef {
+            index: 1, class: None, base: Some(defs.names.intern("building")), model: None,
+            record: record(r#"{"weapon":{"tag":"not-a-turret"}}"#), bodies: None, weapon_id: None,
+        });
+        // An unarmed instance's explicit null is not a weapon definition.
+        defs.props.push(PropDef {
+            index: 2, class: None, base: Some(defs.names.intern("armedbuilding")), model: None,
+            record: record(r#"{"weapon":null}"#), bodies: None, weapon_id: None,
+        });
+        let tags: Vec<_> = mounted_weapon_defs(&defs).iter().map(|def| def.get("tag").and_then(Value::as_str)).collect();
+        assert_eq!(tags, [Some("cannon"), Some("gunner"), Some("turret")]);
+        // The global and per-pilot owners must assign the same definition
+        // ids. The turret indexes the live buildings, not the prop list.
+        let mounted = Mounted::new(&defs, &mut ClientPrediction::default(), None, &[1, 0]).unwrap();
+        let pilot = Mounted::new(&defs, &mut ClientPrediction::default(), Some(4), &[]).unwrap();
+        assert_eq!(mounted.seats.len(), 3);
+        assert_eq!(pilot.seats.len(), 2);
+        for (i, seat) in mounted.seats.iter().enumerate() {
+            assert_eq!(seat.definitions[0].def.0, (i + 1) as u32);
+            if let Some(other) = pilot.seats.get(i) {
+                assert_eq!(other.definitions[0].def, seat.definitions[0].def);
+            }
+        }
+        assert_eq!(mounted.seats[2].class, 1);
     }
 
     #[test]

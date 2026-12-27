@@ -157,6 +157,7 @@ class Missions(unittest.TestCase):
 
     def test_a_random_setup_loads_alternative_units_from_only_its_own_army(self):
         from test_addon_import import chunk, ucfb
+        from test_swbf2_readers import lvl
 
         def script(name, *values):
             constants = b"".join(b"\x04" + (len(n) + 1).to_bytes(4, "little") + n + b"\0" for n in values)
@@ -180,6 +181,385 @@ class Missions(unittest.TestCase):
             self.assertEqual(zero_mission2.mission_assets(expanded, "gld")["sides"],
                              {"army": ["red", "blue"], "other": ["green"], "stock": ["red"]})
             self.assertEqual(manifest["calls"][0]["args"], ["dc:SIDE/army.lvl", "RED"])
+            manifest["calls"][0]["args"] = ["dc:SIDE/army.lvl;RED"]
+            expanded = zero_mod2._include_random_units(manifest, names, root, {})
+            self.assertEqual(zero_mission2.mission_assets(expanded, "gld")["sides"]["army"], ["red", "blue"])
+            touch(root / "army.lvl", ucfb(lvl("red", chunk(b"entc", chunk(b"TYPE", b"first\0"))),
+                                         lvl("blue", chunk(b"entc", chunk(b"TYPE", b"second\0")))))
+            expanded = zero_mod2._include_random_units(manifest, names, root, {})
+            self.assertEqual(zero_mission2.mission_assets(expanded, "gld")["sides"]["army"], ["red", "blue"])
+
+    def test_alternate_legions_keep_requested_model_only_packages(self):
+        from test_addon_import import chunk, ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root)
+            paths = ("dc:side/sun.lvl", "dc:side/moon.lvl")
+            formation = lvl("flyover", chunk(b"modl", chunk(b"NAME", b"craft\0")))
+            for path in paths:
+                touch(root / path[3:], ucfb(lvl("crew", _make_entc("pilot", "soldier", [])), formation))
+            touch(root / "side/extra.lvl", ucfb(formation))
+            choices = {"x": ("random", "readdatafile", *paths, "dc:side/extra.lvl;flyover",
+                             "dc:side/extra.lvl;absent", "crew", "flyover")}
+            for first in paths:
+                manifest = self.manifest([first, "crew", "flyover"])
+                manifest["loaded_scripts"] = ["x"]
+                expanded = zero_mod2._include_random_files(manifest, choices, addon, {"bay": addon}, {}, set())
+                sides = zero_mission2.mission_assets(expanded, "bay")["sides"]
+                self.assertEqual(sides, {"sun": ["crew", "flyover"], "moon": ["crew", "flyover"],
+                                         "extra": ["flyover"]})
+
+    def test_random_armies_use_only_recorded_scripts_and_their_named_packages(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_scripts2 import script, script_chain, script_index
+        from test_swbf2_readers import lvl
+
+        def choices(*names):
+            values = ("random", "ReadDataFile", *names)
+            return b"\x1bLua\x50\x01\x04\x04" + b"".join(
+                b"\x04" + (len(n) + 1).to_bytes(4, "little") + n.encode() + b"\0" for n in values)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root)
+            for file, package, name in [("First", "a_pack", "A"), ("second", "b_pack", "b"), ("third", "c_pack", "c"),
+                                        ("duplicate", "d_pack", "a"), ("unrelated", "e", "e"), ("absent", "f", "f")]:
+                touch(root / f"Side/{file}.lvl", ucfb(lvl(package, _make_entc(name, "soldier", []))))
+            archive = touch(root / "mission.lvl", ucfb(
+                script("bayr_con", choices("dc:SIDE\\First.lvl;a_pack", "dc:SIDE/second.lvl;B_pack",
+                                          "dc:SIDE/third.lvl", "C_PACK", "dc:SIDE/duplicate.lvl;d_pack",
+                                          "dc:SIDE/absent.lvl;not_in_file", "dc:SIDE/missing.lvl;missing",
+                                          "dc:SIDE/../Side/unrelated.lvl;e", "dc:SIDE/second.lvl;B_pack")),
+                script("helper", choices("dc:SIDE/second.lvl;b_pack", "dc:SIDE/unrelated.lvl;e")),
+                script("unused", choices("dc:SIDE/first.lvl;a_pack", "dc:SIDE/unrelated.lvl;e"))))
+            manifest = self.manifest(["dc:side/first.lvl;a_pack"])
+            manifest.update(script="bayr_con", loaded_scripts=["bayr_con", "helper"])
+            manifest["calls"].append({"name": "ScriptCB_DoFile", "args": ["Helper"]})
+            names = zero_mod2._random_script_names(archive)
+            cache = {}
+            expanded = zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, cache, set())
+            self.assertEqual(zero_mission2.mission_assets(expanded, "bay")["sides"],
+                             {"first": ["a_pack"], "second": ["b_pack"], "third": ["c_pack"],
+                              "duplicate": ["d_pack"]})
+            scoped = zero_mod2._sanitize_addon_manifest(expanded, addon, root / "game",
+                                                       {"first": "bay__first", "duplicate": "bay__duplicate"}, [])
+            scoped = zero_mod2._entity_sides(scoped, addon, {"bay": addon}, root)
+            self.assertEqual(scoped["sideReads"], [{"recorded": "bay__first", "paths": {
+                "dc:side/first.lvl": "bay__first", "dc:side/duplicate.lvl": "bay__duplicate"}}])
+            self.assertEqual(len(manifest["calls"]), 2)
+            chain = script_chain("bay", expanded, script_index(archive.read_bytes()))
+            chain.require_entry()
+            self.assertEqual(chain.manifest["chunks"], ["bayr_con", "helper"])
+            self.assertNotIn((root / "Side/unrelated.lvl").resolve(), cache)
+            many = {"bayr_con": ("random", "readdatafile", "dc:side/first.lvl;a_pack",
+                                 *(f"dc:side/alt{n}.lvl;unit" for n in range(33)))}
+            with self.assertRaisesRegex(ValueError, "more than 32 alternate army files"):
+                zero_mod2._include_random_files(manifest, many, addon, {"bay": addon}, cache, set())
+
+    def test_a_loaded_helper_can_name_two_legions_with_different_models_for_one_soldier(self):
+        import zero_swbf2
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_scripts2 import script
+        from test_swbf2_readers import lvl
+
+        def constants(*names):
+            return b"\x1bLua\x50\x01\x04\x04" + b"".join(
+                b"\x04" + (len(n) + 1).to_bytes(4, "little") + n.encode() + b"\0" for n in names)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            joined = root / "joined"
+            joined.mkdir()
+            for variant in ("blue", "gold"):
+                soldier = _make_entc("trooper", "soldier", [("GeometryName", variant + "_armor")])
+                touch(addon.root / f"Sides/Legions/{variant}.lvl", ucfb(lvl("trooper", soldier)))
+            blue = "dc:SIDES\\Legions\\Blue.lvl"
+            gold = "DC:SIDES\\Legions\\Gold.lvl"
+            fixed = "dc:SIDES\\Defenders.lvl"
+            touch(addon.root / "Sides/Defenders.lvl", ucfb(lvl("sentry", _make_entc("sentry", "soldier", []))))
+            archive = touch(addon.root / "mission.lvl", ucfb(
+                script("bayr_con", constants("random", "trooper")),
+                script("Names", constants(blue, gold, fixed, "dc:probes/alternate.txt")),
+                script("Reader", constants("ReadDataFile", "ScriptCB_IsFileExist")),
+                script("Unused", constants(blue, "dc:probes/unused.txt"))))
+            names = zero_mod2._random_script_names(archive)
+            for first in (blue, gold):
+                manifest = self.manifest([first, "Trooper"], [fixed, "sentry"])
+                manifest["loaded_scripts"] = ["bayr_con", "nAMES", "reader"]
+                queried = set()
+                expanded = zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, queried)
+                self.assertIn("dc:probes/alternate.txt", queried)
+                self.assertNotIn("dc:probes/unused.txt", queried)
+                groups = zero_mod2._world_groups("bay", [({"addOn": "bay"}, expanded, addon.root, archive)])
+                self.assertIsNone(next(groups)[0], "the SIDES folder does not supply a world")
+                sanitized = zero_mod2._sanitize_addon_manifest(expanded, addon, root / "game", {}, [])
+                scoped = zero_mod2._entity_sides(sanitized, addon, {"bay": addon}, joined)
+                sides = zero_mission2.mission_assets(scoped, "bay")["sides"]
+                self.assertEqual(list(sides.values()), [["trooper"], ["sentry"], ["trooper"]])
+                selection, = scoped["sideReads"]
+                self.assertEqual(selection["recorded"], next(iter(sides)))
+                self.assertNotIn("dc:sides/defenders.lvl", selection["paths"])
+                for variant in ("blue", "gold"):
+                    side = selection["paths"][f"dc:sides/legions/{variant}.lvl"]
+                    data = (joined / f"{side}.lvl").read_bytes()
+                    sections = zero_swbf2.package_sections(data, sides[side])
+                    unit = zero_swbf2.resolve_class("entc", "trooper", zero_swbf2.class_catalog([(data, sections)]))
+                    self.assertIn(("GeometryName", variant + "_armor"), unit["ownProps"])
+            manifest["loaded_scripts"] = ["Names", "reader"]
+            self.assertEqual(zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, set()), manifest)
+
+    def test_shared_equipment_does_not_make_a_legion_replace_the_enemy(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = root / "game"
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            joined = root / "joined"
+            joined.mkdir()
+            stock, guard, enemy = "side/rep.lvl", "dc:side/legion/ash.lvl", "side/cis.lvl"
+            trooper, droid = "rep_inf_trooper", "cis_inf_droid"
+            files = {"x": ("random", "readdatafile", stock, guard, enemy, trooper, droid)}
+            for army, unit in [(game / stock, trooper), (addon.root / guard[3:], trooper), (game / enemy, droid)]:
+                touch(army, ucfb(lvl(unit, _make_entc(unit, "soldier", []),
+                                     _make_entc("com_weap_inf_remotedroid_ord", "droid", []),
+                                     _make_entc("com_weap_inf_landmine", "mine", []))))
+            for first in (stock, guard):
+                for whole, declared in ((False, False), (False, True), (True, False), (True, True)):
+                    manifest = self.manifest([first] if whole else [first, trooper], [enemy] if whole else [enemy, droid])
+                    manifest["loaded_scripts"] = ["x"]
+                    if declared:
+                        manifest["calls"].extend({"name": "AddUnitClass", "args": [team, name, 1, 5]}
+                                                  for team, name in enumerate((trooper, droid), 1))
+                    expanded = zero_mod2._include_random_files(
+                        manifest, files, addon, {"bay": addon}, {}, set(), active_lvl_pc=game)
+                    ready = zero_mod2._sanitize_addon_manifest(expanded, addon, game, {}, [])
+                    ready = zero_mod2._entity_sides(ready, addon, {"bay": addon}, joined)
+                    choice, = ready["sideReads"]
+                    self.assertEqual(set(choice["paths"]), {stock, guard})
+                    self.assertEqual(choice["recorded"], choice["paths"][first])
+                    self.assertEqual(choice["paths"][stock], "rep")
+                    sides = zero_mission2.mission_assets(ready, "bay")["sides"]
+                    self.assertEqual(sides["cis"], [] if whole else [droid])
+                    self.assertEqual(sides[choice["paths"][guard]], [] if whole else [trooper])
+
+            # Common equipment alone cannot identify a team. A file with
+            # soldiers from both teams is ambiguous too.
+            for units in ([], [trooper, droid]):
+                entries = [_make_entc(unit, "soldier", []) for unit in units]
+                entries.append(_make_entc("com_weap_inf_remotedroid_ord", "droid", []))
+                touch(addon.root / guard[3:], ucfb(lvl("shared", *entries)))
+                manifest = self.manifest([stock], [enemy])
+                manifest["loaded_scripts"] = ["x"]
+                expanded = zero_mod2._include_random_files(
+                    manifest, files, addon, {"bay": addon}, {}, set(), active_lvl_pc=game)
+                self.assertEqual(expanded, manifest)
+
+    def test_a_stock_fallback_and_an_addon_legion_can_trade_places(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = root / "game"
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            rifleman = "rep_inf_rifleman"
+            for parent, key in [(game, "rep"), (addon.root, "guard")]:
+                unit = _make_entc(rifleman, "soldier", [("GeometryName", key)])
+                touch(parent / f"Side/{key}.lvl", ucfb(lvl(rifleman, unit)))
+            for plain in ("side/rep.lvl", "dc:side/rep.lvl"):
+                paths = {plain: "rep", "dc:side/guard.lvl": "bay__guard"}
+                names = {"x": ("random", "readdatafile", *paths, rifleman)}
+                for first in paths:
+                    manifest = self.manifest([first, rifleman])
+                    manifest["loaded_scripts"] = ["x"]
+                    expanded = zero_mod2._include_random_files(
+                        manifest, names, addon, {"bay": addon}, {}, set(), active_lvl_pc=game)
+                    sanitized = zero_mod2._sanitize_addon_manifest(expanded, addon, game, {"guard": "bay__guard"}, [])
+                    choices = zero_mod2._entity_sides(sanitized, addon, {"bay": addon}, root)
+                    self.assertEqual(choices["sideReads"], [{"recorded": paths[first], "paths": paths}])
+                    self.assertEqual(zero_mission2.mission_assets(choices, "bay")["sides"],
+                                     {side: [rifleman] for side in paths.values()})
+                    self.assertEqual(zero_mod2.game_sides(choices), {"rep"})
+
+    def test_plain_game_army_and_new_roster_are_both_kept_for_either_seed(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            paths = {"side/rep.lvl": "rep_inf_a", "dc:side/legion.lvl": "legion_inf_a"}
+            for path, soldier in paths.items():
+                parent = addon.root if path.startswith("dc:") else root / "game"
+                touch(parent / path.removeprefix("dc:"), ucfb(lvl(soldier, _make_entc(soldier, "soldier", []))))
+            # A plain path must prefer the active game's file even if a mod has a same-named side.
+            touch(addon.root / "side/rep.lvl", ucfb(lvl("other", _make_entc("other", "soldier", []))))
+            names = {"x": ("random", "readdatafile", *paths, *paths.values())}
+            for first, unit in paths.items():
+                manifest = self.manifest([first, unit])
+                manifest["loaded_scripts"] = ["x"]
+                expanded = zero_mod2._include_random_files(
+                    manifest, names, addon, {"bay": addon}, {}, set(), active_lvl_pc=root / "game")
+                scoped = zero_mod2._sanitize_addon_manifest(expanded, addon, root / "game", {"rep": "bay__rep"}, [])
+                self.assertEqual(zero_mission2.mission_assets(scoped, "bay")["sides"],
+                                 {"rep": ["rep_inf_a"], "legion": ["legion_inf_a"]})
+
+    def test_whole_file_legions_can_share_no_classes_with_the_recorded_armies(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root)
+            paths = [f"dc:side/{name}.lvl" for name in ("blue", "gold", "enemy")]
+            for team in ("blue", "gold", "enemy"):
+                def package(role):
+                    name = f"{team}_{role}"
+                    return lvl(name, _make_entc(name, "soldier", []))
+                touch(root / f"side/{team}.lvl", ucfb(package("trooper"), package("pilot")))
+            for fixed in ([], ["enemy_trooper"]):
+                for first in paths[:2]:
+                    for extras in ((), ("blue_trooper", "gold_trooper")):
+                        manifest = self.manifest([first], [paths[2], *fixed])
+                        manifest["loaded_scripts"] = ["pick", "roster"]
+                        names = {"pick": ("random", "readdatafile", *paths, *extras),
+                                 "roster": ("addunitclass", "blue_trooper", "gold_trooper")}
+                        expanded = zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, set())
+                        self.assertEqual(zero_mission2.mission_assets(expanded, "bay")["sides"],
+                                         {"blue": [], "gold": [], "enemy": fixed})
+                        self.assertNotIn("sideReads", zero_mod2._entity_sides(expanded, addon, {"bay": addon}, root))
+
+    def test_missing_optional_recording_keeps_the_surviving_legions(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root)
+            paths = {"dc:side/blue.lvl": "blue", "dc:side/gold.lvl": "gold"}
+            for team in paths.values():
+                touch(root / f"side/{team}.lvl", ucfb(lvl("trooper", _make_entc("trooper", "soldier", []))))
+            missing = "dc:side/missing.lvl"
+            manifest = self.manifest([missing, "trooper"])
+            manifest["loaded_scripts"] = ["pick"]
+            for count in (1, 2):
+                available = dict(list(paths.items())[:count])
+                names = {"pick": ("random", "readdatafile", missing, *available, "trooper")}
+                expanded = zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, set())
+                problems = []
+                scoped = zero_mod2._sanitize_addon_manifest(expanded, addon, root / "game", {}, problems)
+                result = zero_mod2._entity_sides(scoped, addon, {"bay": addon}, root)
+                self.assertIn("skipped missing optional archive", problems[0])
+                self.assertEqual(zero_mission2.mission_assets(result, "bay")["sides"],
+                                 {team: ["trooper"] for team in available.values()})
+                self.assertEqual(result.get("sideReads", []),
+                                 [] if count == 1 else [{"recorded": "blue", "paths": paths}])
+
+    def test_whole_legions_keep_units_beyond_script_constants_alongside_a_fixed_army(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            sides = addon.root / "side"
+            paths = {"dc:side/blue.lvl": "blue", "dc:side/gold.lvl": "gold"}
+            enemy = "dc:side/defender.lvl"
+            for variant in paths.values():
+                hero = _make_entc("hero", "soldier", [])
+                trooper = _make_entc("trooper", "soldier", [("GeometryName", variant)])
+                turret = _make_entc("tower", "turret", [])
+                touch(sides / f"{variant}.lvl", ucfb(lvl("hero", hero), lvl("trooper", trooper), lvl("tower", turret)))
+            touch(sides / "defender.lvl", ucfb(lvl("sentry", _make_entc("sentry", "soldier", []))))
+            for fixed in ([], [[enemy]], [[enemy, "sentry"]]):
+                for extra in ((), ("hero",)):
+                    for first in paths:
+                        manifest = self.manifest([first], *fixed)
+                        manifest["loaded_scripts"] = ["x", "setup"]
+                        manifest["calls"].append({"name": "AddUnitClass", "args": [1, "trooper", 1, 2]})
+                        filenames = [*paths, enemy] if fixed else list(paths)
+                        names = {"x": ("random", "readdatafile", *filenames, *extra),
+                                 "setup": ("addunitclass", "trooper")}
+                        expanded = zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, set())
+                        scoped = zero_mod2._entity_sides(expanded, addon, {"bay": addon}, root)
+                        units = zero_mod2._include_random_units(scoped, names, sides, {})
+                        ready = zero_mod2._include_declared_units(units, sides)
+                        self.assertEqual(ready["sideReads"], [{"recorded": paths[first], "paths": paths}])
+                        loaded = zero_mission2.mission_assets(ready, "bay")["sides"]
+                        self.assertEqual(loaded["blue"], [])
+                        self.assertEqual(loaded["gold"], [])
+                        if fixed:
+                            self.assertEqual(loaded["defender"], fixed[0][1:])
+
+    def test_each_army_variant_keeps_its_declared_and_random_class_requests(self):
+        import zero_swbf2
+        from extract_swbf2 import selected_side_classes
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        paths = ["dc:sides/legions/blue.lvl", "dc:sides/legions/gold.lvl"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            joined = root / "joined"
+            joined.mkdir()
+            for path in paths:
+                def soldier(name):
+                    return _make_entc(name, "soldier", [("GeometryName", Path(path).stem + "_" + name.lower())])
+
+                touch(addon.root / path[3:], ucfb(
+                    soldier("Chief"), lvl("trooper", soldier("trooper"), soldier("Medic")),
+                    lvl("scout", soldier("scout")), lvl("other", soldier("unread"))))
+
+            for first in paths:
+                for extra in [(), ("medic",)]:
+                    # The class selector and filenames come from different
+                    # scripts. A declaration can also name a class in the root.
+                    scripts = {"x": ("random", "readdatafile", *paths), "roles": ("trooper", "scout", *extra)}
+                    manifest = self.manifest([first, "Trooper"])
+                    manifest["loaded_scripts"] = ["x", "roles"]
+                    manifest["calls"].extend([
+                        {"name": "AddUnitClass", "args": [1, "MEDIC"]},
+                        {"name": "SetHeroClass", "args": [1, "chief"]},
+                        {"name": "AddUnitClass", "args": [1, "unread"]},
+                    ])
+                    cache = {}
+                    expanded = zero_mod2._include_random_files(manifest, scripts, addon, {"bay": addon}, cache, set())
+                    scoped = zero_mod2._sanitize_addon_manifest(expanded, addon, root / "game", {}, [])
+                    scoped = zero_mod2._entity_sides(scoped, addon, {"bay": addon}, joined)
+                    random_units = zero_mod2._include_random_units(scoped, scripts, joined, cache)
+                    complete = zero_mod2._include_declared_units(random_units, joined)
+                    sides = zero_mission2.mission_assets(complete, "bay")["sides"]
+                    group, = complete["sideReads"]
+                    self.assertEqual(group["paths"][first], group["recorded"])
+                    self.assertEqual(len(sides), 2)
+                    for path, side in group["paths"].items():
+                        requested = sides[side]
+                        self.assertEqual(requested, ["trooper", "scout", "medic", "chief"])
+                        data = (joined / f"{side}.lvl").read_bytes()
+                        sections = zero_swbf2.package_sections(data, requested)
+                        self.assertEqual(sections, zero_swbf2.package_sections(data, ["trooper", "scout"]))
+                        catalog = zero_swbf2.class_catalog([(data, sections)])
+                        names, _ = selected_side_classes(data, sections, requested, catalog)
+                        self.assertEqual(names, requested)
+                        for name in names:
+                            unit = zero_swbf2.resolve_class("entc", name, catalog)
+                            self.assertIn(("GeometryName", Path(path).stem + "_" + name), unit["ownProps"])
 
     def test_duplicate_packages_come_from_the_side_the_mission_named(self):
         import zero_swbf2
@@ -212,6 +592,46 @@ class Missions(unittest.TestCase):
                     catalog = zero_swbf2.class_catalog([(data, sections)])
                     unit = zero_swbf2.resolve_class("entc", "trooper", catalog)
                     self.assertIn(("GeometryName", model), unit["ownProps"])
+
+    def test_roster_classes_in_a_named_package_or_root_keep_their_own_side(self):
+        import zero_swbf2
+        from extract_swbf2 import selected_side_classes
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        def soldier(name):
+            return _make_entc(name, "soldier", [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            joined = Path(tmp)
+            army = ucfb(soldier("Medic"), soldier("unlisted"), soldier("reserved"),
+                        lvl("pilot", soldier("pilot"), soldier("crew"), soldier("chief")),
+                        lvl("absent", soldier("specialist")), lvl("reserved", soldier("other")))
+            touch(joined / "isle__air.lvl", army)
+            aux = ucfb(lvl("guard", soldier("Captain")))
+            touch(joined / "isle__aux.lvl", aux)
+            manifest = self.manifest(["dc:SIDE/isle__air.lvl;pilot"], ["dc:SIDE/isle__aux.lvl", "guard"],
+                                     ["SIDE/game.lvl", "other"])
+            manifest["calls"].extend({"name": "AddUnitClass", "args": [1, name]} for name in
+                                     ("CREW", "medic", "specialist", "reserved", "missing", "crew"))
+            manifest["calls"].append({"name": "SetHeroClass", "args": [1, "Chief"]})
+            expanded = zero_mod2._include_declared_units(manifest, joined)
+            sides = zero_mission2.mission_assets(expanded, "isle")["sides"]
+            self.assertEqual(sides, {"isle__air": ["pilot", "crew", "medic", "chief"],
+                                     "isle__aux": ["guard"], "game": ["other"]})
+            sections = zero_swbf2.package_sections(army, sides["isle__air"])
+            self.assertEqual(sections, zero_swbf2.package_sections(army, ["pilot"]))
+            catalog = zero_swbf2.class_catalog([(army, sections)])
+            names, _ = selected_side_classes(army, sections, sides["isle__air"], catalog)
+            self.assertEqual(names, ["pilot", "crew", "medic", "chief"])
+            self.assertEqual(manifest["calls"][0]["args"], ["dc:SIDE/isle__air.lvl;pilot"])
+            sections = zero_swbf2.package_sections(aux, sides["isle__aux"])
+            catalog = zero_swbf2.class_catalog([(aux, sections)])
+            with mock.patch.object(zero_addon, "is_mod_run", return_value=True):
+                names, packages = selected_side_classes(aux, sections, sides["isle__aux"], catalog)
+            self.assertEqual(names, ["guard", "captain"])
+            self.assertEqual(packages["captain"], "guard")
 
     def test_patch_addon_on_a_stock_shell_keeps_literal_and_localized_overrides(self):
         entry = {"mapluafile": "BAY%s_%s", "era_y": 1, "mode_siege_y": 1,
@@ -406,15 +826,46 @@ class Worlds(unittest.TestCase):
         joined.mkdir()
         one = touch(self.own / "Entity/Guard/Reed.lvl", b"first")
         two = touch(self.own / "Entity/Locals/Reed.lvl", b"second")
+        third = touch(self.own / "SIDE/Guard/Reed.lvl", b"third")
+        fourth = touch(self.own / "SIDE/Fleet A/Guard/Reed.lvl", b"fourth")
         own = self.manifest("hallg_con", ["dc:entity/guard/reed.lvl", "sentry"],
-                            ["dc:entity/locals/reed.lvl", "scout"])
-        shared = self.manifest("groveg_con", ["../../addon/QQ9/data/_LVL_PC/Entity/Guard/Reed.lvl", "sentry"])
+                            ["dc:entity/locals/reed.lvl", "scout"], ["dc:SIDE\\Guard\\Reed.lvl;crew", "medic"],
+                            ["dc:/side//fleet a/guard/reed.lvl", "pilot"])
+        shared = self.manifest("groveg_con", ["../../addon/QQ9/data/_LVL_PC/Entity/Guard/Reed.lvl", "sentry"],
+                               ["../../addon/QQ9/data/_LVL_PC/SIDE/Fleet A/Guard/Reed.lvl", "pilot"])
+        own = zero_mod2._sanitize_addon_manifest(own, addon, self.game, {}, [])
         own = zero_mod2._entity_sides(own, addon, {"qq9": addon}, joined)
         shared = zero_mod2._entity_sides(shared, None, {"qq9": addon}, joined)
         sides = zero_mission2.mission_assets(own, "hall")["sides"]
-        self.assertEqual(list(sides.values()), [["sentry"], ["scout"]])
-        self.assertEqual([(joined / f"{name}.lvl").read_bytes() for name in sides], [one.read_bytes(), two.read_bytes()])
-        self.assertEqual(zero_mod2.dc_sides(shared), {next(iter(sides))})
+        self.assertEqual(list(sides.values()), [["sentry"], ["scout"], ["crew", "medic"], ["pilot"]])
+        self.assertEqual([(joined / f"{name}.lvl").read_bytes() for name in sides],
+                         [p.read_bytes() for p in (one, two, third, fourth)])
+        self.assertEqual(zero_mod2.dc_sides(shared), {list(sides)[0], list(sides)[3]})
+
+    def test_nested_side_ids_stay_within_the_owner_and_the_fingerprint_limit(self):
+        addon = zero_addon.mod_add_ons()[0]
+        joined = Path(self.tmp.name) / "joined"
+        joined.mkdir()
+        base = "reed-" * 12
+        names = [f"SIDE/Guard/{base}{part}.lvl" for part in ("a", "b")]
+        for name in names:
+            touch(self.own / name)
+        manifest = self.manifest("hallg_con", *([f"dc:{name}"] for name in names))
+        result = zero_mod2._entity_sides(manifest, addon, {"qq9": addon}, joined)
+        sides = zero_mod2.dc_sides(result)
+        self.assertEqual(len(sides), 2)
+        self.assertTrue(all(len(side) <= 64 and (joined / f"{side}.lvl").is_file() for side in sides))
+        outside = touch(self.own / "Other/Reed.lvl")
+        invalid = self.manifest("hallg_con", ["dc:SIDE/../Other/Reed.lvl"],
+                                ["../../addon/missing/data/_lvl_pc/" + names[0]])
+        self.assertEqual(zero_mod2._entity_sides(invalid, addon, {"qq9": addon}, joined), invalid)
+        self.assertEqual(len(list(joined.iterdir())), 2)
+        if os.name == "posix":
+            escape = self.own / "SIDE/Guard/Escape.lvl"
+            escape.symlink_to(touch(self.game / outside.name))
+            with self.assertRaisesRegex(ValueError, "outside its add-on folder"):
+                zero_mod2._entity_sides(self.manifest("hallg_con", ["dc:SIDE/Guard/Escape.lvl"]),
+                                        addon, {"qq9": addon}, joined)
 
     def test_a_missing_mode_package_is_reported_for_its_mission_alone(self):
         body = struct.pack("<4sIII", b"lvl_", 8, fnv1a("hall_flag"), 0)
@@ -543,14 +994,37 @@ class Worlds(unittest.TestCase):
         touch(self.own / "mission.lvl", ucfb(script("spa2c_ass", body("weft"))))
         touch(self.game / "spa/spa2.lvl")
         touch(self.own / "qq9/cor.lvl")
+        touch(self.own / "SIDE/Guard.lvl")
+        touch(self.own / "SIDE/Reserve.lvl")
+        touch(self.own / "SIDE/Unrelated.lvl")
+        sibling = self.addon.parent / "QQ8"
+        touch(sibling / "addme.script")
+        touch(sibling / "data/_LVL_PC/SIDE/Scout.lvl")
+        os.environ[zero_addon.MOD_ADDONS] += os.pathsep + str(sibling)
+        shared = "../../addon/qq8/data/_lvl_pc/side/scout.lvl"
         shell = {"map": "spa2", "era": "cw", "mode": "c", "script": "spa2c_c", "online": False}
         addon = {**shell, "addOn": "qq9", "mode": "ass", "script": "spa2c_ass", "online": True}
+        broken = {**addon, "mode": "con", "script": "spa2c_con"}
+        alternatives = {"spa2c_ass": ("random", "scriptcb_isfileexist", "dc:side/reserve.lvl", "dc:side/missing.lvl"),
+                        "unused": ("random", "scriptcb_isfileexist", "dc:side/unrelated.lvl")}
+        touch(self.own / "SIDE/Bad/Guard.lvl")
         out = root / "out"
 
         def record(archive, name, **kwargs):
             own = archive == self.own / "mission.lvl"
-            self.assertEqual(own, name == addon["script"])
-            return self.manifest(name, ["dc:qq9/cor.lvl" if own else "spa/spa2.lvl"])
+            self.assertEqual(own, name in (addon["script"], broken["script"]))
+            if name == broken["script"]:
+                return self.manifest(name, ["dc:qq9/cor.lvl"], ["dc:SIDE/Bad/Guard.lvl", "guard"])
+            available = json.loads(kwargs["present_files"].read_bytes())
+            self.assertIn("spa/spa2.lvl", available)
+            self.assertEqual("dc:side/guard.lvl" in available, own)
+            self.assertEqual(shared in available, own)
+            self.assertNotIn("dc:side/scout.lvl", available)
+            manifest = self.manifest(name, ["dc:qq9/cor.lvl" if own else "spa/spa2.lvl"])
+            manifest["loaded_scripts"] = [name]
+            manifest["calls"].extend({"name": "ScriptCB_IsFileExist", "args": [path]}
+                                     for path in [shared, "DC:SIDE\\Guard.lvl", "dc:side/scout.lvl"])
+            return manifest
 
         with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(root / "base")}), \
                 mock.patch.object(zero_mod2, "GAME", self.game), mock.patch.object(zero_mod2, "PUBLIC", out), \
@@ -558,12 +1032,15 @@ class Worlds(unittest.TestCase):
                 mock.patch("zero_mod2.load_replaces", return_value={"shell.lvl": patch}), \
                 mock.patch("zero_mod2.read_mission_list_tables", return_value={}), \
                 mock.patch("zero_mod2.listed_missions", side_effect=[[], [shell]]), \
-                mock.patch("zero_mod2.addon_missions", return_value=([addon], [])), \
+                mock.patch("zero_mod2.addon_missions", return_value=([addon, broken], [])), \
+                mock.patch("zero_mod2._random_script_names", return_value=alternatives), \
+                mock.patch("zero_mod2._army_file", side_effect=ValueError("army outside add-on")), \
                 mock.patch("zero_mod2.read_mission_manifest", side_effect=record), \
                 mock.patch("prepare.run_tool", side_effect=export_script_products):
             status = zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
         receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
         self.assertEqual(status, 0, receipt["failures"])
+        self.assertTrue(any("spa2c_con" in p and "army outside add-on" in p for p in receipt["problems"]))
         self.assertEqual({m["id"]: m["script"] for m in receipt["missions"] if m["plays"]},
                          {"swbf2/spa2:cw:c": "spa2c_c", "swbf2/spa2c:cw:ass": "spa2c_ass"})
         self.assertEqual([m["id"] for m in json.loads((out / "missions.json").read_bytes())["missions"]],
@@ -571,6 +1048,8 @@ class Worlds(unittest.TestCase):
         for key, mode, expected in [("spa2", "c", "loom"), ("spa2c", "ass", "weft")]:
             chain = json.loads((out / f"maps/{key}/scripts/cw-{mode}.json").read_bytes())
             self.assertEqual(chain["chunks"], [f"spa2c_{mode}"])
+            self.assertEqual(chain.get("presentFiles"),
+                             [shared, "dc:side/guard.lvl", "dc:side/reserve.lvl"] if mode == "ass" else None)
             self.assertEqual((out / chain["scripts"][0]["file"]).read_bytes(), body(expected))
 
     def test_same_world_different_script_archives_or_sky_selections_do_not_merge(self):
@@ -905,6 +1384,9 @@ class Folder(unittest.TestCase):
             # A package of models the library asked for is no class of the army, but nothing is missing.
             self.assertEqual(sides({"qrk": ["QRK_Dome", "qrk_guard"], "zul": ["zul_pack", "zul_elder"]}), {})
             self.assertEqual(sides({}, {"qrk": ["qrk_dome"]}), {})
+            mission = Worlds.manifest("bayt_con", ["SIDE/qrk.lvl;QRK_New", "qrk_guard"],
+                                      ["SIDE/zul.lvl;zul_pack"], ["dc:SIDE/other.lvl;custom"])
+            self.assertEqual(zero_mod2.extended_game_sides(base, [mission]), {"qrk"})
             whole = ["qrk_dome", "qrk_guard", "qrk_scout"]
             for asked in ({"addon": {"qrk": ["qrk_new", "qrk_dome"]}}, {"addon": {}, "game": {"qrk": ["qrk_new"]}}):
                 self.assertEqual(sides(**asked), {"qrk": [*whole, "qrk_new"]})

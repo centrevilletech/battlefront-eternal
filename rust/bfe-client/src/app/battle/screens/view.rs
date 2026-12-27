@@ -110,28 +110,8 @@ fn subject(row: &mission::Body) -> Subject {
     }
 }
 
-/// The distance to which the game draws a name whole (metres; the program's 20).
-const NAME_NEAR: f64 = 20.;
 /// The radius a launcher's locked target is bounded by where only its aim point is known (metres).
 const LOCK_RADIUS: f64 = 2.5;
-
-/// Where a point of the battle is on the window (0 to 1 across and down) and how far it is from
-/// the camera; none behind the camera or off the picture, where the game draws no name.
-fn name_point(camera: &crate::scene::View, [x, y, z]: [f32; 3]) -> Option<([f32; 2], f64)> {
-    use three::{Matrix4, Vector3};
-    let mut m = Matrix4::default();
-    m.elements.copy_from_slice(&camera.values[16..32]);
-    let mut p = Vector3::new(f64::from(x), f64::from(y), f64::from(z));
-    p.apply_matrix4(&m);
-    if p.z >= 0. {
-        return None;
-    }
-    let distance = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
-    m.elements.copy_from_slice(&camera.values[..16]);
-    p.apply_matrix4(&m);
-    let inside = |v: f64| (-1.0..=1.0).contains(&v);
-    (inside(p.x) && inside(p.y) && inside(p.z)).then(|| ([((1. + p.x) * 0.5) as f32, ((1. - p.y) * 0.5) as f32], distance))
-}
 
 /// The mission's phase. A decided battle goes on under the end display until `stats_due`, and only
 /// then shows its statistics.
@@ -314,6 +294,7 @@ pub(super) fn observed<R>(
     cockpit: Option<&super::flight::Cockpit<'_>>,
     camera: Option<&crate::scene::View>,
     flag_anchors: &[[f32; 3]],
+    tags: &[NameTag<'_>],
     seated: super::ground::Seated,
     stats_due: bool,
     chat: &[ChatMessage],
@@ -478,7 +459,7 @@ pub(super) fn observed<R>(
             });
             let projected = match eyes.as_mut() {
                 Some((frame, _)) => frame.flag(anchor),
-                None => camera.and_then(|cam| name_point(cam, anchor)),
+                None => camera.and_then(|cam| super::super::name_tags::name_point(cam, anchor)),
             };
             Flag {
                 team: g.team,
@@ -723,41 +704,6 @@ pub(super) fn observed<R>(
         hit: observed.hit_marker,
         scope: hud.active_scope(),
     };
-    // Show Player Names, the 2005 game's rule (online only, while the host has it on): every other
-    // player's soldier on the viewer's team, and the one on the other team the viewer's reticle is
-    // on, by name over the soldier, faded by its distance from the camera; none in Instant Action.
-    let aimed = target.as_ref().map(|t| (t.subject.id, t.subject.generation));
-    let tags: SmallVec<[NameTag<'_>; 16]> = match camera.filter(|_| receiver.welcomed && receiver.show_names && phase == Phase::Playing) {
-        None => SmallVec::new(),
-        Some(camera) => observed
-            .name_points
-            .iter()
-            .filter(|b| b.character as u32 != player)
-            .filter(|b| {
-                b.team == team
-                    || (!receiver.swbf2_stealthed((b.life.slot, b.life.generation))
-                        && aimed == Some((b.life.slot, b.life.generation)))
-            })
-            .filter_map(|b| {
-                let who = observed.roster.get(b.character).copied().flatten().filter(|p| p.human)?;
-                let label = name(who);
-                let (at, alpha) = match eyes.as_mut() {
-                    Some((frame, _)) => {
-                        let alpha = name_alpha(frame.distance(b.head), NAME_NEAR);
-                        if label.is_empty() || alpha <= 0. {
-                            return None;
-                        }
-                        (frame.name(b.head)?, alpha)
-                    }
-                    None => {
-                        let (at, distance) = name_point(camera, b.head)?;
-                        (at, name_alpha(distance, NAME_NEAR))
-                    }
-                };
-                (!label.is_empty() && alpha > 0.).then_some(NameTag { name: label, at, friendly: b.team == team, alpha })
-            })
-            .collect(),
-    };
     let mut seat_rows: SmallVec<[SeatRow<'_>; MAX_SEATS]> = SmallVec::new();
     let mut loadouts: [Option<Loadout>; 2] = [None; 2];
     if let Some(g) = &ground {
@@ -874,7 +820,7 @@ pub(super) fn observed<R>(
         flags: &flags,
         markers: &markers,
         hero_offer,
-        names: &tags,
+        names: if phase == Phase::Playing { tags } else { &[] },
         enter_prompt,
         capture,
         tooltip: None,

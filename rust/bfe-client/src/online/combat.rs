@@ -72,7 +72,7 @@ struct Bolt {
 // fires in the client's replay until the world's copy would have ended. It
 // flies the world's path (same origin, aim, spread and first surface) on the
 // frame clock; the world's round carries the hit and its impact.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Cosmetic {
     key: u32,
     style: usize,
@@ -93,10 +93,22 @@ struct Cosmetic {
     flown: f64,
     fade: f64,
 }
+/// A launch can confirm just one of the owner's predicted rounds. The
+/// attribution channel on the wire may differ from the mounted weapon slot.
+fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64) -> Option<u32> {
+    let cosmetic = cosmetics.iter_mut()
+        .filter(|c| !c.claimed && c.channel == channel && c.definition == definition)
+        .filter(|c| (c.tick - fired).abs() <= 30.)
+        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()))?;
+    cosmetic.claimed = true;
+    Some(cosmetic.key)
+}
+
 // What a weapon's bolt needs to be drawn ahead of the world: its round's
 // wire class and style, speed, life and FadeOutTime, and its ShotElevate.
 #[derive(Clone, Copy)]
 struct Barrel {
+    mounted: bool,
     definition: usize,
     style: usize,
     speed: f64,
@@ -104,10 +116,11 @@ struct Barrel {
     fade: f64,
     elevate: f64,
 }
-// What a weapon's rocket or shell needs to be drawn ahead of the world: its
-// round's wire class and style, its speed at launch, acceleration and top
-// speed (a 2005 missile leaves at MinSpeed and speeds up to Velocity), its
-// fall (a shell's Gravity) and LifeSpan.
+// What a weapon's rocket, shell or grenade needs to be drawn ahead of the
+// world: its round's wire class and style, its speed at launch, acceleration
+// and top speed (a 2005 missile leaves at MinSpeed and speeds up to Velocity),
+// its fall (a shell's or grenade's Gravity), LifeSpan, ShotElevate and whether
+// it is a tumbling/bouncing grenade.
 #[derive(Clone, Copy)]
 struct Launcher {
     definition: usize,
@@ -117,6 +130,8 @@ struct Launcher {
     top: f64,
     fall: f64,
     span: f64,
+    elevate: f64,
+    grenade: bool,
 }
 impl Launcher {
     /// How far along its line, and how far fallen, it is `age` seconds out.
@@ -135,11 +150,37 @@ impl Launcher {
         (along, 0.5 * self.fall * age * age, speed)
     }
 }
-// The player's own rocket or shell, drawn from the tick his weapon fires in
-// the client's replay as a network projectile of its own (`key`, a slot) for its
-// whole flight. Once the world's copy (`world`) is heard, each of its samples
-// sets where the drawn one should be (`goal`, an offset from its own path), and
-// the drawn one eases there (`offset`); the world's copy itself is not drawn.
+
+// Sweep a predicted grenade against the same geometry as the player's aim.
+// Stop at the world's bounce clearance. Only the server supplies the rebound.
+struct GrenadeWorld {
+    collision: super::replay::Collision,
+    world: u32,
+}
+impl GrenadeWorld {
+    fn clip(&self, from: [f64; 3], position: &mut [f64; 3], velocity: &mut [f64; 3]) {
+        const CLEARANCE: f64 = 0.1;
+        let delta: [f64; 3] = std::array::from_fn(|i| position[i] - from[i]);
+        let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+        if !length.is_finite() || length < 1e-6 { return; }
+        let [dx, dy, dz] = delta.map(|d| d / length);
+        let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx, dy, dz };
+        // An already resting sticky can settle closer than the bounce clearance.
+        let far = if *velocity == [0.; 3] { length } else { length + CLEARANCE };
+        let Some((_, hit)) = self.collision.borrow_mut().ray_hit_masked(
+            self.world, ray, far, -1, bfe_content::collision::mask::ORDNANCE,
+        ) else { return };
+        if dx * hit.nx + dy * hit.ny + dz * hit.nz >= 0. { return; }
+        *position = [hit.px + CLEARANCE * hit.nx, hit.py + CLEARANCE * hit.ny, hit.pz + CLEARANCE * hit.nz];
+        *velocity = [0.; 3];
+    }
+}
+
+// The player's own rocket, shell or grenade, drawn from the tick his weapon
+// fires in the client's replay as a network projectile of its own (`key`, a
+// slot) for its whole flight. Once the world's copy (`world`) is heard, each
+// of its samples reconciles the drawn one smoothly; the world's copy itself
+// is not drawn.
 #[derive(Clone, Copy)]
 struct Rocket {
     key: (u32, u32),
@@ -156,6 +197,105 @@ struct Rocket {
     eased: f64,
     // How far along its line the nearest surface is.
     reach: f64,
+    // A predicted grenade anchors to authoritative schema-6 samples once the
+    // first arrives so bounces and resting fuses never drift through the floor.
+    anchored: bool,
+    anchor_time: f64,
+    anchor_pos: [f64; 3],
+    anchor_vel: [f64; 3],
+    last_pos: [f64; 3],
+}
+impl Rocket {
+    fn sample_at(&self, now: f64, world: &GrenadeWorld) -> ([f64; 3], [f64; 3], [f64; 4], f64) {
+        let (mut position, mut velocity, quaternion, life) = self.projected(now);
+        if self.launcher.grenade {
+            // Sweep after easing, including flight before the first server sample.
+            world.clip(self.last_pos, &mut position, &mut velocity);
+        }
+        (position, velocity, quaternion, life)
+    }
+
+    fn projected(&self, now: f64) -> ([f64; 3], [f64; 3], [f64; 4], f64) {
+        let age = (now - self.born).max(0.);
+        let life = (self.launcher.span - age).max(0.);
+        if self.anchored {
+            let dt = (now - self.anchor_time).clamp(0., 0.10);
+            let speed = (self.anchor_vel[0] * self.anchor_vel[0]
+                + self.anchor_vel[1] * self.anchor_vel[1]
+                + self.anchor_vel[2] * self.anchor_vel[2])
+                .sqrt();
+            let (base_pos, velocity) = if speed < 0.25 {
+                (self.anchor_pos, [0.; 3])
+            } else {
+                let pos = std::array::from_fn(|i| {
+                    self.anchor_pos[i] + self.anchor_vel[i] * dt
+                        - if i == 1 { 0.5 * self.launcher.fall * dt * dt } else { 0. }
+                });
+                let vel = std::array::from_fn(|i| {
+                    self.anchor_vel[i] - if i == 1 { self.launcher.fall * dt } else { 0. }
+                });
+                (pos, vel)
+            };
+            let position = std::array::from_fn(|i| base_pos[i] + self.offset[i]);
+            return (position, velocity, self.quaternion, life);
+        }
+        let (along, fall, speed) = self.launcher.flight(age);
+        let (along, speed) = if along >= self.reach { (self.reach, 0.) } else { (along, speed) };
+        let position = std::array::from_fn(|i| {
+            self.origin[i] + self.direction[i] * along - if i == 1 { fall } else { 0. } + self.offset[i]
+        });
+        let velocity = std::array::from_fn(|i| {
+            self.direction[i] * speed - if i == 1 { self.launcher.fall * age } else { 0. }
+        });
+        let quaternion = if self.launcher.grenade {
+            let mut q = Quaternion::default();
+            q.set_from_axis_angle(&Vector3::new(0.6, 0.8, 0.), age * 8.);
+            [q.x, q.y, q.z, q.w]
+        } else {
+            self.quaternion
+        };
+        (position, velocity, quaternion, life)
+    }
+
+    fn reconcile_grenade(
+        &mut self,
+        now: f64,
+        server_age: f64,
+        position: [f64; 3],
+        velocity: [f64; 3],
+        quaternion: [f64; 4],
+        world: &GrenadeWorld,
+    ) {
+        let (drawn_pos, _, _, _) = self.sample_at(now, world);
+        let speed = (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]).sqrt();
+        let ahead = if speed < 0.25 {
+            0.
+        } else {
+            (now - self.born - server_age).clamp(0., 0.15)
+        };
+        let mut target_pos = std::array::from_fn(|i| {
+            position[i] + velocity[i] * ahead
+                - if i == 1 { 0.5 * self.launcher.fall * ahead * ahead } else { 0. }
+        });
+        let mut target_vel = if speed < 0.25 {
+            [0.; 3]
+        } else {
+            std::array::from_fn(|i| {
+                velocity[i] - if i == 1 { self.launcher.fall * ahead } else { 0. }
+            })
+        };
+        // The link delay alone can carry a falling grenade past a floor.
+        // Keep the anchor above it before computing the smoothing offset.
+        world.clip(position, &mut target_pos, &mut target_vel);
+        self.anchored = true;
+        self.anchor_time = now;
+        self.anchor_pos = target_pos;
+        self.anchor_vel = target_vel;
+        self.quaternion = quaternion;
+        self.offset = std::array::from_fn(|i| drawn_pos[i] - target_pos[i]);
+        self.goal = [0.; 3];
+        self.eased = now;
+    }
 }
 const ROCKETS: usize = 8;
 // How long a drawn rocket waits for the world's copy before it is let go.
@@ -257,6 +397,7 @@ pub struct Combat {
     // The same for the weapons that fire a rocket or shell, and those drawn now.
     launchers: Vec<Vec<Option<Launcher>>>,
     rockets: Vec<Rocket>,
+    grenade_world: GrenadeWorld,
     // Where and at which tick a round drawn ahead ended, and its lead: the blast
     // record beside its end is shown as early.
     own_ends: Vec<(f64, f64, [f64; 3])>,
@@ -382,31 +523,57 @@ fn wall() -> f64 {
 fn number(v: &bfe_content::Value, key: &str) -> f64 {
     v.get(key).and_then(bfe_content::Value::as_f64).unwrap_or(0.)
 }
-/// The flight of a round the player's own launcher fires, drawn ahead of the
-/// world's copy from the tick his replay fires it (its class and style are the
-/// caller's): a missile or a shell in either game, and in 2004 a bullet with a
-/// model (the jet trooper's rocket). A 2005 missile leaves at MinSpeed when it
-/// has an Acceleration and speeds up to its Velocity, as the 2005 world flies
-/// it; a 2004 round flies at its Velocity from the start, the 2004 world
-/// reading neither key. None for any other round.
+
+/// Fleet admission binds the level-zero ordnance once. Both vehicle and
+/// turret fire use the current gun ray plus spread. Only an infantry weapon
+/// overlays its charge's round and applies ShotElevate.
+fn predicted_round<'a>(
+    record: &'a bfe_content::Value,
+    charge: Option<&'a bfe_content::Value>,
+    mounted: bool,
+) -> Option<(&'a bfe_content::Value, f64)> {
+    if mounted {
+        return Some((record.get("ordnance")?, 0.));
+    }
+    let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| record.get(key));
+    Some((field("ordnance")?, field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.)))
+}
+
+/// The flight of a round the player's own launcher or thrown weapon fires,
+/// drawn ahead of the world's copy from the tick his replay fires it (its
+/// class and style are the caller's): a missile, shell, grenade or sticky in
+/// either game, and in 2004 a bullet with a model (the jet trooper's rocket).
+/// A 2005 missile leaves at MinSpeed when it has an Acceleration and speeds up
+/// to its Velocity, as the 2005 world flies it; a 2004 round flies at its
+/// Velocity from the start, the 2004 world reading neither key. None for any
+/// other round.
 fn launcher_flight(round: &bfe_content::Value, swbf2: bool) -> Option<Launcher> {
     let base = round.get("base").and_then(bfe_content::Value::as_str)?;
     let modelled_bullet = !swbf2 && base == "bullet" && round.get("GeometryName").is_some();
-    if !matches!(base, "missile" | "shell") && !modelled_bullet {
+    let grenade = matches!(base, "grenade" | "sticky");
+    if !matches!(base, "missile" | "shell") && !modelled_bullet && !grenade {
         return None;
     }
     let top = number(round, "Velocity");
     let (accel, min) = (number(round, "Acceleration"), number(round, "MinSpeed"));
     let start = if swbf2 && base == "missile" && accel > 0. && min > 0. && min < top { min } else { top };
     let gravity = round.get("Gravity").and_then(bfe_content::Value::as_f64).unwrap_or(1.);
+    let span = if grenade {
+        let life = number(round, "LifeSpan");
+        if life > 0. { life } else { 20. }
+    } else {
+        number(round, "LifeSpan").max(0.1)
+    };
     Some(Launcher {
         definition: 0,
         style: 0,
         start,
         accel: if start < top { accel } else { 0. },
         top,
-        fall: if base == "shell" { 9.8 * gravity } else { 0. },
-        span: number(round, "LifeSpan").max(0.1),
+        fall: if base == "shell" || grenade { 9.8 * gravity } else { 0. },
+        span,
+        elevate: 0.,
+        grenade,
     })
     .filter(|l| l.top > 0. && l.top.is_finite())
 }
@@ -761,31 +928,41 @@ impl Combat {
             });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
-        // ahead of the world.
-        let barrels = defs
+        // ahead of the world. The battle's weapon list a predicted shot
+        // names continues past the classes' weapons with every vehicle
+        // seat's and turret's, in the order the mounted arsenal ids them,
+        // so a seated player's rounds draw ahead on the same tables.
+        let weapon_records: Vec<&bfe_content::Value> = defs
             .weapons
             .iter()
-            .map(|weapon| {
+            .map(|weapon| &weapon.record)
+            .chain(super::checkpoint::mounted_weapon_defs(&defs))
+            .collect();
+        let barrels = weapon_records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let mounted = index >= defs.weapons.len();
                 // levels: the class itself, then each of its
                 // charges laid over it.
-                let charges = weapon.record.get("charges").and_then(bfe_content::Value::as_array).map_or(&[][..], |list| &list[..]);
+                let charges = record.get("charges").and_then(bfe_content::Value::as_array).unwrap_or_default();
                 std::iter::once(None)
                     .chain(charges.iter().map(Some))
                     .map(|charge| {
-                        let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| weapon.record.get(key));
-                        let round = field("ordnance")?;
+                        let (round, elevate) = predicted_round(record, charge, mounted)?;
                         if round.get("base").and_then(bfe_content::Value::as_str) != Some("bolt") {
                             return None;
                         }
                         let definition = defs.combat_id(round)? as usize;
                         let or = |n: f64, default: f64| if n != 0. && !n.is_nan() { n } else { default };
                         Some(Barrel {
+                            mounted,
                             definition,
                             style: definitions.get(definition).copied().flatten()?,
                             speed: or(number(round, "Velocity"), 100.).clamp(1., 2000.),
                             span: or(number(round, "LifeSpan"), 1.).min(1.),
                             fade: number(round, "FadeOutTime"),
-                            elevate: field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.),
+                            elevate,
                         })
                     })
                     .collect()
@@ -793,16 +970,16 @@ impl Combat {
             .collect();
         // The rockets and shells drawn ahead of the world (`launcher_flight`),
         // those the battle draws with a model or a trail.
-        let launchers = defs
-            .weapons
+        let launchers = weapon_records
             .iter()
-            .map(|weapon| {
-                let charges = weapon.record.get("charges").and_then(bfe_content::Value::as_array).map(|list| list.iter()).into_iter().flatten();
+            .enumerate()
+            .map(|(index, record)| {
+                let mounted = index >= defs.weapons.len();
+                let charges = record.get("charges").and_then(bfe_content::Value::as_array).map(|list| list.iter()).into_iter().flatten();
                 std::iter::once(None)
                     .chain(charges.map(Some))
                     .map(|charge| {
-                        let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| weapon.record.get(key));
-                        let round = field("ordnance")?;
+                        let (round, elevate) = predicted_round(record, charge, mounted)?;
                         let flight = launcher_flight(round, swbf2)?;
                         let definition = defs.combat_id(round)? as usize;
                         let style = definitions.get(definition).copied().flatten()?;
@@ -810,7 +987,7 @@ impl Combat {
                         if look.model.is_none() && look.trail.is_none() && look.enhanced_trail.is_none() {
                             return None;
                         }
-                        Some(Launcher { definition, style, ..flight })
+                        Some(Launcher { definition, style, elevate, ..flight })
                     })
                     .collect()
             })
@@ -823,7 +1000,7 @@ impl Combat {
             presented,
             bfe_presentation::Limits { effects: 1024, emitters: 4096, particles: particle_limit, commands: 2048, events: 32768 },
         );
-        let mut particles = prepared.admit(content, bridge, textures, resources)?;
+        let mut particles = prepared.admit(content, bridge, textures, resources).await?;
         // BlasterBatch: one instanced draw of every Enhanced bolt, after the
         // particles' own data.
         let blasters = bridge.effect_batch(bfe_render::effect_layout::BLASTER as u32, 0, shadow_cascades > 0, -1, limits::BLASTERS as u32, -1, &[])?;
@@ -843,7 +1020,7 @@ impl Combat {
         particles.words = destruction.end();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let debris = super::debris::Debris::new(content, bridge, textures, &effect_names, collision, world).await?;
+        let debris = super::debris::Debris::new(content, bridge, textures, &effect_names, collision.clone(), world).await?;
         // The explosions droids that come apart die in: Enhanced draws its own
         // blast for them and leaves the stock effect out (Destruction.explosion).
         crate::loading_work::frame().await;
@@ -903,6 +1080,7 @@ impl Combat {
             barrels,
             launchers,
             rockets: Vec::with_capacity(ROCKETS),
+            grenade_world: GrenadeWorld { collision, world },
             own_ends: Vec::with_capacity(ROCKETS),
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             names: std::iter::once(String::new()).chain(defs.registry.definitions().map(|(name, _)| name.clone())).collect(),
@@ -1065,7 +1243,7 @@ impl Combat {
             life,
             born,
             until: born + (life + barrel.fade).max(1.),
-            aimed: false,
+            aimed: barrel.mounted,
             claimed: false,
             flown: 0.,
             fade: barrel.fade,
@@ -1102,13 +1280,16 @@ impl Combat {
         side.normalize();
         turn.set_from_axis_angle(&side, -spread[1]);
         direction.apply_quaternion(&turn);
+        if launcher.elevate != 0. && launcher.elevate.is_finite() {
+            direction.y += launcher.elevate;
+        }
         direction.normalize();
         if ![direction.x, direction.y, direction.z].iter().chain(&origin).all(|n| n.is_finite()) {
             return;
         }
         // A rocket stops at the nearest surface on its line, as the world's does,
-        // and waits there for the world's word of its impact; a falling shell's
-        // line is not straight, it flies on until that word.
+        // and waits there for the world's word of its impact; a falling shell or
+        // grenade arcs under gravity until the world's samples arrive.
         let reach = if launcher.fall > 0. {
             f64::INFINITY
         } else {
@@ -1147,29 +1328,39 @@ impl Combat {
             goal: [0.; 3],
             eased: self.clock,
             reach,
+            anchored: false,
+            anchor_time: self.clock,
+            anchor_pos: origin,
+            anchor_vel: [0.; 3],
+            last_pos: origin,
         });
         if self.trace {
             eprintln!("ord: rocket key={} def={} wall={:.1} at={origin:.3?} dir={:.4?}", key.0, self.names[launcher.definition], wall(), [direction.x, direction.y, direction.z]);
         }
         self.net_count = self.rocket_sample(self.rockets.len() - 1, self.net_count, true);
     }
-    /// One sample of a drawn rocket at the shown tick: where its own flight has
-    /// it now, on the frame clock.
+    /// One sample of a drawn rocket, shell or grenade at the shown tick: where
+    /// its own flight has it now, on the frame clock.
     fn rocket_sample(&mut self, at: usize, mut net_count: usize, first: bool) -> usize {
         let tick = self.tick;
-        // Eased toward the world's word at 8 a second (a 0.1 s step covers most of it).
-        let ease = ((self.clock - self.rockets[at].eased) * 8.).clamp(0., 1.);
         let rocket = &mut self.rockets[at];
-        for i in 0..3 {
-            rocket.offset[i] += (rocket.goal[i] - rocket.offset[i]) * ease;
+        if rocket.anchored {
+            let dt = (self.clock - rocket.eased).max(0.);
+            let decay = (-12. * dt).exp();
+            for i in 0..3 {
+                rocket.offset[i] *= decay;
+            }
+        } else {
+            // Eased toward the world's word at 8 a second (a 0.1 s step covers most of it).
+            let ease = ((self.clock - rocket.eased) * 8.).clamp(0., 1.);
+            for i in 0..3 {
+                rocket.offset[i] += (rocket.goal[i] - rocket.offset[i]) * ease;
+            }
         }
         rocket.eased = self.clock;
         let r = *rocket;
-        let age = (self.clock - r.born).max(0.);
-        let (along, fall, speed) = r.launcher.flight(age);
-        let (along, speed) = if along >= r.reach { (r.reach, 0.) } else { (along, speed) };
-        let position: [f64; 3] = std::array::from_fn(|i| r.origin[i] + r.direction[i] * along - if i == 1 { fall } else { 0. } + r.offset[i]);
-        let velocity: [f64; 3] = std::array::from_fn(|i| r.direction[i] * speed - if i == 1 { r.launcher.fall * age } else { 0. });
+        let (position, velocity, quaternion, life) = r.sample_at(self.clock, &self.grenade_world);
+        self.rockets[at].last_pos = position;
         if net_count == limits::NET_COMMANDS {
             self.ordnance.net_flush(net_count);
             net_count = 0;
@@ -1183,16 +1374,16 @@ impl Combat {
         x[n::TICK] = tick;
         x[n::EXPIRY_TICK] = tick + ROCKET_WAIT * 60.;
         x[n::STYLE] = r.launcher.style as f64;
-        x[n::TYPE] = nt::ROUND as f64;
+        x[n::TYPE] = if r.launcher.grenade { nt::GRENADE } else { nt::ROUND } as f64;
         x[n::POSITION..n::POSITION + 3].copy_from_slice(&position);
         x[n::VELOCITY..n::VELOCITY + 3].copy_from_slice(&velocity);
-        x[n::QUATERNION..n::QUATERNION + 4].copy_from_slice(&r.quaternion);
-        x[n::LIFE] = (r.launcher.span - age).max(0.);
+        x[n::QUATERNION..n::QUATERNION + 4].copy_from_slice(&quaternion);
+        x[n::LIFE] = life;
         if first {
             let look = &self.styles[r.launcher.style];
             let trail = if self.enhanced_rockets { look.enhanced_trail.or(look.trail) } else { look.trail };
             if let Some(group) = trail {
-                self.net[r.slot].trail = self.effects.start_turned(group, position, velocity, r.quaternion, r.key.0);
+                self.net[r.slot].trail = self.effects.start_turned(group, position, velocity, quaternion, r.key.0);
             }
         }
         let mut flags = 0;
@@ -1562,19 +1753,11 @@ impl Combat {
                     // press, flies as its cosmetic drew it: the one of this
                     // trigger and class of round fired nearest its tick.
                     let fired = source.execution_tick;
-                    let predicted = (owner == own)
-                        .then(|| {
-                            self.cosmetics
-                                .iter_mut()
-                                .filter(|c| !c.claimed && c.channel == source.channel as u32 && c.definition == source.definition as usize)
-                                .filter(|c| (c.tick - fired).abs() <= 30.)
-                                .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()))
-                        })
-                        .flatten()
-                        .map(|cosmetic| {
-                            cosmetic.claimed = true;
-                            cosmetic.key
-                        });
+                    let predicted = if owner == own {
+                        claim_bolt(&mut self.cosmetics, source.definition as usize, source.channel as u32, fired)
+                    } else {
+                        None
+                    };
                     self.serial = self.serial.wrapping_add(1).max(1);
                     self.bolts[slot] = Bolt {
                         key: self.serial,
@@ -1729,26 +1912,53 @@ impl Combat {
                 } else {
                     let tracked = self.rockets.iter().position(|r| r.world == Some(key));
                     if schema == 7 {
-                        // Gone without an impact record: the drawn rocket goes now.
+                        // Gone without an impact record: the drawn rocket or grenade goes now,
+                        // and its blast record beside this tick shows as early.
                         if let Some(at) = tracked {
                             let r = self.rockets.swap_remove(at);
+                            if self.own_ends.len() < ROCKETS {
+                                self.own_ends.push((stamp, stamp - tick, r.last_pos));
+                            }
                             net_count = self.end_rocket(r, net_count);
                         }
                         continue;
                     }
-                    // The world's copy of the player's own rocket drawn ahead:
-                    // the drawn one flies on as the client has it, each of the
-                    // world's samples moving it toward where the world's says it
-                    // is now (carried forward by the time the drawn one is
-                    // ahead); nothing of the world's copy is drawn beside it.
+                    // The world's copy of the player's own rocket, shell or grenade drawn
+                    // ahead: the drawn one flies on as the client has it, each of the
+                    // world's samples moving it toward where the world says it is now;
+                    // nothing of the world's copy is drawn beside it.
+                    let kind_byte = bytes[8] as u32;
+                    let is_grenade = kind_byte == nt::GRENADE;
                     let owner = u32::from_le_bytes(bytes[9..13].try_into().unwrap());
+                    let owner_gen = u32::from_le_bytes(bytes[13..17].try_into().unwrap());
                     let mine = tracked.or_else(|| {
-                        (owner == own.0).then(|| self.rockets.iter().position(|r| r.world.is_none() && Some(r.launcher.style) == style)).flatten()
+                        ((owner, owner_gen) == own)
+                            .then(|| {
+                                self.rockets.iter().position(|r| {
+                                    r.world.is_none()
+                                        && r.launcher.grenade == is_grenade
+                                        && Some(r.launcher.style) == style
+                                })
+                            })
+                            .flatten()
                     });
                     if let Some(at) = mine {
                         let scalar = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as f64;
                         let position: [f64; 3] = std::array::from_fn(|i| scalar(25 + i * 4));
                         let velocity: [f64; 3] = std::array::from_fn(|i| scalar(37 + i * 4));
+                        if self.rockets[at].launcher.grenade {
+                            let quaternion: [f64; 4] = std::array::from_fn(|i| scalar(49 + i * 4));
+                            let launch_tick = u32::from_le_bytes(bytes[21..25].try_into().unwrap()) as f64;
+                            let was_unmatched = self.rockets[at].world.is_none();
+                            let server_age = (stamp - launch_tick).max(0.) / 60.;
+                            self.rockets[at].reconcile_grenade(self.clock, server_age, position, velocity, quaternion, &self.grenade_world);
+                            if was_unmatched && self.trace {
+                                let r = &self.rockets[at];
+                                eprintln!("ord: grenade key={} follows id={id} tick={stamp} shown={tick:.3} off={:.3?} wall={:.1}", r.key.0, r.offset, wall());
+                            }
+                            self.rockets[at].world = Some(key);
+                            continue;
+                        }
                         let r = &mut self.rockets[at];
                         let age = r.launcher.span - scalar(77);
                         let ahead = (self.clock - r.born - age).max(0.);
@@ -2601,6 +2811,36 @@ impl Combat {
 
 #[cfg(test)]
 mod record_tests {
+    #[test]
+    fn mounted_round_keeps_bound_ordnance_and_infantry_keeps_charge_and_elevation() {
+        let def = bfe_content::json::parse(r#"{"ordnance":{"base":"bolt"},"ShotElevate":0.4}"#).unwrap();
+        let charge = bfe_content::json::parse(r#"{"ordnance":{"base":"grenade"},"ShotElevate":0.6}"#).unwrap();
+        let (mounted, height) = super::predicted_round(&def, Some(&charge), true).unwrap();
+        assert!(mounted.same(def.get("ordnance").unwrap()));
+        assert_eq!(height, 0.);
+        let (infantry, height) = super::predicted_round(&def, Some(&charge), false).unwrap();
+        assert!(infantry.same(charge.get("ordnance").unwrap()));
+        assert_eq!(height, 0.6);
+    }
+
+    #[test]
+    fn mounted_bolt_claims_the_closest_matching_definition_and_channel_once() {
+        use super::{claim_bolt, Cosmetic};
+        let round = |key, tick, definition, channel| Cosmetic { key, tick, definition, channel, ..Default::default() };
+        let mut rounds = [
+            round(1, 101., 90, 0),
+            round(2, 101., 91, 1),
+            round(3, 109., 91, 0),
+            round(4, 102., 91, 0),
+        ];
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(4));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(3));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 132.), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 101.), Some(2));
+        assert_eq!(claim_bolt(&mut rounds, 90, 0, 101.), Some(1));
+    }
+
     // Combat::draw writes every replicated bolt, every predicted one and the
     // closing NET record into the ordnance input in one frame.
     #[test]
@@ -2751,6 +2991,124 @@ mod tests {
         assert_eq!(flight(r#"{"base":"bolt","Velocity":150}"#, false), None);
         assert_eq!(flight(r#"{"base":"bullet","Velocity":40}"#, false), None);
         assert_eq!(flight(r#"{"base":"bullet","Velocity":400,"GeometryName":"x"}"#, true), None);
+        // Thrown grenades and sticky grenades are drawn ahead in both games with gravity and default flight horizon.
+        assert_eq!(flight(r#"{"base":"grenade","Velocity":18}"#, false), Some((18., 0., 18., 9.8, 20.)));
+        assert_eq!(flight(r#"{"base":"grenade","Velocity":20,"Gravity":1.5}"#, true), Some((20., 0., 20., 9.8 * 1.5, 20.)));
+        assert_eq!(flight(r#"{"base":"sticky","Velocity":14,"LifeSpan":5}"#, true), Some((14., 0., 14., 9.8, 5.)));
+    }
+
+    fn grenade_above_floor() -> (GrenadeWorld, Rocket) {
+        use bfe_content::install::CollisionKernel;
+        let mut collision = Box::new(bfe_sim::collision::CollisionOwner::new());
+        let vertices = [-20., 0., -20., 0., 0., 20., 20., 0., -20.];
+        let indices = [0, 1, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let floor = GrenadeWorld { collision: std::rc::Rc::new(std::cell::RefCell::new(collision)), world };
+        let launcher = Launcher {
+            definition: 1,
+            style: 2,
+            start: 18.,
+            accel: 0.,
+            top: 18.,
+            fall: 9.8,
+            span: 20.,
+            elevate: 0.2,
+            grenade: true,
+        };
+        let grenade = Rocket {
+            key: (1, u32::MAX),
+            slot: 0,
+            launcher,
+            origin: [0., 1.5, 0.],
+            direction: [0., 0., 1.],
+            quaternion: [0., 0., 0., 1.],
+            born: 10.0,
+            last: 600.,
+            world: None,
+            offset: [0.; 3],
+            goal: [0.; 3],
+            eased: 10.0,
+            reach: f64::INFINITY,
+            anchored: false,
+            anchor_time: 10.0,
+            anchor_pos: [0., 1.5, 0.],
+            anchor_vel: [0.; 3],
+            last_pos: [0., 1.5, 0.],
+        };
+        (floor, grenade)
+    }
+
+    #[test]
+    fn predicted_grenade_stops_at_the_floor_until_the_server_reports_the_bounce() {
+        let (floor, mut grenade) = grenade_above_floor();
+        grenade.direction = [0., -1., 0.];
+        // The throw can reach the floor even before the first packet.
+        let (touch, speed, _, _) = grenade.sample_at(10.12, &floor);
+        assert!((touch[1] - 0.1).abs() < 1e-8);
+        assert_eq!(speed, [0.; 3]);
+        grenade.last_pos = touch;
+
+        // A 150 ms projection of this delayed sample would land over a metre below the floor.
+        let q = grenade.quaternion;
+        grenade.reconcile_grenade(10.25, 0.10, [0., 0.5, 0.], [0., -10., 0.], q, &floor);
+        assert!((grenade.anchor_pos[1] - 0.1).abs() < 1e-8);
+        assert_eq!(grenade.anchor_vel, [0.; 3]);
+        let (waiting, _, _, _) = grenade.sample_at(10.35, &floor);
+        assert!((waiting[1] - touch[1]).abs() < 1e-8);
+
+        grenade.reconcile_grenade(10.35, 0.35, [0., 0.1, 0.], [0., 4., 0.], q, &floor);
+        let (up, velocity, _, _) = grenade.sample_at(10.40, &floor);
+        assert!(up[1] > touch[1] && velocity[1] > 0.);
+    }
+
+    #[test]
+    fn predicted_grenade_cannot_coast_through_the_floor_between_updates() {
+        let (floor, mut grenade) = grenade_above_floor();
+        grenade.direction = [0., -1., 0.];
+        let q = grenade.quaternion;
+        grenade.reconcile_grenade(10.05, 0.05, [0., 0.6, 0.], [0., -10., 0.], q, &floor);
+        grenade.last_pos = grenade.sample_at(10.05, &floor).0;
+        assert!(grenade.last_pos[1] > 0.5);
+        let (touch, velocity, _, _) = grenade.sample_at(10.15, &floor);
+        assert!((touch[1] - 0.1).abs() < 1e-8);
+        assert_eq!(velocity, [0.; 3]);
+
+        // A resting Battlefront II sticky still settles at the server's 1 cm offset.
+        grenade.last_pos = touch;
+        grenade.reconcile_grenade(10.16, 0.16, [0., 0.01, 0.], [0.; 3], q, &floor);
+        grenade.offset = [0.; 3];
+        assert_eq!(grenade.sample_at(10.5, &floor).0, [0., 0.01, 0.]);
+    }
+
+    #[test]
+    fn predicted_grenade_reconciles_without_pop_and_anchors_when_resting() {
+        let (floor, mut grenade) = grenade_above_floor();
+        // Before server sample arrives (0.12 s into throw): flies ballistic arc and tumbles.
+        let (before_pos, before_vel, before_q, _) = grenade.sample_at(10.12, &floor);
+        assert!((before_pos[2] - 18. * 0.12).abs() < 1e-9);
+        assert!((before_pos[1] - (1.5 - 0.5 * 9.8 * 0.12 * 0.12)).abs() < 1e-9);
+        assert!((before_vel[1] + 9.8 * 0.12).abs() < 1e-9);
+        assert!(before_q[3] < 1., "predicted grenade tumbles while airborne");
+
+        // Authoritative sample arrives: grenade bounced off a wall and is now resting at [0.1, 0.2, 1.8].
+        grenade.reconcile_grenade(10.12, 0.1, [0.1, 0.2, 1.8], [0., 0., 0.], [0., 0.5, 0., 0.8660254], &floor);
+        assert!(grenade.anchored);
+        // Zero pop on the reconciliation frame: drawn position matches pre-reconcile position.
+        let (reconciled_pos, reconciled_vel, reconciled_q, _) = grenade.sample_at(10.12, &floor);
+        for axis in 0..3 {
+            assert!((reconciled_pos[axis] - before_pos[axis]).abs() < 1e-9);
+        }
+        assert_eq!(reconciled_vel, [0.; 3]);
+        assert_eq!(reconciled_q, [0., 0.5, 0., 0.8660254]);
+
+        // After offset decays, resting grenade stays anchored at [0.1, 0.2, 1.8] and never sinks through the floor.
+        grenade.offset = [0.; 3];
+        let (later_pos, later_vel, _, _) = grenade.sample_at(12.5, &floor);
+        assert_eq!(later_pos, [0.1, 0.2, 1.8]);
+        assert_eq!(later_vel, [0.; 3]);
     }
 
     #[test]

@@ -56,7 +56,7 @@ impl EffectsPass<Context> {
 impl SharedParticleDraws {
     /// Draw one instance of each material into a private one-pixel target with
     /// the battle target's colour and depth formats. The caller owns the queue.
-    pub fn draw(&self, gl: &Context) -> Result<(), String> {
+    pub fn draw(&self, gl: &Context) -> Result<(), super::WarmError> {
         let _target = Scratch::new(gl)?;
         let mut state = GlState::default();
         let mut stats = Stats::default();
@@ -65,6 +65,9 @@ impl SharedParticleDraws {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
             for b in &self.batches {
                 gl.use_program(Some(b.program));
+                let soft = super::NO_SCENE_DEPTH;
+                gl.uniform_2_f32(gl.get_uniform_location(b.program, "depthResolution").as_ref(), soft[1] as f32, soft[2] as f32);
+                gl.uniform_2_f32(gl.get_uniform_location(b.program, "cameraRange").as_ref(), soft[3] as f32, soft[4] as f32);
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.corners));
                 gl.enable_vertex_attrib_array(b.corner);
                 gl.vertex_attrib_pointer_f32(b.corner, 2, glow::FLOAT, false, 0, 0);
@@ -107,7 +110,7 @@ struct Scratch<'a> {
 }
 
 impl<'a> Scratch<'a> {
-    fn new(gl: &'a Context) -> Result<Self, String> {
+    fn new(gl: &'a Context) -> Result<Self, super::WarmError> {
         let mut scratch = Self { gl, vertices: None, target: None, attachments: [None; 2], uniforms: None };
         unsafe {
             scratch.vertices = Some(gl.create_vertex_array()?);
@@ -126,13 +129,14 @@ impl<'a> Scratch<'a> {
             }
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("particle loading framebuffer status {status:#x}"));
+                check_warm_errors(gl)?;
+                return Err(format!("particle loading framebuffer status {status:#x}").into());
             }
             scratch.uniforms = Some(gl.create_buffer()?);
             gl.bind_buffer(glow::UNIFORM_BUFFER, scratch.uniforms);
             const WORDS: usize = crate::shader::FRAME_FLOATS;
             const { assert!(WORDS >= crate::shader::SHADOW_FLOATS); }
-            gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, &[0; WORDS * 4], glow::STATIC_DRAW);
+            gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, crate::core::bytes(&super::warm_frame()), glow::STATIC_DRAW);
             for binding in [0, SHADOW_BINDING] {
                 gl.bind_buffer_base(glow::UNIFORM_BUFFER, binding, scratch.uniforms);
             }
@@ -145,6 +149,10 @@ impl<'a> Scratch<'a> {
 impl Drop for Scratch<'_> {
     fn drop(&mut self) {
         unsafe {
+            // Our last program belongs to the window's scene. Leaving it
+            // current on the worker delays deletion past the map change,
+            // even if an early GL error cut the draw loop short.
+            self.gl.use_program(None);
             if let Some(vao) = self.vertices { self.gl.delete_vertex_array(vao); }
             if let Some(fb) = self.target { self.gl.delete_framebuffer(fb); }
             for rb in self.attachments.into_iter().flatten() { self.gl.delete_renderbuffer(rb); }

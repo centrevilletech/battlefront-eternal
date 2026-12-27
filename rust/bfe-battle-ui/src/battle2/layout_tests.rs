@@ -2081,15 +2081,46 @@ fn a_players_name_shows_over_the_soldier_and_fades_with_distance() {
         screens.draw(&mut surface, &base, [1024., 768.], 0.);
         let without = glyphs(&surface);
         let tags = [
-            NameTag { name: "Kestrel", at: [0.5, 0.4], friendly: true, alpha: 1. },
-            NameTag { name: "Wren", at: [0.3, 0.45], friendly: false, alpha: 0.4 },
-            NameTag { name: "Faded", at: [0.6, 0.45], friendly: true, alpha: 0. },
+            NameTag { name: "Kestrel", pinned: false, at: [0.5, 0.4], friendly: true, alpha: 1. },
+            NameTag { name: "Wren", pinned: false, at: [0.3, 0.45], friendly: false, alpha: 0.4 },
+            NameTag { name: "Faded", pinned: false, at: [0.6, 0.45], friendly: true, alpha: 0. },
         ];
         let view = BattleView { names: &tags, ..base };
         surface.batch.begin();
         screens.draw(&mut surface, &view, [1024., 768.], 0.);
         assert_eq!(glyphs(&surface) - without, 2 * ("Kestrel".len() + "Wren".len()), "each name and its shadow");
     }
+}
+
+#[test]
+fn player_tags_share_their_anchors_with_each_emblem_and_yield_to_the_chart() {
+    use bfe_render::interface::Anchor;
+    let (mut screens, mut surface, base) = radar();
+    let normal = NameTag { name: "A", at: [0.2, 0.4], friendly: true, pinned: false, alpha: 1. };
+    let tags = [
+        NameTag { pinned: true, ..normal },
+        normal, // The same hull, covered by the pinned occupant.
+        NameTag { at: [0.5, 0.4], ..normal },
+        NameTag { at: [0.8, 0.4], friendly: false, alpha: 0.5, ..normal },
+    ];
+    let v = BattleView { names: &tags, ..base };
+    surface.batch.track_anchors = true;
+    let labels = |s: &OwnedUiSurface| s.batch.anchors.iter().filter_map(|(span, anchor)| {
+        let Anchor::Name(i, _) = anchor else { return None };
+        Some((*i, span.len(), s.batch.tint[(span.end - 1) * 16 + 3]))
+    }).collect::<Vec<_>>();
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        assert_eq!(labels(&surface), [(0, 16, 1.), (2, 9, 1.), (3, 7, 0.75)]);
+        assert_eq!(surface.batch.tint[4 * 16..4 * 16 + 4], [1., 0.83, 0.27, 1.]);
+        assert_eq!(surface.batch.tint[8 * 16..8 * 16 + 4], [1., 1., 0.88, 1.]);
+    }
+    screens.toggle_map();
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    assert!(labels(&surface).is_empty());
 }
 
 #[test]

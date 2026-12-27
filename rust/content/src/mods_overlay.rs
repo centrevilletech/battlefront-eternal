@@ -2018,7 +2018,7 @@ fn cache_key(
         }
     }
     format!(
-        "v10|family={}|map={}|base={}|stamp={}|layers={}",
+        "v11|family={}|map={}|base={}|stamp={}|layers={}",
         family.as_str(),
         map,
         base_canon.display(),
@@ -2479,6 +2479,8 @@ enum ByEntry {
     Keys(&'static [&'static str]),
     /// Every key holding an object.
     Objects,
+    /// The vehicle classes and the models their geometry and attachments require.
+    Vehicles,
 }
 
 /// What mods adding missions to a map add to its manifest (`map.json`): their missions, and the
@@ -2496,7 +2498,8 @@ fn map_manifest_entries(lower: &str, map: &str) -> Option<ByEntry> {
     }
     match file {
         "map.json" => Some(ByEntry::Keys(MAP_ENTRY_KEYS)),
-        "classes.json" | "vehicles/vehicles.json" | "hud/catalog.json" => Some(ByEntry::Objects),
+        "classes.json" | "hud/catalog.json" => Some(ByEntry::Objects),
+        "vehicles/vehicles.json" => Some(ByEntry::Vehicles),
         _ => None,
     }
 }
@@ -2566,6 +2569,54 @@ fn read_ordered(path: &Path) -> Option<JsValue> {
     read_file(path, MAX_MANIFEST_BYTES).ok().and_then(|bytes| crate::json::parse_bytes(&bytes).ok())
 }
 
+/// A vehicle row can point at models the library also has. A replacement
+/// world may not have carried them along. Keep the dependency with the class.
+fn vehicle_dependencies(class: &JsValue, needed: &mut BTreeMap<String, bool>) {
+    for key in ["model", "collisionModel"] {
+        if let Some(name) = class.get(key).and_then(JsValue::as_str) {
+            needed.entry(name.to_ascii_lowercase()).or_default();
+        }
+    }
+    for point in class.get("points").and_then(JsValue::as_array).unwrap_or_default() {
+        if let Some(name) = point.get("model").and_then(JsValue::as_str) {
+            let joint = point.get("joint").is_some_and(|v| !v.is_null());
+            *needed.entry(name.to_ascii_lowercase()).or_default() |= joint;
+        }
+    }
+}
+
+/// An empty rig records a name even when the world never needed the
+/// skeleton. Real geometry, collision data and authored rigs always win.
+fn empty_vehicle_model(model: &JsValue) -> bool {
+    model.as_object().is_some_and(|o| o.entries().all(|(_, value)| match value {
+        JsValue::Array(a) => a.is_empty(),
+        JsValue::Object(o) => o.is_empty(),
+        _ => false,
+    }))
+}
+
+fn keep_vehicle_models(over: &JsObject, out: &mut JsObject, needed: &BTreeMap<String, bool>) {
+    let Some(source) = over.get("models").and_then(JsValue::as_object) else { return };
+    let mut models = match out.get("models") {
+        Some(JsValue::Object(current)) => current.clone(),
+        None => Rc::new(JsObject::new()),
+        _ => return, // Keep malformed tables visible to validation.
+    };
+    let current: BTreeMap<_, _> = models.keys().map(|name| (name.to_ascii_lowercase(), name.to_owned())).collect();
+    for (name, model) in source.entries() {
+        let folded = name.to_ascii_lowercase();
+        let Some(&joint) = needed.get(&folded) else { continue };
+        let target = match current.get(&folded) {
+            None => name,
+            Some(key) if joint && models.get(key).is_some_and(empty_vehicle_model)
+                && model.get("skeleton").and_then(JsValue::as_array).is_some_and(|s| !s.is_empty()) => key,
+            Some(_) => continue,
+        };
+        Rc::make_mut(&mut models).set(Rc::from(target), model.clone());
+    }
+    out.set(Rc::from("models"), JsValue::Object(models));
+}
+
 /// Merges a layer's manifest of the battle's map at `src` into the composed one at `dest`, taking
 /// what of it differs from the library's at `library`: the keys `by_entry` names entry by entry
 /// (each entry whole), every other key whole, so each is the last layer's whose value differs
@@ -2591,6 +2642,7 @@ fn merge_map_manifest(
     let later = later.and_then(read_ordered);
     let mut out: JsObject = (*composed).clone();
     let mut changed = false;
+    let mut needed_models = BTreeMap::new();
     for (key, value) in over.entries() {
         if map_json && MAP_RECORD_KEYS.contains(&key) {
             continue;
@@ -2601,7 +2653,7 @@ fn merge_map_manifest(
         }
         let entries = match by_entry {
             ByEntry::Keys(keys) => keys.contains(&key),
-            ByEntry::Objects => true,
+            ByEntry::Objects | ByEntry::Vehicles => true,
         };
         match (value, out.get(key)) {
             (JsValue::Object(more), Some(JsValue::Object(have))) if entries => {
@@ -2614,12 +2666,22 @@ fn merge_map_manifest(
                     if same(entry) || later.and_then(|later| later.get(name)).is_some_and(|value| !same(value)) {
                         continue;
                     }
+                    if matches!(by_entry, ByEntry::Vehicles) && key == "classes" {
+                        vehicle_dependencies(entry, &mut needed_models);
+                    }
                     have.set(Rc::from(name), entry.clone());
                     changed = true;
                 }
                 out.set(Rc::from(key), JsValue::Object(Rc::new(have)));
             }
             _ => {
+                if matches!(by_entry, ByEntry::Vehicles) && key == "classes" {
+                    if let Some(classes) = value.as_object() {
+                        for (_, class) in classes.entries() {
+                            vehicle_dependencies(class, &mut needed_models);
+                        }
+                    }
+                }
                 out.set(Rc::from(key), value.clone());
                 changed = true;
             }
@@ -2627,6 +2689,11 @@ fn merge_map_manifest(
     }
     if !changed {
         return Ok(Laid::Nothing);
+    }
+    // Only copy from the layer that actually provided the new class. A
+    // genuinely missing model must still fail the normal pack validation.
+    if !needed_models.is_empty() {
+        keep_vehicle_models(&over, &mut out, &needed_models);
     }
     write_new_file(dest, crate::json::write(&JsValue::Object(Rc::new(out))).as_bytes())?;
     Ok(Laid::Merged)

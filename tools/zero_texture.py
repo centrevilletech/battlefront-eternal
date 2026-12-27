@@ -25,11 +25,14 @@ X8R8G8B8 = 22
 R5G6B5 = 23
 A1R5G5B5 = 25
 A4R4G4B4 = 26
+A8 = 28
 L8 = 50
 A8L8 = 51
+A4L4 = 52
 V8U8 = 60  # signed du/dv bump offsets (the water's distortion maps)
 DECODABLE = (A8R8G8B8, X8R8G8B8, DXT5, DXT3, DXT1, A4R4G4B4, A1R5G5B5, R5G6B5, V8U8)
 SWBF2_DECODABLE = DECODABLE + (A8L8, L8)
+FONT_DECODABLE = SWBF2_DECODABLE + (A8, A4L4)
 
 
 def safe_name(name):
@@ -211,11 +214,24 @@ def decode_raw(fmt, body, width, height):
             o = i * 4
             rgba[o:o + 4] = bytes((r, g, b, a))
         return rgba
+    if fmt == A8:
+        for i in range(min(width * height, len(body))):
+            o = i * 4
+            rgba[o:o + 4] = bytes((255, 255, 255, body[i]))
+        return rgba
     if fmt == L8:
         for i in range(min(width * height, len(body))):
             l = body[i]
             o = i * 4
             rgba[o:o + 4] = bytes((l, l, l, 255))
+        return rgba
+    if fmt == A4L4:
+        for i in range(min(width * height, len(body))):
+            v = body[i]
+            l = (v & 0x0F) * 17
+            a = (v >> 4) * 17
+            o = i * 4
+            rgba[o:o + 4] = bytes((l, l, l, a))
         return rgba
     if fmt == A8L8:
         for i in range(min(width * height, len(body) // 2)):
@@ -334,6 +350,11 @@ def _np_raw(fmt, body, width, height):
         out[:count, 0], out[:count, 1], out[:count, 2] = px[:, 2], px[:, 1], px[:, 0]
         out[:count, 3] = 255 if fmt == X8R8G8B8 else px[:, 3]
         return bytearray(out.tobytes())
+    if fmt == A8:
+        count = min(n, len(body))
+        out[:count, :3] = 255
+        out[:count, 3] = np.frombuffer(body, dtype=np.uint8, count=count)
+        return bytearray(out.tobytes())
     if fmt == L8:
         count = min(n, len(body))
         lum = np.frombuffer(body, dtype=np.uint8, count=count)
@@ -341,6 +362,15 @@ def _np_raw(fmt, body, width, height):
         out[:count, 1] = lum
         out[:count, 2] = lum
         out[:count, 3] = 255
+        return bytearray(out.tobytes())
+    if fmt == A4L4:
+        count = min(n, len(body))
+        px = np.frombuffer(body, dtype=np.uint8, count=count)
+        lum = (px & 0x0F) * 17
+        out[:count, 0] = lum
+        out[:count, 1] = lum
+        out[:count, 2] = lum
+        out[:count, 3] = (px >> 4) * 17
         return bytearray(out.tobytes())
     count = min(n, len(body) // 2)
     if fmt == A8L8:
@@ -460,10 +490,25 @@ def _cube_faces(data, body, end, fmt, size):
     return tuple(Image(size, size, source=(fmt, data, b, e)) for b, e in faces)
 
 
-def decode_texture(data, body, end, lazy=False, decodable=DECODABLE, *, cubes=None):
+def _complete_font_page(data, face, fmt, width, height):
+    # Match the battle loader's maximum side. Some decoders pad short
+    # surfaces and others fail, so require the full mask before ranking it.
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        return False
+    if fmt in (DXT1, DXT3, DXT5):
+        expected = ((width + 3) // 4) * ((height + 3) // 4) * (8 if fmt == DXT1 else 16)
+    else:
+        stride = 1 if fmt in (A8, L8, A4L4) else 4 if fmt in (A8R8G8B8, X8R8G8B8) else 2
+        expected = width * height * stride
+    return len(mip0(memoryview(data), *face)) >= expected
+
+
+def decode_texture(data, body, end, lazy=False, decodable=DECODABLE, *, cubes=None, font_page=False):
     """(name, image, formats) for a tex_ chunk: the image (width, height,
     rgba) from the best decodable format, None when there is none; lazy
     gives an Image that decodes when read."""
+    if font_page:
+        decodable = FONT_DECODABLE
     name_c = child(data, body, end, b"NAME")
     if name_c is None:
         return None
@@ -494,6 +539,8 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE, *, cubes=No
             continue
         rank = decodable.index(fmt)
         if rank < best_rank:
+            if font_page and not _complete_font_page(data, face, fmt, width, height):
+                continue
             best_rank = rank
             best = (fmt, width, height, None, face[0], face[1])
     if cube:
@@ -501,6 +548,10 @@ def decode_texture(data, body, end, lazy=False, decodable=DECODABLE, *, cubes=No
     if best is None:
         return name, None, formats
     fmt, width, height, _unused, face_body, face_end = best
+    # In an FTEX luminance mask the single byte is coverage. Use the white
+    # alpha mask decoder, preserving opaque greyscale for ordinary L8 textures.
+    if font_page and fmt == L8:
+        fmt = A8
     if lazy:
         return name, Image(width, height, source=(fmt, data, face_body, face_end)), formats
     return name, (width, height, decode_pixels(fmt, mip0(data, face_body, face_end), width, height)), formats

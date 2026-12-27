@@ -454,8 +454,23 @@ fn guns_firing(shooters: Vec<Vec<(usize, usize)>>) -> Guns {
         shooters,
         ahead: vec![false; weapons],
         ids: Vec::new(),
+        thrown: Vec::new(),
         charge_effects: vec![None; weapons],
     }
+}
+
+#[test]
+fn thrown_grenades_predict_ahead_while_emitter_lightning_stays_server_driven() {
+    for base in ["bolt", "missile", "shell", "grenade", "sticky"] {
+        assert!(predicts_ahead(Some(base)), "{base} should predict ahead");
+    }
+    assert!(!predicts_ahead(Some("emitterordnance")));
+    assert!(!predicts_ahead(None));
+    assert_eq!(thrown_weapon_kind(Some("grenade")), Some(true));
+    assert_eq!(thrown_weapon_kind(Some("dispenser")), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("detonator")), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("remote")), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("cannon")), None);
 }
 
 #[test]

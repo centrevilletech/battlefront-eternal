@@ -177,7 +177,7 @@ impl Prepared {
     pub fn ordnance(&mut self, name: &str) -> Option<usize> {
         self.textures.get(name).copied().map(|image| self.batch(image, false, true, true))
     }
-    pub fn admit(
+    pub async fn admit(
         self,
         content: &BattleContent,
         bridge: &mut Bridge,
@@ -188,7 +188,7 @@ impl Prepared {
             .then(|| refraction::materials(content, &self));
         let mut hazes = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
             .then(|| haze::materials(content, &self));
-        let mut particles = self.admit_shared(content, bridge, textures, resources)?;
+        let mut particles = self.admit_shared(content, bridge, textures, resources).await?;
         // Keep the CPU rows for each eye. GL's copy commands and half-float
         // capability only describe the window context, not the wgpu device.
         if particles.modern.is_some() {
@@ -204,18 +204,31 @@ impl Prepared {
             bridge.fx_reserve(particles.words as u32);
         }
         if let Some(materials) = materials.filter(|v| !v.is_empty()) {
-            particles.refraction = Some(refraction::Refraction::new(&materials, &mut particles, textures, resources, bridge)?);
+            match refraction::Refraction::new(&materials, &mut particles, textures, resources, bridge) {
+                Ok(pass) => particles.refraction = Some(pass),
+                Err(render::WarmError::Device(reason)) => return Err(reason),
+                Err(render::WarmError::Unavailable(reason)) => {
+                    // The fallback must not draw a distortion mask as an opaque sprite.
+                    render::begin_particle_setup(&bridge.r.core.gl)?;
+                    eprintln!("Particle refraction is left out: {reason}");
+                    for m in &materials {
+                        particles.effect_batches[m.definition] = None;
+                    }
+                }
+            }
         }
         if let Some(hazes) = hazes.filter(|v| !v.is_empty()) {
             let made = if haze::supported(resources) {
                 haze::Haze::new(&hazes, &mut particles, textures, resources, bridge)
             } else {
-                Err("this display has no half-float colour targets".to_string())
+                Err(render::WarmError::from("this display has no half-float colour targets"))
             };
             match made {
                 Ok(haze) => particles.haze = Some(haze),
                 // The hot air is then not drawn; nothing else of the battle depends on it.
-                Err(reason) => {
+                Err(render::WarmError::Device(reason)) => return Err(reason),
+                Err(render::WarmError::Unavailable(reason)) => {
+                    render::begin_particle_setup(&bridge.r.core.gl)?;
                     eprintln!("Heat haze is left out: {reason}");
                     haze::leave_out(&hazes, &mut particles);
                 }
@@ -231,7 +244,7 @@ impl Prepared {
         }
         Ok(particles)
     }
-    fn admit_shared(
+    async fn admit_shared(
         self,
         content: &BattleContent,
         bridge: &mut Bridge,
@@ -245,6 +258,7 @@ impl Prepared {
         };
         let shadow_cascades = bridge.shadow_cascades();
         let effects = content.effects.iter().find(|(n, _)| n == "battle").map(|(_, e)| e).ok_or("missing effect library")?;
+        render::begin_particle_setup(&bridge.r.core.gl)?;
         let bytes = effects.gpu_tracks.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
         let source=resources.source(&json!({"width":effects.gpu_size[0],"height":effects.gpu_size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1015,"srgb":false}).to_string())?;
         resources.source_pixels(source, &bytes)?;
@@ -254,6 +268,7 @@ impl Prepared {
         let tracks = bridge.r.core.add_texture(resources.texture(sample)?);
         let owner = bridge.fx_add_owner(tracks, effects.gpu_size[1] as f32);
         bridge.r.effects.prepare_owner(&mut bridge.r.core, owner, 1024);
+        render::check_warm_errors(&bridge.r.core.gl)?;
         let mut batches = Vec::new();
         let mut words = 1024 * 12;
         let swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
@@ -262,6 +277,12 @@ impl Prepared {
             Box::new(crate::graphics::particles::Frame::new(swbf2, &effects.gpu_tracks))
         });
         for recipe in self.recipes {
+            // Between complete materials the window can safely present its
+            // loading screen. All bindings must be re-established afterwards.
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+                render::begin_particle_setup(&bridge.r.core.gl)?;
+            }
             let key = if recipe.analytic {
                 "effects/particle-analytic"
             } else if recipe.bolt {
@@ -311,7 +332,8 @@ impl Prepared {
                 if recipe.analytic { owner as i32 } else { -1 },
             );
             bridge.fx_batch_interleaved(handle);
-            bridge.r.effects.prepare_batch(&bridge.r.core, handle, capacity);
+            render::check_warm_errors(&bridge.r.core.gl)?;
+            bridge.r.effects.prepare_batch(&bridge.r.core, handle, capacity)?;
             let stride = if recipe.analytic { 18 } else { 21 };
             let at = words;
             words += capacity * stride;
@@ -565,18 +587,50 @@ impl Particles {
         })
     }
 
-    pub(crate) async fn warm_mission(&self, bridge: &mut Bridge, target: glow::Framebuffer, second_queue: bool) -> Result<(), String> {
-        if self.batches.is_empty() { return Ok(()); }
+    pub(crate) async fn warm_mission(&self, bridge: &mut Bridge, target: glow::Framebuffer, second_queue: bool) -> Result<(), render::WarmError> {
+        let effects = self.batches.iter().filter(|b| b.handle().is_some());
+        let count = effects.clone().count();
+        if count == 0 { return Ok(()); }
         // The scene may have spent this display frame admitting models and shadows.
         crate::loading_work::idle().await;
         // The second driver queue (a context sharing the window's) only for a Battlefront II battle: once one has
         // existed the NVIDIA driver runs the window context's calls through its multi-context layer for the rest of
         // the battle, about 0.1 ms a frame on a Kamino battle, and a 2004 battle had none before.
         if second_queue {
-            crate::particle_worker::precache(bridge, self.batches.iter().filter_map(Batch::handle)).await?;
+            eprintln!("battle loading: preparing {count} particle batches");
+            // Failure to create or draw on an optional worker need not defer
+            // specialization to the first shot. The window owns these batches.
+            if let Err(error) = crate::particle_worker::precache(bridge, self.batches.iter().filter_map(Batch::handle)).await {
+                match error {
+                    render::WarmError::Device(_) => return Err(error),
+                    render::WarmError::Unavailable(reason) => {
+                        eprintln!("battle loading: using the window for particle setup: {reason}");
+                    }
+                }
+            }
         }
         let batches = self.batches.iter().filter_map(|b| Some((b.handle()?, b.at)));
-        bridge.r.effects.warm_particle_batches(&mut bridge.r.core, target, batches, crate::loading_work::idle).await
+        // The client log survives a driver exit. Record the boundary before
+        // issuing GL work, including the wait after the final draw. Do not
+        // flood the log with repeated fence polls.
+        let mut stages = effects.enumerate().map(Some).chain(std::iter::once(None));
+        let next = || {
+            let stage = stages.next();
+            async move {
+                crate::loading_work::idle().await;
+                match stage {
+                    Some(Some((i, b))) if i == 0 || i + 1 == count || cfg!(target_os = "windows") => {
+                        eprintln!("battle loading: window particle draw {}/{} (capacity={}, analytic={})",
+                            i + 1, count, b.capacity, b.analytic);
+                    }
+                    Some(None) => eprintln!("battle loading: waiting for particle draws"),
+                    _ => {}
+                }
+            }
+        };
+        bridge.r.effects.warm_particle_batches(&mut bridge.r.core, target, batches, next).await?;
+        eprintln!("battle loading: particle draws complete");
+        Ok(())
     }
 
     pub fn begin(&mut self, bridge: &mut Bridge) {
@@ -590,7 +644,7 @@ impl Particles {
         bridge.r.effects.input[render::IN_DRAWS] = 0.;
         bridge.r.effects.input[render::IN_OWNERS] = 0.;
         // Hard-edged until `project` hears of the frame's depth copy.
-        bridge.r.effects.input[render::IN_SOFT..render::IN_SOFT + 6].copy_from_slice(&[0., 1., 1., 0.3, 20000., -1.]);
+        bridge.r.effects.input[render::IN_SOFT..render::IN_SOFT + 6].copy_from_slice(&render::NO_SCENE_DEPTH);
     }
     /// Without sun shadows, a drop shadow under each soldier standing at `feet`, as the 2004 game drew one: the
     /// figure image laid flat on the ground with its feet at his and its head away from the sun, as long as a
@@ -830,7 +884,7 @@ impl Particles {
             }
             let row = &mut bridge.r.effects.input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
             row.fill(0.);
-            row[..6].copy_from_slice(&[render::KIND_BATCH as f64, handle as f64, b.count as f64, 0., b.at as f64, b.count as f64]);
+            row[..6].copy_from_slice(&[render::KIND_BATCH as f64, handle as f64, b.count as f64, 0., b.at as f64, b.capacity as f64]);
             row[render::DRAW_KEY + 1] = 10.;
             row[render::DRAW_KEY + 5] = b.order as f64;
             draws += 1;
@@ -920,25 +974,73 @@ mod drop_shadow_tests {
 // Battlefront II culls camera-facing particle sprites inside 1 m of the eye
 // and fades their opacity linearly across one full sprite width past that
 // plane (`2.0 * size`, since `size` is the quad's half-extent in the shader).
+// Keep a single exit so every varying and `gl_Position` stays defined and
+// finite on culled paths (including dummy warm-up draws on OpenGL ES 3.0).
 pub(super) fn swbf2_near_fade_vertex(vertex: &str) -> Result<String, String> {
-    const ANCHOR: &str = "      mv = modelViewMatrix * vec4(iPosition, 1.0);";
-    if vertex.matches(ANCHOR).count() != 1 {
-        return Err("particle vertex shader missing camera-facing billboard anchor".into());
+    let replace_once = |src: String, anchor: &str, body: &str| -> Result<String, String> {
+        if src.matches(anchor).count() != 1 {
+            return Err(format!("particle vertex shader missing anchor: {anchor}"));
+        }
+        Ok(src.replacen(anchor, body, 1))
+    };
+    const MV_ANCHOR: &str = "    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);";
+    const BILLBOARD_ANCHOR: &str = "      mv = modelViewMatrix * vec4(iPosition, 1.0);";
+    const OUTPUT_ANCHOR: &str = "    vUv = iFrame.xy + uv * iFrame.zw;
+    vDepth = -mv.z;
+    gl_Position = projectionMatrix * mv;
+    // Draw against the clear depth behind opaque scenery, outside the near scene's fade.
+    if (dome) {
+      gl_Position.z = gl_Position.w;
+      vSoftDistance = 0.0;
+      vDepth = 0.0;
     }
-    Ok(vertex.replacen(
-        ANCHOR,
-        "      mv = modelViewMatrix * vec4(iPosition, 1.0);\n\
-         float nearDepth = -mv.z - 1.0;\n\
-         if (nearDepth <= 0.0) {\n\
-           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n\
-           return;\n\
-         }\n\
-         float nearSpan = 2.0 * size;\n\
-         if (nearSpan > 0.0 && nearDepth < nearSpan) {\n\
-           vColor.a *= nearDepth / nearSpan;\n\
+    if (gl_Position == vec4(0.0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    }";
+
+    let vertex = replace_once(
+        vertex.to_owned(),
+        MV_ANCHOR,
+        "    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);\n    bool bfeCulled = false;",
+    )?;
+    let vertex = replace_once(
+        vertex,
+        BILLBOARD_ANCHOR,
+        "      mv = modelViewMatrix * vec4(iPosition, 1.0);
+         float nearDepth = -mv.z - 1.0;
+         if (!(nearDepth > 0.0)) {
+           bfeCulled = true;
+         } else {
+           float nearSpan = 2.0 * size;
+           if (nearSpan > 0.0 && nearDepth < nearSpan) {
+             vColor.a *= nearDepth / nearSpan;
+           }
          }",
-        1,
-    ))
+    )?;
+    replace_once(
+        vertex,
+        OUTPUT_ANCHOR,
+        "    if (bfeCulled) {
+      vUv = vec2(0.0);
+      vColor = vec4(0.0);
+      vDepth = 0.0;
+      vSoftDistance = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    } else {
+      vUv = iFrame.xy + uv * iFrame.zw;
+      vDepth = -mv.z;
+      gl_Position = projectionMatrix * mv;
+      // Draw against the clear depth behind opaque scenery, outside the near scene's fade.
+      if (dome) {
+        gl_Position.z = gl_Position.w;
+        vSoftDistance = 0.0;
+        vDepth = 0.0;
+      }
+      if (gl_Position == vec4(0.0)) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      }
+    }",
+    )
 }
 
 /// A program a Battlefront II battle builds itself: what the program builder is handed for it.
@@ -1084,6 +1186,85 @@ mod batch_capacity_tests {
         glsl
     }
 
+    /// Lower one stage to GLSL ES 3.00 as an OpenGL ES 3.0 context compiles it.
+    fn lower_es_stage(label: &str, src: &str, vertex: bool, kind: bfe_render::shader::Kind, lamps: bool) -> String {
+        use bfe_render::shader::{rewrite_lamps, Stage};
+        let stage = if vertex { Stage::Vertex } else { Stage::Fragment };
+        let glsl = rewrite_lamps(src, stage, kind, lamps).unwrap_or_else(|e| panic!("{label}: rewrite_lamps failed: {e}"));
+        assert!(glsl.starts_with("#version 300 es\n"), "{label}: missing GLSL ES 3.00 header");
+        assert!(glsl.contains("void main()"), "{label}: missing main entry point");
+        let (mut braces, mut parens) = (0i32, 0i32);
+        for ch in glsl.chars() {
+            match ch {
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                '(' => parens += 1,
+                ')' => parens -= 1,
+                _ => {}
+            }
+            assert!(braces >= 0 && parens >= 0, "{label}: unbalanced delimiter");
+        }
+        assert_eq!((braces, parens), (0, 0), "{label}: unclosed delimiter");
+        let (_, _, uniforms) = interface(&glsl, vertex);
+        for (i, (_, name)) in uniforms.iter().enumerate() {
+            assert!(uniforms[..i].iter().all(|(_, n)| n != name), "{label}: uniform {name} declared twice");
+        }
+        glsl
+    }
+
+    fn brace_body<'a>(label: &str, src: &'a str, marker: &str) -> &'a str {
+        let start = src.find(marker).unwrap_or_else(|| panic!("{label}: missing `{marker}`")) + marker.len();
+        let mut depth = 1i32;
+        for (offset, ch) in src[start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[start..start + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{label}: unclosed `{marker}`");
+    }
+
+    /// Every vertex shader output and `gl_Position` must be assigned unconditionally before any
+    /// branch in `main`, with no early `return;` and with every output rewritten on the culled
+    /// path when `bfeCulled` is present.
+    fn assert_vertex_outputs_defined(label: &str, vertex: &str) {
+        let (_, vertex_outs, _) = interface(vertex, true);
+        assert!(!vertex_outs.is_empty(), "{label}: vertex shader declares no outputs");
+        let main = brace_body(label, vertex, "void main() {");
+        assert!(!main.contains("return;"), "{label}: early return in vertex main risks undefined varyings");
+        let prologue = main.split("if (").next().unwrap_or(main);
+        let prologue = prologue.split("for (").next().unwrap_or(prologue);
+        for (_, name) in &vertex_outs {
+            assert!(
+                prologue.contains(&format!("{name} =")),
+                "{label}: varying `{name}` is not initialized before first branch"
+            );
+        }
+        assert!(
+            prologue.contains("gl_Position ="),
+            "{label}: `gl_Position` is not initialized before first branch"
+        );
+        if main.contains("if (bfeCulled) {") {
+            let culled = brace_body(label, main, "if (bfeCulled) {");
+            for (_, name) in &vertex_outs {
+                assert!(
+                    culled.contains(&format!("{name} =")),
+                    "{label}: varying `{name}` is not assigned on the `bfeCulled` path"
+                );
+            }
+            assert!(
+                culled.contains("gl_Position ="),
+                "{label}: `gl_Position` is not assigned on the `bfeCulled` path"
+            );
+        }
+    }
+
     /// A shader program links only when every input of the fragment stage is an output of the vertex
     /// stage with the same type and a uniform both stages name has one type.
     fn assert_stages_link(label: &str, vertex: &str, fragment: &str) {
@@ -1134,6 +1315,44 @@ mod batch_capacity_tests {
             assert_stages_link(key, &vs, &fs);
             assert!(vs.contains("float nearDepth = -mv.z - 1.0;"), "{key}");
             assert!(vs.contains("float nearSpan = 2.0 * size;"), "{key}");
+        }
+    }
+
+    #[test]
+    fn stock_and_swbf2_particle_shaders_define_all_varyings_without_early_returns() {
+        for key in [
+            "effects/particle-cpu",
+            "effects/particle-cpu-shadow",
+            "effects/particle-analytic",
+            "effects/particle-analytic-shadow",
+            "effects/particle-bolt",
+            "effects/particle-bolt-shadow",
+        ] {
+            let spec = bfe_render::programs::spec(key).unwrap();
+            let (vs_src, fs_src) = bfe_render::programs::sources(spec);
+            let es_vs = lower_es_stage(&format!("{key}/es/vs"), &vs_src, true, spec.kind, spec.lamps);
+            let es_fs = lower_es_stage(&format!("{key}/es/fs"), &fs_src, false, spec.kind, spec.lamps);
+            assert_stages_link(&format!("{key}/es"), &es_vs, &es_fs);
+            assert_vertex_outputs_defined(&format!("{key}/es"), &es_vs);
+
+            let gl_vs = lower_stage(&format!("{key}/gl/vs"), &vs_src, true, spec.kind, spec.lamps);
+            let gl_fs = lower_stage(&format!("{key}/gl/fs"), &fs_src, false, spec.kind, spec.lamps);
+            assert_stages_link(&format!("{key}/gl"), &gl_vs, &gl_fs);
+            assert_vertex_outputs_defined(&format!("{key}/gl"), &gl_vs);
+        }
+
+        let built = built_program_sources().unwrap();
+        assert_eq!(built.len(), 5);
+        for program in &built {
+            let es_vs = lower_es_stage(&format!("{}/es/vs", program.name), &program.vertex, true, program.kind, program.lamps);
+            let es_fs = lower_es_stage(&format!("{}/es/fs", program.name), &program.fragment, false, program.kind, program.lamps);
+            assert_stages_link(&format!("{}/es", program.name), &es_vs, &es_fs);
+            assert_vertex_outputs_defined(&format!("{}/es", program.name), &es_vs);
+
+            let gl_vs = lower_stage(&format!("{}/gl/vs", program.name), &program.vertex, true, program.kind, program.lamps);
+            let gl_fs = lower_stage(&format!("{}/gl/fs", program.name), &program.fragment, false, program.kind, program.lamps);
+            assert_stages_link(&format!("{}/gl", program.name), &gl_vs, &gl_fs);
+            assert_vertex_outputs_defined(&format!("{}/gl", program.name), &gl_vs);
         }
     }
 }

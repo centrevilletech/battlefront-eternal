@@ -143,8 +143,9 @@ impl Haze {
         textures: &[u32],
         gpu: &mut Resources,
         bridge: &mut Bridge,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, bfe_render::effects::WarmError> {
         let first = materials.first().ok_or("no haze material")?;
+        bfe_render::effects::begin_particle_setup(&bridge.r.core.gl)?;
         let mut image = |sampler: &str| -> Result<(u32, u32, u32), String> {
             let source = gpu.source(&target([1, 1], true))?;
             let sample = gpu.sample(source, sampler)?;
@@ -168,18 +169,14 @@ impl Haze {
             attributes.extend([location(name)?, size]);
         }
         let add = [1, glow::FUNC_ADD, glow::FUNC_ADD, glow::ONE, glow::ONE, glow::ONE, glow::ONE];
-        let handle = bridge.fx_add_batch(program, textures[first.image] as i32, &add, location("corner")?, &attributes, -1);
+        let image = *textures.get(first.image).ok_or("missing heat haze texture")?;
+        let handle = bridge.fx_add_batch(program, image as i32, &add, location("corner")?, &attributes, -1);
         bridge.fx_batch_interleaved(handle);
         // The field has no depth of its own: the particles test the scene's themselves.
         bridge.fx_batch_depth(handle, 0, glow::ALWAYS);
         bridge.r.effects.batch_constants(&bridge.r.core, handle, &[("hazeSettings", &first.settings)]);
-        bridge.r.effects.prepare_batch(&bridge.r.core, handle, CAPACITY);
-        let slot = particles.batches.len();
-        particles.batches.push(Batch { target: super::BatchTarget::Effect(handle), analytic: false, at: particles.words, stride: 21, capacity: CAPACITY, count: 0, order: 0 });
-        particles.words += CAPACITY * 21;
-        for m in materials {
-            particles.effect_batches[m.definition] = Some(slot);
-        }
+        bfe_render::effects::check_warm_errors(&bridge.r.core.gl)?;
+        bridge.r.effects.prepare_batch(&bridge.r.core, handle, CAPACITY)?;
         // The composite: one instance, the part of the screen it covers.
         let uniforms = ["hazeField", "sceneColor", "cameraRange", "hazeSettings"].map(str::to_owned);
         let program = bridge.r.core.add_program(
@@ -196,7 +193,16 @@ impl Haze {
         bridge.fx_batch_sampler(composite, "hazeField", 11, field.2 as i32);
         bridge.fx_batch_sampler(composite, "sceneColor", 12, scene.2 as i32);
         bridge.r.effects.batch_constants(&bridge.r.core, composite, &[("hazeSettings", &first.settings)]);
-        bridge.r.effects.prepare_batch(&bridge.r.core, composite, 1);
+        bfe_render::effects::check_warm_errors(&bridge.r.core.gl)?;
+        bridge.r.effects.prepare_batch(&bridge.r.core, composite, 1)?;
+        // Only publish the field batch once both programs and buffers
+        // exist. A failed optional composite leaves no unreserved draw.
+        let slot = particles.batches.len();
+        particles.batches.push(Batch { target: super::BatchTarget::Effect(handle), analytic: false, at: particles.words, stride: 21, capacity: CAPACITY, count: 0, order: 0 });
+        particles.words += CAPACITY * 21;
+        for m in materials {
+            particles.effect_batches[m.definition] = Some(slot);
+        }
         let composite_at = particles.words;
         particles.words += 4;
         bridge.fx_reserve(particles.words as u32);
@@ -320,30 +326,47 @@ pub(super) fn haze_vertex(vertex: &str) -> Result<String, String> {
         "  out vec4 vColor;",
         "  out vec4 vColor;\n  out vec2 vCorner;\n  out vec3 vWorld;\n  out vec4 vHazeClip;\n  out vec2 vHazeScale;",
     )?;
+    let vertex = replace_once(
+        vertex,
+        "    vSoftDistance = 0.0;\n    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+        "    vSoftDistance = 0.0;\n    vCorner = vec2(0.0);\n    vWorld = vec3(0.0);\n    vHazeClip = vec4(2.0, 2.0, 2.0, 1.0);\n    vHazeScale = vec2(0.0);\n    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+    )?;
     let vertex = replace_once(vertex, "    vColor = iColor;", "    vColor = iColor;\n    vCorner = corner;")?;
     let vertex = replace_once(
         vertex,
         "      mv.xy += vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * size;",
         &format!(
-            "      float hazeReach = projectionMatrix[1][1] / max(-mv.z, 0.01);\n\
-             float hazeShown = smoothstep({SMALL_NONE}, {SMALL_FULL}, size * hazeReach);\n\
-             if (hazeShown <= 0.0) {{\n\
-               gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n\
-               return;\n\
-             }}\n\
-             vColor.a *= hazeShown;\n\
-             vHazeScale = vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * (0.5 / max(-mv.z, 0.01));\n\
-             vec2 hazeOffset = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * size;\n\
-             vWorld = iPosition\n\
-               + vec3(modelViewMatrix[0][0], modelViewMatrix[1][0], modelViewMatrix[2][0]) * hazeOffset.x\n\
-               + vec3(modelViewMatrix[0][1], modelViewMatrix[1][1], modelViewMatrix[2][1]) * hazeOffset.y;\n\
-             mv.xy += hazeOffset;"
+            "      if (!bfeCulled) {{
+               float hazeReach = projectionMatrix[1][1] / max(-mv.z, 0.01);
+               float hazeShown = smoothstep({SMALL_NONE}, {SMALL_FULL}, size * hazeReach);
+               if (!(hazeShown > 0.0)) {{
+                 bfeCulled = true;
+               }} else {{
+                 vColor.a *= hazeShown;
+                 vHazeScale = vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * (0.5 / max(-mv.z, 0.01));
+                 vec2 hazeOffset = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * size;
+                 vWorld = iPosition
+                   + vec3(modelViewMatrix[0][0], modelViewMatrix[1][0], modelViewMatrix[2][0]) * hazeOffset.x
+                   + vec3(modelViewMatrix[0][1], modelViewMatrix[1][1], modelViewMatrix[2][1]) * hazeOffset.y;
+                 mv.xy += hazeOffset;
+               }}
+             }}"
         ),
+    )?;
+    let vertex = replace_once(
+        vertex,
+        "      vSoftDistance = 0.0;\n      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+        "      vSoftDistance = 0.0;\n      vCorner = vec2(0.0);\n      vWorld = vec3(0.0);\n      vHazeClip = vec4(2.0, 2.0, 2.0, 1.0);\n      vHazeScale = vec2(0.0);\n      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);",
+    )?;
+    let vertex = replace_once(
+        vertex,
+        "      gl_Position = projectionMatrix * mv;",
+        "      gl_Position = projectionMatrix * mv;\n      vHazeClip = gl_Position;",
     )?;
     replace_once(
         vertex,
-        "    gl_Position = projectionMatrix * mv;",
-        "    gl_Position = projectionMatrix * mv;\n    vHazeClip = gl_Position;",
+        "      if (gl_Position == vec4(0.0)) {\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n      }",
+        "      if (gl_Position == vec4(0.0)) {\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n        vHazeClip = gl_Position;\n      }",
     )
 }
 
@@ -404,8 +427,21 @@ mod tests {
         let spec = bfe_render::programs::spec("effects/particle-cpu").unwrap();
         let (base, _) = bfe_render::programs::sources(spec);
         let vertex = haze_vertex(&base).unwrap();
-        for wanted in ["out vec3 vWorld;", "vCorner = corner;", "vHazeClip = gl_Position;", "float hazeShown = smoothstep(0.004, 0.013, size * hazeReach);", "float nearDepth = -mv.z - 1.0;"] {
+        for wanted in [
+            "out vec3 vWorld;",
+            "vCorner = corner;",
+            "vHazeClip = gl_Position;",
+            "float hazeShown = smoothstep(0.004, 0.013, size * hazeReach);",
+            "float nearDepth = -mv.z - 1.0;",
+            "if (!(hazeShown > 0.0))",
+            "vWorld = vec3(0.0);",
+            "vHazeScale = vec2(0.0);",
+        ] {
             assert!(vertex.contains(wanted), "{wanted}");
         }
+        assert!(!vertex.contains("return;"), "haze vertex shader must not early-return before writing varyings");
+        let fragment = include_str!("haze.frag");
+        assert!(fragment.contains("max(vHazeClip.w, 1e-5)"));
+        assert!(fragment.contains("vSoftDistance > 0.0"));
     }
 }

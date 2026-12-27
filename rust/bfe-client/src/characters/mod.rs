@@ -1085,6 +1085,25 @@ impl Characters {
                 network::ShotReplay { rounds: &replay.shots, ids: &guns.ids, ahead: &guns.ahead }
             })
             .unwrap_or_default();
+        let own_throw_ahead = self.ahead.is_some()
+            && replay.is_some_and(|r| r.ahead())
+            && resources.is_some();
+        let own_throwing = own_throw_ahead
+            .then(|| {
+                let replay = replay?;
+                let guns = resources?.shot_weapons();
+                replay
+                    .weapons()
+                    .filter(|weapon| weapon.busy())
+                    .filter_map(|weapon| {
+                        let idx = (weapon.def.0 as usize).checked_sub(1)?;
+                        let is_grenade = (*guns.thrown.get(idx)?)?;
+                        let reg_id = guns.ids.get(idx).copied().unwrap_or(0);
+                        Some((idx, weapon.throw_time, is_grenade, weapon.charge, reg_id))
+                    })
+                    .next()
+            })
+            .flatten();
         let own_charging = replay.zip(resources).is_some_and(|(replay, resources)| {
             matches!(resources.predicted_primary_charge(replay), Some(Some(_)))
         });
@@ -1190,7 +1209,11 @@ impl Characters {
                 let slot = &mut self.slots[i];
                 let model = &self.models[slot.model];
                 let weapon = model.weapon_index(e.weapon_id);
-                let predicted = e.owner == own_life && shots.predicts(e.weapon_id);
+                let predicted = e.owner == own_life && if e.prepare {
+                    own_throw_ahead
+                } else {
+                    shots.predicts(e.weapon_id)
+                };
                 if let Some(ahead) = self.ahead.filter(|a| a.id == e.owner) {
                     // World events (reloads, throws, world-only rounds) must begin on the predicted body clock.
                     e.tick = ahead.newest(f64::from(e.tick));
@@ -1242,6 +1265,15 @@ impl Characters {
             let held = row[r::WEAPON] as usize;
             let weapon = model.weapon_index(held).unwrap_or(0);
             if own {
+                if own_throw_ahead {
+                    slot.clocks.predict_throw(
+                        own_throwing.map(|(idx, throw_time, is_grenade, charge, reg_id)| {
+                            (idx, throw_time, is_grenade, charge, model.weapon_index(reg_id))
+                        }),
+                        &model.class,
+                        record_tick.max(snapshot_tick),
+                    );
+                }
                 // A render frame can fire between two publications of the same
                 // body tick. Record it before the duplicate pose is skipped.
                 shots.apply(

@@ -35,9 +35,11 @@ def archive():
 
 
 def recording():
-    calls = ["WeFt", "Bobbin", "AbsentThread", "WEFT", "Bobbin", "Spare"]
+    # A second request for Weft is recorded, but its body (including
+    # the nested request for Bobbin) only runs on the first load.
+    calls = ["WeFt", "Bobbin", "AbsentThread", "WEFT", "Spare"]
     return {"script": "loomc_spin", "calls": [{"name": "ScriptCB_DoFile", "args": [n]} for n in calls],
-            "loaded_scripts": ["loomc_spin", "Weft", "Bobbin", "Weft", "Bobbin", "Spare"]}
+            "loaded_scripts": ["loomc_spin", "Weft", "Bobbin", "Weft", "Spare"]}
 
 
 def write_effect_pack(directory, map_id="loom", mission="loomc_spin"):
@@ -52,6 +54,11 @@ def write_effect_pack(directory, map_id="loom", mission="loomc_spin"):
 def empty_map_art(directory):
     from zero_class_art2 import write_map_art
     write_map_art(directory / "hud", {}, {}, directory)
+
+
+COMMON_BYTES = b'{"fontCatalogVersion":1}'
+
+
 def interface_files(lvl_pc, out):
     """In place of the loading screen and battle interface the invented installs have no archives for."""
     from prepare import Ran
@@ -106,8 +113,8 @@ class ScriptChainTests(unittest.TestCase):
         chain = script_chain("loom", recording(), script_index(archive()))
         records = chain.record()["scripts"]
         self.assertEqual([r["name"] for r in records],
-                         ["loomc_spin", "WeFt", "Bobbin", "AbsentThread", "WEFT", "Bobbin", "Spare"])
-        self.assertEqual(chain.manifest["chunks"], ["loomc_spin", "weft", "bobbin", "weft", "bobbin", "spare"])
+                         ["loomc_spin", "WeFt", "Bobbin", "AbsentThread", "WEFT", "Spare"])
+        self.assertEqual(chain.manifest["chunks"], ["loomc_spin", "weft", "bobbin", "weft", "spare"])
         self.assertEqual(chain.manifest["entry"], "loomc_spin")
         self.assertEqual((chain.manifest["era"], chain.manifest["mode"]), ("cw", "spin"))
         self.assertEqual(chain.path, "maps/loom/scripts/cw-spin.json")
@@ -123,7 +130,7 @@ class ScriptChainTests(unittest.TestCase):
             chain.write(root)
             self.assertEqual(json.loads((root / chain.path).read_bytes()), chain.manifest)
             self.assertEqual(len(list((root / "scripts").iterdir())), 3)
-            for index, fixture in ((0, "loom"), (1, "weft"), (2, "bobbin"), (4, "weft"), (5, "bobbin"), (6, "bobbin")):
+            for index, fixture in ((0, "loom"), (1, "weft"), (2, "bobbin"), (4, "weft"), (5, "bobbin")):
                 row, data = records[index], expected[fixture]
                 digest = hashlib.sha256(data).hexdigest()
                 self.assertEqual((row["archive"], row["length"], row["sha256"]), ("mission.lvl", len(data), digest))
@@ -279,7 +286,7 @@ class ScriptChainTests(unittest.TestCase):
                                                  "barriers": [], "hints": [], "layers": {"reed": {"barriers": [], "hints": []}}}))
                 elif stage == "common":
                     (out / "common").mkdir(parents=True, exist_ok=True)
-                    (out / "common/common.json").write_text("{}")
+                    (out / "common/common.json").write_bytes(COMMON_BYTES)
                 return True
 
             with (mock.patch("zero_mission2.GAME", game), mock.patch("zero_paths.PUBLIC", root),
@@ -460,7 +467,7 @@ class ScriptChainTests(unittest.TestCase):
                                                      "barriers": [], "hints": [],
                                                      "layers": {"reed": {"barriers": [], "hints": []}}}))
                 elif stage == "common":
-                    put(out, "common/common.json", b"{}")
+                    put(out, "common/common.json", COMMON_BYTES)
                     put(out, "common/anim_banks.json", b'{"banks":[]}')
                 return True
 
@@ -493,7 +500,7 @@ class ScriptChainTests(unittest.TestCase):
                                                 "reticles:hud", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
-                self.assertEqual(listed["common/common.json"], [2])
+                self.assertEqual(listed["common/common.json"], [len(COMMON_BYTES)])
                 self.assertEqual(listed["firstperson/anims.bin"], [4, hashlib.sha256(b"reed").hexdigest()])
                 self.assertIn("maps/loom/map.json", [entry[0] for entry in outputs["map:loom"]])
                 pack = root / "maps/loom/effects/loomc_spin/effects.json"
@@ -703,7 +710,7 @@ class TwoMapPreparation(unittest.TestCase):
             stage = args[args.index("--only") + 1]
             if stage == "common":
                 ran.append("common")
-                put_file(out, "common/common.json", b"{}")
+                put_file(out, "common/common.json", COMMON_BYTES)
                 return True
             if stage == "water":
                 put_file(out, f"water/{args[0]}/water.json", b'{"water":null}')

@@ -63,6 +63,9 @@ pub struct Profile<C: HasContext> {
     pub gpu_supported: bool,
     gpu_scale: f64,
     frame: u64,
+    // A failed draw can drop its timer token before the queries have
+    // reached the pending queue. Keep ownership throughout that interval.
+    queries: Vec<C::Query>,
     pending: VecDeque<(&'static str, C::Query, C::Query, u64)>,
     free: Vec<C::Query>,
     samples: BTreeMap<&'static str, Samples>,
@@ -70,7 +73,7 @@ pub struct Profile<C: HasContext> {
     pub triangles: u64,
 }
 impl<C: HasContext> Default for Profile<C> {
-    fn default() -> Self { Self { enabled:false, gpu_supported:false, gpu_scale:1., frame:0, pending:VecDeque::new(), free:vec![], samples:BTreeMap::new(), draws:0, triangles:0 } }
+    fn default() -> Self { Self { enabled:false, gpu_supported:false, gpu_scale:1., frame:0, queries:vec![], pending:VecDeque::new(), free:vec![], samples:BTreeMap::new(), draws:0, triangles:0 } }
 }
 impl<C: HasContext> Profile<C> {
     pub fn enable(&mut self, gl: &C) {
@@ -90,11 +93,18 @@ impl<C: HasContext> Profile<C> {
             if self.enabled { self.samples.entry(label).or_default().cpu(self.frame,start.elapsed_ms()); }
         }
     }
+    fn query(&mut self, gl: &C) -> Option<C::Query> {
+        if let Some(query) = self.free.pop() { return Some(query); }
+        if self.queries.len() >= 1024 { return None; }
+        let query = unsafe { gl.create_query().ok()? };
+        self.queries.push(query);
+        Some(query)
+    }
     pub fn begin(&mut self, gl: &C) -> Option<Token<C::Query>> {
         let start = self.clock()?;
         let query = if self.gpu_supported && self.pending.len() < 512 {
-            let a = self.free.pop().or_else(|| unsafe { gl.create_query().ok() });
-            let b = self.free.pop().or_else(|| unsafe { gl.create_query().ok() });
+            let a = self.query(gl);
+            let b = self.query(gl);
             match (a, b) {
                 (Some(a), Some(b)) => Some((a, b)),
                 (a, b) => { self.free.extend(a); self.free.extend(b); None }
@@ -148,8 +158,18 @@ impl<C: HasContext> Profile<C> {
             eprintln!("graphics row: {label} | {n} | {:.6}/{:.6} | {:.6}/{:.6} | {:.2} | {:.2}",cpu.0,cpu.1,gpu.0,gpu.1,s.draws as f64/n.max(1) as f64,s.triangles as f64/n.max(1) as f64);
         }
         eprintln!("graphics totals: frames={} draws={} triangles={} GPU-pending={}",self.frame,self.draws,self.triangles,self.pending.len());
-        for q in self.free.drain(..).chain(self.pending.drain(..).flat_map(|(_,a,b,_)|[a,b])) {unsafe {gl.delete_query(q);}}
-        self.enabled=false;
+        self.release_queries(gl);
+    }
+    pub(crate) fn release_queries(&mut self, gl: &C) {
+        self.free.clear();
+        self.pending.clear();
+        for query in self.queries.drain(..) {
+            // Each new name enters the list once, even when reused over
+            // many frames. The renderer still has the creating context.
+            unsafe { gl.delete_query(query); }
+        }
+        self.enabled = false;
+        self.gpu_supported = false;
     }
 }
 

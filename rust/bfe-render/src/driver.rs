@@ -2,6 +2,12 @@
 //! No answer refuses a battle: each one names the next best thing this driver has.
 use glow::HasContext;
 
+/// Consume one error from the current context at a diagnostic checkpoint.
+pub fn gl_error<C: HasContext>(gl: &C) -> u32 {
+    // SAFETY: this query has no data or buffer arguments.
+    unsafe { gl.get_error() }
+}
+
 /// The developer switch's name in the environment.
 pub const SWITCH: &str = "BFE_DEV_DRIVER_WITHOUT";
 
@@ -23,11 +29,13 @@ pub struct Without {
     pub units: bool,
     /// The driver's own multi-draw call (see `multi_draw_draws`).
     pub multi_draw: bool,
+    /// Worker context for preparing shared particle shaders.
+    pub shared_context: bool,
 }
 
 impl Without {
-    pub const NAMES: [&'static str; 5] = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw"];
-    pub const ALL: Self = Self { half_float: true, half_float_samples: true, storage: true, units: true, multi_draw: true };
+    pub const NAMES: [&'static str; 6] = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw", "shared-context"];
+    pub const ALL: Self = Self { half_float: true, half_float_samples: true, storage: true, units: true, multi_draw: true, shared_context: true };
 
     /// The switch's text: names joined by commas, or `all`.
     pub fn named(text: &str) -> Result<Self, String> {
@@ -39,6 +47,7 @@ impl Without {
                 "texture-storage" => without.storage = true,
                 "texture-units" => without.units = true,
                 "multi-draw" => without.multi_draw = true,
+                "shared-context" => without.shared_context = true,
                 "all" => without = Self::ALL,
                 _ => return Err(format!("{SWITCH}: \"{name}\" is none of {}, all", Self::NAMES.join(", "))),
             }
@@ -59,7 +68,7 @@ impl Without {
     }
 
     pub fn names(self) -> Vec<&'static str> {
-        let on = [self.half_float, self.half_float_samples, self.storage, self.units, self.multi_draw];
+        let on = [self.half_float, self.half_float_samples, self.storage, self.units, self.multi_draw, self.shared_context];
         Self::NAMES.into_iter().zip(on).filter(|(_, on)| *on).map(|(name, _)| name).collect()
     }
 }
@@ -87,8 +96,8 @@ fn intels_own(vendor: &str, windows: bool) -> bool {
 
 /// Whether a battle's particle shaders may be readied in a second context while it loads. Without
 /// it they are readied in the window's, as a 2004 battle's always are.
-pub fn second_context(vendor: &str) -> bool {
-    !intels_own(vendor, cfg!(windows))
+pub fn second_context(vendor: &str, without: Without) -> bool {
+    !without.shared_context && !intels_own(vendor, cfg!(windows))
 }
 
 /// The next fewer samples to try for a multisampled buffer the driver did not complete: half
@@ -122,7 +131,7 @@ impl Limits {
         half_float_samples: i32::MAX,
         storage: true,
         fragment_units: i32::MAX,
-        without: Without { half_float: false, half_float_samples: false, storage: false, units: false, multi_draw: false },
+        without: Without { half_float: false, half_float_samples: false, storage: false, units: false, multi_draw: false, shared_context: false },
     };
 
     /// As `self`, less what the developer switch withholds.
@@ -335,8 +344,11 @@ mod tests {
         assert!(!intels_own("Intel", false), "Mesa's driver on Linux");
         assert!(!intels_own("NVIDIA Corporation", true));
         assert_eq!(multi_draw_draws("Intel", Without::default()), !cfg!(windows));
-        assert_eq!(second_context("Intel"), !cfg!(windows));
-        assert!(second_context("NVIDIA Corporation"));
+        assert_eq!(second_context("Intel", Without::default()), !cfg!(windows));
+        assert!(second_context("NVIDIA Corporation", Without::default()));
+        let single = Without::named("multi-draw,shared-context").unwrap();
+        assert!(!second_context("Mesa", single));
+        assert!(!multi_draw_draws("Mesa", single));
     }
 
     #[test]
@@ -355,7 +367,7 @@ mod tests {
         assert_eq!(driver.less(Without::named("texture-units").unwrap()).fragment_units, UNITS_PROMISED);
         // A driver that promises fewer keeps its own number.
         assert_eq!(Limits { fragment_units: 8, ..driver }.less(Without::ALL).fragment_units, 8);
-        assert!(driver.less(Without::ALL).line().ends_with("without half-float, half-float-msaa, texture-storage, texture-units, multi-draw"));
+        assert!(driver.less(Without::ALL).line().ends_with("without half-float, half-float-msaa, texture-storage, texture-units, multi-draw, shared-context"));
         assert_eq!(driver.line(), "half-float targets yes, samples 8 (half-float 8), texture storage yes, 32 textures in a fragment shader");
     }
 

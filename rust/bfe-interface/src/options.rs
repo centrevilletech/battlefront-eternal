@@ -759,7 +759,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 80] = [
+pub static OPTIONS: [OptionSpec; 81] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -935,6 +935,7 @@ pub static OPTIONS: [OptionSpec; 80] = [
         0.05,
         SliderFormat::Percent,
     ),
+    OptionSpec::toggle("fullscreen", "video", "FULLSCREEN", None, ApplyMode::Live, None),
     // 14b. `displayMode`: full-screen output resolution (`desktop`, or one of the monitor's modes as `WxH`).
     // Default: `"desktop"`; another mode switches the display while the game is full screen, with a
     // 15-second keep-or-revert confirmation (OptionsController).
@@ -1660,7 +1661,7 @@ pub static OPTIONS: [OptionSpec; 80] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 80] = [
+pub const OPTION_KEYS: [&str; 81] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1680,6 +1681,7 @@ pub const OPTION_KEYS: [&str; 80] = [
     "performancePreset",
     "renderer",
     "vrHudScale",
+    "fullscreen",
     "displayMode",
     "interfaceScale",
     "brightness",
@@ -1820,6 +1822,7 @@ pub fn option_note(
     };
     // The notes of rows with their own (`note`).
     let custom = match key {
+        "fullscreen" => "PRESS F11 TO SWITCH BETWEEN FULLSCREEN AND WINDOWED MODE".to_string(),
         "enhanceModAudio" => "USE EXTRA DISK SPACE FOR MOD SOUND WHEN INSTALLING OR PREPARING AGAIN. REQUIRES ENHANCED SOUND".to_string(),
         "serverBrowserPrivacy" => match settings.get_string(key).as_str() {
             "standard" => "PING CHECKS CAN REVEAL YOUR IP TO SERVERS EVEN IF YOU RELAY GAMEPLAY",
@@ -1898,12 +1901,18 @@ pub fn format_option_value(
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> String {
+    if spec.key == "displayMode" && !settings.get_bool("fullscreen") {
+        return "WINDOWED".into();
+    }
     let val = row_value(spec, settings);
     match spec.kind {
         // Look up the matching choice item's localized label, or format raw value as fallback.
         OptionKind::Choice => {
             if let Some(choice) = choices_of(spec).iter().find(|c| c.value.matches(&val)) {
                 say(strings, choice.label_key, choice.label)
+            } else if spec.key == "displayMode" {
+                // The saved mode may belong to another monitor or platform.
+                "DESKTOP".into()
             } else if matches!(spec.key, "audioLanguage" | "audioLanguage2004") {
                 // A profile may have come from a different installation.
                 ORIGINAL.label.to_string()
@@ -1948,6 +1957,9 @@ pub fn step_option(spec: &OptionSpec, settings: &mut Settings, dir: i32) -> bool
     let step_dir = if dir < 0 { -1 } else { 1 };
     match spec.kind {
         OptionKind::Choice => {
+            if spec.key == "displayMode" && !settings.get_bool("fullscreen") {
+                return false;
+            }
             let choices = choices_of(spec);
             if choices.len() < 2 {
                 return false;
@@ -2006,7 +2018,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 82);
+        assert_eq!(DEFAULTS.len(), 83);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

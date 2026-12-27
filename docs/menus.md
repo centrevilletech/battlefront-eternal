@@ -222,10 +222,9 @@ end also the online and credits rows and STEAM & DISCORD,
   INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE, STATS LINE,
   SIMULATION RATE, RESET TO DEFAULTS.
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
-  when the graphics driver draws in software), RESOLUTION (DESKTOP, or one of
-  the monitor's own modes for exclusive full screen, as the 2004 game's
-  option offered them), frame limit, adaptive resolution, render scale (0.25 to 2; its
-  note the 3D view's size), upscaler (its note what each costs) and
+  when the graphics driver draws in software), FULLSCREEN, RESOLUTION,
+  frame limit, adaptive resolution, render scale (0.25 to 2, with the size of
+  the 3D view shown below), upscaler (its note what each costs) and
   sharpening, antialiasing, shadows, texture filtering, compressed
   textures, water, view distance (SHORT, ORIGINAL, FAR, MAXIMUM), far terrain, bump mapping, soft focus,
   bloom, motion blur, soft particles, lamp light; then each effect's
@@ -233,6 +232,13 @@ end also the online and credits rows and STEAM & DISCORD,
   and sky, rain, blaster bolts, jetpacks, droidekas, destruction, death
   camera). They scroll. RESET TO DEFAULTS in the middle (the original's AUTO
   DETECT place).
+
+  FULLSCREEN starts on by default except on Omarchy and Hyprland. Change
+  it here or press F11 in the menus or in battle. The game remembers either
+  choice. RESET TO DEFAULTS follows the current desktop again. In fullscreen,
+  RESOLUTION uses the desktop mode unless you choose a monitor mode on
+  Windows or X11 and confirm it within 15 seconds. Switching to a window
+  during the preview cancels the change.
 - **AUDIO OPTIONS:** MASTER, MUSIC, SFX, SPEECH, AMBIENCE and INTERFACE
   VOLUME sliders; SOUND (ENHANCED or CLASSIC), OUTPUT MODE, DYNAMICS, MONO,
   CLARITY; SPEAKER TEST (the audio panel: speaker test and the mix, where a
@@ -315,6 +321,12 @@ On the 2004 page the released controls work as follows.
   (0.6, 0.5), 20 units down; BACK at the bottom left. Nothing is dimmed.
   RESUME GAME is focused each time it opens. Online, RESTART MISSION is
   hidden and PLAYER LIST is shown.
+- **Finding friends.** Open PLAYER LIST, select a player and choose MARK
+  FRIEND. Use UNMARK FRIEND to clear the star. Only you see the mark, and
+  it lasts for this battle. In both games a chevron points to a visible
+  teammate and a gold star marks a friend on your team. A red arrow and
+  name identify an enemy only while you aim at them. Cover, cloaking and
+  the server's `showNames` setting can hide labels, including a friend's.
 - **The world** stops in single player: the local world thread is paused
   (the fixed clock doesn't advance) and its frame, darkened and blurred, is
   drawn once and shown again until something changes it. In a network game

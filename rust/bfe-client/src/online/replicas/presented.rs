@@ -98,6 +98,8 @@ struct Input<'a> {
     #[serde(default)]
     melee: bool,
     #[serde(default)]
+    prepare: bool,
+    #[serde(default)]
     source: Option<[f64; 3]>,
     #[serde(default)]
     hit_kind: Option<&'a str>,
@@ -125,6 +127,10 @@ pub struct Presented {
     // in the definitions' own order, which the local player's predicted
     // arsenal names.
     pub(super) definitions: Vec<(usize, bool, usize)>,
+    // Whether each definition in `definitions` has base `"dispenser"`.
+    dispensers: Vec<bool>,
+    // Last predicted own throw `(epoch, id, generation, weapon_def_idx, throw_time)`.
+    own_throw: Option<(f64, u32, u32, usize, f64)>,
     // The death blasts' effect groups, None where the library lacks one.
     blasts: [Option<usize>; BLASTS.len()],
     // Records whose unit was not drawn yet, oldest first.
@@ -160,6 +166,7 @@ impl Presented {
         }
         let mut table = vec![None; registered + 1];
         let mut definitions = Vec::new();
+        let mut dispensers = Vec::new();
         for (id, bank, base) in weapons {
             let known = banks.iter().position(|(name, _)| name == bank).unwrap_or_else(|| {
                 banks.push((bank.to_string(), 0));
@@ -167,6 +174,7 @@ impl Presented {
             });
             let facts = (known, ["grenade", "dispenser", "remote"].contains(&base));
             definitions.push((facts.0, facts.1, id));
+            dispensers.push(base == "dispenser");
             if let Some(entry) = table.get_mut(id).filter(|entry| id != 0 && entry.is_none()) {
                 *entry = Some(facts);
             }
@@ -175,6 +183,8 @@ impl Presented {
             banks,
             weapons: table,
             definitions,
+            dispensers,
+            own_throw: None,
             blasts: BLASTS.map(|name| effects.iter().find(|(n, _)| n == name).map(|(_, id)| *id)),
             pending: Vec::with_capacity(PENDING),
             states: Vec::with_capacity(PENDING),
@@ -416,6 +426,7 @@ impl Replicas {
             self.presented.epoch = receiver.epoch;
             self.presented.pending.clear();
             self.presented.states.clear();
+            self.presented.own_throw = None;
         }
         for field in receiver.publications.iter() {
             if field.row[r::KIND] != k::SUMMARY as f64 || field.row[r::SCHEMA] != 6. {
@@ -538,7 +549,40 @@ impl Replicas {
         // `predictedShots.claim`).
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         let ahead = prediction.shots_ahead();
+        let body_ahead = prediction.ahead();
+        let own_throwing = prediction
+            .weapons()
+            .filter(|weapon| weapon.busy())
+            .filter_map(|weapon| {
+                let idx = (weapon.def.0 as usize).checked_sub(1)?;
+                let (bank, thrown, _) = *self.presented.definitions.get(idx)?;
+                thrown.then_some((idx, bank, weapon.throw_time, weapon.charge))
+            })
+            .next();
+        if let Some(idx) = note_own_throw(
+            &mut self.presented.own_throw,
+            body_ahead,
+            receiver.epoch,
+            own,
+            own_throwing.map(|(idx, _, throw_time, _)| (idx, throw_time)),
+        ) {
+            let (_, bank, _, charge) = own_throwing.unwrap();
+            let dispenser = self.presented.dispensers.get(idx).copied().unwrap_or(false);
+            let action = throw_action_index(dispenser, charge);
+            let posture = prediction
+                .displayed
+                .as_ref()
+                .map_or(receiver.own.posture, |body| body.posture as usize)
+                .min(POSTURES.len() - 1);
+            self.present_event(&Event {
+                owner: own,
+                expiry: tick + EXPIRY,
+                seed: 0,
+                act: Act::Weapon { action, bank, posture },
+            });
+        }
         for shot in &prediction.shots {
+            if shot.vehicle.is_some() { continue; }
             let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
             if self.guns.ahead.get(weapon) == Some(&true) {
                 self.present_event(&Event { owner: own, expiry: tick + EXPIRY, seed: 0, act: Act::Shot { weapon, repair: false, melee: false } });
@@ -554,6 +598,13 @@ impl Replicas {
             let Some(act) = self.presented.decode(&source) else {
                 continue;
             };
+            if body_ahead
+                && (source.owner_id, source.owner_generation) == own
+                && source.kind == "weaponAction"
+                && source.prepare
+            {
+                continue;
+            }
             if let Act::Shot { weapon, repair: false, melee: false } = act {
                 if ahead && (source.owner_id, source.owner_generation) == own && self.guns.ahead.get(weapon) == Some(&true) {
                     continue;
@@ -755,6 +806,47 @@ impl Replicas {
         Some(row)
     }
 }
+/// Matches `sim/src/combat/combat.rs::throw_action` for 2004 battles:
+/// `ACTIONS[2] = "shoot"`, `ACTIONS[3] = "shoot2"`, `ACTIONS[4] = "shoot3"`.
+fn throw_action_index(dispenser: bool, charge: f64) -> usize {
+    if dispenser {
+        2
+    } else if charge > 0.7 {
+        4
+    } else if charge > 0.4 {
+        3
+    } else {
+        2
+    }
+}
+
+fn note_own_throw(
+    state: &mut Option<(f64, u32, u32, usize, f64)>,
+    active: bool,
+    epoch: f64,
+    own: (u32, u32),
+    throwing: Option<(usize, f64)>,
+) -> Option<usize> {
+    if !active {
+        *state = None;
+        return None;
+    }
+    let Some((idx, throw_time)) = throwing else {
+        *state = None;
+        return None;
+    };
+    let started = match *state {
+        Some((e, id, generation, prev_idx, prev_time))
+            if e == epoch && id == own.0 && generation == own.1 && prev_idx == idx =>
+        {
+            prev_time - throw_time > 0.05
+        }
+        _ => true,
+    };
+    *state = Some((epoch, own.0, own.1, idx, throw_time));
+    started.then_some(idx)
+}
+
 /// A 2005 skeleton's bone names as the destruction reads them: the class's chunk bones by their
 /// names, the root as `dummyroot` (no arcs end there), every other bone a plain joint.
 fn bone_names(nodes: &[String], crcs: &[u32], parents: &[i32]) -> Vec<String> {
@@ -858,6 +950,21 @@ mod tests {
         ));
         assert!(read(r#"{"kind":"shot","ownerId":9,"mountId":4,"weaponId":1}"#).is_none());
         assert!(read(r#"{"kind":"shot","ownerId":9,"weaponId":7}"#).is_none());
+    }
+
+    #[test]
+    fn predicted_third_person_throw_selects_action_and_triggers_once_per_throw() {
+        assert_eq!(throw_action_index(true, 1.0), 2);
+        assert_eq!(throw_action_index(false, 1.0), 4);
+        assert_eq!(throw_action_index(false, 0.5), 3);
+        assert_eq!(throw_action_index(false, 0.2), 2);
+        let mut state = None;
+        assert_eq!(note_own_throw(&mut state, false, 1., (4, 2), Some((1, 0.))), None);
+        assert_eq!(note_own_throw(&mut state, true, 1., (4, 2), Some((1, 0.))), Some(1));
+        assert_eq!(note_own_throw(&mut state, true, 1., (4, 2), Some((1, 0.04))), None);
+        assert_eq!(note_own_throw(&mut state, true, 1., (4, 2), Some((1, 0.02))), None);
+        assert_eq!(note_own_throw(&mut state, true, 1., (4, 2), None), None);
+        assert_eq!(note_own_throw(&mut state, true, 1., (4, 2), Some((1, 0.))), Some(1));
     }
 }
 

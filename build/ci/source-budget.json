@@ -20,7 +20,7 @@
     "wide": 6
   },
   "bfe-client": {
-    "unsafe": 203,
+    "unsafe": 199,
     "wide": 514
   },
   "bfe-content-native": {
@@ -68,7 +68,7 @@
     "wide": 35
   },
   "bfe-render": {
-    "unsafe": 304,
+    "unsafe": 302,
     "wide": 156
   },
   "bfe-script": {

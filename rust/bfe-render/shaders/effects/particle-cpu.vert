@@ -81,7 +81,11 @@ in vec2 uv;
   out float vDepth;
   out float vSoftDistance;
   void main() {
-    
+    vUv = vec2(0.0);
+    vColor = vec4(0.0);
+    vDepth = 0.0;
+    vSoftDistance = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     bool dome = iShape.w >= 4.0;
     float shape = dome ? iShape.w - 4.0 : iShape.w;
     vColor = iColor;
@@ -89,16 +93,24 @@ in vec2 uv;
     vSoftDistance = shape > 1.5 ? 0.0 : clamp(iShape.x * 0.6, 0.04, 0.6);
     float size = iShape.x;
     vec2 uv = corner * 0.5 + 0.5;
-    vec4 mv;
+    vec4 mv = vec4(0.0, 0.0, 0.0, 1.0);
     if (shape > 1.5) {
       vec3 p = iPosition + iAxis * (corner.x * size) + iAxis2 * (corner.y * size);
       mv = modelViewMatrix * vec4(p, 1.0);
     } else if (shape > 0.5) {
       float head = corner.y * 0.5 + 0.5;
-      vec3 dir = normalize(iAxis + vec3(0.0, 1e-6, 0.0));
+      vec3 dirRaw = iAxis + vec3(0.0, 1e-6, 0.0);
+      float dirLen = length(dirRaw);
+      vec3 dir = dirLen > 0.0 ? dirRaw / dirLen : vec3(0.0, 1.0, 0.0);
       mv = modelViewMatrix * vec4(iPosition - dir * ((1.0 - head) * iShape.z), 1.0);
-      vec3 along = normalize((modelViewMatrix * vec4(dir, 0.0)).xyz);
-      vec3 side = normalize(cross(along, normalize(mv.xyz)) + vec3(1e-6, 0.0, 0.0));
+      vec3 alongRaw = (modelViewMatrix * vec4(dir, 0.0)).xyz;
+      float alongLen = length(alongRaw);
+      vec3 along = alongLen > 1e-6 ? alongRaw / alongLen : vec3(0.0, 0.0, -1.0);
+      float mvLen = length(mv.xyz);
+      vec3 viewDir = mvLen > 1e-6 ? mv.xyz / mvLen : vec3(0.0, 0.0, -1.0);
+      vec3 sideRaw = cross(along, viewDir) + vec3(1e-6, 0.0, 0.0);
+      float sideLen = length(sideRaw);
+      vec3 side = sideLen > 0.0 ? sideRaw / sideLen : vec3(1.0, 0.0, 0.0);
       mv.xyz += side * corner.x * size * mix(iAxis2.x, 1.0, head);
       uv = vec2(1.0 - head, corner.x * 0.5 + 0.5);
     } else {
@@ -115,5 +127,8 @@ in vec2 uv;
       gl_Position.z = gl_Position.w;
       vSoftDistance = 0.0;
       vDepth = 0.0;
+    }
+    if (gl_Position == vec4(0.0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     }
   }

@@ -6,7 +6,7 @@ use bfe_battle_ui::{
 };
 use bfe_render::{
     hud_model2::catalog::{child, Catalog},
-    interface::{Asset, Batch, Font},
+    interface::{Asset, Batch, Font, Glyph},
 };
 use bfe_shell::render::ShellFonts;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
@@ -38,18 +38,12 @@ impl ScreenArt {
         Self::battle_fonts(root, None, upload)
     }
 
-    pub(super) fn battle_fonts(
+    pub(super) fn load_battle_font_catalog(
         root: &Path,
-        companion_height: Option<i32>,
-        mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
+        relative_catalog: &str,
+        upload: &mut impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
     ) -> Result<ShellFonts, String> {
-        // Choose the tier at admission. Resize resamples the atlas while keeping
-        // advances and wrapping stable for the duration of this battle.
-        let path = companion_height.and_then(|height| {
-            [(2160, "4k"), (1440, "2k"), (0, "default")].into_iter()
-                .filter(|(minimum, _)| height >= *minimum)
-                .find_map(|(_, tier)| child(root, &format!("common/hud/fonts/{tier}.json")).ok())
-        }).map_or_else(|| child(root, "common/common.json"), Ok)?;
+        let path = child(root, relative_catalog)?;
         let mut bytes = Vec::new();
         File::open(path)
             .and_then(|f| f.take((16 << 20) + 1).read_to_end(&mut bytes))
@@ -63,20 +57,172 @@ impl ScreenArt {
             return Err("too many battle font pages".into());
         }
         let mut pages = HashMap::new();
+        let mut page_errors = Vec::new();
         for url in source.pages.values() {
+            if pages.contains_key(url.as_str()) {
+                continue;
+            }
             let relative = url.strip_prefix('/').unwrap_or(url);
-            let path = child(root, relative)?;
-            let page = upload(&path).map_err(|err| format!("battle font {relative}: {err}"))?;
-            pages.insert(url.as_str(), page);
-        }
-        let fonts =
-            crate::app::shell::ShellHost::load_fonts(&source, &mut |url| pages.get(url).copied());
-        for font in [&fonts.tiny, &fonts.small, &fonts.medium, &fonts.large] {
-            if font.glyphs.is_empty() || font.glyphs.values().any(|g| g.page <= 1) {
-                return Err("missing bitmap glyph atlas in battle font catalog".into());
+            match child(root, relative) {
+                Ok(page_path) => match upload(&page_path) {
+                    Ok(page) => {
+                        pages.insert(url.as_str(), page);
+                    }
+                    Err(err) => page_errors.push(format!("battle font {relative}: {err}")),
+                },
+                Err(err) => page_errors.push(format!("battle font {relative}: {err}")),
             }
         }
+        let mut fonts =
+            crate::app::shell::ShellHost::load_fonts(&source, &mut |url| pages.get(url).copied());
+        if !crate::app::shell::ShellHost::sanitize_shell_fonts("battle fonts", &mut fonts) {
+            if let Some(first) = page_errors.into_iter().next() {
+                return Err(first);
+            }
+            return Err(format!(
+                "missing bitmap glyph atlas in battle font catalog ({relative_catalog})"
+            ));
+        }
+        for err in page_errors {
+            eprintln!("battle fonts ({relative_catalog}): {err}");
+        }
         Ok(fonts)
+    }
+
+    fn battle_fonts(
+        root: &Path,
+        companion_height: Option<i32>,
+        mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
+    ) -> Result<ShellFonts, String> {
+        Self::try_battle_font_catalogs(root, companion_height, |rel| {
+            Self::load_battle_font_catalog(root, rel, &mut upload)
+        })
+    }
+
+    pub(super) fn try_battle_font_catalogs<T>(
+        root: &Path,
+        companion_height: Option<i32>,
+        mut load: impl FnMut(&str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // Choose the tier at admission. Resize resamples the atlas while keeping
+        // advances and wrapping stable for the duration of this battle.
+        let mut candidates: Vec<String> = companion_height
+            .into_iter()
+            .flat_map(|height| {
+                [(2160, "4k"), (1440, "2k"), (0, "default")]
+                    .into_iter()
+                    .filter(move |(minimum, _)| height >= *minimum)
+                    .map(|(_, tier)| format!("common/hud/fonts/{tier}.json"))
+                    .filter(|rel| child(root, rel).is_ok())
+            })
+            .collect();
+        candidates.push("common/common.json".to_owned());
+
+        let mut last_err = None;
+        for (index, rel) in candidates.iter().enumerate() {
+            match load(rel) {
+                Ok(fonts) => return Ok(fonts),
+                Err(err) => {
+                    if index + 1 < candidates.len() {
+                        eprintln!("battle fonts: {rel}: {err}; trying next font catalog");
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| "missing bitmap glyph atlas in battle font catalog".into()))
+    }
+
+    /// Built-in 5x7 ASCII + Latin-1 fallback HUD fonts with top-down line-box metrics
+    /// matching `core.lvl` (`18 / 21 / 23 / 28`), used only when a prepared font catalog
+    /// cannot supply any backed bitmap atlas.
+    pub(crate) fn fallback_hud_fonts() -> (bfe_render::texture_image::Image, [Font; 4]) {
+        let (rgba, width, height, _) = crate::app::startup::build_fallback_ascii_font(2);
+        let tex_w = f64::from(width);
+        let tex_h = f64::from(height);
+        let uv_for = |ascii: u8| -> [f64; 4] {
+            let idx = u32::from(ascii.clamp(0x20, 0x5F) - 0x20);
+            let col = idx % 16;
+            let row = idx / 16;
+            [
+                f64::from(col * 8) / tex_w,
+                f64::from(row * 16 + 3) / tex_h,
+                f64::from(col * 8 + 7) / tex_w,
+                f64::from(row * 16 + 12) / tex_h,
+            ]
+        };
+        let make_font = |line_height: f64, advance: f64, w: f64, y0: f64, y1: f64| -> Font {
+            let mut glyphs = HashMap::with_capacity(192);
+            // Space advances the pen without emitting a quad.
+            glyphs.insert(
+                0x20,
+                Glyph {
+                    page: 2,
+                    advance,
+                    bounds: [0., 0., 0., 0.],
+                    uv: [0.; 4],
+                },
+            );
+            let mut insert = |code: u16, ascii: u8| {
+                glyphs.insert(
+                    code,
+                    Glyph {
+                        page: 2,
+                        advance,
+                        bounds: [0., y0, w, y1],
+                        uv: uv_for(ascii),
+                    },
+                );
+            };
+            for code in 0x21u8..=0x7Eu8 {
+                let mapped = match code {
+                    b'a'..=b'z' => code - 32,
+                    b'`' => b'\'',
+                    b'{' => b'[',
+                    b'|' => b'I',
+                    b'}' => b']',
+                    b'~' => b'-',
+                    _ => code,
+                };
+                insert(u16::from(code), mapped);
+            }
+            // Common localized Latin-1 letters and punctuation so non-English HUD labels stay legible.
+            for (code, ascii) in [
+                (0x00A1u16, b'!'), (0x00B0, b'*'), (0x00BF, b'?'),
+                (0x00C0, b'A'), (0x00C1, b'A'), (0x00C2, b'A'), (0x00C3, b'A'), (0x00C4, b'A'), (0x00C5, b'A'), (0x00C6, b'A'),
+                (0x00C7, b'C'),
+                (0x00C8, b'E'), (0x00C9, b'E'), (0x00CA, b'E'), (0x00CB, b'E'),
+                (0x00CC, b'I'), (0x00CD, b'I'), (0x00CE, b'I'), (0x00CF, b'I'),
+                (0x00D0, b'D'), (0x00D1, b'N'),
+                (0x00D2, b'O'), (0x00D3, b'O'), (0x00D4, b'O'), (0x00D5, b'O'), (0x00D6, b'O'), (0x00D8, b'O'),
+                (0x00D9, b'U'), (0x00DA, b'U'), (0x00DB, b'U'), (0x00DC, b'U'),
+                (0x00DD, b'Y'), (0x00DF, b'S'),
+                (0x00E0, b'A'), (0x00E1, b'A'), (0x00E2, b'A'), (0x00E3, b'A'), (0x00E4, b'A'), (0x00E5, b'A'), (0x00E6, b'A'),
+                (0x00E7, b'C'),
+                (0x00E8, b'E'), (0x00E9, b'E'), (0x00EA, b'E'), (0x00EB, b'E'),
+                (0x00EC, b'I'), (0x00ED, b'I'), (0x00EE, b'I'), (0x00EF, b'I'),
+                (0x00F0, b'D'), (0x00F1, b'N'),
+                (0x00F2, b'O'), (0x00F3, b'O'), (0x00F4, b'O'), (0x00F5, b'O'), (0x00F6, b'O'), (0x00F8, b'O'),
+                (0x00F9, b'U'), (0x00FA, b'U'), (0x00FB, b'U'), (0x00FC, b'U'),
+                (0x00FD, b'Y'), (0x00FF, b'Y'),
+                (0x0152, b'O'), (0x0153, b'O'), (0x0178, b'Y'),
+                (0x2013, b'-'), (0x2014, b'-'), (0x2018, b'\''), (0x2019, b'\''),
+                (0x201C, b'"'), (0x201D, b'"'), (0xFFFD, b'?'),
+            ] {
+                insert(code, ascii);
+            }
+            Font {
+                height: line_height,
+                glyphs,
+            }
+        };
+        let fonts = [
+            make_font(18., 7., 7., 3., 12.),
+            make_font(21., 9., 9., 3., 15.),
+            make_font(23., 10., 10., 3., 16.),
+            make_font(28., 13., 13., 3., 20.),
+        ];
+        (bfe_render::texture_image::Image { width, height, rgba }, fonts)
     }
 
     pub fn load(
@@ -85,14 +231,36 @@ impl ScreenArt {
         solid: u32,
         mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
     ) -> Result<Self, String> {
+        crate::loading_work::finish(Self::load_paced(catalog, fonts, solid, |path, _| upload(path)))
+    }
+
+    /// Resolve map overrides before allocating textures. Several HUD names
+    /// can also share one prepared PNG. Only decode and upload it once.
+    /// A loading frame can draw between uploads, invalidating cached GL state.
+    pub(super) async fn load_paced(
+        catalog: &Catalog,
+        fonts: [Font; 4],
+        solid: u32,
+        mut upload: impl FnMut(&Path, bool) -> Result<(u32, u32, u32), String>,
+    ) -> Result<Self, String> {
         let mut art = Self {
             textures: HashMap::with_capacity(catalog.textures.len()),
             assets: HashMap::with_capacity(catalog.textures.len()),
             fonts,
             solid,
         };
+        let mut images = HashMap::with_capacity(catalog.textures.len());
         for (name, path) in &catalog.textures {
-            art.insert(name.clone(), upload(path)?);
+            let image = match images.get(path.as_path()) {
+                Some(&image) => image,
+                None => {
+                    let resumed = crate::loading_work::checkpoint().await;
+                    let image = upload(path, resumed)?;
+                    images.insert(path.as_path(), image);
+                    image
+                }
+            };
+            art.insert(name.clone(), image);
         }
         Ok(art)
     }
@@ -290,5 +458,72 @@ mod tests {
         std::fs::remove_file(&page).unwrap();
         assert!(ScreenArt::bitmap_fonts(&root, |_| panic!()).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_localized_and_companion_font_catalogs_recover_without_hiding_total_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let common = root.path().join("common");
+        std::fs::create_dir_all(common.join("hud/fonts")).unwrap();
+        std::fs::write(common.join("ink.png"), []).unwrap();
+
+        // Mixed-case role and texture name, blank space with sentinel page 255, partial
+        // second page missing on disk, and only two roles populated.
+        let small = serde_json::json!({
+            "lineHeight": 21,
+            "pages": ["Ink", "MissingPage"],
+            "glyphs": [
+                [65, 0, 9, 0, 7, 2, 15, 0.0, 0.0, 0.5, 0.5],
+                [32, 255, 5, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0],
+                [252, 1, 9, 0, 7, 2, 15, 0.0, 0.0, 0.5, 0.5]
+            ]
+        });
+        let data = serde_json::json!({
+            "textures": {"ink": "ink.png"},
+            "fonts": {
+                "GameFont_Small": small,
+                "gamefont_super_tiny": {"pages": ["ink"], "glyphs": [[65, 0, 7, 0, 5, 2, 12, 0.0, 0.0, 0.5, 0.5]]}
+            }
+        });
+        std::fs::write(common.join("common.json"), data.to_string()).unwrap();
+        // Broken 4k companion catalog falls back to common/common.json.
+        std::fs::write(
+            common.join("hud/fonts/4k.json"),
+            serde_json::json!({"textures": {}, "fonts": {}}).to_string(),
+        )
+        .unwrap();
+
+        let fonts = ScreenArt::battle_fonts(root.path(), Some(2160), |_| Ok((41, 8, 8))).unwrap();
+        assert_eq!(fonts.tiny.glyphs[&65].advance, 7.0);
+        for role in [&fonts.small, &fonts.medium, &fonts.large] {
+            assert_eq!(role.glyphs[&65].page, 41);
+            assert_eq!(role.glyphs[&32].advance, 5.0);
+            assert!(!role.glyphs.contains_key(&252));
+        }
+
+        // A catalog with zero backed glyphs still reports an explicit error.
+        std::fs::write(
+            common.join("common.json"),
+            serde_json::json!({"textures": {}, "fonts": {}}).to_string(),
+        )
+        .unwrap();
+        let err = ScreenArt::bitmap_fonts(root.path(), |_| Ok((41, 8, 8))).err().unwrap();
+        assert!(err.contains("missing bitmap glyph atlas in battle font catalog"));
+    }
+
+    #[test]
+    fn fallback_hud_fonts_use_top_down_metrics_and_cover_ascii_and_latin1() {
+        let (image, fonts) = ScreenArt::fallback_hud_fonts();
+        assert_eq!((image.width, image.height), (128, 64));
+        assert_eq!(image.rgba.len(), (128 * 64 * 4) as usize);
+        for font in &fonts {
+            assert!(font.height >= 18.0);
+            let space = font.glyphs[&32];
+            assert!(space.advance > 0.0 && space.bounds[0] >= space.bounds[2]);
+            for ch in ['A', 'z', '0', '?', 'Ä', 'ö', 'ü', 'ß', 'é', 'ñ', '\u{FFFD}'] {
+                let g = font.glyphs[&(ch as u16)];
+                assert!(g.bounds[0] < g.bounds[2] && g.bounds[1] >= 0.0 && g.bounds[3] <= font.height);
+            }
+        }
     }
 }

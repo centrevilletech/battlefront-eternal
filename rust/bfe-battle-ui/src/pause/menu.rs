@@ -331,6 +331,8 @@ pub struct PauseMenu {
     pub show_player_list: bool,
     /// Connected human players displayed on the `PLAYER LIST` sub-screen.
     pub players: Vec<PlayerListRow>,
+    // Roster slots live for a match. Names alone aren't unique, and slots can be reused.
+    friends: std::collections::BTreeMap<usize, String>,
     /// True while the DOM `#audio-panel` modal is open (`audioPanelOpen()`),
     /// which takes precedence over pause menu `Escape` handling.
     pub audio_panel_open: bool,
@@ -398,6 +400,7 @@ impl PauseMenu {
             main_menu_url: "http://localhost/".to_string(),
             show_player_list: false,
             players: Vec::new(),
+            friends: Default::default(),
             audio_panel_open: false,
             options_request: None,
             escape_owner_open: false,
@@ -449,6 +452,41 @@ impl PauseMenu {
     /// Top screen on the pause stack, if open.
     pub fn top(&self) -> Option<&PauseScreenState> {
         self.stack.last()
+    }
+
+    /// Keep selection and private friend marks attached to the same people across respawns.
+    pub fn set_players(&mut self, players: Vec<PlayerListRow>) {
+        if let Some(PauseScreenState::PlayerList { selected, .. }) = self.stack.last_mut() {
+            *selected = self.players.get(*selected)
+                .and_then(|old| players.iter().position(|p| p.slot == old.slot && p.name == old.name))
+                .unwrap_or_else(|| (*selected).min(players.len().saturating_sub(1)));
+        }
+        self.friends.retain(|slot, name| {
+            players.iter().any(|p| p.slot == *slot && p.human && !p.local && p.name.trim() == name)
+        });
+        self.players = players;
+    }
+
+    /// A friend marker never follows a name to a different slot or another match.
+    pub fn is_friend(&self, slot: usize, name: &str) -> bool {
+        self.friends.get(&slot).is_some_and(|friend| friend == name.trim())
+    }
+
+    /// The human player the action on the player list would affect.
+    pub fn friend_target(&self) -> Option<&PlayerListRow> {
+        let PauseScreenState::PlayerList { selected, .. } = self.top()? else { return None };
+        self.players.get(*selected).filter(|p| p.human && !p.local && !p.name.trim().is_empty())
+    }
+
+    /// Ignore a queued click if the selection or the roster changed under the pointer.
+    pub fn toggle_friend(&mut self, slot: usize, name: &str) {
+        if !self.friend_target().is_some_and(|p| p.slot == slot && p.name == name) {
+            return;
+        }
+        if self.friends.remove(&slot).is_none() {
+            self.friends.insert(slot, name.trim().to_owned());
+        }
+        self.sounds.push("shell_menu_accept");
     }
 
     /// Visible rows on the main pause screen (`visibleRows`).
@@ -847,11 +885,16 @@ impl PauseMenu {
                 }
                 _ => false,
             },
-            // Network player list: Up/Down/W/S clamp selection within `0..players.len()`,
-            // and `Backspace` pops back to the main pause screen.
+            // Navigation is separate from marking a friend, including on a held key.
             Some(PauseScreenState::PlayerList { selected, .. }) => {
                 let count = self.players.len();
                 match code {
+                    "Enter" | "NumpadEnter" | "Space" if !repeat => {
+                        if let Some(p) = self.friend_target() {
+                            self.toggle_friend(p.slot, &p.name.clone());
+                        }
+                        true
+                    }
                     "ArrowUp" | "KeyW" => {
                         if count > 0 {
                             *selected = selected.saturating_sub(1);
