@@ -3875,8 +3875,13 @@ impl BattleController {
             return;
         }
         settings.player.ground_first_person = Some(first);
+        // Nothing else changed, so the battle need not take every setting again.
+        let current = self.settings_revision == settings.interface.revision;
         if let Err(error) = settings.save_player() {
             eprintln!("Could not keep the view for the next battle: {error}");
+        }
+        if current {
+            self.settings_revision = settings.interface.revision;
         }
     }
 

@@ -212,28 +212,7 @@ fn description(content: &BattleContent) -> Option<Description> {
     let admission = &content.content.battle.swbf2.as_ref()?.map_admission;
     let posts = content.map["commandPosts"].as_array()?;
     let skeletons = admission.props.as_ref().and_then(|p| p.get("skeletons"));
-    let mut described = describe(posts, admission.map_classes.as_ref()?, skeletons)?;
-    if admission.mission_name.as_deref().is_some_and(|name| name.to_ascii_lowercase().ends_with("_xl")) {
-        show_factions(&mut described.symbols);
-    }
-    Some(described)
-}
-
-/// A deliberate departure from the 2005 data: XL posts use the class-change post, whose symbol
-/// is a pair of arrows for every side; they show their owner's logo here, as Conquest posts do.
-fn show_factions(symbols: &mut [(usize, String)]) {
-    for (at, model) in symbols {
-        let logo = match *at {
-            1 => "com_icon_alliance",
-            2 => "com_icon_imperial",
-            3 => "com_icon_republic",
-            4 => "com_icon_cis",
-            _ => continue,
-        };
-        if model == "com_icon_swap" {
-            *model = logo.into();
-        }
-    }
+    describe(posts, admission.map_classes.as_ref()?, skeletons)
 }
 
 /// Every texture a 2005 battle's holograms draw with: their symbols'.
@@ -479,17 +458,6 @@ mod tests {
         let posts = ["shield", "post", "other"].map(|class| serde_json::json!({"name":class,"class":class}));
         let d = describe(&posts, &classes, None).expect("holograms");
         assert_eq!(d.symbols, vec![(5, "alliance".into()), (1, "com_icon_alliance".into()), (2, "com_icon_imperial".into())]);
-    }
-
-    #[test]
-    fn xl_posts_show_their_owners_logo_instead_of_the_class_change_arrows() {
-        let mut symbols: Vec<(usize, String)> =
-            [(5, "alliance"), (1, "com_icon_swap"), (2, "com_icon_swap"), (3, "com_icon_swap"), (4, "com_icon_swap"), (6, "own")]
-                .map(|(at, model)| (at, model.into()))
-                .into();
-        show_factions(&mut symbols);
-        let models: Vec<&str> = symbols.iter().map(|(_, model)| model.as_str()).collect();
-        assert_eq!(models, ["alliance", "com_icon_alliance", "com_icon_imperial", "com_icon_republic", "com_icon_cis", "own"]);
     }
 
     #[test]

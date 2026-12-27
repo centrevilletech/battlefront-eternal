@@ -1,6 +1,9 @@
 //! The actor or occupied seat selects one set of Battlefront II controls.
 use std::collections::BTreeMap;
 
+/// The action of the key that shows the stats line.
+const STATS: &str = "presses.stats";
+
 pub type BindingMap = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,6 +37,13 @@ impl ControlContext {
             for (action, keys) in &mut result {
                 if let Some(codes) = overrides.get(action) {
                     *keys = codes.iter().filter(|code| Self::bindable(code)).cloned().collect();
+                }
+            }
+            // The stats key came after the others: a player may already use its default for something else.
+            if !overrides.contains_key(STATS) {
+                let used: Vec<String> = result.iter().filter(|(action, _)| *action != STATS).flat_map(|(_, keys)| keys.clone()).collect();
+                if let Some(keys) = result.get_mut(STATS) {
+                    keys.retain(|key| !used.contains(key));
                 }
             }
         }
@@ -78,5 +88,23 @@ impl ControlContext {
 
     pub fn from_tab(tab: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|context| context.tab() == tab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_the_player_already_uses_does_not_also_show_the_stats() {
+        let mut settings = crate::Settings::default();
+        let context = ControlContext::Infantry;
+        assert_eq!(context.bindings(&settings)[STATS], ["Backquote"]);
+        let other = context.defaults().into_keys().find(|action| action != STATS).unwrap();
+        settings.set_swbf2_bindings(context, BindingMap::from([(other.clone(), vec!["Backquote".to_owned()])]));
+        let bindings = context.bindings(&settings);
+        assert_eq!(bindings[&other], ["Backquote"]);
+        assert!(bindings[STATS].is_empty());
+        assert_eq!(ControlContext::Vehicle.bindings(&settings)[STATS], ["Backquote"]);
     }
 }
