@@ -386,6 +386,9 @@ impl Phase {
             self.soldier.reset(def);
             self.soldier.definition = id;
         }
+        if flag(a, f::SOLDIER_RESET) {
+            self.motion.forget_body();
+        }
         // FirstPersonMotion.update formerly ran before any camera branch.
         // Its air and posture inputs belong to the displayed predicted body.
         // Camera section posture separately follows the live soldier contract.

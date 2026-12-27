@@ -17,6 +17,8 @@ impl Cameras {
         views: &crate::online::first_person2::Views,
         weapons: &[Vec<usize>],
     ) -> f64 {
+        // Before the view is read below: leaving a craft changes it.
+        camera.set_flight_mode(receiver.uses_flight_controls());
         if receiver.own.mount.is_some()
             || receiver.own.remote.is_some()
             || !receiver.own.alive
@@ -70,7 +72,6 @@ impl Cameras {
         views: &crate::online::first_person2::Views,
     ) -> f64 {
         let lease = receiver.own.mount;
-        camera.set_flight_mode(receiver.uses_flight_controls());
         self.frame_after_flight(
             receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, lease, Some(views),
         )
