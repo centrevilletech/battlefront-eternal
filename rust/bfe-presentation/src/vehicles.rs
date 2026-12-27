@@ -1302,17 +1302,49 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
     let target = (seat[si::TARGET] != 0.0).then(|| v3(&seat[si::TARGET_POINT..]));
     let root = r.root;
     let turret = r.seats[s].turret;
-    // The turret node: the aim from the hull's heading by the turn factors,
+    // The turret node: the aim in the hull's local frame by the turn factors,
     // in its parent's frame, keeping its own up (lookBasis).
     if let Some(turret) = turret {
-        let root_yaw = r.tree.node_mut(root).rotation().y;
+        let root_q = r.tree.node(root).quaternion;
+        let mut inv_root = root_q;
+        inv_root.invert();
+        let aim_dir = aim_vector(aim_yaw, pitch);
+        let mut world_dir = aim_dir;
+        let has_split = s > 0 && {
+            let sp = &r.seats[s];
+            let seat_limits = sp.rider.map_or([0.; 2], |seat| seat.pitch_limits);
+            sp.weapons.iter().any(|range| {
+                range.clone().any(|k| {
+                    let a = r.aimers[k];
+                    a.bone.and_then(|b| r.tree.node(b).parent).is_some_and(|parent| {
+                        follows_seat_pitch(Some(turret), parent, [sp.yaw_factor, sp.pitch_factor],
+                            seat_limits, a.owner, a.yaw_limits, a.pitch_limits)
+                    })
+                })
+            })
+        };
+        if r.seats[s].pitch_factor == 0.0 && !has_split {
+            if let Some(t) = target {
+                r.tree.update_world_matrix(turret, true, false);
+                let mut at = Vector3::default();
+                r.tree.get_world_position(turret, &mut at);
+                let mut to_target = t;
+                to_target.sub(&at);
+                if to_target.dot(&aim_dir) > 0.0 && to_target.length_sq() > 1e-6 {
+                    world_dir = to_target;
+                }
+            }
+        }
+        let mut local_dir = world_dir;
+        local_dir.apply_quaternion(&inv_root);
+        let local_yaw = math::atan2(local_dir.x, local_dir.z);
+        let local_pitch = math::atan2(local_dir.y, v8math::hypot(local_dir.x, local_dir.z));
         let sp = &r.seats[s];
-        let q2 = look_basis(&aim_vector(sp.yaw_factor * angle(aim_yaw - root_yaw), sp.pitch_factor * pitch), &sp.up);
+        let q2 = look_basis(&aim_vector(sp.yaw_factor * local_yaw, sp.pitch_factor * local_pitch), &sp.up);
         let parent = r.tree.node(turret).parent.expect("a turret's parent");
         let mut q = Quaternion::default();
         r.tree.get_world_quaternion(parent, &mut q);
         q.invert();
-        let root_q = r.tree.node(root).quaternion;
         q.multiply(&root_q).multiply(&q2);
         r.tree.node_mut(turret).copy_quaternion(&q);
         r.tree.update_matrix_world(turret, true);
@@ -1353,8 +1385,14 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
         let sp = &r.seats[s];
         if s > 0 && follows_seat_pitch(turret, parent, [sp.yaw_factor, sp.pitch_factor],
             sp.rider.map_or([0.; 2], |seat| seat.pitch_limits), a.owner, a.yaw_limits, a.pitch_limits) {
+            let (mut at, mut q, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
+            parent_world.decompose(&mut at, &mut q, &mut scale);
+            q.multiply(&rest).invert();
+            let mut v = aim_vector(aim_yaw, pitch);
+            v.apply_quaternion(&q);
+            let [lo, hi] = sp.rider.map_or([-PI, PI], |seat| seat.pitch_limits);
             yaw_now = 0.0;
-            pitch_now = pitch;
+            pitch_now = clamp(math::atan2(v.y, v8math::hypot(v.x, v.z)), lo, hi);
             r.aimers[k].in_limits = true;
         } else if dt > 0.0 {
             let mut v;
@@ -1374,13 +1412,18 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             }
             // The shorter way round at its rate, then held inside its limits
             // (0..2pi for an arc round the back).
+            let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
             let step = a.yaw_rate * dt;
             let mut yaw = yaw_now + clamp(angle(math::atan2(v.x, v.z) - yaw_now), -step, step);
             if a.wrap_yaw && yaw < 0.0 {
                 yaw += 2.0 * PI;
             }
-            let p = approach(pitch_now, math::atan2(v.y, v8math::hypot(v.x, v.z)), a.pitch_rate * dt);
-            let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
+            let want_pitch = if y0 == 0.0 && y1 == 0.0 && p0 < p1 && v.z > 1e-6 {
+                math::atan2(v.y, v.z)
+            } else {
+                math::atan2(v.y, v8math::hypot(v.x, v.z))
+            };
+            let p = approach(pitch_now, want_pitch, a.pitch_rate * dt);
             r.aimers[k].in_limits = (y0 == y1 || (y0..=y1).contains(&yaw)) && (p0 == p1 || (p0..=p1).contains(&p));
             yaw_now = clamp(yaw, y0, y1);
             pitch_now = clamp(p, p0, p1);

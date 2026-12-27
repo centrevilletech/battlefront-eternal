@@ -93,7 +93,14 @@ impl Sniper {
             self.sources[source_slot]=Some(Source{id:source,record:id});Some(index)};
         // An evicted source remains a tombstone: a later update must not
         // resurrect its puff or return a stale record's slot to a new shot.
-        if let Some(index)=index {let r=&mut self.records[index];r.touched=true;r.target=head;r.ended|=x[c::ENDED]!=0.0;}
+        if let Some(index)=index {
+            let r=&mut self.records[index];
+            r.touched=true;
+            r.origin=vector(x,c::ORIGIN);
+            if direction.length_sq()>1e-8{r.direction=unit(direction);}
+            r.target=head;
+            r.ended=x[c::ENDED]!=0.0;
+        }
     }
     // SniperTrace.add keeps authored hue but deepens pale laser colours.
     // Eye ownership is fixed at birth, independent of later camera motion.
@@ -101,7 +108,7 @@ impl Sniper {
         let peak=x[c::COLOR].max(x[c::COLOR+1]).max(x[c::COLOR+2]).max(1.0);
         let mut color=[0.0;3];for k in 0..3{color[k]=V8::pow((x[c::COLOR+k]/peak).max(0.0),1.4);}
         let saturation=1.0-color.iter().copied().fold(f64::INFINITY,f64::min);if saturation<0.65&&saturation>1e-3{for c in &mut color{*c=1.0-(1.0-*c)*(0.65/saturation);}}
-        let own=distance(start,self.eye)<2.5;let local=if own&&self.camera.is_some(){let mut p=start;p.apply_matrix4(&self.inverse);Some(p)}else{None};
+        let own=distance(start,self.eye)<2.5;let local=None;
         self.next=self.next.wrapping_add(1).max(1);let r=Record{id:self.next,born:self.now,start,head:start,target:start,direction:unit(direction),origin:vector(x,c::ORIGIN),drawn:unit(direction),fired:start,reach:x[c::REACH],own,local,color,seed:random(),touched:true,..Default::default()};
         if self.records.len()==48 {
             let old=self.records[0];
@@ -182,12 +189,22 @@ impl Sniper {
         kept=0;for k in 0..self.sparks.len(){let mut s=self.sparks[k];s.age+=dt;s.velocity.y-=9.8*dt;s.velocity.multiply_scalar(V8::exp(-dt*2.5));s.at.add_scaled_vector(&s.velocity,dt);let left=1.0-s.age/s.life;
             if left>0.0{let tail=plus(s.at,s.velocity,if s.ember{-0.012}else{-0.03});let color=if s.ember&&left>0.6{WHITE}else{s.color};self.streak(s.at,tail,color,if s.ember{1.1*left}else{1.4*left},if s.ember{0.01}else{0.012},if s.ember{0.035}else{0.05},2.0,0.0,0.0,0.0,0.0,0.0);}
             if s.age<s.life{self.sparks[kept]=s;kept+=1;}}self.sparks.truncate(kept);self.sizes();}
-    // SniperTrace.drawRecord separates the moving bolt from its fixed
-    // smoke origin. Arrival uses the target distance from the current gun.
-    fn draw_record(&mut self,r:&mut Record,random:&mut impl FnMut()->f64)->bool{let age=self.now-r.born;if !r.touched{r.ended=true;}
-        if let Some(muzzle)=self.muzzle.filter(|&p|r.own&&distance(p,r.start)<1.5){r.start=muzzle;}else if let(Some(mut p),Some(camera))=(r.local,self.camera){p.apply_matrix4(&camera);r.start=p;}
-        let endpoint=if r.ended{r.target}else{plus(r.origin,r.direction,if r.reach!=0.0{r.reach}else{300.0})};r.drawn=sub(endpoint,r.start);r.drawn=if r.drawn.length_sq()>1e-8{unit(r.drawn)}else{r.direction};
-        let reach=if r.ended{distance(r.target,r.start)}else{f64::INFINITY};let flown=reach.min(650.0*age);if r.landed.is_none(){r.head=plus(r.start,r.drawn,flown);if r.ended&&flown>=reach{self.land(r,random);}}
+    // SniperTrace.drawRecord keeps the shot's fire-time world muzzle fixed
+    // and advances the bolt head in lockstep with the round's actual flight
+    // (fed via TOUCH) so bolt, tracer, smoke and impact match the hitscan.
+    fn draw_record(&mut self,r:&mut Record,random:&mut impl FnMut()->f64)->bool{
+        let age=self.now-r.born;
+        if !r.touched{r.ended=true;}
+        let _=r.local;
+        let endpoint=r.target;
+        r.drawn=sub(endpoint,r.start);
+        r.drawn=if r.drawn.length_sq()>1e-8{unit(r.drawn)}else{r.direction};
+        if r.landed.is_none(){
+            r.head=r.target;
+            if r.ended{self.land(r,random);}
+        }else if r.touched{
+            r.head=r.target;
+        }
         let after=r.landed.map_or(0.0,|t|self.now-t);if r.landed.is_some()&&after>0.05&&after>0.6&&age>2.2{return false;}
         let length=distance(r.head,r.start);let clear=if r.own{0.6_f64.min(length)}else{0.0};let fade_in=if r.own{1.2}else{0.5};let back=(length-6.0).max(0.0);let collapse=if r.landed.is_none(){0.0}else{(after/0.05).min(1.0)};let tail_at=clear.max(back+(length-back)*collapse);
         if collapse<1.0&&length-tail_at>0.05{let thin=if r.own{0.6}else{1.0};self.streak(r.head,plus(r.start,r.drawn,tail_at),r.color,2.0*(1.0-0.5*collapse),0.045*thin,0.17*thin,2.0,r.seed,age,fade_in,tail_at,0.0);if !r.own{self.emit(ek::LIGHT,0.0,0.0,r.head,r.color,4.0,0.0);}}
@@ -202,3 +219,81 @@ impl Sniper {
         for(k,w)in p.wisps.iter().enumerate(){let mut lift=plus(p.at,*w,0.3*out);lift.y+=0.15*age;let tail=plus(lift,*w,-0.08);self.streak(lift,tail,VAPOUR,glow*0.3,0.0,(0.03+0.1*ease((age/0.4).min(1.0)))*2.0,1.0,p.seed+k as f64,age*0.5,opacity*0.7,0.0,1.0);}true}
 }
 fn off_line(r:&Record,point:V)->f64{let v=sub(point,r.origin);let along=v.dot(&r.direction);if along<0.0{f64::INFINITY}else{plus(v,r.direction,-along).length()}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use three::Quaternion;
+
+    fn touch_cmd(
+        s: &mut Sniper,
+        time: f64,
+        cam: &Matrix4,
+        source: f64,
+        start: [f64; 3],
+        head: [f64; 3],
+        origin: [f64; 3],
+        direction: [f64; 3],
+        ended: bool,
+    ) {
+        let mut inv = *cam;
+        inv.invert();
+        s.input[f::TIME] = time;
+        s.input[f::HAS_CAMERA] = 1.0;
+        s.input[f::HAS_MUZZLE] = 0.0;
+        s.input[f::EYE..f::EYE + 3].copy_from_slice(&cam.elements[12..15]);
+        s.input[f::CAMERA..f::CAMERA + 16].copy_from_slice(&cam.elements);
+        s.input[f::INVERSE..f::INVERSE + 16].copy_from_slice(&inv.elements);
+        s.input[f::BEGIN] = 1.0;
+        s.input[f::COMMANDS] = 1.0;
+        let row = &mut s.input[f::STRIDE..f::STRIDE + c::STRIDE];
+        row.fill(0.0);
+        row[c::KIND] = k::TOUCH as f64;
+        row[c::SOURCE] = source;
+        row[c::START..c::START + 3].copy_from_slice(&start);
+        row[c::HEAD..c::HEAD + 3].copy_from_slice(&head);
+        row[c::ORIGIN..c::ORIGIN + 3].copy_from_slice(&origin);
+        row[c::DIRECTION..c::DIRECTION + 3].copy_from_slice(&direction);
+        row[c::COLOR..c::COLOR + 3].copy_from_slice(&[92.0, 136.0, 250.0]);
+        row[c::REACH] = 300.0;
+        row[c::ENDED] = ended as u8 as f64;
+        s.collect(&mut || 0.5);
+        s.input[f::COMMANDS] = 0.0;
+        s.input[f::BEGIN] = 0.0;
+        s.frame(&mut || 0.5);
+    }
+
+    #[test]
+    fn enhanced_sniper_bolt_matches_hitscan_timing_and_stays_anchored_on_camera_motion() {
+        let mut s = Sniper::default();
+        let cam0 = Matrix4::default();
+        // All four 2004 sniper rifles fire 2000 m/s rounds (LifeSpan 0.15 s = 300 m).
+        // Simulate a 150 m hit (takes 0.075 s = 4.5 ticks): frame 0 at 33.33 m, landed at 0.075 s.
+        let muzzle = [0.25, -0.1, 0.9];
+        let origin = [0.0, 0.0, 0.0];
+        let dir = [0.0, 0.0, 1.0];
+
+        touch_cmd(&mut s, 0.0, &cam0, 1.0, muzzle, [0.0, 0.0, 33.333], origin, dir, false);
+        assert_eq!(s.records.len(), 1);
+        assert!(s.records[0].landed.is_none());
+        assert!((s.records[0].head.z - 33.333).abs() < 1e-6, "bolt must track round position on frame 0");
+
+        // Camera kicks up, strafes left, and unscopes 3.5 m back before landing.
+        let mut cam1 = Matrix4::default();
+        let mut q = Quaternion::default();
+        q.set_from_axis_angle(&V::new(1.0, 0.0, 0.0), 0.25);
+        cam1.compose(&V::new(-1.2, 0.4, -3.5), &q, &V::new(1.0, 1.0, 1.0));
+        touch_cmd(&mut s, 0.075, &cam1, 1.0, muzzle, [0.0, 0.0, 150.0], origin, dir, true);
+
+        let r = s.records[0];
+        assert_eq!(r.landed, Some(0.075), "bolt must land at the hitscan arrival time, not 650 m/s");
+        assert!((r.start.x - muzzle[0]).abs() < 1e-9 && (r.start.y - muzzle[1]).abs() < 1e-9 && (r.start.z - muzzle[2]).abs() < 1e-9,
+            "fire-time muzzle must stay fixed in world space across kick, strafing, and unscoping");
+        assert!((r.head.z - 150.0).abs() < 1e-9 && r.head.x.abs() < 1e-9 && r.head.y.abs() < 1e-9,
+            "bolt head must end at exact hitscan impact point");
+
+        // Online reconciliation: server schema 2 later updates the true impact point to 120 m.
+        touch_cmd(&mut s, 0.125, &cam1, 1.0, muzzle, [0.0, 0.0, 120.0], origin, dir, true);
+        assert!((s.records[0].head.z - 120.0).abs() < 1e-9, "landed tracer must update to reconciled server hit point");
+    }
+}

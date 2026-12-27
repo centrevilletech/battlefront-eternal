@@ -712,6 +712,14 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
                 posed[k] = true;
                 let alpha = if hull.flying { 1.0 } else { alpha };
                 if pass == 0 {
+                    for seat in &mut hull.seats {
+                        if let Some(lease) = &mut seat.lease {
+                            lease.first_person = (lease.human || lease.network_human)
+                                && lease.unit
+                                    .and_then(|u| world.world_ctx.sim.store.unit.get(u))
+                                    .is_some_and(|u| u.combat.first_person);
+                        }
+                    }
                     hull.aim_tick(&mut world, alpha, dt);
                 } else {
                     hull.render(&mut world, alpha, dt, true);

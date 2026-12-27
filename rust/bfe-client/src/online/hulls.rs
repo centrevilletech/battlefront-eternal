@@ -292,29 +292,98 @@ fn seat_forward(flying: bool, seat: usize, frame: [f64; 4], [yaw, pitch]: [f64; 
     }
 }
 
-/// Seat eyes use heading on the ground and the flight frame in the air.
-/// A passenger's eye is then turned about the seat pivot by the preview.
-fn seat_eye(
-    view: &super::seat_view::View, seat: usize, position: Vector3, heading: f64,
-    flight: Option<Quaternion>, [yaw, pitch]: [f64; 2],
+/// Seat aim origin matching Hull::aim_origin: the camera's eye in first person,
+/// else the chase camera's rest position brought forward to the eye's plane.
+#[allow(clippy::too_many_arguments)]
+fn seat_aim_origin(
+    view: &super::seat_view::View, seat: usize, flying: bool, first_person: bool,
+    position: Vector3, _heading: f64, hull_q: Quaternion, flight: Option<Quaternion>,
+    [yaw, pitch]: [f64; 2], dir: Vector3,
 ) -> Vector3 {
     use bfe_presentation::layout::camera_frame as cf;
     let mut camera = [0.; cf::STRIDE];
     view.seat(&mut camera);
     let vector = |at: usize| Vector3::new(camera[at], camera[at + 1], camera[at + 2]);
-    let mut eye = vector(cf::SEAT_EYE);
-    if seat != 0 {
-        let local = v3(seat_forward(false, seat, [0.; 4], [yaw - heading, pitch]));
-        eye.apply_quaternion(&bfe_presentation::cameras::math::look_basis(local, vector(cf::SEAT_UP)));
-        eye.add(&vector(cf::SEAT_PIVOT));
+    let eye_local = vector(cf::SEAT_EYE);
+    let center_local = vector(cf::SEAT_CENTER);
+    let offset_local = vector(cf::SEAT_OFFSET);
+    let tilt = camera[cf::SEAT_TILT];
+    let unit = Vector3::new(1., 1., 1.);
+    let mut drawn_m = Matrix4::default();
+    drawn_m.compose(&position, &hull_q, &unit);
+    let drawn_yaw = camera_angles(&hull_q, flying).y;
+    let seat_frame = || {
+        let mut frame = Matrix4::default();
+        let base_q = if flying {
+            hull_q
+        } else {
+            let mut q = Quaternion::default();
+            q.set_from_axis_angle(&Vector3::new(0., 1., 0.), drawn_yaw);
+            q
+        };
+        frame.compose(&position, &base_q, &unit);
+        if seat != 0 {
+            let local = v3(seat_forward(false, seat, [0.; 4], [yaw - drawn_yaw, pitch]));
+            let q2 = bfe_presentation::cameras::math::look_basis(local, vector(cf::SEAT_UP));
+            let mut m = Matrix4::default();
+            m.compose(&vector(cf::SEAT_PIVOT), &q2, &unit);
+            frame.multiply(&m);
+        }
+        frame
+    };
+    if first_person {
+        let mut e = eye_local;
+        if seat == 0 || !view.turret {
+            e.apply_matrix4(&drawn_m);
+        } else {
+            e.apply_matrix4(&seat_frame());
+        }
+        return e;
     }
-    if let Some(q) = flight {
-        eye.apply_quaternion(&q);
+    let mut tilt_q = Quaternion::default();
+    tilt_q.set_from_axis_angle(&Vector3::new(1., 0., 0.), -tilt);
+    let mut rest = if flying && seat == 0 {
+        let q = flight.unwrap_or(hull_q);
+        let mut flight_m = Matrix4::default();
+        flight_m.compose(&position, &q, &unit);
+        let mut up = Vector3::new(0., 1., 0.);
+        up.apply_quaternion(&q);
+        let mut back = Vector3::new(0., 0., -1.);
+        back.apply_quaternion(&q);
+        let mut cam_q = bfe_presentation::cameras::math::look_basis(back, up);
+        cam_q.multiply(&tilt_q);
+        let mut pivot = center_local;
+        pivot.apply_matrix4(&flight_m);
+        let mut off = offset_local;
+        off.apply_quaternion(&cam_q).add(&pivot);
+        off
     } else {
-        eye.apply_axis_angle(&Vector3::new(0., 1., 0.), heading);
+        let track_frame = if seat == 0 { drawn_m } else { seat_frame() };
+        let e = &track_frame.elements;
+        let up = Vector3::new(e[4], e[5], e[6]);
+        let mut back = dir;
+        back.negate();
+        let mut cam_q = bfe_presentation::cameras::math::look_basis(back, up);
+        cam_q.multiply(&tilt_q);
+        let mut pivot = center_local;
+        pivot.apply_matrix4(&track_frame);
+        let mut off = offset_local;
+        off.apply_quaternion(&cam_q).add(&pivot);
+        off
+    };
+    let mut clamp_ref = eye_local;
+    if seat == 0 {
+        clamp_ref.apply_matrix4(&drawn_m);
+    } else {
+        clamp_ref.apply_matrix4(&seat_frame());
     }
-    eye.add(&position);
-    eye
+    let mut delta = clamp_ref;
+    delta.sub(&rest);
+    let d = delta.dot(&dir);
+    if d > 0. {
+        rest.add_scaled_vector(&dir, d);
+    }
+    rest
 }
 
 /// A settled gun points exactly at the sight hit. A moving gun follows
@@ -825,6 +894,14 @@ impl Hulls {
         let input = self.owner.stream_in.get(at..at + seat::STRIDE)?;
         let forward = seat_forward(model.flying, gun.seat, slot.flight_frame, [input[seat::AIM_YAW], input[seat::PITCH]]);
         let Some((index, aimer)) = weapon.aimer(gun.barrel) else {
+            if input[seat::TARGET] != 0. {
+                let target = v3(input[seat::TARGET_POINT..seat::TARGET_POINT + 3].try_into().ok()?);
+                let mut shot = target;
+                shot.sub(&v3(origin));
+                if shot.dot(&v3(forward)) > 0. && shot.length_sq() > 1e-8 {
+                    return Some((origin, arr(shot.normalize())));
+                }
+            }
             return Some((origin, forward));
         };
         if input[seat::TARGET] == 0. { return None; }
@@ -1201,14 +1278,19 @@ impl Hulls {
             let output = self.owner.slot_output(slot.rig, 0);
             let out = &self.owner.stream_out[output..];
             let position = v3(std::array::from_fn(|i| out[o::VISUAL + i]));
+            let hull_q = Quaternion::new(out[o::QUATERNION], out[o::QUATERNION + 1], out[o::QUATERNION + 2], out[o::QUATERNION + 3]);
             let frame = std::array::from_fn(|i| out[o::FRAME + i]);
             let flight = model.flying.then(|| Quaternion::new(frame[0], frame[1], frame[2], frame[3]));
             let heading = self.owner.placed_heading(slot.rig);
             let at = self.owner.slot_seats(slot.rig, 0) + seat_no * seat::STRIDE;
             let input = &mut self.owner.stream_in[at..at + seat::STRIDE];
             let aim = [input[seat::AIM_YAW], input[seat::PITCH]];
-            let eye = seat_eye(&model.views[seat_no], seat_no, position, heading, flight, aim);
-            let point = sight.point(eye, v3(seat_forward(model.flying, seat_no, frame, aim)));
+            let dir = v3(seat_forward(model.flying, seat_no, frame, aim));
+            let origin = seat_aim_origin(
+                &model.views[seat_no], seat_no, model.flying, sight.first_person,
+                position, heading, hull_q, flight, aim, dir,
+            );
+            let point = sight.point(origin, dir);
             input[seat::POSE] = 1.;
             input[seat::HELD] = 1.;
             input[seat::TARGET] = 1.;

@@ -552,6 +552,7 @@ impl HullRig {
                         continue;
                     }
                     if !a.barrels.is_empty() {
+                        let before = muzzles.len();
                         for b in &a.barrels {
                             let barrel = self.named(b.barrel_node_name.as_deref());
                             let mut node = self.named(b.fire_point_name.as_deref()).or(barrel);
@@ -571,7 +572,33 @@ impl HullRig {
                                 rest: barrel.map(|id| self.tree.node(id).position),
                             });
                         }
-                        continue;
+                        if muzzles.len() > before {
+                            continue;
+                        }
+                        // An aimer whose Barrel block supplies only BarrelLength
+                        // (without BarrelNodeName or FirePointName) still fires
+                        // from its own FirePointName or descendant hardpoints, or
+                        // BarrelLength along the aimer bone itself.
+                        if self.named(a.fire_point_name.as_deref()).is_none()
+                            && self.descendant_muzzles(bone, &all_aimers).is_empty()
+                        {
+                            if let Some(bone) = bone {
+                                let length = a.barrels[0].length;
+                                let node = if length != 0.0 && !length.is_nan() {
+                                    self.marker(bone, Vector3::new(0.0, 0.0, length))
+                                } else {
+                                    bone
+                                };
+                                muzzles.push(Muzzle {
+                                    fire_node: node,
+                                    source_aimer: Some(ai),
+                                    barrel: None,
+                                    recoil: None,
+                                    rest: None,
+                                });
+                                continue;
+                            }
+                        }
                     }
                     let explicit = self.named(a.fire_point_name.as_deref());
                     let mut descendants = match explicit {

@@ -187,13 +187,20 @@ impl Hull {
             out.transform_direction(&p.rig.tree.node(node).matrix_world);
             return out;
         }
-        if let Some(fallback) = fallback {
-            return *fallback;
-        }
         if let Some(target) = target {
             let mut out = Vector3::default();
-            out.sub_vectors(target, from).normalize();
-            return out;
+            out.sub_vectors(target, from);
+            let ahead = match fallback {
+                Some(fb) => out.dot(fb) > 0.0,
+                None => true,
+            };
+            if ahead && out.length_sq() > 1e-8 {
+                out.normalize();
+                return out;
+            }
+        }
+        if let Some(fallback) = fallback {
+            return *fallback;
         }
         let view = &self.seats[self.seat_index];
         aim_vector(view.aim_yaw, view.pitch)

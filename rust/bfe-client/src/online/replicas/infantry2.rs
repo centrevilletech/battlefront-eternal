@@ -129,6 +129,7 @@ impl Replicas {
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         self.present_charges(own, prediction);
         self.present_swbf2_charges(receiver, prediction, arms, characters.as_deref_mut());
+        let scoped = self.cameras.scoped_eye;
         let (bound, slots, units, models, guns) = (
             &self.bound,
             &self.slots,
@@ -137,6 +138,9 @@ impl Replicas {
             &self.guns,
         );
         let mut muzzle = |shooter: (u32, u32), round: usize| {
+            if shooter == own && scoped {
+                return None;
+            }
             if shooter == own && arms.is_visible() {
                 let weapon = guns
                     .shooters

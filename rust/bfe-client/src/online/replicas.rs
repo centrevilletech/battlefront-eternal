@@ -1146,7 +1146,10 @@ impl Replicas {
                 shot.spread,
                 &mut |from, direction, far| {
                     let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: direction[0], dy: direction[1], dz: direction[2] };
-                    collision.borrow_mut().ray_hit(world, ray, far, ignored).map(|(_, hit)| hit.distance)
+                    collision
+                        .borrow_mut()
+                        .ray_hit_masked(world, ray, far, ignored, bfe_content::collision::mask::ORDNANCE)
+                        .map(|(_, hit)| hit.distance)
                 },
             );
         }
@@ -1753,8 +1756,12 @@ impl Replicas {
     pub fn present_ordnance(&mut self, receiver: &Receiver, prediction: &super::replay::Replay, dt: f64, bridge: &mut Bridge) {
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         self.present_charges(own, prediction);
+        let scoped = self.cameras.scoped_eye;
         let (bound, slots, units, models, guns, first_person) = (&self.bound, &self.slots, &mut self.units, &self.models, &self.guns, &self.first_person);
         let mut muzzle = |shooter: (u32, u32), round: usize| {
+            if shooter == own && scoped {
+                return None;
+            }
             let slot = &slots[*bound.get(&shooter)?];
             if !slot.active || slot.mount.is_some() {
                 return None;
@@ -1763,6 +1770,9 @@ impl Replicas {
             let local = guns.muzzles.get(weapon).copied().flatten()?;
             units.refresh_actor(slot.actor);
             let hand = if shooter == own && first_person.enabled && !slot.dead {
+                if units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_VISIBLE] == 0. {
+                    return None;
+                }
                 first_person.hand_node(units)?
             } else {
                 units.actor_node_start(slot.actor) + models[slot.model].hand?

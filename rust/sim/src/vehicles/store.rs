@@ -163,6 +163,7 @@ impl Hull {
             seat.lease = s.lease.map(|_| Lease {
                 human: l.human == Some(true),
                 network_human: l.network_human == Some(true),
+                first_person: false,
                 forward: l.forward.unwrap_or(f64::NAN),
                 right: l.right.unwrap_or(f64::NAN),
                 turn: l.turn.unwrap_or(f64::NAN),

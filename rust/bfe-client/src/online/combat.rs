@@ -83,16 +83,56 @@ struct Cosmetic {
     direction: [f64; 3],
     offset: [f64; 3],
     speed: f64,
+    span: f64,
     life: f64,
     born: f64,
     until: f64,
     aimed: bool,
     claimed: bool,
+    world_ended: bool,
     // How far it had flown when last drawn: the next frame sweeps on from
     // there for a soldier in its way.
     flown: f64,
     fade: f64,
 }
+/// Reconcile a predicted cosmetic's launch ray to the authoritative schema-1
+/// bolt so moving, kicked or converged shots stay on the true hitscan line
+/// while preserving the drawn muzzle start point.
+fn reconcile_cosmetic_launch(cosmetic: &mut Cosmetic, position: [f64; 3], direction: [f64; 3], orphan_point: Option<[f64; 3]>) {
+    let muzzle: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.offset[i]);
+    cosmetic.origin = position;
+    cosmetic.direction = direction;
+    if cosmetic.aimed {
+        let offset: [f64; 3] = std::array::from_fn(|i| muzzle[i] - cosmetic.origin[i]);
+        cosmetic.offset = if offset.iter().map(|o| o * o).sum::<f64>() > 400. { [0.; 3] } else { offset };
+    }
+    if let Some(point) = orphan_point {
+        reconcile_cosmetic_end(cosmetic, point, cosmetic.born);
+    }
+}
+
+/// Reconcile a predicted cosmetic's end point to the authoritative schema-2
+/// impact point. Fading sniper streaks always settle at the exact hit point
+/// (whether closer or farther than predicted); non-fading bolts never jump
+/// behind their current in-flight head but may extend past an early false hit.
+fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3], now: f64) {
+    let along = (0..3).map(|i| (point[i] - cosmetic.origin[i]) * cosmetic.direction[i]).sum::<f64>().max(0.);
+    let answer = (along / cosmetic.speed).min(cosmetic.span);
+    cosmetic.world_ended = true;
+    if cosmetic.fade > 0. {
+        cosmetic.life = answer;
+        cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
+    } else if now - cosmetic.born < cosmetic.life {
+        cosmetic.life = answer.max(now - cosmetic.born);
+        cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
+    } else if answer > cosmetic.life {
+        cosmetic.life = answer;
+        cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
+    } else {
+        cosmetic.life = cosmetic.life.min(answer);
+    }
+}
+
 /// A launch can confirm just one of the owner's predicted rounds. The
 /// attribution channel on the wire may differ from the mounted weapon slot.
 fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64) -> Option<u32> {
@@ -1240,11 +1280,13 @@ impl Combat {
             direction,
             offset: [0.; 3],
             speed: barrel.speed,
+            span: barrel.span,
             life,
             born,
             until: born + (life + barrel.fade).max(1.),
             aimed: barrel.mounted,
             claimed: false,
+            world_ended: false,
             flown: 0.,
             fade: barrel.fade,
         });
@@ -1782,14 +1824,26 @@ impl Combat {
                     };
                     // A launch that comes after its own end record (its first
                     // copy lost, or sent late) still flies only to that point.
-                    if let Some(at) = self.orphans.iter().position(|orphan| orphan.0 == id && orphan.1 == generation) {
-                        let (_, _, point, _) = self.orphans.remove(at);
+                    let orphan_point = self
+                        .orphans
+                        .iter()
+                        .position(|orphan| orphan.0 == id && orphan.1 == generation)
+                        .map(|at| self.orphans.remove(at).2);
+                    if let Some(point) = orphan_point {
                         let bolt = &mut self.bolts[slot];
                         if bolt.speed > 0. {
                             let distance = (0..3).map(|i| (point[i] - bolt.position[i]) * bolt.direction[i]).sum::<f64>().max(0.);
                             bolt.life = bolt.life.min(distance / bolt.speed);
                         }
                         bolt.terminal = true;
+                    }
+                    // Reconcile the predicted cosmetic to the authoritative launch
+                    // ray so moving/kicked/converged shots never drift off hitscan.
+                    if let Some(key) = self.bolts[slot].predicted {
+                        let bolt = self.bolts[slot];
+                        if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
+                            reconcile_cosmetic_launch(cosmetic, bolt.position, bolt.direction, orphan_point);
+                        }
                     }
                     if self.trace {
                         let b = &self.bolts[slot];
@@ -1827,21 +1881,7 @@ impl Combat {
                         let rail = self.styles[style].rail.is_some();
                         let now = self.clock;
                         if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
-                            // The world's answer: where its round stopped.
-                            // A cosmetic still flying takes that as its own
-                            // end, nearer or further than the client's own
-                            // ray found (a round that struck nothing keeps
-                            // the life it was launched with). One whose
-                            // flight is over is only ever cut (the sniper
-                            // rifles' streak, PredictedShots.stop).
-                            let along = (0..3).map(|i| (point[i] - cosmetic.origin[i]) * cosmetic.direction[i]).sum::<f64>().max(0.);
-                            let answer = along / cosmetic.speed;
-                            if now - cosmetic.born < cosmetic.life {
-                                cosmetic.life = answer.max(now - cosmetic.born);
-                                cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
-                            } else {
-                                cosmetic.life = cosmetic.life.min(answer);
-                            }
+                            reconcile_cosmetic_end(cosmetic, point, now);
                         }
                         self.defer(group, point, id, stamp.min(tick), rail);
                     } else {
@@ -2338,7 +2378,7 @@ impl Combat {
             x[r::FADE] = 1.;
             x[r::SPEED] = bolt.speed;
             x[r::LIFE] = bolt.life;
-            x[r::MERGE] = bolt.merge;
+            x[r::MERGE] = bolt.merge.min(bolt.speed * bolt.life).max(1e-3);
             x[r::FLIGHT_TICK] = bolt.flight;
             x[r::POSITION..r::POSITION + 3].copy_from_slice(&bolt.position);
             x[r::DIRECTION..r::DIRECTION + 3].copy_from_slice(&bolt.direction);
@@ -2365,7 +2405,7 @@ impl Combat {
         self.cosmetics.retain(|cosmetic| now < cosmetic.until);
         for (at, cosmetic) in self.cosmetics.iter_mut().enumerate() {
             let reach = cosmetic.speed * (now - cosmetic.born).min(cosmetic.life);
-            if reach > cosmetic.flown && !cosmetic.claimed_end() {
+            if reach > cosmetic.flown && !cosmetic.world_ended && !cosmetic.claimed_end() {
                 let from: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.direction[i] * cosmetic.flown);
                 if let Some(distance) = strike(from, cosmetic.direction, reach - cosmetic.flown) {
                     cosmetic.life = cosmetic.life.min((cosmetic.flown + distance) / cosmetic.speed);
@@ -3178,5 +3218,43 @@ mod tests {
         assert!(pending_within_window(1030., 1000.), "resent explosion at +30 ticks must not be dropped");
         assert!(pending_within_window(1042., 1000.), "explosion at +42 tick expiry edge must still play");
         assert!(!pending_within_window(1043., 1000.), "stale explosion past expiry window must drop");
+    }
+
+    #[test]
+    fn predicted_sniper_cosmetic_reconciles_origin_direction_and_both_shorter_and_longer_hits() {
+        // 2004 sniper bolt: 2000 m/s, 0.15 s life (300 m), 1.0 s FadeOutTime.
+        let mut c = Cosmetic {
+            key: 1,
+            origin: [0., 1.6, 0.],
+            direction: [0., 0., 1.],
+            offset: [0.3, -0.1, 0.9],
+            speed: 2000.,
+            span: 0.15,
+            life: 0.15,
+            born: 10.0,
+            until: 11.15,
+            aimed: true,
+            fade: 1.0,
+            ..Default::default()
+        };
+        // Authoritative launch shifts origin (moving shooter) and direction (kick/convergence):
+        // muzzle world position stays continuous while the ray matches the server hitscan.
+        reconcile_cosmetic_launch(&mut c, [0.4, 1.6, 0.1], [0.05_f64.sin(), 0., 0.05_f64.cos()], None);
+        assert!((c.origin[0] - 0.4).abs() < 1e-9);
+        assert!((c.origin[0] + c.offset[0] - 0.3).abs() < 1e-9, "visual muzzle must stay continuous");
+
+        // Case 1: Predicted bolt flew past a moving enemy at 40 m; schema 2 arrives 60 ms late
+        // (when now - born = 0.060 s = 120 m). Sniper streak must still pull back to 40 m!
+        let hit_40: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 40.0);
+        reconcile_cosmetic_end(&mut c, hit_40, 10.060);
+        assert!(c.world_ended);
+        assert!((c.life * c.speed - 40.0).abs() < 1e-6, "sniper bolt must pull back to 40 m hit, got {}", c.life * c.speed);
+
+        // Case 2: Predicted bolt stopped early on a wall edge at 18 m (already past life at now=10.060);
+        // server ray cleared the edge and hit an enemy at 180 m. Sniper streak must extend to 180 m!
+        c.life = 18.0 / 2000.0;
+        let hit_180: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 180.0);
+        reconcile_cosmetic_end(&mut c, hit_180, 10.060);
+        assert!((c.life * c.speed - 180.0).abs() < 1e-6, "sniper bolt must extend to 180 m hit, got {}", c.life * c.speed);
     }
 }

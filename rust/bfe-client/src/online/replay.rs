@@ -1408,7 +1408,10 @@ impl Replay {
                         spread: [shot.yaw, shot.pitch],
                         position: body.position,
                         aim: [body.aim_yaw, body.aim_pitch],
-                        fire: sender.fire_aim.unwrap_or([body.aim_yaw, body.aim_pitch]),
+                        fire: sender
+                            .fire_aim_for(shot.tick, shot.button)
+                            .or(sender.fire_aim)
+                            .unwrap_or([body.aim_yaw, body.aim_pitch]),
                         posture: body.posture as usize,
                         air: body.air.is_some(),
                         walker: false,
