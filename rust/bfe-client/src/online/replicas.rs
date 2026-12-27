@@ -728,7 +728,6 @@ impl Replicas {
                     gone: None,
                     flash: (0, -1., 0., [0.; 4]),
                     flash_lit: -1.,
-
                     walker_cast: ([f64::NAN; 8], None),
                     glow: None,
                 });

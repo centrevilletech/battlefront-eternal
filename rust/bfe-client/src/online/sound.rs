@@ -1800,10 +1800,12 @@ impl Sound {
             &mut runtime.phase.item_state,
             &mut runtime.phase.item_count,
             receiver.active().filter(|row| row[r::KIND] == k::ITEM as f64),
-            &self.combat_classes,
-            &self.item_timers,
-            self.combat_count,
-            self.deployed_ok,
+            &ItemFuses {
+                classes: &self.combat_classes,
+                timers: &self.item_timers,
+                combat_count: self.combat_count,
+                deployed_ok: self.deployed_ok,
+            },
             &mut self.item_lives,
             &mut self.item_fed,
         );
@@ -3615,6 +3617,14 @@ fn audio_item_row(
     Some(out)
 }
 
+/// What tells a live item's sound class and fuse: both by definition id.
+struct ItemFuses<'a> {
+    classes: &'a [usize],
+    timers: &'a [Option<f64>],
+    combat_count: usize,
+    deployed_ok: bool,
+}
+
 /// Feed one frame of live timed items to the audio scene, by their wire
 /// id. Last frame's are cleared first, so a bomb that left the table
 /// stops ticking on the frame it goes; a re-used id under a new
@@ -3626,10 +3636,7 @@ fn feed_item_timers<'a>(
     states: &mut [audio_control::scene::ItemState],
     count: &mut usize,
     rows: impl Iterator<Item = &'a [f64; r::STRIDE]>,
-    classes: &[usize],
-    timers: &[Option<f64>],
-    combat_count: usize,
-    deployed_ok: bool,
+    fuses: &ItemFuses,
     lives: &mut [Option<f64>],
     fed: &mut Vec<usize>,
 ) {
@@ -3637,7 +3644,7 @@ fn feed_item_timers<'a>(
         items[id][item::PRESENT] = 0.;
     }
     for row in rows {
-        let Some(out) = audio_item_row(row, classes, timers, combat_count, deployed_ok) else {
+        let Some(out) = audio_item_row(row, fuses.classes, fuses.timers, fuses.combat_count, fuses.deployed_ok) else {
             continue;
         };
         let id = out[item::ID] as usize;
@@ -3656,7 +3663,7 @@ fn feed_item_timers<'a>(
 
 #[cfg(test)]
 mod item_timer_tests {
-    use super::{audio_item_row, feed_item_timers, item, r};
+    use super::{audio_item_row, feed_item_timers, item, r, ItemFuses};
 
     #[test]
     fn a_timed_mine_reaches_the_audio_scene_with_its_fuse() {
@@ -3707,6 +3714,7 @@ mod item_timer_tests {
     fn a_frame_feeds_its_bombs_and_the_next_clears_the_gone() {
         let classes = [usize::MAX, usize::MAX, usize::MAX, 9];
         let timers = [None, None, None, Some(5.0)];
+        let fuses = ItemFuses { classes: &classes, timers: &timers, combat_count: 3, deployed_ok: false };
         let mut items = vec![[0.; item::STRIDE]; 8];
         let mut states = vec![audio_control::scene::ItemState::default(); 8];
         let mut lives = vec![None; 8];
@@ -3714,7 +3722,7 @@ mod item_timer_tests {
         let mut count = 0;
         // Two bombs on the field at once, each under its own wire id.
         let rows = [bomb(3., 1.), bomb(5., 1.)];
-        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
         assert_eq!(items[3][item::PRESENT], 1.);
         assert_eq!(items[5][item::PRESENT], 1.);
         assert_eq!(items[5][item::SPAN], 5.);
@@ -3724,17 +3732,17 @@ mod item_timer_tests {
         // The next frame without the first bomb clears it on that frame;
         // the second keeps ticking.
         let rows = [bomb(5., 1.)];
-        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
         assert_eq!(items[3][item::PRESENT], 0.);
         assert_eq!(items[5][item::PRESENT], 1.);
         // The same id back under a new generation starts a new life.
         let rows = [bomb(5., 2.)];
-        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &timers, 3, false, &mut lives, &mut fed);
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 1.);
         assert_eq!(lives[5], Some(2.));
         // A 2005 battle carries no fuses this release: nothing is fed,
         // and last frame's rows are still cleared.
-        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &classes, &[], 3, false, &mut lives, &mut fed);
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &ItemFuses { timers: &[], ..fuses }, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 0.);
         assert!(fed.is_empty());
     }
