@@ -141,6 +141,8 @@ use winit::{
 };
 
 #[cfg(target_os = "linux")]
+mod wayland_reader;
+#[cfg(target_os = "linux")]
 mod x11_pointer;
 
 
@@ -462,6 +464,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     // 7. Create the `winit` event loop in continuous `Poll` mode for 60 Hz rendering.
     let event_loop = new_event_loop()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    #[cfg(target_os = "linux")]
+    wayland_reader::start(event_loop.owned_display_handle());
 
     let platform_smoke = (opts.script.as_deref() == Some("platform-smoke"))
         .then(|| platform_smoke::Smoke::new(opts.shots_dir.clone()));

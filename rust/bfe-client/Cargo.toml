@@ -116,6 +116,9 @@ hidapi = { version = "2.6", default-features = false, features = ["windows-nativ
 openxr = "0.23"
 # Reuse the Xlib connection behind winit's X11 window; other backends do not load it.
 x11-dl = "2.21"
+# Read winit's Wayland connection while a frame takes long; the version winit brings.
+wayland-client = { version = "0.31", features = ["system"] }
+rustix = { version = "1.1", features = ["event"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # OpenXR requires access to the native Vulkan graphics binding.
