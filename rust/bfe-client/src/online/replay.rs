@@ -1518,15 +1518,15 @@ pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, 
 }
 
 #[cfg(test)]
+#[path = "../../../bfe-server/tests/common/mod.rs"]
+mod invented_content;
+
+#[cfg(test)]
 mod restored_repair_tests {
     use super::restored_repair_in;
 
     fn cutter(timer: f64) -> bfe_sim::gen::Weapon {
-        let mut weapon = bfe_sim::gen::Weapon::default();
-        weapon.def = bfe_sim::store::DefId(2);
-        weapon.firing = true;
-        weapon.timer = timer;
-        weapon
+        bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(2), firing: true, timer, ..Default::default() }
     }
 
     #[test]
@@ -1553,6 +1553,52 @@ mod restored_repair_tests {
         let primary_facts = [(false, 0, 0.), (true, 0, 0.25)];
         assert_eq!(restored_repair_in(&rows, &primary_facts, true, [true, false]), Some(1));
         assert_eq!(restored_repair_in(&rows, &primary_facts, true, [false, true]), None);
+    }
+
+    #[test]
+    fn a_presented_frame_notes_the_restored_tool_and_lets_go_with_the_button() {
+        use super::super::{
+            input::Sender,
+            receiver::{Own, Receiver},
+        };
+        use super::Replay;
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        let dir = std::env::temp_dir().join(format!("bfe-client-repair-note-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        // The last correction's arsenal, before any replay: a channel-1
+        // cutter (definition 1) restored mid-repair.
+        replay.arsenal.rows = vec![cutter(0.49)];
+        replay.repair_facts = vec![(false, 0, 0.), (true, 1, 0.5)];
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.enable_local_infantry_view();
+        let own = Own { id: 3., generation: 1., alive: true, tick: 10., ..Default::default() };
+        receiver.infantry_view.as_mut().unwrap().publish(&own);
+        receiver.own = Own { tick: 11., ..own };
+        receiver.infantry_view.as_mut().unwrap().publish(&receiver.own);
+        let mut sender = Sender::new(&[]);
+        let look = ClientLook::default();
+        let flight = ClientFlightCommand::default();
+        let secondary = ClientCommand { held: 1u32 << bfe_sim::gen::ClientHeld::Secondary as u8, ..Default::default() };
+        // Button down in the newest command: presenting the frame puts
+        // the restored cutter in the player's hand.
+        sender.history.push(&secondary, &look, &flight, 11., 1., 1.);
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), Some(1));
+        // Letting go in the newest command ends it on the frame it is
+        // sent, ahead of any correction.
+        sender.history.push(&ClientCommand::default(), &look, &flight, 12., 1., 2.);
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), None);
+        // Dying with the button down leaves nothing in the hand either.
+        sender.history.push(&secondary, &look, &flight, 13., 1., 3.);
+        receiver.own.alive = false;
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

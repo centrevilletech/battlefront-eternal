@@ -82,29 +82,69 @@ struct State {
 pub(super) struct RepairHand {
     weapon: usize,
     until: f64,
+    // The record tick that raised it: an older shot shown late (kept
+    // records are retried after new ones) must not put it away.
+    tick: f64,
 }
 impl RepairHand {
-    pub(super) fn note(&mut self, weapon: usize, tick: f64, delay: f64) {
-        *self = RepairHand { weapon, until: tick + delay * 60. + 15. };
-    }
     // Note one record by its own tick: counted from the record, not from
     // when it happened to be shown. A record already past its time, or
-    // older than his last other shot (kept records are retried after new
-    // ones), raises nothing.
+    // older than his last other shot, raises nothing.
     fn note_at(&mut self, weapon: usize, record_tick: f64, delay: f64, now: f64, last_other_shot: f64) -> bool {
         let until = record_tick + delay * 60. + 15.;
         if until < now || record_tick < last_other_shot {
             return false;
         }
-        *self = RepairHand { weapon, until };
+        *self = RepairHand { weapon, until, tick: record_tick };
         true
     }
     pub(super) fn clear(&mut self) {
         self.weapon = 0;
     }
+    // Put the tool away for a shot that is not older than the repair
+    // record holding it up.
+    fn clear_unless_newer(&mut self, tick: f64) {
+        if tick >= self.tick {
+            self.clear();
+        }
+    }
     // The tool now, while the body is usable: alive and on foot.
     fn current(&self, tick: f64, usable: bool) -> Option<usize> {
         (usable && self.weapon != 0 && tick <= self.until).then_some(self.weapon)
+    }
+}
+// One body's repair state from its shot records: the tool in his hand,
+// his last repair tick whose sparks are still to play, and the record
+// tick of his last ordinary shot shown.
+#[derive(Clone, Copy)]
+pub(super) struct RepairShots {
+    pub(super) hand: RepairHand,
+    pub(super) fx: (usize, f64, u32),
+    last_shot: f64,
+}
+impl Default for RepairShots {
+    fn default() -> Self {
+        RepairShots { hand: RepairHand::default(), fx: (0, -1., 0), last_shot: -1. }
+    }
+}
+impl RepairShots {
+    pub(super) fn reset(&mut self) {
+        *self = RepairShots::default();
+    }
+    // One shown shot record on his body. A repair tick on a repair
+    // weapon (its ShotDelay given) raises the tool and arms its sparks,
+    // unless the record is already past its time or older than his last
+    // other shot. Any ordinary shot not older than the repair holding
+    // the tool up puts it away at once.
+    pub(super) fn on_shot(&mut self, weapon: usize, tick: f64, now: f64, seed: u32, repair_delay: Option<f64>, ordinary: bool) {
+        if let Some(delay) = repair_delay {
+            if self.hand.note_at(weapon, tick, delay, now, self.last_shot) {
+                self.fx = (weapon, tick.floor(), seed);
+            }
+        } else if ordinary {
+            self.hand.clear_unless_newer(tick);
+            self.last_shot = self.last_shot.max(tick);
+        }
     }
 }
 // Whether one repair tick's sparks play this frame: its effect group is
@@ -574,14 +614,15 @@ impl Replicas {
             // the hand the frame he lets go; anyone else's from his
             // repair shot records, kept a ShotDelay past the last one.
             if slot.dead || slot.mount.is_some() || throwing.is_some() {
-                slot.repair_hand.clear();
+                slot.repair.hand.clear();
             }
             let repairing = if throwing.is_some() {
                 None
             } else if slot.identity == Some(own) {
                 own_repair
             } else {
-                slot.repair_hand
+                slot.repair
+                    .hand
                     .current(tick, !slot.dead && slot.mount.is_none())
                     .and_then(|weapon| Some((self.presented.weapons.get(weapon).copied().flatten()?.0, weapon)))
             };
@@ -822,18 +863,9 @@ impl Replicas {
                 // also what keeps the tool in another body's hand: it
                 // names the weapon on every client, where his lock does
                 // not. Any other shot of his puts the tool away at once.
-                if repair {
-                    if self.presented.repair_weapons.get(weapon).copied().unwrap_or(false) {
-                        let delay = self.presented.repair_delays.get(weapon).copied().unwrap_or(0.);
-                        let last = self.slots[slot].last_shot;
-                        if self.slots[slot].repair_hand.note_at(weapon, event.tick, delay, self.tick, last) {
-                            self.slots[slot].repair_fx = (weapon, event.tick.floor(), event.seed);
-                        }
-                    }
-                } else {
-                    self.slots[slot].repair_hand.clear();
-                    self.slots[slot].last_shot = self.slots[slot].last_shot.max(event.tick);
-                }
+                let repair_delay = (repair && self.presented.repair_weapons.get(weapon).copied().unwrap_or(false))
+                    .then(|| self.presented.repair_delays.get(weapon).copied().unwrap_or(0.));
+                self.slots[slot].repair.on_shot(weapon, event.tick, self.tick, event.seed, repair_delay, !repair);
                 // flash: each round restarts its gun's flash.
                 if !repair && !melee {
                     let (length, color) = self.guns.flashes.get(weapon).copied().unwrap_or((0.1, [1.; 4]));
@@ -920,7 +952,7 @@ impl Replicas {
         for at in 0..self.slots.len() {
             let (active, dead, actor, model, identity, held, weapon, fired, seed) = {
                 let slot = &self.slots[at];
-                (slot.active, slot.dead, slot.actor, slot.model, slot.identity, slot.held, slot.repair_fx.0, slot.repair_fx.1, slot.repair_fx.2)
+                (slot.active, slot.dead, slot.actor, slot.model, slot.identity, slot.held, slot.repair.fx.0, slot.repair.fx.1, slot.repair.fx.2)
             };
             if !active || fired < 0. {
                 continue;
@@ -928,12 +960,12 @@ impl Replicas {
             // A soldier killed mid-repair drops the tick with the tool,
             // and a tick that waited past its few ticks is forgotten.
             if dead || self.tick.floor() - fired > 6. {
-                self.slots[at].repair_fx.1 = -1.;
+                self.slots[at].repair.fx.1 = -1.;
                 continue;
             }
             let group = self.presented.muzzle_effects.get(weapon).copied().flatten();
             if group.is_none() {
-                self.slots[at].repair_fx.1 = -1.;
+                self.slots[at].repair.fx.1 = -1.;
                 continue;
             }
             let eyes = identity == Some(own) && self.first_person.enabled && !dead;
@@ -964,7 +996,7 @@ impl Replicas {
             let mut point = three::Vector3::new(local[0], local[1], local[2]);
             point.apply_matrix4(&matrix);
             self.combat.present_effect(group, [point.x, point.y, point.z], seed);
-            self.slots[at].repair_fx.1 = -1.;
+            self.slots[at].repair.fx.1 = -1.;
         }
     }
     // One unit command for an actor, or None when this frame's batch is full.
@@ -1133,13 +1165,13 @@ mod tests {
         assert_eq!(hand.current(100., true), None);
         // One record at tick 100, ShotDelay 0.5 s: up at once (an empty
         // lock key, as a server sends others, is never consulted)...
-        hand.note(4, 100., 0.5);
+        assert!(hand.note_at(4, 100., 0.5, 100., -1.));
         assert_eq!(hand.current(100., true), Some(4));
         assert_eq!(hand.current(144., true), Some(4));
         // ...and gone once its delay plus margin since the last record pass.
         assert_eq!(hand.current(146., true), None);
         // A dead or mounted body shows no tool, and clearing drops it.
-        hand.note(4, 200., 0.5);
+        assert!(hand.note_at(4, 200., 0.5, 200., -1.));
         assert_eq!(hand.current(200., false), None);
         hand.clear();
         assert_eq!(hand.current(200., true), None);
@@ -1163,6 +1195,38 @@ mod tests {
         assert!(eyes_holds_tool(&ids, 1., 5));
         assert!(!eyes_holds_tool(&ids, 0., 5));
         assert!(!eyes_holds_tool(&ids, -1., 5));
+    }
+    #[test]
+    fn a_shown_shot_record_moves_the_remote_tool_and_its_sparks() {
+        let mut shots = RepairShots::default();
+        // A repair tick (weapon 4, tick 130, ShotDelay 0.5 s) raises the
+        // tool and arms exactly its sparks.
+        shots.on_shot(4, 130., 130., 9, Some(0.5), false);
+        assert_eq!(shots.hand.current(130., true), Some(4));
+        assert_eq!(shots.fx, (4, 130., 9));
+        // An older gun shot shown late (kept while his body was not
+        // drawn, retried after the new repair record) must not put the
+        // newer repair tool away.
+        shots.on_shot(2, 100., 131., 4, None, true);
+        assert_eq!(shots.hand.current(131., true), Some(4));
+        // A gun shot from after the repair puts it away at once, and a
+        // repair record older than that shot raises nothing.
+        shots.on_shot(2, 140., 140., 5, None, true);
+        assert_eq!(shots.hand.current(140., true), None);
+        shots.fx.1 = -1.;
+        shots.on_shot(4, 135., 141., 9, Some(0.5), false);
+        assert_eq!(shots.hand.current(141., true), None);
+        assert_eq!(shots.fx.1, -1.);
+        // A repair record already past its time arms nothing either.
+        shots.on_shot(4, 150., 400., 9, Some(0.5), false);
+        assert_eq!(shots.hand.current(400., true), None);
+        assert_eq!(shots.fx.1, -1.);
+        // A new life starts empty.
+        shots.reset();
+        assert_eq!(shots.hand.current(400., true), None);
+        assert_eq!(shots.fx.1, -1.);
+        shots.on_shot(4, 410., 410., 9, Some(0.5), false);
+        assert_eq!(shots.hand.current(410., true), Some(4));
     }
     #[test]
     fn one_repair_record_gives_exactly_one_spark_effect() {
