@@ -86,6 +86,7 @@ enum Intent {
     Zoom,
     View,
     Map,
+    Stats,
     Sprint,
     Roll,
     Block,
@@ -131,6 +132,7 @@ impl Intent {
             "presses.zoom" => Self::Zoom,
             "presses.perspective" | "perspective" => Self::View,
             "presses.map" => Self::Map,
+            "presses.stats" => Self::Stats,
             "holds.sprint" => Self::Sprint,
             "presses.roll" => Self::Roll,
             "holds.block" => Self::Block,
@@ -472,6 +474,7 @@ impl Swbf2Input {
         flight.default_held = flight.held;
         view.perspective = pressed(View);
         view.map = pressed(Map);
+        view.stats = pressed(Stats);
         use bfe_sim::combat::combo::ComboButton;
         let mut melee_held = 0;
         let mut melee_pressed = 0;
@@ -739,6 +742,17 @@ mod sprint_tests {
             for _ in 0..30 { assert_eq!(sample(&mut input), (false, true), "{context:?}: a hold is one press"); }
             input.key(KeyCode::KeyQ, false);
             assert_eq!(sample(&mut input), (false, false), "{context:?}");
+        }
+    }
+
+    #[test]
+    fn the_stats_key_switches_the_line_once_in_every_seat() {
+        for context in ControlContext::ALL {
+            let mut input = swbf2_input(context);
+            let mut tick = 0;
+            input.key(KeyCode::Backquote, true);
+            assert!(step(&mut input, &mut tick).0.3.stats, "{context:?}");
+            assert!(!step(&mut input, &mut tick).0.3.stats, "{context:?}: a hold is one press");
         }
     }
 

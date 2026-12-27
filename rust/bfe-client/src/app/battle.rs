@@ -4140,7 +4140,7 @@ impl BattleController {
             }
             if actions.stats {
                 let next = !settings.interface.get_bool("showStats");
-                settings.interface.set("showStats", next);
+                settings.keep_toggle("showStats", next);
                 self.settings_revision = settings.interface.revision;
             }
         }
@@ -4212,7 +4212,7 @@ impl BattleController {
                 let mut held_now = 0;
                 for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
                     if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
-                        settings.interface.set("flightFirstPerson", camera.first_person);
+                        settings.keep_toggle("flightFirstPerson", camera.first_person);
                     }
                     // A stopped world takes one more command, the empty one
                     // that lets go of the held keys, and then none until it runs:
@@ -4348,7 +4348,7 @@ impl BattleController {
                         return Ok(Some(BattleTransition::LeaveOnline { reason: Some(err) }));
                     }
                     if actions.perspective && client.receiver.uses_flight_controls() {
-                        settings.interface.set("flightFirstPerson", client.camera.first_person);
+                        settings.keep_toggle("flightFirstPerson", client.camera.first_person);
                     }
                 }
                 client.sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
@@ -5581,9 +5581,9 @@ impl BattleController {
     }
 
     /// Projects window pixels into the shared interface plane for overlay input.
-    /// `takes_focus`: the pointer has the menus' highlight (it really moved since the last key
-    /// or pad press, pointer_gate.rs); otherwise the pause menu's pointer moves without focusing.
-    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64, takes_focus: bool) {
+    /// The pause menu's rows light and sound from their own hover (battle.slint). Its hotspots
+    /// serve clicks: lighting a row here too, before or after its hover, took that row's sound.
+    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64) {
         self.cursor_px = [x_px, y_px];
         let pt = to_interface(
             x_px,
@@ -5593,7 +5593,7 @@ impl BattleController {
             self.height,
         );
         if self.pause_menu.is_open {
-            self.pause_menu.move_pointer(pt[0], pt[1], self.height, takes_focus);
+            self.pause_menu.move_pointer(pt[0], pt[1], self.height, false);
         } else if self.overlay_route().board_takes_pointer() {
             self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
         } else if self.spawn_page_shown() {

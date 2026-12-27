@@ -1022,6 +1022,14 @@ impl AppSettingsStore {
         write_player_file(&self.paths.player_settings_file, &text)
     }
 
+    /// A setting switched by a key in a battle: no option page closes after it to save it.
+    pub(super) fn keep_toggle(&mut self, key: &str, on: bool) {
+        self.interface.set(key, on);
+        if let Err(error) = self.save_player() {
+            eprintln!("Could not save {key}: {error}");
+        }
+    }
+
     fn player_json(&mut self) -> Result<String, String> {
         self.sync_interface_from_player();
         let mut text = serde_json::to_string_pretty(&self.player).map_err(|e| e.to_string())?;
@@ -1283,6 +1291,17 @@ mod tests {
         assert_eq!(saved["nativeSettingsVersion"], NATIVE_SETTINGS_VERSION);
         assert_eq!(AppSettingsStore::load(paths.clone()).interface.get_string("viewDistance"), "short");
         fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn settings_switched_by_a_key_in_a_battle_are_there_after_a_restart() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.keep_toggle("flightFirstPerson", true);
+        store.keep_toggle("showStats", false);
+        let again = AppSettingsStore::load(paths);
+        assert!(again.interface.get_bool("flightFirstPerson"));
+        assert!(!again.interface.get_bool("showStats"));
     }
 
     #[test]

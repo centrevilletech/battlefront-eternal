@@ -2734,7 +2734,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                         }
                     }
                     AppState::Battle(battle) => {
-                        battle.handle_cursor_move(x, y, takes);
+                        battle.handle_cursor_move(x, y);
                     }
                     _ => {}
                 }
@@ -4385,9 +4385,8 @@ impl StandaloneWindowApp {
                         // The pointer may not move during admission; initialize the new
                         // overlay's hover and cursor icon from its actual window position.
                         let [x, y] = self.interface_cursor();
-                        let takes = self.pointer_takes_focus();
                         if let AppState::Battle(battle) = &mut self.state {
-                            battle.handle_cursor_move(x, y, takes);
+                            battle.handle_cursor_move(x, y);
                         }
                     }
                 }

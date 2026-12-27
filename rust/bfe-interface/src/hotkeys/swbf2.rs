@@ -118,17 +118,19 @@ const CHAT: Control = Control::bound("ui.chat", "ifs.controls.chat", "Chat", &["
 const TEAM: Control = Control::bound("ui.teamChat", "ifs.controls.teamchat", "Team chat", &["KeyY"]);
 const SQUAD: Control = Control::bound("presses.squadCommand", "ifs.controls.squadcom", "Squad command", &["F4", "Numpad4"]);
 const MAP: Control = Control::bound("presses.map", "ifs.controls.map", "Map", &["KeyM"]);
+// Ours, not the 2005 game's: it has no string for it.
+const STATS: Control = Control::bound("presses.stats", "", "Stats line", &["Backquote"]);
 
 const INFANTRY: &[Control] = &[
     PRIMARY, CYCLE, SECONDARY, CYCLE_SECONDARY, LOCK, SPRINT, JUMP, CROUCH, ROLL, ZOOM, VIEW, RELOAD, USE,
     AIM_X, AIM_Y, RIGHT, LEFT, FORWARD, BACK, LOOK_RIGHT, LOOK_LEFT,
-    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP,
+    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP, STATS,
 ];
 const VEHICLE: &[Control] = &[
     PRIMARY, SECONDARY, LOCK, BOOST, JUMP, CROUCH.label("ifs.controls.droidekadeploy", "Deploy"),
     ZOOM, VIEW.label("ifs.controls.droidekaview", "Change view"), RELOAD, USE.label("ifs.controls.exitvehicle", "Exit vehicle"),
     SEAT, PREV_SEAT, AIM_X, AIM_Y, RIGHT, LEFT, FORWARD, BACK, LOOK_RIGHT, LOOK_LEFT,
-    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP,
+    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP, STATS,
 ];
 const FLIGHT: &[Control] = &[
     PRIMARY.action("firePrimary"), SECONDARY.action("fireSecondary"), LOCK.action("targetLock"), BOOST.action("boost"),
@@ -144,7 +146,7 @@ const FLIGHT: &[Control] = &[
     FORWARD.action("throttle").label("ifs.controls.throttleinc", "Increase throttle"),
     BACK.action("brake").label("ifs.controls.throttledec", "Decrease throttle"),
     LOOK_RIGHT.label("ifs.controls.turnright", "Turn right"), LOOK_LEFT.label("ifs.controls.turnleft", "Turn left"),
-    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP,
+    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP, STATS,
 ];
 const JEDI: &[Control] = &[
     PRIMARY.label("ifs.controls.lightsaberattack", "Saber attack"),
@@ -153,7 +155,7 @@ const JEDI: &[Control] = &[
     Control::bound("presses.nextSecondary", "ifs.controls.switchforcepower", "Cycle power", &["Digit1", "WheelUp"]),
     LOCK, SPRINT.label("ifs.controls.jedisprint", "Sprint"), JUMP.label("ifs.controls.forcejump", "Force jump"),
     CROUCH, ROLL, USE, AIM_X, AIM_Y, RIGHT, LEFT, FORWARD, BACK, LOOK_RIGHT, LOOK_LEFT,
-    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP,
+    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP, STATS,
 ];
 const TURRET: &[Control] = &[
     PRIMARY.label("ifs.controls.attack", "Fire"), LOCK, ZOOM,
@@ -162,7 +164,7 @@ const TURRET: &[Control] = &[
     USE.label("ifs.controls.exitturret", "Exit turret"), SEAT, PREV_SEAT, AIM_X, AIM_Y,
     RIGHT.action("axes.turn+").label("ifs.controls.lookright", "Look right"),
     LEFT.action("axes.turn-").label("ifs.controls.lookleft", "Look left"),
-    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP,
+    ACCEPT, DECLINE, ROSTER, CHAT, TEAM, SQUAD, MAP, STATS,
 ];
 
 pub(super) fn controls(tab: &str) -> &'static [Control] {
