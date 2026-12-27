@@ -2156,6 +2156,53 @@ fn landed_friction_and_max_slide_time_enter_getup() {
 }
 
 #[test]
+fn a_live_slide_off_a_roof_returns_control_without_a_midair_stand_up() {
+    for dead in [false, true] {
+        let mut rig = Rig::on(terrain(0., 0., None));
+        let m = rig.mover();
+        m.position = V3::new(0., 7., 3.);
+        m.grounded = false;
+        m.posture = Posture::Crouch;
+        m.velocity = V3::new(2., -1., 0.);
+        let mut t = Tumble::enter_ground(m.velocity, 0.);
+        t.phase = TumblePhase::Landed;
+        t.elapsed = LANDED_MAX_TIME - 1.5 * DT;
+        t.dead = dead;
+        rig.state.tumble = Some(t);
+        rig.tick(Input::default(), Actions::default());
+        assert_eq!(rig.state.tumble.unwrap().phase, TumblePhase::Landed);
+        rig.tick(Input::default(), Actions::default());
+        assert!(!rig.mover().grounded);
+        assert!(rig.mover().velocity.y < -1. && rig.mover().velocity.x > 0.);
+        if dead {
+            assert_eq!(rig.state.tumble.unwrap().phase, TumblePhase::Landed);
+        } else {
+            assert_eq!(rig.state.tumble, None);
+            assert_eq!(rig.mover().air, Air::Fall);
+            assert_eq!(rig.mover().lock, 0.);
+        }
+    }
+}
+
+#[test]
+fn a_slide_on_a_steep_roof_cannot_lock_a_living_soldier_down() {
+    for slope in [-2., 2.] {
+        let mut rig = Rig::on(terrain(40., slope, None));
+        rig.mover().posture = Posture::Crouch;
+        rig.mover().grounded = false;
+        let mut t = Tumble::enter_ground(V3::ZERO, 0.);
+        t.phase = TumblePhase::Landed;
+        rig.state.tumble = Some(t);
+        for _ in 0..65 {
+            rig.tick(Input::default(), Actions::default());
+            if rig.state.tumble.is_none() { break; }
+        }
+        assert!(rig.state.tumble.is_none(), "slope {slope}: {:?}", rig.state.tumble);
+        assert_eq!(rig.mover().lock, 0.);
+    }
+}
+
+#[test]
 fn a_slide_that_ends_where_there_is_no_room_to_stand_hands_control_back_in_a_crouch() {
     // Under the fixture's roof (1.8 m up) the ray from the knees finds no room; in the open it does.
     let finish = |roof: bool| {

@@ -1178,15 +1178,6 @@ impl Characters {
                     self.slots[i].clocks.awarded_hero = awarded;
                 }
             }
-            if let Some((life, display)) = network::hero_display(field) {
-                if let Some(&i) = self.leases.get(&life) {
-                    let clocks = &mut self.slots[i].clocks;
-                    clocks.melee = display.melee;
-                    clocks.cast = display.cast;
-                    clocks.choke = display.choked;
-                    clocks.tumble = display.tumble;
-                }
-            }
             if let Some((id, throw)) = network::throw(field) {
                 if let Some(&i) = self.leases.get(&id) {
                     self.slots[i].hear_throw(throw);
@@ -1248,8 +1239,11 @@ impl Characters {
             let row = match ahead {
                 Some(ahead) => {
                     ahead_row = ahead.record(row, ahead_body);
-                    for axis in 0..3 {
-                        ahead_row[r::POSITION + axis] += ahead_offset[axis];
+                    // A confirmed death lies where the server has it.
+                    if !network::dead(row) {
+                        for axis in 0..3 {
+                            ahead_row[r::POSITION + axis] += ahead_offset[axis];
+                        }
                     }
                     &ahead_row
                 }
@@ -1288,6 +1282,12 @@ impl Characters {
             let Some(tick) = slot.clocks.sample_tick(row, record_tick, snapshot_tick) else {
                 continue;
             };
+            // The receiver retains unchanged fields across delta packets and removes
+            // an expired field even when there is no new pose to decode. A slot
+            // leased after the first packet must also inherit the current pose.
+            if receiver.control_family == bfe_family::GameFamily::Swbf2 || receiver.swbf2_plan.is_some() {
+                slot.clocks.sync_combat(receiver.swbf2_combat_display(id.0, id.1));
+            }
             let local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
             let ahead_swbf2 = if local.is_none() && ahead.is_some() {
                 replay.and_then(|r| r.swbf2_state())

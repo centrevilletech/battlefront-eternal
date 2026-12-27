@@ -207,6 +207,11 @@ def same_or_moved(saved, game):
     return same_game(saved, game) or moved_here(saved, game)
 
 
+def maps_compatible(recorded, current):
+    """Generation 17 changes only the 2004 material importer (see swbf2_tree.rs)."""
+    return type(recorded) is int and (recorded == current or (recorded, current) == (16, 17))
+
+
 class Receipt:
     """Read only the fields that affect a 2005 resume. Publish a stable, atomic receipt."""
 
@@ -222,8 +227,9 @@ class Receipt:
                 or not all(isinstance(k, str) for k in saved["done"])):
             saved = {}
         done = saved.get("done", [])
-        for field, version, prefix in (("mapImportVersion", MAP_IMPORT_VERSION, "map:"),
-                                       ("muzzleVersion", SIDE_EXPORT_VERSION, "side:"),
+        if not maps_compatible(saved.get("mapImportVersion"), MAP_IMPORT_VERSION):
+            done = [k for k in done if not k.startswith("map:")]
+        for field, version, prefix in (("muzzleVersion", SIDE_EXPORT_VERSION, "side:"),
                                        ("commonVersion", COMMON_VERSION, "common")):
             if saved.get(field) != version:
                 done = [k for k in done if not k.startswith(prefix)]
@@ -335,11 +341,12 @@ def unlisted(rel):
 # The optional drawing-only packs' folders, each written by optional steps of its own (step keys "<folder>:...") and
 # listed with the shared files once its step ends, never in the receipt's plan: the water of a world without a
 # terrain grid, the pieces units break into, the pulse values of the maps' energy materials (energy/<map>.json),
-# the props attached to placed objects, a map's haze, the list of the menu's movies and the aiming reticle's shapes.
+# the props attached to placed objects, a map's haze, the list of the menu's movies, the aiming reticle's shapes
+# and the menu's music.
 # A library plays without them, and a pack stopped before it was listed is built again by its own
 # step, so a file there never decides whether a core step is done. The client's check of a library walks past the
 # same folders (OPTIONAL_PACKS in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
-OPTIONAL_PACKS = ("water", "pieces", "energy", "attached", "haze", "movies", "reticles")
+OPTIONAL_PACKS = ("water", "pieces", "energy", "attached", "haze", "movies", "reticles", "music")
 
 
 def listed(rows):

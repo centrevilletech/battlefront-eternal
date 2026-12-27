@@ -719,6 +719,7 @@ mod tests {
                 row[r::CLASS_ID] = id as f64;
                 row[r::TICK] = tick;
                 row[r::HEALTH] = health;
+                if health == 0. { row[r::STATE] = 7.; }
                 receiver.insert_fact(k::SOLDIER, row);
                 characters.present_records(&receiver, None, None, false);
                 characters.at(tick);

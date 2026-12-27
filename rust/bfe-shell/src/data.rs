@@ -423,6 +423,9 @@ pub struct ShellData {
     /// under the 2005 game data (`common/shell/<picture>` named by `load2.json`).
     #[serde(default)]
     pub swbf2_pictures: BTreeMap<String, String>,
+    /// The 2005 game data, when the menu's sounds and music come from there: a library without the 2004 menu.
+    #[serde(skip)]
+    pub sound_dir: Option<std::path::PathBuf>,
     /// Shell music tracks (`shell_soundtrack` and screen-specific cues like `shell_galacticconquest`).
     pub music: Vec<MusicTrack>,
     /// Transition whoosh sound URLs (`shell_transition1..10`).
@@ -1213,6 +1216,7 @@ pub fn read_shell_data(
         textures,
         movies,
         maps,
+        sound_dir: None,
         music,
         whooshes,
         sounds,
@@ -1893,6 +1897,16 @@ pub fn load_shell_data_from_roots(
     data.maps.extend(swbf2_maps_from(base_content_dir, swbf2_root));
     data.later_texts = swbf2_texts(swbf2_root, &data.maps);
     set_missions(&mut data, swbf2_root, base_content_dir);
+    if data.missing && swbf2_dir(base_content_dir).join("audio/index.json").is_file() {
+        // The battles' sound there has the menu's own sounds; the rest is `tools/zero_music2.py`'s.
+        let dir = swbf2_dir(base_content_dir);
+        let record: Option<Value> =
+            std::fs::read(dir.join("music/music.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let found = read_shell_data(record.as_ref(), None, None);
+        data.music = found.music;
+        data.whooshes = found.whooshes;
+        data.sound_dir = Some(dir);
+    }
     data.swbf2_pictures = swbf2_pictures(swbf2_root);
     data.map_pictures = map_pictures_from(swbf1_dir, swbf2_root, &data.maps, &data.swbf2_pictures);
     data
@@ -1906,6 +1920,34 @@ mod fixture;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_library_of_the_2005_game_alone_takes_the_menus_sound_from_it() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-sound2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("swbf2/.content");
+        let write = |path: std::path::PathBuf, body: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(game.join("music/music.json"), br#"{"music": [{"name": "a", "file": "/music/a.opus", "properties": ["shell_soundtrack"]}], "whooshes": ["/music/b.flac"]}"#);
+        write(game.join("audio/index.json"), br#"{"maps": {"qq1": "qq1cw"}}"#);
+        let sound = json!({"objects": [{"type": "SoundProperties", "Name": crate::audio::key_of("shell_menu_accept"),
+            "SampleList": [["0x00000001", 1.0]]}], "samples": {"0x00000001": [0, 2, 22050]}});
+        write(game.join("audio/qq1cw/sound.json"), sound.to_string().as_bytes());
+        write(game.join("audio/qq1cw/bank.bin"), &[0, 64, 0, 64]);
+        let data = load_shell_data_from_dir(&root);
+        assert_eq!(data.music.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["/music/a.opus"]);
+        assert_eq!(data.whooshes, ["/music/b.flac"]);
+        // As the client makes it: with the 2004 game's folder.
+        let mut mixer = crate::audio::ShellAudioMixer::new(&data, Some(&root));
+        assert!(mixer.play("shell_menu_accept").is_some());
+        // With the 2004 menu there, its own sound stays.
+        write(root.join("common/shell/shell.json"), b"{}");
+        let data = load_shell_data_from_dir(&root);
+        assert!(data.sound_dir.is_none() && data.music.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn an_enabled_2004_mods_maps_join_the_list_from_its_menu_catalog() {

@@ -241,6 +241,25 @@ struct Class {
     cloak: Option<cloak::CloakDef>,
 }
 
+impl Class {
+    /// A hit can register the life before its first movement step. Start
+    /// the body and its collision mover together on either path.
+    fn start_body(&self, movement: &mut MovementOwner, body: &mut Soldier) {
+        if let Some(acceleration) = self.acceleration {
+            body.accel = acceleration;
+            if body.mover >= 0. {
+                movement.mover(body.mover as u32).accel = acceleration;
+            }
+        }
+        if self.tuning.jetpack.is_some() {
+            body.fuel = 1.0;
+            if body.mover >= 0. {
+                movement.mover(body.mover as u32).fuel = 1.0;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Life {
     slab: u32,
@@ -701,6 +720,12 @@ impl TurnPredictor {
                 self.apply_tumble_drag(dt);
                 self.apply_ground_friction(swbf2::LANDED_FRICTION, dt);
                 t.elapsed += dt;
+                if t.slid_off_ground(self.grounded) {
+                    self.lock = 0.0;
+                    self.posture = GenPosture::Stand;
+                    self.air = Some(GenAir::Fall);
+                    return None;
+                }
                 if self.grounded
                     && (self.speed_sq() < swbf2::LANDED_STOP_SPEED_SQ || t.elapsed > swbf2::LANDED_MAX_TIME)
                 {
@@ -2029,18 +2054,7 @@ impl Infantry {
                 pending_fire: [false; 2],
                 cloak: cloak::CloakState::new(),
             });
-            if let Some(acceleration) = class.acceleration {
-                body.accel = acceleration;
-                if body.mover >= 0. {
-                    movement.mover(body.mover as u32).accel = acceleration;
-                }
-            }
-            if class.tuning.jetpack.is_some() {
-                body.fuel = 1.0;
-                if body.mover >= 0. {
-                    movement.mover(body.mover as u32).fuel = 1.0;
-                }
-            }
+            class.start_body(movement, body);
         }
         let life = slot.as_mut().unwrap();
         if reset_binding {
@@ -4118,7 +4132,20 @@ mod input_tests {
                 match state.tumble.map(|t| t.phase) {
                     Some(TumblePhase::Thrown) => saw_thrown = true,
                     Some(TumblePhase::Tumble) => saw_tumble = true,
-                    Some(TumblePhase::Landed) => saw_landed = true,
+                    Some(TumblePhase::Landed) => {
+                        if !saw_landed {
+                            // A correction can arrive just after the soldier
+                            // slides off a roof. Don't predict a getup in air.
+                            let mut edge = pred;
+                            edge.grounded = false;
+                            edge.movement.tumble.as_mut().unwrap().elapsed =
+                                crate::movement::soldier::swbf2::LANDED_MAX_TIME;
+                            edge.step(&model, 0.0, 0.0, false, false, Controls::default(), 0.0, dt);
+                            assert!(edge.movement.tumble.is_none());
+                            assert_eq!(edge.air, Some(GenAir::Fall));
+                        }
+                        saw_landed = true;
+                    }
                     Some(TumblePhase::GetUp) => saw_getup = true,
                     Some(TumblePhase::Recover) => saw_recover = true,
                     None => {}

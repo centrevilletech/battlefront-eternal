@@ -784,7 +784,7 @@ fn check_swbf2_record(
     }
     let versions = [
         head.version == Some(tools.content.state),
-        head.map_import_version == Some(tools.content.maps),
+        swbf2_tree::maps_compatible(head.map_import_version, tools.content.maps),
         head.muzzle_version == Some(tools.content.sides),
         head.common_version == Some(tools.content.common),
     ];

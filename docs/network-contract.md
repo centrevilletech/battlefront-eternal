@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-58`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-59`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,14 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Battlefront II knockdowns.** Revision `bfe-sim-59` lets a living soldier
+resume falling after sliding off a roof. The server and the predicting client
+use the same slide timeout. The server records the hit on the tick it happens
+and reports at least one health point for a living soldier with fractional
+health. A complete snapshot also clears any temporary knockdown a client saw
+in an incomplete update. Update clients and servers together. Protocol 5 and
+the record layouts are unchanged.
 
 **Networked vehicle fire.** Revision `bfe-sim-58` lets the server check hits
 for a pilot or gunner against the view the player saw at firing time. The

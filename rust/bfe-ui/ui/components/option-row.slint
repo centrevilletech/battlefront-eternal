@@ -32,6 +32,11 @@ export component OptionRow inherits Interaction {
     in property <OptionKind> kind: OptionKind.choice;
     in property <bool> dim-value: false;
     in-out property <float> fraction: 0.5;
+    // Sensitivity has almost a hundred stops. Give it single-step buttons
+    // as well as a track, even when the control panel is narrow.
+    in property <bool> step-slider: false;
+    property <bool> arrows: root.kind == OptionKind.choice || root.kind == OptionKind.toggle
+        || (root.kind == OptionKind.slider && root.step-slider);
     callback value-changed(float);
     callback action();
     property <bool> bare: root.label == "";
@@ -126,13 +131,14 @@ export component OptionRow inherits Interaction {
             max-width: 300px;
             horizontal-stretch: 1;
             value <=> root.fraction;
+            external-value: root.step-slider;
             disabled: root.disabled;
             fade: root.motion-p;
             focus-on-hover: root.focus-on-hover;
             selected => { root.selected(); }
             value-changed(value) => { root.value-changed(value); }
         }
-        if root.kind == OptionKind.choice || root.kind == OptionKind.toggle: OptionArrow {
+        if root.arrows: OptionArrow {
             previous: true; disabled: root.disabled; row-active: root.active;
             fade: root.row-alpha;
             focus-on-hover: root.focus-on-hover;
@@ -150,10 +156,10 @@ export component OptionRow inherits Interaction {
             opacity: (root.dim-value ? 0.5 : 1) * root.row-alpha;
             // A long choice such as WGPU VULKAN (EXPERIMENTAL) fills the label.
             // Keep the pop inside the two gaps so it never covers either arrow.
-            transform-scale-x: 1 + root.value-pop * (root.kind == OptionKind.choice
+            transform-scale-x: 1 + root.value-pop * (root.kind == OptionKind.choice || (root.kind == OptionKind.slider && root.step-slider)
                 ? min(0.22, 1.8 * values.spacing / max(self.width, 1px)) : 0.22);
             transform-scale-y: self.transform-scale-x;
-            horizontal-alignment: root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? right : center;
+            horizontal-alignment: root.arrows ? center : right;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -181,7 +187,7 @@ export component OptionRow inherits Interaction {
                 vertical-alignment: center;
             }
         }
-        if root.kind == OptionKind.choice || root.kind == OptionKind.toggle: OptionArrow {
+        if root.arrows: OptionArrow {
             disabled: root.disabled; row-active: root.active;
             fade: root.row-alpha;
             focus-on-hover: root.focus-on-hover;

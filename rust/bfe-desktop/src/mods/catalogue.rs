@@ -1236,8 +1236,11 @@ mod tests {
         let eras = bundled.mods.iter().find(|m| m.id == "swbf2-ultimate-clone-wars").unwrap();
         assert_eq!(eras.supported_from_level, Some(3));
         assert_eq!((eras.support.as_deref(), eras.support_note.as_deref()), (Some("now"), None));
-        // Archive support and a successful play test are separate claims.
-        assert_eq!(eras.test_status, CatalogueTestStatus::NotYet);
+        let scarif = bundled.mods.iter().find(|m| m.id == "swbf1-scarif-beach").unwrap();
+        for tested in [eras, scarif] {
+            assert_eq!(tested.test_status, CatalogueTestStatus::WorksWithGaps);
+            assert!(tested.tested_with.is_some());
+        }
         let entry = bundled.mods.iter().find(|m| m.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
         assert_eq!((entry.support.as_deref(), entry.support_note.as_deref(), entry.test_status), (Some("now"), None, CatalogueTestStatus::WorksWithGaps));
         assert_eq!(entry.required_part_names().len(), 3);

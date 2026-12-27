@@ -2156,6 +2156,9 @@ impl Scene {
             }
             if mesh.material.kind == MaterialKind::Terrain {
                 samplers[L::SAMPLERS_BUMP] = -1;
+                // A compatible ground shader can read more layers than this
+                // map paints. Even its zero-weight slots need valid textures.
+                samplers[L::SAMPLERS_LAYERS..L::SAMPLERS_LAYERS + 8].fill(neutral as i32);
                 if let Some(id) = layer_ids.first() {
                     samplers[L::SAMPLERS_MAP] = textures[*id] as i32;
                     samplers[L::SAMPLERS_LAYER1] = textures[*layer_ids.get(1).unwrap_or(id)] as i32;
@@ -2166,10 +2169,6 @@ impl Scene {
                 if let Some(id) = details[mesh_index] {
                     samplers[L::SAMPLERS_DETAIL] = textures[id] as i32;
                 }
-            }
-            if is_swbf2 && mesh.material.kind == MaterialKind::Terrain {
-                // Ensure every terrain sampler slot holds a valid fallback texture.
-                samplers[L::SAMPLERS_LAYERS..L::SAMPLERS_LAYERS + 8].fill(neutral as i32);
             }
             for (i, id) in layer_ids.iter().take(8).enumerate() {
                 samplers[L::SAMPLERS_LAYERS + i] = textures[*id] as i32;

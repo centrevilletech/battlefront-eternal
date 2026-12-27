@@ -1131,7 +1131,7 @@ pub(crate) fn unlisted(path: &str) -> bool {
 /// step ends, never in the receipt's plan. A tree plays without them, and a pack stopped before it was listed is built again by its own step, so a file
 /// there never decides whether the tree is complete. The tools' side is `OPTIONAL_PACKS` in
 /// tools/zero_outputs2.py (their step keys are `<folder>:...`): one rule on both sides.
-pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "energy", "attached", "haze", "movies", "reticles"];
+pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "energy", "attached", "haze", "movies", "reticles", "music"];
 
 /// Whether `path` (relative, `/` separated) lies in one of the [`OPTIONAL_PACKS`].
 pub(crate) fn optional_pack(path: &str) -> bool {
@@ -1155,6 +1155,12 @@ fn strings(value: Option<&Value>) -> Option<Vec<&str>> {
     value?.as_array()?.iter().map(Value::as_str).collect()
 }
 
+/// Map generation 17 only corrected the 2004 material importer. The 2005
+/// layout and output at 16 are identical. Keep other transitions strict.
+pub(crate) fn maps_compatible(recorded: Option<u32>, current: u32) -> bool {
+    recorded == Some(current) || (current == 17 && recorded == Some(16))
+}
+
 fn classify(
     ops: &Ops,
     dir: &Path,
@@ -1170,9 +1176,12 @@ fn classify(
     if fields.get("clearing") == Some(&Value::Bool(true)) {
         return stale("an interrupted removal");
     }
+    let maps = fields.get("mapImportVersion").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    if !maps_compatible(maps, tools.content.maps) {
+        return stale("prepared by other tools (mapImportVersion)");
+    }
     for (key, want) in [
         ("version", tools.content.state),
-        ("mapImportVersion", tools.content.maps),
         ("muzzleVersion", tools.content.sides),
         ("commonVersion", tools.content.common),
     ] {

@@ -4,11 +4,10 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Both games show names over teammates you can see. Pick Pause > Player List > Mark Friend for a gold star above a teammate for this match. Aim at an enemy to see their name.
-New: Fullscreen is now the default, except on Omarchy and Hyprland. Press F11 or use Options > Video Options > Fullscreen. The game remembers your choice.
-New: Instant Action rolls a fresh seed for each playlist, so mods like UCW can pick a different legion on the first map.
-New: Thanks to Levia and the player who shared the crash logs. Thanks also to Paul, mezzo, En-REEEE-Kay, mijimoe, Ayto and Sheogorath for testing and reporting issues.
-Fixed: Battle loading now sets up particle effects safely between maps, including the jump from Battlefront I to Battlefront II on Geonosis.
-Fixed: If a battle font is missing, the HUD uses other available lettering so you can still play.
-Fixed: Mods can load more custom armies, alternate soldiers and remote droids. After updating, go to Mods > Installed and choose Prepare Again for affected Battlefront II mods.
-Fixed: Turning, grenade throws and vehicle fire respond sooner in multiplayer. Slow first frames are less likely to interrupt joining or deployment. Update clients and servers together.
+New: Mouse sensitivity now goes down to 0.1 in both games, for high DPI mice. Your current setting keeps its feel.
+New: With only Battlefront II installed, the menus now play its music and button sounds. Existing installs add the music in the background.
+New: Thanks to pagea-dev for the menu sound and Linux fixes, and to Sheogorath, Varsyn, SmileyBMM and mezzo for their reports.
+Fixed: Battlefront II heroes no longer drop into a death pose while still alive and moving in multiplayer. Update clients and servers together.
+Fixed: The walls outside Echo Base on Hoth no longer slide around. Some Endor trees and rock at Jabba's Palace had the same fault. Your maps refresh after updating.
+Fixed: Scarif Beach no longer crashes when a battle starts, and the Order 66 missions in Ultimate Battlefront: The Clone Wars load.
+Fixed: On Linux with Wayland, moving the mouse while the game is busy, such as after changing graphics options, no longer closes it.

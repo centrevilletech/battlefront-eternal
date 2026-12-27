@@ -332,7 +332,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
             let game_ready = mgr.prepared[usize::from(r.game == GameFamily::Swbf2)];
             let (status, warn) = if !game_ready {
                 ("GAME NOT PREPARED", true)
-            } else if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
+            } else if (r.needs_swbf2_refresh() || m.can_refresh_2004()) && m.release_conflict().is_none() {
                 ("OUT OF DATE", true)
             } else if r.problems.iter().any(|p| is_failure(p)) {
                 ("PROBLEM", true)
@@ -716,6 +716,8 @@ fn sync_detail(
         }
         if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
             list.push(warn("OUT OF DATE", "Choose PREPARE AGAIN to update this mod. Battlefront II plays in Classic mode while any enabled mod is out of date.".into()));
+        } else if m.can_refresh_2004() {
+            list.push(warn("OUT OF DATE", "This Battlefront I mod still plays. Choose PREPARE AGAIN to pick up the latest map fixes.".into()));
         } else if m.needs_prepare() && m.release_conflict().is_none() {
             let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."

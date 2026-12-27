@@ -901,4 +901,62 @@ mod tests {
         let ask = crate::vehicles::module::f2::live_seats::test_turret_ask_in(&world, turret_ref).unwrap();
         assert!(ask[0] < -0.1 && ask[1] > 0.05, "{ask:?}");
     }
+
+    #[test]
+    fn low_mouse_scale_applies_without_clamps_in_both_games() {
+        use crate::gen::{Unit, UnitBody};
+        use crate::players::{commands::{apply, Command}, owner::{Player, Players, Swbf2Names}};
+
+        let scale_05 = v8math::pow(2.0, (0.5 - 5.0) / 5.0);
+        let scale_01 = scale_05 * (0.1 / 0.5);
+
+        let run_turn = |family: bfe_family::GameFamily, scale: f64| -> (f64, f64) {
+            let mut world = crate::world::owner::World::new();
+            world.movement.select_family(family).unwrap();
+            crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+            let unit = world.sim.store.unit.insert(Unit {
+                generation: 1.,
+                alive: true,
+                network_human: Some(true),
+                ..Default::default()
+            });
+            if let UnitBody::Soldier(s) = &mut world.sim.store.unit.get_mut(unit).unwrap().soldier {
+                s.max_turn = 3.8;
+                s.pitch_limits = [-0.8, 1.1];
+            }
+            crate::units::f3::adopt_for_test_in(&mut world, unit);
+            let mut players = Players::new();
+            players.activate(&mut world.sim.strings, 1);
+            if family == bfe_family::GameFamily::Swbf2 {
+                players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut world.sim.strings));
+            }
+            let key = players.admit(Player::new(0, 0., 4)).unwrap();
+            apply(
+                &mut world,
+                &mut players,
+                key,
+                unit,
+                &Command { mouse_scale: Some(scale), ..Default::default() },
+                &[[200.0, -100.0]],
+                1.,
+                1.,
+                0.,
+            );
+            let UnitBody::Soldier(s) = &world.sim.store.unit.get(unit).unwrap().soldier else {
+                panic!("expected soldier body");
+            };
+            (s.aim_yaw, s.aim_pitch)
+        };
+
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let (yaw_05, pitch_05) = run_turn(family, scale_05);
+            let (yaw_01, pitch_01) = run_turn(family, scale_01);
+            let expected_yaw = -(200.0 * scale_01 * 3.8 / 2048.0);
+            let expected_pitch = 100.0 * scale_01 * 3.8 / 2048.0;
+            assert!((yaw_01 - expected_yaw).abs() < 1e-12, "{family:?}: yaw={yaw_01} expected={expected_yaw}");
+            assert!((pitch_01 - expected_pitch).abs() < 1e-12, "{family:?}: pitch={pitch_01} expected={expected_pitch}");
+            assert!((yaw_01 - yaw_05 * 0.2).abs() < 1e-12, "{family:?}: 0.1 should be 1/5 of 0.5");
+            assert!((pitch_01 - pitch_05 * 0.2).abs() < 1e-12, "{family:?}: 0.1 should be 1/5 of 0.5");
+        }
+    }
 }

@@ -1451,6 +1451,7 @@ impl ComboMachine {
         let mut attack_groups: Vec<Box<str>> = Vec::new();
         let mut attack_group_shared_ids: Vec<u32> = Vec::new();
         let mut states = Vec::with_capacity(raw_states.len());
+        let mut missing_guard = None;
 
         // Second pass: parse each state's children and resolve state targets.
         for (idx, raw) in raw_states.iter().enumerate() {
@@ -1484,6 +1485,7 @@ impl ComboMachine {
                     &state_names,
                     &entry_costs,
                     &mut missing_expiry,
+                    &mut missing_guard,
                     &mut animations,
                     &mut deflect_animations,
                     &mut sounds,
@@ -1522,6 +1524,27 @@ impl ComboMachine {
             .position(|s| s.eq_ignore_ascii_case("IDLE"))
             .map(|i| StateId(i as u16))
             .ok_or_else(|| ComboLoadError::new("missing neutral state"))?;
+        if let Some(target) = missing_guard {
+            // Without its guard the weapon must still attack: a plain fire
+            // press while standing has to reach a state that deals damage.
+            let press = ButtonCondition { button: ComboButton::Fire, mode: ButtonMode::Press };
+            let strikes = states[usize::from(idle_state.0)].transitions.iter().any(|tr| {
+                tr.target != idle_state
+                    && states[usize::from(tr.target.0)].attacks.iter().any(|a| a.damage > 0.0)
+                    && tr.branches.iter().any(|c| {
+                        c.posture.is_some_and(|p| p.matches(ComboPosture::Stand))
+                            && *c == ConditionGroup {
+                                break_rule: Some(BreakRule::Immediate),
+                                posture: c.posture,
+                                buttons: vec![press],
+                                ..Default::default()
+                            }
+                    })
+            });
+            if !strikes {
+                return Err(ComboLoadError::new(format!("Transition references unknown state '{target}'")));
+            }
+        }
         let catch_state = state_names
             .iter()
             .position(|s| s.eq_ignore_ascii_case("CATCH_SABRE"))
@@ -1869,6 +1892,7 @@ fn parse_state_child(
     state_names: &[Box<str>],
     entry_costs: &[f64],
     missing_expiry: &mut Option<String>,
+    missing_guard: &mut Option<String>,
     animations: &mut Vec<AnimationMeta>,
     deflect_animations: &mut Vec<DeflectAnimDef>,
     sounds: &mut Vec<Box<str>>,
@@ -2354,6 +2378,34 @@ fn parse_state_child(
                         c.buttons.contains(&press) && c.posture.is_some_and(|p| p.matches(ComboPosture::Stand))
                     }))
                 {
+                    return Ok(());
+                }
+                // An attack-only weapon can likewise retain the standard guard
+                // input without supplying a guard. Leave block idle. The
+                // standing strike it needs may be authored later, so that is
+                // checked once every state is parsed.
+                if state_name.eq_ignore_ascii_case("IDLE")
+                    && target_name.eq_ignore_ascii_case("DEFLECT")
+                    && missing_guard.is_none()
+                    && kids.len() == 1 // No EnergyCost, not even zero.
+                    && branches.len() == 1
+                    // Different weapons can tune (or omit) the minimum energy
+                    // needed to block. A discarded guard never spends it.
+                    && branches[0].energy.is_none_or(|e| matches!(e.op, ScalarOp::Gt | ScalarOp::Ge) && e.value >= 0.0)
+                    && branches == [ConditionGroup {
+                        break_rule: Some(BreakRule::Immediate),
+                        posture: Some(PostureCondition::any_of(PostureMask(
+                            ComboPosture::Stand.bit() | ComboPosture::Crouch.bit(),
+                        ))),
+                        energy: branches[0].energy,
+                        buttons: vec![ButtonCondition {
+                            button: ComboButton::FireSecondary,
+                            mode: ButtonMode::Press,
+                        }],
+                        ..Default::default()
+                    }]
+                {
+                    *missing_guard = Some(target_name.to_owned());
                     return Ok(());
                 }
                 return Err(ComboLoadError::new(format!("Transition references unknown state '{target_name}'")));

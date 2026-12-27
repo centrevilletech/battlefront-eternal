@@ -147,6 +147,16 @@ impl InstalledMod {
         is_preparable(&self.record) && !self.prepared_ready
     }
 
+    /// Older 2004 map builds remain playable while awaiting a material update.
+    /// A missing or broken build still needs the ordinary repair instructions.
+    pub fn can_refresh_2004(&self) -> bool {
+        self.record.game == GameFamily::Swbf1
+            && self.needs_prepare()
+            && self.record.prepared_generation.is_some()
+            && !self.record.prepared_stale
+            && !self.record.problems.iter().any(|p| is_failure(p))
+    }
+
     /// The main parts need replacing before preparation can safely resume.
     pub fn release_conflict(&self) -> Option<&str> {
         self.record.problems.iter().find(|p| p.starts_with(PARTS_FROM_RELEASES)).map(String::as_str)

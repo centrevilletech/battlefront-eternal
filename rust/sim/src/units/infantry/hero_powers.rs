@@ -24,20 +24,31 @@ fn enter_tumble(w: &mut World, key: LifeKey, ground_only: bool) {
         match &mut u.soldier {
             UnitBody::Soldier(s) => {
                 s.lock = 0.0;
-                Some((V3::from(s.velocity), s.aim_yaw, dead))
+                Some((V3::from(s.velocity), s.aim_yaw, dead, u.class_name))
             }
             UnitBody::Droideka(_) => None,
         }
     });
+    let Some((velocity, aim_yaw, dead, class)) = body else { return };
     let Some(i) = w.units.infantry.as_mut() else { return };
     let tick = i.tick;
+    // A blast can arrive on the spawn tick, before the first movement step
+    // has registered this life. Never borrow the previous occupant's state.
+    let fresh = i.lives.get(key.slot as usize).and_then(Option::as_ref).is_none_or(|l| {
+        l.slab != key.generation || l.generation != key.life || i.classes[l.class].name != class
+    });
+    if fresh {
+        let Some((_, initial)) = w.movement.swbf2.state(key.slot, key.life, class) else { return };
+        if !i.set_life_state(key.reference(), key.life, class, initial) { return; }
+    }
     let Some(l) = i.lives.get_mut(key.slot as usize).and_then(Option::as_mut) else { return };
-    if l.slab != key.generation || l.generation != key.life {
-        return;
+    if fresh {
+        if let Some(UnitBody::Soldier(body)) = key.unit_mut(&mut w.sim.store).map(|u| &mut u.soldier) {
+            i.classes[l.class].start_body(&mut w.movement, body);
+        }
     }
     l.movement.roll = None;
     l.movement.sprint_time = None;
-    let (velocity, aim_yaw, dead) = body.unwrap_or((V3::ZERO, 0.0, false));
     let mut tumble = if ground_only {
         Tumble::enter_ground(velocity, aim_yaw)
     } else {
@@ -46,6 +57,10 @@ fn enter_tumble(w: &mut World, key: LifeKey, ground_only: bool) {
     };
     tumble.dead = dead;
     l.movement.tumble = Some(tumble);
+    // Hits resolve after movement. The own correction, soldier display and
+    // other players' combat displays must agree on the very first frame.
+    w.movement.swbf2.store(key.slot, key.life, class, l.movement);
+    w.movement.swbf2.set_fire(key.slot, false);
     l.guard = None;
     l.blast_pending = false;
     l.allow_fire = false;
@@ -253,7 +268,11 @@ pub(crate) fn pass(w: &mut World) {
         }
         if let Some(l) = w.units.infantry.as_mut().and_then(|i| i.lives.get_mut(r.slot as usize)).and_then(Option::as_mut) {
             if l.slab == key.generation && l.generation == key.life {
-                l.movement = state;
+                // Power callbacks can knock down the caster. Spend stamina
+                // without restoring the pre-hit roll, sprint or tumble.
+                l.movement.energy = state.energy;
+                l.movement.exhausted = state.exhausted;
+                if state.sprint_time.is_none() { l.movement.sprint_time = None; }
                 l.power_thrust = step.thrust;
             }
         }
@@ -710,6 +729,8 @@ mod tumble_tests {
         let mut heroes: Vec<Option<super::super::Hero>> = (0..=slot).map(|_| None).collect();
         heroes[slot] = Some(hero);
         let name = w.sim.strings.intern_str("synthetic_hero");
+        w.sim.store.unit.get_mut(r).unwrap().class_name = name;
+        w.movement.swbf2.set_class(name, tuning).unwrap();
         w.units.infantry = Some(Box::new(super::super::Infantry {
             power_kits: vec![None],
             classes: vec![super::super::Class {
@@ -756,6 +777,11 @@ mod tumble_tests {
         let inf = w.units.infantry.as_ref().unwrap();
         assert_eq!(inf.heroes[key.slot as usize].as_ref().unwrap().state.state.0, 0, "combo reset immediately on Host::thrown");
         assert_eq!(inf.lives[key.slot as usize].unwrap().movement.tumble.unwrap().phase, TumblePhase::Thrown);
+        let class = key.unit(&w.sim.store).unwrap().class_name;
+        let (_, published) = w.movement.swbf2.state(key.slot, key.life, class).unwrap();
+        assert_eq!(published.tumble.unwrap().phase, TumblePhase::Thrown);
+        assert!(published.roll.is_none() && published.sprint_time.is_none());
+        assert!(!w.movement.swbf2.fire_permitted(key.slot));
         let UnitBody::Soldier(s) = &key.unit(&w.sim.store).unwrap().soldier else { unreachable!() };
         assert_eq!(s.lock, 0.0);
 
@@ -765,6 +791,38 @@ mod tumble_tests {
         let inf = w.units.infantry.as_ref().unwrap();
         assert_eq!(inf.heroes[key.slot as usize].as_ref().unwrap().state.state.0, 0);
         assert_eq!(inf.lives[key.slot as usize].unwrap().movement.tumble.unwrap().phase, TumblePhase::Tumble);
+        let (_, published) = w.movement.swbf2.state(key.slot, key.life, class).unwrap();
+        assert_eq!(published.tumble.unwrap().phase, TumblePhase::Tumble);
+    }
+
+    #[test]
+    fn a_spawn_tick_push_uses_the_new_life_and_ignores_a_delayed_hit() {
+        use crate::movement::soldier::{swbf2::Jetpack, Jet};
+        let (mut w, old) = synthetic_world_and_key();
+        let class_setup = &mut w.units.infantry.as_mut().unwrap().classes[0];
+        class_setup.acceleration = Some(40.);
+        class_setup.tuning.jetpack = Some(Jetpack {
+            physics: Jet { jump: 7., push: 8., recharge: 0.12, cost: 0.15, initial: 0.25, min_border: 0.24, hover: true },
+            acceleration: 10., energy_cost: 0., force_jump: false,
+        });
+        let mover = w.movement.new_mover(0, |m| m.fuel = 0.);
+        let new = LifeKey { life: old.life + 1., ..old };
+        let unit = old.unit_mut(&mut w.sim.store).unwrap();
+        unit.generation = new.life;
+        let UnitBody::Soldier(body) = &mut unit.soldier else { unreachable!() };
+        body.mover = f64::from(mover);
+        body.fuel = 0.;
+        let class = unit.class_name;
+        Host.tumbled(&mut w, new);
+        Host.thrown(&mut w, old);
+        let UnitBody::Soldier(body) = &mut new.unit_mut(&mut w.sim.store).unwrap().soldier else { unreachable!() };
+        assert_eq!((body.accel, body.fuel), (40., 1.));
+        let body = w.movement.mover(mover);
+        assert_eq!((body.accel, body.fuel), (40., 1.));
+        let state = life(&w, new).unwrap().movement;
+        assert_eq!(state.tumble.unwrap().phase, TumblePhase::Tumble);
+        let (_, published) = w.movement.swbf2.state(new.slot, new.life, class).unwrap();
+        assert_eq!(published.tumble, state.tumble);
     }
 
     #[test]

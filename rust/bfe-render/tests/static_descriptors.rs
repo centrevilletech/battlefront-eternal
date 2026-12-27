@@ -22,6 +22,103 @@ fn blended_world_uses_transparent_catalog_and_preserves_cutout_precedence() {
 }
 
 #[test]
+fn a_custom_post_count_keeps_tinted_cutouts_at_every_shadow_setting() {
+    // An unlit two-sided plant can have the same material on maps with
+    // different numbers of command posts. Its shader never reads pointLights.
+    let mut record = Record {
+        flags: 6, color_kind: Some("tint".into()), vertex_count: 3, stride: 12,
+        attributes: ["position", "normal", "uv", "color"].map(String::from).to_vec(),
+        ..Record::default()
+    };
+    let geometry = Geometry::new(&record, &[1.; 36], &[0, 1, 2]).unwrap();
+    for (shadows, csm) in [(0, 0), (2, 1), (3, 1), (4, 1)] {
+        for points in [8, 10, 11, 13, 14, 15, 19] {
+            let draw = Material::new(&record, &geometry, &[], &[7, -1], &[shadows, points, csm, 0]).unwrap();
+            let spec = bfe_render::programs::spec(&draw.key).unwrap();
+            for feature in ["ALPHA_TEST", "HAS_COLOR", "TINT", "UNLIT", "NO_POINT"] {
+                let directive = format!("#define {feature}");
+                assert!(spec.fragment_prefix.lines().any(|line| line.trim() == directive), "{feature} at {shadows}/{points}");
+            }
+            assert!(!spec.fragment_prefix.contains("EXTENDED_LIGHT"));
+            assert!(draw.stand_in.is_none(), "{:?}", draw.stand_in);
+            assert_eq!(draw.flags & 7, 6);
+            assert!(draw.blend.is_none());
+            assert_eq!(draw.samplers, [("map", 0, 7)]);
+        }
+    }
+
+    // A genuinely new combination may use a substitute. It must not request
+    // tangents the geometry lacks or turn cut-out leaves into solid rectangles.
+    record.scroll = Some([0.25, 0.]);
+    let draw = Material::new(&record, &geometry, &[], &[7, 8], &[4, 14, 1, 0]).unwrap();
+    let spec = bfe_render::programs::spec(&draw.key).unwrap();
+    assert!(spec.fragment_prefix.lines().any(|line| line.trim() == "#define ALPHA_TEST"));
+    assert!(!spec.fragment_prefix.lines().any(|line| line.trim() == "#define BUMP"));
+    assert!(!draw.samplers.iter().any(|(name, _, _)| *name == "bumpMap"));
+    assert!(draw.stand_in.unwrap().given_up.contains(&"BUMP".to_string()));
+}
+
+#[test]
+fn compatible_ground_programs_never_bind_missing_paint_layers_as_texture_ids() {
+    use bfe_render::static_layout as layout;
+    let mut record = Record {
+        terrain: true, vertex_count: 3, stride: 12,
+        attributes: ["position", "normal", "uv", "color"].map(String::from).to_vec(),
+        ..Record::default()
+    };
+    // Nonuniform baked lighting. The 2004 catalog has no two-layer version
+    // of this surface, so even a two-layer map can request a third sampler.
+    let mut vertices = [1.; 36];
+    vertices[8] = 0.;
+    let geometry = Geometry::new(&record, &vertices, &[0, 1, 2]).unwrap();
+    for count in 1..=8 {
+        record.layers = (0..count).map(|i| format!("ground{i}")).collect();
+        let mut weights = [0; 8];
+        weights[count - 1] = 255;
+        let mut samplers = [-1; layout::SAMPLERS_LENGTH];
+        samplers[layout::SAMPLERS_MAP] = 1;
+        samplers[layout::SAMPLERS_DETAIL] = 2;
+        samplers[layout::SAMPLERS_LAYER1] = 3;
+        samplers[layout::SAMPLERS_EMPTY] = 4;
+        samplers[layout::SAMPLERS_LAYERS..layout::SAMPLERS_LAYERS + count].fill(5);
+        for (shadows, csm) in [(0, 0), (2, 1), (3, 1), (4, 1)] {
+            let draw = Material::new(&record, &geometry, &weights.repeat(3), &samplers, &[shadows, 19, csm, 0]).unwrap();
+            assert!(draw.samplers.iter().all(|(_, _, id)| (1..=5).contains(id)));
+            let spec = bfe_render::programs::spec(&draw.key).unwrap();
+            assert!(!spec.fragment_prefix.contains("EXTENDED_LIGHT"));
+            if count == 2 {
+                assert!(spec.fragment_prefix.contains("#define TERRAIN_LAYERS 3"));
+                assert!(draw.samplers.contains(&("layerMap2", 8, 4)));
+            }
+            if count > 6 {
+                assert!(draw.stand_in.unwrap().given_up.contains(&"painted layers past 6".to_owned()));
+            }
+        }
+    }
+}
+
+#[test]
+fn untextured_far_props_keep_the_far_pass_fallback_and_render_state() {
+    use bfe_render::static_layout as layout;
+    let mut samplers = [-1; layout::SAMPLERS_LENGTH];
+    samplers[layout::SAMPLERS_EMPTY] = 9;
+    for flags in [0, 1, 2, 4, 0x80, 0x81] {
+        let record = Record {
+            flags, far: true, vertex_count: 3, stride: 8,
+            attributes: ["position", "normal", "uv"].map(String::from).to_vec(),
+            ..Record::default()
+        };
+        let geometry = Geometry::new(&record, &[1.; 24], &[0, 1, 2]).unwrap();
+        let draw = Material::new(&record, &geometry, &[], &samplers, &[0; 4]).unwrap();
+        let spec = bfe_render::programs::spec(&draw.key).unwrap();
+        assert!(spec.fragment_prefix.lines().any(|line| line.trim() == "#define FAR"));
+        assert!(!spec.fragment_prefix.contains("EXTENDED_LIGHT"));
+        assert_eq!(draw.samplers, [("map", 0, 9)]);
+        assert_eq!(draw.blend.is_some(), flags & 0x84 != 0);
+    }
+}
+
+#[test]
 fn three_layer_painted_terrain_uses_its_own_catalog_variant() {
     let record = Record {
         terrain: true, vertex_count: 3, stride: 7,
@@ -32,7 +129,7 @@ fn three_layer_painted_terrain_uses_its_own_catalog_variant() {
     let geometry = Geometry::new(&record, &vertices, &[0,1,2]).unwrap();
     let weights = [64, 64, 127, 0, 0, 0, 0, 0].repeat(3);
     let samplers = [0; bfe_render::static_layout::SAMPLERS_LENGTH];
-    // Non-extended 2004 records keep the released rejection behaviour.
+    // A 2004 stand-in still needs its vertex inputs (normal and UV here).
     assert!(Material::new(&record, &geometry, &weights, &samplers, &[4, 8, 1, 0]).is_err());
     let ext = ExtendedRecord { base: record, ..ExtendedRecord::default() };
     let surface = ExtendedSurface::resolve(&ext).unwrap();

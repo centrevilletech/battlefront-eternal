@@ -1285,6 +1285,11 @@ impl Sender {
                     own.lock,
                     &sample,
                 );
+                // A sliding soldier can have no air animation while already
+                // over a ledge. Use the correction's actual ground contact.
+                if sample.tumble_state.is_some() {
+                    pred.grounded = own.grounded;
+                }
                 let life = [receiver.epoch, own.id, own.generation];
                 let now = [own.velocity[0], own.velocity[2]];
                 let v = &mut self.infantry_velocity;
@@ -1967,6 +1972,39 @@ mod tests {
         assert_eq!(pointer.scale, 0.5);
         assert!(pointer.invert);
         assert_eq!((pointer.x, pointer.y), (12., -8.));
+    }
+
+    #[test]
+    fn low_mouse_scale_0_1_survives_online_sender_and_loose_look() {
+        let mut settings = bfe_interface::Settings::new();
+        settings.set("mouseSensitivity", 0.1);
+        let low_scale = settings.mouse_scale();
+        assert!(low_scale > 0.0 && low_scale < 0.2);
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let mut sender = Sender::default();
+        let command = ClientCommand {
+            mouse_scale: low_scale,
+            has_mouse_scale: true,
+            invert: Some(false),
+            ..Default::default()
+        };
+        sender.tick(
+            &command,
+            &ClientLook { x: 40., y: -20. },
+            &Default::default(),
+            &receiver,
+            1.,
+            0.,
+        );
+        assert_eq!(sender.mouse_scale, low_scale);
+        assert_eq!(sender.pointers[sender.pointer_at].scale, low_scale);
+        sender.set_loose(&ClientLook { x: 10., y: -5. }, low_scale, false, 0.5);
+        assert_eq!(sender.history.loose.scale, low_scale);
     }
 
     // A class picked on the spawn screen before the server's first correction
@@ -3774,6 +3812,7 @@ mod tests {
                         receiver.own.tick = f64::from(world_tick);
                         receiver.own.posture = to_gen_posture(m.posture) as usize;
                         receiver.own.air = to_gen_air(m.air).map_or(0, |a| a as u8 + 1);
+                        receiver.own.grounded = m.grounded;
                         receiver.own.velocity = m.velocity.arr();
                         receiver.own.lock = m.lock;
                         receiver.own.yaw = auth_soldier.aim_yaw;
@@ -3969,6 +4008,7 @@ mod tests {
                 receiver.own.tick = receiver.latest;
                 receiver.own.posture = to_gen_posture(m.posture) as usize;
                 receiver.own.air = to_gen_air(m.air).map_or(0, |a| a as u8 + 1);
+                receiver.own.grounded = m.grounded;
                 receiver.own.velocity = m.velocity.arr();
                 receiver.own.lock = m.lock;
                 receiver.own.yaw = auth_soldier.aim_yaw;

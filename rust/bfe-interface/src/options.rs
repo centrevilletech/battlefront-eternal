@@ -1,6 +1,9 @@
 //! Option pages, schema, notes, and row builders.
 
-use crate::settings::{SettingValue, Settings, PERFORMANCE_PRESETS, PICTURE_RANGE, VR_HUD_RANGE};
+use crate::settings::{
+    SettingValue, Settings, MOUSE_SENSITIVITY_RANGE, MOUSE_SENSITIVITY_STEP, PERFORMANCE_PRESETS,
+    PICTURE_RANGE, VR_HUD_RANGE,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1611,9 +1614,8 @@ pub static OPTIONS: [OptionSpec; 81] = [
     OptionSpec::toggle("audioClarity", "audio", "CLARITY", None, ApplyMode::Live, None),
     OptionSpec::toggle("enhanceModAudio", "audio", "UPSCALE BFII MOD AUDIO", None, ApplyMode::Live, None),
     // 56..57: Controls options
-    // 56. `mouseSensitivity`: ground/vehicle mouse turn sensitivity (`0.5..10.0` in tenths, `?sens=`).
-    // Default: `5.0`, range `0.5..10.0` in `0.1` steps (`Settings::mouse_scale`, `?sens=`).
-    // Each `0.1` step changes turn rate by `2^(0.1/5) - 1` (~1.4%).
+    // 56. `mouseSensitivity`: ground/vehicle mouse turn sensitivity (`0.1..10.0` in tenths, `?sens=`).
+    // Default: `5.0`, range `0.1..10.0` in `0.1` steps (`Settings::mouse_scale`, `?sens=`).
     OptionSpec::slider(
         "mouseSensitivity",
         "controls",
@@ -1621,9 +1623,9 @@ pub static OPTIONS: [OptionSpec; 81] = [
         Some("ifs.GameOpt.pc_mousesens"),
         ApplyMode::Live,
         Some("sens"),
-        0.5,
-        10.0,
-        0.1,
+        MOUSE_SENSITIVITY_RANGE[0],
+        MOUSE_SENSITIVITY_RANGE[1],
+        MOUSE_SENSITIVITY_STEP,
         SliderFormat::OneDecimal,
     ),
     // 57. `invertMouse`: inverts vertical mouse look on foot and in ground vehicles (`NO`/`YES`, `?invert=`).
@@ -2046,5 +2048,38 @@ mod tests {
             assert!(!opt.apply.as_str().is_empty());
         }
         assert!(all_performance_presets_in_choices());
+    }
+
+    #[test]
+    fn mouse_sensitivity_slider_steps_and_formats_down_to_0_1() {
+        let spec = option_entry("mouseSensitivity").unwrap();
+        assert_eq!(spec.min, 0.1);
+        assert_eq!(spec.max, 10.0);
+        assert_eq!(spec.step, 0.1);
+        assert_eq!(spec.format, SliderFormat::OneDecimal);
+
+        let strings = HashMap::new();
+        let mut settings = Settings::new();
+        assert_eq!(settings.get_f64("mouseSensitivity"), 5.0);
+        assert_eq!(format_option_value(spec, &settings, &strings), "5.0");
+
+        // Step down from 0.5 to 0.1 in exact 0.1 increments and verify clamping at 0.1.
+        settings.set("mouseSensitivity", 0.5);
+        for (expected, text) in [(0.4, "0.4"), (0.3, "0.3"), (0.2, "0.2"), (0.1, "0.1"), (0.1, "0.1")] {
+            assert!(step_option(spec, &mut settings, -1));
+            assert_eq!(settings.get_f64("mouseSensitivity"), expected);
+            assert_eq!(format_option_value(spec, &settings, &strings), text);
+        }
+        // Step back up from 0.1 and verify upper bound remains 10.0.
+        assert!(step_option(spec, &mut settings, 1));
+        assert_eq!(settings.get_f64("mouseSensitivity"), 0.2);
+        assert_eq!(format_option_value(spec, &settings, &strings), "0.2");
+
+        settings.set("mouseSensitivity", 9.9);
+        assert!(step_option(spec, &mut settings, 1));
+        assert_eq!(settings.get_f64("mouseSensitivity"), 10.0);
+        assert_eq!(format_option_value(spec, &settings, &strings), "10.0");
+        assert!(step_option(spec, &mut settings, 1));
+        assert_eq!(settings.get_f64("mouseSensitivity"), 10.0);
     }
 }

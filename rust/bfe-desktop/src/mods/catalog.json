@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-20T00:00:00Z",
+  "updated_at": "2026-12-27T14:50:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
@@ -313,11 +313,11 @@
         "Random legions, heroes and AI heroes (single player)",
         "New game modes"
       ],
-      "tested_with": null,
-      "test_status": "not-yet",
+      "tested_with": "Dec 2026 preview",
+      "test_status": "works-with-gaps",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
-        "Enable the Unofficial v1.3 Patch before this mod in load order. The ZIP layout and mission declarations have been checked. Gameplay is unverified.",
+        "Enable the Unofficial v1.3 Patch before this mod in load order. All 36 missions loaded in simulation tests. We also played Kamino in Instant Action.",
         "Random legions are single player only, per the author"
       ]
     },
@@ -590,10 +590,11 @@
         "Scarif: Beach map (addon folder sca1)",
         "Custom Empire and Rebel units, optional stock sides version"
       ],
-      "tested_with": null,
-      "test_status": "not-yet",
+      "tested_with": "Dec 2026 preview",
+      "test_status": "works-with-gaps",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
+        "Tested both map variants in Instant Action and at dedicated server startup.",
         "Known issues per the author: distant objects fade while flying; TIE Striker collision problems"
       ]
     },

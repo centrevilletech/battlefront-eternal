@@ -10,6 +10,7 @@ use jsrt::{js_max, js_min, js_round, num_or};
 /// The owning phases supply borrowed, scalar views of their retained sidecars.
 /// No view samples geometry, publishes mirrors, calls JS or advances a clock.
 pub trait World {
+    fn family(&self) -> bfe_family::GameFamily { bfe_family::GameFamily::Swbf1 }
     fn walk(&self, hull: Ref<Vehicle>) -> (f64, f64);
     fn remote_count(&self) -> usize;
     fn remote(&self, slot: usize) -> Option<(u32, Ref<crate::gen::ReconDroid>)>;
@@ -304,9 +305,18 @@ impl Capture {
                 let most = num_or(defs.class(w.def).base().get(K::MaxPressedTime).num(), 0.);
                 if most > 0. { js_max(1., js_min(63., js_round((w.held / most) * 63.))) } else { 0. }
             }) };
+            // Shared health is integral. A nonlethal hit can leave a fraction of a
+            // point. Zero would hide this life from targeting and make older
+            // viewers play a death clip while its owner can still run and fight.
+            let mut shown_health = health(unit.combat.health)?;
+            if shown_health == 0. && unit.alive && !unit.dead && unit.combat.health > 0.
+                && world.family() == bfe_family::GameFamily::Swbf2
+            {
+                shown_health = 1.;
+            }
             let mut record = WireRecord { kind: Kind::Soldier, id: reference.slot as f64,
                 generation: unit.generation, class_id: Some(required(&self.classes, unit.class_name.0)?),
-                team: Some(unit.team), health: Some(health(unit.combat.health)?), weapon,
+                team: Some(unit.team), health: Some(shown_health), weapon,
                 fire_counter: Some(shots.counter(reference.slot as f64, unit.generation)), charge: Some(charge), ..Default::default() };
             match &unit.soldier {
                 UnitBody::Soldier(s) => {
@@ -484,15 +494,53 @@ mod tests {
 
     struct TestWorld {
         carried: bool,
+        family: bfe_family::GameFamily,
     }
 
     impl World for TestWorld {
+        fn family(&self) -> bfe_family::GameFamily { self.family }
         fn walk(&self, _: Ref<Vehicle>) -> (f64, f64) { (0.0, 0.0) }
         fn remote_count(&self) -> usize { 0 }
         fn remote(&self, _: usize) -> Option<(u32, Ref<crate::gen::ReconDroid>)> { None }
         fn turret_count(&self) -> usize { 0 }
         fn turret(&self, _: usize) -> Option<Turret> { None }
         fn space_carried(&self, _slot: u32, _life: f64) -> bool { self.carried }
+    }
+
+    #[test]
+    fn a_nonlethal_hit_cannot_publish_zero_health_for_a_living_soldier() {
+        let mut strings = Strings::default();
+        let class = strings.intern_str("hero");
+        let mut capture = Capture::new(&WireStoreSetup {
+            classes: vec![WireStoreName { name: class, id: 1 }],
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            ..Default::default()
+        }, &strings).unwrap();
+        let mut store = Store::default();
+        let hero = store.unit.insert_at(2, 3, Unit {
+            class_name: class, generation: 3., team: 1.,
+            soldier: UnitBody::Soldier(Soldier::default()),
+            ..Default::default()
+        });
+        store.units.list.push(Member::Unit(hero));
+        let defs = WeaponDefs::default();
+        let shots = Counters::default();
+        for (hp, expected) in [(1.51, 2.), (0.49, 1.), (f64::EPSILON, 1.), (0., 0.)] {
+            let unit = store.unit.get_mut(hero).unwrap();
+            unit.alive = hp > 0.;
+            unit.dead = !unit.alive;
+            unit.combat.health = hp;
+            let mut world = TestWorld { carried: false, family: bfe_family::GameFamily::Swbf2 };
+            capture.capture(&store, &defs, &world, &shots).unwrap();
+            let row = capture.records().iter().find(|r| r.kind == Kind::Soldier).unwrap();
+            assert_eq!(row.health, Some(expected));
+            assert!(matches!(row.state, WireRecordState::F64(state) if state == if hp > 0. { 0. } else { 7. }));
+            assert_eq!(store.unit.get(hero).unwrap().combat.health, hp);
+            world.family = bfe_family::GameFamily::Swbf1;
+            capture.capture(&store, &defs, &world, &shots).unwrap();
+            let released = capture.records().iter().find(|r| r.kind == Kind::Soldier).unwrap();
+            assert_eq!(released.health, Some(health(hp).unwrap()), "2004 keeps its wire rounding");
+        }
     }
 
     #[test]
@@ -535,7 +583,7 @@ mod tests {
         let shots = Counters::default();
 
         // On foot: wire capture reports live pose, velocity, and aim.
-        capture.capture(&store, &defs, &TestWorld { carried: false }, &shots).unwrap();
+        capture.capture(&store, &defs, &TestWorld { carried: false, family: bfe_family::GameFamily::Swbf2 }, &shots).unwrap();
         let rec = capture.records().iter().find(|r| r.kind == Kind::Soldier).unwrap();
         assert_eq!(rec.position, Some([10.0, 2.0, 30.0]));
         assert_eq!(rec.velocity, Some([3.0, 0.0, 4.0]));
@@ -549,7 +597,7 @@ mod tests {
             s.aim_yaw = 2.0;
             s.aim_pitch = -0.5;
         }
-        capture.capture(&store, &defs, &TestWorld { carried: true }, &shots).unwrap();
+        capture.capture(&store, &defs, &TestWorld { carried: true, family: bfe_family::GameFamily::Swbf2 }, &shots).unwrap();
         let rec = capture.records().iter().find(|r| r.kind == Kind::Soldier).unwrap();
         assert_eq!(rec.position, Some([10.0, 2.0, 30.0]));
         assert_eq!(rec.velocity, Some([0.0, 0.0, 0.0]));
@@ -563,7 +611,7 @@ mod tests {
             s.aim_yaw = -0.25;
             s.aim_pitch = 0.0;
         }
-        capture.capture(&store, &defs, &TestWorld { carried: false }, &shots).unwrap();
+        capture.capture(&store, &defs, &TestWorld { carried: false, family: bfe_family::GameFamily::Swbf2 }, &shots).unwrap();
         let rec = capture.records().iter().find(|r| r.kind == Kind::Soldier).unwrap();
         assert_eq!(rec.position, Some([25.0, 2.0, -15.0]));
         assert_eq!(rec.velocity, Some([1.0, 0.0, 0.0]));

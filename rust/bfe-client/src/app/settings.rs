@@ -323,7 +323,13 @@ impl PersistedPlayerSettings {
         interface.set("menuTheme", shell.menu_theme.clone());
         interface.set("battleSize", shell.battle_size.clone());
         interface.set("aiDifficulty", shell.difficulty.clone());
-        interface.set("mouseSensitivity", shell.mouse_sensitivity as f64);
+        // A shell round trip must preserve both the slider's decimal steps
+        // and any finer value a player already saved in the interface.
+        // The value is always written, as earlier releases did, even at the default.
+        let raw = f64::from(shell.mouse_sensitivity);
+        let tenth = (raw * 10.0).round() / 10.0;
+        let same = [interface.get_f64("mouseSensitivity"), tenth].into_iter().find(|&v| v as f32 == shell.mouse_sensitivity);
+        interface.set("mouseSensitivity", same.unwrap_or(raw));
         interface.set("invertMouse", shell.invert_y);
     }
 
@@ -1700,7 +1706,7 @@ mod tests {
 
     #[test]
     fn browser_records_preserve_sensitivity_profile_and_binding_overrides() {
-        for sensitivity in [0.5, 3.2, 5.] {
+        for sensitivity in [0.1, 0.2, 0.5, 3.2, 5.] {
             let paths = test_paths();
             let record = serde_json::json!({"complete": true, "values": {
                 "mouseSensitivity": sensitivity, "playerName": "PILOT", "masterVolume": 0.3,
@@ -1729,6 +1735,44 @@ mod tests {
             assert_eq!(saved["values"]["playerName"], "PILOT");
             fs::remove_dir_all(paths.user_data).unwrap();
         }
+    }
+
+    #[test]
+    fn low_mouse_sensitivity_0_1_persists_cleanly_through_app_settings_store() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        store.apply_to_shell_app(&mut app);
+
+        let mut edited = store.interface.clone();
+        edited.set("mouseSensitivity", 0.1);
+        assert!(store.capture_from_interface_settings(&edited, &mut app).unwrap());
+        assert_eq!(store.interface.get_f64("mouseSensitivity"), 0.1);
+        assert_eq!(store.player.shell.mouse_sensitivity, 0.1_f32);
+        assert_eq!(store.player.pause_kv["mouseSensitivity"], "0.10");
+        let mut projection = InterfaceSettings::new();
+        PersistedPlayerSettings::apply_shell_to_interface(&store.player.shell, &mut projection);
+        assert_eq!(projection.get_f64("mouseSensitivity"), 0.1);
+        let mut custom = store.player.shell.clone();
+        projection.set("mouseSensitivity", 3.75872);
+        custom.mouse_sensitivity = 3.75872;
+        PersistedPlayerSettings::apply_shell_to_interface(&custom, &mut projection);
+        assert_eq!(projection.get_f64("mouseSensitivity"), 3.75872);
+        // Re-capturing the unchanged 0.1 interface store must not report a spurious f32 drift diff.
+        assert!(!store.capture_from_interface_settings(&edited, &mut app).unwrap());
+
+        let saved: Value =
+            serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        assert_eq!(saved["values"]["mouseSensitivity"].as_f64(), Some(0.1));
+        assert_eq!(saved["pauseKv"]["mouseSensitivity"], "0.10");
+
+        let reloaded = AppSettingsStore::load(paths.clone());
+        assert_eq!(reloaded.interface.get_f64("mouseSensitivity"), 0.1);
+        assert_eq!(reloaded.player.shell.mouse_sensitivity, 0.1_f32);
+        assert_eq!(reloaded.player.pause_kv["mouseSensitivity"], "0.10");
+        let expected_scale = 2.0_f64.powf((0.5 - 5.0) / 5.0) * (0.1 / 0.5);
+        assert!((reloaded.interface.mouse_scale() - expected_scale).abs() < 1e-12);
+        fs::remove_dir_all(paths.user_data).unwrap();
     }
 
     /// Verifies that `AppSettingsStore` persists and reloads `bfe_interface::Settings`,

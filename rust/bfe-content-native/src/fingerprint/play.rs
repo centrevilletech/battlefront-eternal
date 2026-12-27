@@ -16,7 +16,9 @@
 //! - the shared file's text, fonts and pictures;
 //! - a world's and an army's lighting, sky colours, foliage and pictures;
 //! - how the ground's pictures are laid over it (`GROUND_PRESENTATION`), which newer
-//!   preparations write and older ones do not.
+//!   preparations write and older ones do not;
+//! - the world's other meshes: a battle collides with the collision files, which count.
+//!   A preparation that corrects a wall's material also regroups these.
 //!
 //! Everything else counts, as in the released fingerprint: units, weapons,
 //! names and labels (the battle interns them; a copy reads them in English
@@ -29,7 +31,7 @@ use bfe_content::{files::Files, Value};
 use std::rc::Rc;
 
 /// What a 2004 play digest starts with; the number is its definition's revision.
-pub const PREFIX: &str = "bfe-play1-sha256-";
+pub const PREFIX: &str = "bfe-play2-sha256-";
 
 /// The archive records of the AI files.
 const RECORDS: [&str; 3] = ["source", "shared", "sources"];
@@ -43,7 +45,8 @@ const WORLD_PRESENTATION: [&str; 10] = [
 /// What a world's ground meshes hold only to draw, added after the first play digests were
 /// published. Copies prepared before have none of it, and servers that run on such a copy
 /// stay up for months: what a preparation adds to a drawing must never change the digest.
-const GROUND_PRESENTATION: [&str; 4] = ["axes", "rotations", "layerSlots", "terrainBounds"];
+/// Where a mesh lies in the drawing buffers moves with the meshes before it.
+const GROUND_PRESENTATION: [&str; 6] = ["axes", "rotations", "layerSlots", "terrainBounds", "vertexOffset", "indexOffset"];
 
 /// The parts of the battle a digest's files belong to, as a player is told
 /// which one differs: (key, files, the words).
@@ -75,19 +78,19 @@ fn view(path: &str, value: &Value) -> Value {
     match name {
         "ai.json" | "ai-nav.json" | "ai-mission.json" => without_keys(value, &RECORDS, false),
         "common.json" if path == "/common/common.json" => without_keys(value, &COMMON_PRESENTATION, false),
-        "map.json" => without_ground_drawing(&without_keys(value, &WORLD_PRESENTATION, false)),
+        "map.json" => without_drawn_meshes(&without_keys(value, &WORLD_PRESENTATION, false)),
         "units.json" | "vehicles.json" => without_keys(value, &["textures"], false),
         _ => value.clone(),
     }
 }
 
-/// A world without what its ground meshes hold only to draw.
-fn without_ground_drawing(world: &Value) -> Value {
+/// A world without its meshes, but for what its ground's say beyond drawing.
+fn without_drawn_meshes(world: &Value) -> Value {
     let Value::Object(object) = world else { return world.clone() };
     let Some(Value::Array(meshes)) = object.get("meshes") else { return world.clone() };
     let ground = |mesh: &Value| mesh.get("terrain").is_some();
     let meshes = Value::Array(Rc::new(
-        meshes.iter().map(|m| if ground(m) { without_keys(m, &GROUND_PRESENTATION, false) } else { m.clone() }).collect(),
+        meshes.iter().filter(|m| ground(m)).map(|m| without_keys(m, &GROUND_PRESENTATION, false)).collect(),
     ));
     Value::Object(Rc::new(bfe_content::value::Object::from_written(
         object.entries().map(|(key, v)| (Rc::from(key), if key == "meshes" { meshes.clone() } else { v.clone() })).collect(),
@@ -241,6 +244,20 @@ mod tests {
         assert_eq!(hash(&world(newer), QUERY).unwrap(), older);
         let shape = hash(&world(r#""layers":["mud"],"scales":[0.1],"detail":"grit""#), QUERY).unwrap();
         assert_ne!(shape, older);
+    }
+
+    // A server whose copy still scrolls a wall admits a player whose newer preparation keeps it
+    // still, and so draws it with the walls beside it. The world's collision still counts.
+    #[test]
+    fn a_corrected_wall_material_plays_the_same_digest() {
+        let world = |walls: &str, at: u32| with(english(), "maps/dune/map.json", &format!(r#"{{"name":"dune","meshes":[
+            {walls},{{"texture":"sand","vertexOffset":{at},"indexOffset":{at},"terrain":true,"layers":["sand"]}}],"spawns":[]}}"#));
+        let older = world(r#"{"texture":"ice","indexCount":9},{"texture":"ice","indexCount":6,"scroll":[0.02,0.02]}"#, 640);
+        let newer = world(r#"{"texture":"ice","indexCount":15}"#, 320);
+        assert_eq!(hash(&newer, QUERY).unwrap(), hash(&older, QUERY).unwrap());
+        assert_ne!(super::super::hash(&newer, QUERY).unwrap(), super::super::hash(&older, QUERY).unwrap());
+        let still = hash(&newer, QUERY).unwrap();
+        assert_ne!(hash(&with(newer, "maps/dune/collision.bin", "another wall"), QUERY).unwrap(), still);
     }
 
     // What the battle is simulated from still counts, and the part it belongs to is the one that differs.

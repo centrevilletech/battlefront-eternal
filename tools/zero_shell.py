@@ -867,15 +867,16 @@ def resample(pcm, rate, pitch, target):
     return out
 
 
+def archive_samples(source):
+    """Every sample in a sound archive's banks: id -> (bank, item, archive bytes)."""
+    return {item["id"]: (bank, item, source) for bank in archive_contents(source)["banks"] for item in bank["items"]}
+
+
 def bank_samples(game=GAME):
     """Every sample in common.bnk and core.lvl's bank: id -> (bank, item,
     archive bytes)."""
     paths = archives(game)
-    found = {}
-    bnk = paths["bank"].read_bytes()
-    for bank in archive_contents(bnk)["banks"]:
-        for item in bank["items"]:
-            found[item["id"]] = (bank, item, bnk)
+    found = archive_samples(paths["bank"].read_bytes())
     core = paths["core"].read_bytes()
     for bank in archive_contents_flat(core):
         for item in bank["items"]:
@@ -934,6 +935,27 @@ def render_whoosh(objects, samples, name, rate=44100):
     return interleave([sides["left"], sides["right"]])
 
 
+def write_music(out, sound, contents, objects, url):
+    """The music of a Sound/shell.lvl as Ogg Opus in out; its rows, each file under url."""
+    stream = next((s for s in contents["streams"] if s["head"].get("Name") == fnv1a(MUSIC_STREAM)), None)
+    music = []
+    if stream:
+        substreams = stream_substreams(stream, sound)
+        written = set()
+        for track in music_tracks(objects, stream):
+            file = f"{track['name']}.opus"
+            if file in written:
+                file = f"{track['name']}_{track['segment']}.opus"
+            written.add(file)
+            item = track.pop("item")
+            if not (out / file).is_file() or not (out / file).stat().st_size:
+                channels = decode_segment(stream, item, substreams)
+                encode_audio(out / file, interleave(channels), item["rate"], len(channels), "opus")
+            music.append({"name": track["name"], "file": f"{url}/{file}", **track})
+            print(f"  music {track['name']}: {track['duration']} s", flush=True)
+    return music
+
+
 def write_shell_audio(game=GAME, public=PUBLIC):
     """The music as Ogg Opus, the whooshes as FLAC, and the shell's sound
     sub-level ("shell": core.lvl's and Sound/shell.lvl's objects, their
@@ -943,18 +965,7 @@ def write_shell_audio(game=GAME, public=PUBLIC):
     out.mkdir(parents=True, exist_ok=True)
     core, core_objects, sound, contents, shell_objects = sound_objects(game)
     objects = core_objects + shell_objects
-    stream = next((s for s in contents["streams"] if s["head"].get("Name") == fnv1a(MUSIC_STREAM)), None)
-    music = []
-    if stream:
-        substreams = stream_substreams(stream, sound)
-        for track in music_tracks(shell_objects, stream):
-            file = f"{track['name']}.opus"
-            item = track.pop("item")
-            if not (out / file).exists():
-                channels = decode_segment(stream, item, substreams)
-                encode_audio(out / file, interleave(channels), item["rate"], len(channels), "opus")
-            music.append({"name": track["name"], "file": f"/audio/shell/{file}", **track})
-            print(f"  music {track['name']}: {track['duration']} s", flush=True)
+    music = write_music(out, sound, contents, shell_objects, "/audio/shell")
     samples = bank_samples(game)
     whooshes = []
     for name in WHOOSHES:

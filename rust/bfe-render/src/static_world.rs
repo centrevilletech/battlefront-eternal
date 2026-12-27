@@ -361,7 +361,7 @@ fn selectors() -> &'static [Selector] {
     static TABLE: OnceLock<Vec<Selector>> = OnceLock::new();
     TABLE.get_or_init(|| serde_json::from_str(include_str!("world-selectors.json")).expect("generated world selectors"))
 }
-/// The order in which a 2005 surface kind the catalog lacks gives up its features, first given
+/// The order in which a surface kind the catalog lacks gives up its features, first given
 /// up first: highlight, bump, scrolling, tint, lamp light (the selector's flag, not a define),
 /// the point-light cut, additive output, glow, vertex colour, flat-ground relighting, the light
 /// kind, cutout and blending. A future version of a supported mod may pair features as no
@@ -418,6 +418,57 @@ pub struct StandIn {
     pub given_up: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn describe_substitute(selector: &Selector, defines: &[(String, String)], side: u32, map: bool, fabric: bool, tree: bool, lamps: bool) -> StandIn {
+    let shown = |(n, v): &(String, String)| if v.is_empty() { n.clone() } else { format!("{n} {v}") };
+    let layers = |list: &[(String, String)]| list.iter().find(|(n, _)| n == "TERRAIN_LAYERS").and_then(|(_, v)| v.parse::<u32>().ok());
+    // In the order given up; names this build does not know come last.
+    let rank = |name: &str| GIVE_UP.iter().position(|g| *g == name).unwrap_or(GIVE_UP.len());
+    let mut dropped: Vec<(usize, String)> = defines.iter()
+        .filter(|d| d.0 != "TERRAIN_LAYERS" && !selector.defines.contains(d))
+        .map(|d| (rank(&d.0), shown(d)))
+        .collect();
+    if lamps && !selector.lamps {
+        dropped.push((rank("lamps"), "lamps".into()));
+    }
+    dropped.sort_by_key(|(r, _)| *r);
+    let mut given_up: Vec<String> = dropped.into_iter().map(|(_, g)| g).collect();
+    if let Some(wanted) = layers(defines) {
+        let drawn = layers(&selector.defines).unwrap_or(0);
+        if drawn < wanted { given_up.push(format!("painted layers past {drawn}")); }
+    }
+    for (yes, what) in [(map && !selector.map, "texture"), (tree && !selector.tree, "tree sway"), (fabric && !selector.fabric, "fabric sway")] {
+        if yes { given_up.push(what.into()); }
+    }
+    let named = defines.iter().filter(|(n, _)| !matches!(n.as_str(), "EXTENDED_LIGHT" | "WORLD_SPACE" | "ZERO_LIGHTS")).map(shown).collect::<Vec<_>>();
+    StandIn {
+        combination: format!("[{}] side={side} map={map} fabric={fabric} tree={tree} lamps={lamps}", named.join(" ")),
+        program: selector.key.clone(),
+        given_up,
+    }
+}
+
+// Even a layer with zero weight can have an active sampler. Never turn a
+// missing texture (-1) into an unsigned index into the native texture table.
+fn terrain_samplers(textures: &mut Vec<(&'static str, u32, u32)>, samplers: &[i32]) -> Result<(), String> {
+    use crate::static_layout as layout;
+    if samplers.len() != layout::SAMPLERS_LENGTH {
+        return Err("terrain sampler count".into());
+    }
+    let texture = |slot: usize| {
+        u32::try_from(samplers[slot])
+            .or_else(|_| u32::try_from(samplers[layout::SAMPLERS_EMPTY]))
+            .map_err(|_| format!("missing world terrain sampler {slot}"))
+    };
+    textures.push(("layer1Map", 4, texture(layout::SAMPLERS_LAYER1)?));
+    textures.push(("detailMap", 5, texture(layout::SAMPLERS_DETAIL)?));
+    let names = ["layerMap0", "layerMap1", "layerMap2", "layerMap3", "layerMap4", "layerMap5", "layerMap6", "layerMap7"];
+    for (i, name) in names.into_iter().enumerate() {
+        textures.push((name, 6 + i as u32, texture(layout::SAMPLERS_LAYERS + i)?));
+    }
+    Ok(())
+}
+
 // A retained draw owns values, sampler ids and its catalog key. No browser
 // Material or named uniform value is consulted after this cold compilation.
 pub struct Material {
@@ -427,7 +478,7 @@ pub struct Material {
     pub blend: Option<[u32; 7]>,
     pub values: BTreeMap<&'static str, Vec<f32>>,
     pub samplers: Vec<(&'static str, u32, u32)>,
-    /// Set when the catalog lacks this surface kind (2005 extended worlds only).
+    /// Set when the catalog lacks this surface kind.
     pub stand_in: Option<StandIn>,
 }
 impl Material {
@@ -449,7 +500,8 @@ impl Material {
         for (yes, name) in [(kind=="dynamic","DYNAMIC"),(kind=="baked","BAKED"),(kind=="unlit","UNLIT"),(kind=="terrain","TERRAIN"),
             (record.color_kind.is_some() || record.terrain,"HAS_COLOR"),(record.color_kind.as_deref()==Some("tint"),"TINT"),
             (f&1==0 && !record.terrain,"NO_POINT"),(samplers[1]>=0 && !record.terrain,"BUMP"),(record.scroll.is_some(),"SCROLL"),
-            (f&0x20!=0 && record.specular.is_some_and(|s| s[1..].iter().any(|v| *v>0.)),"SPECULAR"),(f&2!=0,"ALPHA_TEST"),(blend.is_some(),"BLENDED"),(f&0x80!=0,"ADDITIVE"),(record.far,"FAR")] {
+            // Near additive draws use the blend function alone. Only the far pass reads ADDITIVE.
+            (f&0x20!=0 && record.specular.is_some_and(|s| s[1..].iter().any(|v| *v>0.)),"SPECULAR"),(f&2!=0,"ALPHA_TEST"),(blend.is_some(),"BLENDED"),(record.far && f&0x80!=0,"ADDITIVE"),(record.far,"FAR")] {
             if yes { defines.push((name.into(), "".into())); }
         }
         // Terrain relighting detects a nearly uniform baked colour. The
@@ -469,11 +521,24 @@ impl Material {
         let lamps = features[3] != 0 && kind == "dynamic" && f & 1 != 0 && !record.far;
         let fabric = geometry.attributes.iter().any(|a|a.name=="fabricAnchor");
         let tree = geometry.attributes.iter().any(|a|a.name=="treeGroup");
-        // All supported shader variants are generated from the source catalog.
-        // Unknown cold combinations fail admission rather than drawing via JS.
-        let selector = selectors().iter().find(|s| s.defines == defines && s.side == side && s.shadows == features[0] && s.points == features[1]
-            && s.csm == (features[2]!=0) && s.fabric==fabric && s.tree==tree && s.map == (samplers[0]>=0) && s.lamps == lamps)
-            .ok_or_else(|| format!("unowned native world variant {defines:?}, side={side}, features={features:?}"))?;
+        let map = samplers[0] >= 0;
+        // Keep every released exact match. Add-ons can pair any number of command
+        // posts with any material. The legacy pointLights array is unused: active
+        // lighting comes from zeroLights, whose capacity is in the defines.
+        let exact = selectors().iter().find(|s| s.defines == defines && s.side == side
+            && s.shadows == features[0] && s.points == features[1] && s.csm == (features[2] != 0)
+            && s.fabric == fabric && s.tree == tree && s.map == map && s.lamps == lamps);
+        // Untextured far scenery binds the pass's empty map below.
+        let has_map = map || (record.far && samplers.get(crate::static_layout::SAMPLERS_EMPTY).is_some_and(|id| *id >= 0));
+        let selector = match exact {
+            Some(s) => s,
+            None => nearest(&defines, features, side, has_map, fabric, tree, lamps, geometry)
+                .ok_or_else(|| format!("unowned native world variant {defines:?}, side={side}, features={features:?}"))?,
+        };
+        // A different unused light count still draws the full authored surface.
+        let stand_in = (exact.is_none() && (selector.defines != defines || (map && !selector.map)
+            || selector.fabric != fabric || selector.tree != tree || selector.lamps != lamps))
+            .then(|| describe_substitute(selector, &defines, side, map, fabric, tree, lamps));
         // worldMaterial clamps only the specular exponent. RGB strengths and
         // scrolling rates retain their original final Float32 assignments.
         let specular = if f&0x20!=0 { record.specular.unwrap_or([0.;4]) } else { [0.;4] };
@@ -491,15 +556,15 @@ impl Material {
             // variant without an authored map; near-world binding is unchanged.
             if let Some(&empty)=samplers.get(crate::static_layout::SAMPLERS_EMPTY) {if empty>=0 {textures.push(("map",0,empty as u32));}}
         }
-        if samplers[1]>=0 { textures.push(("bumpMap",2,samplers[1] as u32)); }
-        if tree {
+        if samplers[1] >= 0 && selector.defines.iter().any(|(name, _)| name == "BUMP") {
+            textures.push(("bumpMap", 2, samplers[1] as u32));
+        }
+        if selector.tree {
             if let Some(&id)=samplers.get(crate::static_layout::SAMPLERS_TREE) { if id>=0 { textures.push(("treeStates",3,id as u32)); } }
             values.insert("treeStateCount",vec![record.tree_canopies.as_ref().map_or(0,|t|t.instances.len()) as f32]);
         }
         if record.terrain {
-            if samplers.len()!=crate::static_layout::SAMPLERS_LENGTH { return Err("terrain sampler count".into()); }
-            textures.push(("layer1Map",4,samplers[2] as u32)); textures.push(("detailMap",5,samplers[3] as u32));
-            for (i,name) in ["layerMap0","layerMap1","layerMap2","layerMap3","layerMap4","layerMap5","layerMap6","layerMap7"].into_iter().enumerate() { textures.push((name,6+i as u32,samplers[4+i] as u32)); }
+            terrain_samplers(&mut textures, samplers)?;
             // Low-resolution far terrain repeats one whole-map texture while
             // near terrain retains each authored layer scale and baked light.
             let scales = |i| record.scales.get(i).copied().unwrap_or(8.) as f32;
@@ -517,7 +582,7 @@ impl Material {
             values.insert("groundReach",record.ground_reach.map_or(vec![0.;4],|r|r.map(|v|v as f32).to_vec()));
         }
         Ok(Self { key: selector.key.clone(), flags: side | if f&2!=0 { 4 } else { 0 } | 8 | if f&1!=0 && kind!="unlit" && !record.far && !record.terrain { 16 } else { 0 } | if record.terrain { 32 } else { 0 },
-            receive_shadow: kind!="baked" && kind!="unlit", blend, values, samplers: textures, stand_in: None })
+            receive_shadow: kind!="baked" && kind!="unlit", blend, values, samplers: textures, stand_in })
     }
 
     /// 2005 static-world material builder consuming a single resolved `ExtendedSurface`.
@@ -617,34 +682,7 @@ impl Material {
             None => nearest(&defines, features, side, map, fabric, tree, lamps, geometry)
                 .ok_or_else(|| format!("unowned extended world variant {defines:?}, side={side}, features={features:?}"))?,
         };
-        let stand_in = exact.is_none().then(|| {
-            let shown = |(n, v): &(String, String)| if v.is_empty() { n.clone() } else { format!("{n} {v}") };
-            let layers = |list: &[(String, String)]| list.iter().find(|(n, _)| n == "TERRAIN_LAYERS").and_then(|(_, v)| v.parse::<u32>().ok());
-            // In the order given up; names this build does not know come last.
-            let rank = |name: &str| GIVE_UP.iter().position(|g| *g == name).unwrap_or(GIVE_UP.len());
-            let mut dropped: Vec<(usize, String)> = defines.iter()
-                .filter(|d| d.0 != "TERRAIN_LAYERS" && !selector.defines.contains(d))
-                .map(|d| (rank(&d.0), shown(d)))
-                .collect();
-            if lamps && !selector.lamps {
-                dropped.push((rank("lamps"), "lamps".into()));
-            }
-            dropped.sort_by_key(|(r, _)| *r);
-            let mut given_up: Vec<String> = dropped.into_iter().map(|(_, g)| g).collect();
-            if let Some(wanted) = layers(&defines) {
-                let drawn = layers(&selector.defines).unwrap_or(0);
-                if drawn < wanted { given_up.push(format!("painted layers past {drawn}")); }
-            }
-            for (yes, what) in [(map && !selector.map, "texture"), (tree && !selector.tree, "tree sway")] {
-                if yes { given_up.push(what.into()); }
-            }
-            let named = defines.iter().filter(|(n, _)| !matches!(n.as_str(), "EXTENDED_LIGHT" | "WORLD_SPACE" | "ZERO_LIGHTS")).map(shown).collect::<Vec<_>>();
-            StandIn {
-                combination: format!("[{}] side={side} map={map} fabric={fabric} tree={tree} lamps={lamps}", named.join(" ")),
-                program: selector.key.clone(),
-                given_up,
-            }
-        });
+        let stand_in = exact.is_none().then(|| describe_substitute(selector, &defines, side, map, fabric, tree, lamps));
         let specular = if f & 0x20 != 0 { spec_opt.unwrap_or([0.; 4]) } else { [0.; 4] };
         let scroll = scroll_opt.unwrap_or([0.; 2]);
         let mut values = BTreeMap::new();
@@ -706,14 +744,7 @@ impl Material {
             values.insert("treeStateCount", vec![record.tree_canopies.as_ref().map_or(0, |t| t.instances.len()) as f32]);
         }
         if record.terrain {
-            if samplers.len() != crate::static_layout::SAMPLERS_LENGTH {
-                return Err("terrain sampler count".into());
-            }
-            textures.push(("layer1Map", 4, samplers[2] as u32));
-            textures.push(("detailMap", 5, samplers[3] as u32));
-            for (i, name) in ["layerMap0", "layerMap1", "layerMap2", "layerMap3", "layerMap4", "layerMap5", "layerMap6", "layerMap7"].into_iter().enumerate() {
-                textures.push((name, 6 + i as u32, samplers[4 + i] as u32));
-            }
+            terrain_samplers(&mut textures, samplers)?;
             let scales = |i| record.scales.get(i).copied().unwrap_or(8.) as f32;
             if record.far {
                 let repeat = record.low_res_scale.filter(|v| *v > 0.).unwrap_or(1.);

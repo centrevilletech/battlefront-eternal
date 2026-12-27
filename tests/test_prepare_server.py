@@ -64,6 +64,18 @@ class ServerLibrary(unittest.TestCase):
         one = self.install(server.SWBF1, self.retail / "Original Game")
         self.assertEqual(server.owned_games(self.retail), {server.SWBF1: one, server.SWBF2: two})
 
+    def test_2004_material_upgrade_keeps_2005_server_and_cached_steps(self):
+        import zero_outputs2 as products
+        self.receipt(server.SWBF2, self.data)
+        path = self.data / ".prepare-swbf2.json"
+        record = json.loads(path.read_bytes())
+        for version, supported in [(16, True), (15, False), (999, False), (None, False)]:
+            with self.subTest(version=version):
+                path.write_text(json.dumps(dict(record, mapImportVersion=version)))
+                self.assertEqual(server.current(self.data, [server.SWBF2]), supported)
+                resume = products.Receipt(path, self.retail)
+                self.assertEqual("map:zz1" in resume.data["done"], supported)
+
     def test_standalone_second_game_and_stale_receipt(self):
         self.receipt(server.SWBF2, self.data)
         self.assertTrue(server.current(self.data, [server.SWBF2]))

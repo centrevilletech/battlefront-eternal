@@ -141,6 +141,8 @@ use winit::{
 };
 
 #[cfg(target_os = "linux")]
+mod wayland_reader;
+#[cfg(target_os = "linux")]
 mod x11_pointer;
 
 
@@ -462,6 +464,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     // 7. Create the `winit` event loop in continuous `Poll` mode for 60 Hz rendering.
     let event_loop = new_event_loop()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    #[cfg(target_os = "linux")]
+    let _wayland_reader = wayland_reader::start(event_loop.owned_display_handle());
 
     let platform_smoke = (opts.script.as_deref() == Some("platform-smoke"))
         .then(|| platform_smoke::Smoke::new(opts.shots_dir.clone()));
@@ -1288,9 +1292,14 @@ impl StandaloneWindowApp {
                     optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::reticles_tried(&self.settings.paths.user_data, &folder, generation);
+                    let music_ready = optional_later::music_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
                         shell.refresh_backdrop(&self.settings);
+                        // Its music too, where the 2005 game's is the only one: read with the menu.
+                        if music_ready && shell.app.data.missing && shell.app.data.music.is_empty() {
+                            self.later_reload = Some(folder.clone());
+                        }
                     }
                 }
                 startup::record_sound_update(&folder, &self.settings);
