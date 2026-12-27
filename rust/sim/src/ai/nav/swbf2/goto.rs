@@ -24,6 +24,16 @@ use super::{ProbeKind, RouteRefusal, WalkLeg};
 const NODE_FLAG_JUMP: i32 = 0x20;
 /// Path node flag bit requesting a jet-jump launch on entering the segment.
 const NODE_FLAG_JET_JUMP: i32 = 0x40;
+/// Maximum horizontal distance from a jump-arc landing node at which the jump
+/// triggers without first meeting a floor edge or low obstacle.
+const JUMP_TRIGGER_REACH: f64 = 5.5;
+/// Lookahead (metres) for detecting a floor edge ahead on a jump arc.
+const JUMP_EDGE_LOOK: f64 = 1.25;
+/// Lookahead (metres) for detecting a low obstacle/parapet ahead on a jump arc.
+const JUMP_WALL_LOOK: f64 = 1.8;
+/// Vertical difference above which a planning-graph waypoint's Y belongs to a
+/// map-wide planning plane or another storey rather than the soldier's landing deck.
+const LANDING_Y_REPROJECT_THRESHOLD: f64 = 6.0;
 
 /// Horizontal distance (metres) at or above which routed orders plan on the
 /// planning graph rather than trying local barrier search first.
@@ -36,6 +46,22 @@ pub(crate) const DROP_CHECK_REACH: f64 = 30.0;
 /// checked and never waited for).
 pub(crate) fn drop_check_reaches(from: Vec3, to: Vec3) -> bool {
     v8math::hypot(to.x - from.x, to.z - from.z) <= DROP_CHECK_REACH
+}
+
+/// A straight push ends where its last floor probe lands. A longer order
+/// can ask for another leg from there, with a fresh view of the floor.
+fn checked_endpoint(unit: &NavUnit, origin: Vec3, end: Vec3) -> Vec3 {
+    if !matches!(unit.kind, kind::SOLDIER | kind::DROIDEKA)
+        || h2(origin.x, origin.z, end.x, end.z) <= DROP_CHECK_REACH * DROP_CHECK_REACH
+    {
+        return end;
+    }
+    let t = DROP_CHECK_REACH / v8math::hypot(end.x - origin.x, end.z - origin.z);
+    Vec3::new(
+        origin.x + (end.x - origin.x) * t,
+        origin.y + (end.y - origin.y) * t,
+        origin.z + (end.z - origin.z) * t,
+    )
 }
 
 /// What the drop check of a soldier's straight walk answered ([`Swbf2GotoWorld::drop_between`]).
@@ -270,9 +296,8 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
         DropCheck::Clear
     }
-    /// Whether a soldier's straight walk with no route from `from` toward `to` takes him off a floor's edge (a rule of
-    /// ours for Enhanced battles, held off until the next simulation batch: the floor followed along the line, never
-    /// waiting). A world without collision sees none.
+    /// Whether the floor ends on a straight recovery walk from `from` to `to`.
+    /// A world without collision sees no edge.
     fn edge_between(&mut self, _from: Vec3, _to: Vec3) -> bool {
         false
     }
@@ -338,6 +363,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     }
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point)
+    }
+    /// A jump or a hub waypoint must land on the same reachable level.
+    /// A broader search for an approach can find an overhead deck instead.
+    fn landing_floor(&mut self, point: Vec3) -> Option<Vec3> {
+        self.approach_floor(point).filter(|f| f.y <= point.y + 2.5 && f.y >= point.y - super::walk::MAX_DROP)
     }
     fn column_floor(&mut self, _point: Vec3) -> Option<Vec3> {
         None
@@ -759,20 +789,23 @@ fn build_local_leg(
 
 impl super::super::route::MapNavigation {
     /// Consume one-shot jump (`0x20`) or jet-jump (`0x40`) node flags when the
-    /// executor steps onto a flagged node while grounded.
+    /// executor steps onto a flagged node while grounded. Returns `true` when
+    /// an unsafe jump across an unlandable drop was aborted so the caller stops
+    /// immediately at the rim.
     fn trigger_node_actions(
         &mut self,
         control: usize,
         unit: &NavUnit,
         executor: &super::super::executor::PathExecutor,
-    ) {
+        world: &mut dyn Swbf2GotoWorld,
+    ) -> bool {
         if airborne(unit) {
-            return;
+            return false;
         }
         let path = executor.path;
         let idx = executor.index;
         let Some(node) = self.common.store.paths[path].nodes.get_mut(idx) else {
-            return;
+            return false;
         };
         let nflag = node.flag;
         if nflag & NODE_FLAG_JET_JUMP != 0 {
@@ -789,11 +822,56 @@ impl super::super::route::MapNavigation {
             self.common.controls[control].jet.pending = true;
             self.common.controls[control].jet.vector = dir;
         } else if nflag & NODE_FLAG_JUMP != 0 {
+            let wp = Vec3::new(node.x, node.y, node.z);
+            let dx = wp.x - unit.position.x;
+            let dz = wp.z - unit.position.z;
+            let h = v8math::hypot(dx, dz);
+            if !h.is_finite() || h <= 0.5 {
+                node.flag &= !NODE_FLAG_JUMP;
+                return false;
+            }
+            let (ux, uz) = (dx / h, dz / h);
+            let edge_look = v8math::min(JUMP_EDGE_LOOK, h);
+            let ahead = Vec3::new(
+                unit.position.x + ux * edge_look,
+                unit.position.y,
+                unit.position.z + uz * edge_look,
+            );
+            let at_edge = world.step_floor(ahead).is_none();
+            let at_wall = !at_edge
+                && world.wall_between(unit.position, wp, v8math::min(JUMP_WALL_LOOK, h));
+            if !at_edge && !at_wall && h > JUMP_TRIGGER_REACH {
+                return false;
+            }
+            // Verify a reachable landing floor within one foot-jump's reach before
+            // launching; ignore upper decks/ceilings (> 2.5 m up) and deep pits (> MAX_DROP).
+            let landing_supported = [2.5, 4.0, 5.5, 6.5].into_iter().any(|reach| {
+                let d = v8math::min(reach, h);
+                let probe = Vec3::new(
+                    unit.position.x + ux * d,
+                    unit.position.y,
+                    unit.position.z + uz * d,
+                );
+                world.landing_floor(probe).is_some()
+            });
             node.flag &= !NODE_FLAG_JUMP;
-            if let Some(state) = self.swbf2.as_mut() {
-                state.set_jump_pending(control, true);
+            if landing_supported {
+                if let Some(state) = self.swbf2.as_mut() {
+                    state.set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+                }
+            } else {
+                if let Some(leg) = self
+                    .swbf2
+                    .as_mut()
+                    .and_then(|s| s.legs.get_mut(control))
+                    .and_then(Option::as_mut)
+                {
+                    leg.barrier_blocked = true;
+                }
+                return true;
             }
         }
+        false
     }
 
     /// 2005 per-tick path update: runs the path executor, triggers jump /
@@ -829,7 +907,7 @@ impl super::super::route::MapNavigation {
         {
             leg.start = unit.position;
         }
-        self.trigger_node_actions(control, unit, &executor);
+        let mut aborted_jump = self.trigger_node_actions(control, unit, &executor, world);
         let escaping_barrier = if unit.soldier.is_some() {
             let state = self.swbf2.as_ref().unwrap();
             let leg = state.legs[control];
@@ -894,6 +972,7 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
+        let wp_before = executor.waypoint;
         let segs_before = self.common.controls[control].segments;
         let complete = {
             let Nav {
@@ -930,8 +1009,11 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
-        if !complete {
-            self.trigger_node_actions(control, unit, &executor);
+        if !complete && !aborted_jump && executor.waypoint != wp_before {
+            aborted_jump = self.trigger_node_actions(control, unit, &executor, world);
+        }
+        if aborted_jump {
+            self.common.controls[control].request.valid = false;
         }
         if complete && leader.is_none() {
             executor.release(&mut self.store);
@@ -1121,7 +1203,12 @@ impl super::super::route::MapNavigation {
         let mut intent =
             analogs_with_turn(unit, Some(&request), aim, dt, facing, hold_used, bot_turn(unit), true);
         if request.valid {
-            if let Some((forward, right)) = landing_stick(unit, request.waypoint) {
+            let mut target_wp = request.waypoint;
+            if v8math::abs(unit.position.y - target_wp.y) > LANDING_Y_REPROJECT_THRESHOLD {
+                let probe = Vec3::new(target_wp.x, unit.position.y, target_wp.z);
+                target_wp.y = world.landing_floor(probe).map_or(unit.position.y, |f| f.y);
+            }
+            if let Some((forward, right)) = landing_stick(unit, target_wp) {
                 intent.forward = forward;
                 intent.right = right;
             }
@@ -1157,8 +1244,11 @@ impl super::super::route::MapNavigation {
             c.jet.vector = Vec3::default();
         }
         if let Some(swbf2) = self.swbf2.as_mut() {
-            if swbf2.take_jump_pending(control) {
+            if let Some(dir) = swbf2.take_jump_pending_directed(control) {
                 intent.jump = true;
+                if let Some(v) = dir {
+                    intent.jet_direction = Some(Some(v));
+                }
             }
         }
         intent
@@ -1467,13 +1557,11 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
+        let end = checked_endpoint(unit, origin, end);
         let min_sq = if origin_clear { 0.04 } else { 1e-4 };
         let progressed = h2(origin.x, origin.z, end.x, end.z) >= min_sq;
-        // A rule of ours for soldiers and droidekas, as for a slide ([`Self::start_direct`]): a straight walk (a
-        // recovery's, with no route to follow) that would take the body off a floor's edge is not made; the move that
-        // asked for it picks again. A soldier on a ledge so never walks off it for want of a way. The world answers
-        // only in Enhanced battles, and only once the next simulation batch turns the check on
-        // (`owned::walk::STRAIGHT_WALK_EDGE_CHECK`).
+        // A recovery walk has no route to follow. If it would take a soldier
+        // or droideka over an edge, let the move choose another direction.
         if progressed
             && (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA)
             && world.edge_between(origin, end)
@@ -1555,10 +1643,13 @@ impl super::super::route::MapNavigation {
                 end = push_out_of_barriers(&mut self.common.barriers, origin, radius, mask);
             }
         }
-        // A rule of ours for soldiers and droidekas: a slide that would take the body off a drop is not made (the
-        // fight's move that asked for it picks again). Unlike a route's check it never waits: a slide the tick's
-        // rays cannot look along goes on unchecked, as before.
-        if (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA) && world.drop_between(origin, end, false) == DropCheck::Drop {
+        let end = checked_endpoint(unit, origin, end);
+        // A rule of ours for soldiers and droidekas: a slide that would take the body off a drop or floor edge
+        // is not made (the fight's move that asked for it picks again).
+        if (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA)
+            && (world.drop_between(origin, end, false) == DropCheck::Drop
+                || world.edge_between(origin, end))
+        {
             self.fail_walk(h, unit);
             return;
         }
@@ -1830,9 +1921,18 @@ impl super::super::route::MapNavigation {
             // end, when the way there is clear. A check the tick's rays cannot cover makes the walk wait for its
             // forced check, as a short walk's does; a way past the check's reach is not checked.
             let mut plain = plain;
-            if on_foot && plain.3.kind == 0 && q.hops > 0 {
-                let other = self.swbf2.as_ref().and_then(|s| s.graph.as_ref())
-                    .and_then(|g| Some((g.hubs.get(plain.0)?.pos(), g.route_from_other_end(plain, dest, mask, can_jet)?)));
+            let mut first_dropped = false;
+            if on_foot && (plain.3.kind == 0 || plain.3.kind == 2) && q.hops > 0 {
+                let other = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| {
+                    let arc = g.arcs.get(plain.3.arc?)?;
+                    if arc.jump() || arc.jet_jump() {
+                        return None;
+                    }
+                    Some((
+                        g.hubs.get(plain.0)?.pos(),
+                        g.route_from_other_end(plain, dest, mask, can_jet)?,
+                    ))
+                });
                 if let Some((first, other)) = other.filter(|(first, _)| drop_check_reaches(start, *first)) {
                     let waits = self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control));
                     let mut check = |p: Vec3| if waits { DropCheck::Wait } else { world.drop_between(start, p, forced) };
@@ -1859,6 +1959,9 @@ impl super::super::route::MapNavigation {
                         h.walk_waits = true;
                         return;
                     }
+                    if found == DropCheck::Drop {
+                        first_dropped = true;
+                    }
                 }
             }
             let mut first_walled = false;
@@ -1871,7 +1974,7 @@ impl super::super::route::MapNavigation {
                             if first { first_reach } else { f64::INFINITY },
                         );
                     first_walled |= first && wall;
-                    wall
+                    wall || (first_dropped && (first || world.edge_between(start, p)))
                 };
                 self.swbf2
                     .as_mut()
@@ -1906,6 +2009,15 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             };
+            if first_dropped && !cursor.detour && corner.is_none() {
+                self.swbf2
+                    .as_mut()
+                    .unwrap()
+                    .refusals
+                    .count(RouteRefusal::NoRoute);
+                self.fail_walk(h, unit);
+                return;
+            }
             if corner.is_some() {
                 // The step first, then the route (a direct walk then goes on to the destination).
                 cursor.corner = corner;
@@ -2103,6 +2215,46 @@ impl super::super::route::MapNavigation {
         Some((cursor, n))
     }
 
+    /// Keep a randomly sampled intermediate hub waypoint on supported floor:
+    /// on narrow bridges or ledges whose hub disc overhangs a pit, fall back
+    /// to the hub's authored center when the center is barrier-clear and
+    /// supported near the soldier's level.
+    fn clamp_hub_waypoint(
+        &mut self,
+        hub_idx: Option<usize>,
+        from: Vec3,
+        wp: Vec3,
+        radius: f64,
+        mask: u32,
+        world: &mut dyn Swbf2GotoWorld,
+    ) -> Vec3 {
+        let Some(hub_pos) = hub_idx
+            .and_then(|idx| self.swbf2.as_ref()?.graph.as_ref()?.hubs.get(idx))
+            .map(|hub| hub.pos())
+        else {
+            return wp;
+        };
+        if h2(wp.x, wp.z, hub_pos.x, hub_pos.z) <= 0.01 {
+            return wp;
+        }
+        let probe_y = if v8math::abs(hub_pos.y - from.y) > LANDING_Y_REPROJECT_THRESHOLD {
+            from.y
+        } else {
+            hub_pos.y
+        };
+        let supported = |world: &mut dyn Swbf2GotoWorld, p: Vec3| {
+            world.landing_floor(Vec3::new(p.x, probe_y, p.z)).is_some()
+        };
+        if !supported(world, wp)
+            && self.common.barriers.point_clear(hub_pos, radius, mask).0
+            && supported(world, hub_pos)
+        {
+            hub_pos
+        } else {
+            wp
+        }
+    }
+
     /// Advance the graph cursor by one leg and install it into `PathExecutor`.
     fn install_next_leg(
         &mut self,
@@ -2112,28 +2264,40 @@ impl super::super::route::MapNavigation {
     ) -> bool {
         let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
         let from = unit.position;
-        let Some(cursor) = h.cursor.as_mut() else {
+        let Some((entering, was_corner, mut wp, arc, arc_flags, is_final, hub_idx)) = ({
+            let Some(cursor) = h.cursor.as_mut() else {
+                return false;
+            };
+            let entering = cursor.need_entry || cursor.finished;
+            let was_corner = cursor.corner.is_some();
+            if cursor.finished {
+                Some((entering, was_corner, h.destination, None, 0, true, None))
+            } else {
+                let state = self.swbf2.as_mut().unwrap();
+                let Some(graph) = state.graph.as_mut() else {
+                    return false;
+                };
+                cursor
+                    .next_leg(
+                        graph,
+                        &mut self.common.barriers,
+                        from,
+                        radius,
+                        world.as_goto_world_mut().random_a(),
+                    )
+                    .map(|(wp, arc, arc_flags, is_final)| {
+                        (entering, was_corner, wp, arc, arc_flags, is_final, cursor.current)
+                    })
+            }
+        }) else {
             return false;
         };
-        let entering = cursor.need_entry || cursor.finished;
-        let (wp, arc, arc_flags, is_final) = if cursor.finished {
-            (h.destination, None, 0, true)
-        } else {
-            let state = self.swbf2.as_mut().unwrap();
-            let Some(graph) = state.graph.as_mut() else {
-                return false;
-            };
-            let Some(step) = cursor.next_leg(
-                graph,
-                &mut self.common.barriers,
-                from,
-                radius,
-                world.as_goto_world_mut().random_a(),
-            ) else {
-                return false;
-            };
-            step
-        };
+        if !was_corner && !is_final && matches!(unit.kind, kind::SOLDIER | kind::DROIDEKA) {
+            wp = self.clamp_hub_waypoint(hub_idx, from, wp, radius, mask, world);
+            if let Some(cursor) = h.cursor.as_mut() {
+                cursor.waypoint = wp;
+            }
+        }
         let mut pts = [Vec3::default(); 32];
         let mut flags = [0i32; 32];
         let built = {
@@ -2216,22 +2380,34 @@ impl super::super::route::MapNavigation {
         };
         let from = Vec3::new(tail_node.x, tail_node.y, tail_node.z);
         let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
+        let was_corner = h.cursor.as_ref().is_some_and(|c| c.corner.is_some());
         let next = {
             let state = self.swbf2.as_mut().unwrap();
             let Some(graph) = state.graph.as_mut() else {
                 return;
             };
-            h.cursor.as_mut().unwrap().next_leg(
-                graph,
-                &mut self.common.barriers,
-                from,
-                radius,
-                world.as_goto_world_mut().random_a(),
-            )
+            let cursor = h.cursor.as_mut().unwrap();
+            cursor
+                .next_leg(
+                    graph,
+                    &mut self.common.barriers,
+                    from,
+                    radius,
+                    world.as_goto_world_mut().random_a(),
+                )
+                .map(|(wp, arc, arc_flags, is_final)| {
+                    (wp, arc, arc_flags, is_final, cursor.current)
+                })
         };
-        let Some((wp, arc, arc_flags, is_final)) = next else {
+        let Some((mut wp, arc, arc_flags, is_final, hub_idx)) = next else {
             return;
         };
+        if !was_corner && !is_final && matches!(unit.kind, kind::SOLDIER | kind::DROIDEKA) {
+            wp = self.clamp_hub_waypoint(hub_idx, from, wp, radius, mask, world);
+            if let Some(cursor) = h.cursor.as_mut() {
+                cursor.waypoint = wp;
+            }
+        }
         let mut pts = [Vec3::default(); 32];
         let mut flags = [0i32; 32];
         let n = {

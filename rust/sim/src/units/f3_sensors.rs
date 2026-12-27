@@ -134,6 +134,17 @@ impl Targets for Sensors<'_> {
     fn large(&self, target: Member) -> bool {
         !matches!(target, Member::Unit(_))
     }
+    fn stealthed(&self, target: Member) -> bool {
+        let Member::Unit(r) = target else {
+            return false;
+        };
+        self.w
+            .sim
+            .store
+            .unit
+            .get(r)
+            .is_some_and(|u| super::infantry::cloak::is_stealthed_in(self.w, r.slot, u.generation))
+    }
 }
 impl Sensors<'_> {
     /// `sight` from inside the body `own`, which never blocks it.

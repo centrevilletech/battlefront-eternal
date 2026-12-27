@@ -924,7 +924,7 @@ fn swbf2_crowd_scan<W: World + ?Sized>(w: &mut W, clusters: &RefCell<Clusters>, 
     let mut friendlies = 0u32;
     for &u in found.iter() {
         let us = w.unit_scalars(u);
-        if !us.alive || us.targetable_false || (us.kind != 0.0 && us.kind != 3.0) {
+        if !us.alive || (us.targetable_false && !w.cloaked(u)) || (us.kind != 0.0 && us.kind != 3.0) {
             continue;
         }
         let d2 = length_sq32(f(us.position.x - t_position.x), f(us.position.y - t_position.y), f(us.position.z - t_position.z));
@@ -934,7 +934,7 @@ fn swbf2_crowd_scan<W: World + ?Sized>(w: &mut W, clusters: &RefCell<Clusters>, 
         let rel = w.relation(shooter_team, us.team);
         if rel > 0.0 {
             friendlies += 1;
-        } else if rel < 0.0 {
+        } else if rel < 0.0 && !us.targetable_false {
             enemies += 1;
         }
     }
@@ -1002,9 +1002,9 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
         if friend == target {
             continue;
         }
-        // Enclosed vehicle crew (`targetable_false`) are out of a grenade's reach, as the crowd scan counts them.
+        // Enclosed crew are safe. Cloaked allies are still inside the blast radius.
         let s = w.unit_scalars(friend);
-        if s.alive && !s.targetable_false && (s.kind == 0.0 || s.kind == 3.0) {
+        if s.alive && (!s.targetable_false || w.cloaked(friend)) && (s.kind == 0.0 || s.kind == 3.0) {
             return true;
         }
     }
@@ -1015,7 +1015,7 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
 /// as a mine layer, a remote or detonator, a melee weapon): the Enhanced friend-in-line check does not hold it.
 pub(crate) fn harmless_along_its_line<W: World + ?Sized>(w: &W, controller: Obj, unit: Obj) -> bool {
     selected_weapon(w, unit, Some(controller)).is_some_and(|i| {
-        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee"))
+        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility"))
     })
 }
 
@@ -1624,7 +1624,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         let dst = fire_mut(w, controller).unwrap();
         dst.single_waiting = waiting;
         dst.single_deadline = deadline;
-        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield")) {
+        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1641,7 +1641,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         return count == 1.0;
     }
     if count == -1.0 {
-        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield")) {
+        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1868,7 +1868,7 @@ pub fn rebuild_protected_humans<W: World + ?Sized>(w: &mut W) {
 /// `protectedVeto(controller, unit, weapon)`.
 pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>) -> bool {
     let base = weapon.map(|i| def_at(w, unit, i).get("base").clone()).unwrap_or_default();
-    if matches!(base.str(), Some("repair" | "dispenser" | "remote" | "detonator")) {
+    if matches!(base.str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility")) {
         return false;
     }
     let protected = match w.ctl(controller).perception.as_ref() {
@@ -2015,6 +2015,7 @@ mod swbf2_cadence_tests {
 
     struct TestWeaponWorld {
         swbf2: bool,
+        cloaked: Option<Obj>,
         throw_reloading: bool,
         line_clear: bool,
         now: f64,
@@ -2034,6 +2035,7 @@ mod swbf2_cadence_tests {
         fn default() -> Self {
             Self {
                 swbf2: false,
+                cloaked: None,
                 throw_reloading: false,
                 line_clear: true,
                 now: 1.0,
@@ -2067,6 +2069,7 @@ mod swbf2_cadence_tests {
 
     impl World for TestWeaponWorld {
         fn uses_swbf2(&self) -> bool { self.swbf2 }
+        fn cloaked(&self, unit: Obj) -> bool { self.cloaked == Some(unit) }
         fn team_skill(&self, _team: f64) -> f64 { self.skill }
         fn melee_throw_reloading(&self, _unit: Obj) -> bool { self.throw_reloading }
         fn time(&self) -> f64 { self.now }
@@ -2805,6 +2808,38 @@ mod swbf2_cadence_tests {
         assert_eq!(select_weapon(&mut w_building, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
         let mut w_droideka = make(true, 3.0, 2.0);
         assert_eq!(select_weapon(&mut w_droideka, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+    }
+
+    #[test]
+    fn bots_hear_a_gunner_in_a_seat_but_cannot_track_a_cloaked_spy_by_sound() {
+        use super::super::perception::broadcast_acoustic;
+        let mut w = grenade_world(vec![small_rifle_view("60")], 20.);
+        w.weapons[0].busy = true;
+        w.shooter.targetable_false = true;
+        w.shooter.seat = Some(Default::default());
+        w.target.controller = Some(4);
+        w.ctl.unit = Some(2);
+        assert_eq!(broadcast_acoustic(&mut w, 1), 1.);
+        assert_eq!(w.ctl.acoustic.len(), 1);
+
+        w.shooter.seat = None;
+        w.cloaked = Some(1);
+        assert_eq!(broadcast_acoustic(&mut w, 1), 0.);
+    }
+
+    #[test]
+    fn a_cloaked_ally_is_still_in_the_line_of_fire_and_the_blast_radius() {
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.);
+        w.ctl.perception.as_mut().unwrap().aimer.direction = Vector3::new(1., 0., 0.);
+        w.nearby.push(UnitView {
+            obj: 3, alive: true, team: 1., kind: 0., generation: 1., targetable_false: true,
+            position: Vector3::new(12., 0., 0.), ..Default::default()
+        });
+        assert!(!grenade_endangers_friends(&mut w, 1, 2), "enclosed crew");
+        assert!(!crate::ai::combat::enhanced::friend_in_line_of_fire(&mut w, 10, 1, Some(2)));
+        w.cloaked = Some(3);
+        assert!(grenade_endangers_friends(&mut w, 1, 2));
+        assert!(crate::ai::combat::enhanced::friend_in_line_of_fire(&mut w, 10, 1, Some(2)));
     }
 
     #[test]

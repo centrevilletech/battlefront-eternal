@@ -208,6 +208,122 @@ pub mod buffs {
     }
 }
 
+/// Active stealth-field state on 2005 soldiers, for remote players and late joiners.
+/// One sparse list per 128 unit slots keeps all 512 lives within four world fields.
+pub mod cloak {
+    use super::{Result, Stagger, Store};
+    use crate::wire::{records::SLOT_COUNT, revisions};
+
+    pub const SCHEMA: u16 = revisions::field_schema(revisions::CLOAK);
+    pub const REVISION: u16 = 1;
+    pub const PAGE: usize = 128;
+    pub const PAGES: usize = SLOT_COUNT.div_ceil(PAGE);
+    /// Slot within page, life (little-endian u32), quantized invisibility (0..=255),
+    /// and flags (bit 0 stealthed, bit 1 active).
+    const ENTRY: usize = 7;
+    pub(crate) const MAX_BYTES: usize = 2 + PAGE * ENTRY;
+    const _: () = assert!(MAX_BYTES <= 900);
+    const INVALID: &str = "invalid Battlefront II soldier cloak";
+
+    pub(crate) fn take(
+        tick: f64,
+        epoch: f64,
+        store: &Store,
+        units: &crate::units::owner::Units,
+        stagger: &mut Stagger,
+    ) -> Result<()> {
+        if units.infantry.is_none() {
+            return Ok(());
+        }
+        let schema = f64::from(SCHEMA);
+        let mut bytes = [0u8; MAX_BYTES];
+        bytes[..2].copy_from_slice(&REVISION.to_le_bytes());
+        for page in 0..PAGES {
+            let mut len = 2;
+            let start = page * PAGE;
+            for slot in start..(start + PAGE).min(SLOT_COUNT) {
+                let Some((_, u)) = store.unit.at(slot as u32) else {
+                    continue;
+                };
+                if !u.alive || u.dead || u.combat.dead || u.removed || u.seat.is_some() {
+                    continue;
+                }
+                let Some(wire) =
+                    crate::units::infantry::cloak::wire_state_in(units, slot as u32, u.generation)
+                else {
+                    continue;
+                };
+                bytes[len] = (slot - start) as u8;
+                bytes[len + 1..len + 5].copy_from_slice(&(u.generation as u32).to_le_bytes());
+                bytes[len + 5] = wire.level;
+                bytes[len + 6] = wire.flags;
+                len += ENTRY;
+            }
+            let id = page as f64;
+            if len == 2 && !stagger.entries.iter().any(|e| e.schema == schema && e.id == id) {
+                continue;
+            }
+            if stagger.has_room(schema, id, crate::wire::melee::RESERVE) {
+                stagger.offer_record(tick, schema, id, epoch, &bytes[..len], 0, 1.)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a whole cloak page before a receiver replaces any slot on it.
+    pub fn read(id: u32, payload: &[u8]) -> Result<impl Iterator<Item = (usize, u32, u8, u8)> + '_> {
+        let (revision, body) = revisions::split_revision(payload)?;
+        let (rows, tail) = body.as_chunks::<ENTRY>();
+        if revision != REVISION || id as usize >= PAGES || !tail.is_empty() || rows.len() > PAGE {
+            return Err(INVALID);
+        }
+        let mut next = 0;
+        for &[slot, _, _, _, _, level, flags] in rows {
+            if usize::from(slot) < next
+                || usize::from(slot) >= PAGE
+                || flags > 3
+                || (level == 0 && flags == 0)
+            {
+                return Err(INVALID);
+            }
+            next = usize::from(slot) + 1;
+        }
+        Ok(rows.iter().map(|&[slot, a, b, c, d, level, flags]| {
+            (usize::from(slot), u32::from_le_bytes([a, b, c, d]), level, flags)
+        }))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn cloak_page_roundtrips_and_rejects_malformed_bytes() {
+            let mut payload = REVISION.to_le_bytes().to_vec();
+            payload.push(5);
+            payload.extend_from_slice(&42u32.to_le_bytes());
+            payload.push(200);
+            payload.push(3);
+            let rows: Vec<_> = read(0, &payload).unwrap().collect();
+            assert_eq!(rows, vec![(5, 42, 200, 3)]);
+            // Empty page is valid (clears cloak on that page).
+            assert_eq!(read(0, &REVISION.to_le_bytes()).unwrap().count(), 0);
+            // Invalid flag bits, zero level+flags, out-of-order slots, bad page id rejected.
+            let mut bad_flags = payload.clone();
+            bad_flags[8] = 4;
+            assert!(read(0, &bad_flags).is_err());
+            let mut zero_entry = payload.clone();
+            zero_entry[7] = 0;
+            zero_entry[8] = 0;
+            assert!(read(0, &zero_entry).is_err());
+            assert!(read(PAGES as u32, &payload).is_err());
+            let mut truncated = payload.clone();
+            truncated.pop();
+            assert!(read(0, &truncated).is_err());
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Building { pub turret: bool, pub state: u8, pub health: f64, pub team: f64, pub facing: f64, pub yaw: f64, pub station: Option<Station> }
 #[derive(Clone, Copy)]

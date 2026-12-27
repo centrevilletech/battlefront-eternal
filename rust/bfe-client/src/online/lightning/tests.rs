@@ -471,6 +471,41 @@ fn a_deployables_round_is_never_drawn_from_the_gun_of_the_soldier_who_placed_it(
 }
 
 #[test]
+fn charge_up_effect_resolves_record_tiers_properties_and_mission_bindings() {
+    let parse = |s: &str| bfe_content::json::parse(s).unwrap();
+    let direct = parse(r#"{"ChargeUpEffect":"fx_direct"}"#);
+    assert_eq!(
+        charge_up_effect_name(&direct, None, None, "proto_caster", "proto_caster").as_deref(),
+        Some("fx_direct")
+    );
+    let empty_base = parse(r#"{"ChargeUpEffect":"  ","charges":[{"ChargeUpEffect":"fx_tier"}]}"#);
+    assert_eq!(
+        charge_up_effect_name(
+            &empty_base,
+            empty_base.get("charges").and_then(Value::as_array),
+            None,
+            "proto_caster",
+            "proto_caster",
+        )
+        .as_deref(),
+        Some("fx_tier"),
+        "blank base value falls through to charge tier"
+    );
+    let props = parse(r#"{"properties":[["chargeupeffect","fx_old"],["ChargeUpEffect","fx_prop"]]}"#);
+    assert_eq!(
+        charge_up_effect_name(&props, None, None, "proto_caster", "proto_caster").as_deref(),
+        Some("fx_prop")
+    );
+    let empty = parse(r#"{}"#);
+    let bindings = parse(r#"{"wpnc/PROTO_CASTER":{"ChargeUpEffect":["fx_bound"]}}"#);
+    assert_eq!(
+        charge_up_effect_name(&empty, None, Some(&bindings), "proto_caster", "proto_caster").as_deref(),
+        Some("fx_bound")
+    );
+    assert_eq!(charge_up_effect_name(&empty, None, None, "proto_caster", "proto_caster"), None);
+}
+
+#[test]
 fn a_caster_release_follows_the_posed_weapon_in_both_looks() {
     let mut receiver = Receiver::new(serde_json::Value::Null);
     receiver.epoch = 1.;

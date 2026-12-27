@@ -300,9 +300,13 @@ impl Waves {
         scratch: &mut Scratch,
         scores: &[PersonalScore],
     ) {
+        if s.battle.over {
+            return;
+        }
         // This pass can add bodies, but none leave it. Several network reserves
         // can try on the same tick after the team has reached its allowance.
         let mut full = [false; TEAM_COUNT];
+        let mut living = [None; TEAM_COUNT];
         let army_limit = self.live_bot_limit.map(BotLimit::fielded);
         for i in 0..s.spawning.characters.len() {
             let r = s.spawning.characters[i];
@@ -337,19 +341,28 @@ impl Waves {
                 }
             }
             let c = ch(s, r);
-            // The game holds back only its bots while their team's tickets are at or under its living count. A
-            // player is never held by it: a death takes a ticket and a living soldier together, so a team that
-            // gets there never gets out, and its players would not spawn again in the battle.
-            if (!human && self.ai_spawn_disabled[t])
-                || !sp(c).ready
-                || (!human && spawn_tickets(s, t as f64, world) <= team(&s.spawning, t as f64).living)
-            {
+            if !sp(c).ready || (!human && self.ai_spawn_disabled[t]) {
                 continue;
             }
             if (!human || self.player_waves)
                 && (num(sp(c).wave) > clock.number || self.next_slot[t] > self.tick)
             {
                 continue;
+            }
+            let tickets = spawn_tickets(s, t as f64, world);
+            if tickets <= 0.0 {
+                continue;
+            }
+            // Only bots wait at the living count. A death uses one ticket and
+            // one body, so a player held here could never rejoin the battle.
+            // Count the roster once per team, including heroes, and keep a place
+            // for the soldier changing into a hero between waves.
+            if !human && tickets.is_finite() {
+                let count = *living[t].get_or_insert_with(|| living_members(s, t));
+                let reserved = hero_reservation(s, t, world.pending_hero_holder(t)).is_some_and(|holder| holder != r);
+                if tickets <= (count + usize::from(reserved)) as f64 {
+                    continue;
+                }
             }
             let post = choose_post_with_scratch(s, r, world, random, scratch).or_else(|| {
                 // The human picker ranks spawns by distance to an enemy post.
@@ -422,6 +435,9 @@ impl Waves {
                 continue;
             }
             finish_spawn(s, r, team, post, unit, world);
+            if let Some(count) = &mut living[t] {
+                *count += 1;
+            }
             if human {
                 self.forget(r);
             } else if limit.is_some() {
@@ -438,6 +454,23 @@ struct Population {
     by_class: [usize; CLASS_CAPACITY],
     bots: usize,
     has_player: bool,
+}
+
+fn has_living_body(s: &Store, c: &Character) -> bool {
+    c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead)
+}
+
+/// A soldier taken off the field quietly keeps one place until the hero
+/// deploys or the claim lapses. A living holder is already in the roster count.
+pub(crate) fn hero_reservation(s: &Store, team: usize, holder: Option<Ref<Character>>) -> Option<Ref<Character>> {
+    holder.filter(|&r| s.character.get(r).is_some_and(|c| c.team == team as f64 && !has_living_body(s, c)))
+}
+
+/// Both the wave and the mission's `GetNumTeamMembersAlive` count the
+/// battle roster, including heroes and characters outside the spawn queues.
+pub(crate) fn living_members(s: &Store, t: usize) -> usize {
+    s.battle.characters.iter().filter_map(|&r| s.character.get(r))
+        .filter(|c| c.team == t as f64 && has_living_body(s, c)).count()
 }
 
 /// Count class occupancy and AI bodies in the same visit, including seated soldiers.
@@ -867,6 +900,7 @@ mod tests {
     struct Yard {
         transports: Vec<(usize, Ref<Post>)>,
         spawned: Option<(SpawnPost, [f64; 3], Option<f64>)>,
+        pending_hero: [Option<Ref<Character>>; TEAM_COUNT],
     }
     impl crate::battle::world::PostsWorld for Yard {
         fn space_posts(&self) -> &[(usize, Ref<Post>)] { &self.transports }
@@ -877,6 +911,10 @@ mod tests {
         fn class_spawn_world(&mut self, _: &Store, _: Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!("no hull") }
     }
     impl SpawningWorld for Yard {
+        fn unlimited_reinforcements(&mut self) -> bool { true }
+        fn pending_hero_holder(&mut self, team: usize) -> Option<Ref<Character>> {
+            self.pending_hero.get(team).copied().flatten()
+        }
         fn health(&mut self, _: &Store, _: Ref<Unit>) -> f64 { 100.0 }
         fn force_kill(&mut self, _: &mut Store, _: Ref<Character>, _: Ref<Unit>) { unreachable!("no forced kill") }
         fn request_objective(&mut self, _: &mut Store, _: Ref<Character>) {}
@@ -924,6 +962,7 @@ mod tests {
                 let (mut s, mut strings) = (Store::default(), Strings::default());
                 let class = strings.intern_str("pilot");
                 s.spawning.teams = make_teams(8.);
+                s.spawning.teams[1].tickets = -1.;
                 s.spawning.teams[1].classes.push(SpawnClass { name: class, target: 1., hero: false });
                 let mut post = |name, point: [f64; 4]| s.post.insert(Post {
                     name: strings.intern_str(name), active: true, team: 1.,
@@ -1132,7 +1171,15 @@ mod tests {
     #[test]
     fn a_player_deploys_when_his_teams_tickets_are_down_to_its_living_count() {
         let unhurried = deploys(|_, _, _, _| {});
-        let last_tickets = deploys(|_, s, _, _| {
+        let last_tickets = deploys(|tick, s, _, _| {
+            if tick == 1 {
+                let scout = s.spawning.teams[1].classes[0].name;
+                for _ in 0..2 {
+                    let body = s.unit.insert(Unit { alive: true, team: 1.0, class_name: scout, ..Default::default() });
+                    let bot = s.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
+                    s.spawning.teams[1].characters.push(bot);
+                }
+            }
             s.spawning.teams[1].tickets = 2.0;
             s.spawning.teams[1].living = 2.0;
         });
@@ -1215,5 +1262,353 @@ mod tests {
         s.spawning.teams[1].characters.push(member);
         let counts = population(&s, 1).by_class;
         assert_eq!(counts, [0; CLASS_CAPACITY]);
+    }
+
+    fn wave_arena(
+        s: &mut Store,
+        strings: &mut Strings,
+    ) -> (StrId, StrId, Ref<Post>) {
+        let scout = strings.intern_str("scout");
+        let champion = strings.intern_str("champion");
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 4.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        let ai = Some(PostAi {
+            spawn_path: Some(SpawnPath { present: true, points: vec![[0.0; 4]] }),
+            ..Default::default()
+        });
+        let gate = s.post.insert(Post {
+            name: strings.intern_str("gate"),
+            team: 1.0,
+            active: true,
+            ai,
+            ..Default::default()
+        });
+        s.command_posts.posts.push(gate);
+        (scout, champion, gate)
+    }
+
+    #[test]
+    fn soldiers_outside_the_spawn_queue_still_use_a_reinforcement() {
+        let mut s = Store::default();
+        let u = s.unit.insert(Unit { alive: true, team: 1., ..Default::default() });
+        let soldier = s.character.insert(Character { team: 1., unit: Some(u), ..Default::default() });
+        s.battle.characters.push(soldier);
+        assert_eq!(living_members(&s, 1), 1);
+        assert_eq!(living_members(&s, 2), 0);
+        s.unit.get_mut(u).unwrap().combat.dead = true;
+        assert_eq!(living_members(&s, 1), 0);
+    }
+
+    #[test]
+    fn a_living_hero_counts_toward_a_teams_living_members_when_holding_bots() {
+        for network in [false, true] {
+            for human_hero in [false, true] {
+                let (mut s, mut strings) = (Store::default(), Strings::default());
+                let (scout, champion, gate) = wave_arena(&mut s, &mut strings);
+                // Hero alive on the field; 2004-style `team.living` omits heroes and stays 0.
+                let hero_unit = s.unit.insert(Unit {
+                    alive: true,
+                    hero: true,
+                    team: 1.0,
+                    class_name: champion,
+                    ..Default::default()
+                });
+                let hero_char = s.character.insert(Character {
+                    team: 1.0,
+                    human: human_hero,
+                    hero: Some(true),
+                    class_name: Some(champion),
+                    class_index: Nullable::Value(1.0),
+                    unit: Some(hero_unit),
+                    ..Default::default()
+                });
+                let waiting_bot = s.character.insert(Character {
+                    team: 1.0,
+                    class_name: Some(scout),
+                    class_index: Nullable::Value(0.0),
+                    spawn: Some(Spawn {
+                        timer: 0.0,
+                        ready: true,
+                        wave: Some(1.0),
+                        ordinal: Some(-1.0),
+                        post: post_ref(Some(SpawnPost::Post(gate))),
+                    }),
+                    ..Default::default()
+                });
+                s.battle.characters.extend([hero_char, waiting_bot]);
+                s.spawning.characters.extend([hero_char, waiting_bot]);
+                s.spawning.teams[1].characters.extend([hero_char, waiting_bot]);
+                s.spawning.teams[1].living = 0.0;
+                s.battle.reinforcements.set(1.0, 1.0);
+                prepare_runtime(&mut s, 1, 2);
+                let mut waves = Waves::new(10.0, 0.25, network, &Default::default());
+                let mut yard = Yard::default();
+                let mut scratch = Scratch::default();
+                // Legitimate last-soldier hero: 1 ticket, 1 living (the hero) -> bot must stay held.
+                for _ in 0..90 {
+                    waves.advance(&mut s);
+                    waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                }
+                assert!(
+                    ch(&s, waiting_bot).unit.is_none(),
+                    "bot must not spawn over a last-soldier hero (network {network}, human_hero {human_hero})"
+                );
+
+                // Raising tickets to 2 exceeds the 1 living hero -> the waiting bot may deploy.
+                s.battle.reinforcements.set(1.0, 2.0);
+                for _ in 0..90 {
+                    waves.advance(&mut s);
+                    waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                    if ch(&s, waiting_bot).unit.is_some() {
+                        break;
+                    }
+                }
+                assert!(
+                    ch(&s, waiting_bot).unit.is_some(),
+                    "bot deploys once tickets exceed living members including the hero"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_hero_holder_reserves_its_slot_against_ordinary_bots() {
+        for network in [false, true] {
+            for holder_is_human in [false, true] {
+                let (mut s, mut strings) = (Store::default(), Strings::default());
+                let (scout, champion, gate) = wave_arena(&mut s, &mut strings);
+                let ally_unit = s.unit.insert(Unit {
+                    alive: true,
+                    team: 1.0,
+                    class_name: scout,
+                    ..Default::default()
+                });
+                let ally = s.character.insert(Character {
+                    team: 1.0,
+                    unit: Some(ally_unit),
+                    ..Default::default()
+                });
+                // Ordinary bot precedes the hero holder in roster order.
+                let ordinary_bot = s.character.insert(Character {
+                    team: 1.0,
+                    class_name: Some(scout),
+                    class_index: Nullable::Value(0.0),
+                    spawn: Some(Spawn {
+                        timer: 0.0,
+                        ready: true,
+                        wave: Some(1.0),
+                        ordinal: Some(-1.0),
+                        post: post_ref(Some(SpawnPost::Post(gate))),
+                    }),
+                    ..Default::default()
+                });
+                // Pending hero holder left its prior body quietly; no body yet, not ready until chosen.
+                let hero_holder = s.character.insert(Character {
+                    team: 1.0,
+                    human: holder_is_human,
+                    hero: Some(true),
+                    class_name: Some(champion),
+                    class_index: Nullable::Value(1.0),
+                    spawn: Some(Spawn {
+                        timer: 0.0,
+                        ready: !holder_is_human,
+                        wave: Some(1.0),
+                        ordinal: Some(-1.0),
+                        post: post_ref(Some(SpawnPost::Post(gate))),
+                    }),
+                    ..Default::default()
+                });
+                s.battle.characters.extend([ally, ordinary_bot, hero_holder]);
+                s.spawning.characters.extend([ally, ordinary_bot, hero_holder]);
+                s.spawning.teams[1].characters.extend([ally, ordinary_bot, hero_holder]);
+                s.battle.reinforcements.set(1.0, 2.0);
+                prepare_runtime(&mut s, 1, 3);
+                let mut waves = Waves::new(10.0, 0.25, network, &Default::default());
+                let mut yard = Yard::default();
+                yard.pending_hero[1] = Some(hero_holder);
+                let mut scratch = Scratch::default();
+
+                for _ in 0..90 {
+                    waves.advance(&mut s);
+                    waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                }
+                assert!(
+                    ch(&s, ordinary_bot).unit.is_none(),
+                    "ordinary bot must not steal the pending hero slot (network {network}, human {holder_is_human})"
+                );
+                if holder_is_human {
+                    assert!(ch(&s, hero_holder).unit.is_none(), "human has not readied yet");
+                    sp_mut(ch_mut(&mut s, hero_holder)).ready = true;
+                    for _ in 0..90 {
+                        waves.advance(&mut s);
+                        waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                        if ch(&s, hero_holder).unit.is_some() {
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    ch(&s, hero_holder).unit.is_some(),
+                    "pending hero holder deploys into its own reserved slot"
+                );
+                assert!(
+                    ch(&s, ordinary_bot).unit.is_none(),
+                    "total living stays at 2 for 2 tickets after hero deploys"
+                );
+
+                // Once the holder is alive, it is counted in living_members and not double-counted
+                // even before hero_award clears pending_hero: a 3rd ticket lets the ordinary bot spawn.
+                s.battle.reinforcements.set(1.0, 3.0);
+                for _ in 0..90 {
+                    waves.advance(&mut s);
+                    waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                    if ch(&s, ordinary_bot).unit.is_some() {
+                        break;
+                    }
+                }
+                assert!(
+                    ch(&s, ordinary_bot).unit.is_some(),
+                    "live hero holder is not double-counted against a 3rd ticket"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_one_deploys_when_finite_tickets_reach_zero_or_after_the_battle_ends() {
+        for network in [false, true] {
+            let (mut s, mut strings) = (Store::default(), Strings::default());
+            let (scout, _, gate) = wave_arena(&mut s, &mut strings);
+            let human = s.character.insert(Character {
+                team: 1.0,
+                human: true,
+                class_name: Some(scout),
+                class_index: Nullable::Value(0.0),
+                spawn: Some(Spawn {
+                    timer: 0.0,
+                    ready: true,
+                    wave: Some(1.0),
+                    ordinal: Some(-1.0),
+                    post: post_ref(Some(SpawnPost::Post(gate))),
+                }),
+                ..Default::default()
+            });
+            let bot = s.character.insert(Character {
+                team: 1.0,
+                class_name: Some(scout),
+                class_index: Nullable::Value(0.0),
+                spawn: Some(Spawn {
+                    timer: 0.0,
+                    ready: true,
+                    wave: Some(1.0),
+                    ordinal: Some(-1.0),
+                    post: post_ref(Some(SpawnPost::Post(gate))),
+                }),
+                ..Default::default()
+            });
+            s.battle.characters.extend([human, bot]);
+            s.spawning.characters.extend([human, bot]);
+            s.spawning.teams[1].characters.extend([human, bot]);
+            prepare_runtime(&mut s, 1, 2);
+            let mut waves = Waves::new(10.0, 0.25, network, &Default::default());
+            let mut yard = Yard::default();
+            let mut scratch = Scratch::default();
+
+            // 1-tick gap after tickets hit 0 before OnTicketCountChange sets battle.over:
+            // neither human nor bot may deploy.
+            s.battle.reinforcements.set(1.0, 0.0);
+            for _ in 0..90 {
+                waves.advance(&mut s);
+                waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+            }
+            assert!(ch(&s, human).unit.is_none(), "human must not spawn at 0 tickets (network {network})");
+            assert!(ch(&s, bot).unit.is_none(), "bot must not spawn at 0 tickets (network {network})");
+
+            // Once battle.over is set, even positive tickets deploy nobody.
+            s.battle.reinforcements.set(1.0, 10.0);
+            s.battle.over = true;
+            for _ in 0..90 {
+                waves.advance(&mut s);
+                waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+            }
+            assert!(ch(&s, human).unit.is_none(), "human must not spawn after battle.over");
+            assert!(ch(&s, bot).unit.is_none(), "bot must not spawn after battle.over");
+
+            // Unlimited reinforcements (-1.0) in non-Conquest modes deploy both normally.
+            s.battle.over = false;
+            s.battle.reinforcements.set(1.0, -1.0);
+            for _ in 0..90 {
+                waves.advance(&mut s);
+                waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                if ch(&s, human).unit.is_some() && ch(&s, bot).unit.is_some() {
+                    break;
+                }
+            }
+            assert!(ch(&s, human).unit.is_some(), "human deploys with unlimited tickets");
+            assert!(ch(&s, bot).unit.is_some(), "bot deploys with unlimited tickets");
+        }
+    }
+
+    #[test]
+    fn a_player_still_deploys_at_low_tickets_local_and_network_while_bots_wait() {
+        for network in [false, true] {
+            let (mut s, mut strings) = (Store::default(), Strings::default());
+            let (scout, _, gate) = wave_arena(&mut s, &mut strings);
+            let ally_unit = s.unit.insert(Unit {
+                alive: true,
+                team: 1.0,
+                class_name: scout,
+                ..Default::default()
+            });
+            let ally = s.character.insert(Character {
+                team: 1.0,
+                unit: Some(ally_unit),
+                ..Default::default()
+            });
+            let dead_bot = s.character.insert(Character {
+                team: 1.0,
+                class_name: Some(scout),
+                class_index: Nullable::Value(0.0),
+                spawn: Some(Spawn {
+                    timer: 0.0,
+                    ready: true,
+                    wave: Some(1.0),
+                    ordinal: Some(-1.0),
+                    post: post_ref(Some(SpawnPost::Post(gate))),
+                }),
+                ..Default::default()
+            });
+            let human = s.character.insert(Character {
+                team: 1.0,
+                human: true,
+                class_name: Some(scout),
+                class_index: Nullable::Value(0.0),
+                spawn: Some(Spawn {
+                    timer: 0.0,
+                    ready: true,
+                    wave: Some(1.0),
+                    ordinal: Some(-1.0),
+                    post: post_ref(Some(SpawnPost::Post(gate))),
+                }),
+                ..Default::default()
+            });
+            s.battle.characters.extend([ally, dead_bot, human]);
+            s.spawning.characters.extend([ally, dead_bot, human]);
+            s.spawning.teams[1].characters.extend([ally, dead_bot, human]);
+            s.battle.reinforcements.set(1.0, 1.0);
+            prepare_runtime(&mut s, 1, 3);
+            let mut waves = Waves::new(10.0, 0.25, network, &Default::default());
+            let mut yard = Yard::default();
+            let mut scratch = Scratch::default();
+            for _ in 0..90 {
+                waves.advance(&mut s);
+                waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+            }
+            assert!(ch(&s, dead_bot).unit.is_none(), "bot waits at tickets == living (network {network})");
+            assert!(ch(&s, human).unit.is_some(), "human still deploys at 1 ticket (network {network})");
+        }
     }
 }

@@ -4,7 +4,7 @@ use crate::{
     ai::nav::{
         executor::PathExecutor,
         math::Vec3,
-        swbf2::goto::{drop_check_reaches, DropCheck},
+        swbf2::goto::{drop_check_reaches, DropCheck, DROP_CHECK_REACH},
         swbf2::walk::{
             drive_limit, ProbeKind, DEEP_DROP, DEEP_DROP_LIMIT, DROP, MAX_DROP, PARAPET_DROP,
         },
@@ -96,6 +96,12 @@ fn unbudgeted<R>(world: &mut World, f: impl FnOnce(&mut World) -> R) -> R {
 /// The floor under `p` for the bots' movement (not counted in the ray room: `unbudgeted`).
 pub(super) fn floor_at(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     unbudgeted(world, |world| support(world, p, above, below))
+}
+
+/// Probe the floor nearest the soldier first. Starting the second ray at
+/// the top of a possible jump keeps a higher ceiling out of the search.
+pub(super) fn landing_floor(world: &mut World, point: Vec3) -> Option<Vec3> {
+    floor_at(world, point, 0.32, 1.25).or_else(|| floor_at(world, point, 2.5, MAX_DROP))
 }
 
 /// Whether a soldier at `at` sees a goal's approach (not counted in the ray room: `unbudgeted`).
@@ -222,16 +228,22 @@ fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> DropChe
         }
         return DropCheck::Wait;
     }
-    let (top, bottom) = (v8math::max(a.y, b.y) + 1., v8math::min(a.y, b.y) - 3.);
+    let mut floor = a.y;
     let mut used = 0;
     let mut found = false;
     for i in 1..=steps {
         let t = i as f64 * DROP_SPACING / length;
+        let top = floor + 1.5;
         let p = Vec3::new(a.x + (b.x - a.x) * t, top, a.z + (b.z - a.z) * t);
         used += 1;
-        if cast(world, p, [0., -1., 0.], top - bottom).is_none() {
-            found = true;
-            break;
+        match cast(world, p, [0., -1., 0.], 4.5) {
+            Some(hit) if hit.point.y >= floor - 0.5 || hit.normal.y > GROUND_NORMAL => {
+                floor = hit.point.y;
+            }
+            _ => {
+                found = true;
+                break;
+            }
         }
     }
     if let Some(probe) = world.ai.ground_probe.as_mut() {
@@ -249,37 +261,31 @@ const EDGE_RISE: f64 = 2.;
 /// How far below the floor last found along a walk [`edge_between`] looks for the next: a drop a soldier lands from.
 const EDGE_DROP: f64 = 3.;
 
-/// The switch for [`edge_between`]: OFF until the next simulation batch (a simulation version change) turns it on.
-/// The check changes stock Enhanced battles (Death Star, Tantive IV), and a release without a simulation version
-/// change keeps stock play as it was. While it is off no battle makes the check; a test turns it on for its own
-/// battle (`Owner::edge_walks`).
-pub(super) const STRAIGHT_WALK_EDGE_CHECK: bool = false;
-
 /// Whether a soldier's straight walk from `a` toward `b` takes him off a floor's edge: the floor is followed every
 /// [`DROP_SPACING`] along the flat line and at its end, each sample looked for from [`EDGE_RISE`] above the floor
-/// found before it to [`EDGE_DROP`] below; a sample with nothing under it is an edge. Unlike [`drop_between`] it is for
+/// found before it to [`EDGE_DROP`] below; a sample with nothing standable under it is an edge. Unlike [`drop_between`] it is for
 /// walks with no route to look along (a recovery's), so it follows the floor rather than the line's ends (a recovery's
 /// point may lie metres above or below the floor), never waits, and is not counted in the ray room (`unbudgeted`).
-/// A rule of ours, for Enhanced battles only (the 2005 game's own bots are not known to make it, and it changes where
-/// stock Classic battles' bots walk), and made only once [`STRAIGHT_WALK_EDGE_CHECK`] is on.
 pub(super) fn edge_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
     if !world.ai.edge_walks || ![a.x, a.y, a.z, b.x, b.z].into_iter().all(f64::is_finite) {
         return false;
     }
     let length = v8math::hypot(b.x - a.x, b.z - a.z);
-    // Too short to step off anything, or too long to be a soldier's straight walk (not checked).
-    if length <= DROP_SPACING || length > 256. {
+    if length <= 0.25 || !length.is_finite() {
         return false;
     }
-    let steps = v8math::trunc(length / DROP_SPACING) as usize;
+    // Match the routed walk's lookahead. Bound the immediate check to
+    // twenty local samples even when a recovery picked a far-away point.
+    let reach = v8math::min(length, DROP_CHECK_REACH);
+    let steps = v8math::ceil(reach / DROP_SPACING) as usize;
     unbudgeted(world, |world| {
         let mut floor = a.y;
-        for i in 1..=steps + 1 {
-            let t = if i > steps { 1. } else { i as f64 * DROP_SPACING / length };
+        for i in 1..=steps {
+            let t = v8math::min(i as f64 * DROP_SPACING, reach) / length;
             let p = Vec3::new(a.x + (b.x - a.x) * t, floor, a.z + (b.z - a.z) * t);
             match cast(world, Vec3::new(p.x, floor + EDGE_RISE, p.z), [0., -1., 0.], EDGE_RISE + EDGE_DROP) {
-                Some(hit) => floor = hit.point.y,
-                None => return true,
+                Some(hit) if hit.point.y >= floor - 0.5 || hit.normal.y > GROUND_NORMAL => floor = hit.point.y,
+                _ => return true,
             }
         }
         false
@@ -1873,6 +1879,7 @@ mod tests {
             assert!(!edge_between(world, from, off), "a battle makes no check while the switch is off");
             world.ai.edge_walks = true;
             assert!(edge_between(world, from, off), "past z = -6 there is no floor");
+            assert!(edge_between(world, from, Vec3::new(from.x, from.y, -300.)));
             assert!(!edge_between(world, from, along));
         })
         .unwrap();
@@ -1994,6 +2001,78 @@ mod tests {
                 crosses(world, Vec3::new(-1.0, 0.0, 11.0), Vec3::new(7.0, f64::from(y2), 11.0), 0),
                 "probe must climb a continuous two-slope ramp"
             );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn multilevel_drop_and_edge_checks_catch_pits_below_upper_decks_and_under_ceilings() {
+        let mut vertices: Vec<f32> = Vec::new();
+        let mut triangles: Vec<u32> = Vec::new();
+        let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            let base = (vertices.len() / 3) as u32;
+            vertices.extend(a);
+            vertices.extend(b);
+            vertices.extend(c);
+            vertices.extend(d);
+            triangles.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        };
+        // Lane 0 (z = -3..3): upper walkway at y = 10 (x = -10..4) above a lower floor at y = 0 (x = -10..20).
+        quad([-10., 10., -3.], [4., 10., -3.], [4., 10., 3.], [-10., 10., 3.]);
+        quad([-10., 0., -3.], [20., 0., -3.], [20., 0., 3.], [-10., 0., 3.]);
+        // Lane 1 (z = 8..14): lower floor at y = 0 (x = -10..4), open pit (x = 4..20), overhead ceiling at y = 10.
+        quad([-10., 0., 8.], [4., 0., 8.], [4., 0., 14.], [-10., 0., 14.]);
+        quad([-10., 10., 8.], [20., 10., 8.], [20., 10., 14.], [-10., 10., 14.]);
+        // Lane 2 (z = 18..24): continuous ramp climbing from y = 0 at x = -2 to y = 4 at x = 10.
+        quad([-2., 0., 18.], [10., 4., 18.], [10., 4., 24.], [-2., 0., 24.]);
+
+        // Two landing decks under a ceiling that a broad downward probe
+        // from eight metres above the takeoff point would hit first.
+        quad([-5., 4., 30.], [5., 4., 30.], [5., 4., 34.], [-5., 4., 34.]);
+        quad([-5., -2., 30.], [-1., -2., 30.], [-1., -2., 34.], [-5., -2., 34.]);
+        quad([1., 1., 30.], [5., 1., 30.], [5., 1., 34.], [1., 1., 34.]);
+        let polygons = (0..triangles.len() as u32 / 3).collect::<Vec<_>>();
+        let scene = MapCollision {
+            tri_bounds: triangle_bounds(&vertices, &triangles),
+            positions: vertices.into(),
+            indices: triangles.into(),
+            polygons: polygons.into(),
+            masks: Vec::new().into(),
+            grid: None,
+            terrain_positions: Vec::new().into(),
+            terrain_indices: Vec::new().into(),
+            has_terrain: false,
+            kill_y: -40.,
+        };
+        let ctx = Context::new();
+        let tree = build(Positions::F32(&scene.positions), &scene.indices);
+        let installed = ctx.collision_install(&scene, &tree, None).unwrap();
+        ctx.world(|world| {
+            crate::units::f3::f3_init_in(world, installed.world, -40., 0).unwrap();
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(1);
+            assert_eq!(landing_floor(world, Vec3::new(-3., 0., 32.)).unwrap().y, -2.);
+            assert_eq!(landing_floor(world, Vec3::new(3., 0., 32.)).unwrap().y, 1.);
+            assert!(landing_floor(world, Vec3::new(0., 0., 32.)).is_none());
+            // Upper walkway to a lower-level target 10 m below must detect the drop instead of hitting y = 0.
+            assert_eq!(
+                drop_between(world, Vec3::new(0., 10., 0.), Vec3::new(10., 0., 0.)),
+                DropCheck::Drop
+            );
+            // Lower floor to an upper-level target over a pit must detect the pit instead of hitting the ceiling.
+            assert_eq!(
+                drop_between(world, Vec3::new(0., 0., 11.), Vec3::new(10., 10., 11.)),
+                DropCheck::Drop
+            );
+            // Valid ascending ramp remains clear.
+            assert_eq!(
+                drop_between(world, Vec3::new(0., 0.67, 21.), Vec3::new(9., 3.67, 21.)),
+                DropCheck::Clear
+            );
+            // Short (< 1.5 m) straight recovery walk off an upper walkway edge is rejected.
+            world.ai.edge_walks = true;
+            assert!(edge_between(world, Vec3::new(3.5, 10., 0.), Vec3::new(4.5, 10., 0.)));
+            assert!(!edge_between(world, Vec3::new(0., 10., 0.), Vec3::new(3.0, 10., 0.)));
         })
         .unwrap();
     }

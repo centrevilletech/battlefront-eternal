@@ -336,3 +336,57 @@ fn shield_interception_charging_muzzle_wall_and_air_impacts_and_classic_ribbons(
     assert!(dc.output[lc::PIXEL_ANGLE] > 0.0 && dc.output[lc::PIXEL_ANGLE] < 0.002);
     assert!((dc.output[lc::NEAR_DEPTH] - 0.102).abs() < 1e-9);
 }
+
+#[test]
+fn charging_crackle_draws_in_first_and_third_person_and_clears_when_charge_ends() {
+    let mut owner = Lightning::default();
+    let mut seed = 42u32;
+
+    owner.frame[f::ENHANCED] = 1.0;
+    owner.frame[f::DT] = 0.05;
+    owner.frame[f::UNITS] = 1.0;
+    owner.frame[f::ORDER_COUNT] = 1.0;
+    owner.unit_order[0] = 0;
+    setup_soldier(&mut owner, 0, [0.0, 0.0, 4.0], 1.0);
+
+    // 2005 third-person caster layout: ORIGIN == CURRENT_MUZZLE (at muzzle in front of torso).
+    let muzzle = [0.2, 1.3, 4.8];
+    owner.units[u::HAS_ORIGIN] = 1.0;
+    owner.units[u::ORIGIN..u::ORIGIN + 3].copy_from_slice(&muzzle);
+    owner.units[u::HAS_CURRENT_MUZZLE] = 1.0;
+    owner.units[u::CURRENT_MUZZLE..u::CURRENT_MUZZLE + 3].copy_from_slice(&muzzle);
+    owner.units[u::COLOR..u::COLOR + 4].copy_from_slice(&[130.0, 170.0, 255.0, 255.0]);
+    owner.units[u::CHARGING] = 1.0;
+    owner.units[u::PRESSED] = 2.0;
+    owner.units[u::MAX_PRESSED] = 3.0;
+
+    owner.step(&mut || lcg(&mut seed), &mut EmptyCollision);
+    assert!(owner.counts[h::CAPSULES] > 0, "third-person charging crackle emits world capsules");
+    assert_eq!(owner.counts[h::VIEW_CAPSULES], 0);
+    assert!(owner.counts[h::LIGHTS] > 0, "charging crackle emits muzzle light");
+
+    // Releasing or cancelling clears CHARGING immediately on the next step.
+    owner.units[u::CHARGING] = 0.0;
+    owner.units[u::PRESSED] = 0.0;
+    owner.step(&mut || lcg(&mut seed), &mut EmptyCollision);
+    assert_eq!(owner.counts[h::CAPSULES], 0);
+    assert_eq!(owner.counts[h::LIGHTS], 0);
+
+    // First-person own charging routes crackle capsules to VIEW_CAPSULES and clears on end.
+    owner.frame[f::HAS_VIEW] = 1.0;
+    owner.frame[f::EYE..f::EYE + 3].copy_from_slice(&[0.0, 1.6, 4.0]);
+    owner.units[u::OWN] = 1.0;
+    owner.units[u::FIRST_PERSON] = 1.0;
+    owner.units[u::SHOWN] = 0.0;
+    owner.units[u::CHARGING] = 1.0;
+    owner.units[u::PRESSED] = 2.5;
+    owner.step(&mut || lcg(&mut seed), &mut EmptyCollision);
+    assert!(owner.counts[h::VIEW_CAPSULES] > 0, "first-person charging crackle draws in view pass");
+    assert_eq!(owner.counts[h::CAPSULES], 0);
+    assert!(owner.counts[h::LIGHTS] > 0);
+
+    owner.units[u::CHARGING] = 0.0;
+    owner.step(&mut || lcg(&mut seed), &mut EmptyCollision);
+    assert_eq!(owner.counts[h::VIEW_CAPSULES], 0);
+    assert_eq!(owner.counts[h::LIGHTS], 0);
+}

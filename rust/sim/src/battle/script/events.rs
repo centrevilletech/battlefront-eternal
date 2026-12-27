@@ -218,6 +218,7 @@ fn dispatch_single_event(
                 }
             };
             ctx.host_mut().active_death = Some(ActiveDeathContext {
+                ticket_charged: false,
                 victim_handle: victim_h,
                 victim_team,
                 victim_human: resolved_victim_human,
@@ -267,13 +268,20 @@ fn dispatch_single_event(
             if !ctx.host_mut().begin_timer_delivery(timer_id, arm_gen, current.next_listener_id) {
                 return Ok(true);
             }
-            dispatch_family(
+            let team = super::conquest::bleed_team(ctx.host(), timer_id);
+            ctx.host_mut().post_rules.active_bleed = team;
+            let result = dispatch_family(
                 ctx,
                 query,
                 &[ScriptValue::Number(timer_id as f32)],
                 &mut current.next_listener_id,
                 call_out,
-            )
+            );
+            ctx.host_mut().post_rules.active_bleed = None;
+            if let (Ok(_), Some(team)) = (&result, team) {
+                with_actions(|a| super::conquest::remember_pause(ctx.host_mut(), timer_id, arm_gen, team, a));
+            }
+            result
         }
         PendingEvent::Character { character, team, human, vehicle, .. } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
@@ -335,6 +343,7 @@ fn dispatch_single_event(
             result
         }
         PendingEvent::CharacterDeathTeam {
+            ticket_charged,
             victim_ref,
             victim_team,
             victim_human,
@@ -374,6 +383,7 @@ fn dispatch_single_event(
                 }
             };
             ctx.host_mut().active_death = Some(ActiveDeathContext {
+                ticket_charged,
                 victim_handle: victim_h,
                 victim_team,
                 victim_human: resolved_victim_human,
@@ -388,7 +398,13 @@ fn dispatch_single_event(
                 &mut current.next_listener_id,
                 call_out,
             );
-            ctx.host_mut().active_death = None;
+            // Keep the one-shot debit marker with the cursor if the
+            // callback limit defers the remaining team listeners.
+            if let (Some(death), PendingEvent::CharacterDeathTeam { ticket_charged, .. }) =
+                (ctx.host_mut().active_death.take(), &mut current.event)
+            {
+                *ticket_charged = death.ticket_charged;
+            }
             res
         }
         PendingEvent::ExtendedObjectKill {
@@ -893,6 +909,7 @@ impl ScriptRules {
                         && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
                     {
                         extra.push(PendingEvent::CharacterDeathTeam {
+                            ticket_charged: false,
                             victim_ref,
                             victim_team: v_team,
                             victim_human: v_human,
@@ -950,6 +967,7 @@ impl ScriptRules {
                         && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
                     {
                         extra.push(PendingEvent::CharacterDeathTeam {
+                            ticket_charged: false,
                             victim_ref: *victim,
                             victim_team: *victim_team,
                             victim_human: Some(*human),
@@ -1356,6 +1374,7 @@ impl EventRules for ScriptRules {
         }
 
         self.check_decision_deadlines(actions);
+        super::conquest::resume_bleed(&mut self.host, actions);
         self.publish_actions(actions);
     }
 }

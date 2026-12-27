@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-56`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-57`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,16 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Battlefront II infantry and Conquest.** Revision `bfe-sim-57` changes bot
+movement near ledges, the handling of blast and melee hits, the Bothan Spy's
+weapons and Conquest reinforcement accounting. The server checks each
+Incinerator pulse at the height it crosses the target's body. It also
+controls the Spy's energy use, concealment and visibility to bots. An
+optional snapshot field (`CLOAK`, kind 41, revision 1) carries each affected
+soldier's slot, life generation, fade level and active and hidden flags.
+An empty page clears stale entries when a soldier becomes visible again.
+Update clients and dedicated servers together.
 
 **Locking on.** Revision `bfe-sim-56` changes how both games find and keep a target.
 In 2005 battles the lock control marks a target, in every seat and on foot, and

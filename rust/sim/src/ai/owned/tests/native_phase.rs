@@ -421,3 +421,74 @@ fn identities_keep_zero_sources_and_full_source_generations() {
     assert_eq!(entities.find(other), Some(hull));
     assert_eq!(entities.find(replacement), None);
 }
+
+#[test]
+fn swbf2_classic_controller_skips_2004_dodge_and_recovery_blind_jump_while_2004_keeps_them() {
+    for swbf2 in [false, true] {
+        let mut world = Native::new(false, 1.0);
+        let options = ctl::Options {
+            swbf2,
+            bind: Bind {
+                enhanced: false,
+                combat: false,
+                combat_agent: false,
+                vehicles: false,
+                classes: false,
+                vehicle_adapter: false,
+                mine_ground: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let difficulty = ctl::difficulty::Difficulty::classic(Default::default());
+        let mut core = ctl::Core::new(options, TeamTable::default(), difficulty, 2);
+        core.prepare(2, 8, 16);
+        let mut runtime = owned::runtime::Runtime::new(core, world.random.share());
+        runtime.attach(&mut world, 0).unwrap();
+        let owned::entities::Entity::Unit(body) = world.entities.get(world.keys[0]).unwrap() else {
+            unreachable!()
+        };
+
+        // 1. Dodge dispatch: suppressed in 2005 (prevents in-place jump), preserved in 2004.
+        runtime.core.controllers[0].dodge = Some(1.0);
+        world.env.now = 1.0 / 60.0;
+        runtime.phase(&mut world, 1.0 / 60.0);
+        assert_eq!(runtime.core.controllers[0].dodge, Some(0.0));
+        let intent = &world.store.unit.get(body).unwrap().intent;
+        if swbf2 {
+            assert!(!intent.jump, "2005 must not emit a 2004-style jump dodge");
+        } else {
+            assert!(intent.jump && intent.right == 1.0, "2004 must keep its sideways dive");
+        }
+
+        // 2. Stuck RECOVERY (AgentKind::Random): 2005 must not fire blind jet/jump retries
+        //    every 3 s when stationary; 2004 retains its recovery jump/jet request.
+        world.store.unit.get_mut(body).unwrap().intent.jump = false;
+        world.nav.control_mut(world.actors[0]).unwrap().jet.pending = false;
+        runtime.core.controllers[0]
+            .commands
+            .overwrite(ctl::controller::SourceGoal::new(ctl::controller::goal::RECOVERY));
+        let mut saw_jump_or_jet = false;
+        for tick in 2..=240 {
+            world.env.now = tick as f64 / 60.0;
+            runtime.phase(&mut world, 1.0 / 60.0);
+            let jumped = world.store.unit.get(body).unwrap().intent.jump;
+            let jet_pending = world.nav.control(world.actors[0]).unwrap().jet.pending;
+            if jumped || jet_pending {
+                saw_jump_or_jet = true;
+            }
+            world.store.unit.get_mut(body).unwrap().intent.jump = false;
+        }
+        if swbf2 {
+            assert!(
+                !saw_jump_or_jet,
+                "2005 Classic stuck recovery must not jump on the spot"
+            );
+        } else {
+            assert!(
+                saw_jump_or_jet,
+                "2004 Classic stuck recovery must retain its timed hop/jet retry"
+            );
+        }
+    }
+}

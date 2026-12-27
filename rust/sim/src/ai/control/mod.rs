@@ -1463,7 +1463,7 @@ impl Core {
                 AgentKind::Random { retried_at, .. } => *retried_at,
                 _ => position,
             };
-            if kind == 0.0 && v::distance_sq(position, retried) < 1.0 {
+            if !self.options.swbf2 && kind == 0.0 && v::distance_sq(position, retried) < 1.0 {
                 self.request_jet(w,ci,Vec3::default());
             }
             if let AgentKind::Random { retried_at, .. } = &mut self.controllers[ci].agent.as_mut().unwrap().kind {
@@ -4501,7 +4501,9 @@ impl Core {
         let dodge = self.controllers[ci].dodge;
         if let Some(dv) = dodge {
             if dv != 0.0 && !dv.is_nan() {
-                w.intent_command(unit,IntentCommand::Dodge(dv));
+                if !self.options.swbf2 {
+                    w.intent_command(unit,IntentCommand::Dodge(dv));
+                }
                 self.controllers[ci].dodge = Some(0.0);
             }
         }

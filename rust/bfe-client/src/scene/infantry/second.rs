@@ -369,6 +369,7 @@ impl Scene {
                 let arms = self.infantry.second.as_ref().map(|s| &s.arms);
                 resources.present_swbf2_arcs(
                     receiver,
+                    replay,
                     characters,
                     arms,
                     dt.min(8. / 60.),

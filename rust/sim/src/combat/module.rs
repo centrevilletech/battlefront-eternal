@@ -839,8 +839,14 @@ impl CombatWorld for JsWorld<'_, '_> {
             return;
         }
         let fx_id = effect.filter(|s| !s.is_empty()).map(|s| self.w.sim.strings.intern_str(s));
-        self.w.combat.power_effects.reserve(target.slot as usize + 1);
         let attacker_life = super::powers::LifeKey::from(&self.key());
+        if dps == 0.0 {
+            if let (Some(powers), Some(effect)) = (self.w.combat.powers.as_deref_mut(), fx_id) {
+                powers.show_smolder(attacker_life, victim_life, effect, seconds);
+            }
+            return;
+        }
+        self.w.combat.power_effects.reserve(target.slot as usize + 1);
         self.w.combat.power_effects.ignite(victim_life, attacker_life, dps, seconds, fx_id);
     }
 
@@ -1359,6 +1365,42 @@ fn swbf2_burn_arc_target_respects_friendly_fire_policy() {
         world.combat.power_effects.burning(ally_life).is_some(),
         "teammate should ignite when friendly fire is on"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn swbf2_incinerator_attaches_a_visual_without_extending_a_damaging_burn() {
+    use super::powers::{self, LifeKey};
+    let mut world = crate::battle::script::tests::combat_arena();
+    world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+    let member = |team| world.sim.store.unit.iter()
+        .find(|(_, u)| u.team == team && u.alive && !u.dead && !u.removed)
+        .map(|(r, u)| LifeKey::of(r, u)).unwrap();
+    let caster = member(1.0);
+    let victim = member(2.0);
+    powers::install_in(&mut world, 128, [], |_| None).unwrap();
+    let name = world.sim.strings.intern_str("inv_disperse");
+    let pulse = |world: &mut crate::world::owner::World| {
+        crate::units::f3::with_services_in(world, |world, services| {
+            let (unit, combat) = take_in(world, caster.reference());
+            let mut scene = JsWorld::with_services_in(world, caster.reference(), &unit, &combat, services);
+            scene.arc = Some(vec![super::live::ArcVictim::Unit(victim.reference())]);
+            scene.apply_burn_arc_target(0, 0.0, 1.5, Some("inv_disperse"));
+            scene.finish();
+            put_in(world, caster.reference(), unit, combat);
+        });
+    };
+    pulse(&mut world);
+    let mut out = Vec::new();
+    powers::drain_published_in(&mut world, &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].caster, out[0].target, out[0].burn), (caster, Some(victim), Some((name, 1.5))));
+    assert!(world.combat.power_effects.burning(victim).is_none());
+
+    world.combat.power_effects.ignite(victim, victim, 4., 0.25, None);
+    let existing = world.combat.power_effects.burning(victim).unwrap();
+    pulse(&mut world);
+    assert_eq!(world.combat.power_effects.burning(victim), Some(existing));
 }
 
 #[cfg(test)]

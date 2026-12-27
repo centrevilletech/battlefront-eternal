@@ -1178,3 +1178,9 @@ fn a_2004_change_makes_the_soldier_at_the_old_place() {
     assert!(distance(held.position, before.position) < 0.05, "30 ticks after: {:?} -> {:?}", before.position, held.position);
     assert!(!host.context.owned(|w| w.probe_inside(place)).unwrap().unwrap(), "inside something at {:?}", held.position);
 }
+
+#[path = "support/snapshot.rs"]
+mod snapshot;
+
+#[path = "support/infantry_and_conquest.rs"]
+mod infantry_and_conquest;

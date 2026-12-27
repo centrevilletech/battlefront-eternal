@@ -1626,3 +1626,94 @@ fn a_missile_warning_comes_and_goes_with_the_missile() {
     assert!((rising - full / 2.).abs() < 0.02 && (falling - full / 2.).abs() < 0.02, "{rising} {full} {falling}");
     assert_eq!(draw(291, None, Some(space_gun())), None);
 }
+
+// Holding a charge weapon fills the primary weapon ring around the reticle, clears immediately
+// when the hold ends on fire or cancel, and leaves homing lock marks untouched.
+#[test]
+fn a_charging_primary_weapon_fills_the_reticle_ring_and_clears_on_release() {
+    let mut cat = Catalog::default();
+    cat.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[
+            {"name":"group","values":["player1reticule"],"children":[
+                {"name":"position","values":[0.5,0.5,0,"Viewport"]},
+                {"name":"BarSegmented","values":["heat"],"children":[
+                    {"name":"Rect","values":[0.09,0.12,"Center","Center","Viewport"]},
+                    {"name":"NumSegments","values":[10]},
+                    {"name":"AngleStart","values":[-150]},{"name":"AngleEnd","values":[150]},
+                    {"name":"EventValue","values":["player1.weapon1.heat"]},
+                    {"name":"EventColor","values":["player1.weapon1.heatcolor"]},
+                    {"name":"Segment","values":["seg"],"children":[{"name":"Bitmap","values":["charge_seg"]},{"name":"BitmapRect","values":[0.01,0.01,"Center","Center","Viewport"]}]}
+                ]}
+            ]},
+            {"name":"group","values":["player1weapon1lockon"],"children":[
+                {"name":"Model3D","values":["burr"],"children":[{"name":"Mesh","values":["burr_mesh"]},{"name":"EventColor","values":["player1.weapon1.chargeColor"]}]}
+            ]}
+        ]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[
+            {"name":"TransformNumberColor","values":["heat_ramp"],"children":[
+                {"name":"EventInput","values":["player1.weapon1.heat"]},
+                {"name":"EventOutput","values":["player1.weapon1.heatcolor"]},
+                {"name":"NumberColor","values":[0.0,0,200,255]},
+                {"name":"NumberColor","values":[1.0,255,40,0]}
+            ]},
+            {"name":"TransformNumberColor","values":["lock_ramp"],"children":[
+                {"name":"EventInput","values":["player1.weapon1.heat"]},
+                {"name":"EventOutput","values":["player1.weapon1.chargeColor"]},
+                {"name":"NumberColor","values":[0.0,255,255,255]},
+                {"name":"NumberColor","values":[1.0,255,0,0]}
+            ]}
+        ]}"#.as_slice(),
+    ).unwrap();
+    cat.meshes.insert("burr_mesh".into(), "burr_icon".into());
+    cat.bounds.insert("burr_icon".into(), [-1., -1., 1., 1.]);
+    let mut screens = Screens::new(cat);
+    let draw = |screens: &mut Screens, charge: Option<f32>, with_lock: bool| {
+        let mut surface = OwnedUiSurface::default();
+        surface.textures.extend([("charge_seg".into(), 991), ("burr_icon".into(), 992)]);
+        let mut v = view();
+        v.body = Some(Body {
+            subject: Subject { id: 1, generation: 1 },
+            role: Role::Trooper,
+            health: Gauge { value: Sample::steady(1.), maximum: 1. },
+            stamina: Gauge { value: Sample::steady(1.), maximum: 1. },
+            exhausted: false,
+            blocking: false,
+            map: [Sample::default(); 2],
+            yaw: Sample::steady(0.),
+            reticle: "",
+            slots: [
+                Some(Slot {
+                    kind: SlotKind::Weapon,
+                    name: Caption::Literal("Arc"),
+                    icon: "",
+                    changed_at: None,
+                    rounds: Some(5),
+                    reserve: Some(25),
+                    charge: charge.map(|c| Gauge { value: Sample::steady(c), maximum: 1. }),
+                    ready_at: None,
+                    clip: None,
+                    heat: None,
+                    overheated: false,
+                    refire: None,
+                }),
+                None,
+            ],
+        });
+        if with_lock {
+            v.locked = Some(lock_target(25.));
+            v.homing[0] = Some(Homing { at: [0.5, 0.5], progress: 0.75 });
+        }
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let segments: usize = surface.batch.draws.iter().filter(|d| d.texture == 991).map(|d| d.count / 6).sum();
+        let lock_drawn = surface.batch.draws.iter().any(|d| d.texture == 992);
+        let red = surface.batch.draws.iter().find(|d| d.texture == 991).map(|d| surface.batch.tint[d.first / 6 * 16]);
+        (segments, red, lock_drawn)
+    };
+    assert_eq!(draw(&mut screens, None, false), (0, None, false));
+    let (mid_segs, mid_red, _) = draw(&mut screens, Some(0.5), false);
+    let (full_segs, full_red, lock_drawn) = draw(&mut screens, Some(1.0), true);
+    assert_eq!((mid_segs, full_segs), (5, 10));
+    assert!(full_red.unwrap() > mid_red.unwrap(), "color ramps with charge");
+    assert!(lock_drawn, "lock indication stays drawn alongside charge");
+    assert_eq!(draw(&mut screens, None, true), (0, None, true), "release/cancel clears ring while keeping lock");
+}

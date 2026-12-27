@@ -72,6 +72,11 @@ fn spawn_placed(w: &mut Root, entry:&mut Entry,character:Ref<Character>,class:Op
         return asked;
     }
     if w.sim.store.battle.game_over {return false;}
+    if w.has_mission() && entry.view.spawned_once {
+        let exhausted = w.sim.store.character.get(character)
+            .is_some_and(|c| w.sim.store.battle.reinforcements.at(c.team) == Some(0.0));
+        if w.sim.store.battle.over || exhausted { return false; }
+    }
     if entry.view.unit.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|!u.alive && u.dead_time+1e-6<4.) {return false;}
     let Some(class)=class.or(entry.view.class_name) else{return false};
     let Some((unit,post))=super::f4_tail::connection_spawn(w, character,entry.view.unit,class,post,entry.ordinal,placed,services) else{return false};

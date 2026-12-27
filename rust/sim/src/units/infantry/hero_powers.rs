@@ -19,12 +19,15 @@ fn life<'a>(w: &'a World, key: LifeKey) -> Option<&'a super::Life> {
 }
 
 fn enter_tumble(w: &mut World, key: LifeKey, ground_only: bool) {
-    let body = key.unit_mut(&mut w.sim.store).and_then(|u| match &mut u.soldier {
-        UnitBody::Soldier(s) => {
-            s.lock = 0.0;
-            Some((V3::from(s.velocity), s.aim_yaw))
+    let body = key.unit_mut(&mut w.sim.store).and_then(|u| {
+        let dead = !u.alive || u.dead;
+        match &mut u.soldier {
+            UnitBody::Soldier(s) => {
+                s.lock = 0.0;
+                Some((V3::from(s.velocity), s.aim_yaw, dead))
+            }
+            UnitBody::Droideka(_) => None,
         }
-        UnitBody::Droideka(_) => None,
     });
     let Some(i) = w.units.infantry.as_mut() else { return };
     let tick = i.tick;
@@ -34,13 +37,15 @@ fn enter_tumble(w: &mut World, key: LifeKey, ground_only: bool) {
     }
     l.movement.roll = None;
     l.movement.sprint_time = None;
-    let (velocity, aim_yaw) = body.unwrap_or((V3::ZERO, 0.0));
-    l.movement.tumble = Some(if ground_only {
+    let (velocity, aim_yaw, dead) = body.unwrap_or((V3::ZERO, 0.0, false));
+    let mut tumble = if ground_only {
         Tumble::enter_ground(velocity, aim_yaw)
     } else {
         let seed = tick.wrapping_mul(0x9e37_79b9) ^ key.slot;
         Tumble::enter(velocity, aim_yaw, seed)
-    });
+    };
+    tumble.dead = dead;
+    l.movement.tumble = Some(tumble);
     l.guard = None;
     l.blast_pending = false;
     l.allow_fire = false;
@@ -86,6 +91,35 @@ impl PowerHost for Host {
                 l.movement.energy >= cost && l.movement.charge(cost, &t)
             }
             _ => false,
+        }
+    }
+    fn blocked(&mut self, w: &mut World, key: LifeKey, reaction: Option<u16>) {
+        let Some(id) = reaction else { return };
+        let Some(i) = w.units.infantry.as_mut() else { return };
+        let slot = key.slot as usize;
+        let same_life = i
+            .lives
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|l| l.slab == key.generation && l.generation == key.life);
+        if !same_life {
+            return;
+        }
+        let tick = i.tick;
+        let Some(class) = i.heroes.get(slot).and_then(Option::as_ref).map(|h| h.class) else {
+            return;
+        };
+        let Some(&(clip, duration)) = i
+            .weapons
+            .get(class)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.pose.reactions.get(id as usize))
+            .and_then(Option::as_ref)
+        else {
+            return;
+        };
+        if let Some(hero) = i.heroes[slot].as_mut() {
+            hero.reaction = Some((tick, clip, duration));
         }
     }
     fn thrown(&mut self, w: &mut World, key: LifeKey) {
@@ -194,10 +228,21 @@ pub(crate) fn pass(w: &mut World) {
             input.power.selected = None;
         }
         let step = powers::forward_in(w, &mut Host, r, kit, input, &mut state, &tuning);
+        let mut broke_cloak = false;
         for request in step.requests() {
-            if let powers::Request::Fire(power) = request {
-                charge_power_heat(w, r, kit, power);
+            match request {
+                powers::Request::Fire(power) => {
+                    charge_power_heat(w, r, kit, power);
+                    broke_cloak = true;
+                }
+                powers::Request::Acquire(_) => {
+                    broke_cloak = true;
+                }
+                powers::Request::Sustain { .. } => {}
             }
+        }
+        if broke_cloak {
+            super::cloak::break_life_in(w, r, key);
         }
         // A held area weapon's rate replaces this tick's ordinary recovery.
         if let Some(rate) = step.energy_rate {
@@ -498,10 +543,11 @@ mod tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: crate::units::infantry::cloak::CloakState::new(),
         });
         w.units.infantry = Some(Box::new(Infantry {
             power_kits: vec![Some(kit)],
-            classes: vec![Class { name: class_name, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new() }],
+            classes: vec![Class { name: class_name, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new(), cloak: None }],
             lives,
             bot_inputs: BotInputs::new(4),
             mailbox: 0,
@@ -659,6 +705,7 @@ mod tumble_tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: crate::units::infantry::cloak::CloakState::new(),
         });
         let mut heroes: Vec<Option<super::super::Hero>> = (0..=slot).map(|_| None).collect();
         heroes[slot] = Some(hero);
@@ -671,6 +718,7 @@ mod tumble_tests {
                 tuning,
                 acceleration: None,
                 offhand_guns: Vec::new(),
+                cloak: None,
             }],
             lives,
             bot_inputs: super::super::bot_input::BotInputs::new(slot + 1),
@@ -899,6 +947,7 @@ mod tumble_tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: crate::units::infantry::cloak::CloakState::new(),
         });
         let heroes: Vec<Option<super::super::Hero>> = (0..=slot).map(|_| None).collect();
         w.units.infantry = Some(Box::new(super::super::Infantry {
@@ -909,6 +958,7 @@ mod tumble_tests {
                 tuning,
                 acceleration: None,
                 offhand_guns: Vec::new(),
+                cloak: None,
             }],
             lives,
             bot_inputs: super::super::bot_input::BotInputs::new(slot + 1),
@@ -1036,5 +1086,37 @@ mod tumble_tests {
             );
             assert!((pitch - stand_dpitch).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn dead_unit_entering_tumble_marks_dead_and_host_blocked_sets_reaction() {
+        let (mut w, key) = synthetic_world_and_key();
+        let slot = key.slot as usize;
+        // Host::blocked populates hero.reaction from the weapon's authored pose reactions.
+        w.units.infantry.as_mut().unwrap().weapons[0]
+            .as_mut()
+            .unwrap()
+            .pose
+            .reactions = vec![Some((42, 0.35))];
+        Host.blocked(&mut w, key, Some(0));
+        assert_eq!(
+            w.units.infantry.as_ref().unwrap().heroes[slot].as_ref().unwrap().reaction,
+            Some((10, 42, 0.35))
+        );
+
+        // Entering tumble on a unit killed on the same tick preserves Thrown phase with dead=true.
+        {
+            let u = key.unit_mut(&mut w.sim.store).unwrap();
+            u.alive = false;
+            u.dead = true;
+        }
+        Host.thrown(&mut w, key);
+        let tumble = w.units.infantry.as_ref().unwrap().lives[slot]
+            .unwrap()
+            .movement
+            .tumble
+            .expect("dead unit enters tumble");
+        assert_eq!(tumble.phase, TumblePhase::Thrown);
+        assert!(tumble.dead);
     }
 }

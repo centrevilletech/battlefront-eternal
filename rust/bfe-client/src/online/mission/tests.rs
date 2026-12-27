@@ -481,8 +481,9 @@ fn an_online_soldier_leaves_by_his_roster_slots_leaving_state() {
 // definition's text; a number it does not name is not a number), so both views draw one rule.
 #[test]
 fn a_loadout_reads_the_numbers_its_heat_and_refire_gauges_need() {
-    let record = bfe_content::json::parse(r#"{"displayName":"gun","base":"cannon","HeatPerShot":"0.08","HeatThreshold":"0.3","ShotDelay":"0.6"}"#).unwrap();
+    let record = bfe_content::json::parse(r#"{"displayName":"gun","base":"cannon","HeatPerShot":"0.08","HeatThreshold":"0.3","ShotDelay":"0.6","MaxPressedTime":"3.0"}"#).unwrap();
     let loadout = Loadout::of(&record);
+    assert_eq!(loadout.max_pressed, 3.0);
     let n = loadout.gauges;
     assert_eq!((n.heat_per_shot, n.heat_threshold, n.shot_delay), (0.08, 0.3, 0.6));
     assert!(n.reload_time.is_nan(), "a reload time the definition does not name");

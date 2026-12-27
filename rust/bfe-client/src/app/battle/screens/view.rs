@@ -377,7 +377,7 @@ pub(super) fn observed<R>(
                         reserve: s.reserve,
                         ready_at: s.ready,
                         changed_at: Some(s.changed),
-                        charge: s.charge.map(|p| gauge(p, p, 1.)),
+                        charge: s.charge.map(|(a, b)| gauge(a, b, 1.)),
                         clip: s.clip.map(|(a, b)| gauge(a, b, 1.)),
                         heat: s.heat.map(|(a, b)| gauge(a, b, 1.)),
                         overheated: s.overheated,
@@ -733,7 +733,11 @@ pub(super) fn observed<R>(
             .name_points
             .iter()
             .filter(|b| b.character as u32 != player)
-            .filter(|b| b.team == team || aimed == Some((b.life.slot, b.life.generation)))
+            .filter(|b| {
+                b.team == team
+                    || (!receiver.swbf2_stealthed((b.life.slot, b.life.generation))
+                        && aimed == Some((b.life.slot, b.life.generation)))
+            })
             .filter_map(|b| {
                 let who = observed.roster.get(b.character).copied().flatten().filter(|p| p.human)?;
                 let label = name(who);
@@ -1242,6 +1246,7 @@ mod tests {
             reticle: Default::default(),
             power: false,
             rounds,
+            max_pressed: 0.,
             display_refire,
             gauges: bfe_sim::units::infantry::screen::GaugeNumbers {
                 heat_per_shot: f64::NAN,

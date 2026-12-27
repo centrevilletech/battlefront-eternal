@@ -690,15 +690,17 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         let offhand = self.w.units.infantry.as_mut().is_some_and(|i| i.offhand_edge(id, unit.generation, unit.human, buttons[1] > 0.));
         let mut throw = false;
         let mut power = None;
+        let mut cloak_toggle = false;
         let mut scratch = std::mem::take(&mut self.scratch);
         let class = self.w.units.infantry.as_ref().and_then(|i| i.class_of(id, unit.generation));
         let powers = class.map(|class| super::infantry::kit_slots(self.w, class)).unwrap_or([None; crate::combat::powers::MAX_POWERS]);
         let mut abilities = [false; 2];
         self.on_combat(id, unit, |c, u, defs, edges, w| {
             if infantry && !blocked {
-                let (t, p) = super::infantry::mask_special_actions(c, u, &defs.weapons, offhand, &powers);
+                let (t, p, cl) = super::infantry::mask_special_actions(c, u, &defs.weapons, offhand, &powers);
                 throw = t;
                 power = p;
+                cloak_toggle = cl;
                 abilities = [0, 1].map(|channel| pressed[channel] && u.controls.pressed.get(channel) != Some(&true));
             }
             let result = cb::update_buffered(c, id, u, defs, h, stick, edges, w, &mut scratch);
@@ -708,7 +710,11 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             }
             result
         });
-        let (stepped, spent) = (scratch.weapons_stepped, scratch.presses_spent);
+        let (stepped, spent, fired_any) = (
+            scratch.weapons_stepped,
+            scratch.presses_spent,
+            !scratch.shots.is_empty(),
+        );
         self.scratch = scratch;
         if infantry { unit.intent.buttons = buttons; }
         // A player's press that nothing spent this tick (his weapon still
@@ -723,6 +729,16 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             i.set_pending_fire(id, unit.generation, pending);
         }
         if throw { self.w.units.infantry.as_mut().unwrap().request_throw(id); }
+        if cloak_toggle {
+            if let Some(i) = self.w.units.infantry.as_mut() {
+                i.request_cloak_toggle(id, unit.generation);
+            }
+        }
+        if fired_any || spent[0] || spent[1] || throw {
+            if let Some(i) = self.w.units.infantry.as_mut() {
+                i.request_cloak_break(id, unit.generation);
+            }
+        }
         if let Some(i) = self.w.units.infantry.as_mut() {
             i.set_power_input(id, unit.generation, super::infantry::power_input(offhand && !blocked, buttons[1] > 0. && !blocked, power));
         }

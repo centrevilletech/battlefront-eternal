@@ -401,7 +401,17 @@ unknown-global path) rather than set as globals, so a mission that never calls t
 - `SetBleedRate(team, rate)` and `GetBleedRate(team)` keep the team's rate (for the HUD); the battle takes no ticket
   by it. The bleeding is the mission's own: its Conquest script runs a timer set to one second at that rate and takes a
   ticket at each elapse while the team has more tickets than living members, so the last tickets go by deaths.
-- `GetNumTeamMembersAlive(team)`: the team's members with a living body, heroes included.
+  If the objective stops this timer at the living count and a player leaves or a mission adds reserves,
+  the same timer resumes after a full interval at its previous rate. A soldier waiting to deploy as a
+  hero still holds a place until the claim expires or the hero deploys. A change in post control,
+  a new rate or a replacement timer takes precedence. The script still decides each ticket loss.
+- `GetNumTeamMembersAlive(team)` counts the team's living soldiers, including heroes.
+  During that team's Conquest bleed callback it also counts a soldier waiting to deploy as a hero.
+  Bot waves and the decision to restart a paused timer use the same count.
+  A player can still deploy on the last positive ticket. At zero neither players nor bots deploy.
+- When both the general and team Conquest death callbacks charge a ticket for the same soldier,
+  the team callback still runs and the second one-ticket charge is skipped. Other penalties,
+  timer changes and the next soldier's death are counted independently.
 - `SetVictoryTimer(timer, team)` and `SetDefeatTimer(timer, team)` keep the timer the HUD shows;
   `MapAddEntityMarker` and `MapRemoveEntityMarker` are map screen markers; `SetHeroClass(team, class)` names the
   team's hero.

@@ -362,6 +362,10 @@ impl Targets {
                 continue;
             }
             let key = (fact[r::ID] as u32, fact[r::GENERATION] as u32);
+            let relation = teams.relation(receiver.own.team, fact[r::TEAM] as usize);
+            if kind == k::SOLDIER && relation < 0. && receiver.swbf2_stealthed(key) {
+                continue;
+            }
             let state = fact[r::STATE] as u32;
             let position = [fact[r::POSITION], fact[r::POSITION + 1], fact[r::POSITION + 2]];
             let mut row = R {
@@ -372,7 +376,7 @@ impl Targets {
                 // KIND: no record here is an item (10), the
                 // one kind the search refuses by its number.
                 kind: 0.,
-                relation: teams.relation(receiver.own.team, fact[r::TEAM] as usize),
+                relation,
                 ..Default::default()
             };
             let mut sight = Sight {
@@ -665,5 +669,43 @@ mod tests {
         assert!(crouched < trooper, "{crouched}");
         assert_eq!(unit_height(k::SOLDIER, 3, 1., 1.), trooper, "in the air he stands");
         assert_eq!(unit_height(k::DROIDEKA, 0, 0., 1.), 2.);
+    }
+
+    #[test]
+    fn stealthed_enemy_is_hidden_from_reticle_targets_while_ally_stays_visible() {
+        use bfe_content::install::CollisionKernel;
+        let mut relations = [[-1.; 8]; 8];
+        for (team, row) in relations.iter_mut().enumerate() {
+            row[0] = 0.;
+            row[team] = 1.;
+        }
+        relations[0].fill(0.);
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.team = 1;
+        // Enemy spy at slot 4, life 2; friendly spy at slot 5, life 2.
+        for (slot, team) in [(4usize, 2.), (5usize, 1.)] {
+            let mut fact = [0.; r::STRIDE];
+            fact[r::KIND] = k::SOLDIER as f64;
+            fact[r::ID] = slot as f64;
+            fact[r::GENERATION] = 2.;
+            fact[r::TEAM] = team;
+            fact[r::HEALTH] = 100.;
+            fact[r::POSITION + 2] = 10.;
+            receiver.set_test_row(slot, fact);
+        }
+        receiver.set_test_cloaks(0, &[(4, 2, 255, 3), (5, 2, 255, 3)]);
+        let mut collision = Box::new(CollisionOwner::new());
+        let vertices = [-1., -1., 0., 1., -1., 0., 0., 1., 0.];
+        let indices = [0, 2, 1];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let bodies = Bodies::new(&mut collision, world, &[], 0);
+        let mut targets = Targets::new(Vec::new(), Vec::new());
+        targets.rows(&receiver, &teams, &bodies, (0, 1));
+        assert!(targets.unit((4, 2)).is_none(), "stealthed enemy omitted from reticle & hover");
+        assert!(targets.unit((5, 2)).is_some(), "stealthed teammate remains visible");
     }
 }

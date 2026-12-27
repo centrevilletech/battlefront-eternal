@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     combat::{
-        defs::{Js, JsObj},
+        defs::{Js, JsObj, K},
         module::defs_ref,
     },
     gen::Member,
@@ -70,6 +70,23 @@ pub fn gauges(numbers: GaugeNumbers, heat: f64, overheated: bool, reload_left: f
         None
     };
     (uses_heat.then_some(heat.clamp(0., 1.) as f32), overheated, refire)
+}
+
+/// Live charge progress (`0..=1`) while a trigger hold is in progress, cleared
+/// immediately when the hold ends on fire or cancel.
+pub fn charge_fraction(charging: bool, held: f64, limit: f64, max_pressed: f64) -> Option<f32> {
+    if !charging {
+        return None;
+    }
+    let most = if max_pressed.is_finite() && max_pressed > 0. {
+        max_pressed
+    } else if limit.is_finite() && limit > 0. {
+        limit
+    } else {
+        return None;
+    };
+    let held = if held.is_finite() { held } else { 0. };
+    Some((held / most).clamp(0., 1.) as f32)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,6 +248,7 @@ impl World {
                         shot_delay: level.obj.get("ShotDelay").num(),
                     };
                     let (heat, overheated, refire) = gauges(numbers, w.heat, w.overheated, w.reload_left, w.wait);
+                    let max_pressed = weapons.class(w.def).base().get(K::MaxPressedTime).or(0.);
                     let (icon, icon_fallback) = weapon_icons(&level.obj);
                     slots[channel] = Some(Equipped {
                         id: w.def.0,
@@ -242,7 +260,7 @@ impl World {
                         reticle: text(&level.obj, "ReticuleTexture"),
                         rounds: count(w.clip),
                         reserve: if w.bottomless { None } else { count(w.reserve) },
-                        charge: w.charging.then_some(w.charge as f32),
+                        charge: charge_fraction(w.charging, w.held, w.limit, max_pressed),
                         ready_in: if power {
                             if w.reload_left > w.wait { w.reload_left } else { w.wait }
                         } else {
@@ -591,7 +609,7 @@ mod tests {
 
 #[cfg(test)]
 mod gauge_tests {
-    use super::{gauges, GaugeNumbers};
+    use super::{charge_fraction, gauges, GaugeNumbers};
 
     const NONE: f64 = f64::NAN;
 
@@ -609,5 +627,15 @@ mod gauge_tests {
         let none = GaugeNumbers { heat_per_shot: NONE, heat_threshold: NONE, reload_time: NONE, shot_delay: NONE };
         assert_eq!(gauges(none, 0.2, false, 0., 0.), (Some(0.2), false, None), "heat the definition does not name still shows");
         assert_eq!(gauges(none, 0., false, 0., 0.), (None, false, None));
+    }
+
+    #[test]
+    fn charge_fraction_tracks_live_hold_and_clears_when_not_charging() {
+        assert_eq!(charge_fraction(false, 1.5, 3., 3.), None, "not charging clears immediately");
+        assert_eq!(charge_fraction(true, 0.75, 3., 3.), Some(0.25));
+        assert_eq!(charge_fraction(true, 3.5, 3., 3.), Some(1.0), "clamps at full charge");
+        assert_eq!(charge_fraction(true, 1.5, 3., 0.), Some(0.5), "falls back to weapon limit");
+        assert_eq!(charge_fraction(true, 1.5, 0., NONE), None, "no positive limit hides charge");
+        assert_eq!(charge_fraction(true, NONE, 3., 3.), Some(0.0), "non-finite hold clamps to zero");
     }
 }

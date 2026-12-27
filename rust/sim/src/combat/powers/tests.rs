@@ -1878,4 +1878,87 @@ mod live {
         world::play_explosion_in(&mut a.w, &mut NoHost, caster, kit);
         assert!(protected(&a.w, victim), "bot Force power does not clear human protection");
     }
+
+    #[test]
+    fn lethal_force_push_and_blade_blast_throw_the_killed_victim() {
+        // These hits cross the death/credit boundary. Give both test worlds
+        // the same native lifecycle owner used by an admitted battle.
+        fn prepare_death(a: &mut Arena) {
+            use crate::{battle::f4_core, gen::{F3UnitItems, F4BattleSetup}};
+            a.w.sim.calls.result(F3UnitItems::WORDS, |row, heap| F3UnitItems::default().put(row, heap));
+            crate::units::f3_items::f3_unit_items_in(&mut a.w);
+            a.w.sim.calls.result(F4BattleSetup::WORDS, |row, heap| F4BattleSetup::default().put(row, heap));
+            f4_core::f4_battle_init_in(&mut a.w);
+            f4_core::configure_tail(&mut a.w.battle, false, None);
+        }
+        let lethal_shove = SHOVE.replace(r#""Damage":"0""#, r#""Damage":"150""#);
+        let class = hero(&[&lethal_shove]);
+        let mut target = soldier(2.0, [0.0, 0.0, 4.0], std::f64::consts::PI);
+        target.combat.health = 50.0;
+        let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![target]);
+        prepare_death(&mut a);
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        let mut host = Host { guard: None, rolling: None, thrown: vec![] };
+        run(&mut a, &mut host, &[0], 20, &mut energy, &t, false);
+        let victim = a.others[0];
+        let u = victim.unit(&a.w.sim.store).unwrap();
+        assert!(u.dead || !u.alive, "Force Push killed the target");
+        let (v, air) = velocity(&a.w, victim);
+        assert!(v[2] > 5.0 && air == Some(Air::Thrown), "killed victim is still launched: {v:?} {air:?}");
+        assert!(host.thrown.contains(&victim), "PowerHost::thrown called for killed victim");
+
+        // Lethal hero blade blast (PlayExplosion) also launches the soldier it just killed.
+        let slam_class = hero(&[SLAM_BLADE]);
+        let mut slam_target = soldier(2.0, [2.0, 0.0, 0.0], 0.0);
+        slam_target.combat.health = 50.0;
+        let mut b = arena(&slam_class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![slam_target]);
+        prepare_death(&mut b);
+        let kit = world::powers_in(&b.w).unwrap().kit_of("inv_hero").unwrap();
+        let mut bhost = Host { guard: None, rolling: None, thrown: vec![] };
+        world::play_explosion_in(&mut b.w, &mut bhost, b.caster.reference(), kit);
+        let sv = b.others[0];
+        let su = sv.unit(&b.w.sim.store).unwrap();
+        assert!(su.dead || !su.alive, "blade blast killed the target");
+        let (bv, bair) = velocity(&b.w, sv);
+        assert!(bv[0] > 3.0 && bair == Some(Air::Thrown), "killed blast victim is launched: {bv:?} {bair:?}");
+        assert!(bhost.thrown.contains(&sv), "PowerHost::thrown called for killed blade-blast victim");
+    }
+
+    #[test]
+    fn intercepted_power_notifies_host_blocked_with_guard_reaction() {
+        struct BlockHost {
+            guard: (LifeKey, crate::combat::combo::DeflectDef),
+            blocked: Vec<(LifeKey, Option<u16>)>,
+        }
+        impl world::PowerHost for BlockHost {
+            fn guard(&mut self, _w: &crate::world::owner::World, life: LifeKey) -> Option<crate::combat::combo::DeflectDef> {
+                (self.guard.0 == life).then_some(self.guard.1)
+            }
+            fn blocked(&mut self, _w: &mut crate::world::owner::World, life: LifeKey, reaction: Option<u16>) {
+                self.blocked.push((life, reaction));
+            }
+        }
+        let class = hero(&[SHOVE]);
+        let mut a = arena(
+            &class,
+            soldier(1.0, [0.0, 0.0, 0.0], 0.0),
+            vec![soldier(2.0, [0.0, 0.0, 5.0], std::f64::consts::PI)],
+        );
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let mut guard = front_guard();
+        guard.reaction_ids = [7, 8, 9, u16::MAX, u16::MAX, u16::MAX];
+        let mut host = BlockHost { guard: (a.others[0], guard), blocked: vec![] };
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        for tick in 0..20 {
+            let input = Forward {
+                power: PowerInput { selected: Some(0), pressed: tick == 0, held: true },
+                ..Forward::default()
+            };
+            world::forward_in(&mut a.w, &mut host, a.caster.reference(), kit, input, &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+        assert_eq!(host.blocked, vec![(a.others[0], Some(7))]);
+    }
 }

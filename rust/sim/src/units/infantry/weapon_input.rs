@@ -2,10 +2,15 @@
 use crate::combat::{defs::{Level, WeaponBase, WeaponClass, WeaponDefs, K}, weapons::Arsenal};
 use crate::gen::{Combat, Unit, Weapon};
 
-/// A weapon that is a soldier's ability: melee, a thrown blade or a power. Its
-/// trigger is the soldier's, never the arsenal's.
+/// A weapon that is a soldier's ability: melee, a thrown blade, stealth field,
+/// or a power. Its trigger is the soldier's, never the arsenal's.
 pub(crate) fn special_action(class: &WeaponClass) -> bool {
-    matches!(class.base().obj.get("base").str(), Some("melee" | "meleethrow" | "areaeffectweapon"))
+    class.base().obj.get("base").str().is_some_and(|base| {
+        base.eq_ignore_ascii_case("melee")
+            || base.eq_ignore_ascii_case("meleethrow")
+            || base.eq_ignore_ascii_case("areaeffectweapon")
+            || base.eq_ignore_ascii_case("invisibility")
+    })
 }
 
 /// A weapon on `channel` that the powers pass casts (a hero's Force power, an
@@ -90,9 +95,10 @@ pub(in crate::units) fn mask_special_actions(
     defs: &WeaponDefs,
     offhand_edge: bool,
     powers: &[Option<(usize, u8)>],
-) -> (bool, Option<u8>) {
+) -> (bool, Option<u8>, bool) {
     let mut throw = false;
     let mut power = None;
+    let mut cloak_toggle = false;
     let mut selected = combat.selected;
     let arsenal = Arsenal {
         weapons: &mut combat.weapons,
@@ -124,6 +130,19 @@ pub(in crate::units) fn mask_special_actions(
             if channel == 1 && class.base().obj.get("base").str() == Some("meleethrow") {
                 throw = offhand_edge;
             }
+            if class
+                .base()
+                .obj
+                .get("base")
+                .str()
+                .is_some_and(|b| b.eq_ignore_ascii_case("invisibility"))
+            {
+                let pressed_here = unit.controls.pressed.get(channel) == Some(&true)
+                    || (channel == 1 && !unit.human && offhand_edge);
+                if pressed_here {
+                    cloak_toggle = true;
+                }
+            }
             // An offhand hero power runs in the powers pass, never on the gun path.
             let kit = (channel == 1).then(|| powers.iter().flatten().find(|(w, _)| *w == i).map(|(_, k)| *k)).flatten();
             if kit.is_some() {
@@ -139,7 +158,7 @@ pub(in crate::units) fn mask_special_actions(
             }
         }
     }
-    (throw, power)
+    (throw, power, cloak_toggle)
 }
 
 /// The kit index of the power selected on the offhand channel, read from the
@@ -214,7 +233,7 @@ mod tests {
         unit.intent.buttons = [1., 1.];
         unit.controls.pressed = vec![true, true];
         unit.intent.next_secondary = false;
-        let (_, power) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[Some((2, 7)), Some((0, 3))]);
+        let (_, power, _) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[Some((2, 7)), Some((0, 3))]);
         assert_eq!(power, Some(7));
         assert_eq!(unit.controls.pressed, [true, false]);
         assert_eq!(unit.intent.buttons, [1., 0.]);
@@ -230,10 +249,45 @@ mod tests {
         combat.selected = [0., 0.];
         unit.intent.buttons = [0., 1.];
         unit.controls.pressed = vec![false, false];
-        let (thrown, power) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[Some((3, 4))]);
-        assert_eq!((thrown, power), (false, None), "a held trigger throws nothing");
+        let (thrown, power, cloak) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[Some((3, 4))]);
+        assert_eq!((thrown, power, cloak), (false, None, false), "a held trigger throws nothing");
         unit.intent.buttons = [0., 1.];
-        let (thrown, _) = mask_special_actions(&mut combat, &mut unit, &defs, true, &[Some((3, 4))]);
+        let (thrown, _, _) = mask_special_actions(&mut combat, &mut unit, &defs, true, &[Some((3, 4))]);
         assert!(thrown, "a fresh press throws");
+    }
+
+    #[test]
+    fn invisibility_weapon_toggles_cloak_as_ability_and_keeps_primary_free() {
+        let mut defs = WeaponDefs::default();
+        let mut combat = Combat::default();
+        for (i, (channel, base)) in [(0., "cannon"), (1., "invisibility"), (1., "dispenser")]
+            .into_iter()
+            .enumerate()
+        {
+            let id = DefId(i as u32);
+            let fields = vec![
+                ("base".into(), Js::Str(base.into())),
+                ("channel".into(), Js::Num(channel)),
+            ];
+            defs.set(id, WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+            combat.weapons.push(Weapon::create(id, &defs, false));
+        }
+        assert_eq!(press_taker(&defs, &combat.weapons[1], 1), PressTaker::Ability);
+
+        let mut unit = Unit { human: true, ..Unit::default() };
+        combat.selected = [0., 0.];
+        unit.intent.buttons = [1., 1.];
+        unit.controls.pressed = vec![true, true];
+        let (thrown, power, cloak) = mask_special_actions(&mut combat, &mut unit, &defs, true, &[]);
+        assert_eq!((thrown, power, cloak), (false, None, true));
+        assert_eq!(unit.controls.pressed, [true, false]);
+        assert_eq!(unit.intent.buttons, [1., 0.]);
+
+        // Holding without a fresh press still masks the arsenal but does not re-toggle.
+        unit.intent.buttons = [0., 1.];
+        unit.controls.pressed = vec![false, false];
+        let (_, _, cloak) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[]);
+        assert!(!cloak);
+        assert_eq!(unit.intent.buttons, [0., 0.]);
     }
 }

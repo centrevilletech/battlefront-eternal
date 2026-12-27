@@ -772,6 +772,25 @@ fn host_get_reinforcement_count(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
     ctx.push_return(ScriptValue::Number(count as f32))
 }
 
+// A Conquest death can have a general listener and a team listener, as on
+// the Death Star. Both should run, but the same life costs one ticket. The
+// two deliveries are queued together, in that order. Mark only the matching
+// second delivery, and only after the first debit actually took effect.
+fn mark_conquest_debit(host: &mut HostState, team: i32) {
+    use super::state::PendingEvent;
+    let Some(death) = host.active_death.filter(|d| d.victim_team == team) else { return };
+    let Some(victim) = host.character(death.victim_handle).map(|c| c.sim_ref) else { return };
+    if let Some(PendingEvent::CharacterDeathTeam {
+        victim_ref, victim_team, ticket_charged, ..
+    }) = host.pending_events.front_mut() {
+        if *victim_ref == victim && *victim_team == team
+            && host.setup.loaded_scripts.iter().any(|s| s.eq_ignore_ascii_case("objectiveconquest"))
+        {
+            *ticket_charged = true;
+        }
+    }
+}
+
 fn host_add_reinforcements(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let Some(team) = playable_team(ctx, "AddReinforcements")? else { return Ok(()) };
@@ -787,6 +806,13 @@ fn host_add_reinforcements(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
         return Ok(());
     }
 
+    // The general listener paid one ticket. A second explicit penalty
+    // inside the team callback must still count.
+    if delta == -1 && ctx.host_mut().active_death.as_mut()
+        .is_some_and(|d| d.victim_team == team && std::mem::take(&mut d.ticket_charged))
+    {
+        return Ok(());
+    }
     let result = with_actions(|a| {
         let prev = a.reinforcements(f64::from(team)).ok();
         let res = a.add_reinforcements(f64::from(team), delta);
@@ -801,6 +827,9 @@ fn host_add_reinforcements(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
                 };
             }
             if matches!(next, Reinforcements::Finite(_)) && prev != Some(next) {
+                if delta == -1 {
+                    mark_conquest_debit(ctx.host_mut(), team);
+                }
                 ctx.host_mut().emitted_ticket_seq =
                     ctx.host().emitted_ticket_seq.saturating_add(1);
             }

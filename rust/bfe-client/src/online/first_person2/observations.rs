@@ -1,50 +1,31 @@
 use super::{
-    Quaternion, Value, Vector3, WeaponGpu, MAX_BONES, SLOT_CHARGE, SLOT_RELOAD, SLOT_REPAIR,
-    SLOT_SHOOT2,
+    Quaternion, ThrowStyle, Vector3, WeaponGpu, MAX_BONES, SLOT_CHARGE, SLOT_HANDS_DOWN, SLOT_RELOAD,
+    SLOT_REPAIR, SLOT_SHOOT, SLOT_SHOOT2,
 };
 use bfe_sim::gen::Weapon;
 use bfe_sim::movement::soldier::swbf2::Roll;
 use std::collections::VecDeque;
 
-pub(super) fn release_delays(def: &Value) -> Result<Vec<f64>, String> {
-    fn delay(row: &Value, fallback: f64) -> Result<f64, String> {
-        let Some(value) = row.get("InitialSalvoDelay") else {
-            return Ok(fallback);
-        };
-        value
-            .as_f64()
-            .or_else(|| value.as_str()?.parse().ok())
-            .filter(|v| v.is_finite())
-            .map(|v| v.max(0.))
-            .ok_or_else(|| "first-person: invalid throw release delay".into())
-    }
-    let base = delay(def, 0.)?;
-    let mut result = vec![base];
-    if let Some(charges) = def["charges"].as_array() {
-        if charges.len() > u8::MAX as usize {
-            return Err("first-person: too many throw charge levels".into());
-        }
-        for level in charges {
-            result.push(delay(level, base)?);
-        }
-    }
-    Ok(result)
-}
-
 impl WeaponGpu {
+    pub(super) fn holds_grenade_low(&self) -> bool {
+        self.thrown == Some(ThrowStyle::QuickGrenade) && !self.no_fire_anim
+    }
+
     pub(super) fn checkpoint_phase(&self, w: &Weapon) -> Option<(usize, f64)> {
-        let (slot, elapsed) = if self.thrown && !self.charged && (w.charging || w.throw_time >= 0.) {
-            // A throw that cannot be held plays no clip: the hand rests on the idle.
-            return None;
-        } else if self.thrown && w.charging {
+        let (slot, elapsed) = if self.thrown.is_some() && w.charging {
+            if self.holds_grenade_low() { return None; }
             (SLOT_CHARGE, w.held)
-        } else if self.thrown && w.throw_time >= 0. {
-            if w.released {
-                let delay = self.release_delays.get(w.level as usize)?;
-                (SLOT_SHOOT2, w.throw_time - delay)
+        } else if let Some(style) = self.thrown.filter(|_| w.throw_time >= 0.) {
+            let slot = if self.no_fire_anim {
+                SLOT_HANDS_DOWN
+            } else if style == ThrowStyle::QuickGrenade {
+                return None;
+            } else if style.high(w.charge) {
+                SLOT_SHOOT2
             } else {
-                (SLOT_CHARGE, w.throw_time)
-            }
+                SLOT_SHOOT
+            };
+            (slot, w.throw_time)
         } else if self.repair && w.firing {
             (SLOT_REPAIR, w.timer)
         } else if w.reload_left > 0. {

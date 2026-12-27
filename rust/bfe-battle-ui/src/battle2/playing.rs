@@ -1304,8 +1304,8 @@ pub(super) fn weapon_rings(
                 }
             }
         }
-        if let Some(heat) = primary.heat {
-            let fill = f64::from(heat.fill(f));
+        if let Some(meter) = primary.charge.or(primary.heat) {
+            let fill = f64::from(meter.fill(f));
             if fill > 0. {
                 for w in layout.value_bindings("BarSegmented", "player1.weapon1.heat") {
                     let col = if w.tint.is_empty() {

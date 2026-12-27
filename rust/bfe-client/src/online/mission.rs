@@ -47,6 +47,7 @@ pub struct Loadout {
     pub(crate) reticle: Label,
     pub(crate) power: bool,
     pub(crate) rounds: f64,
+    pub(crate) max_pressed: f64,
     pub(crate) display_refire: bool,
     /// The numbers its heat and refire gauges read, as Instant Action reads them.
     pub(crate) gauges: bfe_sim::units::infantry::screen::GaugeNumbers,
@@ -101,7 +102,7 @@ impl Loadout {
             heat_per_shot: gauge("HeatPerShot"), heat_threshold: gauge("HeatThreshold"), reload_time: gauge("ReloadTime"), shot_delay: gauge("ShotDelay"),
         };
         Self { name: text("displayName"), base, icon, icon_fallback, reticle: text("ReticuleTexture"),
-            power: number("EnergyDrain") > 0. || base.as_str() == "areaeffectweapon", rounds: number("RoundsPerClip"), display_refire, gauges }
+            power: number("EnergyDrain") > 0. || base.as_str() == "areaeffectweapon", rounds: number("RoundsPerClip"), max_pressed: number("MaxPressedTime").max(0.), display_refire, gauges }
     }
 }
 
@@ -813,10 +814,16 @@ impl Mission {
             // server's corrections carry.
             let (heat, overheated, refire) =
                 bfe_sim::units::infantry::screen::gauges(loadout.gauges, weapon.heat, weapon.overheated, weapon.reload_left, weapon.wait);
+            let charge = bfe_sim::units::infantry::screen::charge_fraction(
+                weapon.charging,
+                weapon.held,
+                weapon.limit,
+                loadout.max_pressed,
+            );
             out.slots[channel] = Some(Slot { id: weapon.def.0, name: loadout.name, base: loadout.base, power: loadout.power, icon: loadout.icon,
                 icon_fallback: loadout.icon_fallback,
                 reticle: loadout.reticle, rounds: count(weapon.clip), reserve: if weapon.bottomless { None } else { count(weapon.reserve) },
-                charge: weapon.charging.then_some(weapon.charge as f32), changed,
+                charge: charge.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.charge).map_or(0., |(_, last)| last), now)), changed,
                 ready: (ready_in.is_finite() && ready_in > 0.).then(|| tick.saturating_add((ready_in * 60.).ceil() as u32)),
                 clip: (!unlimited && !weapon.bottomless && weapon.clip.is_finite()).then(|| {
                     // The gauge moves from the share it showed last for the same weapon.

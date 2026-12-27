@@ -236,6 +236,7 @@ impl MapNavigation {
             if active_arc_blocked || active_barrier_blocked {
                 *slot = None;
                 state.jump_pending[i] = false;
+                state.jump_direction[i] = None;
                 self.common.control_stop(i, None);
                 self.common.controls[i].request.valid = false;
                 self.common.controls[i].jet.pending = false;

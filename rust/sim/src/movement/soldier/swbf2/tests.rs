@@ -2295,3 +2295,83 @@ fn a_bot_turns_at_four_times_max_turn_speed_without_the_ground_row_and_with_the_
         near(m.aim_yaw, -m.max_turn * scale * 0.6 * DT);
     }
 }
+
+#[test]
+fn dead_thrown_soldier_plays_blown_away_phases_until_resting_on_ground() {
+    // Direct display_phase transitions for a dead tumbling soldier:
+    // Thrown (1) -> Tumble (2) -> Landed while moving/fresh (3) -> RestDead once settled (6).
+    let mut t = Tumble::enter(V3::new(0.0, 6.0, -10.0), 0.0, 42);
+    t.dead = true;
+    assert_eq!(t.display_phase(false, false, [0.0, 6.0, -10.0]), 1);
+    t.phase = TumblePhase::Tumble;
+    assert_eq!(t.display_phase(false, true, [0.0, 0.0, -5.0]), 2);
+    t.phase = TumblePhase::Landed;
+    t.elapsed = 0.1;
+    assert_eq!(t.display_phase(false, true, [0.0, 0.0, -2.0]), 3);
+    t.elapsed = 0.30;
+    assert_eq!(t.display_phase(false, true, [0.0, 0.0, -2.0]), 3, "still sliding too fast to rest");
+    assert_eq!(t.display_phase(false, false, [0.0, 0.0, 0.0]), 3, "must be grounded to rest");
+    assert_eq!(t.display_phase(false, true, [0.0, 0.0, 0.1]), 6, "grounded and stopped -> RestDead");
+    t.elapsed = LANDED_MAX_TIME + 0.01;
+    assert_eq!(t.display_phase(false, true, [0.0, 0.0, -5.0]), 6, "past max land time -> RestDead");
+    t.phase = TumblePhase::GetUp;
+    assert_eq!(t.display_phase(false, true, [0.0; 3]), 6, "dead GetUp collapses to RestDead");
+    t.phase = TumblePhase::Recover;
+    assert_eq!(t.display_phase(false, false, [0.0, 2.0, -4.0]), 1, "dead Recover returns to Thrown");
+
+    // Through the full movement kernel, a dead thrown soldier arcs through Thrown, hits the
+    // ground into Tumble/Landed, and eventually settles into RestDead (6) without standing up.
+    let mut rig = Rig::new(false);
+    rig.mover().grounded = false;
+    rig.mover().air = Air::Thrown;
+    rig.mover().position = V3::new(0.0, 1.0, 0.0);
+    rig.mover().settled = rig.mover().position;
+    rig.mover().velocity = V3::new(0.0, 5.0, -10.0);
+    let mut dead_tumble = Tumble::enter(rig.mover().velocity, 0.0, 7);
+    dead_tumble.dead = true;
+    rig.state.tumble = Some(dead_tumble);
+    let mut seen_thrown = false;
+    let mut seen_tumble_or_land = false;
+    let mut seen_rest = false;
+    for _ in 0..300 {
+        rig.tick(Input::default(), Actions::default());
+        let cur = rig.state.tumble.expect("dead tumble remains latched");
+        let v = rig.mover().velocity;
+        let phase = cur.display_phase(false, rig.mover().grounded, [v.x, v.y, v.z]);
+        if phase == 1 {
+            seen_thrown = true;
+        }
+        if matches!(phase, 2 | 3) {
+            seen_tumble_or_land = true;
+        }
+        if phase == 6 {
+            seen_rest = true;
+            break;
+        }
+        assert_ne!(cur.phase, TumblePhase::GetUp, "dead soldier must never stand back up");
+    }
+    assert!(seen_thrown && seen_tumble_or_land && seen_rest);
+
+    // Dying mid-GetUp settles immediately; dying mid-Recover returns to Thrown.
+    let mut getup = Rig::new(false);
+    let mut tg = Tumble::enter_ground(V3::ZERO, 0.0);
+    tg.phase = TumblePhase::GetUp;
+    tg.dead = true;
+    getup.state.tumble = Some(tg);
+    getup.tick(Input::default(), Actions::default());
+    let tg_after = getup.state.tumble.unwrap();
+    assert_eq!(tg_after.display_phase(false, true, [0.0; 3]), 6);
+
+    let mut rec = Rig::new(false);
+    rec.mover().grounded = false;
+    rec.mover().air = Air::Fall;
+    rec.mover().position.y = 10.0;
+    rec.mover().settled = rec.mover().position;
+    let mut tr = Tumble::enter(V3::new(0.0, 2.0, -6.0), 0.0, 3);
+    tr.phase = TumblePhase::Recover;
+    tr.dead = true;
+    rec.state.tumble = Some(tr);
+    rec.tick(Input::default(), Actions::default());
+    assert_eq!(rec.state.tumble.unwrap().phase, TumblePhase::Thrown);
+    assert_eq!(rec.mover().air, Air::Thrown);
+}

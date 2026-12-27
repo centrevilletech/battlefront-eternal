@@ -1516,7 +1516,12 @@ impl Hud {
                 reload_left: weapon.reload_left,
                 reload_time: def.row[W::RELOAD_TIME],
                 charging: weapon.charging,
-                charge: weapon.charge,
+                charge: bfe_sim::units::infantry::screen::charge_fraction(
+                    weapon.charging,
+                    weapon.held,
+                    weapon.limit,
+                    def.row[W::MAX_PRESSED],
+                ).map_or(weapon.charge, f64::from),
             });
         }
     }
@@ -1560,6 +1565,10 @@ impl Hud {
     pub(crate) fn weapon_loadout(&self, definition: u32) -> Option<(super::mission::Loadout, usize)> {
         let at = (definition as usize).checked_sub(1)?;
         Some((*self.loadouts.get(at)?, self.weapons.get(at)?.channel))
+    }
+    pub(crate) fn weapon_channel(&self, definition: u32) -> Option<usize> {
+        let at = (definition as usize).checked_sub(1)?;
+        Some(self.weapons.get(at)?.channel)
     }
     /// The radar texture and scale admitted with this class.
     pub(crate) fn map_icon(&self, class: usize) -> (&str, f32) {
@@ -1668,6 +1677,9 @@ impl Hud {
     }
     pub(super) fn damage_relation(&self, attacker: i32, target: i32) -> f64 {
         self.radar.relation(attacker as u8, target as usize)
+    }
+    pub(crate) fn team_relation(&self, viewer: u8, team: usize) -> f64 {
+        self.radar.relation(viewer, team)
     }
     pub fn team_look(&self, viewer: u8, team: usize) -> usize {
         self.radar.color_relation(viewer, team) as usize
@@ -2081,7 +2093,7 @@ impl Hud {
         // Relation and map metadata are prerequisites, not already drawn icons.
         // HudModel decides visibility, scanning, blink clocks and final quads;
         // no DOM or native overlay independently draws a second battle HUD.
-        let mut units=0;for(slot,row)in receiver.active_slots(){if units==hud_model::MAX_UNITS{break;}let Some(def)=self.unit_defs.get(row[r::CLASS_ID]as usize)else{continue;};if row[r::KIND]!=k::SOLDIER as f64&&row[r::KIND]!=k::DROIDEKA as f64&&row[r::KIND]!=k::VEHICLE as f64{continue;}let at=hud_model::UNITS+units*U::WORDS;let input=&mut x[at..at+U::WORDS];input.copy_from_slice(def);input[U::ID]=(slot+1)as f64;input[U::GENERATION]=row[r::GENERATION];input[U::X..U::X+3].copy_from_slice(&row[r::POSITION..r::POSITION+3]);input[U::VISUAL_X]=row[r::POSITION];input[U::VISUAL_Z]=row[r::POSITION+2];input[U::YAW]=row[r::YAW];input[U::TEAM]=row[r::TEAM];input[U::ALIVE]=(row[r::DEAD]==0.&&row[r::HEALTH]>0.)as u8 as f64;input[U::DEAD]=row[r::DEAD];input[U::HAS_POSITION]=1.;input[U::SEATED]=row[r::SEAT_PRESENT];units+=1;}x[H::UNITS]=units as f64;
+        let mut units=0;for(slot,row)in receiver.active_slots(){if units==hud_model::MAX_UNITS{break;}let Some(def)=self.unit_defs.get(row[r::CLASS_ID]as usize)else{continue;};if row[r::KIND]!=k::SOLDIER as f64&&row[r::KIND]!=k::DROIDEKA as f64&&row[r::KIND]!=k::VEHICLE as f64{continue;}let at=hud_model::UNITS+units*U::WORDS;let input=&mut x[at..at+U::WORDS];input.copy_from_slice(def);input[U::ID]=(slot+1)as f64;input[U::GENERATION]=row[r::GENERATION];input[U::X..U::X+3].copy_from_slice(&row[r::POSITION..r::POSITION+3]);input[U::VISUAL_X]=row[r::POSITION];input[U::VISUAL_Z]=row[r::POSITION+2];input[U::YAW]=row[r::YAW];input[U::TEAM]=row[r::TEAM];input[U::ALIVE]=(row[r::DEAD]==0.&&row[r::HEALTH]>0.)as u8 as f64;input[U::DEAD]=row[r::DEAD];input[U::HAS_POSITION]=1.;input[U::SEATED]=row[r::SEAT_PRESENT];if row[r::KIND]==k::SOLDIER as f64&&self.radar.relation(receiver.own.team,row[r::TEAM]as usize)<0.&&receiver.swbf2_stealthed((row[r::ID]as u32,row[r::GENERATION]as u32)){input[U::REMOVED]=1.;}units+=1;}x[H::UNITS]=units as f64;
         let team = receiver.own.team as usize;
         let own = self.teams.get(team).copied().unwrap_or_default();
         let foe = self
@@ -2172,7 +2184,14 @@ impl Hud {
                         reload_left: row[W::RELOAD_LEFT],
                         reload_time: row[W::RELOAD_TIME],
                         charging: row[W::CHARGING] != 0.,
-                        charge: state.map_or(0., |n| n[12]),
+                        charge: state.map_or(0., |n| {
+                            bfe_sim::units::infantry::screen::charge_fraction(
+                                row[W::CHARGING] != 0.,
+                                row[W::HELD],
+                                n[19],
+                                row[W::MAX_PRESSED],
+                            ).map_or(n[12], f64::from)
+                        }),
                     });
                 }
                 for panel in [slot, slot + 2] {

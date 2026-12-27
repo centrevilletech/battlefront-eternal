@@ -742,6 +742,34 @@ fn weapon_action(c: &Combat, defs: &CombatDefs, action: &str, definition: DefId,
     world.presentation(&Presentation::WeaponAction { definition, action, bank: bank_name, posture, prepare });
 }
 
+/// Wire action name for a thrown weapon entering fire.
+/// In 2005, grenades use the overhand slot above the 0.4 charge threshold (and
+/// always when uncharged, where charge is 1.0), while dispensers, detonators
+/// and remotes follow authored FireAnim (0 = low underhand "shoot", nonzero =
+/// high overhand "shoot2"). 2004 parity preserves its existing selection.
+fn throw_action(family: bfe_family::GameFamily, level: &super::defs::Level, charge: f64) -> &'static str {
+    let grenade_action = |c: f64| {
+        if c > 0.7 {
+            "shoot3"
+        } else if c > 0.4 {
+            "shoot2"
+        } else {
+            "shoot"
+        }
+    };
+    if family == bfe_family::GameFamily::Swbf2 {
+        match level.kind {
+            WeaponBase::Grenade => grenade_action(charge),
+            WeaponBase::Dispenser | WeaponBase::Detonator | WeaponBase::Remote if level.fire_anim != 0 => "shoot2",
+            _ => "shoot",
+        }
+    } else if level.kind == WeaponBase::Dispenser {
+        "shoot"
+    } else {
+        grenade_action(charge)
+    }
+}
+
 /// PlayerCombat.update with the phase's retained shot buffer.
 #[allow(clippy::too_many_arguments)]
 // PlayerCombat.update runs after movement and the foreign bot aimer.
@@ -938,16 +966,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         let w = &c.weapons[i];
         if w.thrown(&defs.weapons) && w.busy() && !was.throwing {
             world.throw_started(u);
-            let mut action = if w.charge > 0.7 {
-                "shoot3"
-            } else if w.charge > 0.4 {
-                "shoot2"
-            } else {
-                "shoot"
-            };
-            if w.level(class).kind==WeaponBase::Dispenser {
-                action = "shoot";
-            }
+            let action = throw_action(family, w.level(class), w.charge);
             weapon_action(c, defs, action, c.weapons[i].def, posture, world);
         }
         c.seen[i].reloading = c.weapons[i].reloading();
@@ -1438,13 +1457,36 @@ fn released_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, de
     }
 }
 
+/// Use the height the stream crosses on the victim's body. A level shot
+/// at chest height can pass well above a nearby soldier's feet. Mines and
+/// recon droids supply their own point and have no upright body.
+fn stream_target(target: &ArcTarget, muzzle: &Vector3, direction: &Vector3) -> Vector3 {
+    let Some(mut point) = target.center else { return target.origin };
+    let horizontal = direction.x * direction.x + direction.z * direction.z;
+    if horizontal > 1e-6 {
+        let along = ((point.x - muzzle.x) * direction.x + (point.z - muzzle.z) * direction.z) / horizontal;
+        let half = js_min(js_max(0., target.radius.unwrap_or(0.0)), (point.y - target.origin.y).abs());
+        point.y = three::clamp(muzzle.y + along * direction.y, point.y - half, point.y + half);
+    }
+    point
+}
+
 fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: &super::defs::ArcDef, edges: &Edges, world: &mut dyn CombatWorld, scratch: &mut ArcScratch) {
     let ShotKind::Round { charge, .. } = shot.kind else { return };
     let i = shot.weapon as usize;
     let channel = c.weapons[i].channel(&defs.weapons);
     let p = v(c.origin);
     let mut d = v(c.shot_dir);
-    network_shot_direction(u, edges, &mut d, channel);
+    if def.no_chaining && edge_aim(u, edges, channel).is_none() {
+        // Each pulse of a burst follows the current crosshair, just as a
+        // held rifle does. A network press already carries its own aim.
+        let primary = current(c, defs, 0);
+        if let Some(converged) = crosshair_aim(c, u, defs, primary, channel, world) {
+            d = converged;
+        }
+    } else {
+        network_shot_direction(u, edges, &mut d, channel);
+    }
     d.normalize();
     let l = def.length;
     let sine = def.sine;
@@ -1467,7 +1509,8 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
         if (cc.x - center.x).abs() > r || (cc.y - center.y).abs() > r || (cc.z - center.z).abs() > r {
             continue;
         }
-        toward.sub_vectors(&target.origin, &p);
+        let point = if def.no_chaining { stream_target(target, &p, &d) } else { target.origin };
+        toward.sub_vectors(&point, &p);
         let along = toward.dot(&d);
         if def.no_chaining && !(along > 0.0) {
             continue;
@@ -1475,11 +1518,14 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
         if !(along < l) {
             continue;
         }
+        // The sine of the half angle measures the perpendicular distance
+        // over the full distance to the target. Keep the link test for bolts.
+        let width_sq = if def.no_chaining { sine * sine * toward.length_sq() } else { v8math::pow(sine * along, 2.0) };
         toward.add_scaled_vector(&d, -along);
-        if !(toward.length_sq() < v8math::pow(sine * along, 2.0)) {
+        if !(toward.length_sq() < width_sq) {
             continue;
         }
-        candidates.push(ArcCandidate { index, origin: target.origin, a: along });
+        candidates.push(ArcCandidate { index, origin: point, a: along });
     }
     jsrt::sort::js_sort_buffered(candidates, &mut |x: &ArcCandidate, y: &ArcCandidate| x.a - y.a, &mut scratch.sort);
     let weapon_def = c.weapons[i].def;
@@ -1508,7 +1554,9 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
             }
         }
         let mut t = cand.origin;
-        t.y += 1.0;
+        if !def.no_chaining {
+            t.y += 1.0;
+        }
         let ray_from = if def.no_chaining { p } else { from };
         let span = dir.sub_vectors(&t, &ray_from).length();
         if span > 1e-3 {
@@ -1529,7 +1577,7 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
         if damage > 0.0 {
             world.hurt_arc_target(cand.index, damage, &ray_from, u, c);
         }
-        if def.smolder_damage_rate > 0.0 && def.smolder_timer > 0.0 {
+        if def.smolder_timer > 0.0 && (def.smolder_damage_rate > 0.0 || def.smolder_effect.is_some()) {
             world.apply_burn_arc_target(cand.index, def.smolder_damage_rate, def.smolder_timer, def.smolder_effect.as_deref());
         }
         if let Some(name) = lightning {
@@ -2183,6 +2231,33 @@ mod tests {
         world.bolts.clear();
         arc(&mut combat, &mut unit, &defs, &shot, &caster, &Edges::default(), &mut world, &mut scratch);
         assert_eq!(world.bolts, vec![(Vector3::new(0., 1., 0.), Vector3::new(0., 1., 14.), Some(0.))]);
+
+        // A level, close-range burst intersects the upper body, even when
+        // the feet are outside the cone. Keep the same point for sight.
+        let stream = ArcDef { smolder_damage_rate: 0.0, ..arc_def.clone() };
+        let soldier = |x, y, z| ArcTarget {
+            origin: Vector3::new(x, y, z),
+            center: Some(Vector3::new(x, y + 0.9, z)),
+            radius: Some(1.0),
+            relation: -1.0,
+        };
+        combat.origin[1] = 1.6;
+        world.targets = vec![
+            soldier(0., 0., 0.6),
+            soldier(0., 2.5, 0.6),
+            soldier(0., 0., -0.4),
+            soldier(0., 0., 14.1),
+            soldier(0.57, 0., 2.),  // Just inside the 16 degree half angle.
+            soldier(0.58, 0., 2.),  // Just outside.
+        ];
+        world.hurts.clear();
+        world.burns.clear();
+        arc(&mut combat, &mut unit, &defs, &shot, &stream, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.hurts, vec![(0, 11.), (4, 11.)]);
+        assert_eq!(world.burns.len(), 2);
+        assert!(world.burns.iter().all(|b| b.1 == 0. && b.3.as_deref() == Some("inv_burn_fx")));
+        assert_eq!(scratch.candidates[0].origin, Vector3::new(0., 1.6, 0.6));
+        combat.origin[1] = 1.0;
 
         // AffectFriends = false skips friendly targets; AffectEnemies = false skips enemy targets.
         let mut friend_only = arc_def.clone();
@@ -2982,11 +3057,12 @@ mod rearm_tests {
         /// The weapon whose droid is out, and how often a press flew it.
         droid: Option<u32>,
         entered: u32,
+        actions: Vec<(String, bool)>,
     }
 
     impl ZoomTestWorld {
         fn new(family: bfe_family::GameFamily) -> Self {
-            Self { permitted: true, family, droid: None, entered: 0 }
+            Self { permitted: true, family, droid: None, entered: 0, actions: Vec::new() }
         }
     }
 
@@ -3020,7 +3096,11 @@ mod rearm_tests {
         fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
         fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
         fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
-        fn presentation(&mut self, _: &Presentation) {}
+        fn presentation(&mut self, p: &Presentation) {
+            if let Presentation::WeaponAction { action, prepare, .. } = p {
+                self.actions.push(((*action).to_owned(), *prepare));
+            }
+        }
         fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
         fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
         fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
@@ -3229,5 +3309,75 @@ mod rearm_tests {
         // Replacing the active primary (award weapon swap) clears zoom.
         assert!(rearm(&mut combat, &[DefId(1), DefId(3)], &defs.weapons));
         assert_eq!(combat.zoom_step, 0.0, "primary weapon rearm must clear zoom");
+    }
+
+    #[test]
+    fn swbf2_throw_action_uses_underhand_for_mines_detpacks_supplies_and_remotes_and_overhand_for_grenades() {
+        let level_for = |family, fields: Vec<(&str, Js)>| -> super::super::defs::Level {
+            let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+            super::super::defs::Level::new_for_family(family, Rc::new(JsObj { fields, def: None }))
+        };
+
+        // Direct rule checks across 2005 thrown equipment and 2004 parity.
+        let grenade_2005 = level_for(bfe_family::GameFamily::Swbf2, vec![("base", Js::Str("grenade".into()))]);
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 1.0), "shoot3");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 0.71), "shoot3");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 0.7), "shoot2");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 0.41), "shoot2");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 0.4), "shoot");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &grenade_2005, 0.0), "shoot");
+
+        for base in ["dispenser", "detonator", "remote"] {
+            let low = level_for(bfe_family::GameFamily::Swbf2, vec![("base", Js::Str(base.into()))]);
+            assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &low, 1.0), "shoot", "2005 {base} default FireAnim");
+            let high = level_for(
+                bfe_family::GameFamily::Swbf2,
+                vec![("base", Js::Str(base.into())), ("FireAnim", Js::Num(1.0))],
+            );
+            assert_eq!(throw_action(bfe_family::GameFamily::Swbf2, &high, 1.0), "shoot2", "2005 {base} FireAnim=1");
+        }
+
+        // 2004 parity: dispenser stays "shoot", remote keeps existing charge mapping.
+        let disp_2004 = level_for(bfe_family::GameFamily::Swbf1, vec![("base", Js::Str("dispenser".into()))]);
+        let rem_2004 = level_for(bfe_family::GameFamily::Swbf1, vec![("base", Js::Str("remote".into()))]);
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf1, &disp_2004, 1.0), "shoot");
+        assert_eq!(throw_action(bfe_family::GameFamily::Swbf1, &rem_2004, 1.0), "shoot3");
+
+        // End-to-end update_buffered emission for 2005 standard grenade, heavy mine,
+        // engineer detpack, engineer supplies, recon droid, and FireAnim=1 dispenser.
+        let swbf2 = |fields: Vec<(&str, Js)>| {
+            WeaponClass::new_for_family(
+                bfe_family::GameFamily::Swbf2,
+                Rc::new(JsObj {
+                    fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(),
+                    def: None,
+                }),
+            )
+        };
+        let cases = [
+            ("grenade", vec![("base", Js::Str("grenade".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot3"),
+            ("heavy_mine", vec![("base", Js::Str("dispenser".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot"),
+            ("detpack", vec![("base", Js::Str("detonator".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot"),
+            ("supplies", vec![("base", Js::Str("dispenser".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot"),
+            ("recon_droid", vec![("base", Js::Str("remote".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(1.0)), ("ammo", Js::Num(1.0)),
+                ("ordnance", Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("droid".into()))], def: None })))], "shoot"),
+            ("high_dispenser", vec![("base", Js::Str("dispenser".into())), ("FireAnim", Js::Num(1.0)), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))], "shoot2"),
+        ];
+        for (label, fields, expected_action) in cases {
+            let (mut defs, mut combat, mut unit) = zoom_rifle_setup();
+            defs.weapons.set(DefId(1), swbf2(fields));
+            combat.weapons.push(crate::gen::Weapon::create(DefId(1), &defs.weapons, true));
+            combat.seen.push(Seen::default());
+            let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
+            let mut scratch = Scratch::default();
+            unit.controls.pressed = vec![false, true];
+            unit.intent.buttons = [0.0, 1.0];
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+            assert_eq!(
+                world.actions,
+                vec![(expected_action.to_owned(), true)],
+                "unexpected 2005 throw weaponAction for {label}"
+            );
+        }
     }
 }

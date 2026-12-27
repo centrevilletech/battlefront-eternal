@@ -489,6 +489,29 @@ mod thrown {
         }
     }
 
+    #[test]
+    fn an_active_cloak_drains_energy_between_corrections_instead_of_recovering() {
+        let tuning = tuning();
+        let mut history = authority(&tuning, None, idle);
+        for (tick, base) in history.iter_mut().take(13).enumerate() {
+            base.state.energy = 30. - 18. * DT * tick as f64;
+            base.bytes = own_bytes(&base.soldier, &base.state);
+        }
+        let (world, mut collision) = floor();
+        let mut prediction = ClientPrediction::default();
+        prediction.configure_actor_for_family(&[0.], GameFamily::Swbf2).unwrap();
+        prediction.configure_swbf2(tuning).unwrap();
+        prediction.set_swbf2_cloak_drain(Some(18.));
+        for (from, to) in [(0, 6), (0, 9), (3, 12), (6, 18)] {
+            replay(&mut prediction, &mut collision, world, &history, from, to, idle);
+            let expected = 30. - 18. * DT * to as f64;
+            assert!((prediction.swbf2_state().unwrap().energy - expected).abs() < 1e-9);
+        }
+        prediction.set_swbf2_cloak_drain(None);
+        replay(&mut prediction, &mut collision, world, &history, 12, 21, idle);
+        assert!(prediction.swbf2_state().unwrap().energy > history[12].state.energy);
+    }
+
     // A soldier who walks, sprints, rolls, jumps and strafes turns by his class's row for each of those,
     // and the replay from a correction of any age reaches the authority's bits through all of them.
     #[test]

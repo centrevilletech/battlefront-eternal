@@ -640,6 +640,22 @@ impl World {
     }
 }
 
+/// The character currently holding `team`'s hero award before taking the field
+/// as the hero (having accepted an offer or been assigned the hero as a bot,
+/// leaving its previous body quietly without spending a reinforcement).
+pub(crate) fn pending_hero_holder(
+    battle: &super::super::owner::BattleOwner,
+    team: usize,
+) -> Option<Ref<Character>> {
+    battle
+        .hero_award
+        .as_ref()?
+        .teams
+        .get(team)
+        .filter(|t| !t.fielded)
+        .and_then(|t| t.holder)
+}
+
 /// The class a character may take besides their team's roster: the team's hero while the award offers it to
 /// them (the game lists it last on their deployment screen, and spawning as it takes the offer), and once
 /// they have taken it until they come back.
@@ -953,5 +969,21 @@ mod tests {
         assert_eq!(award.teams[1].offer, Some((c1, 5, Some(old_unit))), "unrelated character leaves offer intact");
         award.soldier_replaced(c1, new_unit);
         assert_eq!(award.teams[1].offer, Some((c1, 5, Some(new_unit))), "replaced soldier keeps offer open on new body");
+    }
+
+    #[test]
+    fn pending_hero_holder_reports_unfielded_holder_only() {
+        let mut battle = crate::battle::owner::BattleOwner::new();
+        assert_eq!(pending_hero_holder(&battle, 1), None);
+        let holder = Ref::new(3, 1);
+        let mut award = HeroAward::new(HeroSettings::default(), 1);
+        award.teams[1].holder = Some(holder);
+        award.teams[1].fielded = false;
+        battle.hero_award = Some(award);
+        assert_eq!(pending_hero_holder(&battle, 1), Some(holder));
+        assert_eq!(pending_hero_holder(&battle, 2), None);
+        assert_eq!(pending_hero_holder(&battle, TEAM_COUNT), None);
+        battle.hero_award.as_mut().unwrap().teams[1].fielded = true;
+        assert_eq!(pending_hero_holder(&battle, 1), None);
     }
 }

@@ -1,10 +1,13 @@
 //! Cold class profiles and fixed-tick local infantry state.
 mod blade;
 pub mod bot_input;
+pub(crate) mod cloak;
 pub mod screen;
 mod solid;
 mod throw;
 mod weapon_input;
+pub use cloak::cloak_drain;
+pub(super) use cloak::pass as cloak_pass;
 pub(super) use weapon_input::{mask_special_actions, offhand_power};
 pub(super) use hero_powers::{input as power_input, kit_slots, pass as powers_pass};
 pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, takes_press, PressTaker};
@@ -234,6 +237,8 @@ struct Class {
     /// Channel-1 non-power offhand weapons with `InstantPlayFireAnim`:
     /// `(arsenal_index, weapon_hash, fire_anim)`.
     offhand_guns: Vec<(usize, u32, u8)>,
+    /// Stealth field (`base = "invisibility"`) definition, if carried by this class.
+    cloak: Option<cloak::CloakDef>,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +265,8 @@ struct Life {
     /// A player's press of each trigger that nothing has spent yet, his
     /// button still down (`Units::combat_update`).
     pending_fire: [bool; 2],
+    /// Stealth field runtime state for this life.
+    cloak: cloak::CloakState,
 }
 
 pub(crate) struct Infantry {
@@ -714,7 +721,7 @@ impl TurnPredictor {
             TumblePhase::GetUp => {
                 if t.dead {
                     t.phase = TumblePhase::Landed;
-                    t.elapsed = 0.0;
+                    t.elapsed = swbf2::LANDED_MAX_TIME + 0.01;
                     self.lock = 0.0;
                     self.posture = GenPosture::Crouch;
                     return Some(t);
@@ -1034,7 +1041,7 @@ fn contact_effects(record: &Value, strings: &mut crate::store::Strings) -> conta
             .map(|n| strings.intern_str(n))
     };
     contact::ContactEffects {
-        hit: name(melee, "HitEffect"),
+        hit: name(melee, "HitEffect").or_else(|| name(melee, "AddHitEffect")),
         deflect: name(melee, "DeflectEffect"),
         thrown_hit: name(thrown, "ImpactEffect"),
     }
@@ -1174,6 +1181,7 @@ pub(crate) fn admit(
             tuning,
             acceleration,
             offhand_guns,
+            cloak: cloak::CloakDef::from_class(&class.record),
         });
     }
     // A body made later, for a player who joins, has its rows too: as many as
@@ -1348,11 +1356,11 @@ impl World {
                 }
             }
             if let Some(tumble) = life.movement.tumble {
-                let phase = if alive_unit {
-                    tumble.phase as u8
-                } else {
-                    6
+                let (grounded, velocity) = match &u.soldier {
+                    crate::gen::UnitBody::Soldier(s) => (s.grounded, s.velocity),
+                    crate::gen::UnitBody::Droideka(_) => (false, [0.; 3]),
                 };
+                let phase = tumble.display_phase(alive_unit, grounded, velocity);
                 let flags = u8::from(tumble.front)
                     | (u8::from(tumble.bounce) << 1)
                     | ((tumble.fly_dir & 3) << 2);
@@ -1548,13 +1556,18 @@ impl Infantry {
                 continue;
             }
             let alive_unit = u.alive && !u.dead;
+            let (grounded, velocity) = match &u.soldier {
+                crate::gen::UnitBody::Soldier(s) => (s.grounded, s.velocity),
+                crate::gen::UnitBody::Droideka(_) => (false, [0.; 3]),
+            };
             if !alive_unit {
                 if let Some(tumble) = life.movement.tumble {
+                    let phase = tumble.display_phase(false, grounded, velocity);
                     visit(
                         slot as u32,
                         life.generation,
                         Display {
-                            tumble: Some(encode_tumble(tumble, 6)),
+                            tumble: Some(encode_tumble(tumble, phase)),
                             ..Display::default()
                         },
                     );
@@ -1577,7 +1590,7 @@ impl Infantry {
             let tumble = life
                 .movement
                 .tumble
-                .map(|t| encode_tumble(t, t.phase as u8));
+                .map(|t| encode_tumble(t, t.display_phase(true, grounded, velocity)));
             visit(
                 slot as u32,
                 life.generation,
@@ -1645,6 +1658,28 @@ impl Infantry {
     pub(super) fn request_throw(&mut self, slot: u32) {
         if let Some(Some(hero)) = self.heroes.get_mut(slot as usize) {
             hero.throw_pressed = true;
+        }
+    }
+
+    pub(super) fn request_cloak_toggle(&mut self, slot: u32, generation: f64) {
+        if let Some(life) = self
+            .lives
+            .get_mut(slot as usize)
+            .and_then(Option::as_mut)
+            .filter(|l| l.generation == generation)
+        {
+            life.cloak.toggle_requested = true;
+        }
+    }
+
+    pub(super) fn request_cloak_break(&mut self, slot: u32, generation: f64) {
+        if let Some(life) = self
+            .lives
+            .get_mut(slot as usize)
+            .and_then(Option::as_mut)
+            .filter(|l| l.generation == generation)
+        {
+            life.cloak.break_requested = true;
         }
     }
 
@@ -1784,6 +1819,7 @@ impl Infantry {
                 offhand_gun_anim: None,
                 endurance: false,
                 pending_fire: [false; 2],
+                cloak: cloak::CloakState::new(),
             });
             let _ = class;
         } else if let Some(life) = slot.as_mut() {
@@ -1844,6 +1880,7 @@ impl Infantry {
             offhand_gun_anim: None,
             endurance: false,
             pending_fire: [false; 2],
+            cloak: cloak::CloakState::new(),
         });
         if let Some(acceleration) = class.acceleration {
             body.accel = acceleration;
@@ -1990,6 +2027,7 @@ impl Infantry {
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
                 pending_fire: [false; 2],
+                cloak: cloak::CloakState::new(),
             });
             if let Some(acceleration) = class.acceleration {
                 body.accel = acceleration;
@@ -2113,8 +2151,12 @@ impl Infantry {
                     t.dead = true;
                     if t.phase == TumblePhase::GetUp {
                         t.phase = TumblePhase::Landed;
+                        t.elapsed = crate::movement::soldier::swbf2::LANDED_MAX_TIME + 0.01;
                         body.posture = crate::gen::Posture::Crouch;
                         body.lock = 0.0;
+                    } else if t.phase == TumblePhase::Recover {
+                        t.phase = TumblePhase::Thrown;
+                        body.air = Some(crate::gen::Air::Thrown);
                     }
                 }
             }
@@ -2389,6 +2431,7 @@ mod presentation_tests {
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
                 pending_fire: [false; 2],
+                cloak: cloak::CloakState::new(),
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -2590,6 +2633,62 @@ mod presentation_tests {
         }
         (infantry.heroes[0], infantry.weapons[0]) = held;
     }
+
+    #[test]
+    fn dead_tumbling_soldier_publishes_airborne_and_ground_phases_until_rest_and_hit_effect_falls_back() {
+        let (mut store, mut strings, mut infantry, _) = hero_world();
+        // contact_effects falls back to AddHitEffect when HitEffect is absent.
+        let rec = bfe_content::json::parse(
+            r#"{"weapons":[{"AddHitEffect":"saber_spark_fallback","comboBindings":[{"mode":"melee"}]}]}"#,
+        )
+        .unwrap();
+        let fx = contact_effects(&rec, &mut strings);
+        assert_eq!(
+            fx.hit.map(|s| String::from_utf16_lossy(strings.units(s))),
+            Some("saber_spark_fallback".into())
+        );
+
+        // Dead soldier in Thrown -> Tumble -> Landed -> RestDead publishes 1 -> 2 -> 3 -> 6.
+        let effects = crate::combat::powers::EffectTable::with_slots(4);
+        let unit_ref = store.unit.at(0).unwrap().0;
+        {
+            let u = store.unit.get_mut(unit_ref).unwrap();
+            u.alive = false;
+            u.dead = true;
+        }
+        let sample_phase = |infantry: &Infantry, store: &crate::gen::Store| -> u8 {
+            let mut got = None;
+            infantry.hero_displays(store, 100., None, &effects, |_, _, d| {
+                got = d.tumble.map(|t| t.phase);
+            });
+            got.expect("dead tumbling unit publishes tumble display")
+        };
+        let mut tumble = crate::movement::soldier::swbf2::Tumble::enter(
+            crate::movement::soldier::V3::new(0.0, 5.0, -9.0),
+            0.0,
+            5,
+        );
+        tumble.dead = true;
+        infantry.lives[0].as_mut().unwrap().movement.tumble = Some(tumble);
+        assert_eq!(sample_phase(&infantry, &store), 1);
+
+        tumble.phase = crate::movement::soldier::swbf2::TumblePhase::Tumble;
+        infantry.lives[0].as_mut().unwrap().movement.tumble = Some(tumble);
+        assert_eq!(sample_phase(&infantry, &store), 2);
+
+        tumble.phase = crate::movement::soldier::swbf2::TumblePhase::Landed;
+        tumble.elapsed = 0.1;
+        infantry.lives[0].as_mut().unwrap().movement.tumble = Some(tumble);
+        assert_eq!(sample_phase(&infantry, &store), 3);
+
+        tumble.elapsed = 0.4;
+        infantry.lives[0].as_mut().unwrap().movement.tumble = Some(tumble);
+        if let crate::gen::UnitBody::Soldier(b) = &mut store.unit.get_mut(unit_ref).unwrap().soldier {
+            b.grounded = true;
+            b.velocity = [0.0; 3];
+        }
+        assert_eq!(sample_phase(&infantry, &store), 6);
+    }
 }
 
 #[cfg(test)]
@@ -2705,7 +2804,7 @@ mod input_tests {
         let class_name = StrId(1);
         let infantry = Infantry {
             power_kits: vec![None],
-            classes: vec![Class { name: class_name, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new() }],
+            classes: vec![Class { name: class_name, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new(), cloak: None }],
             lives: vec![None; 2],
             bot_inputs: bot_input::BotInputs::new(2),
             mailbox: 0,
@@ -2963,6 +3062,7 @@ mod input_tests {
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
                 pending_fire: [false; 2],
+                cloak: cloak::CloakState::new(),
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -3023,6 +3123,7 @@ mod input_tests {
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
                 pending_fire: [false; 2],
+                cloak: cloak::CloakState::new(),
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -3137,6 +3238,7 @@ mod input_tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: cloak::CloakState::new(),
         });
         world.units.infantry = Some(Box::new(Infantry {
             power_kits: vec![None],
@@ -3146,6 +3248,7 @@ mod input_tests {
                 tuning,
                 acceleration: None,
                 offhand_guns: Vec::new(),
+                cloak: None,
             }],
             lives,
             bot_inputs: bot_input::BotInputs::new(slot + 1),
@@ -3323,6 +3426,7 @@ mod input_tests {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             pending_fire: [false; 2],
+            cloak: cloak::CloakState::new(),
         });
         let mut heroes: Vec<Option<Hero>> = (0..=slot).map(|_| None).collect();
         heroes[slot] = Some(Hero::new(0, &machine, 1));
@@ -3335,6 +3439,7 @@ mod input_tests {
                 tuning,
                 acceleration: None,
                 offhand_guns: Vec::new(),
+                cloak: None,
             }],
             lives,
             bot_inputs: bot_input::BotInputs::new(slot + 1),
@@ -3519,6 +3624,7 @@ mod input_tests {
                 tuning,
                 acceleration: Some(40.0),
                 offhand_guns: vec![],
+                cloak: None,
             }],
             lives: vec![None; 2],
             bot_inputs: bot_input::BotInputs::new(2),

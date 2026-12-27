@@ -117,6 +117,11 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
         }
     }
     fn uses_swbf2(&self) -> bool { self.rows.state.navigation.nav.swbf2.is_some() }
+    fn cloaked(&self, unit: Obj) -> bool {
+        let Some(super::entities::Entity::Unit(body)) = self.rows.state.entities.get(unit) else { return false };
+        let Some(soldier) = self.rows.w.sim.store.unit.get(body) else { return false };
+        soldier.seat.is_none() && crate::units::infantry::cloak::is_stealthed_in(self.rows.w, body.slot, soldier.generation)
+    }
     fn team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().skill(team) }
     fn opposing_team_skill(&self, team: f64) -> f64 { self.settings.difficulty.borrow().opposing_skill(team) }
     fn melee_throw_reloading(&self, unit: Obj) -> bool {
@@ -179,12 +184,31 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
                 _ => None,
             })
             .unwrap_or(0.5);
-        self.rows.state.navigation.nav.barriers.leap_clear(
-            Vec3::new(from.x, from.y, from.z),
-            Vec3::new(to.x, to.y, to.z),
+        let start = Vec3::new(from.x, from.y, from.z);
+        let end = Vec3::new(to.x, to.y, to.z);
+        if !self.rows.state.navigation.nav.barriers.leap_clear(
+            start,
+            end,
             radius,
             crate::ai::goals::reach::SOLDIER_MASK,
-        )
+        ) {
+            return false;
+        }
+        if self.rows.w.ai.ground_probe.is_some() {
+            let (dx, dz) = (end.x - start.x, end.z - start.z);
+            let len = v8math::hypot(dx, dz);
+            if len > 0.5 {
+                let (ux, uz) = (dx / len, dz / len);
+                let landed = [3.5, 5.5, 7.5].into_iter().any(|d| {
+                    let probe = Vec3::new(start.x + ux * d, start.y, start.z + uz * d);
+                    super::walk::landing_floor(self.rows.w, probe).is_some()
+                });
+                if !landed {
+                    return false;
+                }
+            }
+        }
+        true
     }
     fn time(&self)-> f64 { self.time }
     fn difficulty(&self)-> DifficultyView { {let d=self.settings.difficulty.borrow();let row=d.danger_row();DifficultyView {present:true,enemy_skill:Some(d.effective().1),hard:Some(d.hard()),tier:Some(d.tier),danger_row:Some((row[0],row[1]))}} }

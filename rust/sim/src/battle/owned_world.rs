@@ -45,6 +45,8 @@ pub trait Services: Mounts + Targets {
     fn ship_duties(&mut self) -> bool { false }
     /// Whether a class flies the Space battlefield's craft.
     fn pilot_class(&mut self, _class: Option<StrId>) -> bool { false }
+    /// See [`SpawningWorld::pending_hero_holder`].
+    fn pending_hero_holder(&mut self, _team: usize) -> Option<Ref<Character>> { None }
     fn effect(&mut self, s: &mut Store, name: &str, at: [f64;3]);
     fn post_event(&mut self, s: &mut Store, event: &PostEvent);
     fn mobile_event(&mut self, s: &mut Store, event: &MobileEvent);
@@ -130,6 +132,10 @@ fn records_time(s: &Store, c: &Character, mission_waves: impl FnOnce() -> bool) 
 }
 
 impl<S: Services> RulesWorld for World<'_, S> {
+    fn hero_claim(&mut self, team: usize) -> Option<Ref<Character>> {
+        self.services.pending_hero_holder(team)
+    }
+
     /// Whose end-of-match record tallies this tick: every bot, and a player
     /// from his spawn until his body is gone and his spawn screen opens. A
     /// player who joined like an online one (Instant Action's own player
@@ -177,6 +183,9 @@ impl<S: Services> RulesWorld for World<'_, S> {
 }
 impl<S: Services> SpawningWorld for World<'_, S> {
     fn unlimited_reinforcements(&mut self) -> bool { self.services.rule_events().is_some() }
+    fn pending_hero_holder(&mut self, team: usize) -> Option<Ref<Character>> {
+        self.services.pending_hero_holder(team)
+    }
     fn avoids_hulls(&mut self) -> bool { self.services.rule_events().is_some() }
     fn droideka_class(&mut self, class: Option<StrId>) -> bool { self.services.droideka_class(class) }
     fn ship_duty(&mut self, r: Ref<Character>) -> Option<crate::ai::goals::ShipDuty> {

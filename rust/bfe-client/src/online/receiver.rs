@@ -12,7 +12,7 @@ use bfe_sim::prediction::{
 };
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
-use bfe_sim::wire::{store_world::buffs, PositionBounds};
+use bfe_sim::wire::{store_world::{buffs, cloak}, PositionBounds};
 
 #[derive(Default, Clone, Copy)]
 pub struct Own {
@@ -346,6 +346,26 @@ fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(
     }
     Ok(())
 }
+fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8]) -> Result<(), &'static str> {
+    if id as usize >= cloak::PAGES {
+        return Err("invalid Battlefront II cloak page");
+    }
+    let start = id as usize * cloak::PAGE;
+    if payload.is_empty() {
+        if let Some(page) = rows.get_mut(start..start + cloak::PAGE) {
+            page.fill((0, 0, 0));
+        }
+        return Ok(());
+    }
+    let active = cloak::read(id, payload)?;
+    rows.resize(cloak::PAGES * cloak::PAGE, (0, 0, 0));
+    let page = &mut rows[start..start + cloak::PAGE];
+    page.fill((0, 0, 0));
+    for (slot, life, level, flags) in active {
+        page[slot] = (life, level, flags);
+    }
+    Ok(())
+}
 
 fn install_asteroids(current: &mut Option<bfe_sim::wire::world_anim::asteroids::Looks>, payload: &[u8])
     -> Result<(), &'static str>
@@ -431,6 +451,8 @@ pub struct Receiver {
     /// (Life, active modifiers) by unit slot, empty until the first buff
     /// field. Older hosts only send the one-shot power events.
     swbf2_buffs: Vec<(u32, u8)>,
+    /// (Life, quantized invisibility 0..=255, flags) by unit slot.
+    swbf2_cloak: Vec<(u32, u8, u8)>,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
     /// Latest `0x0206` thrown lightsaber state by unit slot.
@@ -578,6 +600,7 @@ impl Receiver {
             team_select: false,
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
+            swbf2_cloak: Vec::new(),
             swbf2_combat_displays: std::collections::HashMap::with_capacity(64),
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
@@ -1065,6 +1088,7 @@ impl Receiver {
         if owner.header[h::EPOCH_CHANGED] != 0. {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
+            self.swbf2_cloak.clear();
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
@@ -1132,6 +1156,12 @@ impl Receiver {
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(buffs::SCHEMA) {
                         if let Err(error) = install_buffs(&mut self.swbf2_buffs, id, bytes) {
+                            self.fault = Some(error);
+                            return;
+                        }
+                    }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(cloak::SCHEMA) {
+                        if let Err(error) = install_cloak(&mut self.swbf2_cloak, id, bytes) {
                             self.fault = Some(error);
                             return;
                         }
@@ -2050,6 +2080,45 @@ impl Receiver {
             (mask != 0).then_some(((slot as u32, life), mask))
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_cloaks(&mut self, page: u32, rows: &[(u8, u32, u8, u8)]) {
+        let mut payload = cloak::REVISION.to_le_bytes().to_vec();
+        for &(offset, life, level, flags) in rows {
+            payload.push(offset);
+            payload.extend_from_slice(&life.to_le_bytes());
+            payload.push(level);
+            payload.push(flags);
+        }
+        install_cloak(&mut self.swbf2_cloak, page, &payload).unwrap();
+    }
+
+    /// Replicated stealth-field state for `(slot, life)`: `(level 0..=1, stealthed, active)`.
+    pub fn swbf2_cloak(&self, (slot, life): (u32, u32)) -> Option<(f64, bool, bool)> {
+        let &(known, level, flags) = self.swbf2_cloak.get(slot as usize)?;
+        (known == life && (level > 0 || flags != 0))
+            .then_some((f64::from(level) / 255.0, flags & 1 != 0, flags & 2 != 0))
+    }
+
+    /// Whether `(slot, life)` is currently stealthed past its invisibility trigger.
+    pub fn swbf2_stealthed(&self, id: (u32, u32)) -> bool {
+        self.swbf2_cloak(id).is_some_and(|(_, stealthed, _)| stealthed)
+    }
+
+    /// Visual fade (`0.0` opaque .. `1.0` completely hidden) for `(slot, life)`.
+    /// Self and allies see a translucent cloak shimmer; opponents fade out completely.
+    pub fn swbf2_cloak_fade(&self, id: (u32, u32), friendly_or_self: bool) -> f64 {
+        let Some((level, _, _)) = self.swbf2_cloak(id) else {
+            return 0.0;
+        };
+        if friendly_or_self {
+            (level * 0.72).clamp(0.0, 0.72)
+        } else if level >= 0.95 {
+            1.0
+        } else {
+            level.clamp(0.0, 1.0)
+        }
+    }
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
@@ -2702,6 +2771,64 @@ mod tests {
         assert_eq!(receiver.swbf2_buff_mask((0, 65538)), Some(7));
         install_buffs(&mut receiver.swbf2_buffs, 0, &buffs::REVISION.to_le_bytes()).unwrap();
         assert_eq!(receiver.swbf2_buffed_lives().count(), 0);
+    }
+
+    #[test]
+    fn cloak_snapshots_reveal_the_right_life_locally_and_online() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, revisions as rev};
+
+        for online in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if online {
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let slot = (cloak::PAGE + 7) as u32;
+            // Reveal, then receive an older packet for the concealed life.
+            // A new battle can reuse both the slot and life number.
+            for (tick, epoch, active, expected) in [
+                (3., 1., true, true),
+                (9., 1., false, false),
+                (6., 1., true, false),
+                (12., 1., true, true),
+                (3., 2., false, false),
+            ] {
+                let mut payload = cloak::REVISION.to_le_bytes().to_vec();
+                if active { payload.extend([7, 2, 0, 1, 0, 255, 3]); }
+                let field = WireField { id: 1., schema: f64::from(cloak::SCHEMA), generation: epoch, payload };
+                let world = if epoch == 1. { vec![field] } else { vec![] };
+                let snapshot = WireSnapshot { tick, epoch, slots: vec![], world };
+                for part in Encoder::new(8).encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, receiver.packets as f64 * 50.);
+                }
+                assert_eq!(receiver.fault, None);
+                assert_eq!(receiver.swbf2_stealthed((slot, 65538)), expected, "online={online} tick={tick} epoch={epoch}");
+                assert!(!receiver.swbf2_stealthed((slot, 2)));
+            }
+        }
+    }
+
+    #[test]
+    fn cloak_pages_update_and_distinguish_friendly_from_opponent_fade() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let slot = 7u32;
+        receiver.set_test_cloaks(0, &[(slot as u8, 3, 255, 3)]);
+        assert!(receiver.swbf2_stealthed((slot, 3)));
+        assert!(!receiver.swbf2_stealthed((slot, 2)), "stale life ignored");
+        assert_eq!(receiver.swbf2_cloak_fade((slot, 3), false), 1.0, "opponent sees full invisibility");
+        assert!((receiver.swbf2_cloak_fade((slot, 3), true) - 0.72).abs() < 1e-9, "friendly/self sees translucent shimmer");
+        // Partial fade below 0.95 fades smoothly for opponent.
+        receiver.set_test_cloaks(0, &[(slot as u8, 3, 128, 2)]);
+        assert!(!receiver.swbf2_stealthed((slot, 3)));
+        let opp_partial = receiver.swbf2_cloak_fade((slot, 3), false);
+        assert!(opp_partial > 0.45 && opp_partial < 0.55);
+        // Empty page clears cloak cleanly.
+        install_cloak(&mut receiver.swbf2_cloak, 0, &cloak::REVISION.to_le_bytes()).unwrap();
+        assert_eq!(receiver.swbf2_cloak((slot, 3)), None);
+        assert_eq!(receiver.swbf2_cloak_fade((slot, 3), false), 0.0);
     }
 
     // A departed soldier's display field is removed by the authority: the

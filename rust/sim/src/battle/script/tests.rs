@@ -1866,6 +1866,266 @@ fn prepared_world_with_heroes(files: &dyn bfe_content::files::Files, mission: Fl
 }
 
 #[test]
+fn only_a_duplicate_conquest_death_debit_is_suppressed() {
+    use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
+
+    // Both callbacks run for every victim. Keep the team listener's score
+    // change and any explicit larger penalty, plus the next victim's debit.
+    let ret = abc(27, 0, 1, 0);
+    let call = abc(25, 0, 3, 1);
+    for (entry, penalty, repeat, expected) in [
+        ("objectiveconquest", -1., false, 8.),
+        ("objectiveconquest", -1., true, 6.),
+        ("objectiveconquest", -2., false, 4.),
+        ("other_objective", -1., false, 6.),
+    ] {
+        let general = chunk(
+            &[abx(5, 0, 0), abx(1, 1, 1), abx(1, 2, 2), call, ret],
+            &["AddReinforcements"], &[1., -1.], 2, &[],
+        );
+        let debit = [abx(5, 0, 0), abx(1, 1, 2), abx(1, 2, 3), call];
+        let mut body = debit.to_vec();
+        if repeat { body.extend(debit); }
+        body.extend([abx(5, 0, 1), abx(1, 1, 2), abx(1, 2, 2), call, ret]);
+        let filtered = chunk(
+            &body,
+            &["AddReinforcements", "AddTeamPoints"], &[1., penalty], 2, &[],
+        );
+        let registration = chunk(
+            &[
+                abx(5, 0, 0), abx(1, 1, 3), abx(1, 2, 4), call,
+                abx(5, 0, 1), abx(34, 1, 0), abc(25, 0, 2, 1),
+                abx(5, 0, 2), abx(34, 1, 1), abx(1, 2, 3), call, ret,
+            ],
+            &["SetReinforcementCount", "OnCharacterDeath", "OnCharacterDeathTeam"],
+            &[1., 10.], 0, &[general, filtered],
+        );
+        let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptInit"], &[], 0, &[registration]);
+        let mut w = synthetic_world();
+        let victims = [spawn_soldier(&mut w, 1., false).0, spawn_soldier(&mut w, 1., false).0];
+        let (_, telemetry, inspector) = admit_test_script(
+            &mut w, probe_chain(entry, &script), Default::default(), "con", None, Vec::new(),
+        );
+        for victim in victims {
+            damage_kill_soldier(&mut w, victim, Attacker::Null);
+        }
+        tick_world(&mut w, 1. / 60.);
+        assert!(inspector.snapshot().diagnostics.errors.is_empty());
+        assert_eq!(telemetry.read().scores[1], 2);
+        assert_eq!(w.sim.store.battle.reinforcements.at(1.), Some(expected), "{entry} {penalty}");
+    }
+}
+
+/// Play both sides of the map's own objective. Leave a single post with
+/// each army in turn and hold it without combat, so only territory can
+/// change the count. The dedicated server test drives the captures in full.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED), all Conquest maps"]
+fn one_post_in_each_conquest_mission_costs_reserves_on_both_sides() {
+    use crate::battle::rules::events::Event;
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(prepared_root().join("missions.json")).unwrap()
+    ).unwrap();
+    let mut tested = 0;
+    for row in catalog["missions"].as_array().unwrap().iter().filter(|m| m["plays"].as_bool() == Some(true) && m["mode"] == "con") {
+        let mission = FlatMission {
+            map: row["map"].as_str().unwrap(), era: row["era"].as_str().unwrap(), mode: "con",
+            entry: row["script"].as_str().unwrap(), prepared: true,
+        };
+        let (mut w, _, telemetry) = prepared_world(mission, 42, 3);
+        // Step the mission and its real spawn waves without running combat.
+        let advance = |w: &mut Root, ticks| {
+            for _ in 0..ticks { tick_world(w, 1. / 60.); }
+        };
+        advance(&mut w, 180);
+        let posts = w.sim.store.command_posts.posts.iter().copied().filter(|&r| {
+            let p = w.sim.store.post.get(r).unwrap();
+            p.active && (0.0..=2.0).contains(&p.team)
+        }).collect::<Vec<_>>();
+        for defender in [1usize, 2] {
+            for (i, &post) in posts.iter().enumerate() {
+                let team = if i == 0 { defender } else { 3 - defender } as f64;
+                let p = w.sim.store.post.get_mut(post).unwrap();
+                // Keep the split fixed even when a spawn is in the capture region.
+                p.neutralize_time = f64::INFINITY;
+                if p.team != team {
+                    p.team = team;
+                    w.battle.rule_events.as_mut().unwrap().push(Event::PostCaptured { post, team });
+                }
+            }
+            let before = telemetry.read().reinforcements[defender];
+            advance(&mut w, 395);
+            let after = telemetry.read().reinforcements[defender];
+            let host = w.mission_view().unwrap().host;
+            assert!(host.diagnostics.errors.is_empty(), "{}: {:?}", mission.entry, host.diagnostics.errors);
+            assert!(host.post_rules.rates[defender] > 0. && after < before,
+                "{} team {defender}: {before} to {after}", mission.entry);
+            let period = v8math::ceil(60. / f64::from(host.post_rules.rates[defender])) as usize;
+
+            // At the living count, take one deployed member off the roster
+            // without a death or another post event. The dedicated-server
+            // test drives a real disconnect through the same boundary.
+            let team = defender as f64;
+            let index = w.sim.store.battle.characters.iter().position(|&r| {
+                w.sim.store.character.get(r).is_some_and(|c| {
+                    c.team == team && !c.human && c.unit.and_then(|u| w.sim.store.unit.get(u))
+                        .is_some_and(|u| u.alive && !u.combat.dead)
+                })
+            }).unwrap_or_else(|| panic!("{} team {defender}: no deployed soldier", mission.entry));
+            let living = crate::battle::spawning::mission::living_members(&w.sim.store, defender) as i32;
+            w.sim.store.battle.reinforcements.set(team, f64::from(living));
+            advance(&mut w, period + 60);
+            let status = |w: &Root| {
+                let host = w.mission_view().unwrap().host;
+                assert!(host.diagnostics.errors.is_empty(), "{}: {:?}", mission.entry, host.diagnostics.errors);
+                (host.reinforcements()[defender], host.post_rules.rates[defender])
+            };
+            assert_eq!(status(&w), (living, 0.), "{} team {defender} paused", mission.entry);
+            assert!(living >= 2, "{} team {defender}: need two soldiers", mission.entry);
+            let member = w.sim.store.battle.characters.remove(index);
+            advance(&mut w, 2 * period + 60);
+            assert_eq!(status(&w), (living - 1, 0.), "{} team {defender} resumed", mission.entry);
+            w.sim.store.battle.characters.insert(index, member);
+            w.sim.store.battle.reinforcements.set(team, f64::from(after));
+        }
+        tested += 1;
+        println!("{} paused and resumed for both teams", mission.entry);
+    }
+    assert!(tested > 0, "no playable Conquest missions");
+    println!("tested both sides of {tested} Conquest missions");
+}
+
+// A forced death goes through the normal damage and score paths even
+// during spawn protection and for heroes with more than 1000 health.
+fn end_life(w: &mut Root, unit: Ref<Unit>) {
+    f3::with_services_in(w, |w, services| {
+        crate::combat::live::ordered_damage_in(w, unit, f64::INFINITY, Attacker::Null, services.unwrap());
+    });
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_player_can_redeploy_in_instant_action_xl() {
+    // XL is available only in Instant Action. Drive the local deployment
+    // screen and wave, including the choice after a death.
+    use crate::world::admit::{mission::*, Options};
+    let options = Options { family: GameFamily::Swbf2, map: "geo1".into(), mode: "xl".into(),
+        side: "rep".into(), seed: 42, ..Default::default() };
+    let selection = MissionSelection { family: options.family, map: options.map.clone(),
+        era: "cw".into(), mode: options.mode.clone(), seed: options.seed };
+    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), options.family);
+    let mut w = Root::new();
+    let preferences = MissionPreferences { bots_per_team: Some(2), ..Default::default() };
+    let (admitted, _, _) = admit_developer_mission(&mut w, &files, &options, &selection, preferences).unwrap();
+    w.step_init(&admitted.setup);
+    let player = admitted.handles.player;
+    w.bind_mission_deployment(player).unwrap();
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let mut tick = 0;
+    for life in 1..=2 {
+        let choice = w.mission_deployment_choice().expect("the XL deployment screen is open");
+        let command = F4ConnectionCommand {
+            op: F4ConnectionOp::Spawn,
+            target: w.input.players.pool.get(player as usize).unwrap().character.clone().unwrap(),
+            class_name: choice.class_name, post: choice.post, ..Default::default()
+        };
+        w.sim.calls.result(F4ConnectionCommand::WORDS, |row, heap| command.put(row, heap));
+        crate::battle::f4_connections::f4_connection_command_in(&mut w).unwrap();
+        assert!(w.local_mission_connection().unwrap().accepted, "life {life}");
+        let limit = tick + 1200;
+        // The connection keeps a reserved body handle on the spawn screen.
+        // It goes live only when the wave gives the character that body.
+        while tick < limit && !w.local_mission_spawn_clock().unwrap().0 {
+            tick += 1;
+            flat_step(&mut w, admitted.units, &mut clock, tick);
+        }
+        let unit = w.local_mission_connection().unwrap().unit.expect("the wave deployed the player");
+        assert!(w.sim.store.unit.get(unit).unwrap().alive);
+        if life == 1 {
+            end_life(&mut w, unit);
+            for _ in 0..360 {
+                tick += 1;
+                flat_step(&mut w, admitted.units, &mut clock, tick);
+            }
+            assert!(!w.local_mission_spawn_clock().unwrap().0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn bot_waves_replenish_losses_outside_conquest() {
+    for (map, era, mode, entry) in [
+        ("tat2", "gcw", "ctf", "tat2g_ctf"), ("dea1", "cw", "1flag", "dea1c_1flag"),
+        ("end1", "gcw", "hunt", "end1g_hunt"), ("geo1", "cw", "xl", "geo1c_xl"),
+        ("spa3", "cw", "ass", "spa3c_ass"), ("tat2", "gcw", "eli", "tat2g_eli"),
+    ] {
+        println!("checking bot respawn on {entry}");
+        let mission = FlatMission { map, era, mode, entry, prepared: true };
+        let (mut w, admitted, _) = prepared_world(mission, 42, 2);
+        let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+        let bots = |w: &Root| w.sim.store.spawning.characters.iter().filter_map(|&r| {
+            let c = w.sim.store.character.get(r)?;
+            let body = c.unit?;
+            let u = w.sim.store.unit.get(body)?;
+            (!c.human && c.team == 1. && u.alive && !u.combat.dead).then_some(body)
+        }).collect::<Vec<_>>();
+        let mut tick = 0;
+        while tick < 900 && bots(&w).is_empty() {
+            tick += 1;
+            flat_step(&mut w, admitted.units, &mut clock, tick);
+        }
+        let fielded = bots(&w);
+        assert!(!fielded.is_empty(), "{entry}: first wave");
+        for bot in fielded { end_life(&mut w, bot); }
+        assert!(bots(&w).is_empty(), "{entry}: the wave fell");
+        let limit = tick + 1800;
+        while tick < limit && bots(&w).is_empty() {
+            tick += 1;
+            flat_step(&mut w, admitted.units, &mut clock, tick);
+        }
+        assert!(!bots(&w).is_empty(), "{entry}: replacement wave");
+    }
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn death_star_conquest_spends_one_ticket_per_soldier_on_both_teams() {
+    for (era, entry) in [("gcw", "dea1g_con"), ("cw", "dea1c_con")] {
+        let mission = FlatMission { map: "dea1", era, mode: "con", entry, prepared: true };
+        let (mut world, admitted, telemetry) = prepared_world(mission, 42, 4);
+        let mut clock = WorldClockState {
+            hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default()
+        };
+        let deployed = |w: &Root, team| {
+            w.sim.store.unit.iter().filter(|(_, u)| {
+                u.team == team && u.alive && !u.dead && !u.removed && u.character.is_some()
+            }).map(|(r, _)| r).take(2).collect::<Vec<_>>()
+        };
+        let mut tick = 0;
+        while tick < 400 && (deployed(&world, 1.).len() < 2 || deployed(&world, 2.).len() < 2) {
+            tick += 1;
+            flat_step(&mut world, admitted.units, &mut clock, tick);
+        }
+        let before = telemetry.read().reinforcements;
+        // Two deaths on the same team in the same tick must both count.
+        for team in [1., 2.] {
+            let victims = deployed(&world, team);
+            assert_eq!(victims.len(), 2, "{era} team {team}");
+            for victim in victims {
+                damage_kill_soldier(&mut world, victim, Attacker::Null);
+            }
+        }
+        flat_step(&mut world, admitted.units, &mut clock, tick + 1);
+        let after = telemetry.read().reinforcements;
+        for team in [1, 2] {
+            assert_eq!(after[team], before[team] - 2, "{era} team {team}");
+            assert_eq!(world.sim.store.battle.reinforcements.at(team as f64), Some(f64::from(after[team])));
+        }
+    }
+}
+
+#[test]
 fn opening_handover_releases_only_queued_bots_on_a_team_gaining_a_spawn() {
     use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
     use crate::battle::{posts::post_ref, spawning};

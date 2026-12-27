@@ -509,6 +509,28 @@ impl Hero {
                         },
                     );
                 }
+                if outcome == Outcome::Blocked {
+                    if let Some(id) = reaction {
+                        let infantry = w.units.infantry.as_mut().unwrap();
+                        if let Some(defender_hero) = infantry.heroes[target.slot as usize].as_mut() {
+                            let pose = if defender_hero.class == hero.class {
+                                Some(&weapon.pose)
+                            } else {
+                                infantry
+                                    .weapons
+                                    .get(defender_hero.class)
+                                    .and_then(Option::as_ref)
+                                    .map(|w| &w.pose)
+                            };
+                            if let Some(&(clip, duration)) = pose
+                                .and_then(|pose| pose.reactions.get(id as usize))
+                                .and_then(Option::as_ref)
+                            {
+                                defender_hero.reaction = Some((tick, clip, duration));
+                            }
+                        }
+                    }
+                }
                 keep_contact(w.units.infantry.as_mut().unwrap(), &mut w.sim.events, Contact {
                     sequence: 0,
                     tick,
@@ -2118,5 +2140,143 @@ mod tests {
             .find(|d| d.victim == victim_life)
             .expect("later weaponless death record");
         assert_eq!(death.weapon, None);
+    }
+
+    #[test]
+    fn blocked_saber_sweep_sets_defender_guard_reaction_for_mirror_and_cross_class() {
+        use crate::units::infantry::{blade::BladePose, AttackFrame};
+        use serde_json::json;
+
+        for same_class in [false, true] {
+            let mut w = combat_arena();
+            let find = |team| {
+                w.sim.store.unit.iter().find(|(r, u)| {
+                    u.team == team
+                        && u.alive
+                        && !u.dead
+                        && !u.human
+                        && w.units.infantry.as_ref().unwrap().lives[r.slot as usize].is_some()
+                }).unwrap().0
+            };
+            let (owner, target) = (find(1.), find(2.));
+            let root = Root { position: [0., 0., 0.], yaw: 0. };
+            for (r, z, yaw) in [(owner, 0., 0.), (target, 1., std::f64::consts::PI)] {
+                let u = w.sim.store.unit.get_mut(r).unwrap();
+                let UnitBody::Soldier(body) = &mut u.soldier else { unreachable!() };
+                body.position = [0., 0., z];
+                body.previous = body.position;
+                body.settled = body.position;
+                body.velocity = [0.; 3];
+                body.normal = [0., 1., 0.];
+                body.grounded = true;
+                body.air = None;
+                body.aim_yaw = yaw;
+                u.tick_count += 1.;
+            }
+            let life = unit_life(&w, owner);
+            let doc = json!({"states":[{"name":"IDLE","children":[
+                {"key":"Duration","values":[0.3]},
+                {"key":"Attack","children":[
+                    {"key":"DamageTime","values":[0,0.2]},
+                    {"key":"Damage","values":[8]},
+                    {"key":"DamageLength","values":[1.5]}
+                ]}
+            ]}]});
+            let spec = combo::WeaponMeleeSpec::default();
+            let machine = combo::ComboMachine::from_json_value(&doc, &spec, 30., |_| None).unwrap();
+            let infantry = w.units.infantry.as_mut().unwrap();
+            let attacker_class = infantry.lives[owner.slot as usize].unwrap().class;
+            let defender_class = if same_class {
+                attacker_class
+            } else {
+                let c = infantry.lives[target.slot as usize].unwrap().class;
+                if c == attacker_class {
+                    let next = infantry.weapons.len();
+                    infantry.weapons.push(None);
+                    next
+                } else {
+                    c
+                }
+            };
+            let mut defender_pose = BladePose::level_edge(1.);
+            defender_pose.reactions = vec![Some((19, 0.4))];
+            let mut attacker_pose = BladePose::level_edge(1.);
+            attacker_pose.reactions = vec![Some((23, 0.45))];
+            if !same_class {
+                if defender_class >= infantry.weapons.len() {
+                    infantry.weapons.resize_with(defender_class + 1, || None);
+                }
+                infantry.weapons[defender_class] = Some(MeleeWeapon {
+                    weapon: 2,
+                    spec,
+                    machine: machine.clone(),
+                    pose: defender_pose,
+                    effects: Default::default(),
+                    state_hashes: vec![0],
+                    offhand: None,
+                });
+            }
+            let defender_life = infantry.lives[target.slot as usize].as_mut().unwrap();
+            defender_life.guard = Some(combo::DeflectDef {
+                min_angle_deg: -90.,
+                max_angle_deg: 90.,
+                energy_cost: 3.,
+                deflect_anim_start: 0,
+                deflect_anim_len: 1,
+                reaction_ids: [0; 6],
+            });
+            infantry.heroes[target.slot as usize] = Some(Hero::new(defender_class, &machine, 1));
+            let attacker_life = infantry.lives[owner.slot as usize].as_mut().unwrap();
+            let mut hero = Hero::new(attacker_class, &machine, 1);
+            let dt = 1. / 60.;
+            let out = combo::step(
+                bfe_family::GameFamily::Swbf2,
+                &machine,
+                &mut hero.state,
+                &Default::default(),
+                &combo::BodyContext {
+                    posture: combo::ComboPosture::Stand,
+                    aim_yaw: 0.,
+                    velocity_y: 0.,
+                    grounded: true,
+                    moving: false,
+                },
+                &mut attacker_life.movement,
+                &infantry.classes[attacker_class].tuning,
+                false,
+                dt,
+            );
+            hero.frame = Some(AttackFrame {
+                life,
+                before: root,
+                after: root,
+                entered_tick: 1,
+                outgoing: out.previous_state,
+                entries: out.entries,
+                start: 0.,
+                dt,
+                attacks: out.active_attacks,
+            });
+            // In a real sweep, attacker's weapon slot is taken out during Hero::sweep.
+            infantry.weapons[attacker_class] = None;
+            let mut weapon = MeleeWeapon {
+                weapon: 1,
+                spec,
+                machine,
+                pose: attacker_pose,
+                effects: Default::default(),
+                state_hashes: vec![0],
+                offhand: None,
+            };
+            observe_lives(&mut w);
+            hero.sweep(&mut w, &mut weapon, 17);
+
+            let got = w.units.infantry.as_ref().unwrap().heroes[target.slot as usize]
+                .as_ref()
+                .unwrap()
+                .reaction;
+            let expected = if same_class { Some((17, 23, 0.45)) } else { Some((17, 19, 0.4)) };
+            assert_eq!(got, expected, "same_class={same_class}");
+        }
     }
 }

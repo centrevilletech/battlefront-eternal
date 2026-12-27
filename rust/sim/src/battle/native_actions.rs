@@ -142,6 +142,9 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn pilot_class(&mut self,class:Option<StrId>)->bool {
         self.w.space().zip(class).is_some_and(|(space,class)|space.repair_classes.contains(&class))
     }
+    fn pending_hero_holder(&mut self, team: usize) -> Option<Ref<Character>> {
+        super::rules::hero_award::pending_hero_holder(&self.w.battle, team)
+    }
     fn droideka_class(&mut self,class:Option<StrId>)->bool {
         class.and_then(|c|f3::class_body_in(self.w,c)).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}))
     }

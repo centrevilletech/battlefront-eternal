@@ -504,10 +504,9 @@ pub fn friend_in_line_of_fire<W: World + ?Sized>(w: &mut W, controller: Obj, uni
         if Some(friend) == target {
             continue;
         }
-        // Enclosed vehicle crew (`targetable_false`, the vehicle's own seats among them) cannot be hit, as the
-        // crowd scan counts them.
+        // A friendly Spy is visible to teammates and still in the line of fire.
         let s = w.unit_scalars(friend);
-        if !s.alive || s.targetable_false || (s.kind != 0.0 && s.kind != 3.0) {
+        if !s.alive || (s.targetable_false && !w.cloaked(friend)) || (s.kind != 0.0 && s.kind != 3.0) {
             continue;
         }
         let at = w.aim_point(friend);

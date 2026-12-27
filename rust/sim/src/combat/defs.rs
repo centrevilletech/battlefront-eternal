@@ -519,6 +519,8 @@ pub struct Level {
     /// A dispenser whose item is a deployable turret (the 2005 auto turret):
     /// the battle has no such item, so its throw places nothing.
     pub turret_dispenser: bool,
+    /// Authored FireAnim slot selector (0 = primary/underhand, 1 = secondary/overhand).
+    pub fire_anim: u8,
     /// A shield weapon's bubble, which rounds meet while the shield is up.
     pub bubble: Option<Bubble>,
     /// Count of explicitly invalid numeric fields sanitized at load (0 for sound data).
@@ -746,6 +748,8 @@ impl Level {
             && !(family == bfe_family::GameFamily::Swbf2 && obj.get("RefillFromItem").num() == 0.);
         let turret_dispenser = obj.get("base").is_str("dispenser")
             && (obj.get("item").get("base").is_str("portableturret") || ordnance.get("base").is_str("portableturret"));
+        let fire_anim_raw = obj.get("FireAnim").num();
+        let fire_anim = if fire_anim_raw.is_finite() && fire_anim_raw != 0.0 { 1 } else { 0 };
         let missile = ordnance.get("base").is_str("missile");
         let emitter = ordnance.get("base").is_str("emitterordnance");
         let arc = ArcDef::read(ordnance, &mut data_faults);
@@ -775,6 +779,7 @@ impl Level {
             cosmetic_round,
             accepts_ammo_pickups,
             turret_dispenser,
+            fire_anim,
             bubble,
             data_faults,
         }
@@ -937,6 +942,19 @@ mod turret_dispenser_tests {
         assert!(level("dispenser", "portableturret").turret_dispenser);
         assert!(!level("dispenser", "mine").turret_dispenser);
         assert!(!level("grenade", "portableturret").turret_dispenser);
+    }
+
+    #[test]
+    fn fire_anim_defaults_to_zero_and_reads_authored_override() {
+        let make = |fields: Vec<(&str, Js)>| -> Level {
+            let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+            Level::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+        };
+        assert_eq!(make(vec![("base", Js::Str("dispenser".into()))]).fire_anim, 0);
+        assert_eq!(make(vec![("base", Js::Str("detonator".into())), ("FireAnim", Js::Num(0.0))]).fire_anim, 0);
+        assert_eq!(make(vec![("base", Js::Str("dispenser".into())), ("FireAnim", Js::Num(1.0))]).fire_anim, 1);
+        assert_eq!(make(vec![("base", Js::Str("remote".into())), ("FireAnim", Js::Str("1".into()))]).fire_anim, 1);
+        assert_eq!(make(vec![("base", Js::Str("dispenser".into())), ("FireAnim", Js::Num(f64::NAN))]).fire_anim, 0);
     }
 
     #[test]
