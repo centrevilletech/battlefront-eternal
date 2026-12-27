@@ -864,6 +864,35 @@ def _held_choices(names, classes, packages):
             and (name in classes or fnv1a(name) in packages)]
 
 
+def _declared_units(manifest):
+    """Unit names explicitly assigned to a team by the recorded setup, in order."""
+    declared = {}
+    for call in manifest["calls"]:
+        args = call["args"]
+        if call["name"] in ("AddUnitClass", "SetHeroClass") and len(args) > 1:
+            name = clean_unit_name(args[1])
+            if re.fullmatch(r"[a-z0-9_]{1,128}", name):
+                declared[name] = None
+    return declared
+
+
+def _army_members(requests, classes, packages, declared):
+    """Identify an army by its units. The same package can also include a
+    mine, remote droid or common parent used by the opposing army."""
+    from zero_hash import fnv1a
+
+    members = set() if requests else set(classes)
+    for name in requests:
+        members.update(packages.get(fnv1a(name), ()))
+        if name in classes:
+            members.add(name)
+    # Prefer the actual roster or explicitly requested classes. Retain the
+    # package-only evidence when the setup declares its roster elsewhere.
+    units = members.intersection(declared)
+    units.update(classes.intersection(requests))
+    return units or members
+
+
 def _include_random_files(manifest, scripts, add_on, owners, side_classes, queried, *, active_lvl_pc=None):
     """Collect alternatives anchored by a real read in the loaded scripts.
     If archives supply the same class, keep their source paths so the live
@@ -886,6 +915,7 @@ def _include_random_files(manifest, scripts, add_on, owners, side_classes, queri
         return _army_file(owner, path)
 
     probes = any("scriptcb_isfileexist" in group for group in groups)
+    declared = _declared_units(manifest)
     selected, claimed = {}, {}
     for call in manifest["calls"]:
         if call["name"] == "ReadDataFile":
@@ -929,9 +959,7 @@ def _include_random_files(manifest, scripts, add_on, owners, side_classes, queri
                 source = army(owner, path, spelling) if owner else None
                 if source:
                     classes, packages = _army_choices(source, side_classes)
-                    claimed[spelling] = classes.intersection(selected[spelling]) if selected[spelling] else set(classes)
-                    for name in selected[spelling]:
-                        claimed[spelling].update(packages.get(fnv1a(name), ()))
+                    claimed[spelling] = _army_members(selected[spelling], classes, packages, declared)
                 checked.add(spelling)
         whole_anchors = [key for key in anchors if not selected[key]]
         for literal, spelling, path, explicit, suffix in sides:
@@ -958,18 +986,20 @@ def _include_random_files(manifest, scripts, add_on, owners, side_classes, queri
                 or not _held_choices(common, classes, packages)
             )
             requests = [] if whole else [suffix] if suffix else _held_choices(candidates, classes, packages)
-            members = set(classes) if whole else set()
-            for name in requests:
-                members.update(packages.get(fnv1a(name), ()))
-                if name in classes:
-                    members.add(name)
+            if not whole and not requests:
+                continue
+            members = _army_members(requests, classes, packages, declared)
             if not members and not any(fnv1a(name) in packages for name in requests):
                 continue
-            conflicts = {other for other, names in claimed.items() if other != spelling and names.intersection(members)}
-            if conflicts:
-                # Bind a set of interchangeable files only when the recorded
-                # read identifies one slot. Never conflate two loaded armies.
-                sources = {alternatives.get(other, other) for other in conflicts}
+            overlaps = {}
+            for other, names in claimed.items():
+                if other != spelling:
+                    for name in names.intersection(members):
+                        overlaps.setdefault(name, set()).add(alternatives.get(other, other))
+            if overlaps:
+                # Without a declared roster, whole files may share equipment.
+                # Only names unique to one army can identify its replacement.
+                sources = {next(iter(slots)) for slots in overlaps.values() if len(slots) == 1}
                 if spelling in observed or len(sources) != 1 or not sources <= anchors:
                     continue
                 # A disjoint bonus army can load alongside either variant.
@@ -1049,13 +1079,7 @@ def _include_declared_units(manifest, side_dir):
     from zero_mission2 import data_files, read_spelling
     from zero_swbf2 import package_sections, read_all_classes
 
-    declared = {}
-    for call in manifest["calls"]:
-        args = call["args"]
-        if call["name"] in ("AddUnitClass", "SetHeroClass") and len(args) > 1:
-            name = clean_unit_name(args[1])
-            if re.fullmatch(r"[a-z0-9_]{1,128}", name):
-                declared[name] = None
+    declared = _declared_units(manifest)
     if not declared:
         return manifest
     reserved = _SideRequests(manifest)

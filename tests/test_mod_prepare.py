@@ -314,6 +314,55 @@ class Missions(unittest.TestCase):
             manifest["loaded_scripts"] = ["Names", "reader"]
             self.assertEqual(zero_mod2._include_random_files(manifest, names, addon, {"bay": addon}, {}, set()), manifest)
 
+    def test_shared_equipment_does_not_make_a_legion_replace_the_enemy(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = root / "game"
+            addon = SimpleNamespace(name="bay", root=root / "addon")
+            joined = root / "joined"
+            joined.mkdir()
+            stock, guard, enemy = "side/rep.lvl", "dc:side/legion/ash.lvl", "side/cis.lvl"
+            trooper, droid = "rep_inf_trooper", "cis_inf_droid"
+            files = {"x": ("random", "readdatafile", stock, guard, enemy, trooper, droid)}
+            for army, unit in [(game / stock, trooper), (addon.root / guard[3:], trooper), (game / enemy, droid)]:
+                touch(army, ucfb(lvl(unit, _make_entc(unit, "soldier", []),
+                                     _make_entc("com_weap_inf_remotedroid_ord", "droid", []),
+                                     _make_entc("com_weap_inf_landmine", "mine", []))))
+            for first in (stock, guard):
+                for whole, declared in ((False, False), (False, True), (True, False), (True, True)):
+                    manifest = self.manifest([first] if whole else [first, trooper], [enemy] if whole else [enemy, droid])
+                    manifest["loaded_scripts"] = ["x"]
+                    if declared:
+                        manifest["calls"].extend({"name": "AddUnitClass", "args": [team, name, 1, 5]}
+                                                  for team, name in enumerate((trooper, droid), 1))
+                    expanded = zero_mod2._include_random_files(
+                        manifest, files, addon, {"bay": addon}, {}, set(), active_lvl_pc=game)
+                    ready = zero_mod2._sanitize_addon_manifest(expanded, addon, game, {}, [])
+                    ready = zero_mod2._entity_sides(ready, addon, {"bay": addon}, joined)
+                    choice, = ready["sideReads"]
+                    self.assertEqual(set(choice["paths"]), {stock, guard})
+                    self.assertEqual(choice["recorded"], choice["paths"][first])
+                    self.assertEqual(choice["paths"][stock], "rep")
+                    sides = zero_mission2.mission_assets(ready, "bay")["sides"]
+                    self.assertEqual(sides["cis"], [] if whole else [droid])
+                    self.assertEqual(sides[choice["paths"][guard]], [] if whole else [trooper])
+
+            # Common equipment alone cannot identify a team. A file with
+            # soldiers from both teams is ambiguous too.
+            for units in ([], [trooper, droid]):
+                entries = [_make_entc(unit, "soldier", []) for unit in units]
+                entries.append(_make_entc("com_weap_inf_remotedroid_ord", "droid", []))
+                touch(addon.root / guard[3:], ucfb(lvl("shared", *entries)))
+                manifest = self.manifest([stock], [enemy])
+                manifest["loaded_scripts"] = ["x"]
+                expanded = zero_mod2._include_random_files(
+                    manifest, files, addon, {"bay": addon}, {}, set(), active_lvl_pc=game)
+                self.assertEqual(expanded, manifest)
+
     def test_a_stock_fallback_and_an_addon_legion_can_trade_places(self):
         from test_addon_import import ucfb
         from test_extract_swbf2 import _make_entc
