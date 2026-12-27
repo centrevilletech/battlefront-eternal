@@ -11,8 +11,8 @@
 //! The game files every side name into one of eight slots, and a team shows
 //! the model of the slot its mission name (SetTeamName) falls in; a slot the
 //! class names no model for shows the hologram without a symbol. Posts of
-//! one mission share one look and one set of symbols, those of the earliest listed post
-//! that has a hologram, as the 2004 holograms do. The 2005 data has no flare
+//! one mission share one look, that of the earliest listed post that has a hologram, as
+//! the 2004 holograms do, and one set of symbols: each slot's from the earliest post naming one. The 2005 data has no flare
 //! texture, so a 2005 hologram draws its beam, halo, symbol and light only.
 use super::{Fields, Holograms, Model, Picture, Post, HOLOGRAMS, LOGO_TEXTURE, PARTS};
 use crate::render_bridge::Bridge;
@@ -146,6 +146,7 @@ fn mount(skeletons: Option<&Value>, model: &str) -> [f64; 3] {
 fn describe(posts: &[serde_json::Value], classes: &Value, skeletons: Option<&Value>) -> Option<Description> {
     let mut source = None;
     let mut out = Vec::new();
+    let mut symbols: Vec<(usize, String)> = Vec::new();
     for (index, post) in posts.iter().enumerate().take(limits::POSTS) {
         let Some(post_class) = post["class"].as_str().and_then(|name| class(classes, name)) else { continue };
         // A post whose class has no HoloOdf has no hologram.
@@ -156,6 +157,18 @@ fn describe(posts: &[serde_json::Value], classes: &Value, skeletons: Option<&Val
             break;
         }
         source.get_or_insert((post_class, holo));
+        // Hoth's shield generator is listed first and names its symbol the wrong way round
+        // ("alliance com_icon_alliance"), so later posts fill the slots still empty.
+        let filled = symbols.len();
+        for entry in values(post_class, "HoloImageGeometry") {
+            let mut words = entry.split_whitespace();
+            if let (Some(model), Some(side), None) = (words.next(), words.next(), words.next()) {
+                let at = slot(side);
+                if symbols[..filled].iter().all(|(taken, _)| *taken != at) {
+                    symbols.push((at, model.to_ascii_lowercase()));
+                }
+            }
+        }
         let mut matrix = Matrix4::default();
         for (k, slot) in matrix.elements.iter_mut().enumerate() {
             if let Some(v) = post["matrix"][k].as_f64() {
@@ -183,13 +196,6 @@ fn describe(posts: &[serde_json::Value], classes: &Value, skeletons: Option<&Val
         "flickerAlpha": [number(holo, "HoloFlickerAlphaMin", 1.), number(holo, "HoloFlickerAlphaMax", 1.)],
         "fadeInTime": number(holo, "HoloFadeInTime", 2.),
     });
-    let mut symbols = Vec::new();
-    for entry in values(post_class, "HoloImageGeometry") {
-        let mut words = entry.split_whitespace();
-        if let (Some(model), Some(side), None) = (words.next(), words.next(), words.next()) {
-            symbols.push((slot(side), model.to_ascii_lowercase()));
-        }
-    }
     Some(Description {
         look,
         size: number(holo, "HoloSize", 1.),
@@ -206,7 +212,28 @@ fn description(content: &BattleContent) -> Option<Description> {
     let admission = &content.content.battle.swbf2.as_ref()?.map_admission;
     let posts = content.map["commandPosts"].as_array()?;
     let skeletons = admission.props.as_ref().and_then(|p| p.get("skeletons"));
-    describe(posts, admission.map_classes.as_ref()?, skeletons)
+    let mut described = describe(posts, admission.map_classes.as_ref()?, skeletons)?;
+    if admission.mission_name.as_deref().is_some_and(|name| name.to_ascii_lowercase().ends_with("_xl")) {
+        show_factions(&mut described.symbols);
+    }
+    Some(described)
+}
+
+/// A deliberate departure from the 2005 data: XL posts use the class-change post, whose symbol
+/// is a pair of arrows for every side; they show their owner's logo here, as Conquest posts do.
+fn show_factions(symbols: &mut [(usize, String)]) {
+    for (at, model) in symbols {
+        let logo = match *at {
+            1 => "com_icon_alliance",
+            2 => "com_icon_imperial",
+            3 => "com_icon_republic",
+            4 => "com_icon_cis",
+            _ => continue,
+        };
+        if model == "com_icon_swap" {
+            *model = logo.into();
+        }
+    }
 }
 
 /// Every texture a 2005 battle's holograms draw with: their symbols'.
@@ -436,6 +463,33 @@ mod tests {
         assert_eq!(d.colors, [[192., 192., 192.], [1., 86., 213.], [223., 32., 32.], [223., 223., 32.]]);
         assert_eq!((d.turn_on, d.neutralize_time, d.capture_time), (1.5, 7., 9.));
         assert_eq!(d.symbols, vec![(3, "sign_a".into()), (4, "sign_b".into()), (7, "sign_c".into())]);
+    }
+
+    #[test]
+    fn later_posts_fill_the_symbol_slots_the_first_leaves_empty() {
+        // Hoth: the shield generator, listed first, has the words swapped.
+        let classes = bfe_content::json::parse(
+            r#"{"entc":{
+                "shield":{"properties":[["HoloOdf","lamp"],["HoloImageGeometry","alliance com_icon_alliance"]]},
+                "post":{"properties":[["HoloOdf","lamp"],["HoloImageGeometry","com_icon_alliance alliance"],["HoloImageGeometry","com_icon_imperial empire"]]},
+                "other":{"properties":[["HoloOdf","lamp"],["HoloImageGeometry","com_icon_swap alliance"]]},
+                "lamp":{"properties":[]}}}"#,
+        )
+        .unwrap();
+        let posts = ["shield", "post", "other"].map(|class| serde_json::json!({"name":class,"class":class}));
+        let d = describe(&posts, &classes, None).expect("holograms");
+        assert_eq!(d.symbols, vec![(5, "alliance".into()), (1, "com_icon_alliance".into()), (2, "com_icon_imperial".into())]);
+    }
+
+    #[test]
+    fn xl_posts_show_their_owners_logo_instead_of_the_class_change_arrows() {
+        let mut symbols: Vec<(usize, String)> =
+            [(5, "alliance"), (1, "com_icon_swap"), (2, "com_icon_swap"), (3, "com_icon_swap"), (4, "com_icon_swap"), (6, "own")]
+                .map(|(at, model)| (at, model.into()))
+                .into();
+        show_factions(&mut symbols);
+        let models: Vec<&str> = symbols.iter().map(|(_, model)| model.as_str()).collect();
+        assert_eq!(models, ["alliance", "com_icon_alliance", "com_icon_imperial", "com_icon_republic", "com_icon_cis", "own"]);
     }
 
     #[test]
