@@ -325,11 +325,11 @@ impl PersistedPlayerSettings {
         interface.set("aiDifficulty", shell.difficulty.clone());
         // A shell round trip must preserve both the slider's decimal steps
         // and any finer value a player already saved in the interface.
-        if interface.get_f64("mouseSensitivity") as f32 != shell.mouse_sensitivity {
-            let raw = f64::from(shell.mouse_sensitivity);
-            let tenth = (raw * 10.0).round() / 10.0;
-            interface.set("mouseSensitivity", if tenth as f32 == shell.mouse_sensitivity { tenth } else { raw });
-        }
+        // The value is always written, as earlier releases did, even at the default.
+        let raw = f64::from(shell.mouse_sensitivity);
+        let tenth = (raw * 10.0).round() / 10.0;
+        let same = [interface.get_f64("mouseSensitivity"), tenth].into_iter().find(|&v| v as f32 == shell.mouse_sensitivity);
+        interface.set("mouseSensitivity", same.unwrap_or(raw));
         interface.set("invertMouse", shell.invert_y);
     }
 
