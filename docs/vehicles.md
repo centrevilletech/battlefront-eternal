@@ -315,7 +315,10 @@ up, pitched down by TiltValue, and turns toward that at AimTension (1/s); it
 rests at TrackCenter in the craft's frame and TrackOffset (right, up, back) in
 its own, walls pulling it in, and each of its axes eases there separately at
 MoveTension (1/s: the share of the way an update moves it is 1 - e^(-rate x
-step); MoveTensionX, Y and Z set one axis, a pair for its two ways). The frame
+step); MoveTensionX, Y and Z set one axis, a pair for its two ways). How far
+that leaves it behind a moving craft depends on the step, so every frame keeps
+the trail of 60 updates a second and the craft stays still in the picture at
+any frame time. The frame
 is the one the craft flies by, so the camera never leans with the drawn hull.
 Its field of view is ThirdPersonFOV across, 48° unless the section sets one,
 the vertical following the window's shape; it does not change with speed or

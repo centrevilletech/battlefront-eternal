@@ -5,7 +5,7 @@
 use super::{
     lens::Group,
     math::*,
-    soldier::{clearance, ease_axes},
+    soldier::{clearance, ease_axes, trail},
     Camera, Cast,
 };
 use three::{Matrix4 as M, Quaternion as Q, Vector3 as V};
@@ -81,6 +81,9 @@ pub struct Vehicle {
     pub fov: f64,
     pub enclosed: bool,
     pub look_at: V,
+    /// Where the eased camera was going in the last frame, and which way it was to look.
+    place: Option<V>,
+    want: Option<Q>,
     last_health: Option<f64>,
     hit_shake: f64,
     blend_time: Option<f64>,
@@ -133,6 +136,9 @@ impl Vehicle {
         self.last_id = input.id;
         self.first = input.first;
         self.mode = mode;
+        if input.first {
+            (self.place, self.want) = (None, None)
+        }
         let speed = input.velocity.length();
         let intensity = if input.flying {
             0.0
@@ -182,6 +188,15 @@ impl Vehicle {
             self.seat::<T, C>(input, cam, dt, fresh, world)
         }
         self.set = true;
+    }
+    /// Turns the view toward `want` at `rate`, keeping one trail behind a turning craft at any frame time.
+    fn turn<T: Math>(&mut self, cam: &mut Camera, want: Q, rate: f64, dt: f64) {
+        cam.q = slerp::<T>(cam.q, want, 1.0 - T::exp(-rate * dt));
+        let held = trail::<T>(rate, dt);
+        if let (Some(last), true) = (self.want, held != 0.0) {
+            let back = slerp::<T>(Q::new(0.0, 0.0, 0.0, 1.0), mul(last, inv(want)), held);
+            cam.q = normalize(mul(back, cam.q));
+        }
     }
     // The hull's frame with its lean: as drawn between ticks on the client, at
     // the tick in the simulation.
@@ -261,11 +276,13 @@ impl Vehicle {
         );
         let rest = plus(plus(pivot, dir, -back), UP, up);
         let snap = fresh || cam.p.distance_to(&rest) > 80.0;
-        cam.p = if snap {
-            rest
+        if snap {
+            cam.p = rest
         } else {
-            mix(cam.p, rest, 1.0 - T::exp(-spec[4] * dt))
-        };
+            let moved = self.place.map_or(V::default(), |last| sub(rest, last));
+            cam.p = plus(mix(cam.p, rest, 1.0 - T::exp(-spec[4] * dt)), moved, -trail::<T>(spec[4], dt))
+        }
+        self.place = Some(rest);
         let boom = sub(cam.p, pivot);
         let clear = clearance(world, pivot, boom, cam.q, 0.08, false);
         if snap || clear < self.reach {
@@ -292,11 +309,12 @@ impl Vehicle {
             look_basis(scale(dir, -1.0), upward),
             axis::<T>(V::new(1.0, 0.0, 0.0), -7.0 * DEG),
         );
-        cam.q = if snap {
-            want
+        if snap {
+            cam.q = want
         } else {
-            slerp::<T>(cam.q, want, 1.0 - T::exp(-spec[5] * dt))
-        };
+            self.turn::<T>(cam, want, spec[5], dt)
+        }
+        self.want = Some(want);
     }
     // Human mouse aim already has its final direction. Keep positional
     // follow and wall recovery smooth without filtering the sight a second time.
@@ -339,11 +357,12 @@ impl Vehicle {
         );
         let pivot = transformed(i.view.center, track_frame);
         let snap = fresh || cam.p.distance_to(&pivot) > 80.0;
-        cam.q = if snap || i.human {
-            want
+        if snap || i.human {
+            cam.q = want
         } else {
-            slerp::<T>(cam.q, want, 1.0 - T::exp(-i.view.aim * dt))
-        };
+            self.turn::<T>(cam, want, i.view.aim, dt)
+        }
+        self.want = Some(want);
         cam.up = rotate(UP, cam.q);
         let origin = transformed(V::new(0.0, 1.5, 0.0), track_frame);
         self.follow::<T, C>(i.view, cam, origin, pivot, snap, dt, world);
@@ -379,7 +398,8 @@ impl Vehicle {
         if snap {
             cam.p = target
         } else {
-            ease_axes::<T>(cam, target, seat.rates, dt);
+            let moved = self.place.map_or(V::default(), |last| sub(target, last));
+            cam.p = ease_axes::<T>(cam.p, cam.q, target, moved, seat.rates, dt);
             // The actual eased point can still trail behind a new wall.
             // VehicleCamera.seatChase resolves that point a second time.
             let boom = sub(cam.p, origin);
@@ -388,6 +408,7 @@ impl Vehicle {
                 cam.p = plus(origin, boom, clear)
             }
         }
+        self.place = Some(target);
     }
     // Flight cameras beyond 80 m jump; wall release eases back out at 6/s.
     // Each axis of a camera eases toward where it should be on its own, in the
@@ -439,6 +460,7 @@ impl Vehicle {
         self.hit_shake = (self.hit_shake - dt).max(0.0);
         self.speed_effect = 0.0;
         if i.first {
+            (self.place, self.want) = (None, None);
             let up = rotate(UP, i.drawn);
             cam.up = up;
             cam.p = add(rotate(i.view.eye, i.drawn), i.position);
@@ -465,11 +487,12 @@ impl Vehicle {
             );
             let pivot = transformed(i.view.center, &frame);
             let snap = fresh || cam.p.distance_to(&pivot) > 80.0;
-            cam.q = if snap {
-                want
+            if snap {
+                cam.q = want
             } else {
-                slerp::<T>(cam.q, want, 1.0 - T::exp(-i.view.aim * dt))
-            };
+                self.turn::<T>(cam, want, i.view.aim, dt)
+            }
+            self.want = Some(want);
             cam.up = rotate(UP, cam.q);
             let origin = transformed(V::new(0.0, 1.5, 0.0), &frame);
             self.follow::<T, C>(i.view, cam, origin, pivot, snap, dt, world);
@@ -520,6 +543,8 @@ impl Vehicle {
 #[derive(Default)]
 pub struct Turret {
     pub fresh: bool,
+    /// Where the eased camera was going in the last frame.
+    place: V,
     pub reach: f64,
     pub fov: Option<f64>,
     /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
@@ -536,6 +561,7 @@ impl Turret {
     pub fn new() -> Self {
         Self {
             fresh: true,
+            place: V::default(),
             reach: 1.0,
             fov: None,
             lens: super::lens::Lens::RELEASED,
@@ -593,13 +619,14 @@ impl Turret {
         if snap {
             cam.p = target
         } else {
-            ease_axes::<T>(cam, target, seat.rates, dt);
+            cam.p = ease_axes::<T>(cam.p, cam.q, target, sub(target, self.place), seat.rates, dt);
             let boom = sub(cam.p, origin);
             let clear = clearance(world, origin, boom, cam.q, 0.08, false);
             if clear < 1.0 {
                 cam.p = plus(origin, boom, clear)
             }
         }
+        self.place = target;
         self.fresh = false;
     }
 }
@@ -705,6 +732,45 @@ mod tests {
         assert!((v_bike.fov - 82.0 * DEG).abs() < 1e-12);
         assert!((cam_bike.p.y - (1.2 + 3.84)).abs() < 1e-12);
         assert!((cam_bike.p.z - -11.4).abs() < 1e-12);
+    }
+
+    /// Where a craft at `speed` m/s, turning at `rate` rad/s, stands in the chase camera's picture on every frame
+    /// of `times`, once the camera has settled behind it.
+    fn craft_in_view(speed: f64, rate: f64, times: impl Iterator<Item = f64>) -> Vec<V> {
+        let (mut chase, mut cam) = (Vehicle::new(), base_camera());
+        let mut view = seat_spec([0.0, 3.0, -4.0], [0.0, 1.0, 14.0], 5.0);
+        (view.rates, view.aim) = ([4.25; 6], 20.0);
+        let mut craft = pilot_input(false, view);
+        (craft.flying, craft.blend_duration) = (true, 0.25);
+        let (mut time, mut seen) = (0.0, Vec::new());
+        for dt in times {
+            time += dt;
+            let yaw = rate * time;
+            craft.position = if rate == 0.0 { V::new(0.0, 0.0, speed * time) } else {
+                V::new((1.0 - yaw.cos()) * speed / rate, 0.0, yaw.sin() * speed / rate)
+            };
+            craft.flight_frame = axis::<V8>(UP, yaw);
+            craft.drawn = craft.flight_frame;
+            chase.frame::<V8, _>(&craft, &mut cam, dt, &mut OpenWorld);
+            craft.reset = false;
+            if time > 4.0 { seen.push(rotate(sub(craft.position, cam.p), inv(cam.q))); }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_craft_stays_where_it_is_in_the_picture_at_any_frame_time() {
+        for (speed, rate) in [(120.0, 0.0), (120.0, 1.2), (72.0, -1.6)] {
+            let rest = craft_in_view(speed, rate, (0..300).map(|_| 1.0 / 60.0)).pop().unwrap();
+            for hz in [30.0, 75.0, 120.0, 144.0, 165.0, 240.0] {
+                // A steady display, then one whose frames come 40% early and late.
+                for uneven in [0.0, 0.4] {
+                    let times = (0..(hz * 5.0) as usize).map(|i| (1.0 + uneven * f64::from([1, -1, 0, 1, -1, -1, 1, 0][i % 8])) / hz);
+                    let off = craft_in_view(speed, rate, times).iter().map(|at| at.distance_to(&rest)).fold(0.0, f64::max);
+                    assert!(off < 0.03, "{speed} m/s, {rate} rad/s at {hz} Hz, uneven {uneven}: {off} m");
+                }
+            }
+        }
     }
 
     #[test]

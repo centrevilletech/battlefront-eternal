@@ -64,9 +64,15 @@ impl Session {
 
     /// predictionVehicle's clone is cold. Subsequent frames retain the hull,
     /// decoded row, strings and collision scratch rather than cloning them.
-    pub fn new(hull: Hull, row: Vehicle, mut strings: Strings, collision: Collision,
+    pub fn new(hull: Hull, mut row: Vehicle, mut strings: Strings, collision: Collision,
         map: MapRules, environment: Environment, tunings: Tunings) -> Self {
         let texts = FlightTextIds::new(&mut strings);
+        // As a spawn does. Without its class a craft's row keeps none of the flight a tick computes: it is drawn
+        // turning from the authority's last pose, and every rewind flies it by a fighter's tuning.
+        if hull.flying {
+            row.flight_class = Some(hull.flight.class);
+            hull.flight.to_store_cached(&mut row, &texts);
+        }
         Self { hull, row, strings, texts, collision, map, environment, tunings,
             members: Vec::new(), teams: Vec::new(), history: Vec::with_capacity(super::LIMIT as usize + HISTORY + 1),
             life: None, authority: 0.0, tick: 0.0, sequence: 0.0, held: 0, from_walk: [0.0; 2], checkpoint_flight_held: 0, checkpoint: Vec::with_capacity(1024), incoming: Vec::with_capacity(1024),
@@ -545,6 +551,27 @@ mod robustness_tests {
             // The prediction must not lay an empty craft lock over the weapons' own.
             assert_eq!(h.flight.lock.is_some(), target >= 0.);
         }
+    }
+
+    #[test]
+    fn a_predicted_craft_keeps_its_class_and_the_pose_its_tick_began_with() {
+        let mut hull = Hull { flying: true, alive: true, ..Hull::default() };
+        hull.flight.init(FlightClass::Transport, Default::default(), &Quaternion::default());
+        let (mut strings, map) = (Strings::default(), MapRules::from_json(&bfe_content::json::parse("{}").unwrap(), -100.0));
+        strings.intern_str("");
+        let row = hull.initial_record(&mut strings);
+        let mut session = Session::new(hull, row, strings, Collision::new(0, None), map, Environment::default(), Tunings::default());
+        let turned = Quaternion::new(0.0, 0.6, 0.0, 0.8);
+        session.hull.quaternion = turned;
+        session.hull.capture_flight_tick();
+        session.hull.quaternion = Quaternion::new(0.0, 0.8, 0.0, 0.6);
+        session.hull.flight.stick_x = 0.5;
+        session.store();
+        let shown = ClientHullState::read(&session.row);
+        assert_eq!(shown.flight_tick_q, Some([turned.x, turned.y, turned.z, turned.w]));
+        assert_eq!(shown.stick_x, Some(0.5));
+        let restored = Flight::from_store(&session.row, &session.strings, Default::default(), None).unwrap();
+        assert_eq!(restored.class, FlightClass::Transport);
     }
 
     #[test]

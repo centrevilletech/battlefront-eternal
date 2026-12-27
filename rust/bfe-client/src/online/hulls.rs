@@ -151,6 +151,23 @@ fn swbf2_unit_pairs(content: &BattleContent, class_name: &str) -> Option<Vec<(St
     })?;
     Some(bfe_content::map::read_property_pairs(unit.get("properties")))
 }
+/// The rig bones a vehicle's clips move.
+fn animated_bones(t: &bfe_content::content::VehicleTemplate) -> Vec<usize> {
+    t.clips.as_ref().map_or(vec![], |c| {
+        c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
+    })
+}
+/// A vehicle class's cold rig records: its nodes, batches' bones, seats and their cameras.
+pub(super) fn rig_records(
+    t: &bfe_content::content::VehicleTemplate, class: &bfe_content::defs::VehicleClassDef, class_json: Value,
+) -> Result<Value, String> {
+    let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
+    let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
+    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t),
+        "hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]});
+    let bytes = bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(row)).map_err(|e| e.to_string())?)?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
 
 // Authored JSON uses floating numbers, whereas rig indices are integral. The
 // numerical builder's resource boundary accepts their exact integer spelling.
@@ -426,17 +443,13 @@ impl Hulls {
             };
             let t = &content.content.vehicle_templates[template];
             let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
-            let animated = t.clips.as_ref().map_or(vec![], |c| {
-                c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
-            });
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
             let mut class_json = authored_json(&class.record);
             if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
                 overlay_swbf2_walker_cameras(&pairs, &mut class_json);
             }
-            let bytes=bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated,"hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]}))).map_err(|e|e.to_string())?)?;
-            let records: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let records = rig_records(t, class, class_json)?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
             // A 2005 pack holds no drawn parts (its vehicles' rigs are the
