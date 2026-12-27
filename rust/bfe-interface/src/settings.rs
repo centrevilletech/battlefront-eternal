@@ -525,7 +525,8 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 20] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 21] = [
+    "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
     "alwaysUseRelay",
@@ -586,7 +587,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 83] = [
+pub const DEFAULTS: [SettingDefault; 84] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -698,6 +699,8 @@ pub const DEFAULTS: [SettingDefault; 83] = [
     SettingDefault::s("viewDistance", "original"),
     // The host supplies the window mode when this profile has no explicit preference.
     SettingDefault::b("fullscreen", true),
+    // The monitor the full screen fills (`"auto"`, or its name as the system gives it).
+    SettingDefault::s("monitor", "auto"),
     // 37b. Full-screen output resolution (`"desktop"`, or `"WxH"`: one of the monitor's modes).
     SettingDefault::s("displayMode", "desktop"),
     // 37c. Interface scale (`"auto"` follows display scale and high-resolution panels, or a manual step).
@@ -1436,7 +1439,7 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "fullscreen" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
+        if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
             | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio") {
             self.complete = true;
         }
@@ -1865,7 +1868,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 83);
+        assert_eq!(DEFAULTS.len(), 84);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

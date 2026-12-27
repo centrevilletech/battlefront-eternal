@@ -1056,7 +1056,8 @@ impl StandaloneWindowApp {
         if change == ModeChange::Desktop {
             self.record_window_mode(actual, false);
         } else if let Some(window) = &self.window {
-            window.set_fullscreen(selected.then_some(Fullscreen::Borderless(None)));
+            let monitor = display_mode::monitor_choice(&self.settings.interface);
+            window.set_fullscreen(selected.then(|| display_mode::borderless(window.available_monitors(), monitor)));
         }
         self.sync_pointer_lock();
         self.window_mode.fullscreen && actual
@@ -2391,8 +2392,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                 attrs = WindowAttributesExtX11::with_name(attrs, "battlefront-eternal", "battlefront-eternal");
                 attrs = WindowAttributesExtWayland::with_name(attrs, "battlefront-eternal", "battlefront-eternal");
             }
+            let monitor = display_mode::monitor_choice(&self.settings.interface).to_owned();
             if fullscreen {
-                attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+                attrs = attrs.with_fullscreen(Some(display_mode::borderless(event_loop.available_monitors(), &monitor)));
             }
 
             let marker = self.settings.paths.user_data_dir.join(crate::graphics::start_guard::MARKER);
@@ -2475,10 +2477,14 @@ impl ApplicationHandler for StandaloneWindowApp {
                 window.clone(),
                 context.clone(),
             )?);
-            let modes = display_mode::modes(&window);
+            let monitors = display_mode::monitors(&window);
+            eprintln!("monitors: {monitors:?}, chosen {monitor}");
+            bfe_interface::options::set_monitors(&monitors);
+            let modes = display_mode::modes(&window, &monitor);
             eprintln!("startup: graphics and interface ready {:.3} s after start", frame_log::since_start(Instant::now()));
-            eprintln!("display modes: {} offered (desktop {:?})", modes.len(), display_mode::desktop(&window));
-            bfe_interface::options::set_display_modes(&modes, display_mode::desktop(&window));
+            eprintln!("display modes: {} offered (desktop {:?})", modes.len(), display_mode::desktop(&window, &monitor));
+            bfe_interface::options::set_display_modes(&modes, display_mode::desktop(&window, &monitor));
+            self.display_mode.monitor = monitor;
             self.window_mode = display_mode::WindowMode::opening(fullscreen);
             self.window = Some(window);
             let initial_ui_scale = self.ui_scale();
@@ -3648,7 +3654,7 @@ impl StandaloneWindowApp {
             let settings = self.shell.as_ref()
                 .filter(|shell| shell.options_ctrl.display_trial.is_some())
                 .map_or(&self.settings.interface, |shell| &shell.options_ctrl.settings);
-            self.display_mode.update(window, fullscreen, self.focused, display_mode::choice(settings));
+            self.display_mode.update(window, fullscreen, self.focused, display_mode::choice(settings), display_mode::monitor_choice(settings));
         }
 
         // A macOS stream stays on the device it was opened on. Once a second: when the
