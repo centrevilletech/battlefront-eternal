@@ -379,9 +379,11 @@ impl Soldier {
             self.fresh = false;
             return;
         }
-        ease_axes::<M>(
-            cam,
+        cam.p = ease_axes::<M>(
+            cam.p,
+            cam.q,
             target,
+            V::default(),
             [15.0 * if input.posture == 2 { 0.5 } else { 1.0 }; 6],
             dt,
         );
@@ -536,14 +538,38 @@ impl Soldier {
         (near + self.clear_smooth * seg) / len
     }
 }
-pub fn ease_axes<M: Math>(cam: &mut Camera, target: V, rates: [f64; 6], dt: f64) {
+/// Where a camera at `from`, turned by `q`, eases to on its way to `target`. `moved` is how far the target went
+/// since the last frame (`trail`); zero for one that stands.
+pub fn ease_axes<M: Math>(from: V, q: three::Quaternion, target: V, moved: V, rates: [f64; 6], dt: f64) -> V {
     // easeAxes: each signed camera-frame axis follows
     // at its own authored rate, before being rotated back to world space.
-    let mut local = rotate(sub(target, cam.p), inv(cam.q));
-    local.x *= 1.0 - M::exp(-rates[if local.x > 0.0 { 0 } else { 1 }] * dt);
-    local.y *= 1.0 - M::exp(-rates[if local.y > 0.0 { 2 } else { 3 }] * dt);
-    local.z *= 1.0 - M::exp(-rates[if local.z > 0.0 { 4 } else { 5 }] * dt);
-    cam.p = add(cam.p, rotate(local, cam.q));
+    let mut local = rotate(sub(target, from), inv(q));
+    let moved = rotate(moved, inv(q));
+    let x = rates[if local.x > 0.0 { 0 } else { 1 }];
+    let y = rates[if local.y > 0.0 { 2 } else { 3 }];
+    let z = rates[if local.z > 0.0 { 4 } else { 5 }];
+    local.x = local.x * (1.0 - M::exp(-x * dt)) - moved.x * trail::<M>(x, dt);
+    local.y = local.y * (1.0 - M::exp(-y * dt)) - moved.y * trail::<M>(y, dt);
+    local.z = local.z * (1.0 - M::exp(-z * dt)) - moved.z * trail::<M>(z, dt);
+    add(from, rotate(local, q))
+}
+/// The share of its target's move in this frame that an eased camera holds back.
+///
+/// Easing alone (`1 - exp(-rate * dt)` of the way to where the target now is) trails a target moving at `v` by
+/// `v * dt * k / (1 - k)`, `k = exp(-rate * dt)`: further on a short frame than on a long one. Behind a craft at
+/// 100 m/s that is tenths of a metre between two uneven frames, and the craft shakes in the picture. This keeps
+/// the trail of 60 frames a second at every frame time, so there it is nothing and the easing is as it was.
+pub fn trail<M: Math>(rate: f64, dt: f64) -> f64 {
+    const FRAME: f64 = 1.0 / 60.0;
+    if !(rate > 0.0 && dt > 0.0) || dt == FRAME {
+        return 0.0;
+    }
+    let (kept, whole) = (M::exp(-rate * dt), M::exp(-rate * FRAME));
+    // A rate or a frame too small to move the camera at all.
+    if kept == 1.0 || whole == 1.0 {
+        return 0.0;
+    }
+    FRAME * whole / (1.0 - whole) * (1.0 - kept) / dt - kept
 }
 
 /// PlayerCombat.viewBasis, viewEye and eye. A displayed

@@ -150,8 +150,6 @@ impl Fleet {
             }
             let mut row = hull.initial_record(&mut strings);
             row.name = strings.intern_str(name);
-            let texts = bfe_sim::flight::store::FlightTextIds::new(&mut strings);
-            hull.flight.to_store_cached(&mut row, &texts);
             let mut queries = Collision::new(world as usize, None);
             queries.add_collider(
                 index as u32,

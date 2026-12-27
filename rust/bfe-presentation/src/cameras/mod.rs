@@ -818,6 +818,10 @@ impl Phase {
                 world,
             );
         }
+        // A gunner who left his turret takes it up again as a new one.
+        if mode != modes::TURRET as f64 {
+            self.last_turret = -1.0;
+        }
         if !dead && !flag(a, f::PROJECT_ONLY) {
             self.death.watch::<T>(&cam, active_dt)
         }
