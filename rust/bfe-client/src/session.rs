@@ -16,7 +16,7 @@ mod scalar {
 }
 // Sealed to initialized, padding-free numbers. Copy alone would also admit
 // structs with uninitialized padding, which cannot safely become byte slices.
-pub trait Scalar: Copy + scalar::Sealed {}
+pub trait Scalar: bytemuck::Pod + scalar::Sealed {}
 impl Scalar for f64 {}
 impl Scalar for f32 {}
 impl Scalar for u32 {}
@@ -24,12 +24,10 @@ impl Scalar for i32 {}
 impl Scalar for u16 {}
 impl Scalar for u8 {}
 pub fn bytes_mut<T: Scalar>(values: &mut [T]) -> &mut [u8] {
-    unsafe {
-        std::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), std::mem::size_of_val(values))
-    }
+    bytemuck::cast_slice_mut(values)
 }
 pub fn bytes<T: Scalar>(values: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), std::mem::size_of_val(values)) }
+    bytemuck::cast_slice(values)
 }
 // Shared network banks retain their RefCell loan only while a host copy runs.
 // The remaining owners lend slices directly; neither form creates a mirror.
