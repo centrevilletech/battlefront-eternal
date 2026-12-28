@@ -788,7 +788,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 83] = [
+pub static OPTIONS: [OptionSpec; 84] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -815,6 +815,8 @@ pub static OPTIONS: [OptionSpec; 83] = [
         ApplyMode::Live,
         None,
     ),
+    // The Utilities tab has its own reset, independent of flight and ground controls.
+    OptionSpec::fixed("utilityBindings", "utility", "BATTLE HOTKEYS", ApplyMode::Live, None),
     // 4. `flightSensitivity`: starfighter pitch/yaw turn sensitivity multiplier (`0.2..3.0`).
     // Default: `1.0`, range `0.2..3.0` in `0.1` steps (`SliderFormat::OneDecimal`).
     // Displayed at the top of `CONTROL OPTIONS` when the `STARFIGHTER` tab is active.
@@ -1694,11 +1696,12 @@ pub static OPTIONS: [OptionSpec; 83] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 83] = [
+pub const OPTION_KEYS: [&str; 84] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
     "flightBindings",
+    "utilityBindings",
     "flightSensitivity",
     "invertFlightY",
     "flightResponseCurve",
@@ -2081,7 +2084,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 85);
+        assert_eq!(DEFAULTS.len(), 86);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),
