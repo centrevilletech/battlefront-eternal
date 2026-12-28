@@ -722,6 +722,14 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   over a quarter second: in a world on the tick clock (its fire point moves
   with it, so a round fired during the kick leaves from further back), and
   in every client from the shot, on the client's own clock.
+- A walker's turret, aimer and barrel nodes start from the model's rest pose
+  on every frame, crewed or empty, standing, walking or dying: only the aim
+  and the recoil move them, as the original draws them. Its clips' keys for
+  these nodes are left out class by class, in both games: two classes may
+  share a model and aim different nodes (`VehicleTemplate::clips_of`; the
+  2005 loader gives such a class a model record of its own). The AT-AT's clips key
+  its head half a turn round and its guns to match, so playing them put the
+  guns metres away from a head that follows its gunner.
 - `FireOutsideLimits` is per aimer (0 unless set): an aimer whose step had
   to be held back at its `AimerYawLimits` or `AimerPitchLimits` fires no
   round (the shot's turn still passes) unless it says 1. An axis

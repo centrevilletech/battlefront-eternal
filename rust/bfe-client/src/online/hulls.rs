@@ -180,8 +180,8 @@ fn swbf2_unit_pairs(content: &BattleContent, class_name: &str) -> Option<Vec<(St
     Some(bfe_content::map::read_property_pairs(unit.get("properties")))
 }
 /// The rig bones a vehicle's clips move.
-fn animated_bones(t: &bfe_content::content::VehicleTemplate) -> Vec<usize> {
-    t.clips.as_ref().map_or(vec![], |c| {
+fn animated_bones(clips: Option<&bfe_content::clips::Clips>) -> Vec<usize> {
+    clips.map_or(vec![], |c| {
         c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
     })
 }
@@ -191,7 +191,7 @@ pub(super) fn rig_records(
 ) -> Result<Value, String> {
     let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
     let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
-    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t),
+    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t.clips_of(&class.record).as_ref()),
         "hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]});
     let bytes = bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(row)).map_err(|e| e.to_string())?)?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
@@ -497,6 +497,7 @@ impl Hulls {
                 continue;
             };
             let t = &content.content.vehicle_templates[template];
+            let clips = t.clips_of(&class.record);
             let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
@@ -659,7 +660,7 @@ impl Hulls {
                 ("death01", "death"),
                 ("takeoff", "takeoff"),
             ] {
-                descriptor[key] = if let Some(c) = t.clips.as_ref().and_then(|c| c.get(name)) {
+                descriptor[key] = if let Some(c) = clips.as_ref().and_then(|c| c.get(name)) {
                     let handle = owner.load_clip(
                         c.frames_f64() as usize,
                         c.fps,
@@ -735,7 +736,7 @@ impl Hulls {
                 rider,
                 hover,
                 death_span,
-                feet: walker_feet(&class.record, &records, &bones, t.clips.as_ref(), walk_length, &effect),
+                feet: walker_feet(&class.record, &records, &bones, clips.as_ref(), walk_length, &effect),
                 fx,
             });
         }
