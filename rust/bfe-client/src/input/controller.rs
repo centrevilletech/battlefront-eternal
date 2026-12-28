@@ -685,6 +685,18 @@ mod tests {
         assert_ne!(cmd.actions & (1 << Action::Zoom as u8), 0);
     }
 
+    // The top button enters a parked ship or vehicle on foot, once a press, in both games.
+    #[test]
+    fn the_top_button_is_use_on_foot_once_a_press() {
+        for game in [Swbf1, Swbf2] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(game, Infantry);
+            input.pad_button(PadKey::North, true);
+            let used = [1, 2].map(|tick| input.sample_battle(tick, 1, true, 1., 1., false).0 .0.actions & (1 << Action::Use as u8) != 0);
+            assert_eq!(used, [true, false]);
+        }
+    }
+
     // A 2005 turret the battle turns by its class speeds: the look stick asks for a speed (the
     // pad's axes, never past full at any sensitivity) and moves no look, so nothing is banked;
     // let go, it asks for nothing. Elsewhere (rate_turret off) the stick still moves the look.
