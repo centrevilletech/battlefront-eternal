@@ -921,11 +921,10 @@ The 2004 control path, mixer, and movie muting are unchanged.
   child voices still share the 64-voice virtual pool), and 6 active stream
   channels. Virtual voice stealing scores 3D candidates with distance
   attenuation (initialized on voice creation) so distant battles drop instead
-  of evicting close craft or hero sounds, local player weapon fire, hero
-  power casts, and the player's own mounted vehicle or starfighter engine
-  are protected from pool refusal, stealing, and real-slot demotion under
-  saturation (a port rule rather than the 2005 game's, which scores all
-  emitters by distance gain and authored priority), 2005 loop
+  of evicting close craft or hero sounds, local player weapon fire and hero
+  power casts are protected from pool refusal, stealing, and real-slot
+  demotion under saturation (a port rule rather than the 2005 game's, which
+  scores all emitters by distance gain and authored priority), 2005 loop
   controllers request playback on state change (entering range, starting
   fire/spin/turn/throw, or catching a saber) and recover refused or stolen
   loops immediately when free or silent pool capacity opens or on a bounded
@@ -982,6 +981,8 @@ The 2004 control path, mixer, and movie muting are unchanged.
   - Whether 2005 `voiceover` `Attenuation = 0.65` ducks `main` *to*
     `0.65` or *by* `0.65` (currently implemented as `1 - 0.65 = 0.35`,
     -9.1 dB).
+  - What a `soundtrigger` world region plays when enabled (no sound
+    object in the prepared space bank resolves to the region names).
   - `SoundProperties` key `0x47c87922`, unmatched space interior and
     open-space `soundstream` region names, `INTERIOR_SPACE_BLEND = 0.65`,
     `Proximity` default range (`5..150 m`), lightsaber hum vs swing mix

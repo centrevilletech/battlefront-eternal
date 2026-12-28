@@ -2434,20 +2434,12 @@ impl Sound {
         // Space uses the sampled flight frame and its first-person cockpit.
         // Ground seats instead name the occupied hull by id and generation.
         if receiver.space.is_none() {
-            let mount = receiver.own.mount
+            swbf2.director.own_vehicle_class = receiver.own.mount
                 .filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)
-                .and_then(|(id, generation, _)| {
-                    receiver.active_slots().find(|(_, row)| {
-                        row[r::ID] == f64::from(id)
-                            && row[r::GENERATION] == f64::from(generation)
-                            && row[r::KIND] == k::VEHICLE as f64
-                            && row[r::DEAD] == 0.
-                    })
-                });
-            swbf2.director.own_vehicle_class = mount
-                .and_then(|(_, row)| registered(&self.actors, row[r::CLASS_ID] as usize))
+                .and_then(|(id, generation, _)| unit(receiver, id, generation))
+                .filter(|row| row[r::KIND] == k::VEHICLE as f64 && row[r::DEAD] == 0.)
+                .and_then(|row| registered(&self.actors, row[r::CLASS_ID] as usize))
                 .filter(|&class| class < swbf2.classes.len());
-            swbf2.vehicles.own_vehicle_emitter = mount.map(|(slot, _)| slot + 1);
         }
         let cap = self.hero_lives.len();
         let mut observe = |slot: usize, life: (f64, f64), raw_class: usize, alive: bool| {
@@ -2634,9 +2626,6 @@ impl Sound {
         }
 
         // 1. All live space hulls (player and bots): engines, boost cues, tricks, weapons.
-        runtime.phase.set_own_vehicle_emitter_swbf2(
-            frame.mount.filter(|&id| id < MAX_SPACE_HULLS).map(|id| hull_base + id),
-        );
         let mut hull_seen = [false; MAX_SPACE_HULLS];
         for hull in &frame.hulls {
             if hull.id >= MAX_SPACE_HULLS {

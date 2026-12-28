@@ -78,18 +78,13 @@ impl Phase {
             let acceleration = (speed - s.speed) / dt; s.speed = speed;
             if !s.on || !near { self.stop(s.primary, 0.15); s.primary = SILENT; }
             else {
-                let own_vehicle = self.family() == bfe_family::GameFamily::Swbf2
-                    && self.swbf2().is_some_and(|sw| sw.vehicles.own_vehicle_emitter == Some(id));
                 s.retry -= dt;
                 if !self.playing(s.primary) && s.retry <= 0.0 {
-                    let mut ask = Ask::new(self.sound(class, c::ENGINE), FOLEY); ask.emitter = id; ask.looping = Some(true); ask.protected = own_vehicle; s.primary = self.parameterized(ask); s.retry = if own_vehicle { 0.1 } else { 1.0 };
+                    let mut ask = Ask::new(self.sound(class, c::ENGINE), FOLEY); ask.emitter = id; ask.looping = Some(true); s.primary = self.parameterized(ask); s.retry = 1.0;
                     let mut reach: f64 = 0.0;
                     if Layers::is_group(s.primary) { for i in 0..self.layers.count(s.primary) { reach = reach.max(self.engine.reach(self.layers.child(s.primary, i))); } }
                     else { reach = self.engine.reach(s.primary); }
                     if reach > 0.0 { self.reaches[class] = reach; }
-                }
-                if self.family() == bfe_family::GameFamily::Swbf2 && s.primary != SILENT {
-                    self.set_handle_protected(s.primary, own_vehicle);
                 }
                 if Layers::is_group(s.primary) {
                     let mut inputs = [(1.0, true, true); 7];

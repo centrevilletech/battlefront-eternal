@@ -136,7 +136,6 @@ pub struct VehicleBank {
     pub proximity_bindings: Vec<ProximityBinding>,
     pub buildings: Vec<BuildingEmitter>,
     pub own_vehicle_class: Option<usize>,
-    pub own_vehicle_emitter: Option<usize>,
     pub own_first_person: bool,
     cockpit_sound: usize,
     cockpit_voice: u64,
@@ -158,7 +157,6 @@ impl VehicleBank {
             proximity_bindings: Vec::new(),
             buildings: Vec::new(),
             own_vehicle_class: None,
-            own_vehicle_emitter: None,
             own_first_person: true,
             cockpit_sound: NONE,
             cockpit_voice: SILENT,
@@ -454,80 +452,25 @@ impl Phase {
                 (b, a, d)
             };
             if !b.alive {
-                let first_destroyed = !b.damaged;
-                if first_destroyed {
-                    if b.voice != SILENT {
-                        self.stop(b.voice, 0.15);
-                    }
-                    b.voice = SILENT;
-                    b.in_range = false;
-                    b.retry.reset();
-                    b.damaged = true;
+                if b.voice != SILENT {
+                    self.stop(b.voice, 0.15);
+                }
+                if b.voice != SILENT || b.in_range {
                     if let Some(swbf2) = self.swbf2_mut() {
                         swbf2.vehicles.buildings[i].voice = SILENT;
                         swbf2.vehicles.buildings[i].in_range = false;
                         swbf2.vehicles.buildings[i].retry.reset();
-                        swbf2.vehicles.buildings[i].damaged = true;
                     }
                 }
-                let dmg_is_looping = dmg_sound != NONE
-                    && self.engine.sounds.get(dmg_sound).is_some_and(|s| s.looping);
-                if dmg_is_looping {
-                    let now_in_range = {
-                        let mute = self.swbf2_sound_mute_distance(dmg_sound);
-                        mute <= 0.0 || length(sub(b.position, ear)) < mute
-                    };
-                    if now_in_range {
-                        if self.playing(b.voice) {
-                            b.in_range = true;
-                            b.retry.note_live();
-                        } else {
-                            b.voice = SILENT;
-                            let want_start = if !b.in_range {
-                                true
-                            } else {
-                                self.swbf2_loop_should_retry(&mut b.retry, dt, dmg_sound, NONE, Some(b.position), false)
-                            };
-                            if want_start {
-                                let had_room = self.swbf2_loop_has_room(dmg_sound, false);
-                                let voice = self.play_sound_at(dmg_sound, VEHICLE_FX_CATEGORY, NONE, Some(b.position), Some(true));
-                                let live = self.playing(voice);
-                                b.voice = if live { voice } else { SILENT };
-                                b.in_range = true;
-                                b.retry.record(live, had_room);
-                            }
-                        }
-                        if let Some(swbf2) = self.swbf2_mut() {
-                            swbf2.vehicles.buildings[i].voice = b.voice;
-                            swbf2.vehicles.buildings[i].in_range = b.in_range;
-                            swbf2.vehicles.buildings[i].retry = b.retry;
-                        }
-                    } else if b.in_range || b.voice != SILENT {
-                        if b.voice != SILENT {
-                            self.stop(b.voice, 0.15);
-                        }
-                        if let Some(swbf2) = self.swbf2_mut() {
-                            swbf2.vehicles.buildings[i].voice = SILENT;
-                            swbf2.vehicles.buildings[i].in_range = false;
-                            swbf2.vehicles.buildings[i].retry.reset();
-                        }
+                if !b.damaged {
+                    if let Some(swbf2) = self.swbf2_mut() {
+                        swbf2.vehicles.buildings[i].damaged = true;
                     }
-                } else if first_destroyed {
                     self.play_sound_at(dmg_sound, EXPLOSIONS, NONE, Some(b.position), Some(false));
                 }
             } else {
                 if b.damaged {
-                    if b.voice != SILENT {
-                        self.stop(b.voice, 0.15);
-                    }
-                    b.voice = SILENT;
-                    b.in_range = false;
-                    b.retry.reset();
-                    b.damaged = false;
                     if let Some(swbf2) = self.swbf2_mut() {
-                        swbf2.vehicles.buildings[i].voice = SILENT;
-                        swbf2.vehicles.buildings[i].in_range = false;
-                        swbf2.vehicles.buildings[i].retry.reset();
                         swbf2.vehicles.buildings[i].damaged = false;
                     }
                 }
