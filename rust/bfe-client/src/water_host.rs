@@ -498,6 +498,24 @@ impl WaterHost {
         (&self.state, &self.data, &self.phase.config, self.far_reach, self.underwater)
     }
 
+    /// The surface's height now.
+    pub(crate) fn level(&self) -> f64 {
+        self.state.level()
+    }
+
+    /// The ground's height under the water at (x, z); None where there is no water.
+    pub(crate) fn bed(&self, (collision, world): (&crate::online::replay::Collision, u32), x: f64, z: f64) -> Option<f64> {
+        if !self.state.over(x, z) {
+            return None;
+        }
+        let state = &mut collision.borrow_mut().state;
+        // Include fixed surfaces such as ice as well as terrain. Moving bodies
+        // (a boat crossing the water, for example) are not the bed.
+        let ray = bfe_sim::collision::Ray { ox: x, oy: 1e5, oz: z, dx: 0., dy: -1., dz: 0. };
+        let (code, hit) = bfe_sim::collision::world_cast_ray_in(state, world as usize, &ray, 2e5, 0., &[], &[]);
+        (code != bfe_sim::collision::MISS).then_some(hit.py)
+    }
+
     pub(crate) fn surface_quality(&self) -> (f64, bool, f64) {
         (self.quality("scale"), self.shore_quality > 0., if self.shore_foam { self.shore_quality } else { 0. })
     }

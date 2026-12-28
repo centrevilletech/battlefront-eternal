@@ -57,8 +57,11 @@ pub(crate) struct Items {
     // A deleted current-life entry may reactivate. A drained old-life entry
     // never can, even though its pooled Unit still has the same slab slot.
     current_keys: Vec<bool>,
+    // By body slot: the body, life, player and arsenal its bindings were last made for.
+    bound: Vec<Option<Bound>>,
     notice: F3DispenserNotice,
 }
+type Bound = (u32, f64, Option<Ref<Character>>, u32);
 impl Items {
     pub fn new() -> Self {
         // Changed lists are copied into this notice before publication. Its
@@ -73,6 +76,7 @@ impl Items {
             bindings: Vec::new(),
             live_keys: Vec::new(),
             current_keys: Vec::new(),
+            bound: Vec::new(),
             notice,
         }
     }
@@ -299,6 +303,45 @@ pub fn f3_dispenser_binding_in(world_ctx: &mut crate::world::owner::World) -> u3
     }
     super::f3::items_in(&mut world_ctx.units).bind(&mut world_ctx.sim, input);
     1
+}
+
+/// Binds the dispensers of every body whose life, player or arsenal changed
+/// since the last call, keyed by the character playing it (`owned_key_text`),
+/// the same text admission bound. One list per character and dispenser class,
+/// as the 2004 game keeps them: MaxItems counts a character's items across his
+/// lives, and they outlive him. The world's step calls this once its players
+/// have acted and before any body can throw; a throw finds its own life bound.
+pub(crate) fn bind_lives_in(w: &mut crate::world::owner::World) {
+    if !super::f3::active_in(&w.units) { return; }
+    for slot in 0..w.sim.store.unit.slots() {
+        let Some((r, unit)) = w.sim.store.unit.at(slot) else { continue };
+        let now = (r.gen, unit.generation, unit.character, super::f3::arsenal_in(&w.units, slot));
+        let items = super::f3::items_in(&mut w.units);
+        let at = slot as usize;
+        if items.bound.len() <= at { items.bound.resize(at + 1, None); }
+        if items.bound[at] == Some(now) { continue; }
+        items.bound[at] = Some(now);
+        if items.bindings.len() <= at { items.reserve_unit(at + 1); }
+        let mut carried = Vec::new();
+        {
+            let defs = crate::combat::module::defs_in(&mut w.combat);
+            for weapon in unit.combat.weapons.iter().map(|weapon| weapon.def).filter(|&def| defs.weapons.has(def)) {
+                for (level, def) in defs.weapons.class(weapon).levels.iter().enumerate() {
+                    let item = def.obj.get("item");
+                    if !item.truthy() { continue; }
+                    let class = def.obj.get("class").str().map(|name| name.to_string()).unwrap_or_default();
+                    carried.push((weapon, level as u32, class, item.get("base").is_str("portableturret")));
+                }
+            }
+        }
+        for (weapon, level, class, turret) in carried {
+            let name = w.sim.strings.intern_str(&class);
+            let text = crate::items::owned_key_text(crate::items::owned_list_name(&class, turret), now.2, slot, now.0, now.1);
+            let owned_key = w.sim.strings.intern_str(&text);
+            let key = F3UnitKey { slot, generation: now.0, life: now.1 };
+            super::f3::items_in(&mut w.units).bind(&mut w.sim, F3DispenserBinding { key, weapon, level, name, owned_key });
+        }
+    }
 }
 
 /// Item snapshots carry values from this mutation, not views into a row that

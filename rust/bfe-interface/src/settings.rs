@@ -525,7 +525,8 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 22] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 23] = [
+    "utilityBindings",
     "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
@@ -592,7 +593,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 85] = [
+pub const DEFAULTS: [SettingDefault; 86] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -699,6 +700,7 @@ pub const DEFAULTS: [SettingDefault; 85] = [
     SettingDefault::map("keyBindings"),
     // 36. Player-overridden starfighter key bindings (`{}`).
     SettingDefault::map("flightBindings"),
+    SettingDefault::map("utilityBindings"),
     // Near-scene draw distance, distant terrain LOD, mouse look tuning, and HUD stats line.
     // 37. Near-scene full-detail view distance (`"original"`, `"far"`, `"max"`).
     SettingDefault::s("viewDistance", "original"),
@@ -1923,7 +1925,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 85);
+        assert_eq!(DEFAULTS.len(), 86);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

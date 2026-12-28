@@ -486,6 +486,10 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     model.set_hub_rows_focused(hub_rows_focused);
     // And the hub keeps the last page's rows, tabs and bindings: that page stays drawn a moment while it leaves.
     if base.id != "options" {
+        if base.id == "options-controls" && active_tab == bfe_interface::hotkeys::utility::TAB {
+            controls_heading = "BATTLE HOTKEYS".into();
+            option_note = "Applies to all seats. Esc always opens the pause menu.".into();
+        }
         model.set_has_bindings(has_bindings(base));
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
@@ -547,6 +551,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         let mut selected_btn = 0i32;
         for w in &top.widgets {
             match w {
+                Widget::Text(t) if top.key_capture.is_some() => msg_lines.extend(t.text.lines().map(caption)),
                 Widget::Text(t) if !t.text.is_empty() => msg_lines.push(t.text.as_str()),
                 Widget::Button(b) => accept_label = b.text.clone(),
                 Widget::HorizontalButtons(hb) => {

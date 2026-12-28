@@ -160,11 +160,15 @@ impl Playback {
             rate
         )
     }
-    pub fn key(&mut self, key: &str, pressed: bool, world: &mut WorldThread) -> bool {
-        if !matches!(
+    pub(super) fn owns_key(key: &str) -> bool {
+        matches!(
             key,
             "KeyP" | "BracketLeft" | "BracketRight" | "PageUp" | "PageDown" | "F6"
-        ) {
+        )
+    }
+
+    pub fn key(&mut self, key: &str, pressed: bool, world: &mut WorldThread) -> bool {
+        if !Self::owns_key(key) {
             return false;
         }
         if !pressed {

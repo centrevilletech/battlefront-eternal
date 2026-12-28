@@ -2,7 +2,9 @@
 
 mod context;
 mod swbf2;
+pub mod utility;
 pub use context::{BindingMap, ControlContext};
+pub(crate) use swbf2::key_name as swbf2_key_name;
 pub use swbf2::{swbf2_key_caption, swbf2_key_labels};
 use bfe_family::GameFamily;
 
@@ -356,6 +358,12 @@ pub fn flat_bindings() -> BTreeMap<String, Vec<String>> {
 /// An unrelated rebind must see the same defaults as the controls page and the battle.
 pub fn movement_overrides(saved: &BindingMap) -> std::borrow::Cow<'_, BindingMap> {
     let mut resolved = std::borrow::Cow::Borrowed(saved);
+    // Older profiles may have assigned the later stats default to a game action.
+    if !saved.contains_key(utility::STATS) && DEFAULT_FLAT_BINDINGS.iter().any(|(action, _)| {
+        saved.get(*action).is_some_and(|keys| keys.iter().any(|key| key == "Backquote"))
+    }) {
+        resolved.to_mut().insert(utility::STATS.into(), Vec::new());
+    }
     for (action, defaults) in DEFAULT_FLAT_BINDINGS {
         if !matches!(action, "axes.forward+" | "axes.forward-" | "axes.right+" | "axes.right-") {
             continue;

@@ -649,11 +649,10 @@ fn sync_detail(
             return;
         };
         let r = &m.record;
-        if let Some(package) = mgr.catalogue.iter().find(|e| e.id == r.id)
-            .and_then(|e| super::mods_manager::package_fact(e, &r.parts))
-        {
-            list.push(package);
-        }
+        let package = mgr.catalogue.iter().find(|e| e.id == r.id)
+            .and_then(|e| super::mods_manager::package_fact(e, &r.parts));
+        let guided = package.as_ref().is_some_and(|p| p.warn);
+        list.extend(package);
         if let Some(generation) = r.prepared_generation {
             let label = if r.prepared_stale {
                 "Previous install"
@@ -723,7 +722,8 @@ fn sync_detail(
             };
             list.push(warn("CONFLICT", text));
         }
-        let (failures, notes): (Vec<&String>, Vec<&String>) = r.problems.iter().partition(|p| is_failure(p));
+        let (failures, notes): (Vec<&String>, Vec<&String>) =
+            super::mods_manager::package_notes(&r.problems, guided).partition(|p| is_failure(p));
         for p in failures {
             list.push(warn("PROBLEM", p.clone()));
         }

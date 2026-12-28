@@ -147,6 +147,12 @@ impl Default for Swbf2PowerBank {
 }
 
 impl Swbf2PowerBank {
+    pub(super) fn discard_inputs(&mut self) {
+        self.events_len = 0;
+        self.holds_pending = false;
+        self.throws_pending = false;
+    }
+
     pub fn push_event(&mut self, event: PowerAudioEvent) {
         if self.events_len < MAX_POWER_AUDIO_EVENTS {
             self.events[self.events_len] = Some(event);

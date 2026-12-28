@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-63`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-64`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,15 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
+changes these results, all in Battlefront II:
+- In Enhanced, bots in a vehicle's gun seat choose between its weapons, and the
+  AT-ST gunner fires his rocket and steers it to his target.
+- The Bothan Spy's stealth field flickers now and then, its fade follows his
+  speed as the 2005 game's does, and bots do not see him while any of it is up.
+
+The wire layout is unchanged, and 2004 battles play as before.
 
 **Combat, vehicles and orders after Preview 500.** Revision `bfe-sim-63`
 changes these results:

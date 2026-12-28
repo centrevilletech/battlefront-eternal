@@ -7,6 +7,7 @@ code symbolically recovers each call with its literal arguments, which is all
 the port needs (teams, unit classes, counts, bleed thresholds, death regions).
 """
 
+import math
 import struct
 
 from ucfb import child, chunks, cstr_at
@@ -359,6 +360,22 @@ def mission_setup(chunk):
             # How many power-ups and mines the world may hold at once.
             setup.setdefault("pools", {})[POOLS[literal[0]]] = int(literal[1])
     return setup
+
+
+def mission_fish(chunk):
+    """The fish a mission puts in its map's water: each type's picture and
+    length in metres (SetNumFishTypes, SetFishType), only ever drawn."""
+    count, kinds = 0, {}
+    for name, args in calls(load(chunk)):
+        if name == "SetNumFishTypes" and args and type(args[0]) in (float, int):
+            count = int(min(args[0], 3)) if math.isfinite(args[0]) and args[0] > 0 else 0
+        elif name == "SetFishType" and len(args) >= 3:
+            index, size, texture = args[:3]
+            if (type(index) in (float, int) and index in (0, 1, 2)
+                    and type(size) in (float, int) and 0 < size <= 20 and round(size, 6) > 0
+                    and isinstance(texture, str) and texture.strip()):
+                kinds[int(index)] = {"texture": texture, "size": round(size, 6)}
+    return [kinds[i] for i in range(count) if i in kinds]
 
 
 # Memory pools a mission can size, by the item base they hold.

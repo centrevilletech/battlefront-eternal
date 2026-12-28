@@ -91,7 +91,7 @@ impl Context {
         let result=self.owned(|w|admit::mission::admit_developer_mission_announcing(w,files,options,selection,preferences,announce)
             .map(|(admitted,journal,_)|(admitted,journal)))?.map_err(admit_error)?;
         if preferences.direct_spawn {
-            self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;
+            self.owned(crate::units::f3_items::bind_lives_in)?;
         }
         self.world_host_admitted_random(options.seed,result.0.handles.player)?;
         Ok(result)
@@ -102,7 +102,7 @@ impl Context {
     /// publication host. One call a battle, before `world_step_init`.
     pub fn world_admit(&self, files: &dyn Files, options: &Options) -> Result<Admitted, Error> {
         let admitted = self.owned(|w| admit::admit(w, files, options))?.map_err(admit_error)?;
-        self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;
+        self.owned(crate::units::f3_items::bind_lives_in)?;
         self.world_host_admitted_random(options.seed, admitted.handles.player)?;
         Ok(admitted)
     }
@@ -123,7 +123,7 @@ impl Context {
         // life): bind that life's dispensers now, as a direct mission deployment
         // does, or its first throw finds them bound to the old life and stops the world.
         if !spawn_screen {
-            self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;
+            self.owned(crate::units::f3_items::bind_lives_in)?;
         }
         self.world_host_admitted_random(options.seed, admitted.handles.player)?;
         Ok(admitted)

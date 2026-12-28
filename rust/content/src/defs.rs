@@ -365,6 +365,13 @@ impl Defs {
         Ok(defs)
     }
 
+    /// Numbers the combat definitions as a recording's own list does (see
+    /// [`EntityRegistry::follow_recorded`]).
+    pub fn follow_recorded(&mut self, named: &[&str]) {
+        self.registry.follow_recorded(named);
+        self.combat_ids = (1..).zip(&self.registry.combat).filter_map(|(id, (_, v))| Some((identity(v)?, id))).collect();
+    }
+
     /// The wire's combat id of a definition (by identity, as
     /// definitionId).
     pub fn combat_id(&self, def: &Value) -> Option<u16> {
