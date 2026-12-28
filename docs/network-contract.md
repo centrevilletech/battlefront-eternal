@@ -343,6 +343,14 @@ player's vehicle guns from the view that player is using, so shots land where
 the reticle points. Bots aim as before. Update clients and servers together.
 Protocol 5 and the record layouts are unchanged.
 
+**Battlefront II launcher poses.** In `bfe-sim-61`, launchers that use throw
+timing but stay in hand (`HideOnFire` set to zero) publish a `shot` without
+the extra `weaponAction` that starts a hand throw. This shifts later combat
+record IDs and changes the publication digest. Hand throws keep their
+preparation event. Charge, release and ammunition use are unchanged.
+Update clients and servers together. Protocol 5 and the record layouts
+are unchanged.
+
 **Battlefront II knockdowns.** Revision `bfe-sim-59` lets a living soldier
 resume falling after sliding off a roof. The server and the predicting client
 use the same slide timeout. The server records the hit on the tick it happens

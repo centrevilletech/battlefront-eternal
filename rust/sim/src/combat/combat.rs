@@ -966,8 +966,13 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         let w = &c.weapons[i];
         if w.thrown(&defs.weapons) && w.busy() && !was.throwing {
             world.throw_started(u);
-            let action = throw_action(family, w.level(class), w.charge);
-            weapon_action(c, defs, action, c.weapons[i].def, posture, world);
+            // A 2005 launcher uses the throw clock but stays in hand. Its
+            // shot already plays the gun's fire clip. A separate prepare
+            // notice would start an offhand throw (it carries no weapon id).
+            if family != bfe_family::GameFamily::Swbf2 || !matches!(class.base().get(K::HideOnFire), Js::Num(0.)) {
+                let action = throw_action(family, w.level(class), w.charge);
+                weapon_action(c, defs, action, c.weapons[i].def, posture, world);
+            }
         }
         c.seen[i].reloading = c.weapons[i].reloading();
         c.seen[i].throwing = c.weapons[i].busy();
@@ -3058,11 +3063,12 @@ mod rearm_tests {
         droid: Option<u32>,
         entered: u32,
         actions: Vec<(String, bool)>,
+        order: Vec<&'static str>,
     }
 
     impl ZoomTestWorld {
         fn new(family: bfe_family::GameFamily) -> Self {
-            Self { permitted: true, family, droid: None, entered: 0, actions: Vec::new() }
+            Self { permitted: true, family, droid: None, entered: 0, actions: Vec::new(), order: Vec::new() }
         }
     }
 
@@ -3085,19 +3091,23 @@ mod rearm_tests {
         fn lock_key(&mut self, _: Option<crate::gen::RepairTarget>) -> crate::store::StrId { crate::store::StrId(0) }
         fn repair(&mut self, _: u32, _: Option<crate::gen::RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
         fn lock_pick(&mut self, _: u32, _: &crate::gen::Weapon, _: &Vector3, _: &Vector3, _: bool) -> LockPick { LockPick::None }
-        fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+        fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, bind: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {
+            self.order.push(if bind { "bound round" } else { "unbound round" });
+        }
         fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
         fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
         fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
         fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
         fn has_lightning(&mut self, _: &str) -> bool { false }
-        fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+        fn throw_started(&mut self, _: &Unit) { self.order.push("start"); }
+        fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) { self.order.push("shot"); }
         fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
         fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
         fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
         fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
         fn presentation(&mut self, p: &Presentation) {
             if let Presentation::WeaponAction { action, prepare, .. } = p {
+                self.order.push("action");
                 self.actions.push(((*action).to_owned(), *prepare));
             }
         }
@@ -3309,6 +3319,52 @@ mod rearm_tests {
         // Replacing the active primary (award weapon swap) clears zoom.
         assert!(rearm(&mut combat, &[DefId(1), DefId(3)], &defs.weapons));
         assert_eq!(combat.zoom_step, 0.0, "primary weapon rearm must clear zoom");
+    }
+
+    #[test]
+    fn a_launcher_keeps_its_throw_clock_but_only_a_hand_throw_needs_a_prepare_notice_in_2005() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+
+        for (family, base, hide, prepare) in [
+            (Swbf2, "grenade", 0., false),
+            (Swbf2, "remote", 0., false),
+            (Swbf2, "grenade", 1., true),
+            (Swbf1, "grenade", 0., true),
+        ] {
+            let (mut defs, mut combat, mut unit) = zoom_rifle_setup();
+            let fields = vec![
+                ("base".into(), Js::Str(base.into())),
+                ("channel".into(), Js::Num(0.)),
+                ("AnimationBank".into(), Js::Str("rifle".into())),
+                ("HideOnFire".into(), Js::Num(hide)),
+                ("MaxPressedTime".into(), Js::Num(0.1)),
+                ("InitialSalvoDelay".into(), Js::Num(0.)),
+                ("ShotDelay".into(), Js::Num(0.5)),
+                ("RoundsPerClip".into(), Js::Num(3.)),
+                ("ordnance".into(), Js::Obj(Rc::new(JsObj::default()))),
+            ];
+            defs.weapons.set(DefId(0), WeaponClass::new_for_family(family, Rc::new(JsObj { fields, def: None })));
+            combat.weapons[0] = crate::gen::Weapon::create(DefId(0), &defs.weapons, true);
+            let mut world = ZoomTestWorld::new(family);
+            let mut scratch = Scratch::default();
+            for tick in 0..=6 {
+                unit.controls.pressed[0] = tick == 0;
+                unit.intent.buttons[0] = f64::from(tick < 6);
+                update_buffered(&mut combat, 0, &mut unit, &defs, 1. / 60., 0., &Edges::default(), &mut world, &mut scratch);
+                assert_eq!(scratch.shots.len(), usize::from(tick == 6));
+            }
+            let w = &combat.weapons[0];
+            assert!(w.released && w.throw_time == 0. && w.wait > 0.);
+            assert_eq!(w.clip, 1. - w.per_shot);
+            assert_eq!(w.hidden, hide != 0.);
+            assert_eq!(world.actions.len(), usize::from(prepare));
+            if prepare {
+                assert_eq!(world.actions[0], ("shoot3".to_owned(), true));
+                assert_eq!(world.order, ["start", "action", "shot", "unbound round"]);
+            } else {
+                assert_eq!(world.order, ["start", "shot", "unbound round"]);
+            }
+        }
     }
 
     #[test]
