@@ -330,7 +330,11 @@ pub(crate) fn join_targets<R>(
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(JOIN_CANCELLED.into());
             }
-            match prepare(target) {
+            let result = prepare(target);
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(JOIN_CANCELLED.into());
+            }
+            match result {
                 Ok(ready) => {
                     if let Some(next) = next_of(&ready) {
                         let since = *between.get_or_insert_with(|| {
@@ -375,7 +379,7 @@ pub(crate) fn join_targets<R>(
                 Err(PrepareError::Failed(error)) => {
                     eprintln!("online join: {target}: {error}");
                     retry &= transient(&error);
-                    let answered = !unreachable(&error);
+                    let answered = if other_way { !transient(&error) } else { !unreachable(&error) };
                     reached |= answered;
                     if failure.as_ref().is_none_or(|(had, _)| answered && !had) {
                         failure = Some((answered, error));
@@ -2429,6 +2433,7 @@ impl BattleController {
                 launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                 launch.spectate,
                 gate,
+                cancelled.clone(),
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
@@ -6140,6 +6145,11 @@ mod tests {
             Err::<(), _>(PrepareError::Failed(if target == "192.0.2.1:1" { "cannot reach server information endpoint" } else { "server information request failed" }.into()))
         }, |_| None, |_| {});
         assert_eq!(answered.err().as_deref(), Some("server information request failed"));
+        let left = join_targets(&targets[..1], true, &cancelled, |_| {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            Err::<(), _>(PrepareError::Failed("cannot reach server information endpoint".into()))
+        }, |_| None, |_| {});
+        assert_eq!(left.err().as_deref(), Some(JOIN_CANCELLED));
     }
 
     // The whole join of a direct-only server whose listed port is closed: the online service
@@ -6147,15 +6157,18 @@ mod tests {
     #[test]
     fn a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let directory = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         // The directory's address and the profile are read from the environment.
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "--nocapture", "app::battle::tests::closed_port_join"])
-            .env("BFE_MASTER_URL", format!("http://{directory}"))
-            .env("XDG_DATA_HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("APPDATA", dir.path())
-            .output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        for tcp in [false, true] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let directory = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            if tcp { command.env("BFE_TEST_TCP_ONLY", "1"); }
+            let out = command.args(["--ignored", "--exact", "--nocapture", "app::battle::tests::closed_port_join"])
+                .env("BFE_MASTER_URL", format!("http://{directory}"))
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("APPDATA", dir.path())
+                .output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        }
     }
 
     #[test]
@@ -6168,7 +6181,7 @@ mod tests {
         let mut game = bfe_server::udp_server::UdpGameServer::bind(0, Some("127.0.0.1"), identity, 8, 8, 100_000,
             "content".into(), "fingerprint".into()).unwrap();
         let port = game.port();
-        // The router: the listed port takes no connection.
+        // The router takes TCP connections only in the second case.
         let shut = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let row = serde_json::json!({"id": id, "name": "Behind a router", "relayPolicy": "never",
             "endpoints": [{"address": "127.0.0.1", "port": shut.local_addr().unwrap().port(), "transport": "udp"}],
@@ -6176,6 +6189,19 @@ mod tests {
             "query": "?map=nab2&side=rep&match=ab", "rotation": ["swbf1/nab2:rep:conquest"],
             "battle": {"map": "nab2", "side": "rep", "era": "cw", "mode": "conquest"}, "players": 1, "maxPlayers": 64});
         let entry: bfe_online::ServerEntry = serde_json::from_value(row.clone()).unwrap();
+        if std::env::var_os("BFE_TEST_TCP_ONLY").is_some() {
+            let tcp = std::net::TcpListener::bind(shut.local_addr().unwrap()).unwrap();
+            let mut info = row.clone();
+            info["profile"] = contract::PROFILE.into();
+            info["fingerprint"] = "fingerprint".into();
+            std::thread::spawn(move || {
+                let (mut stream, _) = tcp.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let body = info.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            });
+        }
         let address = std::env::var("BFE_MASTER_URL").unwrap();
         let http = std::net::TcpListener::bind(address.strip_prefix("http://").unwrap()).unwrap();
         let server_id = id.clone();
@@ -6891,7 +6917,8 @@ mod family_tests {
             project_root: dir.clone(),
         };
         let settings = crate::app::settings::AppSettingsStore::load(paths);
-        let id = "ab".repeat(32);
+        let identity = bfe_transport::crypto::Identity::generate().unwrap();
+        let id = identity.id_hex();
         let reply = |extra: &str| {
             format!(
                 r#"{{"id":"{id}","protocol":{},"profile":"{}","simulation":"{}","content":"c","query":"?map=tat2&side=all&match={}"{extra}}}"#,
@@ -6906,6 +6933,21 @@ mod family_tests {
             let (first, _) = info_server(reply(refusing));
             let (second, asked) = info_server(reply(""));
             let (host, port) = first.rsplit_once(':').unwrap();
+            // The accepted reply has a working game port too. A TCP-only
+            // fixture would correctly fall through to the next address.
+            let responder = sits_out.then(|| {
+                let mut game = bfe_server::udp_server::UdpGameServer::bind(port.parse().unwrap(), Some(host),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < std::time::Duration::from_secs(5) {
+                        game.poll(|_| false);
+                        if game.endpoint.counters.initiations > 0 { return; }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    panic!("missing game port check");
+                })
+            });
             let launch = super::MultiplayerLaunch {
                 kind: bfe_shell::screens::MultiplayerKind::Online,
                 server_id: id.clone(),
@@ -6926,7 +6968,8 @@ mod family_tests {
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
-            if sits_out {
+            if let Some(responder) = responder {
+                responder.join().unwrap();
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");
             } else {
