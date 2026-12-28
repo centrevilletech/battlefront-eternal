@@ -723,7 +723,11 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
 - A barrel that fires kicks back `BarrelRecoil` along its own z, decaying
   over a quarter second: in a world on the tick clock (its fire point moves
   with it, so a round fired during the kick leaves from further back), and
-  in every client from the shot, on the client's own clock.
+  in every client from the shot, on the client's own clock. A client's kick
+  is drawn only: its own rounds and flashes leave from the resting fire point.
+  A Battlefront II aimer that gives a recoil without naming a barrel (the
+  AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
+  original. Stationary turrets draw none yet.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose
   on every frame, crewed or empty, standing, walking or dying: only the aim
   and the recoil move them, as the original draws them. Its clips' keys for

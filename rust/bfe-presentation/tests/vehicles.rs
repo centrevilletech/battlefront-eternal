@@ -624,3 +624,32 @@ fn barrel_recoil_travels_authored_distance_over_quarter_second_and_resets_on_unb
     pose_at(&mut v, 10.0);
     assert!(travel(barrel_pos(&v, 3)).abs() < 1e-12, "unbind_rig must clear kicks");
 }
+
+#[test]
+fn a_craft_shot_down_mid_kick_finishes_its_recoil_and_fires_from_its_resting_muzzle() {
+    let mut v = Vehicles::new();
+    let c = clip(&mut v);
+    let mut d: RigInput = serde_json::from_value(rig(false, c)).unwrap();
+    d.wheels.clear();
+    let r = v.add_rig(d);
+    let marker = |v: &Vehicles| -> [f64; 3] {
+        v.slot_nodes(r, 0).unwrap()[4 * vn::STRIDE + vn::WORLD + 12..][..3].try_into().unwrap()
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    let step = |v: &mut Vehicles, m: u32, now: f64| {
+        entry(v, 0, r, m, 1.0 / 60.0);
+        v.input[vf::STRIDE + ve::NOW] = now;
+        frame(v, 1);
+    };
+    step(&mut v, mode::ALIVE, 5.0);
+    let rest = marker(&v);
+    assert!(v.unkicked(r, 4).is_none(), "nothing is kicked");
+    let kicks = v.slot_kicks(r, 0);
+    v.stream_in[kicks] = 5.0;
+    step(&mut v, mode::ALIVE, 5.0);
+    assert!(!near(marker(&v), rest), "the drawn muzzle moves with its barrel");
+    assert!(near(v.unkicked(r, 4).unwrap(), rest), "{:?} is not {rest:?}", v.unkicked(r, 4));
+    // A wreck without a death clip: before, its barrel stayed where the kick had it.
+    step(&mut v, mode::DYING, 6.0);
+    assert!(v.unkicked(r, 4).is_none(), "the barrel is back at rest");
+}

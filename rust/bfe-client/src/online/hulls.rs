@@ -631,21 +631,11 @@ impl Hulls {
                     weapons.push(a);
                     let mut mk = Vec::new();
                     for m in w["muzzles"].as_array().unwrap() {
-                        let kick = if !m["rest"].is_null() && !m["barrel"].is_null() {
-                            let barrel = m["barrel"].as_i64().unwrap_or(0) - 1;
-                            if barrel >= 0 && (barrel as usize) < bone_count {
-                                let mut m = m.clone();
-                                m["barrel"] = json!(barrel);
-                                muzzles.push(m);
-                                let idx = kick_cursor;
-                                kick_cursor += 1;
-                                Some(idx)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
+                        let kick = kicking_barrel(w, m, bone_count, content.family == bfe_family::GameFamily::Swbf2).map(|m| {
+                            muzzles.push(m);
+                            kick_cursor += 1;
+                            kick_cursor - 1
+                        });
                         mk.push(kick);
                     }
                     weapon_kicks.push(mk);
@@ -960,7 +950,11 @@ impl Hulls {
         let weapon = model.guns.get(gun.seat)?.get(gun.slot)?;
         let nodes = self.owner.slot_nodes(slot.rig, 0)?;
         let turret = model.turret_seats.get(gun.seat)?.0;
-        let origin = weapon.point(gun.barrel, turret, model.bounds, nodes)?;
+        let muzzle = gun.barrel.checked_rem(weapon.muzzles.len()).map(|i| weapon.muzzles[i].0);
+        let origin = match muzzle.and_then(|node| self.owner.unkicked(slot.rig, node)) {
+            Some(origin) => origin,
+            None => weapon.point(gun.barrel, turret, model.bounds, nodes)?,
+        };
         let at = self.owner.slot_seats(slot.rig, 0) + gun.seat * seat::STRIDE;
         let input = self.owner.stream_in.get(at..at + seat::STRIDE)?;
         let forward = seat_forward(model.flying, gun.seat, slot.flight_frame, [input[seat::AIM_YAW], input[seat::PITCH]]);
@@ -1792,6 +1786,25 @@ impl Hulls {
         }
         (records, bones)
     }
+}
+
+/// A muzzle's barrel as the pose owner takes it, or None for one that has
+/// none. Battlefront II can give a recoil without naming a barrel (the AT-AT's
+/// chin guns): our records then name the aimer's own node, which the original
+/// never kicks.
+fn kicking_barrel(weapon: &Value, muzzle: &Value, bones: usize, swbf2: bool) -> Option<Value> {
+    if muzzle["rest"].is_null() {
+        return None;
+    }
+    let node = muzzle["barrel"].as_i64()?;
+    let barrel = node.checked_sub(1).filter(|&b| usize::try_from(b).is_ok_and(|b| b < bones))?;
+    let mut kicking = muzzle.clone();
+    kicking["barrel"] = json!(barrel);
+    let aimer = muzzle["sourceAimer"].as_u64().and_then(|a| weapon["aimers"].get(a as usize));
+    if swbf2 && aimer.is_some_and(|a| a["bone"].as_i64() == Some(node)) {
+        kicking["recoil"] = json!(0);
+    }
+    Some(kicking)
 }
 
 fn weapon_flat_index(guns: &[Vec<SeatGun>], seat: usize, weapon: usize) -> usize {
@@ -2674,6 +2687,13 @@ mod recoil_tests {
         assert!((skin_offset(&hulls, own_key, 1)[2] - (-0.25)).abs() < 1e-5);
         assert!(skin_offset(&hulls, own_key, 2)[2].abs() < 1e-5);
 
+        // Only the drawing moves: the next round leaves from the gun's own fire point.
+        let origin = |hulls: &Hulls| hulls.gun_pose(gun0).expect("fire point").0;
+        assert!((world_pos(&hulls, own_key, 6)[2] - 1.75).abs() < 1e-9, "the drawn marker is kicked back");
+        for (got, want) in origin(&hulls).iter().zip([-1.5, 1.0, 2.0]) {
+            assert!((got - want).abs() < 1e-9, "fire point {:?}", origin(&hulls));
+        }
+
         // Authoritative returning shot arrives 4 ticks later (simulating online RTT): must not double-kick.
         for t in 121..=138 {
             if t == 124 {
@@ -2774,6 +2794,19 @@ mod recoil_tests {
     }
 
     #[test]
+    fn a_2005_recoil_without_a_named_barrel_moves_nothing() {
+        let weapon = json!({"aimers": [{"bone": 3}, {"bone": 5}]});
+        let muzzle = |barrel: i32| json!({"fireNode": 9, "sourceAimer": 0, "barrel": barrel, "rest": [0., 0., 0.], "recoil": 0.4});
+        let recoil = |barrel, swbf2| kicking_barrel(&weapon, &muzzle(barrel), 6, swbf2).map(|m| (m["barrel"].as_i64(), m["recoil"].as_f64()));
+        assert_eq!(recoil(3, true), Some((Some(2), Some(0.))), "the aimer's own node");
+        assert_eq!(recoil(3, false), Some((Some(2), Some(0.4))), "2004 names it");
+        assert_eq!(recoil(4, true), Some((Some(3), Some(0.4))), "a barrel of its own");
+        assert_eq!(recoil(0, true), None, "the root is no barrel");
+        assert_eq!(recoil(7, true), None, "a node past the bones");
+        assert!(kicking_barrel(&weapon, &json!({"barrel": 4, "rest": null}), 6, true).is_none());
+    }
+
+    #[test]
     #[ignore = "requires prepared Battlefront (2004) in BFE_SWBF1_PREPARED and Battlefront II (2005) in BFE_SWBF2_PREPARED"]
     fn prepared_bf1_and_bf2_vehicle_barrels_recoil_to_authored_distance_and_time() {
         use bfe_content_native::BattleContent;
@@ -2819,23 +2852,12 @@ mod recoil_tests {
                     weapons.push(a);
                     let mut mk = Vec::new();
                     for (mi, m) in w["muzzles"].as_array().unwrap().iter().enumerate() {
-                        let kick = if !m["rest"].is_null() && !m["barrel"].is_null() {
-                            let b = m["barrel"].as_i64().unwrap_or(0) - 1;
-                            if b >= 0 && (b as usize) < bone_count {
-                                let mut m = m.clone();
-                                m["barrel"] = json!(b);
-                                let recoil = m["recoil"].as_f64().unwrap_or(0.);
-                                let idx = kick_cursor;
-                                kick_cursor += 1;
-                                authored.push((si, wi, mi, idx, b as usize, recoil));
-                                muzzles.push(m);
-                                Some(idx)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
+                        let kick = kicking_barrel(w, m, bone_count, label == "BF2").map(|m| {
+                            authored.push((si, wi, mi, kick_cursor, m["barrel"].as_i64().unwrap() as usize, m["recoil"].as_f64().unwrap_or(0.)));
+                            muzzles.push(m);
+                            kick_cursor += 1;
+                            kick_cursor - 1
+                        });
                         mk.push(kick);
                     }
                     weapon_kicks.push(mk);
@@ -2843,7 +2865,6 @@ mod recoil_tests {
                 seat_kicks.push(weapon_kicks);
                 seats.push(json!({"turret":v["turret"].as_i64().unwrap_or(0)-1,"up":v["up"],"yawFactor":v["yawFactor"],"pitchFactor":v["pitchFactor"],"weapons":weapons,"muzzles":muzzles,"rider":{"node":v["rider"]["node"].as_i64().unwrap_or(-1),"turnRate":v["turnRate"],"pitchLimits":v["pitchLimits"],"yawLimits":v["yawLimits"],"wrap":v["wrapYaw"]}}));
             }
-            assert!(authored.iter().any(|&(_, _, _, _, _, r)| r > 0.0), "{label}/{want_class}: expected recoiling barrels");
             let rest_nodes: Vec<_> = nodes[1 + bone_count..].iter().map(|node| {
                 let p = node["pose"].as_array().unwrap();
                 json!({"parent":node["parent"],"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"skinned":false})
@@ -2958,6 +2979,11 @@ mod recoil_tests {
                 }
                 tick += 30.0;
                 verified += 1;
+            }
+            // Its chin guns give a recoil but name no barrel in Battlefront II.
+            if label == "BF2" && want_class == "imp_walk_atat" {
+                assert_eq!(verified, 0, "chin guns stay still");
+                return;
             }
             println!("RECOIL {label} {want_class}: verified {verified} recoiling barrels through Hulls::frame skin matrices (authored BarrelRecoil, 0.25s decay)");
             assert!(verified > 0);

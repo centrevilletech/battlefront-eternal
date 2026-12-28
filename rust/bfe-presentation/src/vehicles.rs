@@ -775,6 +775,25 @@ impl Vehicles {
         self.stream_out.get(start..start + rig.nodes.len() * vn::STRIDE)
     }
 
+    /// Where a published node would be with every barrel at rest, or None
+    /// when none is kicked back. Recoil is drawn only: a round and its flash
+    /// leave from the gun's own fire point.
+    pub fn unkicked(&self, rig: usize, node: usize) -> Option<[f64; 3]> {
+        let r = self.rigs.get(rig)?;
+        if r.muzzles.iter().all(|m| r.tree.node(m.barrel).position == m.rest) {
+            return None;
+        }
+        let place = |id: NodeId| r.muzzles.iter().find(|m| m.barrel == id).map_or(r.tree.node(id).position, |m| m.rest);
+        let mut at = *r.nodes.get(node)?;
+        let mut p = place(at);
+        while let Some(parent) = r.tree.node(at).parent {
+            let n = r.tree.node(parent);
+            p.multiply(&n.scale).apply_quaternion(&n.quaternion).add(&place(parent));
+            at = parent;
+        }
+        Some([p.x, p.y, p.z])
+    }
+
     /// The entries the host wrote, clamped to the records; one whose rig or
     /// streams do not fit is skipped (counted in the header).
     fn entries(&self) -> usize {
@@ -875,7 +894,7 @@ impl Vehicles {
             if m == mode::ALIVE as f64 || m == mode::RENDER as f64 {
                 pose_alive(r, slot, &self.clips, x, sin, self.heights[e], out);
             } else if m == mode::DYING as f64 {
-                pose_dying(r, slot, &self.clips, x, out);
+                pose_dying(r, slot, &self.clips, x, sin, out);
             } else {
                 continue;
             }
@@ -1525,7 +1544,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
 
 /// presentDying: where it was destroyed, its bones in its death clip at
 /// the time it has been dying, eased in from its last pose alive.
-fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], out: &mut [f64]) {
+fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], out: &mut [f64]) {
     let root = r.root;
     // Where it was destroyed; a ground hull at its last heading and lean.
     r.tree.node_mut(root).position = v3(&x[ve::POSITION..]);
@@ -1580,6 +1599,9 @@ fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], out: &mut [f6
                 n.position.lerp_vectors(&from_t, &p, w);
             }
         }
+    } else {
+        // Without a death clip nothing else moves a barrel caught mid-kick.
+        recoil_barrels(r, sin, x[ve::NOW]);
     }
     r.tree.update_matrix_world(root, true);
 }
