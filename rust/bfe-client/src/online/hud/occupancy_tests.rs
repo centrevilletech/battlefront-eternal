@@ -650,6 +650,27 @@ fn a_command_vehicle_retaken_and_destroyed_between_two_frames_is_its_last_crews_
     }
 }
 
+#[test]
+fn a_command_vehicle_keeps_a_crew_whose_tick_came_whole_long_after() {
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    // The enemy takes our walker and leaves.
+    for crew in [Some((20, 0)), None] {
+        world.tick(&mut receiver, false, &walkers([crew, None], STANDING));
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [2, 2]);
+    }
+    // One of ours takes it back and gets out, but the packets of that tick are held up.
+    let late = world.publish(&walkers([None, Some((20, 1))], STANDING));
+    for _ in 0..20 {
+        world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [2, 2]);
+    }
+    arrive(&mut receiver, late.tick, &late.parts);
+    arrive(&mut receiver, late.tick, &[late.own]);
+    for _ in 0..2 {
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 2]);
+    }
+}
+
 /// A tick with these rows arrives after men who walk on in the next one. The next one's first
 /// packet, with whoever was here before the crowd, never does.
 fn overtaken(world: &mut Authority, receiver: &mut Receiver, rows: impl Fn(&Authority) -> Vec<Vec<WireRecord>>) {
@@ -795,6 +816,43 @@ fn a_shot_of_a_crew_that_left_between_frames_does_not_show_the_next() {
         world.tick(&mut receiver, false, &rows(None, Some((20, 0))));
         shot(&mut receiver, now, 3, 20);
         assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{wait}");
+    }
+}
+
+#[test]
+fn a_shot_already_drawn_does_not_show_the_next_crew_of_the_same_side() {
+    let rows = |gunner, driver| vec![rider(OWN, 1., None), rider(2, 2., gunner), rider(3, 2., driver), hull(20, 1, TANK, 1., 100., 2)];
+    let seat = Some((20, 0));
+    // The gunner stays; or he leaves and another enemy boards before the next frame; or
+    // the tick in which our tank stood empty comes only after the other enemy was drawn.
+    for (left, late) in [(false, false), (true, false), (true, true)] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &rows(seat, None));
+        let fired = receiver.latest;
+        shot(&mut receiver, fired, 2, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+        let (between, after) = if left { (rows(None, None), rows(None, seat)) } else { (rows(seat, None), rows(seat, None)) };
+        let between = world.publish(&between);
+        receiver.publications.clear();
+        if late {
+            world.tick(&mut receiver, false, &after);
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "nothing says he left yet");
+        }
+        arrive(&mut receiver, between.tick, &between.parts);
+        arrive(&mut receiver, between.tick, &[between.own]);
+        if !late {
+            world.tick(&mut receiver, false, &after);
+        }
+        for _ in 0..3 {
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), usize::from(!left), "left: {left}, late: {late}");
+        }
+        // The one aboard shows by his own shot, and then fades as any contact does.
+        let now = receiver.latest;
+        world.tick(&mut receiver, false, &after);
+        shot(&mut receiver, now, if left { 3 } else { 2 }, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+        world.tick(&mut receiver, false, &after);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
     }
 }
 

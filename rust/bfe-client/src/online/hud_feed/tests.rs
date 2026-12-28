@@ -16,13 +16,6 @@ impl Sink for Recorder {
     }
 }
 
-impl Feed {
-    // A shot with no whole tick here to say who has left the hull since.
-    fn shot(&self, hud: &mut impl Sink, shot: &Shot, lookup: &dyn Fn(u32) -> Option<Unit>) -> bool {
-        self.shot_from(&Session::new(), hud, shot, lookup)
-    }
-}
-
 fn tables() -> Tables {
     Tables {
         labels: vec![String::new(), "Republic Trooper".into(), String::new()],

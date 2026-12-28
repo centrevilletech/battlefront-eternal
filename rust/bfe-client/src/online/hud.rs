@@ -1736,7 +1736,8 @@ impl Hud {
             if by_crew && kind == k::VEHICLE {
                 let holder = self.feed.holder(row[r::ID] as u32, row[r::GENERATION] as u32);
                 let (team, vacant) = holder.map_or((row[r::TEAM], true), |(team, vacant)| (f64::from(team), vacant));
-                (input[U::TEAM], input[U::VACANT], input[U::TEAM_BY_CREW]) = (team, f64::from(vacant), 1.);
+                let changes = self.feed.changes(row[r::ID] as u32, row[r::GENERATION] as u32);
+                (input[U::TEAM], input[U::VACANT], input[U::TEAM_BY_CREW]) = (team, f64::from(vacant), 1. + f64::from(changes));
             }
             if kind == k::SOLDIER
                 && self.radar.relation(receiver.own.team, row[r::TEAM] as usize) < 0.

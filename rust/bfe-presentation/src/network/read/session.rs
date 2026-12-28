@@ -121,11 +121,13 @@ impl FieldBank {
 // Here the protocol slots are compact numeric rows; order preserves insertion
 // order for cold captures and identity lookups after repeated slot updates.
 struct Snapshot { tick: f64, epoch: f64, valid: bool, entries: Vec<Entry>, order: Vec<usize>, world: Vec<u16>,
-    own: Vec<u16>, payload: [u8; l::PAYLOAD], length: usize, has_payload: bool, }
+    own: Vec<u16>, payload: [u8; l::PAYLOAD], length: usize, has_payload: bool,
+    // Its place in the order the snapshots came whole in.
+    completion: u32, }
 impl Snapshot {
     fn new() -> Self { Self { tick: 0., epoch: 0., valid: false, entries: vec![Entry::default(); l::SLOTS],
             order: Vec::with_capacity(l::SLOTS), world: Vec::with_capacity(l::WORLD_FIELDS),
-            own: Vec::with_capacity(l::WORLD_FIELDS), payload: [0; l::PAYLOAD], length: 0, has_payload: false, } }
+            own: Vec::with_capacity(l::WORLD_FIELDS), payload: [0; l::PAYLOAD], length: 0, has_payload: false, completion: 0, } }
     // Release handles before recycling a completed or unfinished snapshot.
     // Only active slots need clearing: the order vector names every live row,
     // including rows introduced by an earlier part of this same tick.
@@ -196,6 +198,8 @@ pub struct Session { links:Vec<std::rc::Weak<std::cell::RefCell<crate::network::
     pub timeline: Timeline, snapshots: Vec<Snapshot>, ring: Vec<usize>, assemblies: Vec<Assembly>, bank: FieldBank,
     seats: Vec<Seat>, changed: Vec<usize>, removed: Vec<usize>, staging: Vec<Entry>, fields: Vec<Change>, epoch: f64,
     ack: f64, newest_entities: f64, newest_own: f64, current: Option<usize>, serial: u64, pending: bool,
+    /// How many snapshots have come whole and been kept.
+    pub completions: u32,
     pub excluded: [f64; 2], pub lease: u64, pub missed: u64, pub hz: f64, pub extrapolate: f64, pub maximum: usize,
     /// Completed baselines retired early to make room in a full field bank.
     pub retired: u32,
@@ -223,11 +227,6 @@ impl<'a> Completed<'a> {
             .find(|entry| entry.get(r::KIND) == f64::from(k::VEHICLE) && entry.get(r::ID) == f64::from(id)
                 && entry.get(r::GENERATION) == f64::from(generation)).map(Entry::values)
     }
-    /// The team in the first of a vehicle's seats that is taken.
-    pub fn crew(&self, id: u32, generation: u32) -> Option<u8> {
-        self.riders().filter(|rider| (rider.lease.0, rider.lease.1) == (id, generation))
-            .min_by_key(|rider| rider.lease.2).map(|rider| rider.team)
-    }
     /// The seats as `emit_seats` publishes them, whether this tick's parts were published or not.
     pub fn riders(&self) -> impl Iterator<Item = Rider> + 'a {
         let Self { session, snapshot } = *self;
@@ -254,7 +253,7 @@ impl Session {
             assemblies: (0..l::ASSEMBLIES).map(|_| Assembly::default()).collect(), bank: FieldBank::empty(),
             seats: Vec::with_capacity(tl::ENTITIES), changed: Vec::with_capacity(l::SLOTS),
             removed: Vec::with_capacity(l::SLOTS), staging: Vec::new(), fields: Vec::with_capacity(l::WORLD_FIELDS),
-            epoch: 0., ack: 0., newest_entities: -1., newest_own: -1., current: None, serial: 0, pending: false,
+            epoch: 0., ack: 0., newest_entities: -1., newest_own: -1., current: None, serial: 0, pending: false, completions: 0,
             excluded: [-1.; 2], lease: 0, missed: 0, hz: 60., extrapolate: 6., maximum: 64, retired: 0, checks: None, swbf2: false,
             own_taken: None, } }
     /// A field of the player's own summaries as the own datagram this receive took as the newest has them,
@@ -276,6 +275,11 @@ impl Session {
     /// again is here as it last was, and so is a late part whose records were too old to publish.
     pub fn completed(&self) -> impl Iterator<Item = Completed<'_>> {
         self.ring.iter().rev().map(move |&at| Completed { session: self, snapshot: &self.snapshots[at] })
+    }
+    /// Those that came whole after the first `seen` completions, however old their tick, newest tick first.
+    /// Snapshots come whole in order but for a late one, so this ends at the last new one.
+    pub fn completed_since(&self, seen: u32) -> impl Iterator<Item = Completed<'_>> {
+        self.completed().filter(move |whole| whole.snapshot.completion > seen).take(self.completions.saturating_sub(seen) as usize)
     }
     /// Makes this a 2005 match's receiver: from the next part on, every 2005
     /// record is checked before anything of its part is stored or acknowledged.
@@ -372,6 +376,8 @@ impl Session {
         } else if self.ring.first().is_some_and(|&i| tick >= self.snapshots[i].tick) { Some(self.ring.remove(0))
         } else { None };
         if let Some(target) = target { self.copy(target, Some(source));
+            self.completions += 1;
+            self.snapshots[target].completion = self.completions;
             if !self.ring.contains(&target) {
                 let at = self.ring.iter().position(|&i| self.snapshots[i].tick > tick).unwrap_or(self.ring.len());
                 self.ring.insert(at, target); }

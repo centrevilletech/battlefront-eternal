@@ -97,13 +97,15 @@ never shown live, and the server does not send it again. The same reading takes
 his own icon off the map while he sits in something.
 
 A hull that changes hands is discovered anew, and so is every hull when the
-player changes sides. Its fade and earlier flashes belong to the side that held
+player changes sides. Its fade and earlier flashes belong to the crew that held
 it, so an enemy who takes our empty vehicle unseen is not on the map until a
 sensor, a shot, Easy or few tickets shows it. A shot's record may come up to 120
 ticks late. It flashes the hull only if the shooter's team still holds it, and
 fired after the last tick the team before them is known to have held it, and
-after the player joined his side. A whole tick since the shot in which that team
-did not hold the hull rules it out too, drawn or not.
+after the player joined his side. Every tick is read once when it has come whole,
+drawn or not and however late (`Session::completed_since`). One in which the
+other side held the hull, or it stood empty, therefore ends an earlier crew's
+fade, flashes and late shots even if the next crew is of the same side.
 
 A command vehicle is a post, crewed or not. It belongs to the last team to
 board it, and to the team it spawned for before that, until another hull

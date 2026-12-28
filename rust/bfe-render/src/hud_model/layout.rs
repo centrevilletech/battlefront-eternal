@@ -261,6 +261,7 @@ pub const SCALE: usize = 27;
 pub const SCAN: usize = 28;
 pub const TRANSMIT: usize = 29;
 pub const VACANT: usize = 30;
+// 0 for a unit of its own team. Otherwise another number for each crew that takes the hull.
 pub const TEAM_BY_CREW: usize = 31;
 }
 pub struct HudState;
