@@ -51,6 +51,8 @@ pub struct Cameras {
     pub mounted: [Option<usize>; 2],
     killer: Option<(u32, u32, i32)>,
     killer_tick: f64,
+    /// The 2005 side roll his camera motion belongs to.
+    roll: super::first_person2::RollInput,
 }
 /// What DeathShot.frame reads from the bodies this client draws.
 #[derive(Clone, Copy, Default)]
@@ -203,6 +205,7 @@ impl Cameras {
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
+            roll: Default::default(),
         })
     }
     /// The unit the death camera turns to, for the caller to find where it is drawn.
@@ -401,6 +404,15 @@ impl Cameras {
             x[f::POSTURE] = if body.air.is_some() { 0. } else { body.posture as u8 as f64 };
             x[f::VELOCITY..f::VELOCITY + 3].copy_from_slice(&body.velocity);
         }
+        // A 2005 body has no dive of its own: his side roll plays the same camera
+        // motion, so nothing else (the head bob, getting up) plays over it.
+        let mut roll = None;
+        if x[f::SOLDIER_RESET] != 0. {
+            // The poses are still the last body's, and its roll is not this one's.
+            self.roll = Default::default();
+        } else if let Some(views) = views.filter(|_| lease.is_none()) {
+            (x[f::DIVE], roll) = self.roll.frame(views.side_roll(receiver.clock.shown));
+        }
         if let Some(walker) = &prediction.walker {
             x[f::FEET..f::FEET + 3].copy_from_slice(&walker.position);
             x[f::VELOCITY..f::VELOCITY + 3].copy_from_slice(&walker.velocity);
@@ -536,6 +548,7 @@ impl Cameras {
         self.ignored = ignored;
         let swbf2 = receiver.control_family == bfe_family::GameFamily::Swbf2;
         self.owner.set_near_clearance(swbf2);
+        self.owner.set_roll_clock(roll);
         self.owner.set_responsive_remote(prediction.recon.is_some());
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
@@ -869,6 +882,7 @@ mod mounted_tests {
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
+            roll: Default::default(),
         }
     }
 
