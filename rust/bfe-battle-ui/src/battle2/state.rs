@@ -453,7 +453,7 @@ pub enum Message<'a> {
         #[serde(default)]
         weapon_name: Option<&'a str>,
     },
-    /// A chat line received online: the 2005 game lists it with the kill messages. A line
+    /// A chat line received online, drawn apart from the kill messages. A line
     /// without a sender is the server's own.
     Chat {
         sender: Option<&'a str>,

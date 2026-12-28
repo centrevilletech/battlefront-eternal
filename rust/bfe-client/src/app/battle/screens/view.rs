@@ -231,8 +231,8 @@ pub(super) fn slot_icons<'a>(
 /// The most the message list is handed inline: a view's notices and the chat log's lines.
 const LISTED: usize = 32 + 8;
 
-/// Adds the chat lines to the message list with the kill messages and notices, in the order
-/// they joined it: the 2005 game keeps one list for all of them.
+/// Adds the chat lines to the kill messages and notices, in the order they came. The screen
+/// draws the chat on rows of its own.
 pub(super) fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
     events.extend(chat.iter().zip(0u32..).filter_map(|(line, sequence)| {
         Some(Event {

@@ -79,7 +79,7 @@ impl Screens {
     }
 
     /// A menu replaces the world HUD. Paint just the received chat and draft, using
-    /// the same font, wrapping, fade and cursor as the live message list.
+    /// the same font, wrapping, fade and cursor as the live chat.
     pub fn draw_page_chat(
         &self,
         surface: &mut dyn BattleUiSurface,
@@ -92,7 +92,7 @@ impl Screens {
         let mut p = Painter::new(surface, &self.catalog, viewport);
         // Chat has already been addressed to this client. There are no combat notices here.
         let list = super::playing::MessageList { tick, player: 0, team: 0, mode: super::Mode::Other, events };
-        super::playing::messages(&mut p, list, fraction, band);
+        super::playing::chat_list(&mut p, &list, fraction, band);
         self.draw_entry(&mut p);
     }
 
