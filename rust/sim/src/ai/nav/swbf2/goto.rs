@@ -1505,6 +1505,7 @@ impl super::super::route::MapNavigation {
         }
         match h.mode {
             GotoMode::Straight => self.start_straight(h, unit, world, point),
+            GotoMode::Unclipped => self.start_unclipped(h, unit, world, point),
             GotoMode::Direct => self.start_direct(h, unit, world, point),
             // Every route walk (an order, a follow and its refresh, a replan, a next leg) begins here, under the
             // tick's route starts: past them the walk waits, deferred, and begins on a later tick with its goal.
@@ -1588,6 +1589,27 @@ impl super::super::route::MapNavigation {
             return;
         }
         self.install_local_direct(h, unit, origin, end, radius, mask);
+    }
+
+    /// A recovery walk that has not got its soldier away: the game's own straight walk, which only collision stops.
+    /// In a barrier's margin [`Self::start_straight`] makes of most walks the short step out of it, so a body that
+    /// collision keeps from that step never left. A floor's edge still turns it back.
+    fn start_unclipped(
+        &mut self,
+        h: &mut Swbf2GroundGoto,
+        unit: &mut NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        target: Vec3,
+    ) {
+        let origin = unit.position;
+        let end = checked_endpoint(unit, origin, target);
+        let length_sq = h2(origin.x, origin.z, end.x, end.z);
+        if traversal_mask(unit) == 0 || !(0.04..f64::INFINITY).contains(&length_sq) || world.edge_between(origin, end) {
+            self.fail_walk(h, unit);
+            return;
+        }
+        // No barrier class on the leg: its lookahead would give the walk up at the first margin.
+        self.install_local_direct(h, unit, origin, end, traversal_radius(unit), 0);
     }
 
     /// Direct approach: for vehicles uses local barrier search (with straight
@@ -2014,7 +2036,13 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             };
-            if first_dropped && !cursor.detour && corner.is_none() {
+            // A barrier on the straight way bends the walk round it, so the drop found there is not on the walk: a tree
+            // house's rail stands between its floor and the hubs on the ground, and the way round it is the ramp.
+            let bends = first_dropped && {
+                let hub = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.hubs.get(plain.0)).map(|h| h.pos());
+                hub.is_some_and(|hub| self.common.barriers.segment_blocked(start, hub, radius, mask, None))
+            };
+            if first_dropped && !bends && !cursor.detour && corner.is_none() {
                 self.swbf2
                     .as_mut()
                     .unwrap()

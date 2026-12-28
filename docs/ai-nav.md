@@ -563,7 +563,15 @@ Straight recovery moves and direct approaches clip a local segment against
 barriers and collision, backing off 0.25 m from an obstructed barrier face and
 failing when a request over 0.5 m leaves less than 0.2 m of walkable progress.
 They follow the floor in the requested horizontal
-direction. Route orders use the planning graph. Combat approaches can end on
+direction. A bot that has stood in one spot for six
+seconds of its recovery walks as the original's does: collision alone stops it,
+not the planning barriers, though never off a floor's edge. In a barrier's
+margin most clipped walks are the short step out of it, and a body that
+collision keeps from that step would try it for good. Route orders use the
+planning graph. A soldier off the graph does not start for a hub
+straight across a drop, unless a barrier on that line sends him round it: from
+a tree house (Endor), the way to the ground hubs goes round the rail to the
+ramp. Combat approaches can end on
 a supported position within sight of their target. Capture approaches can end
 within the capture area's acceptance distance.
 

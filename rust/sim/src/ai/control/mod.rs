@@ -93,6 +93,10 @@ fn walk_again(o: &mut ObjectiveAgent, now: f64) -> WalkAgain {
     WalkAgain::Again
 }
 
+/// Seconds a recovering 2005 bot stands in one spot (within a metre) before its walks leave the planning barriers and
+/// go as the game's own recovery does, stopped by collision alone.
+const SWBF2_RECOVERY_HELD: f64 = 6.0;
+
 /// How far (metres, from where it began) a stuck bot's random walk takes it before it goes back
 /// to its order: 6 in the 2005 game's random agent, 10 in the 2004 port; 2 for a droideka in both.
 fn random_walk_done(droideka: bool, swbf2: bool) -> f64 {
@@ -911,7 +915,7 @@ impl Core {
                     Some(k) => (w.unit_scalars(k).position, w.unit_scalars(k).position),
                     None => (Vec3::default(), Vec3::default()),
                 };
-                Made::Kind(AgentKind::Random { start, last_retry: 0.0, retried_at: retried })
+                Made::Kind(AgentKind::Random { start, last_retry: 0.0, retried_at: retried, spot: start, spot_since: self.now(w) })
             }
             10.0 => Made::Kind(AgentKind::Follow { leader: goal.ref_a, leader_point: Vec3::default(), countdown: 1.0 }),
             11.0 => Made::Kind(AgentKind::Hold { countdown: 1.0, look_point: Vec3::default() }),
@@ -1487,11 +1491,16 @@ impl Core {
             }
         }
         let point = v::add(position, cube);
-        self.helper_goto(w, ci, point, world::GotoMode::Straight);
         let now = self.now(w);
-        if let AgentKind::Random { last_retry, .. } = &mut self.controllers[ci].agent.as_mut().unwrap().kind {
+        let mut held = false;
+        if let AgentKind::Random { spot, spot_since, last_retry, .. } = &mut self.controllers[ci].agent.as_mut().unwrap().kind {
+            if v::distance_sq(position, *spot) > 1.0 {
+                (*spot, *spot_since) = (position, now);
+            }
+            held = self.options.swbf2 && now >= *spot_since + SWBF2_RECOVERY_HELD;
             *last_retry = now;
         }
+        self.helper_goto(w, ci, point, if held { world::GotoMode::Unclipped } else { world::GotoMode::Straight });
     }
 
     // -- objective agents -------------------------------------------------

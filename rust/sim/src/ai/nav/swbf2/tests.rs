@@ -4141,6 +4141,31 @@ fn a_straight_walk_off_a_floor_edge_is_not_made() {
     assert!(!walk([-20.0, -20.0, 20.0, 20.0], Vec3::new(8.0, 0.0, 6.0)), "a wide deck: the same walk is made");
 }
 
+/// A recovery walk from a barrier's margin is only the short step out of it. A body that collision keeps from that
+/// step was given the same one again and again; the game's own walk goes the whole way, until collision stops it.
+#[test]
+fn an_unclipped_recovery_walk_goes_past_a_barrier_margin() {
+    let data = json::parse_bytes(br#"{"schema":2,"barriers":[
+        {"sourceIndex":0,"name":"a","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,0,0,-2.3],"size":[4,3,2],"flags":1}]}"#).unwrap();
+    let walk = |mode: GotoMode, deck: Option<[f64; 4]>| {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(9);
+        world.deck = deck;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(3.0, 0.0, 8.0), mode);
+        for _ in 0..30 {
+            world.time += 1.0 / 60.0;
+            nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+            nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, false, &mut world);
+        }
+        (!h.failed && nav.control_following(h.control)).then_some(v8math::hypot(h.destination.x, h.destination.z))
+    };
+    assert!(walk(GotoMode::Straight, None).is_none_or(|d| d < 1.0), "clipped to a step out of the margin");
+    assert!(walk(GotoMode::Unclipped, None).is_some_and(|d| d > 8.0), "the whole walk, and no barrier ends it");
+    assert!(walk(GotoMode::Unclipped, Some([-3.0, -3.0, 3.0, 3.0])).is_none(), "never off a floor's edge");
+}
+
 #[test]
 fn a_straight_or_direct_walk_ends_at_the_last_checked_piece_of_floor() {
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
@@ -4185,6 +4210,28 @@ fn a_soldier_off_the_graph_does_not_start_his_route_across_a_drop() {
     assert!(v8math::hypot(plain.x - 20.0, plain.z) <= 2.0, "no pit: the cheaper end, straight: {plain:?}");
     let ours = first_waypoint(vec![[3.0, 1.0, 17.0, 7.0]]);
     assert!(v8math::hypot(ours.x, ours.z) <= 2.0, "a pit on the way: the arc's other end: {ours:?}");
+}
+
+#[test]
+fn a_drop_past_a_barrier_does_not_refuse_the_route_round_the_barrier() {
+    // A tree house: the floor's edge lies across the straight way to either end of the nearest arc.
+    let route = |barriers: &str| {
+        let data = json::parse_bytes(format!(r#"{{"schema":2,"barriers":[{barriers}],"plan":{{
+            "hubs":[{{"position":[0,0,0],"radius":2}},{{"position":[20,0,0],"radius":2}},{{"position":[60,0,0],"radius":2}}],
+            "arcs":[{{"start":0,"end":1,"filterFlags":1}},{{"start":1,"end":2,"filterFlags":1}}]
+        }}}}"#).as_bytes()).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(5);
+        world.pits = vec![[3.0, 1.0, 17.0, 7.0], [-2.0, 3.0, 2.0, 6.0]];
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 8.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60.0, 0.0, 0.0), GotoMode::Route);
+        (!h.failed && nav.control_following(h.control)).then(|| nav.controls[h.control].executor.as_ref().unwrap().waypoint)
+    };
+    assert!(route("").is_none(), "nothing bends the way: it is not taken across the drop");
+    let rail = r#"{"sourceIndex":0,"name":"rail","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,10,0,-4],"size":[1,3,3],"flags":1}"#;
+    let bend = route(rail).expect("the rail bends the way, so the route is walked");
+    assert!(v8math::abs(bend.x * 8.0 + bend.z * 20.0 - 160.0) > 20.0, "round the rail: {bend:?}");
 }
 
 #[test]

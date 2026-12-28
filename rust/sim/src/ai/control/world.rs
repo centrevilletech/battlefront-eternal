@@ -649,6 +649,8 @@ pub enum GotoMode {
     Route,
     Direct,
     Straight,
+    /// A straight walk that only the world's collision stops, not the planning barriers.
+    Unclipped,
 }
 
 /// The mounted policy of a seat controller.
