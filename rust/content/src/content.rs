@@ -581,11 +581,17 @@ impl Content {
                     if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { continue; }
                     let Some(model) = def.get("model").and_then(Value::as_str) else { continue };
                     let body_key = format!("{}/{model}", side.name);
-                    let Some((_, actor)) = actors.iter().find(|(k, _)| *k == body_key) else { continue };
+                    let Some((_, actor)) = actors.iter_mut().find(|(k, _)| *k == body_key) else { continue };
                     let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
                         p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
                         p.at(1).and_then(Value::as_str)
                     })).unwrap_or(model);
+                    let tree = meta.get("skeletons").and_then(Value::as_object)
+                        .and_then(|all| all.entries().find(|(name, _)| name.eq_ignore_ascii_case(bank)))
+                        .and_then(|(_, tree)| tree.get("joints")).and_then(Value::as_array);
+                    if let Some(joints) = tree {
+                        actor.restore_joints(joints).map_err(|e| format!("{body_key}: {e}"))?;
+                    }
                     let (clips, stats) = load_clips_by_crc(meta, side_fl, &[bank.to_string()], &bone_names(actor), &walker_names)?;
                     if !stats.banks.is_empty() {
                         swbf2_walker_clips.push((format!("{}/{class_name}", side.name), clips));

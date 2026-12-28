@@ -452,3 +452,75 @@ fn animation_samples_in_an_actor_file_still_participate() {
     assert_ne!(before.1, after.1);
     assert_ne!(before.0, after.0);
 }
+
+// A mod's droideka can leave out a joint none of its vertices hang on
+// (`bone_spine1`), while its bank still keys the next joint in that one's
+// frame. Its guns must point where the whole body's do: ahead, not up.
+#[test]
+fn a_droideka_without_its_lower_spine_joint_points_its_guns_ahead() {
+    use bfe_pose::rig::{content, droideka};
+    use serde_json::json;
+    use three::Vector3;
+    let turn = |x: f64, y: f64, z: f64, w: f64| {
+        let q = three::Quaternion::new(x, y, z, w);
+        let mut m = three::Matrix4::default();
+        m.compose(&Vector3::default(), &q, &Vector3::new(1., 1., 1.));
+        m.elements
+    };
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // The lower spine lies back a quarter turn; the next joint undoes it.
+    let (back, ahead, gun) = ([-h, 0., 0., h], [h, 0., 0., h], [0., -h, 0., h]);
+    let aim = |whole: bool| {
+        let mut files = court(r#""all":[],"rep":[]"#);
+        let bone = |name: &str, parent: i32, q: [f64; 4]| json!({"name":name,"parent":parent,"local":turn(q[0], q[1], q[2], q[3])});
+        let still = [0., 0., 0., 1.];
+        let mut bones = vec![bone("DummyRoot", -1, still), bone("center_box", 0, still)];
+        if whole {
+            bones.extend([bone("bone_spine1", 1, back), bone("bone_spine2", 2, ahead)]);
+        } else {
+            bones.push(bone("bone_spine2", 1, still));
+        }
+        let at = bones.len() as i32;
+        bones.extend([bone("bone_l_gun", at - 1, gun), bone("hp_gun_1", at, still)]);
+        let meta = "sides/all/actors/sivlet.json";
+        let mut actor: serde_json::Value = serde_json::from_slice(&files.files[meta]).unwrap();
+        actor["bones"] = json!(bones);
+        files.insert(meta, serde_json::to_vec(&actor).unwrap());
+        let mut units: serde_json::Value = serde_json::from_slice(&files.files["sides/all/units.json"]).unwrap();
+        units["units"]["hinged"] = json!({"base":"walkerdroid","model":"sivlet","actor":"actors/sivlet.json",
+            "properties":[["AnimationName","Hinge"]],"weapons":[{"aimers":["hp_gun_1"]}]});
+        files.insert("sides/all/units.json", serde_json::to_vec(&units).unwrap());
+        let crc = bfe_content::zero_hash::crc_hex;
+        let joint = |name: &str, parent: &str, q: [f64; 4]| json!({"boneCrc":crc(name),"parentCrc":crc(parent),"position":[0,0,0],"rotation":q});
+        let keys = [("bone_spine1", back), ("bone_spine2", ahead), ("bone_l_gun", gun)];
+        files.insert("sides/all/anim_banks.json", serde_json::to_vec(&json!({"fps":30,
+            "banks":{"hinge":{"clips":[{"crc":crc("idle"),"flags":0,"frames":1,"offset":0,
+                "tracks":keys.map(|(name, _)| crc(name))}]}},
+            "skeletons":{"hinge":{"joints":[joint("bone_l_gun", "bone_spine2", gun), joint("bone_spine2", "bone_spine1", ahead),
+                joint("bone_spine1", "center_box", back), joint("center_box", "DummyRoot", still)]}}})).unwrap());
+        files.insert("sides/all/anim_banks.bin", keys.iter()
+            .flat_map(|(_, q)| q.iter().copied().chain([0.; 3])).flat_map(|v| (v as f32).to_le_bytes()).collect());
+        let battle = Battle::load_for_family(&Loader::new(&files), GameFamily::Swbf2, "court", QUERY).unwrap();
+        let built = bfe_content::content::Content::build(battle).unwrap();
+        let actor = &built.actors.iter().find(|(name, _)| name == "all/sivlet").unwrap().1;
+        let clips = &built.walker_clips.iter().find(|(name, _)| name == "all/hinged").unwrap().1;
+        let idle = content::clip(clips.get("idle").unwrap());
+        let mut by_mode = [None; 14];
+        by_mode[0] = Some(&idle);
+        let weapons = bfe_content::json::parse(r#"[{"aimers":["hp_gun_1"]}]"#).unwrap();
+        let guns = content::droideka_guns(&bfe_content::derived::droideka_guns(actor, Some(&weapons)));
+        let mut rig = droideka::DroidekaRig::new(&content::actor_skeleton(actor), &guns, Vector3::default());
+        let mut line = |pitch: f64, legs: f64| {
+            let state = droideka::DroidekaState { aim_pitch: pitch, legs, speed: 1., ..Default::default() };
+            rig.sample_muzzles(0., &state, &droideka::DroidekaClips { by_mode });
+            rig.pose_guns(&[[0., 0.]]);
+            rig.gun_along(0).unwrap()
+        };
+        [line(0., 0.), line(0.3, 0.), line(-0.2, 0.4)]
+    };
+    let (whole, omitted) = (aim(true), aim(false));
+    assert!(whole[0].distance_to(&Vector3::new(0., 0., 1.)) < 1e-6, "{:?}", whole[0]);
+    for (a, b) in whole.iter().zip(&omitted) {
+        assert!(a.distance_to(b) < 1e-6, "{b:?} instead of {a:?}");
+    }
+}

@@ -77,10 +77,88 @@ impl Actor {
         BIND_LENGTH.iter().filter_map(|name| self.bone_by_name(name)).map(|i| (i, self.bones[i].position)).collect()
     }
 
+    /// Put back the joints a walker's body leaves out of its animation
+    /// skeleton (`joints`, the bank's own tree). A body's file may omit a
+    /// joint no vertex hangs on, its child then hanging on the next joint up,
+    /// while the bank still keys the child in the omitted joint's frame.
+    /// Without that joint the child would take its keys in the wrong frame
+    /// (a droideka without `bone_spine1` points its guns at the sky). The
+    /// bind stays as it was: every body bone keeps its index, world and
+    /// inverse, and the joints put back follow them. A body that has all its
+    /// joints, or hangs one elsewhere on purpose, is left alone.
+    pub fn restore_joints(&mut self, joints: &[Value]) -> Result<(), String> {
+        let id = |joint: &Value, key: &str| joint.get(key).and_then(Value::as_str).and_then(|s| u32::from_str_radix(s, 16).ok());
+        let find = |crc: u32| joints.iter().find(|j| id(j, "boneCrc") == Some(crc));
+        let index = |bones: &[ActorBone], crc: u32| bones.iter().position(|b| joint_crc(&b.name) == crc);
+        for i in 0..self.bones.len() {
+            // The joints between this bone and the next one up the body has.
+            let mut omitted: Vec<(u32, &Value)> = Vec::new();
+            let mut up = find(joint_crc(&self.bones[i].name)).and_then(|j| id(j, "parentCrc"));
+            let anchor = loop {
+                let Some(crc) = up.filter(|&crc| crc != 0) else { break None };
+                if let Some(bone) = index(&self.bones, crc) {
+                    break Some(bone);
+                }
+                let Some(joint) = find(crc) else { break None };
+                if omitted.len() == joints.len() {
+                    return Err("cycle in the animation skeleton".into());
+                }
+                omitted.push((crc, joint));
+                up = id(joint, "parentCrc");
+            };
+            let Some(mut parent) = anchor.filter(|&bone| !omitted.is_empty() && self.bones[i].parent == bone as f64) else { continue };
+            for (crc, joint) in omitted.into_iter().rev() {
+                let read = |key: &str, n: usize| -> Result<Vec<f64>, String> {
+                    let list = joint.get(key).and_then(Value::as_array).unwrap_or(&[]);
+                    let values: Vec<f64> = list.iter().map(|v| num(Some(v))).collect();
+                    if values.len() == n && values.iter().all(|v| v.is_finite()) { Ok(values) } else { Err(format!("animation joint {crc:08x}: invalid {key}")) }
+                };
+                let (p, q) = (read("position", 3)?, read("rotation", 4)?);
+                let length = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if length < 1e-6 {
+                    return Err(format!("animation joint {crc:08x}: invalid rotation"));
+                }
+                let turn = Quaternion { x: q[0] / length, y: q[1] / length, z: q[2] / length, w: q[3] / length };
+                let local = Matrix4::compose(&Vector3::from_slice(&p), &turn, &Vector3::new(1.0, 1.0, 1.0));
+                let world = Matrix4::multiply_matrices(&self.bones[parent].world, &local);
+                self.bones.push(ActorBone {
+                    name: joint_name(crc),
+                    parent: parent as f64,
+                    local: local.elements,
+                    position: Vector3::from_slice(&p),
+                    quaternion: turn,
+                    scale: Vector3::new(1.0, 1.0, 1.0),
+                    world,
+                    inverse: world.inverted(),
+                });
+                parent = self.bones.len() - 1;
+            }
+            let local = Matrix4::multiply_matrices(&self.bones[parent].inverse, &self.bones[i].world);
+            let bone = &mut self.bones[i];
+            bone.parent = parent as f64;
+            bone.local = local.elements;
+            (bone.position, bone.quaternion, bone.scale) = local.decompose();
+        }
+        Ok(())
+    }
+
     /// 149 (rootBind): DummyRoot's bind position.
     pub fn root_bind(&self) -> Option<Vector3> {
         self.bone_by_name("DummyRoot").map(|i| self.bones[i].position)
     }
+}
+
+/// The droideka's joints its pose turns by name; a bank names joints only by CRC.
+const WALKER_JOINTS: [&str; 7] = ["DummyRoot", "center_box", "bone_spine1", "bone_spine2", "bone_spine3", "bone_l_legjoint", "bone_r_legjoint"];
+
+/// A restored joint's name: its own where known, else one that says its CRC.
+fn joint_name(crc: u32) -> String {
+    WALKER_JOINTS.iter().find(|n| crate::zero_hash::crc(n) == crc).map_or_else(|| format!("joint {crc:08x}"), |n| (*n).to_string())
+}
+
+/// The CRC an animation bank knows a bone by.
+pub(crate) fn joint_crc(name: &str) -> u32 {
+    name.strip_prefix("joint ").and_then(|crc| u32::from_str_radix(crc, 16).ok()).unwrap_or_else(|| crate::zero_hash::crc(name))
 }
 
 /// BIND_LENGTH.
@@ -212,6 +290,51 @@ mod tests {
                 assert!((actual - value).abs() < 1e-12);
             }
         }
+    }
+
+    // A chain whose middle joints the body omits, one of them unnamed in the
+    // engine's lists: they come back in order, and nothing drawn moves.
+    #[test]
+    fn omitted_joints_come_back_between_their_neighbours_and_keep_the_bind() {
+        let def = crate::json::parse(r#"{"parts":[],"bones":[
+            {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"bone_spine2","parent":0,"local":[0,1,0,0,-1,0,0,0,0,0,1,0,0,3,0,1]},
+            {"name":"hp_gun_1","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1]}
+        ]}"#).unwrap();
+        let crc = crate::zero_hash::crc_hex;
+        let joint = |name: &str, parent: &str| format!(
+            r#"{{"boneCrc":"{}","parentCrc":"{}","position":[0,1,0],"rotation":[0,0,0.6,0.8]}}"#, crc(name), crc(parent));
+        let tree = |rows: &[String]| crate::json::parse(&format!("[{}]", rows.join(","))).unwrap();
+        let full = tree(&[joint("bone_spine2", "bone_spine1"), joint("bone_spine1", "made_up_hinge"), joint("made_up_hinge", "DummyRoot")]);
+        let before = build_actor(&def, &[]).unwrap();
+        let mut actor = before.clone();
+        actor.restore_joints(full.as_array().unwrap()).unwrap();
+        let shape: Vec<_> = actor.bones.iter().map(|b| (joint_crc(&b.name), b.parent)).collect();
+        let named = crate::zero_hash::crc;
+        assert_eq!(shape, [(named("DummyRoot"), -1.), (named("bone_spine2"), 4.), (named("hp_gun_1"), 1.),
+            (named("made_up_hinge"), 0.), (named("bone_spine1"), 3.)]);
+        assert_eq!(actor.bones[4].name, "bone_spine1");
+        for (i, old) in before.bones.iter().enumerate() {
+            let bone = &actor.bones[i];
+            assert_eq!((bone.world.elements, bone.inverse.elements), (old.world.elements, old.inverse.elements));
+            let local = Matrix4::compose(&bone.position, &bone.quaternion, &bone.scale);
+            let world = if bone.parent < 0. { local } else { Matrix4::multiply_matrices(&actor.bones[bone.parent as usize].world, &local) };
+            for (a, b) in world.elements.iter().zip(old.world.elements) {
+                assert!((a - b).abs() < 1e-12);
+            }
+        }
+        // Whole already, or hung elsewhere than the bank's tree says: untouched.
+        let locals = |actor: &Actor| actor.bones.iter().map(|b| (b.parent, b.local)).collect::<Vec<_>>();
+        let whole = locals(&actor);
+        actor.restore_joints(full.as_array().unwrap()).unwrap();
+        assert_eq!(locals(&actor), whole);
+        let other = tree(&[joint("hp_gun_1", "bone_spine1"), joint("bone_spine1", "DummyRoot")]);
+        let mut actor = before.clone();
+        actor.restore_joints(other.as_array().unwrap()).unwrap();
+        assert_eq!(locals(&actor), locals(&before));
+        // A tree that never reaches the body ends in an error, not a hang.
+        let looped = tree(&[joint("bone_spine2", "a"), joint("a", "b"), joint("b", "a")]);
+        assert!(before.clone().restore_joints(looped.as_array().unwrap()).unwrap_err().contains("cycle"));
     }
 
     #[test]

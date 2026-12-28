@@ -297,7 +297,7 @@ pub fn load_clips_by_crc(
     let mut bone_by_crc: HashMap<String, f64> = HashMap::with_capacity(bone_names.len());
     for (i, name) in bone_names.iter().enumerate() {
         // Later duplicate wins, matching load_clips.
-        bone_by_crc.insert(zero_hash::crc_hex(name), i as f64);
+        bone_by_crc.insert(format!("{:08x}", crate::actor::joint_crc(name)), i as f64);
     }
     let root_bone = bone_names
         .iter()

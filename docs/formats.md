@@ -1819,7 +1819,11 @@ has `frames` consecutive samples of seven floats (local quaternion xyzw
 then translation xyz). Track keys are bone CRCs, independent of actor bone
 order. Untracked bones keep their bind transform. Duplicate source
 tracks retain their order. `skeletons[name]` has name, version and joints
-with boneCrc, parentCrc, rotation and position. Animation CRCs are
+with boneCrc, parentCrc, rotation and position. A droideka's body may leave
+out a joint of its bank that holds no vertices (a mod's may lack `bone_spine1`
+and the leg joints); its keys below that joint are still in the joint's frame,
+so the loader puts the joint back between its neighbours, the bind unchanged.
+Animation CRCs are
 eight lowercase hex digits. `packages[fnv]` (or `root`) lists bank and
 skeleton names. `sets[fnv]` preserves ordered config trees with key,
 values and children. `common/common.json` lists fonts, textures, selected
