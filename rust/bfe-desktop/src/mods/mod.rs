@@ -608,7 +608,7 @@ impl ModContext {
             } else if prepared_ready && record.game == GameFamily::Swbf2 && !record.addon_dirs.is_empty()
                 && matches!(check, Ok(Some(..11)))
             {
-                record.problems.push("Choose Prepare Again to update this add-on's soldier rosters.".into());
+                record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
             }
         }
         let picture_path = record.local_picture.as_ref().and_then(|rel| {
@@ -4519,7 +4519,8 @@ echo '@@{"event":"finished"}'
             fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
             let listed = ctx.installed(record.clone(), None);
             assert!(listed.prepared_ready);
-            assert_eq!(listed.record.problems.iter().any(|p| p.contains("Prepare Again")), version == 10);
+            let reminder = listed.record.problems.iter().any(|p| p.contains("Prepare Again if soldiers are missing"));
+            assert_eq!(reminder, version == 10);
         }
         let _ = fs::remove_dir_all(root);
     }

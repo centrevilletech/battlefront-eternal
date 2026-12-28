@@ -2475,7 +2475,11 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
     print(f"side {side} (swbf2, {archive_path.name})...", flush=True)
 
     selected = list(dict.fromkeys(units or classes_from_manifest(manifest or {}, side)))
-    side_sections = zero_swbf2.package_sections(data, [] if whole else selected)
+    side_sections = zero_swbf2.package_sections(data, selected)
+    if whole and selected:
+        # Class and model lookup keep the first definition. Give explicit
+        # packages precedence over those only a whole-archive read brings.
+        side_sections = list(dict.fromkeys([*side_sections, *iter_all_archives(data)]))
     sources = [(data, side_sections)]
     for sdata in shared:
         sources.append((sdata, list(iter_all_archives(sdata))))

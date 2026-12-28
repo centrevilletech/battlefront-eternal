@@ -747,6 +747,7 @@ class ExtractSwbf2Tests(unittest.TestCase):
             return _make_entc(name, "soldier", [("GeometryName", "body")])
 
         data = ucfb(lvl("platoon", soldier("Rifleman"), soldier("Medic"),
+                        _make_entc("Pilot", "soldier", [("GeometryName", "other_body")]),
                         _make_skel("body", [("DummyRoot", "", (0, 0, 0))]),
                         _make_modl_swbf2("body", "coat", attachment="DummyRoot"), _make_tex("coat")),
                     lvl("crew", soldier("Pilot")))
@@ -764,6 +765,7 @@ class ExtractSwbf2Tests(unittest.TestCase):
             units = json.loads((out / "units.json").read_bytes())["units"]
             self.assertEqual(set(units), {"pilot", "rifleman", "medic"})
             self.assertEqual(units["pilot"]["package"], "crew")
+            self.assertEqual(units["pilot"]["model"], "body")
             self.assertNotIn("package", units["rifleman"])
             self.assertTrue((out / units["rifleman"]["actor"]).is_file())
 
