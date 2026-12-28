@@ -230,7 +230,7 @@ fn seat_desc(seat: &Value) -> SeatDesc {
         pilot_position: name(key("PilotPosition")),
         rider_node_hash: name(key("11ce2025")),
         shootable: num(key("2b60e217"), 1.0),
-        pivot: pivot(key("f2aa4a90")),
+        pivot: pivot(key("MountPos").or_else(|| key("f2aa4a90"))),
         weapons: seat
             .get("weapons")
             .and_then(Value::as_array)
@@ -277,5 +277,23 @@ fn aimer_desc(a: &Value) -> AimerDesc {
                 recoil: b.get("BarrelRecoil").map(|r| num(Some(r), 0.0)),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seat_desc;
+    use three::Vector3;
+
+    #[test]
+    fn seat_pivot_reads_mount_pos_and_legacy_hash() {
+        let named = bfe_content::json::parse(r#"{"settings":{"MountPos":"0.0 8.0 0.0"}}"#).unwrap();
+        assert_eq!(seat_desc(&named).pivot, Vector3::new(0.0, 8.0, 0.0));
+
+        let hashed = bfe_content::json::parse(r#"{"settings":{"f2aa4a90":"1.5 -0.75 1.75"}}"#).unwrap();
+        assert_eq!(seat_desc(&hashed).pivot, Vector3::new(1.5, -0.75, 1.75));
+
+        let both = bfe_content::json::parse(r#"{"settings":{"MountPos":"0 8 0","f2aa4a90":"0 1 0"}}"#).unwrap();
+        assert_eq!(seat_desc(&both).pivot, Vector3::new(0.0, 8.0, 0.0));
     }
 }

@@ -506,7 +506,7 @@ impl Turrets {
                 let mut inverse = hull.tree.node(root).matrix_world;
                 inverse.invert();
                 pivot.apply_matrix4(&inverse);
-            } else if let Some(v) = settings.and_then(|s| s.get("f2aa4a90")) {
+            } else if let Some(v) = settings.and_then(|s| s.get("MountPos").or_else(|| s.get("f2aa4a90"))) {
                 let text = bfe_content::odf::to_text(Some(v));
                 let xyz: Vec<_> = text.split_whitespace().filter_map(|n| n.parse::<f64>().ok()).collect();
                 if xyz.len() >= 3 {
