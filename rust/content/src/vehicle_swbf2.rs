@@ -664,7 +664,7 @@ fn numbers_of(value: &str) -> Option<Vec<f64>> {
     value.split_whitespace().map(|p| p.parse::<f64>().ok().filter(|n| n.is_finite())).collect()
 }
 
-/// Where a walker's foot primitive meets the ground, in the model's frame: the primitive's centre less its up
+/// Where a walker's foot primitive meets the ground, in the supplied frame: the primitive's centre less its up
 /// axis times half the height it reports (a sphere's diameter, a cylinder's or box's second size).
 fn foot_bottom(kind: u8, size: [f64; 3], matrix: &[f64; 16]) -> [f64; 3] {
     let height = match kind {
@@ -673,6 +673,57 @@ fn foot_bottom(kind: u8, size: [f64; 3], matrix: &[f64; 16]) -> [f64; 3] {
         _ => 0.0,
     };
     [0, 1, 2].map(|i| to_four_places(matrix[12 + i] - matrix[4 + i] * height / 2.0))
+}
+
+/// FootstepSound0..5 follow TerrainCollision order, which can differ from both
+/// the model's primitive order and the leg pairs used for ground following.
+fn walker_footfalls(properties: &[(String, String)], model: &Swbf2VehicleModel) -> Option<Value> {
+    use crate::three::Matrix4;
+
+    let terrain = fnv("TerrainCollision");
+    let mut feet = Vec::new();
+    for (_, name) in properties.iter()
+        .take_while(|(key, _)| resolve(key) != "ChunkSection")
+        .filter(|(key, _)| key.eq_ignore_ascii_case("TerrainCollision") || key.eq_ignore_ascii_case(&terrain))
+    {
+        // Only bind a direct sequence of sound slots. Some walkers include
+        // a body collider here or skip slots for a missing middle leg pair.
+        if feet.len() == 6 || property(properties, &format!("FootstepSound{}", feet.len())).is_none() {
+            return None;
+        }
+        // Require a complete binding so a missing primitive cannot shift
+        // later sounds onto the wrong feet. The pose supplies the joint's
+        // world matrix, so undo the pack's bind transform exactly once.
+        let shape = model.primitives.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
+        let bone = model.skeleton.get(shape.joint?)?;
+        let inverse = Matrix4::from_array(&bone.matrix).inverted();
+        let local = Matrix4::multiply_matrices(&inverse, &Matrix4::from_array(&shape.matrix));
+        let bottom = foot_bottom(shape.kind, shape.size, &local.elements);
+        let (_, turn, _) = local.decompose();
+        let turn = [turn.x, turn.y, turn.z, turn.w];
+        if !bottom.iter().chain(&turn).all(|v| v.is_finite()) {
+            return None;
+        }
+        feet.push(obj(vec![
+            ("bone", text(&bone.name)),
+            ("bottom", numbers(bottom)),
+            ("turn", numbers(turn)),
+        ]));
+    }
+    if feet.is_empty() {
+        return None;
+    }
+    // The class can set the detector and lift height after its chunk sections.
+    let mut stomp = Vec::new();
+    for (key, field) in [("StompDetectionType", "detection"), ("StompThreshold", "threshold"), ("HydraulicSoundHeight", "hydraulic")] {
+        if let Some(value) = property(properties, key).and_then(leading_number) {
+            stomp.push((field, num(value)));
+        }
+    }
+    if let Some(effect) = property(properties, "StompEffect") {
+        stomp.push(("effect", text(effect)));
+    }
+    Some(obj(vec![("feet", arr(feet)), ("stomp", obj(stomp))]))
 }
 
 /// A walker's leg pairs as the class keeps them: each pair's left and right foot primitive, leg and foot
@@ -1041,6 +1092,13 @@ fn class_record(
         }
     }
     if let Some(model) = pack.collision_model_for(name) {
+        // Like chunks, these are presentation data. Keep them out of the
+        // simulated class keys, which include the whole fx record.
+        if walking {
+            if let Some(footfalls) = walker_footfalls(&pairs, model) {
+                entries.push(("footfalls", footfalls));
+            }
+        }
         let spots = hit_locations(&pairs, model);
         if !spots.is_empty() {
             entries.push(("hitLocations", arr(spots)));
@@ -1479,6 +1537,51 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn walker_footfalls_keep_the_authored_slots_and_follow_the_animated_bones() {
+        let doc = crate::json::parse(r#"{"version":1,"classes":{"carrier":{"model":"rig"}},"models":{"rig":{
+            "skeleton":[{"name":"heel","matrix":[0,1,0,0,-1,0,0,0,0,0,1,0,4,2,0,1]},{"name":"toe"}],
+            "primitives":[
+                {"name":"ball","joint":1,"kind":0,"size":[0.25,0,0],"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},
+                {"name":"pad","joint":0,"kind":2,"size":[1,4,0],"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,3,4,2,1]}
+            ]}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&doc, "test").unwrap();
+        let unit = crate::json::parse(&format!(r#"{{"base":"commandwalker","properties":[
+            ["WalkerSection","BODY"],["TerrainCollision","PAD"],["{}","ball"],
+            ["StompEffect","dust"],["ChunkSection","wreck"],["TerrainCollision","wreck_part"],
+            ["StompDetectionType","1"],["StompThreshold","0.35"],["{}","0.75"],
+            ["FootstepSound0","tap"],["{}","thud"]
+        ]}}"#, fnv("TerrainCollision"), fnv("HydraulicSoundHeight"), fnv("FootstepSound1"))).unwrap();
+        let class = class_record("carrier", &unit, pack.class("carrier").unwrap(), &pack, None, None, &mut Vec::new(), true).unwrap().record;
+        assert!(class.get("fx").unwrap().get("feet").is_none());
+        let cues = class.get("footfalls").unwrap();
+        let feet = cues.get("feet").unwrap().as_array().unwrap();
+        assert_eq!(feet.len(), 2);
+        let bottom = |i: usize| feet[i].get("bottom").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect::<Vec<_>>();
+        // The pad touches (3, 2, 2) in the bind pose. It moves with the rotated heel.
+        assert_eq!(feet[0].get("bone").and_then(Value::as_str), Some("heel"));
+        assert_eq!(bottom(0), [0., 1., 2.]);
+        assert_eq!(feet[1].get("bone").and_then(Value::as_str), Some("toe"));
+        assert_eq!(bottom(1), [0., 0.75, 0.]);
+        let stomp = cues.get("stomp").unwrap();
+        assert_eq!(stomp.get("effect").and_then(Value::as_str), Some("dust"));
+        assert_eq!(stomp.get("detection").and_then(Value::as_f64), Some(1.));
+        assert_eq!(stomp.get("threshold").and_then(Value::as_f64), Some(0.35));
+        assert_eq!(stomp.get("hydraulic").and_then(Value::as_f64), Some(0.75));
+        let model = pack.collision_model_for("carrier").unwrap();
+        let mut slots = pairs(&[("TerrainCollision", "pad"), ("TerrainCollision", "ball"), ("FootstepSound0", "tap")]);
+        assert!(walker_footfalls(&slots, model).is_none());
+        slots.push(("FootstepSound4".into(), "thud".into()));
+        assert!(walker_footfalls(&slots, model).is_none());
+        slots[3].0 = "FootstepSound1".into();
+        assert!(walker_footfalls(&slots, model).is_some());
+        let mut broken = model.clone();
+        broken.skeleton[0].matrix = [0.; 16];
+        assert!(walker_footfalls(&slots, &broken).is_none());
+        slots[0].1 = "absent".into();
+        assert!(walker_footfalls(&slots, model).is_none());
     }
 
     #[test]
