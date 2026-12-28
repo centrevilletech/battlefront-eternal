@@ -34,6 +34,10 @@ export struct SetupActionItem {
     action-index: int,
 }
 
+export struct SetupActionRow {
+    items: [SetupActionItem],
+}
+
 export global SetupModel {
     in-out property <bool> visible: false;
     // False while the program starts and while the menu loads: the page and its logo alone.
@@ -90,10 +94,10 @@ export global SetupModel {
     in-out property <[string]> release-notes-new: [];
     in-out property <[string]> release-notes-fixes: [];
 
-    // Actions & log viewer (.actions, .link, #log)
-    in-out property <[SetupActionItem]> action-row-1: [];
-    in-out property <[SetupActionItem]> action-row-2: [];
-    in-out property <[SetupActionItem]> action-row-3: [];
+    // Actions & log viewer (.actions, .link, #log). The host packs the buttons
+    // into as many rows as the panel's width needs: a fixed number of rows left
+    // the last buttons of a long page (YOUR GAME CONTENT) past the panel's edge.
+    in-out property <[SetupActionRow]> action-rows: [];
     in-out property <int> selected-action: 0;
     // The default action may be lit even while the player reads the top of
     // the page. Scroll only when a key or the pad moves focus to the buttons.
@@ -461,7 +465,7 @@ export component SetupScreen inherits Rectangle {
     property <length> confirm-margin: min(18px, max(12px, 2 * Theme.vh));
     property <length> progress-margin: min(24px, max(14px, 2.4 * Theme.vh));
     property <length> actions-margin: min(26px, max(16px, 2.8 * Theme.vh));
-    property <bool> has-actions: SetupModel.action-row-1.length > 0 || SetupModel.action-row-2.length > 0 || SetupModel.action-row-3.length > 0;
+    property <bool> has-actions: SetupModel.action-rows.length > 0;
     property <color> detail-color: Theme.bfe-setup-detail;
     property <color> code-color: Theme.bfe-setup-code;
 
@@ -981,46 +985,25 @@ export component SetupScreen inherits Rectangle {
                     }
                     padding-top: root.actions-margin;
                     spacing: min(12px, max(8px, 1.2 * Theme.vh));
-                    HorizontalLayout {
+                    for row in SetupModel.action-rows: HorizontalLayout {
                         alignment: center;
                         spacing: min(14px, max(8px, 0.8 * Theme.vw));
-                        for item in SetupModel.action-row-1: PageButton {
-                            variant: ButtonVariant.small;
-                            label: item.label;
-                            highlighted: item.action-index == SetupModel.selected-action;
-                            changed hovered => {
-                                if (self.hovered) {
-                                    SetupModel.action-hovered(item.action-index);
-                                } else {
-                                    SetupModel.actions-pointer-left();
+                        for item in row.items: PageButton {
+                            // Keyboard or pad focus on this button scrolls it into
+                            // view, as the sound option and the copies above do: with
+                            // as many rows as a page needs, the actions block as a
+                            // whole can be taller than a short panel.
+                            property <bool> focused-btn: item.action-index == SetupModel.focused-action;
+                            changed focused-btn => {
+                                if (self.focused-btn) {
+                                    panel-scroll.show-region(self.absolute-position.y - panel-body.absolute-position.y, self.height);
                                 }
                             }
-                            activated => { SetupModel.action-activated(item.action-index); }
-                        }
-                    }
-                    if SetupModel.action-row-2.length > 0: HorizontalLayout {
-                        alignment: center;
-                        spacing: min(14px, max(8px, 0.8 * Theme.vw));
-                        for item in SetupModel.action-row-2: PageButton {
                             variant: ButtonVariant.small;
-                            label: item.label;
-                            highlighted: item.action-index == SetupModel.selected-action;
-                            changed hovered => {
-                                if (self.hovered) {
-                                    SetupModel.action-hovered(item.action-index);
-                                } else {
-                                    SetupModel.actions-pointer-left();
-                                }
-                            }
-                            activated => { SetupModel.action-activated(item.action-index); }
-                        }
-                    }
-                    // A card with more buttons than two rows hold (ADD A GAME's NOT FOUND page) wraps to a third.
-                    if SetupModel.action-row-3.length > 0: HorizontalLayout {
-                        alignment: center;
-                        spacing: min(14px, max(8px, 0.8 * Theme.vw));
-                        for item in SetupModel.action-row-3: PageButton {
-                            variant: ButtonVariant.small;
+                            // One button alone wider than the panel (a long label in a
+                            // narrow window) gives up its padding and letter spacing
+                            // and shrinks its letters instead of leaving the panel.
+                            max-btn-width: root.inner-width;
                             label: item.label;
                             highlighted: item.action-index == SetupModel.selected-action;
                             changed hovered => {
