@@ -16,6 +16,8 @@ use crate::{
 pub(super) struct Path {
     segments: [Option<BladeSegment>; MAX_DAMAGE_SAMPLES],
     len: usize,
+    hits: [Option<[f64; 3]>; MAX_DAMAGE_SAMPLES],
+    hit_len: usize,
 }
 
 pub(super) fn cast(w: &mut World, from: [f64; 3], to: [f64; 3]) -> Option<Hit> {
@@ -49,6 +51,8 @@ impl Path {
         let mut path = Self {
             segments: [None; MAX_DAMAGE_SAMPLES],
             len: samples.len(),
+            hits: [None; MAX_DAMAGE_SAMPLES],
+            hit_len: 0,
         };
         for (out, sample) in path.segments.iter_mut().zip(samples) {
             let mut blade = sample.to_segment(attack.damage_length);
@@ -57,7 +61,10 @@ impl Path {
             let contact = mount_hit.or_else(|| cast(w, blade.base, blade.tip));
             if let Some(hit) = contact {
                 if let Some(body) = hit.body {
-                    strike_body(w, body, attack, history, packet, owner);
+                    if strike_body(w, body, attack, history, packet, owner) && path.hit_len < path.hits.len() {
+                        path.hits[path.hit_len] = Some(hit.point);
+                        path.hit_len += 1;
+                    }
                 }
                 if mount_hit.is_some() {
                     continue;
@@ -67,6 +74,10 @@ impl Path {
             *out = Some(blade);
         }
         path
+    }
+
+    pub(super) fn body_hits(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        self.hits[..self.hit_len].iter().flatten().copied()
     }
 
     pub(super) fn contact(
@@ -105,21 +116,22 @@ fn strike_body(
     history: &mut HitHistory,
     packet: HitPacket,
     owner: Ref<Unit>,
-) {
+) -> bool {
     let object = if let Some(root) = crate::units::f3_props::damage_body_in(&w.units, body) {
         root
     } else if crate::units::f3_hulls::hull_of_in(w, body).is_some() {
         body
     } else {
-        return;
+        return false;
     };
     let id = body_target(object);
     if !history.record(attack.attack_key, attack.shared_id, 0., id) {
-        return;
+        return false;
     }
+    let mut took = false;
     f3::with_services_in(w, |w, svc| {
         let Some(svc) = svc else { return };
-        crate::combat::live::hit_body_packet_in(
+        took = crate::combat::live::hit_body_packet_in(
             w,
             body,
             packet,
@@ -129,6 +141,7 @@ fn strike_body(
             svc,
         );
     });
+    took
 }
 
 /// Body slots are bounded by collision admission. A body is its own kind of target, distinct
@@ -186,15 +199,17 @@ mod tests {
                 }
                 let mut history = HitHistory::new();
                 let before = prop.health;
-                strike_body(&mut w, body, &attack, &mut history, packet, owner);
+                let first = strike_body(&mut w, body, &attack, &mut history, packet, owner);
                 let after = f3_props::wire_building_in(&w.units, &w.battle, i)
                     .unwrap()
                     .health;
                 if after == before {
+                    assert!(!first);
                     continue;
                 }
+                assert!(first);
                 assert_eq!(before - after, 4.);
-                strike_body(&mut w, body, &attack, &mut history, packet, owner);
+                assert!(!strike_body(&mut w, body, &attack, &mut history, packet, owner));
                 assert_eq!(
                     f3_props::wire_building_in(&w.units, &w.battle, i)
                         .unwrap()
@@ -238,9 +253,8 @@ mod tests {
             shield: 1.,
         };
         let mut history = HitHistory::new();
-        for _ in 0..2 {
-            strike_body(&mut world, body, &attack, &mut history, packet, attacker);
-        }
+        assert!(strike_body(&mut world, body, &attack, &mut history, packet, attacker));
+        assert!(!strike_body(&mut world, body, &attack, &mut history, packet, attacker));
         assert_eq!(
             world.sim.store.vehicle.get(vehicle).unwrap().health,
             before - 8.
@@ -299,6 +313,7 @@ mod tests {
         );
         let segment = path.segments[0].unwrap();
         assert!((segment.tip[2] - 4.).abs() < 1e-7, "{segment:?}");
+        assert_eq!(path.body_hits().count(), 0);
         assert!(visible(&mut w, base, [65., 1., 3.8]));
         assert!(!visible(&mut w, base, [65., 1., 4.2]));
     }
@@ -319,6 +334,8 @@ mod tests {
         let mut path = Path {
             segments: [None; MAX_DAMAGE_SAMPLES],
             len: 1,
+            hits: [None; MAX_DAMAGE_SAMPLES],
+            hit_len: 0,
         };
         path.segments[0] = Some(BladeSegment {
             base: [0., 1., 0.],

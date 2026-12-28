@@ -78,9 +78,11 @@ contact point, surface and optional normal. The visual styles do not occupy
 network definition IDs.
 The battle names a saber contact's effect itself and sends it as its named-effect
 event, so a local battle and every online client draw it alike, at the contact's
-point and tick: a blade on a body shows the attacking weapon's `HitEffect`, a
-thrown blade on a body the thrown ordnance's `ImpactEffect`, and a guard that stops
-a blade or a round, or turns a round aside, its own weapon's `DeflectEffect`.
+point and tick: a blade on a soldier, vehicle, turret or destructible prop shows
+the attacking weapon's `HitEffect`, a thrown blade on a target shows the thrown
+ordnance's `ImpactEffect` or falls back to the blade's `HitEffect` when the
+ordnance omits one, and a guard that stops a blade or a round, or turns a round
+aside, shows its own weapon's `DeflectEffect`.
 A blade whose combo plays its explosion (a landing slam) shows that
 explosion's `Effect`, or its `WaterEffect` below the water line, once,
 upright, 0.2 m above where the battle put the wielder, and flashes the

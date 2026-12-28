@@ -44,7 +44,7 @@ pub(super) fn regenerate_in(world_ctx: &mut crate::world::owner::World, index: u
     commit_in(world_ctx, index, &frame);
 }
 
-pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize, amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, services: WorldServices<'_>) {
+pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize, amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, services: WorldServices<'_>) -> bool {
     let (target, gunner) = { let entry = &f3::props_read(&world_ctx.units).entries[index]; (entry.target, entry.gunner.is_some()) };
     let occupied = match target {
         RepairTarget::Turret(turret) => crate::vehicles::module::f2::live_seats::turret_gunner_in(world_ctx, turret).is_some(),
@@ -54,10 +54,11 @@ pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize
     let mut frame = entry.frame(&mut world_ctx.battle);
     let mut settings = entry.settings;
     settings.has_crew = occupied;
+    let health_before = frame.health;
     // Building.damage rejects a dead target before replacing lastAttacker.
     // A repair has no attacker write, so an old repair lock or credit survives.
     if let Some(attacker) = attacker {
-        if !frame.alive() || !(amount > 0.0) { return; }
+        if !frame.alive() || !(amount > 0.0) { return false; }
         entry.put_attacker(&mut world_ctx.battle, attacker);
         frame.last_attacker = identity(attacker, index);
     }
@@ -80,6 +81,7 @@ pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize
     // Full rebuild changes the turret life after show returns. Publish that
     // final scalar state too, without resending any other building or Unit.
     world.leaf(&frame, F3PropEffectKind::Publish);
+    attacker.is_some() && health_before.is_finite()
 }
 
 impl QueryWorld<'_, '_> {

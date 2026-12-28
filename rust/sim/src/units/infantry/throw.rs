@@ -1357,4 +1357,143 @@ mod tests {
         );
         assert!(!protected(&f.world, owner), "saber swing ends spawn protection on that tick");
     }
+
+    #[test]
+    fn throw_emits_fallback_hit_effect_on_outbound_and_return_and_none_on_wall() {
+        let mut f = invented_fixture(100.0, false);
+        let class_val = bfe_content::json::parse(
+            r#"{"weapons":[
+                {"base":"melee","class":"test_saber","HitEffect":"com_sfx_sabrehit","DeflectEffect":"com_sfx_sabredeflect","comboBindings":[{"mode":"melee"}]},
+                {"base":"meleethrow","class":"test_throw","ordnance":{"ImpactEffectWater":"com_sfx_watersplash_ord"}}
+            ]}"#,
+        )
+        .unwrap();
+        f.weapon.effects = super::super::contact_effects(&class_val, &mut f.world.sim.strings);
+        let expected_fx = f.world.sim.strings.intern_str("com_sfx_sabrehit");
+        assert_eq!(f.weapon.effects.thrown_hit, Some(expected_fx));
+
+        let owner_team = f.world.sim.store.unit.get(f.owner).unwrap().team;
+        let enemy = f
+            .world
+            .sim
+            .store
+            .unit
+            .iter()
+            .find(|&(r, u)| {
+                r != f.owner
+                    && u.alive
+                    && !u.dead
+                    && !u.removed
+                    && u.team != owner_team
+                    && matches!(u.soldier, UnitBody::Soldier(_))
+            })
+            .map(|(r, _)| r)
+            .expect("enemy soldier in combat_arena");
+        if let Some(u) = f.world.sim.store.unit.get_mut(enemy) {
+            u.seat = None;
+            u.held = crate::gen::Nullable::Null;
+            u.combat.health = 500.0;
+            u.tick_count += 1.0;
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                body.posture = crate::gen::Posture::Stand;
+                body.position = [12.0, 0.0, -4.0];
+                body.previous = [12.0, 0.0, -4.0];
+                body.settled = [12.0, 0.0, -4.0];
+                body.velocity = [0.0; 3];
+            }
+        }
+        let powerup_effects_since = |w: &World, start_word: usize| -> Vec<String> {
+            let words = w.sim.events.words();
+            let mut at = start_word.max(1);
+            let mut out = Vec::new();
+            while at + 2 <= words.len() {
+                let code = words[at] as u32;
+                let len = words[at + 1] as usize;
+                if at + 2 + len > words.len() {
+                    break;
+                }
+                if code == crate::gen::EVENT_F3_POWERUP_EFFECT
+                    && len >= crate::gen::F3PowerupEffect::WORDS
+                {
+                    let e = crate::gen::F3PowerupEffect::take(
+                        &words[at + 2..at + 2 + crate::gen::F3PowerupEffect::WORDS],
+                        &[],
+                    );
+                    out.push(String::from_utf16_lossy(w.sim.strings.units(e.name)));
+                }
+                at += 2 + len;
+            }
+            out
+        };
+
+        super::super::contact::observe_lives(&mut f.world);
+        let start_word = f.world.sim.events.words().len();
+        let before_seq = f.world.infantry_contacts().unwrap().latest;
+
+        f.step(10, true);
+        for t in 11..=100u32 {
+            f.step(t, false);
+            if t >= 26 && !f.hero.flight.is_active() {
+                break;
+            }
+        }
+        let fx_names = powerup_effects_since(&f.world, start_word);
+        let throw_hits: Vec<bool> = f
+            .world
+            .infantry_contacts()
+            .unwrap()
+            .since(before_seq)
+            .filter_map(|c| match (c.cause, c.outcome) {
+                (super::super::contact::Cause::Throw { returning, .. }, super::super::contact::Outcome::Hit) => {
+                    Some(returning)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(throw_hits, vec![false, true], "must hit enemy on both outbound and return flight");
+        assert_eq!(
+            fx_names,
+            vec!["com_sfx_sabrehit", "com_sfx_sabrehit"],
+            "outbound and return throw hits must emit fallback HitEffect"
+        );
+
+        // Throwing directly into a static wall bounces back with zero contact sparks or contacts.
+        if let Some(u) = f.world.sim.store.unit.get_mut(f.owner) {
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                body.position = [65.0, 0.0, 3.0];
+                body.aim_yaw = 0.0;
+                body.aim_pitch = 0.0;
+            }
+        }
+        f.world.units.infantry.as_mut().unwrap().lives[f.slot]
+            .as_mut()
+            .unwrap()
+            .movement
+            .energy = 100.0;
+        let wall_start_word = f.world.sim.events.words().len();
+        let before_wall_seq = f.world.infantry_contacts().unwrap().latest;
+        f.step(150, true);
+        let mut wall_caught = None;
+        for t in 151..=220u32 {
+            f.step(t, false);
+            if t >= 166 && !f.hero.flight.is_active() {
+                wall_caught = Some(t);
+                break;
+            }
+        }
+        assert!(
+            wall_caught.is_some_and(|t| t < 165 + 27 + 18),
+            "wall bounce must return earlier than full flight: {wall_caught:?}"
+        );
+        let wall_fx = powerup_effects_since(&f.world, wall_start_word);
+        let wall_contacts: usize = f
+            .world
+            .infantry_contacts()
+            .unwrap()
+            .since(before_wall_seq)
+            .filter(|c| matches!(c.cause, super::super::contact::Cause::Throw { .. }))
+            .count();
+        assert!(wall_fx.is_empty(), "wall bounce must emit no spark effect: {wall_fx:?}");
+        assert_eq!(wall_contacts, 0, "wall bounce must record no throw contact");
+    }
 }

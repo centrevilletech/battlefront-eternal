@@ -331,11 +331,12 @@ pub(crate) fn blow_apart_in(w: &mut crate::world::owner::World, reference: Ref<U
 /// heroes' fixed melee packet. A blade's absent direction remains absent in
 /// Turret.onDamaged rather than fabricating a known directional damage source.
 pub(crate) fn hit_body_packet_in(w: &mut crate::world::owner::World, body: Ref<crate::gen::Body>, packet: super::impacts::HitPacket,
-    owner: OrdnanceOwner, direction: Option<Vector3>, point: Option<Vector3>, mut services: f3::WorldServices<'_>) {
-    crate::units::f3_props::struck_in(w, body, packet, owner, direction, services.reborrow());
-    crate::units::f3_hulls::struck_in(w, body, packet, owner, point, services.reborrow());
+    owner: OrdnanceOwner, direction: Option<Vector3>, point: Option<Vector3>, mut services: f3::WorldServices<'_>) -> bool {
+    let prop = crate::units::f3_props::struck_in(w, body, packet, owner, direction, services.reborrow());
+    let hull = crate::units::f3_hulls::struck_in(w, body, packet, owner, point, services.reborrow());
     // 2005 space battles only: a craft's body.
-    if w.space.is_some() { crate::space::struck_in(w, body, packet, owner); }
+    let space = w.space.is_some() && crate::space::struck_in(w, body, packet, owner);
+    prop || hull || space
 }
 
 /// OrdnanceWorld.hitUnit resolves a beam's current Damage override separately

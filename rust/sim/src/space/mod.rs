@@ -3628,12 +3628,12 @@ pub(crate) fn craft_body_in(world: &World, unit: crate::store::Ref<crate::gen::U
 /// A soldier's shot or blade struck `body`. What it does to a craft waits for
 /// the battlefield's next step: a craft it destroys loses its crew, and their
 /// deaths need the services the soldiers' own phases hold meanwhile.
-pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner) {
-    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return; };
+pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner) -> bool {
+    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return false; };
     let Some((fighter, generation)) = world.space().and_then(|space| match space.body_owner(kernel as i32) {
         SpaceBodyOwner::Fighter(f) => Some((f, space.fighters[f].generation)),
         _ => None,
-    }) else { return; };
+    }) else { return false; };
     let (team, human, _) = crate::combat::live::owner_facts_in(&world.sim, &mut world.units, owner);
     let unit = match owner {
         OrdnanceOwner::Unit(unit) => Some(unit),
@@ -3653,9 +3653,16 @@ pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::B
         attacker_team: team as i32,
         attacker_is_ai: !human,
     };
-    let Some(space) = world.space_mut() else { return; };
+    let friendly_fire = f3::friendly_fire_in(&world.units);
+    let Some(space) = world.space_mut() else { return false; };
+    let will_damage = space.fighters[fighter].alive
+        && packet.raw_damage > 0.0
+        && crate::combat::impacts::team_damage(team, human, f64::from(space.fighters[fighter].team), false, friendly_fire) > 0.0;
     if space.pending_hits.len() < space.pending_hits.capacity() {
         space.pending_hits.push(PendingHit { fighter, generation, packet });
+        will_damage
+    } else {
+        false
     }
 }
 

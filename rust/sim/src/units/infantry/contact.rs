@@ -17,7 +17,7 @@ use three::Vector3;
 /// The effects a melee weapon's data names for its contacts, interned at admission:
 /// its blade on a body (`HitEffect`), its guard meeting a blade or a round
 /// (`DeflectEffect`), and its thrown blade on a body (the thrown ordnance's
-/// `ImpactEffect`).
+/// `ImpactEffect`, falling back to `HitEffect` when the ordnance omits one).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContactEffects {
     pub hit: Option<StrId>,
@@ -64,7 +64,8 @@ pub(super) fn keep_contact(
         }
     };
     let attacker = effects(contact.source).or(wielded.map(|(_, effects)| effects));
-    let name = contact_effect(&contact, attacker, effects(Some(contact.target)));
+    let guard = (contact.target.generation != 0).then_some(contact.target);
+    let name = contact_effect(&contact, attacker, effects(guard));
     infantry.contacts.push(contact);
     if let Some(name) = name {
         crate::gen::F3PowerupEffect { name, position: contact.point }.emit(events);
@@ -358,6 +359,35 @@ impl Hero {
                 packet,
                 owner,
             );
+            let cause = Cause::Saber {
+                weapon: weapon.weapon,
+                entered_tick: frame.entry_tick(active.state_id, tick),
+                state: active.state_id.0,
+                attack: active.attack_key,
+                edge: active.edge,
+            };
+            for point in path.body_hits() {
+                keep_contact(
+                    w.units.infantry.as_mut().unwrap(),
+                    &mut w.sim.events,
+                    Contact {
+                        sequence: 0,
+                        tick,
+                        source: Some(frame.life),
+                        target: LifeId::default(),
+                        cause,
+                        outcome: Outcome::Hit,
+                        point,
+                        direction: DeflectDirection::Forward,
+                        reaction: None,
+                        before: 0.,
+                        after: 0.,
+                        energy_spent: 0.,
+                        critical: false,
+                    },
+                    Some((hero.class, weapon.effects)),
+                );
+            }
             for index in 0..w.sim.store.units.list.len() {
                 let crate::gen::Member::Unit(target) = w.sim.store.units.list[index] else {
                     continue;
@@ -452,13 +482,6 @@ impl Hero {
                         v.movement = movement;
                     }
                 }
-                let cause = Cause::Saber {
-                    weapon: weapon.weapon,
-                    entered_tick: frame.entry_tick(active.state_id, tick),
-                    state: active.state_id.0,
-                    attack: active.attack_key,
-                    edge: active.edge,
-                };
                 let (hit_point, direction, reaction, factor, impulse, energy_spent, outcome) =
                     match contact {
                         MeleeHitOutcome::Hit {
@@ -2378,6 +2401,392 @@ mod tests {
                     assert_eq!(death.weapon, Some(Weapon::Projectile(round_def)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn saber_sweep_emits_hit_effect_and_contact_on_enemy_vehicle_and_prop_not_wall_friendly_or_dead() {
+        use crate::movement::soldier::swbf2::{ControlSpeed, State as MoveState, Tuning};
+        use crate::units::infantry::{
+            blade::BladePose, bot_input::BotInputs, AttackFrame, Class, Infantry, Life,
+        };
+        use serde_json::json;
+
+        let powerup_effects_since = |w: &World, start_word: usize| -> Vec<(String, [f64; 3])> {
+            let words = w.sim.events.words();
+            let mut at = start_word.max(1);
+            let mut out = Vec::new();
+            while at + 2 <= words.len() {
+                let code = words[at] as u32;
+                let len = words[at + 1] as usize;
+                if at + 2 + len > words.len() {
+                    break;
+                }
+                if code == crate::gen::EVENT_F3_POWERUP_EFFECT
+                    && len >= crate::gen::F3PowerupEffect::WORDS
+                {
+                    let e = crate::gen::F3PowerupEffect::take(
+                        &words[at + 2..at + 2 + crate::gen::F3PowerupEffect::WORDS],
+                        &[],
+                    );
+                    out.push((String::from_utf16_lossy(w.sim.strings.units(e.name)), e.position));
+                }
+                at += 2 + len;
+            }
+            out
+        };
+
+        let doc = json!({"states":[{"name":"IDLE","children":[
+            {"key":"Duration","values":[0.3]},
+            {"key":"Attack","children":[
+                {"key":"DamageTime","values":[0,0.2]},
+                {"key":"Damage","values":[16]},
+                {"key":"DamageLength","values":[1.6]}
+            ]}
+        ]}]});
+        let spec = combo::WeaponMeleeSpec {
+            damage_scales: [1., 1., 1., 0.5, 0.25],
+            ..Default::default()
+        };
+        let machine = combo::ComboMachine::from_json_value(&doc, &spec, 30., |_| None).unwrap();
+
+        let place_soldier = |w: &mut World, r: Ref<Unit>, pos: [f64; 3]| {
+            let u = w.sim.store.unit.get_mut(r).unwrap();
+            let UnitBody::Soldier(body) = &mut u.soldier else { unreachable!() };
+            body.position = pos;
+            body.previous = pos;
+            body.settled = pos;
+            body.velocity = [0.; 3];
+            body.normal = [0., 1., 0.];
+            body.grounded = true;
+            body.air = None;
+            body.aim_yaw = 0.;
+            u.tick_count += 1.;
+        };
+        let run_sweep = |w: &mut World,
+                         owner: Ref<Unit>,
+                         attacker_class: usize,
+                         hero: &mut Hero,
+                         weapon: &mut MeleeWeapon,
+                         pos: [f64; 3],
+                         tick: u32| {
+            place_soldier(w, owner, pos);
+            let life = unit_life(w, owner);
+            let root = Root { position: pos, yaw: 0. };
+            let dt = 1. / 60.;
+            let infantry = w.units.infantry.as_mut().unwrap();
+            let attacker_life = infantry.lives[owner.slot as usize].as_mut().unwrap();
+            let out = combo::step(
+                bfe_family::GameFamily::Swbf2,
+                &weapon.machine,
+                &mut hero.state,
+                &Default::default(),
+                &combo::BodyContext {
+                    posture: combo::ComboPosture::Stand,
+                    aim_yaw: 0.,
+                    velocity_y: 0.,
+                    grounded: true,
+                    moving: false,
+                },
+                &mut attacker_life.movement,
+                &infantry.classes[attacker_class].tuning,
+                false,
+                dt,
+            );
+            hero.frame = Some(AttackFrame {
+                life,
+                before: root,
+                after: root,
+                entered_tick: tick,
+                outgoing: out.previous_state,
+                entries: out.entries,
+                start: 0.,
+                dt,
+                attacks: out.active_attacks,
+            });
+            hero.sweep(w, weapon, tick);
+        };
+
+        // Part A: enemy, friendly, and dead vehicle hull strikes.
+        {
+            let (mut w, owner, _rider, vehicle) =
+                crate::battle::script::tests::seated_combat_scene(false);
+            let coll_world = crate::units::f3::collision_world_in(&w.units);
+            let (hull_body, _) = crate::space::tests::add_synthetic_box(
+                &mut w,
+                coll_world,
+                [-0.6, 0., 0.8],
+                [0.6, 2.2, 1.4],
+                true,
+            );
+            w.sim.store.vehicle.get_mut(vehicle).unwrap().body = hull_body;
+            let member = *w.sim.store.units.list.last().unwrap();
+            w.sim.calls.result(crate::gen::F3HullSetup::WORDS, |row, heap| {
+                crate::gen::F3HullSetup {
+                    hull: vehicle,
+                    member: Some(member),
+                    health: 3,
+                    ..Default::default()
+                }
+                .put(row, heap);
+            });
+            crate::units::f3_hulls::f3_hull_in(&mut w);
+
+            let speed = ControlSpeed { forward: 1., strafe: 1., turn: 1. };
+            let tuning = Tuning {
+                stand: speed,
+                crouch: speed,
+                jump: speed,
+                jet: speed,
+                jetpack: None,
+                sprint: speed,
+                roll: speed,
+                tumble: speed,
+                sprint_accelerate_time: 0.4,
+                energy_capacity: 80.,
+                energy_floor: 0.,
+                energy_restore: 12.,
+                energy_restore_idle: 18.,
+                energy_drain_sprint: 8.,
+                energy_min_sprint: 14.,
+                energy_cost_jump: 10.,
+                energy_cost_jump_sprint: None,
+                energy_cost_roll: 16.,
+                jump_height: 2.4,
+                jump_forward_speed_factor: 1.1,
+                jump_strafe_speed_factor: 0.9,
+                roll_speed_factor: 1.2,
+                roll_frames: 0,
+                recover_from_tumble: false,
+                getup_front_seconds: 1.1,
+                getup_back_seconds: 1.3,
+            };
+            let capacity = (w.sim.store.unit.slots() as usize).max(owner.slot as usize + 1) + 1;
+            let mut lives = vec![None; capacity];
+            let owner_gen = w.sim.store.unit.get(owner).unwrap().generation;
+            lives[owner.slot as usize] = Some(Life {
+                slab: owner.gen,
+                class: 0,
+                generation: owner_gen,
+                movement: MoveState::new(&tuning),
+                allow_fire: true,
+                allow_reload: true,
+                offhand_pressed: false,
+                bot_secondary_held: None,
+                guard: None,
+                lock_pressed: false,
+                lock_held: false,
+                power_input: Default::default(),
+                energy_before: 80.,
+                power_thrust: 1.,
+                endurance: false,
+                blast_pending: false,
+                offhand_gun_salvo: false,
+                offhand_gun_anim: None,
+                pending_fire: [false; 2],
+                cloak: crate::units::infantry::cloak::CloakState::new(),
+            });
+            w.units.infantry = Some(Box::new(Infantry {
+                power_kits: vec![None],
+                classes: vec![Class {
+                    name: crate::store::StrId(1),
+                    registry_id: None,
+                    tuning,
+                    acceleration: None,
+                    offhand_guns: Vec::new(),
+                    cloak: None,
+                }],
+                lives,
+                bot_inputs: BotInputs::new(capacity),
+                mailbox: 0,
+                player: 0,
+                weapons: vec![None],
+                heroes: (0..capacity).map(|_| None).collect(),
+                sample: None,
+                contacts: Contacts::default(),
+                strike: None,
+                bolts: Vec::new(),
+                bullets: Vec::new(),
+                observed: vec![None; capacity],
+                life_serial: 0,
+                tick: 0,
+                flag_carriers: Vec::new(),
+            }));
+            observe_lives(&mut w);
+
+            let hit_fx = w.sim.strings.intern_str("com_sfx_sabrehit");
+            let mut weapon = MeleeWeapon {
+                weapon: 0x5ABE_0001,
+                spec,
+                machine: machine.clone(),
+                pose: BladePose::level_edge(1.0),
+                effects: ContactEffects {
+                    hit: Some(hit_fx),
+                    deflect: None,
+                    thrown_hit: Some(hit_fx),
+                },
+                state_hashes: vec![0],
+                offhand: None,
+            };
+
+            // 1. Enemy vehicle hull strike: unchanged scaled damage (8.0) + one spark + one body Contact.
+            let mut hero = Hero::new(0, &machine, 1);
+            let before_hp = w.sim.store.vehicle.get(vehicle).unwrap().health;
+            let start_words = w.sim.events.words().len();
+            let start_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, 0, &mut hero, &mut weapon, [0., 0., 0.], 17);
+            assert_eq!(w.sim.store.vehicle.get(vehicle).unwrap().health, before_hp - 8.0);
+            let effects = powerup_effects_since(&w, start_words);
+            assert_eq!(effects.len(), 1, "enemy vehicle strike must emit HitEffect once: {effects:?}");
+            assert_eq!(effects[0].0, "com_sfx_sabrehit");
+            assert!((effects[0].1[2] - 0.8).abs() < 0.05, "spark at hull impact point: {:?}", effects[0].1);
+            let contacts: Vec<_> = w.infantry_contacts().unwrap().since(start_seq).collect();
+            assert_eq!(contacts.len(), 1, "enemy vehicle strike must record one Contact");
+            assert_eq!(contacts[0].outcome, Outcome::Hit);
+            assert_eq!(contacts[0].source, Some(unit_life(&w, owner)));
+            assert_eq!(contacts[0].target, LifeId::default());
+            assert_eq!((contacts[0].before, contacts[0].after), (0., 0.));
+
+            // Repeat sweep in the same HitHistory does not re-emit sparks or contacts.
+            let repeat_words = w.sim.events.words().len();
+            let repeat_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, 0, &mut hero, &mut weapon, [0., 0., 0.], 18);
+            assert!(powerup_effects_since(&w, repeat_words).is_empty());
+            assert_eq!(w.infantry_contacts().unwrap().since(repeat_seq).count(), 0);
+
+            // 2. Friendly vehicle hull (FF off): zero effects, zero contacts.
+            crate::units::f3::set_friendly_fire_for_test_in(&mut w.units, false);
+            w.sim.store.vehicle.get_mut(vehicle).unwrap().team = Some(1.0);
+            let mut fresh_hero = Hero::new(0, &machine, 20);
+            let ff_words = w.sim.events.words().len();
+            let ff_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, 0, &mut fresh_hero, &mut weapon, [0., 0., 0.], 20);
+            assert!(powerup_effects_since(&w, ff_words).is_empty());
+            assert_eq!(w.infantry_contacts().unwrap().since(ff_seq).count(), 0);
+
+            // 3. Dead vehicle hull: zero effects, zero contacts.
+            {
+                let v = w.sim.store.vehicle.get_mut(vehicle).unwrap();
+                v.team = Some(2.0);
+                v.alive = false;
+                v.health = 0.0;
+            }
+            let mut dead_hero = Hero::new(0, &machine, 22);
+            let dead_words = w.sim.events.words().len();
+            let dead_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, 0, &mut dead_hero, &mut weapon, [0., 0., 0.], 22);
+            assert!(powerup_effects_since(&w, dead_words).is_empty());
+            assert_eq!(w.infantry_contacts().unwrap().since(dead_seq).count(), 0);
+        }
+
+        // Part B: static wall, destructible enemy prop, and indestructible prop.
+        {
+            let mut w = combat_arena();
+            let owner = w
+                .sim
+                .store
+                .unit
+                .iter()
+                .find(|(r, u)| {
+                    u.team == 1.
+                        && u.alive
+                        && !u.dead
+                        && !u.human
+                        && w.units.infantry.as_ref().unwrap().lives[r.slot as usize].is_some()
+                })
+                .unwrap()
+                .0;
+            let others: Vec<Ref<Unit>> = w
+                .sim
+                .store
+                .unit
+                .iter()
+                .filter(|(r, _)| *r != owner)
+                .map(|(r, _)| r)
+                .collect();
+            for r in others {
+                place_soldier(&mut w, r, [0., 0., -80.]);
+            }
+            let coll_world = crate::units::f3::collision_world_in(&w.units);
+            let base_index = crate::units::f3_props::building_count_in(&w.units) as u32;
+            let (prop_body, _) = crate::space::tests::add_synthetic_box(
+                &mut w,
+                coll_world,
+                [19.4, 0., 0.8],
+                [20.6, 2.2, 1.4],
+                true,
+            );
+            crate::space::tests::add_synthetic_building(
+                &mut w,
+                base_index,
+                2.0,
+                100.0,
+                [20., 0., 1.1],
+                [Some(prop_body), None, None],
+                false,
+            );
+            let (indestr_body, _) = crate::space::tests::add_synthetic_box(
+                &mut w,
+                coll_world,
+                [29.4, 0., 0.8],
+                [30.6, 2.2, 1.4],
+                true,
+            );
+            crate::space::tests::add_synthetic_building(
+                &mut w,
+                base_index + 1,
+                2.0,
+                f64::INFINITY,
+                [30., 0., 1.1],
+                [Some(indestr_body), None, None],
+                false,
+            );
+
+            let attacker_class = w.units.infantry.as_ref().unwrap().lives[owner.slot as usize]
+                .unwrap()
+                .class;
+            w.units.infantry.as_mut().unwrap().weapons[attacker_class] = None;
+            let hit_fx = w.sim.strings.intern_str("com_sfx_sabrehit");
+            let mut weapon = MeleeWeapon {
+                weapon: 0x5ABE_0001,
+                spec,
+                machine: machine.clone(),
+                pose: BladePose::level_edge(1.0),
+                effects: ContactEffects {
+                    hit: Some(hit_fx),
+                    deflect: None,
+                    thrown_hit: Some(hit_fx),
+                },
+                state_hashes: vec![0],
+                offhand: None,
+            };
+            observe_lives(&mut w);
+
+            // 4. Static wall (combat_arena wall at x=65, z=4): zero effects, zero contacts.
+            let mut wall_hero = Hero::new(attacker_class, &machine, 24);
+            let wall_words = w.sim.events.words().len();
+            let wall_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, attacker_class, &mut wall_hero, &mut weapon, [65., 0., 3.], 24);
+            assert!(powerup_effects_since(&w, wall_words).is_empty());
+            assert_eq!(w.infantry_contacts().unwrap().since(wall_seq).count(), 0);
+
+            // 5. Destructible enemy prop: emits one spark + one body Contact.
+            let mut prop_hero = Hero::new(attacker_class, &machine, 26);
+            let prop_words = w.sim.events.words().len();
+            let prop_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, attacker_class, &mut prop_hero, &mut weapon, [20., 0., 0.], 26);
+            let prop_fx = powerup_effects_since(&w, prop_words);
+            assert_eq!(prop_fx.len(), 1, "destructible prop strike must emit HitEffect once: {prop_fx:?}");
+            assert_eq!(prop_fx[0].0, "com_sfx_sabrehit");
+            assert_eq!(w.infantry_contacts().unwrap().since(prop_seq).count(), 1);
+
+            // 6. Indestructible prop (infinite health): zero effects, zero contacts.
+            let mut indestr_hero = Hero::new(attacker_class, &machine, 28);
+            let indestr_words = w.sim.events.words().len();
+            let indestr_seq = w.infantry_contacts().unwrap().latest;
+            run_sweep(&mut w, owner, attacker_class, &mut indestr_hero, &mut weapon, [30., 0., 0.], 28);
+            assert!(powerup_effects_since(&w, indestr_words).is_empty());
+            assert_eq!(w.infantry_contacts().unwrap().since(indestr_seq).count(), 0);
         }
     }
 }

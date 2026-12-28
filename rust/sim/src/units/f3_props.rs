@@ -653,14 +653,14 @@ pub(crate) fn trap_show_in(world_ctx: &mut crate::world::owner::World, index: us
 // Building.damage and setHealth share the existing lifecycle arithmetic. A
 // stack frame releases the foreign table before a crew death or explosion can
 // recurse; copying these fixed facts allocates neither a table nor a Vec.
-fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize, amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, services: WorldServices<'_>) {
+fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize, amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, services: WorldServices<'_>) -> bool {
     if swbf2_buildings(world_ctx) {
         mutate_swbf2(world_ctx, index, amount, attacker, hit, None, services)
     } else {
         legacy::mutate_in(world_ctx, index, amount, attacker, hit, services)
     }
 }
-fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, impact: Option<(f64, f64)>, services: WorldServices<'_>) {
+fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut amount: f64, attacker: Option<Attacker>, hit: Option<HitInfo>, impact: Option<(f64, f64)>, services: WorldServices<'_>) -> bool {
     let (target, gunner) = { let entry = &f3::props_read(&world_ctx.units).entries[index]; (entry.target, entry.gunner.is_some()) };
     let occupied = match target {
         RepairTarget::Turret(turret) => crate::vehicles::module::f2::live_seats::turret_gunner_in(world_ctx, turret).is_some(),
@@ -671,17 +671,19 @@ fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut am
         (entry.frame(&world_ctx.battle), entry.settings)
     };
     settings.has_crew = occupied;
+    let health_before = frame.health;
+    let mut took = false;
     // A building with no wreck model can still look built during its
     // destruction callbacks. Its health is already zero. Reject damage
     // from its own blast before replacing the attacker or exploding again.
     // Repairs set health without an attacker and can still rebuild it.
     if let Some(attacker) = attacker {
-        if !frame.alive() || frame.health <= 0.0 { return; }
+        if !frame.alive() || frame.health <= 0.0 { return false; }
         let (shield_damage, floor_ratio) = impact.unwrap_or_else(|| {
             let threshold = crate::space::building_ai_floor(world_ctx, index, attacker);
             (hit.map_or(amount, |h| h.amount * h.generic), threshold)
         });
-        if amount <= 0.0 && shield_damage <= 0.0 { return; }
+        if amount <= 0.0 && shield_damage <= 0.0 { return false; }
         let handle = owner_in(world_ctx, index);
         let shields = &mut f3::props_in(&mut world_ctx.units).entries[index].shields;
         let absorbed = if shields.current > 0.0 && shield_damage > 0.0 {
@@ -696,7 +698,8 @@ fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut am
         if floor_ratio > 0.0 {
             amount = v8math::min(amount, v8math::max(0.0, frame.health - settings.max_health * floor_ratio));
         }
-        if !(amount > 0.0) { return; }
+        if !(amount > 0.0) { return absorbed > 0.0; }
+        took = absorbed > 0.0 || health_before.is_finite();
         let entry = &mut f3::props_in(&mut world_ctx.units).entries[index];
         entry.put_attacker(&mut world_ctx.battle, attacker);
         frame.last_attacker = identity(attacker, index);
@@ -727,6 +730,7 @@ fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut am
     // Full rebuild changes the turret life after show returns. Publish that
     // final scalar state too, without resending any other building or Unit.
     world.leaf(&frame, F3PropEffectKind::Publish);
+    took
 }
 struct QueryWorld<'w, 'a> {
     w: &'w mut crate::world::owner::World,
@@ -875,19 +879,19 @@ pub(crate) fn building_state_in(units: &mut super::owner::Units, body: Ref<Body>
     let entry = &props.entries[index];
     entry.bodies.contains(&Some(body)).then_some(entry.geometry_state)
 }
-pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) {
-    let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return };
+pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) -> bool {
+    let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return false };
     let swbf2 = swbf2_buildings(world_ctx);
     let (matches_body, collidable, target_team) = {
         let entry = &f3::props_read(&world_ctx.units).entries[index];
         (entry.bodies.contains(&Some(body)), entry.collidable, entry.team)
     };
-    if !matches_body || (swbf2 && !collidable) { return; }
+    if !matches_body || (swbf2 && !collidable) { return false; }
     let (team, human, attacker) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, target_team, false, f3::friendly_fire_in(&world_ctx.units));
     let typed = packet.scales[HealthScale::Building as usize];
     let hit = Some(HitInfo { direction, amount: packet.damage * scale, typed, generic: packet.shield });
-    mutate_in(world_ctx, index, packet.damage * typed * scale, Some(attacker), hit, services);
+    mutate_in(world_ctx, index, packet.damage * typed * scale, Some(attacker), hit, services)
 }
 // OrdnanceWorld.hit uses a following beam's current damage override while
 // retaining its immutable health and shield factors from the prepared class.
