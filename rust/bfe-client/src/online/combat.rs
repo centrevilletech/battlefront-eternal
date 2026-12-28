@@ -702,12 +702,13 @@ const BOLT_LOOK: &[&str] = &[
     "FadeOutTime", "LightRadius",
 ];
 
-/// In 2004 the weapon is embedded in a unit or vehicle. The mod manifest
+/// In 2004 the weapon is embedded in a unit, vehicle or turret. The mod manifest
 /// records the enclosing entry, not a separate ordnance class. Use the same
 /// path the combat registry walked and only the pack selected for this battle.
 fn replaced_owner(
     changes: &bfe_content::mods_changes::ModChanges,
     path: &str,
+    map: &str,
     vehicle_dir: &str,
 ) -> bool {
     if changes.is_empty() {
@@ -717,6 +718,11 @@ fn replaced_owner(
     match keys.as_slice() {
         [root, section, owner, ..] if root == "vehicles" && section == "classes" => {
             changes.entry(&format!("{vehicle_dir}/vehicles.json"), section, owner)
+        }
+        // Map instances are an array. The manifest marks the entire key
+        // when a mod replaces any of the embedded turret weapons.
+        [root, section, ..] if root == "props" && section == "instances" => {
+            changes.key(&format!("maps/{map}/props.json"), section)
         }
         [root, side, section, owner, ..] if root == "sides" => {
             changes.entry(&format!("sides/{side}/units.json"), section, owner)
@@ -928,7 +934,7 @@ impl Combat {
                 && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
                 && !changes.picture(laser)
                 && !changes.picture("lightglow")
-                && !replaced_owner(changes, path, &content.content.battle.vehicle_dir)
+                && !replaced_owner(changes, path, &content.content.battle.map, &content.content.battle.vehicle_dir)
         };
         let split = !swbf2 && quad_handles_fit(
             prepared.textures.get("lightglow").map(|&image| (image, false)).into_iter()
@@ -3161,10 +3167,23 @@ mod tests {
             changes.keys.entry(file.into()).or_default().insert(section.into(), Some([owner.into()].into()));
         }
         let vehicle = r#"["vehicles","classes","rig","seats","0","weapons","0","def","ordnance"]"#;
-        assert!(replaced_owner(&changes, vehicle, dir));
-        assert!(!replaced_owner(&changes, vehicle, "/maps/test/vehicles/two"));
-        assert!(replaced_owner(&changes, r#"["sides","army","units","pilot","weapons","0","ordnance"]"#, dir));
-        assert!(!replaced_owner(&changes, r#"["sides","army","units","scout","weapons","0","ordnance"]"#, dir));
+        assert!(replaced_owner(&changes, vehicle, "test", dir));
+        assert!(!replaced_owner(&changes, vehicle, "test", "/maps/test/vehicles/two"));
+        assert!(replaced_owner(&changes, r#"["sides","army","units","pilot","weapons","0","ordnance"]"#, "test", dir));
+        assert!(!replaced_owner(&changes, r#"["sides","army","units","scout","weapons","0","ordnance"]"#, "test", dir));
+    }
+
+    #[test]
+    fn turret_overrides_follow_only_the_active_maps_instances() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let file = "maps/city/props.json";
+        changes.files.insert(file.into());
+        changes.keys.entry(file.into()).or_default().insert("instances".into(), None);
+        let turret = r#"["props","instances","0","weapon","ordnance"]"#;
+        assert!(replaced_owner(&changes, turret, "city", ""));
+        assert!(!replaced_owner(&changes, turret, "snow", ""));
+        changes.keys.get_mut(file).unwrap().clear();
+        assert!(!replaced_owner(&changes, turret, "city", ""));
     }
 
     fn charge_player() -> crate::online::effects::Spawner {
