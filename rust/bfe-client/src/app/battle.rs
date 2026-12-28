@@ -4353,7 +4353,7 @@ impl BattleController {
                 sender.preview(receiver);
                 sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
-                    replay.present_local(receiver, sender);
+                    replay.present_local(receiver, sender, dt);
                     sender.note_replayed_zoom(replay.predicted_zoom());
                 } else {
                     replay.frame(receiver, sender);
@@ -6841,7 +6841,7 @@ mod local_own_shot_tests {
         let sender = Sender::new(&[]);
         for (tick, x) in [(60., 12.), (120., 14.)] {
             receiver.clock.arrive(tick, tick / 60., 3.).unwrap();
-            replay.present_local(&receiver, &sender);
+            replay.present_local(&receiver, &sender, 1. / 60.);
             let collision = replay.collision.borrow();
             let rock = collision.state.bodies.iter().find(|body| body.prop).unwrap();
             assert_eq!(rock.matrix[12], x);
@@ -6898,7 +6898,7 @@ mod local_own_shot_tests {
                 sender.preview(r);
                 sender.ease_walker_turn(r, 1. / 120.);
                 if local {
-                    replay.present_local(r, sender);
+                    replay.present_local(r, sender, 1. / 120.);
                     let body = replay.displayed.as_ref().unwrap();
                     assert_eq!([body.aim_yaw, body.aim_pitch], [r.own.yaw, r.own.pitch]);
                 } else {
@@ -6931,7 +6931,7 @@ mod local_own_shot_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A local 2005 battle draws the player's body from the world's own ticks:
+    // When local prediction is unavailable, the world's own ticks supply the body:
     // no arsenal of his is replayed in this client, so no shot of his is shown
     // at the trigger press, and the world's record of each must not be taken
     // as already heard (nor its first-person shoot as already played). An

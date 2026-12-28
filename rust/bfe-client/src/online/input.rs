@@ -784,6 +784,10 @@ impl Sender {
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
         self.history.push(c, look, flight, tick, receiver.own.generation, self.sequence as f64);
+        // Instant Action sends these beside the command. Replay the same sprint and roll.
+        if let Some(controls) = infantry {
+            self.history.set_swbf2_controls(self.sequence as f64, controls);
+        }
         let mut x = [0.; 512];
         let mut at = 0;
         for n in [receiver.epoch, receiver.own.generation, self.sequence as f64, tick] {
@@ -2264,6 +2268,33 @@ mod tests {
         receiver.own.alive = false;
         sender.request_cancel(&receiver);
         assert_eq!((sender.edge_count, sender.edges[0][e::KIND]), (1, 5.));
+    }
+
+    #[test]
+    fn local_prediction_keeps_sprint_and_roll_with_their_command() {
+        use bfe_sim::units::infantry::Controls;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        receiver.enable_local_infantry_view();
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        receiver.own.alive = true;
+        let mut sender = Sender::default();
+        sender.local_lateness(0);
+        sender.local_next_tick(1.);
+        for controls in [Controls { sprint: true, ..Default::default() }, Controls { roll: true, ..Default::default() }] {
+            sender.tick_with_infantry(&ClientCommand::default(), &ClientLook::default(), &Default::default(),
+                Some(controls), &receiver, 0., 0.);
+        }
+        let mut pending = Vec::new();
+        sender.history.write_swbf2_controls(&mut pending);
+        assert!(pending[0].sprint && !pending[0].roll);
+        assert!(!pending[1].sprint && pending[1].roll);
+        sender.history.acknowledge(1.);
+        assert!(sender.history.held_swbf2_controls(1.).sprint);
+        sender.history.acknowledge(2.);
+        assert!(!sender.history.held_swbf2_controls(1.).roll);
     }
 
     #[test]

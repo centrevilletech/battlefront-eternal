@@ -298,11 +298,16 @@ so a bot's or a remote player's swings, guards and casts play the clips a player
 A hit taken during a combo state does not replace it: the hit pose is blended over
 the combo pose at half weight, fading out in 0.125 s, above the hips only while the
 state moves the whole body.
-The local camera interpolates authoritative body samples. Its chase view uses
-the released five-ray obstruction test. When an obstruction pulls the near
-plane into the local soldier's published bounds, the Battlefront II camera
-hides that silhouette until the view clears. Remote players
-still need the corresponding action publications. Directional deflection
+In Battlefront II Instant Action on the ground, the camera and the player's
+soldier interpolate the last two predicted movement ticks. The prediction
+replays pending commands, including sprint and roll, from the local world's
+latest correction. Mouse motion turns the view between commands. Other
+soldiers stay on the world display clock. Seats, droidekas, remote droids,
+space battles and frames without a usable prediction keep the local world's
+body samples. The chase view uses the released five-ray obstruction test.
+When an obstruction pulls the near plane into the local soldier's bounds,
+the Battlefront II camera hides that silhouette until the view clears.
+Remote players still need the corresponding action publications. Directional deflection
 reactions need a resolved combat contact.
 Character rigs admit up to 64 mesh and animation joints combined. The loader
 checks this before reserving pose histories and visits each parent link once.
