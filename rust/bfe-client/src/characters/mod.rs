@@ -594,8 +594,7 @@ fn emit(
         template,
         world,
         bones,
-        id,
-        part,
+        (id, part),
     );
 }
 
@@ -609,8 +608,7 @@ pub(crate) fn emit_into(
     template: &[f64; draw::REC_STRIDE],
     world: &Matrix4,
     bones: Option<(usize, usize, &Matrix4)>,
-    id: (u32, u32),
-    part: usize,
+    (id, part): ((u32, u32), usize),
 ) {
     if *records >= draw::MAX_RECORDS {
         overflow.note_record_drop(1);

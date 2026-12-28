@@ -1637,7 +1637,7 @@ mod tests {
         let write_soldiers = |input: &mut [f64], overflow: &mut draw::InstanceOverflow, records: &mut usize| {
             for slot in slot_order(Some(1), ids.len()) {
                 for part in 0..parts[slot] {
-                    emit_into(input, overflow, records, &template, &world, None, ids[slot], part);
+                    emit_into(input, overflow, records, &template, &world, None, (ids[slot], part));
                 }
             }
         };
