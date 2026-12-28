@@ -63,6 +63,59 @@ Applications is replaced by the new version once that version has started
 properly. Prepared game data is refreshed only when a release changes what
 preparation produces. See [desktop-updates.md](desktop-updates.md).
 
+## Installing through Quiver Launcher
+
+[Quiver Launcher](https://quiverlauncher.com) lists the game in its catalog
+as [Battlefront Eternal](https://quiverlauncher.com/apps/star-wars-battlefront-battlefront-eternal),
+under Star Wars: Battlefront. Searching it for Battlefront Eternal or
+Battlefront II finds that listing. One installation plays both games, and
+either original PC game on its own is enough: players supply their own
+copies, as with a direct download, and no game files come with the app.
+
+**Get** installs one file of a GitHub release. It should be the one for the
+computer in this table (0.1.0-preview.N stands for that release's version):
+
+| Computer | File Quiver should install | What Play starts |
+| --- | --- | --- |
+| Windows x64 | `Battlefront-Eternal-0.1.0-preview.N-win-x64.exe` | The installer puts the game in Quiver's folder for it; Play starts `bfe-client.exe` there |
+| Linux x64 | `Battlefront-Eternal-0.1.0-preview.N-linux-x86_64.AppImage` | That AppImage |
+| Linux ARM64 | `Battlefront-Eternal-0.1.0-preview.N-linux-arm64.AppImage` | That AppImage |
+| macOS, Apple silicon | `Battlefront-Eternal-0.1.0-preview.N-macos-arm64.dmg` | `Battlefront Eternal.app`, copied out of the disk image |
+
+Every release also carries files for other programs and other jobs: the
+dedicated server archives (`battlefront-eternal-server_...tar.xz`), the
+in-app updater's payloads (`update-...tar`), the unsigned Mac build the
+signing Mac takes (`macos-arm64-unsigned-build-input.tar.zst`), Debian
+packages and source archives. None of those is the game to install. If
+Quiver offers one of them, do not install it: open the app's Releases tab
+in Quiver and pick the file for your computer from the table instead, and
+tell us (a server archive would start the headless server, not the game;
+the updater payloads hold no program at all; the unsigned Mac build is not
+the signed and notarized one).
+
+The first **Play** reaches the normal game setup, as a direct install
+does: the game looks for each original game in Steam, GOG and the other
+places it knows, says what it found and prepares it (below, "First
+launch"). Settings, prepared game data, identities and mods are shared
+with a direct installation, because they live in the user folders every
+install uses ([desktop-updates.md](desktop-updates.md), "Where updates
+live"), never in the folder Quiver keeps the program in. An installation
+that is already there is reused as it is.
+
+Updates work as they do for a Debian package. Started by Quiver (or any
+launcher that sets `RECOMPLAUNCHER=1`), the game still checks for new
+versions and says when one is out, in the menus and in Options, UPDATES,
+but Quiver installs it: the game's own updater does not also download a
+copy into the user folder, so the two never install over each other or
+take the game back a version. Quiver offers a release after its 48 hour
+wait, unless the player chose to get updates right away in Quiver, so the
+newest version can reach a Quiver library days after it reaches a direct
+installation. Starting the same installation without Quiver, by running
+the AppImage, the installed program or the Mac app itself, updates it in
+the usual way again. Quiver has no build for Intel Macs or for Windows on
+ARM, because the game has none; on Linux it installs the AppImage, not
+the Debian package.
+
 ## Installing on macOS
 
 The Mac build is `Battlefront Eternal.app` in a disk image: open the image and

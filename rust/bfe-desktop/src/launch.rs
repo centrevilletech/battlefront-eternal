@@ -611,7 +611,11 @@ pub fn settle_with(opts: &SettleOptions) -> SettleOutcome {
             removed: Vec::new(),
         };
     };
+    // A copy another program keeps (a package manager, or the launcher that started
+    // it) is never settled either: settling prunes the user folder's versions and, on
+    // macOS, replaces the installed app, both of which belong to that other program.
     if disabled
+        || crate::update::handoff::is_launcher_managed_env(&opts.env)
         || crate::update::handoff::is_package_managed_path(&opts.platform, &opts.env, &opts.own_dir)
     {
         return SettleOutcome {

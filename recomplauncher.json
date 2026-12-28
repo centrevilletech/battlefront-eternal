@@ -1,0 +1,27 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Battlefront Eternal",
+  "repo": "centrevilletech/battlefront-eternal",
+  "start": {
+    "program": [
+      "bfe-client.exe",
+      "bfe-client",
+      "Battlefront Eternal.app"
+    ],
+    "args": [],
+    "env": {}
+  },
+  "games": [
+    {
+      "id": "swbf1",
+      "name": "Star Wars: Battlefront (2004)",
+      "console": "pc"
+    },
+    {
+      "id": "swbf2",
+      "name": "Star Wars: Battlefront II (2005)",
+      "console": "pc"
+    }
+  ]
+}

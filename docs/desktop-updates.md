@@ -208,6 +208,22 @@ makes of a download that was never moved), when the app at that path is not
 Battlefront Eternal, or while another copy of it is running. A refusal is
 written to `update.log` once per version.
 
+### Another launcher
+
+A launcher that installs and updates the game itself, following the
+`recomplauncher.json` convention (`recomplauncher.json` at the top of this
+repository; Quiver Launcher is one), starts the programs it keeps with
+`RECOMPLAUNCHER=1` in their environment. A copy started that way is kept
+from outside the game, as a Debian package is: it still checks the release
+feed and says when a new version is out (Options, UPDATES shows INSTALLED
+AS LAUNCHER), but it does not hand off, download, settle or restart into a
+new version, and it writes nothing into the update folder. The launcher
+installs the update into the folder it keeps, on its own schedule. The
+same installation started without that variable updates itself as usual,
+into the same user folders, so settings, prepared game data, identities
+and mods are one set either way. Only the exact value `1` counts.
+See [desktop.md](desktop.md), "Installing through Quiver Launcher".
+
 ## Trust
 
 Only releases signed with a key listed in `rust/bfe-desktop/src/update/keys.rs`
