@@ -272,24 +272,25 @@ STARFIGHTER tabs over an "ACTION: | KEYS" list, several keys joined with ", "
 in the original's key names (MOUSE BUTTON 1, SPACE, CONTROL, MOUSE WHEEL
 UP...).
 
-Both games also have a **Utilities** tab. F12 saves a PNG of the battle
-and HUD without pausing. You can change that key, add a second pause key
-and set a stats shortcut for every seat in the selected game. Esc still
-opens Pause. See [Player control settings](desktop.md#player-control-settings)
+Both games also have a keyboard-only **Utilities** tab. F12 saves a PNG of
+the battle and HUD without pausing. You can change that key, add a second
+pause key and set a stats shortcut for every seat in the selected game.
+Esc still opens Pause. Resetting Utilities leaves mouse and flight tuning
+alone. See [Player control settings](desktop.md#player-control-settings)
 for the screenshot folder and how existing bindings are handled.
 
 When the build enables Battlefront II (2005), the GAME row switches between
 the two games' controls. The 2005 page has Infantry, Vehicle, Starfighter,
 Jedi, Turret and Utilities tabs. Its key labels distinguish left and right modifiers.
 Each 2005 seat has its own defaults, saved overrides and key conflicts. Resetting
-a tab restores its bindings and the shared tuning. The page
+a seat tab restores its bindings and the shared tuning. The page
 lists supported controls in their installed order. Infantry zoom and Jedi
 block both accept middle mouse. The pilot uses left Alt or right Ctrl for a
 trick, C or keypad 1 for an Immelmann, and left Ctrl or middle mouse for roll
 lock. Mouse and flight tuning are shared. Local and online battles select
-controls from the active actor or seat. On the 2005 page, a key, mouse button
+controls from the active actor or seat. On a 2005 seat tab, a key, mouse button
 or wheel notch assigns a binding. Backspace clears it and Escape cancels.
-Chat, team chat and the player list can also be rebound per tab. Spawn and
+Chat, team chat and the player list can also be rebound per seat. Spawn and
 scoreboard navigation keep their own keys and mouse buttons. The same
 capture works in paused Controls. The sampler reports sprint, roll, saber
 block, ground lock, vehicle boost, directional turret zoom, squad command
