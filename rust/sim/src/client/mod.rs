@@ -97,6 +97,7 @@ pub struct ClientPrediction {
     command_rows: Vec<f64>,
     actor: actors::Session,
     arsenal: weapons::Session,
+    online_spread: bool,
     hull: Option<hulls::Session>,
     recon: Option<recon::Session>,
     kind: u32,
@@ -192,6 +193,9 @@ impl ClientPrediction {
         self.swbf2_authority = None;
         self.life = None;
     }
+    /// Draw local scatter for unseeded 2005 infantry bolts while waiting for an online launch.
+    pub fn set_online_spread(&mut self, online: bool) { self.online_spread = online; }
+
     /// Supply per-command 2005 soldier controls (aligned with `commands`) and the newest
     /// published `0x0205`/`0x0206` authority facts before calling `predict_session`.
     pub fn set_swbf2_frame_inputs(
@@ -895,6 +899,7 @@ impl ClientPrediction {
             separate(&mut self.actor.unit.soldier, frame.identity, &mut self.crowd);
             if !action(actions, Action::FirePrimary) { counts[0] = 0; }
             if !action(actions, Action::FireSecondary) { counts[1] = 0; }
+            self.arsenal.online_tick = self.online_spread.then_some(tick);
             self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused, reload_refused)?;
             if tick > self.presented {
                 for shot in &self.arsenal.shots {

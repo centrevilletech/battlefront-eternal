@@ -16,17 +16,22 @@ use std::rc::Rc;
 
 const INVALID: &str = "invalid prediction weapon command";
 
-/// Prediction draws the middle of every range. A weapon input the core refuses makes the command
-/// invalid (the caller returns its error), so a prediction never carries on with a quiet zero.
-struct Middle {
+/// Unseeded draws normally use the midpoint. Online, the server's world
+/// stream is private. Sample only cosmetic infantry bolts, using the tick
+/// so replaying a correction cannot reroll them. A press's seeded draws
+/// bypass both callbacks and still agree with the authority.
+#[derive(Default)]
+struct ReplayDraws {
     faults: u32,
+    scatter: [Option<(u32, jsrt::rng::Mulberry32)>; 2],
 }
-impl WeaponDraws for Middle {
-    fn draw(&mut self, _: u32) -> f64 {
-        0.5
+impl WeaponDraws for ReplayDraws {
+    fn draw(&mut self, weapon: u32) -> f64 {
+        self.scatter.iter_mut().flatten().find(|(i, _)| *i == weapon)
+            .map_or(0.5, |(_, rng)| rng.next_f64())
     }
-    fn legacy(&mut self, _: u32) -> f64 {
-        0.5
+    fn legacy(&mut self, weapon: u32) -> f64 {
+        self.draw(weapon)
     }
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission {
@@ -156,6 +161,7 @@ pub struct Session {
     /// A 2005 soldier's melee, thrown blade and powers answer his triggers
     /// themselves: the arsenal holding them does not.
     pub(crate) soldier_abilities: bool,
+    pub(crate) online_tick: Option<f64>,
     /// A 2005 soldier's press of each trigger that nothing spent yet, his
     /// button still down: it is the next tick's press again.
     pub(crate) pending: [bool; 2],
@@ -330,7 +336,25 @@ impl Session {
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
-                let mut middle = Middle { faults: 0 };
+                let mut draws = ReplayDraws::default();
+                if let Some(tick) = self.online_tick.filter(|_| self.soldier_abilities) {
+                    for (channel, slot) in draws.scatter.iter_mut().enumerate() {
+                        let Some(i) = arsenal.current(&self.defs, channel) else { continue };
+                        let w = &arsenal.weapons[i];
+                        if w.melee.is_some() || (!down[channel] && !pressed[channel] && w.salvos_left <= 0.0) {
+                            continue;
+                        }
+                        let level = w.level(self.defs.class(w.def));
+                        if level.get(K::TriggerSingle).num() > 0.0
+                            || !level.get(K::Ordnance).get("base").is_str("bolt")
+                            || !(level.get(K::YawSpread).num() > 0.0 || level.get(K::PitchSpread).num() > 0.0)
+                        {
+                            continue;
+                        }
+                        let seed = jsrt::rng::spread_seed(id, generation, channel as f64, tick);
+                        *slot = Some((i as u32, jsrt::rng::Mulberry32::from_seed_u32(seed)));
+                    }
+                }
                 let aim = Aim {
                     stick,
                     posture,
@@ -344,10 +368,10 @@ impl Session {
                     &input,
                     &aim,
                     blocked,
-                    &mut middle,
+                    &mut draws,
                     &mut self.shots,
                 );
-                if middle.faults > 0 {
+                if draws.faults > 0 {
                     return Err(INVALID);
                 }
                 if self.soldier_abilities {
@@ -399,7 +423,7 @@ impl Session {
                     weapon.random = true;
                     weapon.admit_shot = false;
                     let before = self.shots.len();
-                    let mut middle = Middle { faults: 0 };
+                    let mut draws = ReplayDraws::default();
                     let trigger = Trigger {
                         pressed: !tow && pressed,
                         held: !tow && (pressed || held),
@@ -413,12 +437,12 @@ impl Session {
                         &trigger,
                         reload,
                         &aim,
-                        &mut middle,
+                        &mut draws,
                         &mut self.shots,
                     );
                     weapon.random = random;
                     weapon.admit_shot = admission;
-                    if middle.faults > 0 {
+                    if draws.faults > 0 {
                         return Err(INVALID);
                     }
                     if advance {

@@ -88,6 +88,14 @@ at the drawn muzzle within 24 ticks of execution. Sniper streaks then fade at
 the shortened endpoint. Own predicted hits retain immediate feedback. Dynamic
 projectiles coast between samples and end at the terminal tick.
 
+For Battlefront II automatic infantry bolts with base spread, an online
+player sees each shot as soon as the weapon fires in replay. The press uses
+the battle's spread seed. Unseeded repeats sample the same spread locally,
+using the shooter, life, channel and replay tick. The launch confirms one
+predicted bolt. Its actual trajectory can differ, and the battle decides
+hits and impacts. In Instant Action, a replay shot with zero angular offsets
+leaves the visible bolt to the battle's launch.
+
 Accepted explosion events wait for the visual clock, independently of newer
 snapshot receipt. Once received within their wire lifetime, they display once
 on the initial eligible rendered frame, including after a slow frame. Expired
