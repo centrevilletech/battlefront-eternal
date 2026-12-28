@@ -3086,7 +3086,10 @@ mod rearm_tests {
         fn remote_of(&mut self, i: u32) -> Option<super::super::world::Droid> { (self.droid == Some(i)).then_some(super::super::world::Droid(7)) }
         fn remote_enter(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) { self.entered += 1; }
         fn remote_kill(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
-        fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
+        fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool {
+            self.order.push("remote launch");
+            true
+        }
         fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &crate::gen::Weapon, _: Option<crate::gen::RepairTarget>, _: bool, _: f64) -> Option<crate::gen::RepairTarget> { None }
         fn lock_key(&mut self, _: Option<crate::gen::RepairTarget>) -> crate::store::StrId { crate::store::StrId(0) }
         fn repair(&mut self, _: u32, _: Option<crate::gen::RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
@@ -3363,6 +3366,46 @@ mod rearm_tests {
                 assert_eq!(world.order, ["start", "action", "shot", "unbound round"]);
             } else {
                 assert_eq!(world.order, ["start", "shot", "unbound round"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_guided_award_rocket_waits_eighteen_ticks_and_launches_once_without_a_throw_notice() {
+        let family = bfe_family::GameFamily::Swbf2;
+        let (mut defs, mut combat, mut unit) = zoom_rifle_setup();
+        // Admission puts a guided infantry rocket's flyer in the droid field.
+        let missile = JsObj { fields: vec![("GuidedMissile".into(), Js::Num(1.))], def: None };
+        let fields = vec![
+            ("base".into(), Js::Str("remote".into())),
+            ("channel".into(), Js::Num(0.)),
+            ("AnimationBank".into(), Js::Str("bazooka".into())),
+            ("OffhandWeapon".into(), Js::Num(0.)),
+            ("HideOnFire".into(), Js::Num(0.)),
+            ("InitialSalvoDelay".into(), Js::Num(0.3)),
+            ("ShotDelay".into(), Js::Num(1.4)),
+            ("RoundsPerClip".into(), Js::Num(1.)),
+            ("ammo".into(), Js::Num(4.)),
+            ("droid".into(), Js::Obj(Rc::new(missile))),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new_for_family(family, Rc::new(JsObj { fields, def: None })));
+        combat.weapons[0] = crate::gen::Weapon::create(DefId(0), &defs.weapons, true);
+        let mut world = ZoomTestWorld::new(family);
+        let mut scratch = Scratch::default();
+        for tick in 0..=84 {
+            unit.controls.pressed[0] = tick == 0;
+            unit.intent.buttons[0] = f64::from(tick == 0);
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1. / 60., 0., &Edges::default(), &mut world, &mut scratch);
+            let gun = &combat.weapons[0];
+            assert_eq!(gun.busy(), tick < 84);
+            assert!(!gun.hidden);
+            assert_eq!(scratch.shots.len(), usize::from(tick == 18));
+            if tick < 18 {
+                assert_eq!(world.order, ["start"]);
+                assert_eq!(gun.clip, 1.);
+            } else {
+                assert_eq!(world.order, ["start", "shot", "remote launch"]);
+                assert_eq!(gun.clip, 1. - gun.per_shot);
             }
         }
     }

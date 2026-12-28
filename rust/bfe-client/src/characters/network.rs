@@ -1541,19 +1541,59 @@ mod tests {
         assert!(!clocks.state(&row, 662, 1, &class).alert);
     }
 
-    #[test]
-    fn local_and_online_rounds_survive_duplicate_body_ticks_and_do_not_replay_the_echo() {
+    fn primary_shot() -> (Class, [f64; r::STRIDE], crate::online::replay::Shot) {
         use crate::online::replay::Shot;
-        use bfe_content_native::animation2::player::{Arena, Player};
         let class = generated_class();
         let mut row = [0.; r::STRIDE];
         row[r::HEALTH] = 100.;
         row[r::WEAPON] = 2.;
-        let mut shot = Shot {
+        let shot = Shot {
             suppressed: Default::default(),
             weapon: 0, button: 0, tick: 14., level: 0, spread: [0.; 2], position: [0.; 3],
             aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0., vehicle: None,
         };
+        (class, row, shot)
+    }
+
+    #[test]
+    fn launchers_play_one_primary_action_on_predicted_or_authoritative_release() {
+        use crate::online::lightning::{predicts_ahead, thrown_weapon_kind};
+        let (class, initial, mut shot) = primary_shot();
+        shot.tick = 30.;
+        // The mortar's sticky round is predicted. The guided rocket's flyer
+        // is admitted as a droid, so the world supplies its shot at release.
+        for (base, ordnance, start, notice) in [("grenade", Some("sticky"), 30, 33), ("remote", None, 12, 30)] {
+            let mut clocks = Clocks::default();
+            let mut row = initial;
+            let ahead = [false, false, predicts_ahead(ordnance)];
+            let kind = thrown_weapon_kind(Some(base), Some(0.));
+            for tick in start..=36 {
+                let rounds = if tick == 30 { std::slice::from_ref(&shot) } else { &[] };
+                let replay = ShotReplay { ids: &[2], ahead: &ahead, rounds };
+                if tick == notice {
+                    let event = Event { owner: (4, 1), tick, action: Action::Fire, weapon_id: 2, channel: 0, shot: true, prepare: false };
+                    clocks.published(event, &class, Some(0), replay.predicts(2));
+                    row[r::FIRE_COUNTER] += 1.;
+                }
+                let time = f64::from(tick - start) / 60.;
+                clocks.predict_throw(kind.map(|grenade| (0, time, grenade, 1., Some(0))), &class, tick);
+                replay.apply(&mut clocks, &class, |_| Some(0), &row, tick, true);
+                let state = clocks.state(&row, tick, 0, &class);
+                assert!(!clocks.throwing(tick));
+                if tick < 30 {
+                    assert_eq!(state.action, Action::None);
+                } else {
+                    assert_eq!(state.action, Action::Fire);
+                    assert_eq!(state.elapsed, f64::from(tick - 30) / 60.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn local_and_online_rounds_survive_duplicate_body_ticks_and_do_not_replay_the_echo() {
+        use bfe_content_native::animation2::player::{Arena, Player};
+        let (class, mut row, mut shot) = primary_shot();
         let index = |id| [2, 1].iter().position(|&weapon| weapon == id);
         let policy = ShotReplay { ids: &[2, 1, 3], ahead: &[false, true, true, false], rounds: &[] };
         for online in [false, true] {

@@ -277,6 +277,8 @@ fn weapon_pose(
     max_pressed: f64,
     fire_anim: bool,
 ) -> (usize, Option<ThrowStyle>) {
+    // Honor an explicitly authored grenade bank. Infer it from the throw
+    // timer only for weapons that leave the hand.
     if bank == "grenade" || super::lightning::thrown_weapon_kind(Some(base), hide_on_fire).is_some() {
         return (SET_GRENADE, Some(ThrowStyle::for_weapon(base, max_pressed, fire_anim)));
     }
@@ -3226,7 +3228,9 @@ mod tests {
         assert_eq!(weapon_pose("cannon", "grenade", None, 0., false).0, SET_GRENADE);
         assert_eq!(weapon_pose("cannon", "rifle", None, 0., false).0, SET_RIFLE);
         assert_eq!(weapon_pose("launcher", "bazooka", None, 0., false).0, SET_BAZOOKA);
-        assert_eq!(weapon_pose("remote", "bazooka", Some(0.), 0., false).0, SET_BAZOOKA);
+        let (set, thrown) = weapon_pose("remote", "bazooka", Some(0.), 0., false);
+        assert_eq!(set, SET_BAZOOKA);
+        assert!(thrown.is_none());
         assert_eq!(weapon_pose("repair", "tool", None, 0., false).0, SET_TOOL);
     }
 
