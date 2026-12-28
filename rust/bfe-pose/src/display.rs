@@ -315,6 +315,8 @@ pub struct Animator {
     pub alert: f64,
     pub aim_yaw: f64,
     pub aim_pitch: f64,
+    /// How much of the aim his head or chest takes: none in the air, all 0.3 s after his landing.
+    aim_share: f64,
     pub bank: usize,
     pub gunning: Option<Gunning>,
     action_clip: usize,
@@ -397,6 +399,7 @@ impl Animator {
             alert: -1.0,
             aim_yaw: 0.0,
             aim_pitch: 0.0,
+            aim_share: 1.0,
             bank: 0,
             gunning: None,
             action_clip: NONE,
@@ -456,6 +459,7 @@ impl Animator {
         self.alert = -1.0;
         self.aim_yaw = 0.0;
         self.aim_pitch = 0.0;
+        self.aim_share = 1.0;
         self.layers.clear();
         self.weapon = None;
         self.upper_bank = self.bank;
@@ -1213,8 +1217,13 @@ impl Animator {
             pitch = 0.0;
         }
         self.aim_pitch += (pitch - self.aim_pitch) * k;
-        let yaw = (self.aim_yaw - self.legs) / 8.0;
-        let tilt = self.aim_pitch / 8.0;
+        self.aim_share = if matches!(self.action, Action::Jump | Action::Fall | Action::LandSoft | Action::LandHard) {
+            0.0
+        } else {
+            min(self.aim_share + dt / 0.3, 1.0)
+        };
+        let yaw = (self.aim_yaw - self.legs) / 8.0 * self.aim_share;
+        let tilt = self.aim_pitch / 8.0 * self.aim_share;
         let t = self.alert;
         let mut mix = if t > -0.5 {
             if t > 2.0 {
@@ -1425,6 +1434,29 @@ mod tests {
             anim.update(1.0 / 30.0, &state, &mut rig, &tables, &clips);
         }
         assert!(anim.legs.abs() < 1e-3);
+    }
+
+    #[test]
+    fn head_and_chest_aim_only_from_the_ground_and_come_back_after_a_landing() {
+        let (mut rig, clips, tables) = standing();
+        let mut anim = Animator::new(&rig, clips.len());
+        // How far his head tips from his body as he looks down, relaxed.
+        let mut tip = |ticks: usize, air: u32| {
+            for _ in 0..ticks {
+                anim.update(1.0 / 60.0, &SoldierState { pitch: -0.8, air, ..Default::default() }, &mut rig, &tables, &clips);
+            }
+            let turn = |i: usize| rig.tree.node(rig.bones[i]).quaternion;
+            2.0 * (turn(3).x.abs() + turn(4).x.abs())
+        };
+        let ground = tip(120, 0);
+        assert!(ground > 0.4, "{ground}");
+        assert!(tip(1, 1) < 1e-9, "he holds the jump's own pose from take-off");
+        assert!(tip(30, 2) < 1e-9 && tip(5, 0) < 1e-9, "through the fall and the landing");
+        // The one second landing clip ends, then the aim eases in over 0.3 s.
+        assert!(tip(54, 0) < 1e-9);
+        let half = tip(9, 0);
+        assert!(half > ground * 0.2 && half < ground * 0.8, "{half} of {ground}");
+        assert!((tip(20, 0) - ground).abs() < 1e-3);
     }
 
     // A blast from each side throws him: his pelvis keeps the place its clip gives it over his feet, and
