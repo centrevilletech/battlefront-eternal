@@ -3906,11 +3906,13 @@ impl Scene {
         bridge.actors.asteroid_parts = 0..0;
         bridge.actors.shocks.begin();
         let (mut records, mut bones) = (0, 0);
-        if let Some(online) = &mut self.online {
-            (records, bones) = online.append_visible(bridge, records, bones, eyes);
-        }
+        // Soldiers first, as in the near bank: buildings and craft filling
+        // the bank must not leave a soldier undrawn.
         if let Some(characters) = &mut self.characters {
             (records, bones) = characters.append_visible(bridge, records, bones, eyes, self.online.as_ref().map(|o| &*o.arcs));
+        }
+        if let Some(online) = &mut self.online {
+            (records, bones) = online.append_visible(bridge, records, bones, eyes);
         }
         if let Some(online) = &self.online {
             (records, bones) = online.append_asteroids(bridge, records, bones, self.shadows_enabled);
@@ -4244,16 +4246,21 @@ impl Scene {
             .unwrap_or(0);
         if component == Component::All {
             let first = records;
-            let online_timer = self.bridge.r.core.profile.clock();
-            if let Some(online) = &mut self.online {
-                (records, bones) = online.append(&mut self.bridge, records, bones);
-            }
-            self.bridge.r.core.profile.cpu("replica instance append", online_timer);
+            // Soldiers claim the shared record bank before buildings,
+            // turrets and the fighter fleet: the bank's order does not set
+            // draw order (the renderer packs and sorts it), and a frame
+            // whose live buildings and craft overflow the bank must never
+            // leave a soldier, the player's own included, undrawn.
             let characters_timer = self.bridge.r.core.profile.clock();
             if let Some(c) = &mut self.characters {
                 (records, bones) = c.append(&mut self.bridge, records, bones, self.online.as_ref().map(|o| &*o.arcs));
             }
             self.bridge.r.core.profile.cpu("character instance append", characters_timer);
+            let online_timer = self.bridge.r.core.profile.clock();
+            if let Some(online) = &mut self.online {
+                (records, bones) = online.append(&mut self.bridge, records, bones);
+            }
+            self.bridge.r.core.profile.cpu("replica instance append", online_timer);
             if let Some(online) = &self.online {
                 (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, self.shadows_enabled);
                 crate::app::bench::drawn(&self.bridge, &view.values, first, records, self.characters.as_ref());
@@ -4501,8 +4508,8 @@ impl Scene {
         let mut records = self.static_content.select_limit(&mut self.bridge, limit);
         let mut bones = self.bridge.r.core.input[i::IN_RECORDS..].chunks_exact(i::REC_STRIDE).take(records)
             .map(|row| (row[i::REC_BONE_AT] + row[i::REC_BONES]) as usize).max().unwrap_or(0);
-        if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
         if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}
+        if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
         if let Some(online) = &self.online {
             (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, false);
         }
