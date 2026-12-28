@@ -923,25 +923,33 @@ impl StandaloneWindowApp {
         handled
     }
 
-    /// Synchronizes OS cursor grab (`Locked` / `Confined` vs `None`) and cursor visibility
-    /// with the active state: locked during 3D combat when no battle UI overlay is open,
-    /// and unlocked whenever the shell, spawn screen, scoreboard, or pause menu is active.
-    /// The input method rests for the whole of live play, from the battle's first
-    /// frame: it has no field to serve there, and left on it can keep movement keys
-    /// (a hold-for-accents popup eats the raw key). Live play is the battle wanting
-    /// the pointer, so a grab the compositor refuses changes nothing; chat, pause,
-    /// spawn and board screens want no pointer and get it back. The window library
-    /// carries this to text-input on Wayland and to the input context on X11 alike.
+    /// The input method rests for the whole of live play, from the battle's
+    /// first frame: it has no field to serve there, and left on it can keep
+    /// movement keys (a hold-for-accents popup eats the raw key). Live play is
+    /// the battle wanting the pointer, so a grab the compositor refuses changes
+    /// nothing. On the battle's other screens (spawn, board, the wait for a
+    /// wave) only the chat line or the report's text field wakes it, so their
+    /// keys are safe too; the shell follows its focused fields. The window
+    /// library carries this to text-input on Wayland and to the input context
+    /// on X11 alike.
     fn sync_ime_now(&self) {
         if let Some(ui) = &self.slint_ui {
-            let (rest, chat) = match &self.state {
-                AppState::Battle(battle) => (self.focused && battle.wants_pointer_lock(), battle.chat.is_open()),
-                _ => (false, false),
+            let bug_text = ui.bug_text_focused();
+            let (rest, in_battle, battle_text) = match &self.state {
+                AppState::Battle(battle) => (
+                    self.focused && battle.wants_pointer_lock(),
+                    true,
+                    battle.chat.is_open() || bug_text,
+                ),
+                _ => (false, false, false),
             };
-            ui.sync_ime(rest, chat);
+            ui.sync_ime(rest, in_battle, battle_text);
         }
     }
 
+    /// Synchronizes OS cursor grab (`Locked` / `Confined` vs `None`) and cursor visibility
+    /// with the active state: locked during 3D combat when no battle UI overlay is open,
+    /// and unlocked whenever the shell, spawn screen, scoreboard, or pause menu is active.
     fn sync_pointer_lock(&mut self) {
         self.sync_released_pointer_lock();
         self.sync_ime_now();
@@ -2682,6 +2690,9 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::Ime(Ime::Preedit(text, _)) => self.ime_preedit = !text.is_empty(),
+            // Switched off mid-composition some backends send only this, and a
+            // stuck flag would eat plain letters in the next chat.
+            WindowEvent::Ime(Ime::Disabled) => self.ime_preedit = false,
             WindowEvent::Ime(Ime::Commit(text)) => {
                 self.ime_preedit = false;
                 self.insert_text(&text);

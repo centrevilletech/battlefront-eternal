@@ -5305,7 +5305,9 @@ impl BattleController {
         match overlays.route(&mut self.input, trigger, down, repeat, self.modifiers_chat) {
             shortcuts::Route::Physical => false,
             shortcuts::Route::Gameplay(key) => {
-                if !self.spawn_ctrl.is_open() && !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
+                // Same doorstep as normal gameplay keys: a player who moves with
+                // T or Y gets the same repeat handling (hold restored, no edge).
+                if !self.spawn_ctrl.is_open() { self.input.key_event(key, down, repeat, self.modifiers_shift_or_ctrl); }
                 true
             }
             shortcuts::Route::MenuKey(key) => {

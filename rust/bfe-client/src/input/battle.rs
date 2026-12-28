@@ -517,22 +517,6 @@ impl Swbf2Input {
     }
 }
 
-/// The movement and fire devices a bug report counts presses of: whether a press ever
-/// reached the battle separates a key lost at the window from one lost inside it.
-const WATCHED: [InputTrigger; 11] = [
-    InputTrigger::Key(KeyCode::KeyW),
-    InputTrigger::Key(KeyCode::KeyA),
-    InputTrigger::Key(KeyCode::KeyS),
-    InputTrigger::Key(KeyCode::KeyD),
-    InputTrigger::Key(KeyCode::ArrowUp),
-    InputTrigger::Key(KeyCode::ArrowDown),
-    InputTrigger::Key(KeyCode::ArrowLeft),
-    InputTrigger::Key(KeyCode::ArrowRight),
-    InputTrigger::Key(KeyCode::Space),
-    InputTrigger::Mouse(0),
-    InputTrigger::Mouse(2),
-];
-
 fn trigger_name(trigger: InputTrigger) -> &'static str {
     match trigger {
         InputTrigger::Key(code) => super::keycode_to_dom_code(code).unwrap_or("Key?"),
@@ -560,8 +544,11 @@ pub struct BattleInput {
     pub device: Input,
     pub controller: super::controller::Controller,
     swbf2: Option<Swbf2Input>,
-    // Rising presses of WATCHED since the battle began, kept across focus and overlay clears.
-    presses: [u32; WATCHED.len()],
+    // Rising presses per device since the battle began, kept across focus and
+    // overlay clears. A bug report prints only the ones bound to movement or
+    // fire, so a key the window never delivered reads as no presses beside its
+    // binding, whatever the player's layout of keys.
+    presses: Vec<(InputTrigger, u32)>,
 }
 
 impl BattleInput {
@@ -662,23 +649,56 @@ impl BattleInput {
         self.key_with_modifiers(code, down, false);
     }
 
-    /// A window key event on its way to gameplay. The repeat flag must not gate held
-    /// state: a window library can mark a genuine first press as a repeat when an
-    /// earlier release never reached it (its own repeat tracking, an input method
-    /// keeping a release), which would lose the key until it is pressed again after
-    /// a seen release. Repeats of a held key are coalesced below either way, so
-    /// every press and release is taken as it comes.
-    pub fn key_event(&mut self, code: KeyCode, down: bool, _repeat: bool, chord: bool) {
+    /// A window key event on its way to gameplay. The repeat flag must not gate
+    /// held state: a window library can mark a genuine first press as a repeat
+    /// when an earlier release never reached it (its own repeat tracking, an
+    /// input method keeping a release), which would lose the key until it is
+    /// pressed again after a seen release. But a repeat of a key gameplay does
+    /// not have down must not act like a press either: the key may have been
+    /// held in a menu that took the first press and cleared the input, and its
+    /// repeats would fire jump, use or reload in play. So a repeat-flagged
+    /// press of a key that is not down restores the hold only, with no action
+    /// edge and no fire count; an unflagged press is a full press, and a repeat
+    /// of a key that is down is coalesced as before.
+    pub fn key_event(&mut self, code: KeyCode, down: bool, repeat: bool, chord: bool) {
+        if down && repeat && !self.trigger_is_down(InputTrigger::Key(code)) {
+            self.restore_hold(code);
+            return;
+        }
         self.key_with_modifiers(code, down, chord);
     }
 
+    /// Mark a key physically down again without its press: held movement comes
+    /// back, single-press actions and fire do not.
+    fn restore_hold(&mut self, code: KeyCode) {
+        match &mut self.swbf2 {
+            Some(input) => {
+                if let Some(slot) = index(InputTrigger::Key(code)) {
+                    input.down[slot] = true;
+                    input.held = input.held_keys();
+                }
+            }
+            None => {
+                if let Some(down) = self.device.keys.0.get_mut(code as usize) {
+                    *down = true;
+                }
+            }
+        }
+    }
+
     fn note_press(&mut self, trigger: InputTrigger, was_down: bool) {
-        if was_down {
+        if was_down || trigger == InputTrigger::None {
             return;
         }
-        if let Some(at) = WATCHED.iter().position(|watched| *watched == trigger) {
-            self.presses[at] = self.presses[at].saturating_add(1);
+        if let Some((_, count)) = self.presses.iter_mut().find(|(held, _)| *held == trigger) {
+            *count = count.saturating_add(1);
+        } else {
+            self.presses.push((trigger, 1));
         }
+    }
+
+    fn press_count(&self, trigger: InputTrigger) -> u32 {
+        self.presses.iter().find(|(held, _)| *held == trigger).map_or(0, |(_, count)| *count)
     }
 
     fn trigger_is_down(&self, trigger: InputTrigger) -> bool {
@@ -726,50 +746,72 @@ impl BattleInput {
     /// the pad's rest position, in one line for a bug report. No typed text is in it:
     /// bindings name devices, and the counts say only that a device was pressed.
     pub fn controls_line(&self) -> String {
-        let bindings = match &self.swbf2 {
+        // The movement and fire slots of the seat the player is in, so the counts
+        // printed below sit beside the keys actually bound, in any layout of keys.
+        let (who, slots): (String, [(&str, Vec<InputTrigger>); 6]) = match &self.swbf2 {
             Some(input) => {
                 let bank = &input.banks[input.context as usize];
-                let slot = |intent: Intent| {
-                    let codes: Vec<InputTrigger> = bfe_interface::INPUT_CODES
+                let slot = |intents: &[Intent]| {
+                    bfe_interface::INPUT_CODES
                         .iter()
                         .filter_map(|code| InputTrigger::from_dom_code(code))
-                        .filter(|trigger| index(*trigger).is_some_and(|at| !bank[at].and(intent.bit()).is_zero()))
-                        .collect();
-                    slot_text(&codes)
+                        .filter(|trigger| index(*trigger).is_some_and(|at| intents.iter().any(|intent| !bank[at].and(intent.bit()).is_zero())))
+                        .collect::<Vec<_>>()
                 };
-                format!(
-                    "Battlefront II {:?}: forward {}, back {}, right {}, left {}, primary {}, secondary {}",
-                    input.context,
-                    slot(Intent::Forward),
-                    slot(Intent::Back),
-                    slot(Intent::Right),
-                    slot(Intent::Left),
-                    slot(Intent::Primary),
-                    slot(Intent::Secondary),
+                (
+                    format!("Battlefront II {:?}", input.context),
+                    [
+                        ("forward", slot(&[Intent::Forward, Intent::Throttle])),
+                        ("back", slot(&[Intent::Back, Intent::Brake])),
+                        ("right", slot(&[Intent::Right, Intent::RollRight])),
+                        ("left", slot(&[Intent::Left, Intent::RollLeft])),
+                        ("primary", slot(&[Intent::Primary])),
+                        ("secondary", slot(&[Intent::Secondary])),
+                    ],
+                )
+            }
+            None if self.device.flight_mode => {
+                let flight = &self.device.flight;
+                (
+                    "Battlefront flight".to_string(),
+                    [
+                        ("throttle", flight.throttle.clone()),
+                        ("brake", flight.brake.clone()),
+                        ("roll right", flight.roll_right.clone()),
+                        ("roll left", flight.roll_left.clone()),
+                        ("primary", flight.fire_primary.clone()),
+                        ("secondary", flight.fire_secondary.clone()),
+                    ],
                 )
             }
             None => {
                 let ground = &self.device.ground;
-                format!(
-                    "Battlefront: forward {}, back {}, right {}, left {}, primary {}, secondary {}",
-                    slot_text(&ground.forward_plus),
-                    slot_text(&ground.forward_minus),
-                    slot_text(&ground.right_plus),
-                    slot_text(&ground.right_minus),
-                    slot_text(&ground.fire_primary),
-                    slot_text(&ground.fire_secondary),
+                (
+                    "Battlefront".to_string(),
+                    [
+                        ("forward", ground.forward_plus.clone()),
+                        ("back", ground.forward_minus.clone()),
+                        ("right", ground.right_plus.clone()),
+                        ("left", ground.right_minus.clone()),
+                        ("primary", ground.fire_primary.clone()),
+                        ("secondary", ground.fire_secondary.clone()),
+                    ],
                 )
             }
         };
-        let presses = WATCHED
-            .iter()
-            .zip(&self.presses)
-            .map(|(trigger, count)| format!("{} {}", trigger_name(*trigger), count))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let bindings = slots.iter().map(|(name, slot)| format!("{name} {}", slot_text(slot))).collect::<Vec<_>>().join(", ");
+        let mut counted: Vec<InputTrigger> = Vec::new();
+        for (_, slot) in &slots {
+            for trigger in slot {
+                if *trigger != InputTrigger::None && !counted.contains(trigger) {
+                    counted.push(*trigger);
+                }
+            }
+        }
+        let presses = counted.iter().map(|trigger| format!("{} {}", trigger_name(*trigger), self.press_count(*trigger))).collect::<Vec<_>>().join(", ");
         let axes = self.controller.axes;
         format!(
-            "{bindings}; presses {presses}; pad seat {}, axes [{:.2}, {:.2}, {:.2}, {:.2}]",
+            "{who}: {bindings}; presses {presses}; pad seat {}, axes [{:.2}, {:.2}, {:.2}, {:.2}]",
             if self.controller.seat.is_some() { "yes" } else { "no" },
             axes[0], axes[1], axes[2], axes[3],
         )
@@ -1175,11 +1217,12 @@ mod movement_tests {
             assert_eq!(held_of(&mut input, &mut tick) & bit(Held::Left), bit(Held::Left));
             input.key_event(KeyCode::KeyA, false, false, false);
             assert_eq!(held_of(&mut input, &mut tick) & bit(Held::Left), 0);
-            // A held jump repeats as presses: one jump, and the hold stands.
+            // Space first seen as a repeat: the hold stands, but no jump is fired;
+            // the press may have belonged to something else entirely.
             input.key_event(KeyCode::Space, true, true, false);
             tick += 1;
             let ((first, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
-            assert_eq!(first.actions & (1 << Action::Jump as u8), 1 << Action::Jump as u8);
+            assert_eq!(first.actions & (1 << Action::Jump as u8), 0);
             assert_eq!(first.held & bit(Held::Space), bit(Held::Space));
             for _ in 0..3 {
                 input.key_event(KeyCode::Space, true, true, false);
@@ -1189,6 +1232,64 @@ mod movement_tests {
             assert_eq!(again.actions & (1 << Action::Jump as u8), 0, "repeats are not new jumps");
             assert_eq!(again.held & bit(Held::Space), bit(Held::Space));
         }
+    }
+
+    #[test]
+    fn a_key_held_through_a_menu_restores_its_hold_from_repeats_without_its_action() {
+        // The menu takes the first press and the input is cleared as it closes, so
+        // gameplay thinks the key is up; its repeats then arrive flagged. Held
+        // movement must come back, single-press actions and fire must not.
+        for (family, mut input) in [(GameFamily::Swbf1, swbf1_input()), (GameFamily::Swbf2, swbf2_input())] {
+            let mut tick = 0;
+            for code in [KeyCode::Space, KeyCode::Enter, KeyCode::KeyA] {
+                input.key(code, true);
+            }
+            input.clear();
+            let mut actions = 0;
+            for _ in 0..3 {
+                for code in [KeyCode::Space, KeyCode::Enter, KeyCode::KeyA] {
+                    input.key_event(code, true, true, false);
+                }
+                tick += 1;
+                let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                actions |= command.actions;
+                assert_eq!(command.held & bit(Held::Left), bit(Held::Left), "{family:?}: strafe hold restored");
+                assert_eq!(command.primary_count + command.secondary_count, 0, "{family:?}: no fire from a repeat");
+            }
+            assert_eq!(actions & (1 << Action::Jump as u8), 0, "{family:?}: held Space from a menu does not jump");
+            match family {
+                GameFamily::Swbf1 => assert_eq!(actions & (1 << Action::Reload as u8), 0, "held Enter does not reload"),
+                GameFamily::Swbf2 => assert_eq!(actions & (1 << Action::Use as u8), 0, "held Enter does not board or leave"),
+            }
+            // A fresh, unflagged press after the release acts normally again.
+            for code in [KeyCode::Space, KeyCode::Enter, KeyCode::KeyA] {
+                input.key_event(code, false, false, false);
+            }
+            input.key_event(KeyCode::Space, true, false, false);
+            tick += 1;
+            let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+            assert_ne!(command.actions & (1 << Action::Jump as u8), 0, "{family:?}: a real press still jumps");
+        }
+        // Seated in 2005, the same held Enter must not leave the vehicle.
+        let mut input = swbf2_input();
+        input.set_context(ControlContext::Vehicle);
+        let mut tick = 0;
+        input.key(KeyCode::Enter, true);
+        input.clear();
+        input.key_event(KeyCode::Enter, true, true, false);
+        tick += 1;
+        let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+        assert_eq!(command.actions & (1 << Action::Use as u8), 0, "seated: held Enter from chat does not exit");
+        // A key bound to fire restores its hold without a shot.
+        let mut input = swbf1_input();
+        let mut tick = 0;
+        input.key(KeyCode::AltLeft, true);
+        input.clear();
+        input.key_event(KeyCode::AltLeft, true, true, false);
+        tick += 1;
+        let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+        assert_eq!(command.held & bit(Held::Secondary), bit(Held::Secondary));
+        assert_eq!(command.secondary_count, 0, "no grenade from a repeat-restored hold");
     }
 
     #[test]
@@ -1372,5 +1473,28 @@ mod movement_tests {
             assert!(line.contains("KeyW 0"), "{line}");
             assert!(line.contains("Mouse0 1"), "{line}");
         }
+        // Counts follow the keys actually bound, not a fixed WASD list.
+        let mut input = swbf1_input();
+        let saved: std::collections::BTreeMap<String, Vec<String>> = [
+            ("axes.forward+", vec!["KeyE".to_string()]),
+            ("axes.forward-", vec!["KeyD".to_string()]),
+            ("axes.right+", vec!["KeyF".to_string()]),
+            ("axes.right-", vec!["KeyS".to_string()]),
+        ]
+        .into_iter()
+        .map(|(action, codes)| (action.to_string(), codes))
+        .collect();
+        input.device.set_bindings(&saved, &Default::default());
+        input.key(KeyCode::KeyE, true);
+        let line = input.controls_line();
+        assert!(line.contains("forward KeyE"), "{line}");
+        assert!(line.contains("KeyE 1"), "{line}");
+        assert!(line.contains("KeyF 0"), "{line}");
+        // In a 2004 starfighter the line names the flight bindings, not the ground ones.
+        let mut input = swbf1_input();
+        input.device.flight_mode = true;
+        let line = input.controls_line();
+        assert!(line.contains("Battlefront flight"), "{line}");
+        assert!(line.contains("throttle"), "{line}");
     }
 }
