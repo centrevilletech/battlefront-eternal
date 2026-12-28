@@ -367,6 +367,8 @@ pub(super) mod tests {
             (EVERY | VOLUME, 1.5, false, true),
             (EVERY | VOLUME, 1.9, false, false),
             (EVERY, 1.5, false, false),
+            (0, 1.5, false, false),
+            (0, 0.5, false, true),
             (EVERY, 0.5, false, true),
             (EVERY, 0.5, true, false),
             (EVERY | VOLUME, 1.5, true, false),

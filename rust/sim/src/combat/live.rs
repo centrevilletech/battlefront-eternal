@@ -233,6 +233,9 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
         if unit.removed || !(unit.alive || unit.dead) {
             return None;
         }
+        // Craft crew ride in the space battlefield's seats, outside the ground seat table.
+        // The blast reaches them through destruction of their craft.
+        if self.w.in_space_craft(r) { return None; }
         if unit.seat.is_some() && !crate::units::live_pose::blastable_in(self.w, r.slot) { return None; }
         Some(r)
     }

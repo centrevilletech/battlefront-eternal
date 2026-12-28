@@ -214,7 +214,7 @@ impl Hero {
             .store
             .unit
             .at(slot as u32)
-            .filter(|(r, u)| u.alive && !u.dead && !u.removed && u.seat.is_none() && crate::space::craft_body_in(w, *r).is_none())
+            .filter(|(r, u)| u.alive && !u.dead && !u.removed && u.seat.is_none() && !w.in_space_craft(*r))
         else {
             self.flight = Default::default();
             self.launch_due = None;
@@ -843,6 +843,30 @@ mod tests {
             }
             let expected = if wall { [(0., 0); 5] } else { [(0., 0), (10., 1), (10., 1), (20., 2), (20., 2)] };
             assert_eq!(seen, expected, "wall {wall}");
+        }
+    }
+
+    #[test]
+    fn boarding_a_craft_ends_a_throw_and_protects_enclosed_crew_from_blades() {
+        use crate::space::{flight::SpaceFlightState, tests, SPACE_FIXED_DT};
+        let mut f = invented_fixture(50., false);
+        f.step(10, true);
+        for tick in 11..=26 { f.step(tick, false); }
+        assert!(f.hero.flight.is_active());
+
+        // Even a craft without a shot body has seats.
+        let mut w = tests::round_scene(Default::default(), &[(2, [0.; 3])], false, |_| vec![]);
+        let pilot = tests::add_synthetic_soldier(&mut w, 2., [0.; 3]);
+        tests::prepare_synthetic_tail(&mut w);
+        w.space_mut().unwrap().fighters[0].state = SpaceFlightState::Landed;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let key = w.space_unit_key(pilot).unwrap();
+        w.space_board_seat(&key, 0, 0).unwrap();
+        f.hero.tick_throw(&mut w, pilot.slot as usize, &mut f.weapon, 27);
+        assert!(!f.hero.flight.is_active());
+        for exposed in [false, true] {
+            w.space_mut().unwrap().profiles[0].seat_pilot_exposed[0] = exposed;
+            assert_eq!(contact::eligible(&w, pilot, w.sim.store.unit.get(pilot).unwrap(), 1., true), exposed);
         }
     }
 

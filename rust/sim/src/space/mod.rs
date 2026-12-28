@@ -5899,7 +5899,12 @@ pub(crate) mod tests {
         name_craft(&mut w);
         let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
         let bystander = add_synthetic_soldier(&mut w, 2.0, [3.0, 0.0, 20.0]);
+        let pilot = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 20.0]);
         prepare_synthetic_tail(&mut w);
+        let key = w.space_unit_key(pilot).unwrap();
+        w.space_mut().unwrap().fighters[0].state = SpaceFlightState::Landed;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        w.space_board_seat(&key, 0, 0).unwrap();
         // Hardy enough to live through every blast here.
         let combat = &mut w.sim.store.unit.get_mut(bystander).unwrap().combat;
         (combat.health, combat.max_health) = (5000.0, 5000.0);
@@ -5930,6 +5935,8 @@ pub(crate) mod tests {
             let craft = &w.space().unwrap().fighters;
             assert_eq!((health - craft[0].health, health - craft[1].health), (200.0, 0.0), "{state:?}");
             assert_eq!(w.sim.store.unit.get(bystander).unwrap().combat.health, hurt, "{state:?}");
+            assert_eq!(w.sim.store.unit.get(pilot).unwrap().combat.health, 117., "{state:?}");
+            assert!(w.in_space_craft(pilot));
         }
     }
 
@@ -6415,7 +6422,7 @@ pub(crate) mod tests {
     }
 
     /// A soldier of `team` whose middle is at `at`.
-    fn add_synthetic_soldier(w: &mut World, team: f64, at: [f64; 3]) -> crate::store::Ref<Unit> {
+    pub(crate) fn add_synthetic_soldier(w: &mut World, team: f64, at: [f64; 3]) -> crate::store::Ref<Unit> {
         let mut body = crate::units::class::soldier_body(&Value::Null, 117.0, 0.0, 0.0);
         body.position = [at[0], at[1] - 0.9, at[2]];
         let mut unit = Unit { alive: true, team, soldier: UnitBody::Soldier(body), ..Default::default() };

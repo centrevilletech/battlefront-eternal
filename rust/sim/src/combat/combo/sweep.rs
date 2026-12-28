@@ -297,7 +297,7 @@ impl Default for TargetId {
 }
 
 /// Per-attack (or shared nonzero low-20-bit `AttackId`) hit list storing up to
-/// [`MAX_TARGETS_PER_ATTACK`] struck or blocked targets until
+/// [`MAX_TARGETS_PER_ATTACK`] struck or blocked targets of each kind until
 /// `expires_at + HIT_LIST_LINGER_SECS` on the current state's evaluation clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitListRecord {
@@ -338,6 +338,10 @@ impl HitListRecord {
         if slice.len() > MAX_LISTED_TARGETS {
             return None;
         }
+        let bodies = slice.iter().filter(|id| matches!(id, TargetId::Body { .. })).count();
+        if bodies > MAX_TARGETS_PER_ATTACK || slice.len() - bodies > MAX_TARGETS_PER_ATTACK {
+            return None;
+        }
         let mut rec = Self::new(attack_key, shared_id, expires_at);
         rec.targets[..slice.len()].copy_from_slice(slice);
         rec.len = slice.len() as u8;
@@ -370,7 +374,7 @@ impl HitListRecord {
     }
 
     pub fn record_target(&mut self, target_id: TargetId) -> bool {
-        if self.has_target(target_id) {
+        if self.is_full() || self.has_target(target_id) {
             return false;
         }
         let body = |t: &TargetId| matches!(t, TargetId::Body { .. });
@@ -483,7 +487,7 @@ impl<const N: usize> HitLists<N> {
             .is_some_and(|idx| self.lists[idx].has_target(target_id))
     }
 
-    /// Record a struck or blocked target in the attack's own 8-target hit list
+    /// Record a struck or blocked target in the attack's hit list
     /// without affecting any unrelated attack list or extending an already
     /// scheduled expiry time.
     pub fn record(

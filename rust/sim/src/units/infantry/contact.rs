@@ -593,6 +593,10 @@ pub(super) fn eligible(w: &World, target: Ref<Unit>, u: &Unit, team: f64, human:
     u.alive
         && !u.dead
         && !u.removed
+        && !w.space().is_some_and(|space| {
+            space.carrier_seat(&w.sim.store, target, u.generation)
+                .is_some_and(|(craft, seat)| !space.profiles[craft.profile_index].pilot_exposed(seat))
+        })
         && (u.seat.is_none()
             || crate::units::live_pose::exposed_in(&w.fleet, &w.sim.store, target.slot, u))
         && combat::impacts::team_damage(
