@@ -244,6 +244,61 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact { label: label.to_string(), value: value.into(), warn: false }
 }
 
+/// The same download in Featured and while its page is open. Only the latter
+/// knows whether we can watch the browser's Downloads folder.
+pub(super) fn zip_guide(entry: &CatalogueEntry, watching: Option<bool>) -> Option<String> {
+    let (file, _) = entry.main_zip()?;
+    let pick = match watching {
+        Some(true) => "Watching Downloads. If missed, select the ZIP in ADD A MOD.",
+        Some(false) => "Drop the ZIP here or select it in ADD A MOD.",
+        None => "If it isn't picked up, select the ZIP in ADD A MOD.",
+    };
+    Some(format!("{}\n{file}\n{} Keep it zipped. {pick}", entry.version, entry.description))
+}
+
+/// Describe the combined selection, including neighbouring and previously
+/// installed parts. An optional add-on can carry a different release.
+pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::ModPart]) -> Option<Fact> {
+    let (file, expected) = entry.main_zip()?;
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    let mut releases = std::collections::BTreeSet::new();
+    for item in &entry.parts {
+        let mut present = false;
+        for part in parts {
+            if part.listed_as.as_deref().or_else(|| entry.part_name(part.part)) == Some(item.name.as_str()) {
+                present = true;
+                if !item.optional {
+                    releases.insert(part.version.as_deref().unwrap_or("unversioned"));
+                }
+            }
+        }
+        if present {
+            found.push(if item.optional { format!("{} (optional)", item.name) } else { item.name.clone() });
+        } else if !item.optional {
+            missing.push(item.name.as_str());
+        }
+    }
+    let mut line = if found.is_empty() {
+        "No package parts recognized.".to_string()
+    } else {
+        format!("Found {}.", found.join(", "))
+    };
+    if !missing.is_empty() {
+        line.push_str(&format!(" Missing {}.", missing.join(", ")));
+    }
+    let warn = !missing.is_empty() || releases.len() != 1 || !releases.contains(expected);
+    if releases.len() > 1 {
+        line.push_str(" Main parts are from different releases. Preparation waits until they match.");
+    } else if let Some(other) = releases.first().filter(|v| **v != expected) {
+        line.push_str(&format!(" Main parts report {other}. The featured release is {expected}."));
+    }
+    if warn {
+        line.push_str(&format!(" Put {file} in a folder by itself. Select it in ADD A MOD, still zipped."));
+    }
+    Some(Fact { label: "PACKAGE".into(), value: line, warn })
+}
+
 /// Where an install's files come from.
 #[derive(Clone, Debug)]
 pub(super) enum Source {
@@ -419,7 +474,8 @@ fn inspect_mod(
         // A drop during a page download may be a different mod, such as its prerequisite.
         Some(expected) if matches!(found, Some((_, false))) => {
             if let Some(other) = ctx.catalogue_part_entry(path).filter(|other| other.id != expected.id) {
-                return Err(format!("This file belongs to {}. Add it separately, then try {} again.", other.name, expected.name));
+                let retry = expected.main_zip().map_or(expected.name.as_str(), |(file, _)| file);
+                return Err(format!("This file belongs to {}. Add it separately, then try {retry} again.", other.name));
             }
             Some(expected)
         }
@@ -434,7 +490,9 @@ fn inspect_mod(
         // This hint changes no identification or checks. The legacy Windows installer
         // is a different download from the checksum-pinned archive in Featured.
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".exe") && name.contains("patch") && name.contains("1.3") {
+        if let Some((file, _)) = catalogue_entry.as_ref().and_then(CatalogueEntry::main_zip) {
+            format!("{reason} In ADD A MOD, select the complete {file} by itself, still zipped.")
+        } else if name.ends_with(".exe") && name.contains("patch") && name.contains("1.3") {
             format!("{reason} To get the verified ZIP directly, open FEATURED for Battlefront II, select Unofficial v1.3 Patch and choose INSTALL.")
         } else {
             reason
@@ -1117,6 +1175,9 @@ impl ModsManager {
     /// What the waiting banner says.
     pub(super) fn waiting_text(&self) -> Option<(String, String)> {
         let w = self.waiting.as_ref()?;
+        if let Some(text) = zip_guide(&w.entry, Some(w.watch.is_some())) {
+            return Some(("WAITING FOR THE MAIN ZIP".to_string(), text));
+        }
         let name = entry_display_name(&w.entry);
         let title = format!("WAITING FOR {}", name.to_uppercase());
         let text = match &w.watch {
@@ -1509,7 +1570,12 @@ impl ModsManager {
                             p.indeterminate = false;
                             p.eta = None;
                             p.title = "INSTALLED".to_string();
-                            p.detail = if current.release_conflict().is_some() {
+                            let incomplete = current.release_conflict().is_some() || !current.missing_parts.is_empty();
+                            let package = self.catalogue.iter().find(|entry| incomplete && entry.id == id)
+                                .and_then(|entry| package_fact(entry, &current.record.parts));
+                            p.detail = if let Some(problem) = package.filter(|f| f.warn) {
+                                problem.value
+                            } else if current.release_conflict().is_some() {
                                 format!("{name} has parts from different releases. Use ADD A MOD to add the matching main package.")
                             } else if needs_prep {
                                 format!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.")
@@ -1676,6 +1742,9 @@ impl ModsManager {
         };
         let mut facts = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
+        if let Some(package) = catalogue_entry.as_ref().and_then(|entry| package_fact(entry, &inspection.parts)) {
+            facts.push(package);
+        }
         if let Some((file, matched)) = found {
             facts.push(fact("FOUND", file.clone()));
             if !matched {
@@ -3201,6 +3270,63 @@ mod tests {
         manager.key("Escape", false);
         assert!(manager.sheet.is_none() && manager.waiting.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remaster_names_the_one_zip_before_and_during_the_download_and_on_a_bad_file() {
+        let dir = temp_profile("remaster-guide");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let entry = catalogue::bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let file = "BF2_Remaster_Installer_November_Update.zip";
+        let check = |text: &str| {
+            for expected in ["Battlefront 2 Remaster Installer (NOV 2026)", file, "all three", "Keep it zipped", "ADD A MOD", "Umbara DLC is optional"] {
+                assert!(text.contains(expected), "{text}");
+            }
+        };
+        check(&zip_guide(&entry, None).unwrap());
+        assert_eq!(manager.card_primary_label(&entry), "GET IT FROM ITS PAGE");
+        for watch in [None, Some(DownloadWatch::new(dir.clone()))] {
+            let watching = watch.is_some();
+            manager.waiting = Some(Waiting { entry: entry.clone(), watch, last: std::time::Instant::now() });
+            let (_, text) = manager.waiting_text().unwrap();
+            check(&text);
+            assert_eq!(text.contains("Watching Downloads"), watching);
+        }
+        let bad = dir.join(file);
+        std::fs::write(&bad, b"truncated").unwrap();
+        let err = inspect_mod(&manager.ctx, Source::Path(bad), None, None, None).err().unwrap();
+        assert!(err.contains(file) && err.contains("ADD A MOD"), "{err}");
+        assert!(manager.ctx.list_installed().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remaster_distinguishes_optional_missing_and_mixed_parts_from_a_different_complete_release() {
+        let entry = catalogue::bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let mut parts: Vec<bfe_desktop::mods::ModPart> = serde_json::from_value(serde_json::json!([
+            {"part":1,"order":1,"fileName":"maps.bin","kind":"7z","title":"Maps","version":"231126"},
+            {"part":2,"order":1,"fileName":"sides.bin","kind":"7z","title":"Sides","version":"231126"},
+            {"part":3,"order":1,"fileName":"space.bin","kind":"7z","title":"Space","version":"231126"},
+            {"part":5,"order":1,"fileName":"extra.exe","kind":"7z","title":"Extra","listedAs":"Umbara DLC","version":"100326"}
+        ])).unwrap();
+        let status = |parts: &[_]| package_fact(&entry, parts).unwrap();
+        let base = status(&parts[..3]);
+        assert!(!base.warn && !base.value.contains("Umbara"));
+        let both = status(&parts);
+        assert!(!both.warn && both.value.contains("Umbara DLC (optional)"));
+        let dlc = status(&parts[3..]);
+        assert!(dlc.warn && dlc.value.contains("Missing Part 1: maps and menu, Part 2: sides, Part 3: space"));
+        assert!(dlc.value.contains(&entry.file_names[0]));
+        parts[0].version = Some("010526".into());
+        let mixed = status(&parts[..2]);
+        assert!(mixed.warn && mixed.value.contains("different releases") && mixed.value.contains("Missing Part 3: space"));
+        for part in &mut parts[..3] {
+            part.version = Some("010526".into());
+        }
+        let older = status(&parts);
+        assert!(older.warn && older.value.contains("010526") && older.value.contains("231126") && !older.value.contains("Missing"));
     }
 
     #[test]

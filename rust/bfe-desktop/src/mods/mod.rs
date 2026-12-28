@@ -2480,7 +2480,7 @@ fn parts_note(missing: &[String]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{PARTS_STILL_TO_ADD}{}. Add each one as it downloads, or choose PREPARE to play with the parts you have.",
+        "{PARTS_STILL_TO_ADD}{}. Choose PREPARE to try the parts you already have.",
         missing.join(", ")
     ))
 }
@@ -3602,9 +3602,24 @@ mod tests {
             (name.as_str(), bytes.as_slice())
         }).collect();
         zip(&bundle, &entries);
+        // A fresh profile with just the one Featured download. The synthetic
+        // payload exercises inspection and installation without game files.
+        let clean = context(&root.join("clean"), [true, true]);
+        assert_eq!(clean.catalogue_part_entry(&bundle).unwrap().id, entry.id);
+        let seen = clean.inspect_catalogue_file(&entry, &bundle).unwrap();
+        assert_eq!(seen.parts.len(), 3);
+        assert!(!seen.warnings.iter().any(|w| is_failure(w)));
+        let base = clean.install_catalogue_file(&entry, &bundle, &CancelToken::new(), |_| {}).unwrap();
+        assert!(base.missing_parts.is_empty() && base.release_conflict().is_none());
+        assert_eq!(base.record.package_version.as_deref(), Some("231126"));
+        assert_eq!(base.record.parts.len(), 3);
         let dlc = downloads.join(&entry.parts[3].file_names[0]);
         let extra = seven(&[("addon/UMB/addme.script", LUA50), ("addon/UMB/data/_lvl_pc/umb/umb.lvl", b"ucfb")]);
         zip(&dlc, &[("BF2 Remaster DLC Installer - Umbara Update.exe", &paquet(&extra, "Battlefront 2 Remaster DLC", &[]))]);
+        let both = ctx.inspect_catalogue_file(&entry, &bundle).unwrap();
+        assert_eq!(both.parts.len(), 4);
+        assert_eq!(both.parts[3].listed_as.as_deref(), Some("Umbara DLC"));
+        assert!(!both.warnings.iter().any(|w| is_failure(w)));
         let older = downloads.join(&entry.parts[1].file_names[0]);
         fs::write(&older, paquet(&seven(&[("data/_lvl_pc/side/sides.lvl", b"old")]), "Battlefront 2 Remaster Part 2", &[])).unwrap();
         let full = ctx.install_catalogue_file(&entry, &dlc, &CancelToken::new(), |_| {}).unwrap();
