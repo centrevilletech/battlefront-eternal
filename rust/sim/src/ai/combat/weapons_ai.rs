@@ -619,12 +619,18 @@ fn max_health_of(u: &UnitView) -> f64 {
     f(v)
 }
 
-/// `weaponUtility(owner, weapon, target)`: (ok, score).
-pub fn weapon_utility<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj) -> (bool, f64) {
-    weapon_utility_with_cluster(w, table, owner, weapon, target, false)
+/// A steered rocket is a remote, but unlike a recon droid it can hit a friend on the way out.
+fn mounted_rocket<W: World + ?Sized>(w: &W, owner: Obj, def: &JsObj) -> bool {
+    def.get("base").is_str("remote") && def.get("droid").get("GuidedMissile").num() > 0.0
+        && w.unit(owner).vehicle.is_some()
 }
 
-fn weapon_utility_with_cluster<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj, swbf2_cluster: bool) -> (bool, f64) {
+/// `weaponUtility(owner, weapon, target)`: (ok, score).
+pub fn weapon_utility<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj) -> (bool, f64) {
+    weapon_utility_with_cluster(w, table, owner, weapon, target, false, false)
+}
+
+fn weapon_utility_with_cluster<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj, swbf2_cluster: bool, enhanced_swbf2: bool) -> (bool, f64) {
     let def = def_at(w, owner, weapon);
     let ordnance = def.get("ordnance").clone();
     let owner_kind = w.unit_scalars(owner).kind;
@@ -657,6 +663,14 @@ fn weapon_utility_with_cluster<W: World + ?Sized>(w: &mut W, table: &WeaponAiTab
         return (false, 0.0);
     }
     if !ordnance.truthy() {
+        // Classic excludes remotes which launch a flyer. Enhanced lets a vehicle seat
+        // weigh a steered rocket by its direct hit, subject to the same AI target mask.
+        if enhanced_swbf2 && mounted_rocket(w, owner, &def) {
+            let damage = def.get("droid").get("GuidedMissileDamage").nn(0.0);
+            if damage > 0.0 {
+                return accept(damage);
+            }
+        }
         return (false, 0.0);
     }
     let category = category_of(&t);
@@ -1012,10 +1026,12 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
 }
 
 /// Whether the unit's selected weapon cannot hurt a friend standing in its line (a repair tool, a dispenser such
-/// as a mine layer, a remote or detonator, a melee weapon): the Enhanced friend-in-line check does not hold it.
+/// as a mine layer, a recon droid or detonator, a melee weapon): the Enhanced friend-in-line check does not hold it.
 pub(crate) fn harmless_along_its_line<W: World + ?Sized>(w: &W, controller: Obj, unit: Obj) -> bool {
     selected_weapon(w, unit, Some(controller)).is_some_and(|i| {
-        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility"))
+        let def = def_at(w, unit, i);
+        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility"))
+            && !mounted_rocket(w, unit, &def)
     })
 }
 
@@ -1123,7 +1139,7 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
         if switch_allowed && melee_throw && w.melee_throw_reloading(unit) {
             continue;
         }
-        let (ok, score) = weapon_utility_with_cluster(w, &cx.weapons, unit, i, target, swbf2_cluster);
+        let (ok, score) = weapon_utility_with_cluster(w, &cx.weapons, unit, i, target, swbf2_cluster, cx.enhanced_swbf2);
         if !ok {
             continue;
         }
@@ -1458,7 +1474,7 @@ pub fn consume_fire_held<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controll
                 request = burst_request(w, &cx.weapons, controller, unit, index, request, now);
             }
         }
-        if request && protected_veto(w, controller, unit, Some(index)) {
+        if request && protected_veto(w, controller, unit, Some(index), cx.enhanced_swbf2) {
             request = false;
         }
         if request && w.uses_swbf2() && line_veto(w, controller, unit) {
@@ -1865,10 +1881,13 @@ pub fn rebuild_protected_humans<W: World + ?Sized>(w: &mut W) {
     }
 }
 
-/// `protectedVeto(controller, unit, weapon)`.
-pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>) -> bool {
-    let base = weapon.map(|i| def_at(w, unit, i).get("base").clone()).unwrap_or_default();
-    if matches!(base.str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility")) {
+/// `protectedVeto(controller, unit, weapon)`. Enhanced 2005 counts a mounted rocket among the weapons that can hurt.
+pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>, enhanced_swbf2: bool) -> bool {
+    if weapon.is_some_and(|i| {
+        let def = def_at(w, unit, i);
+        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility"))
+            && !(enhanced_swbf2 && mounted_rocket(w, unit, &def))
+    }) {
         return false;
     }
     let protected = match w.ctl(controller).perception.as_ref() {
@@ -2494,6 +2513,94 @@ mod swbf2_cadence_tests {
         };
         w.ctl.unit = Some(1);
         w
+    }
+
+    #[test]
+    fn both_games_choose_a_seat_channel_by_damage_to_the_target() {
+        let mut primary = small_rifle_view("100");
+        primary.channel = Js::Num(0.);
+        let mut secondary = small_rifle_view("100");
+        secondary.channel = Js::Num(1.);
+        let shell = Js::Obj(Rc::new(JsObj {
+            fields: vec![("Damage".into(), Js::Num(100.)), ("PersonScale".into(), Js::Num(0.1))],
+            def: None,
+        }));
+        secondary.def = Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("cannon".into())), ("ordnance".into(), shell)],
+            def: None,
+        });
+        for swbf2 in [false, true] {
+            let mut w = grenade_world(vec![primary.clone(), secondary.clone()], 10.);
+            w.swbf2 = swbf2;
+            w.shooter.kind = 7.;
+            w.shooter.vehicle = Some(3);
+            let mut shared = Shared::default();
+            for (kind, category, channel) in [(6., 3., 1), (0., 0., 0)] {
+                w.target.kind = kind;
+                w.target.category = Some(category);
+                let choice = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
+                assert_eq!(choice.index, Some(channel));
+                assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, channel as f64);
+            }
+        }
+    }
+
+    #[test]
+    fn a_2005_seat_weighs_a_guided_rocket_only_in_enhanced() {
+        let droid = Js::Obj(Rc::new(JsObj {
+            fields: vec![("GuidedMissile".into(), Js::Num(1.)), ("GuidedMissileDamage".into(), Js::Num(300.))],
+            def: None,
+        }));
+        let mut gun = small_rifle_view("100");
+        gun.channel = Js::Num(0.);
+        let rocket = super::super::world::WeaponView {
+            def: Rc::new(JsObj {
+                fields: vec![
+                    ("base".into(), Js::Str("remote".into())), ("droid".into(), droid),
+                    ("AITargetPerson".into(), Js::Num(0.)), ("MaxRange".into(), Js::Num(60.)),
+                ],
+                def: None,
+            }),
+            channel: Js::Num(1.), bottomless: true, ..Default::default()
+        };
+        let mut w = grenade_world(vec![gun, rocket], 10.);
+        w.shooter.kind = 7.;
+        w.shooter.vehicle = Some(3);
+        w.target.kind = 6.;
+        w.target.category = Some(3.);
+        let mut shared = Shared::default();
+        let choose = |w: &mut TestWeaponWorld, shared: &mut Shared| select_weapon(w, shared, Some(10), 1, Some(2), true).index;
+        assert_eq!(choose(&mut w, &mut shared), Some(0), "Classic skips the flyer");
+        shared.enhanced_swbf2 = true;
+        assert_eq!(choose(&mut w, &mut shared), Some(1));
+        assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, 1.);
+        assert!(!harmless_along_its_line(&w, 10, 1));
+        w.target.position.x = 70.;
+        assert_eq!(choose(&mut w, &mut shared), Some(0), "the cannon is in range");
+        w.target.position.x = 45.;
+        w.target.category = Some(0.);
+        w.target.kind = 0.;
+        assert_eq!(choose(&mut w, &mut shared), Some(0), "the rocket excludes people");
+        w.target.category = Some(3.);
+        w.target.kind = 6.;
+        w.shooter.vehicle = None;
+        w.shooter.kind = 0.;
+        assert_eq!(choose(&mut w, &mut shared), Some(0), "a soldier on foot");
+    }
+
+    #[test]
+    fn a_mounted_rocket_waits_for_a_protected_human_only_in_enhanced() {
+        let droid = Js::Obj(Rc::new(JsObj { fields: vec![("GuidedMissile".into(), Js::Num(1.))], def: None }));
+        let rocket = super::super::world::WeaponView {
+            def: Rc::new(JsObj { fields: vec![("base".into(), Js::Str("remote".into())), ("droid".into(), droid)], def: None }),
+            ..Default::default()
+        };
+        let mut w = grenade_world(vec![rocket], 10.);
+        w.shooter.vehicle = Some(3);
+        w.shooter.position.x = -5.;
+        fire_mut(&mut w, 10).unwrap().protected.push(Ref { obj: 2, generation: 1. });
+        assert!(!protected_veto(&mut w, 10, 1, Some(0), false), "Classic fires a remote past him");
+        assert!(protected_veto(&mut w, 10, 1, Some(0), true));
     }
 
     #[test]

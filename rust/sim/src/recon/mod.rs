@@ -61,6 +61,24 @@ pub struct GuidedMissileDef {
     pub explosion_critical: Option<u32>,
 }
 
+/// Follow the mark with the same two stick axes and rate limits as a player.
+/// Turn before boosting and fly on if the rocket has passed its mark.
+fn rocket_controls(from: Vector3, mut forward: Vector3, mut point: Vector3, gm: GuidedMissileDef, dt: f64) -> (f64, f64, bool) {
+    forward.normalize();
+    point.sub(&from).normalize();
+    let ahead = point.dot(&forward);
+    if ahead <= 0.0 {
+        return (0.0, 0.0, false);
+    }
+    let vertical = if forward.y.abs() < 0.95 { UP } else { Vector3::new(1., 0., 0.) };
+    let mut right = Vector3::default();
+    right.cross_vectors(&vertical, &forward).normalize();
+    let mut up = Vector3::default();
+    up.cross_vectors(&forward, &right);
+    let stick = |error, rate: f64| clamp(v8math::atan2(error, ahead) / max(rate * dt, 1e-6), -1., 1.);
+    (stick(-point.dot(&right), gm.turn_rate), stick(point.dot(&up), gm.pitch_rate), ahead > 0.99)
+}
+
 /// Numeric definitions are prepared at load, including each weapon level's
 /// ordnance and destruct strike. No property or string lookup occurs in flight.
 #[derive(Clone)]
@@ -194,6 +212,10 @@ pub struct GuidedUnitHit {
 /// receive ownership explicitly so immediate nested damage observes live rows.
 pub trait World {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit>;
+    /// The aim point of the enemy a bot fired at, while it is still the same life.
+    fn rocket_aim(&mut self, _store: &mut Store, _target: crate::gen::Member, _life: f64, _rocket: Ref<ReconDroid>) -> Option<Vector3> {
+        None
+    }
     /// What a guided rocket meets ahead, and the body struck. It passes the vehicle that launched it.
     fn cast_guided(&mut self, origin: Vector3, direction: Vector3, far: f64, _launcher: Option<Ref<Body>>) -> Option<(Hit, Option<Ref<Body>>)> {
         self.cast(origin, direction, far).map(|hit| (hit, None))
@@ -319,6 +341,7 @@ struct Launcher {
     body: Ref<Body>,
     lease: Ref<crate::gen::SeatLease>,
     index: f64,
+    target: Option<(crate::gen::Member, f64)>,
 }
 impl Launcher {
     fn occupied(self, store: &Store) -> bool {
@@ -791,7 +814,7 @@ impl Authority {
         }
         Ok(r)
     }
-    /// A rocket from a bot's vehicle seat. Nobody steers it: it flies straight on while the bot lives.
+    /// Bot rockets share a context. Each launch keeps its own target and steering.
     #[allow(clippy::too_many_arguments)]
     pub fn launch_by_bot<W: World>(
         &mut self,
@@ -1384,10 +1407,14 @@ impl Authority {
             (d.context, d.launch_owner, v(d.position), d.velocity)
         };
         let detonate = input.is_some_and(|i| i.secondary);
-        let boosting = input.is_some_and(|i| i.held || i.primary || i.forward > 0.0);
-        let (stick_x, stick_y, fuel_empty) = {
+        let guidance = self.launcher(r).and_then(|mount| mount.target)
+            .and_then(|(target, life)| world.rocket_aim(store, target, life, r))
+            .map(|point| rocket_controls(old_pos, v(vel_arr), point, gm, dt));
+        let (stick_x, stick_y, boosting, fuel_empty) = {
             let d = store.recon_droid.get_mut(r).unwrap();
-            let (sx, sy) = if let Some(inp) = input {
+            let (sx, sy, boost) = if let Some(controls) = guidance {
+                controls
+            } else if let Some(inp) = input {
                 let c = store.recon_context.get_mut(context).unwrap();
                 let sx = clamp(
                     inp.turn + inp.right + c.look_x / (2048.0 * max(dt, 1e-6)),
@@ -1397,18 +1424,18 @@ impl Authority {
                 let sy = clamp(c.look_y / (2048.0 * max(dt, 1e-6)), -1.0, 1.0);
                 c.look_x = 0.0;
                 c.look_y = 0.0;
-                (sx, sy)
+                (sx, sy, inp.held || inp.primary || inp.forward > 0.0)
             } else {
-                (0.0, 0.0)
+                (0.0, 0.0, false)
             };
             // Exclusive drain: EnergyBoostDrain while boosting, else -EnergyAutoRestore.
-            let drain = if boosting {
+            let drain = if boost {
                 gm.boost_drain
             } else {
                 max(0.0, -gm.energy_restore)
             };
             d.health -= drain * dt;
-            (sx, sy, d.health <= 0.0)
+            (sx, sy, boost, d.health <= 0.0)
         };
         crate::space::combat::steer_guided_rocket_with_rates(
             &mut vel_arr,
@@ -2062,6 +2089,26 @@ mod guided_tests {
     }
 
     #[test]
+    fn bot_rocket_turns_on_both_axes_then_boosts_and_does_not_double_back() {
+        let gm = invented_guided_def().guided.unwrap();
+        let dt = 1. / 60.;
+        let from = Vector3::default();
+        let mark = Vector3::new(4., 3., 12.);
+        let mut velocity = [0., 0., gm.max_speed];
+        assert_eq!(rocket_controls(from, v(velocity), mark, gm, dt), (-1., 1., false));
+        for _ in 0..24 {
+            let (x, y, boost) = rocket_controls(from, v(velocity), mark, gm, dt);
+            crate::space::combat::steer_guided_rocket_with_rates(
+                &mut velocity, x, y, boost, gm.min_speed, gm.max_speed, gm.boost_speed,
+                gm.accel, gm.boost_accel, gm.turn_rate, gm.pitch_rate, dt,
+            );
+        }
+        assert!(v(velocity).length() > gm.max_speed);
+        assert!(v(velocity).normalize().dot(&mark) > 12.999);
+        assert_eq!(rocket_controls(mark, v(velocity), from, gm, dt), (0., 0., false));
+    }
+
+    #[test]
     fn guided_missile_drains_exclusively_deals_direct_damage_before_blast_and_selects_explosion_by_speed() {
         let dt = 1.0 / 60.0;
 
@@ -2368,7 +2415,7 @@ mod one_droid_tests {
                 Vector3::new(0., 2., 0.), Vector3::new(0., 0., 1.), 0., 1., true).unwrap();
             let lease = store.seat_lease.insert(crate::gen::SeatLease { unit: Some(unit), generation: 1., ..Default::default() });
             store.unit.get_mut(unit).unwrap().seat = Some(lease);
-            auth.slots[drone.slot as usize].launcher = Some(Launcher { body: Ref::new(id, 1), lease, index: 0. });
+            auth.slots[drone.slot as usize].launcher = Some(Launcher { body: Ref::new(id, 1), lease, index: 0., target: None });
             (unit, ctx, drone)
         };
         let (first, a, rocket) = launch(1);
@@ -2386,8 +2433,8 @@ mod one_droid_tests {
         assert_ne!(reused.generation, rocket.gen);
     }
 
-    /// A bot's rocket takes no player's place, passes the vehicle it left, flies straight on and
-    /// damages the vehicle it meets. It ends with the bot.
+    /// With no target a bot's rocket takes no player's place, passes the vehicle it left,
+    /// flies straight on and damages the vehicle it meets. It ends with the bot.
     #[test]
     fn a_bots_guided_rocket_flies_straight_from_its_vehicle() {
         for dies in [false, true] {
@@ -2406,7 +2453,7 @@ mod one_droid_tests {
             let r = auth.launch_by_bot(&mut store, &mut world, bot, token, 0, 1, Vector3::new(0.0, 5.0, 0.0), Vector3::new(0.0, 0.0, 1.0), 0.0, 1.0).unwrap();
             let lease = store.seat_lease.insert(crate::gen::SeatLease { unit: Some(gunner), generation: 1.0, ..Default::default() });
             store.unit.get_mut(gunner).unwrap().seat = Some(lease);
-            auth.slots[r.slot as usize].launcher = Some(Launcher { body: own, lease, index: 0.0 });
+            auth.slots[r.slot as usize].launcher = Some(Launcher { body: own, lease, index: 0.0, target: None });
             for tick in 1..=60 {
                 store.unit.get_mut(gunner).unwrap().alive = !dies || tick < 20;
                 auth.finish(&mut store, &mut world, tick as f64, 1.0 / 60.0).unwrap();
