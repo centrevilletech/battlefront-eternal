@@ -46,7 +46,7 @@ from zero_lua import calls as lua_calls, data_path, global_tables, load as load_
 from zero_model import ADDITIVE, HARD_EDGED, LIT, SPECULAR, STATIC_LIGHTING, TRANSPARENT, collect_models
 from zero_model import BOUNDS as MODEL_BOUNDS, bind_bones
 from zero_odf import FOLIAGE, entity_classes, property_name, soldier_class
-from zero_sound import extract_audio, write_manifest
+from zero_sound import addon_audio, extract_audio, write_manifest
 from zero_spawn_screen import RASTER_HUD, SPAWN_MODELS, SPAWN_TEXTURES, map_spawn_screen, spawn_strings, unit_name, weapon_name
 from zero_scoreboard import SCOREBOARD_RASTER, SCOREBOARD_TEXTURES, scoreboard_strings
 from zero_sky import mission_roots as sky_mission_roots, write_sky_flyers
@@ -1461,7 +1461,7 @@ def extract_map(name, shared, sides):
                   if not (models.get(kind) or models.get(class_prop(classes.get(kind) or {"props": []}, "GeometryName", kind)))
                   and (classes.get(kind) or {}).get("base", "").lower() not in LIVE_BASES + FOLIAGE_BASES}
     for fielded in [s for s in sides if s not in mission_sides_of(name)] + mission_sides_of(name):
-        if not unresolved or not side_archive(fielded).exists():
+        if not unresolved or not zero_addon.readable_archive(side_archive(fielded)):
             continue
         side_data = read_archive(side_archive(fielded))
         if not any(kind.encode("latin1", "replace") in side_data for kind in unresolved):
@@ -1709,6 +1709,7 @@ def extract_map(name, shared, sides):
     # historical version's is only reported, as no battle plays one yet.
     from zero_vehicle import clear_single_pack, extract_vehicles, pack_file
     clear_single_pack(name)
+    addons = {a.root for a in zero_addon.mod_add_ons()}
     failed = []
     for mission, battle in battles.items():
         if battle["mission"].get("world"):
@@ -1718,7 +1719,10 @@ def extract_map(name, shared, sides):
             battle["vehicles"] = pack_file(mission)
         except Exception as error:  # noqa: BLE001 - reported; an era's battle fails the map below
             print(f"  vehicles {mission}: {error}", file=sys.stderr, flush=True)
-            if not battle["mission"]["historical"]:
+            if (addons and zero_addon.mission_root(mission) in addons
+                    and isinstance(error, (ValueError, KeyError, IndexError, struct.error))):
+                battle["mission"].setdefault("problems", []).append(f"{mission}: skipped unreadable vehicles ({error})")
+            elif not battle["mission"]["historical"]:
                 failed.append(error)
     write_text_lf(out / "map.json", json.dumps(manifest))
     print(f"  wrote {out} geom={len(verts) * 4 / 1e6:.1f}MB meshes={len(meshes)}", flush=True)
@@ -1919,7 +1923,7 @@ def archive_classes(side):
     and was extracted with no unit at all before)."""
     if side not in ARCHIVE_CLASSES:
         archive = side_archive(side)
-        ARCHIVE_CLASSES[side] = frozenset(entity_classes(read_archive(archive))) if archive.exists() else frozenset()
+        ARCHIVE_CLASSES[side] = frozenset(entity_classes(read_archive(archive))) if zero_addon.readable_archive(archive) else frozenset()
     return ARCHIVE_CLASSES[side]
 
 
@@ -2620,8 +2624,12 @@ def extract_map_audio(name):
     of its own (map_missions) is that world's to extract."""
     missions = {m: s for m, s in map_missions(name).items() if not s.get("world")}
     manifests = {}
+    addons = {a.root for a in zero_addon.mod_add_ons()}
+    if addons:
+        (PUBLIC / "maps" / name / "sound-problems.json").unlink(missing_ok=True)
     for mission in sorted(missions, key=lambda m: not missions[m]["historical"]):
-        extract_audio(name, mission=mission, manifest_writer=manifests.__setitem__)
+        with addon_audio(PUBLIC, name, mission, addons and zero_addon.mission_root(mission) in addons):
+            extract_audio(name, mission=mission, manifest_writer=manifests.__setitem__)
     # Publish only the selected battle for each bank, even if extraction is interrupted.
     for path, manifest in manifests.items():
         write_manifest(path, manifest)

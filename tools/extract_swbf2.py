@@ -2973,7 +2973,9 @@ def run_extraction(args):
         encode_optional([PUBLIC / folder / args.map for folder in folders])
         for manifest in manifests:
             if mission_assets(manifest, args.map)["sound"]:
-                write_mission_audio(args.map, manifest, own_sides(manifest))
+                from zero_sound import addon_audio
+                with addon_audio(PUBLIC, args.map, manifest["script"], (zero_addon.mod_world(args.map) or {}).get("addOn")):
+                    write_mission_audio(args.map, manifest, own_sides(manifest))
     if only in (None, "common"):
         with shared_lock("common"):
             extract_common_swbf2(shared + _parent_archives())
@@ -3218,4 +3220,4 @@ def write_mission_audio(map_id, manifest, sides):
                          class_reader=lambda *read: zero_sound2.class_sounds(*read, memo=CLASSES),
                          own_record=True)
     if result is None:
-        raise ValueError(f"{map_id}: could not extract the mission's sound bank")
+        raise ValueError(f"{map_id}: could not extract the mission's sound bank {', '.join(assets['sound'])}")
