@@ -1300,6 +1300,10 @@ impl Settings {
             // Other incomplete (shadowed) settings write only this session's edits.
             for key in self.changed.keys() {
                 if let Some(v) = self.values.get(key) {
+                    // Resetting the game page touches every row, even on an old profile.
+                    if key == "gameplayTips" && v.as_bool() == Some(true) {
+                        continue;
+                    }
                     values.insert(key.clone(), v.to_json());
                 }
             }
@@ -1655,6 +1659,12 @@ mod tests {
         assert!(!back.get_bool("gameplayTips"));
         back.set("gameplayTips", true);
         assert_eq!(bytes(&back), before);
+        let mut partial = Settings::from_json_str(r#"{"complete":false,"values":{}}"#);
+        partial.reset_keys(["gameplayTips", "showStats"]);
+        let reset = partial.to_desktop_snapshot();
+        assert!(!reset.complete);
+        assert!(!reset.values.contains_key("gameplayTips"));
+        assert!(reset.values.contains_key("showStats"));
         // A value of the wrong kind keeps the default.
         let odd = Settings::from_json_str(r#"{"complete":true,"values":{"gameplayTips":"no"}}"#);
         assert!(odd.get_bool("gameplayTips"));

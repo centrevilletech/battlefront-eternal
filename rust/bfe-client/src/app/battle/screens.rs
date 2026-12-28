@@ -440,6 +440,11 @@ mod device_tests {
 }
 
 impl Live {
+    pub(super) fn restart_hints(&mut self) {
+        self.tips = Default::default();
+        self.tips_tick = None;
+    }
+
     /// A decided battle's statistics are due (the end display has run), or the battle goes on.
     pub(super) fn stats_due(&self) -> bool {
         self.screens.end.is_none_or(|end| end.stats_due())

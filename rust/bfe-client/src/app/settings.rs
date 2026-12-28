@@ -651,6 +651,8 @@ pub struct AppSettingsStore {
     pub player: PersistedPlayerSettings,
     /// Optional serialized background writer so `save_player()` never stalls the render thread.
     player_writer: Option<Arc<PlayerSaveWriter>>,
+    // Several pause menu inputs may arrive before the battle sees the new settings.
+    hints_disabled_since_draw: bool,
 }
 
 // Battle view selectors are optional interface extensions, rather than new
@@ -701,6 +703,7 @@ impl AppSettingsStore {
             interface,
             player,
             player_writer: None,
+            hints_disabled_since_draw: false,
         }
     }
 
@@ -896,6 +899,10 @@ impl AppSettingsStore {
         self.player.sync_pause_kv(&self.interface);
     }
 
+    pub(super) fn take_hint_reset(&mut self) -> bool {
+        std::mem::take(&mut self.hints_disabled_since_draw)
+    }
+
     /// Applies changes made in `bfe_interface::Settings` (from the `bfe-interface`
     /// `OPTIONS` pages) into `self.interface`, `self.player`, and `ShellApp`,
     /// saving to disk if anything changed.
@@ -925,6 +932,9 @@ impl AppSettingsStore {
             && self.interface.overrides.get("fullscreen") == interface.overrides.get("fullscreen")
         {
             return Ok(false);
+        }
+        if self.interface.get_bool("gameplayTips") && !interface.get_bool("gameplayTips") {
+            self.hints_disabled_since_draw = true;
         }
         self.interface = interface.clone();
         self.apply_online_preferences();
@@ -1578,6 +1588,23 @@ mod tests {
             assert!(!saved.player.values.contains_key(key));
             assert!(!saved.player.pause_kv.contains_key(key));
         }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn disabling_and_enabling_hints_between_draws_still_requests_one_reset() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let mut page = store.interface.clone();
+        assert!(!store.take_hint_reset());
+        for on in [false, true] {
+            page.set("gameplayTips", on);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+        }
+        assert!(store.interface.get_bool("gameplayTips"));
+        assert!(store.take_hint_reset());
+        assert!(!store.take_hint_reset());
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 

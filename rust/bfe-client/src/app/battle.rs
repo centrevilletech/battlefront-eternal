@@ -3936,6 +3936,11 @@ impl BattleController {
         self.record_career(settings);
         self.remember_view(settings);
         self.pause_page.save(settings);
+        if settings.take_hint_reset() {
+            if let Some(screen) = &mut self.mission_screen {
+                screen.restart_hints();
+            }
+        }
         // A paused frame can cache its backdrop before the next input tick.
         // Apply the revision that will key the cache before drawing it.
         self.sync_input_settings(settings);
