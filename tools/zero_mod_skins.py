@@ -216,13 +216,13 @@ class _Stalls:
                 raise RuntimeError(
                     "The class looks could not be read: the script recorder did not finish "
                     f"its first {FAILED_BATCHES_BEFORE_GIVING_UP} batches ({self.last_reason}). "
-                    "Close other programs and choose TRY AGAIN.")
+                    "Close other programs and prepare the mod again.")
             left = self.deadline - time.monotonic()
             if left <= 0:
                 raise RuntimeError(
                     "The class looks could not be read: reading them passed the step's "
                     f"{STEP_REPLAY_LIMIT_SECONDS} second limit ({self.last_reason or 'still running'}). "
-                    "Close other programs and choose TRY AGAIN.")
+                    "Close other programs and prepare the mod again.")
             return left
 
     def failure(self, origin, reason):
@@ -305,7 +305,7 @@ def _run_batch(exe, scripts, choices, present, missions, start, work, label, sta
         except _BatchFailed:
             raise RuntimeError(
                 "The class looks could not be read: the script recorder did not finish "
-                f"{missions[0]['key']} ({failed}). Close other programs and choose TRY AGAIN.") from failed
+                f"{missions[0]['key']} ({failed}). Close other programs and prepare the mod again.") from failed
 
 
 def _replay_batches(missions, scripts, configurations, work, label, span, jobs, stalls):
