@@ -530,7 +530,12 @@ def mission_assets(manifest, map_id):
         elif archive.name == world.name and parent == world.parent.name:
             layers.extend(names)
         elif parent == "side":
-            sides.setdefault(archive.stem, []).extend(names)
+            # An empty list asks for the whole archive. A second read of
+            # one package must not narrow it, in either order.
+            if not names or archive.stem not in sides:
+                sides[archive.stem] = names
+            elif sides[archive.stem]:
+                sides[archive.stem].extend(names)
         elif parent == "sound":
             sounds.extend(names)
     # Two worlds can have the same relative path in different source archives.
@@ -552,8 +557,10 @@ def merged_assets(manifests, map_id):
         for key in ("layers", "sound"):
             merged[key].extend(name for name in assets[key] if name not in merged[key])
         for side, names in assets["sides"].items():
-            units = merged["sides"].setdefault(side, [])
-            units.extend(name for name in names if name not in units)
+            if not names or side not in merged["sides"]:
+                merged["sides"][side] = list(dict.fromkeys(names))
+            elif units := merged["sides"][side]:
+                units.extend(name for name in names if name not in units)
         merged["sky"] = merged["sky"] or assets["sky"]
     return merged
 

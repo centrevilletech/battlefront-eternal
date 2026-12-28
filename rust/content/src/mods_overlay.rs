@@ -100,6 +100,8 @@ struct ResolvedLayerOptions {
 #[serde(rename_all = "camelCase")]
 struct OverlayReceipt {
     #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
     swbf2_version: Option<u32>,
     #[serde(default)]
     overlay_files: Option<Vec<String>>,
@@ -116,6 +118,12 @@ struct OverlayReceipt {
 /// Check the mod's own delta before any library files can hide a missing product.
 /// Older standalone roots without an installer record can still be walked.
 pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> {
+    validated_preparation_version(record, root).map(|_| ())
+}
+
+/// The mod tools' receipt version is separate from the base library generation.
+/// Return it with the checks so the manager can suggest a refresh without a second read.
+pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<Option<u32>, String> {
     let dir = family_dir(root, record.game);
     let path = dir.join(MOD_RECEIPT);
     let managed = record.installed_at.is_some();
@@ -123,7 +131,7 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
         return Err(format!("{} was prepared for a different version of the Battlefront II game data.", record.name));
     }
     if !managed && !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     if !dir.is_dir() {
         return Err(format!("Missing prepared {} folder for {}.", record.game.as_str(), record.name));
@@ -162,7 +170,7 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
     // Only installed records promise every choice. Loose presentation roots
     // may have a file list without carrying the source mod's options.
     if !managed {
-        return Ok(());
+        return Ok(None);
     }
     for option in record.options.iter().flat_map(|group| &group.choices) {
         for sub in option.prepared_overlay.iter().chain(option.conditional_overlays.iter().filter_map(|c| c.prepared_overlay.as_ref())) {
@@ -171,7 +179,7 @@ pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> 
             }
         }
     }
-    Ok(())
+    Ok(receipt.version)
 }
 
 // Battle composition can fail independently of the prepared files. Report the

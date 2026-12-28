@@ -596,7 +596,7 @@ impl ModContext {
         if let Some(active) = record.prepared_generation.filter(|_| !record.needs_swbf2_refresh()) {
             let root = record.prepared_dir(&self.mods_dir, active);
             let check = if root.is_dir() {
-                validate_prepared(&record.clone().as_prepared(), &root)
+                bfe_content::mods_overlay::validated_preparation_version(&record.clone().as_prepared(), &root)
             } else {
                 Err(format!("Missing prepared generation {active}."))
             };
@@ -605,6 +605,10 @@ impl ModContext {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}{SKIPPED_FOR_NOW}"));
             } else if let Some(error) = overlay_error(&root) {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}"));
+            } else if prepared_ready && record.game == GameFamily::Swbf2 && !record.addon_dirs.is_empty()
+                && matches!(check, Ok(Some(..11)))
+            {
+                record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
             }
         }
         let picture_path = record.local_picture.as_ref().and_then(|rel| {
@@ -4495,6 +4499,29 @@ echo '@@{"event":"finished"}'
         assert_eq!(saved.problems, fresh.warnings);
         assert_eq!(fs::read(ctx.mods_dir.join(MOD_STATE_FILE)).unwrap(), state);
         assert_eq!(ctx.mod_options("expanded").unwrap()["user-script-9"], "off");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn older_army_receipts_suggest_prepare_again_without_disabling_playable_maps() {
+        let root = temp("army-refresh");
+        let ctx = preparation_context(&root);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let installed = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap();
+        let record = installed.record;
+        let dir = record.active_prepared_dir(&ctx.mods_dir).unwrap();
+        let path = bfe_content::layout::family_dir(&dir, record.game).join(".prepare-mod.json");
+        let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for version in [10, 11] {
+            receipt["version"] = version.into();
+            fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+            let listed = ctx.installed(record.clone(), None);
+            assert!(listed.prepared_ready);
+            let reminder = listed.record.problems.iter().any(|p| p.contains("Prepare Again if soldiers are missing"));
+            assert_eq!(reminder, version == 10);
+        }
         let _ = fs::remove_dir_all(root);
     }
 
