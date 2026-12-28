@@ -2298,14 +2298,15 @@ mod admission_tests {
             "simulation": network_contract::SIMULATION, "content": FINGERPRINT, "name": "P"});
         let joining = |supports: Supports| { let mut hello = ours.clone(); hello["battle"] = request(TOKEN, supports); Case { hello, banned: false, active: 0 } };
         let future_server = eli(&[WRITES[0], Entry { kind: SOLDIER, revision: 3, required: true }]);
+        let version_refusal = (false, close_code::VERSION as u64);
         let (accept, code, reason, _) = decide(&joining(Supports::of(SUPPORTS)), Some(&future_server));
-        assert_eq!((accept, code), (false, close_code::VERSION as u64));
+        assert_eq!((accept, code), version_refusal);
         assert!(reason.starts_with("Your game is older than this server's Battlefront II battle"), "{reason}");
         // The same refusal applies to a client that only predicts the old soldier movement.
         let mut old = Supports::of(SUPPORTS);
         *old.kinds.iter_mut().find(|s| s.kind == SOLDIER).unwrap() = Support { kind: SOLDIER, min: 1, max: 1 };
         let (accept, code, reason, _) = decide(&joining(old), Some(&eli(WRITES)));
-        assert_eq!((accept, code), (false, close_code::VERSION as u64));
+        assert_eq!((accept, code), version_refusal);
         assert!(reason.starts_with("Your game is older than this server's Battlefront II battle"), "{reason}");
         // The same client still joins the server's 2004 battle, as released.
         assert!(decide(&Case { hello: ours.clone(), banned: false, active: 0 }, None).0);
