@@ -2504,16 +2504,17 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
         }
         if let Some(shell) = self.shell.as_mut().filter(|shell| {
-            shell.options_ctrl.capturing_swbf2_binding()
+            shell.options_ctrl.stack.top().is_some_and(|screen| screen.key_capture.is_some())
                 && control_capture::visible(&self.state, shell.is_interface_options_active())
         }) {
-            let captured = if let Some(pointer) = control_capture::pointer(&event) {
-                shell.options_ctrl.capture_swbf2_pointer(pointer)
-            } else if let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event {
-                let Some(code) = control_capture::key(event.physical_key, event.state, event.repeat, *is_synthetic) else { return };
-                shell.options_ctrl.on_key_down(code, self.modifiers.shift_key());
-                true
-            } else { false };
+            let captured = match &event {
+                WindowEvent::KeyboardInput { event, is_synthetic, .. } if shell.options_ctrl.capturing_swbf2_binding() => {
+                    let Some(code) = control_capture::key(event.physical_key, event.state, event.repeat, *is_synthetic) else { return };
+                    shell.options_ctrl.on_key_down(code, self.modifiers.shift_key());
+                    true
+                }
+                _ => control_capture::capture_pointer(&mut shell.options_ctrl, &event),
+            };
             if captured {
                 shell.flush_options_controller(&mut self.settings);
                 self.sync_battle_options();
