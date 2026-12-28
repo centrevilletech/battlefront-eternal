@@ -143,8 +143,8 @@ pub struct Status {
     /// defers to the package manager.
     pub package_managed: bool,
     /// A launcher that installs and updates the game itself started this copy
-    /// (`RECOMPLAUNCHER=1`): checks still run, as for a package-managed copy, while
-    /// installation defers to that launcher. Without the variable, the same
+    /// (`handoff::is_launcher_managed_env`): checks still run, as for a package-managed
+    /// copy, while installation defers to that launcher. Started without it, the same
     /// installation updates itself as usual.
     pub launcher_managed: bool,
 }

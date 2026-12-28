@@ -840,6 +840,13 @@ mod tests {
         let mut other = ctx.clone();
         other.env.insert("RECOMPLAUNCHER".to_string(), "0".to_string());
         assert!(!other.is_launcher_managed() && !other.is_externally_managed());
+        // Quiver's default start leaves that variable out and passes the folder alone.
+        other.env.insert("RECOMPLAUNCHER_DATA".to_string(), "/apps/game/recompdata".to_string());
+        assert!(!other.is_launcher_managed(), "an explicit other value still wins");
+        other.env.remove("RECOMPLAUNCHER");
+        assert!(other.is_launcher_managed() && other.is_externally_managed());
+        other.env.insert("RECOMPLAUNCHER_DATA".to_string(), String::new());
+        assert!(!other.is_launcher_managed());
 
         // Even a version an earlier start left in versions/ is not handed off to.
         let stale = versions_dir(&update_root).join("0.1.0-preview.43");

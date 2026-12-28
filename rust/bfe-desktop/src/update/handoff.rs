@@ -109,12 +109,12 @@ impl UpdaterContext {
 
     /// Whether a launcher that installs and updates the game itself started this copy.
     /// Launchers following the `recomplauncher.json` convention (Quiver Launcher among
-    /// them) start the programs they keep with `RECOMPLAUNCHER=1` so a game's own
-    /// updater stays off: the launcher replaces the installation, and a second updater
+    /// them) start the programs they keep with `RECOMPLAUNCHER=1`, or with only
+    /// `RECOMPLAUNCHER_DATA`, so a game's own updater stays off: the launcher replaces the installation, and a second updater
     /// writing versions into the user folder would only install over it from the other
     /// side. Such copies still check the feed, as package-managed ones do, so the
     /// player knows when a new version is out, but never hand off, download or restart
-    /// into one; starting the same installation without that variable updates as usual.
+    /// into one; starting the same installation without those variables updates as usual.
     pub fn is_launcher_managed(&self) -> bool {
         is_launcher_managed_env(&self.env)
     }
@@ -361,8 +361,15 @@ pub(crate) fn is_package_managed_path(
 /// does with `RECOMPLAUNCHER=1` (see [`UpdaterContext::is_launcher_managed`]). Only
 /// that exact value counts, so a variable another program happened to leave set to
 /// anything else never turns the updater off by accident.
+///
+/// `1` also tells a game to skip its own first window, so Quiver Launcher leaves the
+/// variable out when the player wants that window (its default) and passes only the
+/// convention's folder, `RECOMPLAUNCHER_DATA`. That copy is kept by the launcher too.
 pub(crate) fn is_launcher_managed_env(env: &BTreeMap<String, String>) -> bool {
-    env.get("RECOMPLAUNCHER").map(|s| s.as_str()) == Some("1")
+    match env.get("RECOMPLAUNCHER") {
+        Some(value) => value == "1",
+        None => env.get("RECOMPLAUNCHER_DATA").is_some_and(|folder| !folder.is_empty()),
+    }
 }
 
 /// Checks `<root>/versions` for a newer eligible version than the running build.

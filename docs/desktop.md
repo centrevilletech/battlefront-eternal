@@ -102,19 +102,20 @@ install uses ([desktop-updates.md](desktop-updates.md), "Where updates
 live"), never in the folder Quiver keeps the program in. An installation
 that is already there is reused as it is.
 
-Updates work as they do for a Debian package. Started by Quiver (or any
-launcher that sets `RECOMPLAUNCHER=1`), the game still checks for new
-versions and says when one is out, in the menus and in Options, UPDATES,
-but Quiver installs it: the game's own updater does not also download a
-copy into the user folder, so the two never install over each other or
-take the game back a version. Quiver offers a release after its 48 hour
-wait, unless the player chose to get updates right away in Quiver, so the
-newest version can reach a Quiver library days after it reaches a direct
-installation. Starting the same installation without Quiver, by running
-the AppImage, the installed program or the Mac app itself, updates it in
-the usual way again. Quiver has no build for Intel Macs or for Windows on
-ARM, because the game has none; on Linux it installs the AppImage, not
-the Debian package.
+Updates work as they do for a Debian package once Quiver's catalog has the
+game's `recomplauncher.json`, which is how Quiver tells the game that it
+keeps it. Started that way, the game still checks for new versions and says
+when one is out, in the menus and in Options, UPDATES, but Quiver installs
+it: the game's own updater does not also download a copy into the user
+folder, so the two never install over each other or take the game back a
+version. Until then the game updates itself as usual when Quiver starts it.
+Quiver offers a release after its 48 hour wait, unless the player chose to
+get updates right away in Quiver, so the newest version can reach a Quiver
+library days after it reaches a direct installation. Starting the same
+installation without Quiver, by running the AppImage, the installed program
+or the Mac app itself, updates it in the usual way again. Quiver has no
+build for Intel Macs or for Windows on ARM, because the game has none; on
+Linux it installs the AppImage, not the Debian package.
 
 ## Installing on macOS
 

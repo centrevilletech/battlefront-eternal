@@ -422,7 +422,8 @@ Through Quiver it should install the file for your computer in the table in
 [Installing through Quiver Launcher](docs/desktop.md#installing-through-quiver-launcher);
 if it offers a server archive, an `update-...tar` file or the unsigned Mac
 build instead, pick the right file on its Releases tab, as that section says.
-Started by Quiver, the game lets Quiver install its updates.
+Once Quiver tells the game that it keeps it, the game leaves its updates to
+Quiver.
 
 On first launch the app looks for each game in Steam, GOG Galaxy, Heroic,
 EA/Origin and Amazon installs, says what it found, asks before preparing
