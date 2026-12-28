@@ -24,8 +24,9 @@ the buildings itself. So:
   station is a sound emitter of its own (`rust/bfe-client`
   (`online::sound`)).
 - The repair lock is also a plain field, carried in the unit's entity state:
-  `l{i}` for a building or `v{j}` for a vehicle, which the client resolves
-  without running the lock itself (`rust/bfe-client` (`online::hud_feed`)).
+  `l{i}` for a building or `v{id}` for a vehicle's entity id, which the
+  client resolves against the live entity rows without running the lock
+  itself (`rust/bfe-client` (`online::hud_feed`, `online::hud`)).
   The second health bar (the target's health, a pad's build progress) shows
   because of this.
 - The cutter's sparks (`MuzzleFlashEffect`, `repairkit`) are the client's:

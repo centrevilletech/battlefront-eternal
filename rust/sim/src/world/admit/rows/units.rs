@@ -646,7 +646,7 @@ pub fn build_bound_with(cx: &mut super::Cx<'_>, bindings: &InitialBindings,
 #[derive(Clone,Debug)]
 pub struct HullBinding {
     pub name: String,
-    /// F3Hulls.prepare's registry key: `v<index among the live hulls>`,
+    /// F3Hulls.prepare's registry key: `v<registry target id>`,
     /// the empty string for a prepared variant; interned at the row.
     pub key: String,
     pub setup: F3HullSetup,

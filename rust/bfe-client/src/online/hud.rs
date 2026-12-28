@@ -2140,31 +2140,7 @@ impl Hud {
         // red at or under the class's border and pulsing while he is still
         // jetting on it.
         let on_foot = receiver.own.alive && receiver.own.mount.is_none();
-        let repair = self.feed.repair(receiver).filter(|_| on_foot).and_then(|lock| {
-            let (health, max, icon) = match lock {
-                super::hud_feed::RepairLock::Building(building) => {
-                    let &(max, icon) = self.buildings.get(building)?;
-                    // A turret's health travels in its own record, any
-                    // other building's in its state summary.
-                    let turret = receiver
-                        .active()
-                        .find(|row| row[r::KIND] == k::TURRET as f64 && row[r::BUILDING] == building as f64)
-                        .map(|row| row[r::HEALTH]);
-                    (turret.or_else(|| self.feed.building_health(building))?, max, icon)
-                }
-                super::hud_feed::RepairLock::Vehicle(slot) => {
-                    let (id, generation) = self.feed.vehicle(slot)?;
-                    let row = receiver.active().find(|row| {
-                        row[r::KIND] == k::VEHICLE as f64 && row[r::ID] == id as f64 && row[r::GENERATION] == generation as f64
-                    })?;
-                    let class = row[r::CLASS_ID] as usize;
-                    (row[r::HEALTH], self.max_health.get(class).copied().unwrap_or(1000.), self.target_icons.get(class).copied().unwrap_or(0))
-                }
-            };
-            // The target's own HealthTexture, else hud_active_repair_icon.
-            let fill = (health / max).clamp(0., 1.);
-            Some((if icon == 0 { self.repair_icon } else { icon } as f64, fill, if fill <= 0.5 { 1. } else { 0. }))
-        });
+        let repair = on_foot.then(|| self.repair_bar(receiver)).flatten();
         let shield = receiver.own.shield.filter(|_| on_foot && receiver.own.walker).map(|value| {
             let max = self.class_shield(receiver.own.class);
             let fill = if max > 0. { value / max } else { 0. };
@@ -2677,6 +2653,61 @@ impl Hud {
             self.target_body_max_health(receiver, target)
         };
         (max.is_finite() && max > 0.).then_some(max)
+    }
+
+    pub(crate) fn repair_bar(&self, receiver: &Receiver) -> Option<(f64, f64, f64)> {
+        let lock = self.feed.repair(receiver)?;
+        let (health, max, icon) = match lock {
+            super::hud_feed::RepairLock::Building(building) => {
+                let &(max, icon) = self.buildings.get(building)?;
+                // A turret's health travels in its own record, any
+                // other building's in its state summary.
+                let turret = receiver
+                    .active()
+                    .find(|row| row[r::KIND] == k::TURRET as f64 && row[r::BUILDING] == building as f64)
+                    .map(|row| row[r::HEALTH]);
+                (turret.or_else(|| self.feed.building_health(building))?, max, icon)
+            }
+            super::hud_feed::RepairLock::Vehicle(id) => {
+                let row = receiver.active().find(|row| {
+                    row[r::KIND] == k::VEHICLE as f64 && row[r::ID] == id as f64 && row[r::STATE] != 6.
+                })?;
+                let class = row[r::CLASS_ID] as usize;
+                (row[r::HEALTH], self.max_health.get(class).copied().unwrap_or(1000.), self.target_icons.get(class).copied().unwrap_or(0))
+            }
+        };
+        if !max.is_finite() || max <= 0. || !health.is_finite() {
+            return None;
+        }
+        // The target's own HealthTexture, else hud_active_repair_icon.
+        let fill = (health / max).clamp(0., 1.);
+        Some((if icon == 0 { self.repair_icon } else { icon } as f64, fill, if fill <= 0.5 { 1. } else { 0. }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_repair_hud(
+        max_health: Vec<f64>,
+        target_icons: Vec<u32>,
+        buildings: Vec<(f64, u32)>,
+        repair_icon: u32,
+    ) -> Self {
+        let mut hud = heading_tests::empty_hud();
+        hud.max_health = max_health;
+        hud.target_icons = target_icons;
+        hud.buildings = buildings;
+        hud.repair_icon = repair_icon;
+        hud
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_feed_frame(&mut self, receiver: &Receiver) {
+        let mut sink = bfe_render::hud_model::HudModel::new();
+        self.feed.frame(&mut sink, receiver, &self.radar);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_repair_lock(&self, receiver: &Receiver) -> Option<super::hud_feed::RepairLock> {
+        self.feed.repair(receiver)
     }
 }
 
@@ -3666,7 +3697,7 @@ mod heading_tests {
         assert!(hud.building_target(&frame, 0).is_none());
     }
 
-    fn empty_hud() -> super::Hud {
+    pub(super) fn empty_hud() -> super::Hud {
         super::Hud {
             loadouts: Vec::new(),
             weapons: Vec::new(),
@@ -3852,6 +3883,160 @@ mod heading_tests {
         receiver.own.mount = Some((5, 1, 0));
         receiver.own.alive = false;
         assert!(hud.ground_seat(&receiver).is_none());
+    }
+
+    #[test]
+    fn repair_health_bar_tracks_vehicle_by_entity_id_across_mismatched_pads_and_variants() {
+        use super::{k, r, Receiver};
+        let mut hud = empty_hud();
+        hud.repair_icon = 99;
+        // Class 1 = damaged TIE Bomber (max 2500, icon 11), class 2 = undamaged X-Wing (max 1500, icon 22).
+        hud.max_health = vec![0., 2500., 1500.];
+        hud.target_icons = vec![0, 11, 22];
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.id = 7.;
+        receiver.own.generation = 2.;
+
+        let vehicle = |id: f64, generation: f64, class: f64, health: f64, state: f64| {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::VEHICLE as f64;
+            row[r::ID] = id;
+            row[r::GENERATION] = generation;
+            row[r::CLASS_ID] = class;
+            row[r::HEALTH] = health;
+            row[r::STATE] = state;
+            row
+        };
+        // Bespin-like layout: damaged TIE Bomber has entity id 15 on pad 1 (health 625 / 2500 = 0.25);
+        // undamaged X-Wing has entity id 20 on pad 0 (health 1500 / 1500 = 1.0).
+        // A late-activated team variant on pad 1 has entity id 42 (health 1000 / 2500 = 0.40).
+        receiver.insert_fact(k::VEHICLE, vehicle(15., 1., 1., 625., 5.));
+        receiver.insert_fact(k::VEHICLE, vehicle(20., 1., 2., 1500., 5.));
+        receiver.insert_fact(k::VEHICLE, vehicle(42., 1., 1., 1000., 5.));
+
+        let push_lock = |receiver: &mut Receiver, key: &[u8]| {
+            let mut state = vec![7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, key.len() as u8];
+            state.extend_from_slice(key);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SUMMARY as f64;
+            row[r::ID] = 100007.;
+            row[r::GENERATION] = 2.;
+            row[r::SCHEMA] = 6.;
+            receiver.publications.push(&row, &state);
+        };
+        // Late joiner with no MOUNT publications at all, locking vehicle entity id 15 ("v15").
+        push_lock(&mut receiver, b"v15");
+        let mut sink = bfe_render::hud_model::HudModel::new();
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((11., 0.25, 1.)));
+
+        // Late-activated second variant sharing the same spawn pad (entity id 42) shows its own health.
+        push_lock(&mut receiver, b"v42");
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((11., 0.4, 1.)));
+
+        // Repairing vehicle 15 past 50% turns the bar from red (1.) to normal (0.).
+        receiver.insert_fact(k::VEHICLE, vehicle(15., 1., 1., 1875., 5.));
+        push_lock(&mut receiver, b"v15");
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((11., 0.75, 0.)));
+
+        // Dying vehicle (state 6) hides the repair bar.
+        receiver.insert_fact(k::VEHICLE, vehicle(15., 1., 1., 0., 6.));
+        assert_eq!(hud.repair_bar(&receiver), None);
+
+        // Respawned vehicle (same entity id 15, new generation 2) damaged again tracks cleanly.
+        receiver.insert_fact(k::VEHICLE, vehicle(15., 2., 1., 500., 5.));
+        assert_eq!(hud.repair_bar(&receiver), Some((11., 0.2, 1.)));
+    }
+
+    #[test]
+    fn repair_health_bar_tracks_turrets_droids_traps_and_buildings() {
+        use super::{k, r, Receiver};
+        let mut hud = empty_hud();
+        hud.repair_icon = 99;
+        // Building 0 = turret (max 500, icon 31), 1 = medical droid (max 80, no icon -> 99),
+        // 2 = Ewok trap (max 1000, no icon -> 99), 3 = command post building (max 4000, icon 34).
+        hud.buildings = vec![(500., 31), (80., 0), (1000., 0), (4000., 34)];
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.id = 7.;
+        receiver.own.generation = 2.;
+
+        let turret = |health: f64| {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::TURRET as f64;
+            row[r::ID] = 30.;
+            row[r::GENERATION] = 1.;
+            row[r::BUILDING] = 0.;
+            row[r::HEALTH] = health;
+            row
+        };
+        let push_lock = |receiver: &mut Receiver, key: &[u8]| {
+            let mut state = vec![7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, key.len() as u8];
+            state.extend_from_slice(key);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SUMMARY as f64;
+            row[r::ID] = 100007.;
+            row[r::GENERATION] = 2.;
+            row[r::SCHEMA] = 6.;
+            receiver.publications.push(&row, &state);
+        };
+        let push_building = |receiver: &mut Receiver, index: usize, state_name: &str, health: f64| {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SUMMARY as f64;
+            row[r::ID] = f64::from(super::super::hud_feed::BUILDING_STATE_ID) + index as f64;
+            row[r::GENERATION] = 1.;
+            row[r::SCHEMA] = 7.;
+            let payload = format!(r#"[{index},"{state_name}",{health},1,null,0,0,0,0,false,false]"#);
+            receiver.publications.push(&row, payload.as_bytes());
+        };
+        let mut sink = bfe_render::hud_model::HudModel::new();
+
+        // Damaged turret (200 / 500 = 0.4, red) and destroyed turret rebuilding (0 -> 300 / 500 = 0.6, normal).
+        receiver.insert_fact(k::TURRET, turret(200.));
+        push_lock(&mut receiver, b"l0");
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((31., 0.4, 1.)));
+        receiver.insert_fact(k::TURRET, turret(0.));
+        assert_eq!(hud.repair_bar(&receiver), Some((31., 0.0, 1.)));
+        receiver.insert_fact(k::TURRET, turret(300.));
+        assert_eq!(hud.repair_bar(&receiver), Some((31., 0.6, 0.)));
+
+        // Medical/ammo droid (powerupstation, 80 max, fallback repair_icon): damaged, destroyed, rebuilding.
+        push_lock(&mut receiver, b"l1");
+        push_building(&mut receiver, 1, "built", 20.);
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((99., 0.25, 1.)));
+        push_building(&mut receiver, 1, "destroyed", 0.);
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((99., 0.0, 1.)));
+        push_building(&mut receiver, 1, "destroyed", 60.);
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((99., 0.75, 0.)));
+
+        // Ewok trap (unbuilt / damaged) and command post building.
+        push_lock(&mut receiver, b"l2");
+        push_building(&mut receiver, 2, "unbuilt", 250.);
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((99., 0.25, 1.)));
+
+        push_lock(&mut receiver, b"l3");
+        push_building(&mut receiver, 3, "built", 3000.);
+        hud.feed.frame(&mut sink, &receiver, &hud.radar);
+        receiver.publications.clear();
+        assert_eq!(hud.repair_bar(&receiver), Some((34., 0.75, 0.)));
     }
 
     #[test]

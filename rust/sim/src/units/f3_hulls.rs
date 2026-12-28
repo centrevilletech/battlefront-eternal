@@ -28,7 +28,6 @@ pub(super) struct Hulls {
     members: Vec<Option<Ref<Vehicle>>>,
     bodies: Vec<Option<Ref<Vehicle>>>,
     serial: u32,
-    keys: Vec<StrId>,
     fact_versions: Vec<Option<u64>>,
     mission: Vec<MissionHull>,
     strikes: HullStrikes,
@@ -121,11 +120,6 @@ pub fn f3_hull_in(world_ctx: &mut crate::world::owner::World) {
     crate::battle::f4::live_in(&mut world_ctx.battle).prepare_hulls(all.rows.len());
     // The first native sensor may run before the first fleet update.
     if let Some(id) = id { refresh_in(world_ctx, id as u32); }
-    let all = world_ctx.units.hulls.get_or_insert_with(Hulls::default);
-    let count = all.rows.iter().flatten().count();
-    while all.keys.len() < count {
-        all.keys.push(world_ctx.sim.strings.intern_str(&format!("v{}",all.keys.len())));
-    }
     f3::reserve_registry_in(world_ctx);
 }
 
@@ -145,10 +139,11 @@ pub(crate) fn reserve_members_in(units: &mut super::owner::Units, count: usize) 
 pub(crate) fn activate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, index: usize) {
     let id = world_ctx.sim.store.units.add(|id| Member::VehicleTarget(Ref::new(id,0)));
     let member = Member::VehicleTarget(Ref::new(id,0));
+    let key = world_ctx.sim.strings.intern_str(&format!("v{id}"));
     let all = world_ctx.units.hulls.get_or_insert_with(Hulls::default);
     let row = all.rows[r.slot as usize].as_mut().expect("prepared hull combat");
     assert!(row.member.is_none());
-    row.member = Some(member); row.key = all.keys[index];
+    row.member = Some(member); row.key = key;
     all.members[id as usize] = Some(r);
     all.serial += 1;
     let serial = all.serial;
@@ -234,7 +229,7 @@ pub(crate) fn living_in(units: &super::owner::Units, s: &Store, id: u32) -> Opti
     let r = (*units.hulls.as_ref()?.members.get(id as usize)?)?;
     s.vehicle.get(r).filter(|v| v.alive).map(|v| v.target_generation)
 }
-// repairLockKey is an object's construction index, independent of its life.
+// repairLockKey is a hull's stable registry target id, independent of its life or pad slot.
 pub(crate) fn lock_key_in(units: &super::owner::Units, r: Ref<Vehicle>) -> StrId { binding(units.hulls.as_ref().expect("prepared unit service"), r).key }
 pub(crate) fn count_in(sim: &crate::abi::Sim) -> usize { sim.store.vehicles.vehicles.len() }
 pub(crate) fn reference_in(sim: &crate::abi::Sim, index: usize) -> Ref<Vehicle> { sim.store.vehicles.vehicles[index] }
