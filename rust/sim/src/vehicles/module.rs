@@ -1242,29 +1242,38 @@ mod robustness_tests {
         let positions = c.positions(&points);
         let tree = c.tree(positions, &indices, &bvh::build(bvh::Positions::F32(&points), &indices));
         let world = c.world_new(tree, -1, -1);
-        let mut collision = Collision::new(world as usize, None);
-        collision.name_body(0, 0);
-        owner.fleet.collision = Some(collision);
+        owner.fleet.collision = Some(Collision::new(world as usize, None));
         owner.fleet.clock = Some(0.);
         crate::units::f3::f3_init_in(&mut owner, world, f64::NAN, 0);
+        let (own, _) = crate::space::tests::add_synthetic_box(
+            &mut owner, world as usize, [-5., -5., 4.], [5., 12., 5.], true,
+        );
 
         for swbf2 in [false, true] {
             let src = HullSource { name: "walker", def: &def, template: &template, slot: 0,
                 slot_matrix: &Matrix4::default().elements, swbf2 };
             let (mut h, _) = build(&src, 0, Default::default(), 0);
             h.alive = true;
+            h.body = own.slot;
             let tip = h.pose.as_ref().unwrap().rig.named(Some("tip")).unwrap();
             let keys = WeaponGeometry { direction_nodes: vec![Some(tip)], outside_limits: vec![0.], ..Default::default() };
             for (first_person, tilt, height) in [(false, 0., 8.), (true, 0., 2.), (false, 0.2, 8.), (true, 0.2, 2.)] {
                 h.tilt = tilt;
-                h.seats[0].lease = Some(Lease { network_human: true, first_person, ..Default::default() });
                 for (front, range) in [(mask::ALL, 40.), (mask::ORDNANCE, 40.), (mask::VEHICLE, 150.)] {
-                    owner.collision.set_tree_masks(tree, &[front, mask::ALL]);
+                    // Only Battlefront II supplies per-triangle collision categories.
+                    if !swbf2 && front != mask::ALL { continue; }
+                    let masks = [front, mask::ALL];
+                    owner.collision.set_tree_masks(tree, if swbf2 { &masks } else { &[] });
                     let mut battle = JsWorld::new_in(&mut owner, 0);
-                    // The hull's own probes still use vehicle collision.
+                    // A bot keeps the same target as the vehicle ray, ignoring its own hull.
+                    h.seats[0].lease = Some(Lease::default());
+                    h.aim_tick(&mut battle, 1., 1. / 60.);
                     let probe = battle.cast(&h.aim_origin(0), &h.seat_forward(0), 512., Some(h.body)).unwrap();
                     let stop = if front == mask::ORDNANCE { 150. } else { 40. };
                     assert!((probe.point.z - stop).abs() < 1e-5);
+                    assert_eq!(h.pose.as_ref().unwrap().seats[0].target, Some(probe.point));
+                    h.seats[0].lease = Some(Lease { network_human: true, first_person, ..Default::default() });
+                    assert_eq!(battle.cast(&h.aim_origin(0), &h.seat_forward(0), 512., None).unwrap().body, Some(h.body));
                     for _ in 0..120 {
                         h.aim_tick(&mut battle, 1., 1. / 60.);
                     }
@@ -1274,7 +1283,7 @@ mod robustness_tests {
                     let target = h.pose.as_ref().unwrap().seats[0].target.unwrap();
                     let dir = h.shot_direction(0, 0, m.aimer, &keys, &muzzle, Some(&target), None);
                     let hit = crate::units::native::ordnance_cast_in(
-                        &mut owner, world as usize, v3(&muzzle), v3(&dir), 512., None, true, false,
+                        &mut owner, world as usize, v3(&muzzle), v3(&dir), 512., Some(own), true, false,
                     ).expect("the bolt reaches the wall");
                     let expected = Vector3::new(0., height * v8math::cos(tilt), range);
                     assert!(vec(&hit.point).distance_to(&expected) < 1e-5,

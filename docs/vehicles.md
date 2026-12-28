@@ -734,8 +734,9 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   along their seat aim.
 - A player's guns aim at the first hit along the camera ray up to 512 m.
   The simulation and client prediction both use projectile collision for
-  this ray, so a shield that stops bolts counts and a vehicle-only barrier
-  does not. The rounds still leave the muzzle and can hit intervening cover.
+  this ray. In Battlefront II a shield that stops bolts counts and a
+  vehicle-only barrier does not. The 2004 game uses the same surfaces for
+  both rays. Rounds still leave the muzzle and can hit intervening cover.
   Bots still aim from the seat eye at their target's aim point.
   The reticle sits on the screen's centre line at the height of the point
   1024 m along the view aim. Bolts fly straight.
