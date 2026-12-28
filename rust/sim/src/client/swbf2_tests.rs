@@ -615,7 +615,7 @@ mod thrown {
                 PRESS - 1
             };
             replay_with(&mut prediction, &mut collision, world, &history, from, PRESS + 111, held_fire, &arsenal_words(&gun));
-            let shots = prediction.notices.chunks_exact(ClientShot::WORDS + Soldier::WORDS)
+            let shots = prediction.notices.as_chunks::<{ ClientShot::WORDS + Soldier::WORDS }>().0.iter()
                 .map(|words| ClientShot::take(words, &[]))
                 .filter(|s| s.tick > CORRECTED as f64)
                 .map(|s| (s.tick, [s.yaw.to_degrees(), s.pitch.to_degrees()])).collect::<Vec<_>>();
