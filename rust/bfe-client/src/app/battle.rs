@@ -2325,7 +2325,7 @@ impl BattleController {
         settings: &AppSettingsStore,
         textures:crate::scene::TextureOptions,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        mut on_map: impl FnMut(GameFamily, &str),
+        mut on_map: impl FnMut(GameFamily, &str, Option<&Path>),
     ) -> Result<OnlineAdmission, String> {
         // A listing that names a game this build cannot play (or two games) is refused before
         // the server is contacted; the server's fresh reply is checked again below.
@@ -2368,13 +2368,16 @@ impl BattleController {
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
-                        on_map(next.family, &next.map);
+                        on_map(next.family, &next.map, None);
                     }
                 },
             )?;
-            on_map(selection.family, &selection.map);
+            on_map(selection.family, &selection.map, None);
             let mut selection = selection;
             let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+            if played.root != content_dir {
+                on_map(selection.family, &selection.map, Some(&played.root));
+            }
             let language = settings.audio_language(selection.family);
             let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
             return Ok(OnlineAdmission {
@@ -2407,14 +2410,17 @@ impl BattleController {
             |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
             |next| {
                 if let Ok(next) = crate::online::selection::Selection::announced(next) {
-                    on_map(next.family, &next.map);
+                    on_map(next.family, &next.map, None);
                 }
             },
         )?;
-        on_map(selection.family, &selection.map);
+        on_map(selection.family, &selection.map, None);
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+        if played.root != content_dir {
+            on_map(selection.family, &selection.map, Some(&played.root));
+        }
         let language = settings.audio_language(selection.family);
         let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
         Ok(OnlineAdmission {
@@ -6701,7 +6707,7 @@ mod family_tests {
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _| {});
+            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
             if sits_out {
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");

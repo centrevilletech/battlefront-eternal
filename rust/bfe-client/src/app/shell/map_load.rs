@@ -106,14 +106,13 @@ impl ShellHost {
         Ok(())
     }
 
-    /// The server chooses the battle's mods. Use the base game's loading
-    /// pictures here so a join never builds a second, local overlay.
+    /// Start with the base game while the server's selection is still unknown.
     pub(crate) fn prepare_family_loading(
         &mut self, family: GameFamily, map: &str, audio: &SharedAudioRouter,
     ) -> Result<(), String> {
         let dir = self.content_dir.as_deref().ok_or("missing prepared content directory")?;
         let root = crate::app::instant::content_root(dir, family).into_owned();
-        self.start_backdrop(&root, map, None, audio)
+        self.start_backdrop(&root, map, None, audio, false)
     }
 
     pub(crate) fn poll_loading(&mut self, audio: &SharedAudioRouter) -> Result<Option<bfe_content::mods::HeldRoot>, String> {
@@ -125,26 +124,30 @@ impl ShellHost {
         };
         let Pending { family, map, era, mode, .. } = self.pending_load.take().unwrap();
         if family == GameFamily::Swbf1 {
-            self.start_planet_loading(&map, Some(&played.root), audio);
+            self.start_planet_loading(&map, Some(&played.root), None, audio);
         } else {
-            self.start_backdrop(&played.root, &map, Some((&era, &mode)), audio)?;
+            self.start_backdrop(&played.root, &map, Some((&era, &mode)), audio, false)?;
         }
         Ok(Some(played))
     }
 
     fn start_backdrop(
         &mut self, root: &Path, map: &str, selection: Option<(&str, &str)>, audio: &SharedAudioRouter,
+        keep_clock: bool,
     ) -> Result<(), String> {
         let family = GameFamily::Swbf2;
         let lib = Library::new(root, false, 2048, 0)?;
         let path = lib.path("common/shell/load2.json")?;
-        let script = selection.and_then(|(era, mode)| loading_script(&lib, map, era, mode));
-        let data = PreparedBackdrop::read_mission(
-            std::fs::File::open(path).map_err(|e| format!("2005 loading manifest: {e}"))?,
-            map,
-            script.as_deref(),
-            bfe_render::hud_model2::catalog::message_locale().as_deref(),
-        )?;
+        let input = std::fs::File::open(path).map_err(|e| format!("2005 loading manifest: {e}"))?;
+        let language = bfe_render::hud_model2::catalog::message_locale();
+        let data = if let Some((era, mode)) = selection {
+            let script = loading_script(&lib, map, era, mode);
+            PreparedBackdrop::read_mission(input, map, script.as_deref(), language.as_deref())?
+        } else {
+            let title = self.app.data.maps.iter().find(|m| m.family == family && m.id == map)
+                .map_or("", |m| m.name.as_str());
+            PreparedBackdrop::read_online(input, map, language.as_deref(), title)?
+        };
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -200,10 +203,12 @@ impl ShellHost {
         audio.set_shell(None);
         self.loading_overlay = None;
         self.battle_loading_kind = loading_screen_for(family);
-        self.loading_time = 0.;
-        self.loading_peak_ms = 0.;
-        self.loading_frames = 0;
-        self.battle_loading_started = Instant::now();
+        if !keep_clock {
+            self.loading_time = 0.;
+            self.loading_peak_ms = 0.;
+            self.loading_frames = 0;
+            self.battle_loading_started = Instant::now();
+        }
         eprintln!(
             "battle loading: {:?}/{} {} ticks, picture {}",
             family,
@@ -278,9 +283,25 @@ impl ShellHost {
         self.upload_and_draw_batch();
     }
 
-    /// A 2005 loading screen of `map` is already up (its clock runs on).
-    pub(crate) fn shows_map_load(&self, map: &str) -> bool {
-        self.map_load.is_some() && self.loading_map.as_deref() == Some(map)
+    /// Replace a provisional picture with the add-on's own art. The
+    /// announcement may have started the clock many frames earlier.
+    pub(super) fn online_backdrop(
+        &mut self, map: &str, root: Option<&Path>, audio: &SharedAudioRouter,
+    ) -> Result<(), String> {
+        let same = self.loading_map.as_deref() == Some(map) && self.map_load.is_some();
+        if same && (root.is_none() || self.map_load.as_ref().is_some_and(|load| !load.data.generic)) {
+            return Ok(());
+        }
+        // Both messages can arrive in the same frame. If the add-on's
+        // catalogue is damaged, still give the base display a chance.
+        if let Some(root) = root {
+            match self.start_backdrop(root, map, None, audio, same) {
+                Ok(()) => return Ok(()),
+                Err(error) if same => return Err(error),
+                Err(error) => eprintln!("battle loading: add-on pictures unavailable ({error})"),
+            }
+        }
+        self.prepare_family_loading(GameFamily::Swbf2, map, audio)
     }
 
     pub(super) fn map_load_left(&self) -> Option<f64> {

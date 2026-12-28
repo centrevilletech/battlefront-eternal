@@ -158,6 +158,8 @@ struct Catalog {
 /// One world and language after validation. The map's duration travels
 /// separately from the local art choices.
 pub struct PreparedBackdrop {
+    /// A server announced a world before its add-on catalogue was available.
+    pub generic: bool,
     pub duration: MapLoadTicks,
     pub tip_ticks: NonZeroU32,
     pub pictures: Vec<String>,
@@ -186,6 +188,20 @@ impl PreparedBackdrop {
         world: &str,
         script: Option<&str>,
         language: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::from_catalog(input, world, script, language, None)
+    }
+
+    /// A server can announce an add-on before admission has selected its
+    /// folder. Keep the 2005 display and its clock while the art arrives.
+    pub fn read_online(
+        input: impl Read, world: &str, language: Option<&str>, title: &str,
+    ) -> Result<Self, String> {
+        Self::from_catalog(input, world, None, language, Some(title))
+    }
+
+    fn from_catalog(
+        input: impl Read, world: &str, script: Option<&str>, language: Option<&str>, online_title: Option<&str>,
     ) -> Result<Self, String> {
         let bytes = manifest_bytes(input)?;
         let catalog: Catalog =
@@ -299,16 +315,20 @@ impl PreparedBackdrop {
             .unwrap_or(6)
         });
         let keys = [script, Some(world), Some("common")];
-        let map = keys.iter().flatten().find_map(|key| catalog.maps.get(*key))
-            .ok_or("unknown loading world")?;
-        let duration_ticks = duration_override_ticks(world)
-            .unwrap_or_else(|| catalog.maps.get(world).unwrap_or(map).duration_ticks);
+        let map = keys.iter().flatten().find_map(|key| catalog.maps.get(*key));
+        let duration_ticks = match map {
+            Some(entry) => catalog.maps.get(world).unwrap_or(entry).duration_ticks,
+            None if online_title.is_some() => 12 * TICKS_PER_SECOND,
+            None => return Err("unknown loading world".into()),
+        };
+        let duration_ticks = duration_override_ticks(world).unwrap_or(duration_ticks);
         let pictures = keys.iter().flatten()
             .filter_map(|key| catalog.maps.get(*key))
             .find(|entry| !entry.pictures.is_empty())
             .map(|entry| entry.pictures.clone())
             .unwrap_or_default();
         Ok(Self {
+            generic: !catalog.maps.contains_key(world) && online_title.is_some(),
             duration: MapLoadTicks::new(duration_ticks).ok_or("invalid map duration")?,
             tip_ticks: MapLoadTicks::new(display.tip_ticks)
                 .ok_or("invalid tip interval")?
@@ -334,6 +354,7 @@ impl PreparedBackdrop {
                     [script, Some(world)].into_iter().flatten()
                         .find_map(|key| locale.titles.remove(key).filter(|s| !s.trim().is_empty()))
                 })
+                .or_else(|| online_title.filter(|t| !t.is_empty() && t.encode_utf16().count() <= 160).map(str::to_owned))
                 .unwrap_or_else(|| world.to_ascii_uppercase()),
             label: locales
                 .iter_mut()
@@ -422,6 +443,29 @@ mod tests {
         assert_eq!(read("bay", Some("missing"), "en").pictures, ["load/bay.png"]);
         assert_eq!(read("bay", None, "fr").duration.get(), 190);
         assert_eq!(read("new", None, "fr").pictures, ["load/other.png"]);
+    }
+
+    #[test]
+    fn announced_addon_keeps_the_game_display_until_its_catalogue_arrives() {
+        let mut book = json!({
+            "language":"english", "languages":{"english":{"titles":{}, "tips":{}}},
+            "maps":{"bay":{"pictures":["load/bay.png"], "tipsPrefix":"notes", "durationTicks":190}},
+            "display":{"fallbackPicture":"load/plain.png", "progressBar":{"numLeds":4,
+                "ledWidth":11, "ledHeight":8, "ledSpacing":1, "ledMinIntensity":[0.25]},
+                "tipsBox":{}, "tipTicks":70, "loadingTextBlinkRate":0, "maxTipLines":1}
+        });
+        let base = book.to_string();
+        assert!(PreparedBackdrop::read(base.as_bytes(), "new", None).is_err());
+        let early = PreparedBackdrop::read_online(base.as_bytes(), "new", None, "Harbour").unwrap();
+        assert!(early.generic && early.pictures.is_empty());
+        assert_eq!(early.fallback.as_deref(), Some("load/plain.png"));
+        assert_eq!(early.duration.get(), 12 * TICKS_PER_SECOND);
+        assert_eq!(early.title, "Harbour");
+        book["maps"]["new"] = json!({"pictures":["load/new.png"], "tipsPrefix":"notes", "durationTicks":600});
+        let resolved = PreparedBackdrop::read_online(book.to_string().as_bytes(), "new", None, "Harbour").unwrap();
+        assert!(!resolved.generic);
+        assert_eq!(resolved.pictures, ["load/new.png"]);
+        assert_eq!(resolved.duration.get(), 600);
     }
 
     #[test]

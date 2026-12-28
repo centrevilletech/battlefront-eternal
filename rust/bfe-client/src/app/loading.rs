@@ -11,7 +11,7 @@ use std::{
     cell::RefCell,
     future::Future,
     rc::Rc,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{mpsc, Arc},
     task::Poll,
@@ -23,9 +23,33 @@ enum Message {
     Scene(Result<crate::scene::Prepared, String>),
     Instant(Result<InstantAdmission, String>),
     /// The online battle's map, as soon as the server has said which battle it runs.
-    Map(bfe_family::GameFamily, String),
+    Map(OnlineMap),
     Online(Result<OnlineAdmission, String>),
 }
+/// The server announces a map before admission chooses its content. When
+/// it chooses an overlay, send its family folder while admission holds it.
+pub(super) struct OnlineMap {
+    pub family: bfe_family::GameFamily,
+    pub id: String,
+    pub root: Option<PathBuf>,
+    pub planet: Option<Box<bfe_shell::data::ShellMap>>,
+}
+
+impl OnlineMap {
+    fn new(family: bfe_family::GameFamily, id: &str, selected: Option<&Path>) -> Self {
+        let root = selected.map(|dir| bfe_content::layout::family_dir(dir, family));
+        // A server can enable a 2004 map absent from the local menu. Read
+        // the stage paths from its own shell on this worker.
+        let planet = root.as_ref().filter(|_| family == bfe_family::GameFamily::Swbf1).and_then(|dir| {
+            let bytes = bfe_content::files::read_file(&dir.join("common/shell/shell.json"), 64 << 20).ok()?;
+            let shell: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            bfe_shell::data::read_maps(shell.get("maps"), &Default::default())
+                .into_iter().find(|map| map.family == family && map.id == id && map.load.is_some()).map(Box::new)
+        });
+        Self { family, id: id.to_owned(), root, planet }
+    }
+}
+
 type Opening = Pin<Box<dyn Future<Output = Result<BattleController, String>>>>;
 /// The least a frame gives display steps: the earlier build's whole budget, so
 /// no client loads slower than it did.
@@ -126,7 +150,7 @@ pub struct Work {
     /// When loading began, to say how long before the screen's end it was ready.
     began: Option<std::time::Instant>,
     /// The online battle's map once known, for the loading screen to show.
-    pub map: Option<(bfe_family::GameFamily, String)>,
+    pub(super) map: Option<OnlineMap>,
     pacing: Pacing,
     /// Set when the player leaves an online join's loading screen: the admission worker ends its
     /// waits on the server at once.
@@ -310,8 +334,8 @@ impl Work {
                                 &snapshot,
                                 textures,
                                 cancelled,
-                                move |family, id| {
-                                    let _ = map.send(Message::Map(family, id.to_string()));
+                                move |family, id, selected| {
+                                    let _ = map.send(Message::Map(OnlineMap::new(family, id, selected)));
                                 },
                             ))
                         }
@@ -364,7 +388,7 @@ impl Work {
                     *self.world.borrow_mut() = Some(admitted);
                     eprintln!("battle loading: world admitted");
                 }
-                Message::Map(family, id) => self.map = Some((family, id)),
+                Message::Map(map) => self.map = Some(map),
                 Message::Online(admitted) => {
                     self.rx = None;
                     let score_dir=record.then(||settings.paths.user_data_dir.join("replays"));
@@ -467,6 +491,24 @@ impl Work {
 mod tests {
     use super::*;
     use bfe_shell::loading::{LoadingTimeline, LEAD};
+
+    #[test]
+    fn online_addon_pictures_follow_the_server_selected_folder_in_both_games() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("common/shell");
+        std::fs::create_dir_all(&shell).unwrap();
+        std::fs::write(shell.join("shell.json"), r#"{"maps":{"new":{"load":{"stages":["planet.png"]}}}}"#).unwrap();
+        let early = OnlineMap::new(Swbf1, "new", None);
+        assert!(early.root.is_none() && early.planet.is_none());
+        let planet = OnlineMap::new(Swbf1, "new", Some(dir.path()));
+        assert_eq!(planet.root.as_deref(), Some(dir.path()));
+        let load = planet.planet.unwrap().load.unwrap();
+        assert_eq!(load.stages[0].url, "/common/shell/planet.png");
+        let later = OnlineMap::new(Swbf2, "new", Some(dir.path()));
+        assert_eq!(later.root.unwrap(), dir.path().join("swbf2/.content"));
+        assert!(later.planet.is_none());
+    }
 
     const MS: f64 = 0.001;
     fn close_to(a: f64, b: f64) -> bool {

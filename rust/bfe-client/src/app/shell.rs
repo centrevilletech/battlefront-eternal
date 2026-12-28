@@ -784,6 +784,14 @@ struct ModMaps {
     dropped: Option<PathBuf>,
 }
 
+fn local_host(mp: &MultiplayerLaunch) -> bool {
+    matches!(mp.server_id.as_str(), "local-host" | "host:local")
+}
+
+fn pending_join(app: &ShellApp) -> bool {
+    matches!(&app.pending_action, Some(ShellAction::LaunchMultiplayer(mp)) if !local_host(mp))
+}
+
 impl ModMaps {
     fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -808,8 +816,21 @@ impl ModMaps {
     }
 
     fn blocks_launch(&self, action: &ShellAction) -> bool {
-        matches!(action, ShellAction::LaunchBattle(_) | ShellAction::LaunchMultiplayer(_))
-            && self.status().is_some()
+        let needs_list = match action {
+            ShellAction::LaunchBattle(_) => true,
+            ShellAction::LaunchMultiplayer(mp) => local_host(mp),
+            _ => false,
+        };
+        needs_list && self.status().is_some()
+    }
+
+    /// Leave the original join (including its password) on the shell until
+    /// the reader finishes. The server supplies its own list of maps.
+    fn take_action(&self, app: &mut ShellApp) -> Option<ShellAction> {
+        if pending_join(app) && self.busy() {
+            return None;
+        }
+        app.take_action()
     }
 
     fn take_update(&mut self) -> Option<MapUpdate> {
@@ -1972,13 +1993,16 @@ impl ShellHost {
     /// The loading screen's planet name and pictures for `map_id`. A map not known (a direct
     /// join before the server has said which battle it runs) gets the neutral backdrop and no
     /// planet name. The timeline is the same length for every map.
-    fn load_map_pictures(&mut self, map_id: &str, root: Option<&Path>) {
-        let map = self.app.data.maps.iter().find(|m| m.has_browser_id(map_id)).cloned();
-        self.loading_planet = match &map {
+    fn load_map_pictures(&mut self, map_id: &str, root: Option<&Path>, planet: Option<ShellMap>) {
+        let known = self.app.data.maps.iter().find(|m| m.has_browser_id(map_id));
+        // The menu already resolved the localized planet name. The server
+        // may have chosen different pictures, or a map the menu lacks.
+        let map = planet.or_else(|| known.cloned());
+        self.loading_planet = match known.or(map.as_ref()) {
             Some(map) => loading_planet_name(map, &self.app.data.strings),
             None => map_id.to_ascii_uppercase(),
         };
-        if self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
+        if root.is_some() || self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
             self.clear_planet_pictures();
             if let Some(root) = root.or(self.content_dir.as_deref()) {
                 if let Ok(mut images) = Library::new(root, false, 4096, 0) {
@@ -2005,38 +2029,41 @@ impl ShellHost {
         self.loading_map.as_deref() == Some("")
     }
 
-    /// The server's battle is known, though its own loading screen could not be shown: the one
-    /// up stays, in sight.
-    pub(crate) fn name_loading_map(&mut self, map_id: &str) {
-        self.loading_map = Some(map_id.to_string());
-    }
-
-    pub(crate) fn needs_planet_loading(&self) -> bool {
-        self.loading_map_unknown() || self.map_load.is_some()
-    }
-
-    /// Shows `map_id`'s planet on a loading screen already under way, once an online server has
-    /// said which battle it runs. The loading clock and its sounds carry on, so the screen keeps
-    /// its fixed length.
-    pub fn retarget_map_loading(&mut self, map_id: &str) {
-        if self.stage_map.as_ref().is_some_and(|(id, _)| id == map_id) {
-            return;
+    /// An announcement starts the clock. The selected folder may follow
+    /// later, including when the local host joins its own server.
+    pub(super) fn show_online_map(&mut self, map: super::loading::OnlineMap, audio: &SharedAudioRouter) {
+        let root = map.root.as_deref();
+        match map.family {
+            GameFamily::Swbf1 if self.loading_map_unknown() || self.map_load.is_some() => {
+                self.start_planet_loading(&map.id, root, map.planet.map(|m| *m), audio);
+            }
+            GameFamily::Swbf1 => {
+                // Retarget the pictures without replaying the opening sounds.
+                self.loading_map = Some(map.id.clone());
+                self.load_map_pictures(&map.id, root, map.planet.map(|m| *m));
+            }
+            GameFamily::Swbf2 => {
+                if let Err(error) = self.online_backdrop(&map.id, root, audio) {
+                    // A client sitting out a game may lack its data.
+                    eprintln!("battle loading: no Battlefront II loading screen here ({error})");
+                    self.loading_map = Some(map.id);
+                }
+            }
         }
-        eprintln!("battle loading: the server runs map={map_id}; loading pictures follow it");
-        self.loading_map = Some(map_id.to_string());
-        self.load_map_pictures(map_id, None);
     }
 
     pub fn prepare_map_loading(&mut self, map_id: &str, audio_router: &SharedAudioRouter) {
         self.pending_load = None;
-        self.start_planet_loading(map_id, None, audio_router);
+        self.start_planet_loading(map_id, None, None, audio_router);
     }
 
-    fn start_planet_loading(&mut self, map_id: &str, root: Option<&Path>, audio_router: &SharedAudioRouter) {
+    fn start_planet_loading(
+        &mut self, map_id: &str, root: Option<&Path>, planet: Option<ShellMap>, audio_router: &SharedAudioRouter,
+    ) {
         self.release_map_load();
         self.suspend_movies();
         self.loading_map = Some(map_id.to_string());
-        self.load_map_pictures(map_id, root);
+        self.load_map_pictures(map_id, root, planet);
         self.prepare_loading_art();
         self.loading_text = self
             .app
@@ -2530,7 +2557,7 @@ impl ShellHost {
             self.app.music_ended(handle);
         }
 
-        if let Some(action) = self.app.take_action() {
+        if let Some(action) = self.mod_maps.take_action(&mut self.app) {
             // A click may already have queued a launch when the list changed.
             if self.mod_maps.blocks_launch(&action) {
                 if let Some(message) = self.mod_maps.status() {
@@ -2549,7 +2576,7 @@ impl ShellHost {
                     ));
                 }
                 ShellAction::LaunchMultiplayer(mp) => {
-                    if mp.server_id == "local-host" || mp.server_id == "host:local" {
+                    if local_host(&mp) {
                         let host_opts =
                             host_options_from_shell(&self.app.host_config);
                         return Some(ShellTransition::StartHost(host_opts, mp));
@@ -2621,7 +2648,7 @@ impl ShellHost {
         let Some(JoinServer { key, name, family, mods: server_mods, allow_client_mods, battle }) = self.resolve_join_server(mp) else {
             return false;
         };
-        if server_mods.is_empty() && (self.mod_status.0 == 0 || self.mod_status.1) {
+        if server_mods.is_empty() && self.map_status().is_none() && (self.mod_status.0 == 0 || self.mod_status.1) {
             return false;
         }
         let prepared = [
@@ -2774,6 +2801,9 @@ impl ShellHost {
     }
 
     pub(super) fn mod_wait(&self, screen: ScreenId) -> Option<&'static str> {
+        if pending_join(&self.app) {
+            return Some("Checking installed mods before joining...");
+        }
         match screen {
             ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods..."),
             ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
@@ -2809,7 +2839,7 @@ impl ShellHost {
             self.app.settle_mod_maps();
             self.apply_mod_status(status);
         }
-        if self.mod_maps.busy() {
+        if self.mod_maps.busy() || pending_join(&self.app) {
             return;
         }
         if self.app.stack.contains(&ScreenId::Mods) {
@@ -2957,7 +2987,9 @@ impl ShellHost {
         let screen = self.app.current_screen();
         if self.app.popup.is_none() && self.mod_wait(screen).is_some() {
             if matches!(key, "Escape" | "Enter" | " ") {
-                if screen == ScreenId::Mods {
+                if pending_join(&self.app) {
+                    self.app.pending_action = None;
+                } else if screen == ScreenId::Mods {
                     self.leave_mods();
                 } else {
                     self.app.back();
@@ -4005,6 +4037,39 @@ mod multiplayer_form_tests {
         maps.invalidate();
         assert!(maps.blocks_launch(&host));
         assert!(maps.blocks_launch(&solo));
+    }
+
+    #[test]
+    fn a_password_join_survives_a_running_and_failed_refresh() {
+        use bfe_shell::screens::password::Secret;
+        let mut maps = ModMaps::default();
+        let mut app = ShellApp::new(ShellData::default(), None);
+        app.execute_host();
+        let Some(ShellAction::LaunchMultiplayer(mut remote)) = app.take_action() else { panic!() };
+        remote.server_id = "listed-server".into();
+        for during in [true, false] {
+            app.ask_password(remote.clone(), "Locked".into(), None);
+            app.password_edited("let me in");
+            app.password_submit();
+            if during {
+                let (tx, rx) = mpsc::channel();
+                maps.active = Some((maps.generation, rx));
+                assert!(maps.take_action(&mut app).is_none());
+                assert!(pending_join(&app));
+                drop(tx);
+                assert!(maps.take_update().is_none());
+            }
+            assert!(maps.failed);
+            let action = maps.take_action(&mut app).expect("original join");
+            assert!(!maps.blocks_launch(&action));
+            let ShellAction::LaunchMultiplayer(join) = action else { panic!() };
+            assert_eq!(join.server_id, remote.server_id);
+            assert_eq!(join.password, Some(Secret::new("let me in")));
+            assert!(maps.take_action(&mut app).is_none());
+        }
+        maps.invalidate();
+        let action = ShellAction::LaunchMultiplayer(remote);
+        assert!(!maps.blocks_launch(&action));
     }
 
     #[test]

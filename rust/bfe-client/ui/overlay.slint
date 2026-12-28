@@ -352,7 +352,7 @@ export component GameUi inherits Window {
 
         // Made with the browser, so its parts enter with it; drawn while it leaves.
         // Its own chrome (brand, title, footer) animates independently of its browser body.
-        if root.shell-visible && !root.gameplay && (MpModel.browser-active || root.leaving-screen == "mp"): MultiplayerScreen {
+        if root.shell-visible && !root.gameplay && root.mod-wait == "" && (MpModel.browser-active || root.leaving-screen == "mp"): MultiplayerScreen {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             z: MpModel.browser-active ? 0 : -1;
             visible: true;
@@ -381,7 +381,8 @@ export component GameUi inherits Window {
             }
             frame := ScreenFrame {
                 width: parent.width; height: parent.height;
-                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST SERVER" : "INSTANT ACTION";
+                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST SERVER"
+                    : root.active-screen == "ia" ? "INSTANT ACTION" : "MULTIPLAYER";
                 layout: ScreenLayout.wide;
                 left-highlighted: true;
                 left-activated => { root.back-activated(); }
@@ -485,7 +486,7 @@ export component GameUi inherits Window {
             background: Theme.popup-backdrop.transparentize(OptionsModel.modal-open ? 1 - Motion.popup-fade : Motion.popup-out);
         }
 
-        if root.shell-visible && !root.gameplay: DirectConnectModal {
+        if root.shell-visible && !root.gameplay && root.mod-wait == "": DirectConnectModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             closing: !MpModel.direct-active && root.dialog-closing == "direct";
         }

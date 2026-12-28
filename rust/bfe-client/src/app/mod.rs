@@ -4211,29 +4211,8 @@ impl StandaloneWindowApp {
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
-                        if let Some((family, map)) = work.map.take() {
-                            match family {
-                                // First named now (a join): the planet screen from its start, with
-                                // its sounds, out of black.
-                                bfe_family::GameFamily::Swbf1 if shell.needs_planet_loading() => {
-                                    shell.prepare_map_loading(&map, &self.audio_router)
-                                }
-                                bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
-                                // A client without the 2005 game's data (one that sits the battle
-                                // out) keeps the loading screen it shows: the sit-out needs none.
-                                bfe_family::GameFamily::Swbf2 => {
-                                    // Already up (the next battle of a rotation): its clock runs on.
-                                    let failed = if shell.shows_map_load(&map) {
-                                        None
-                                    } else {
-                                        shell.prepare_family_loading(family, &map, &self.audio_router).err()
-                                    };
-                                    if let Some(error) = failed {
-                                        eprintln!("battle loading: no Battlefront II loading screen here ({error}); the current one stays");
-                                        shell.name_loading_map(&map);
-                                    }
-                                }
-                            }
+                        if let Some(map) = work.map.take() {
+                            shell.show_online_map(map, &self.audio_router);
                         }
                         // The loading screen comes up out of black, and goes back to black over its last
                         // half second once the battle is ready (the battle comes up out of black).
