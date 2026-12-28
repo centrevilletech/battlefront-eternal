@@ -654,10 +654,8 @@ impl Input {
         {
             self.view_actions.stats = true;
         }
-        if !self.flight_mode {
-            if slot_matches(&self.ground.map, trig) {
-                self.view_actions.map = true;
-            }
+        if !self.flight_mode && slot_matches(&self.ground.map, trig) {
+            self.view_actions.map = true;
         }
         // Squad orders go to the world in the command, from every seat and in
         // flight: the server decides which order the seat gives.
