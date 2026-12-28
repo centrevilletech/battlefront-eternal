@@ -157,3 +157,6 @@ mod roster;
 
 #[path = "world_digest/swbf2.rs"]
 mod swbf2;
+
+#[path = "world_digest/heroes.rs"]
+mod heroes;

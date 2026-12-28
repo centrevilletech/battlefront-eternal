@@ -31,6 +31,7 @@ pub mod bot_motion;
 pub mod bot_states;
 mod capture;
 pub mod census;
+pub mod hero_stands;
 #[cfg(test)]
 mod capture_test;
 mod content;
