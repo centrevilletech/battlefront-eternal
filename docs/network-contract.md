@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -323,7 +323,7 @@ recipient. A private `player-report` event uses the existing reliable JSON lane.
 The 2004 source traffic limit now matches 2005. A `bfe-sim-47` peer gets the
 update message. Update clients and dedicated servers together.
 
-**Battlefront II spears.** In `bfe-sim-61`, a thrown spear stops at the
+**Battlefront II spears.** In `bfe-sim-62`, a thrown spear stops at the
 first soldier it strikes before hitting cover and applies its direct damage
 once. Update clients and servers together. Protocol 5 and record layouts
 are unchanged.
