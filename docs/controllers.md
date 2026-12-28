@@ -4,8 +4,9 @@ Battlefront Eternal reads Xbox, PlayStation (DualShock 4, DualSense), Switch Pro
 Bluetooth pads, and the Steam Deck's own controls. Buttons are named by their position, so the same
 place does the same thing on every pad: the bottom face button is A on Xbox, × on PlayStation and B on
 Switch. The defaults follow each game's own console controls. Every button can be changed in
-**Options > Controller Options > Button Layout**, per game and per seat; the stick dead zone, look
-sensitivity, response curve and acceleration, invert look, vibration and aim assist are on the same page.
+**Options > Controller Options > Button Layout**, per game and per seat. Controller Options also
+lets you adjust the stick dead zone, movement threshold, look sensitivity, response curve and
+acceleration, invert look, vibration and aim assist.
 
 Glyph key: Xbox / PlayStation / Switch. LB/L1/L, RB/R1/R are the shoulder buttons; LT/L2/ZL, RT/R2/ZR the
 triggers; LS and RS a click of the left and right stick.
@@ -80,6 +81,7 @@ triggers; LS and RS a click of the left and right stick.
 | Setting | Default | Range |
 | --- | --- | --- |
 | Stick dead zone | 18% | 0 to 50% |
+| Movement threshold | 10% | 0 to 50% of the travel left after the dead zone, per axis |
 | Look sensitivity | 100% | 20 to 220% |
 | Look response curve | 2.0 (small pushes aim finely, a full push turns at full speed) | 1.0 (linear) to 3.0 |
 | Look acceleration | 40% faster after holding the stick fully over for 0.4 s | 0 to 100% |
@@ -87,6 +89,14 @@ triggers; LS and RS a click of the left and right stick.
 | Vibration | Medium (Linux and Windows) | Off, Low, Medium, High. Dual-motor pulses scale by weapon class, incoming damage, explosion distance, vehicle crashes, hard landings, saber clashes, Force powers, and one firm pulse on death, and cut to zero on pause, battle exit, focus loss, or disconnect |
 | Aim assist | On: in Instant Action the reticle slows over a visible enemy, gently follows it while you move and bends a shot slightly toward it; online only the slowdown, and only on servers that allow it | |
 | Menu confirm | Bottom face button (A / × / B) | Bottom or Right (B / ○ / A), useful for Nintendo-style A-to-confirm menus without changing battle bindings |
+
+If a light push starts your character moving, raise **Movement Threshold** in
+**Options > Controller Options**. At 0%, movement starts as soon as the left stick
+leaves the dead zone. At the default 10%, a straight push with the default 18%
+dead zone starts movement just past 26% of full travel. The setting applies on
+foot in both games, including heroes. It leaves aiming, driving, flying and menu
+navigation alone. **Reset** on this page restores the default tuning and keeps
+your button layouts.
 
 The menus work with the pad too: the D-pad moves, the confirm button selects, the opposite face button goes back, the right stick moves a pointer for anything else, and text boxes take letters from the D-pad.
 

@@ -1148,7 +1148,8 @@ boosts), the bottom face button brakes a vehicle, West reloads on foot,
 the right and left shoulders cycle primary and secondary weapons in line
 with the right and left triggers, and Back shows the map on a tap and
 the scoreboard while held. **Options > Controller Options** sets the
-stick dead zone, look sensitivity, response curve and acceleration, invert
+stick dead zone, [movement threshold on foot](controllers.md#feel),
+look sensitivity, response curve and acceleration, invert
 look, vibration (`Off`, `Low`, `Medium`, `High`), aim assist and menu
 confirm button (bottom or right face button, for Nintendo-style menu
 confirmation), and **Button Layout** changes any button per
