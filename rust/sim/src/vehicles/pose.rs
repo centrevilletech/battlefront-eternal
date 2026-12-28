@@ -156,6 +156,20 @@ pub struct PoseWork {
 }
 
 impl HullPose {
+    /// The idle clip at the hull's age under the walk clips at its phase, by its blend.
+    pub(crate) fn sample_walk(&self, pose: &mut Pose) {
+        let (phase, blend) = (self.walk_phase, self.walk_blend);
+        let clips = self.clips.as_ref();
+        let (left, right) = (clips.and_then(|c| c.left.as_ref()), clips.and_then(|c| c.right.as_ref()));
+        let length = left.map_or(0.0, |c| or_zero(c.duration)) + right.map_or(0.0, |c| or_zero(c.duration));
+        pose.clear();
+        add(pose, clips.and_then(|c| c.idle.as_ref()), self.age, 1.0 - blend, true);
+        if let (true, Some(left), Some(right), true) = (blend > 0.0001, left, right, length > 0.0) {
+            let (clip, time) = if phase < left.duration { (left, phase) } else { (right, phase - left.duration) };
+            add(pose, Some(clip), time, blend, false);
+        }
+    }
+
     /// Vehicle construction resolves applyPose/liftLegs membership before a
     /// first tick or a respawn can request it. Keep samplers with the rig,
     /// including a flying hull whose takeoff clip starts only on another life.
@@ -725,19 +739,10 @@ impl Hull {
         if !p.has_pose {
             return;
         }
-        let (phase, blend, age) = (p.walk_phase, p.walk_blend, p.age);
         let count = p.rig.bones.len();
         let root = p.rig.pose_root.unwrap_or(-1);
         let mut pose = p.work.walk.take().unwrap_or_else(|| Pose::new(count, root));
-        let clips = p.clips.as_ref();
-        let (left, right) = (clips.and_then(|c| c.left.as_ref()), clips.and_then(|c| c.right.as_ref()));
-        let length = left.map_or(0.0, |c| or_zero(c.duration)) + right.map_or(0.0, |c| or_zero(c.duration));
-        pose.clear();
-        add(&mut pose, clips.and_then(|c| c.idle.as_ref()), age, 1.0 - blend, true);
-        if let (true, Some(left), Some(right), true) = (blend > 0.0001, left, right, length > 0.0) {
-            let (clip, time) = if phase < left.duration { (left, phase) } else { (right, phase - left.duration) };
-            add(&mut pose, Some(clip), time, blend, false);
-        }
+        p.sample_walk(&mut pose);
         apply(&mut pose, &mut p.rig);
         p.work.walk = Some(pose);
         self.lift_legs();

@@ -811,6 +811,26 @@ Bots keep their own steering: the hull follows their aim. Not done: the 2005
 game narrows the arc while the mouse is pushed hard, and lets a class set the
 87 degrees (`ThrustAngleToStrafe`), which no stock walker does.
 
+### What a moving vehicle does to a soldier
+
+`rust/sim/src/vehicles/module/f2/strikes.rs`, on the authority, right after
+the hulls move. Both games have the same two rules:
+
+- A hull that runs into a soldier on foot hurts him by his own class's
+  `CollisionThreshold` and `CollisionScale` (10 3 0 and 1 0 0 for every stock
+  soldier): the square of how far the closing speed passes the threshold, times
+  the vehicle's `CollisionInflict` (1 without one). His own pace along the
+  ground does not count. A speeder at 25 m/s deals 225 where one at 15 deals
+  25. The port adds its own friendly fire rule.
+- A walker's foot that comes down on a soldier kills him, friend or enemy.
+  Where the feet are comes from the walk clips (`vehicles/feet.rs`), and each
+  is as wide as the part of the collision mesh it stands for. Riding animals
+  have no `LegPair` and tread on nobody.
+
+The driver gets the credit. A soldier who lives through it stays on his feet:
+neither game throws or knocks him down for a vehicle, only for blasts, melee
+combos and a rolling droideka.
+
 Not done: the original's leg blend weight comes from a foot-height table
 calibrated at spawn, where the port uses the side value itself; and walkers do
 not play `turnl`/`turnr` while turning on the spot.

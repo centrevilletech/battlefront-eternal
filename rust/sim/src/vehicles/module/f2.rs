@@ -4,6 +4,7 @@ pub use crate::vehicles::f2_seats as seats;
 pub mod live_seats;
 pub mod firing;
 pub mod riders;
+pub(super) mod strikes;
 pub use crate::vehicles::f2_delta as delta;
 
 use super::*;
@@ -587,6 +588,7 @@ pub(crate) fn step_in(world_ctx: &mut crate::world::owner::World, dt: f64, tick:
     let flags = world_ctx.fleet.scheduler.io[F2Input::FLAGS] as u32 & (FLAG_POSES | FLAG_COSMETIC | FLAG_FLIGHT | FLAG_ASSISTS);
     let left = ground_in(world_ctx, dt, world_ctx.fleet.scheduler.acc, world_ctx.fleet.flight_acc, world_ctx.fleet.scheduler.io[F2Input::LEVEL], world_ctx.fleet.scheduler.io[F2Input::CLOCK], flags, services.as_mut().map(crate::units::f3::WorldServices::reborrow));
     { world_ctx.fleet.scheduler.acc = left; }
+    if let Some(services) = services.as_mut() { strikes::step_in(world_ctx, dt, services.reborrow()); }
     world_ctx.fleet.scheduler.descriptor[F2Phase::TICK] = tick;
     firing::flight_locks_in(world_ctx);
     if services.is_some() {

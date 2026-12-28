@@ -36,6 +36,8 @@ struct Posed {
     generation: f64,
     pose: HullPose,
     turn_rates: Vec<f64>,
+    /// A walker's feet, for what they come down on.
+    feet: Option<super::feet::Feet>,
 }
 /// Each posed hull's seats as an observer reads them (the client's
 /// `Vehicle.seats[i].yawRate/target/weapons[].barrel/aimers[]`): by hull
@@ -71,6 +73,7 @@ pub(crate) struct Fleet {
     templates: Option<HashMap<String, VehicleTemplate>>,
     defs: Option<HashMap<String, Value>>,
     poses: Vec<Option<Posed>>,
+    strikes: Option<f2::strikes::Strikes>,
     clock: Option<f64>,
     bytes: Vec<u8>,
     flight_env: Option<Environment>,
@@ -108,6 +111,7 @@ impl Fleet {
             templates: None,
             defs: None,
             poses: Vec::new(),
+            strikes: None,
             clock: None,
             bytes: Vec::new(),
             flight_env: None,
@@ -355,14 +359,18 @@ pub(crate) fn veh_pull_in(world_ctx: &mut crate::world::owner::World, slot: u32,
     }
     // The rig is the class's: made once a hull, kept over its lives.
     let made = match world_ctx.fleet.poses[slot as usize].take() {
-        Some(p) => Some((p.pose, p.turn_rates)),
-        None => new_pose_in(world_ctx, &name),
+        Some(p) => Some((p.pose, p.turn_rates, p.feet)),
+        None => new_pose_in(world_ctx, &name).map(|(pose, rates)| {
+            let feet = world_ctx.fleet.model_of(&name).and_then(|t| super::feet::Feet::new(&pose, &t.shape));
+            (pose, rates, feet)
+        }),
     };
-    let Some((mut pose, turn_rates)) = made else { return 0 };
+    let Some((mut pose, turn_rates, mut feet)) = made else { return 0 };
+    if let Some(feet) = &mut feet { feet.rest(); }
     let ok = posing::pull(&mut pose, &world_ctx.fleet.input[..count as usize]);
     let mut pose = if ok && seed != 0 { seed_pose_in(world_ctx, r, pose) } else { pose };
     if f2::active_in(&world_ctx.fleet) { pose.rig.tree.update_matrix_world(pose.rig.root, true); }
-    world_ctx.fleet.poses[slot as usize] = Some(Posed { generation: if ok { generation } else { f64::NAN }, pose, turn_rates });
+    world_ctx.fleet.poses[slot as usize] = Some(Posed { generation: if ok { generation } else { f64::NAN }, pose, turn_rates, feet });
     ok as u32
 }
 
@@ -706,7 +714,7 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
             }
             // The hull holds its pose while it poses (nothing it calls
             // reaches the poses).
-            let Posed { generation, pose, turn_rates } = world.world_ctx.fleet.poses[r.slot as usize].take().expect("the hull's pose");
+            let Posed { generation, pose, turn_rates, feet } = world.world_ctx.fleet.poses[r.slot as usize].take().expect("the hull's pose");
             hull.pose = Some(pose);
             if hull.alive && !hull.rests(dt) {
                 posed[k] = true;
@@ -725,7 +733,7 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
                     hull.render(&mut world, alpha, dt, true);
                 }
             }
-            world.world_ctx.fleet.poses[r.slot as usize] = Some(Posed { generation, pose: hull.pose.take().expect("the hull's pose"), turn_rates });
+            world.world_ctx.fleet.poses[r.slot as usize] = Some(Posed { generation, pose: hull.pose.take().expect("the hull's pose"), turn_rates, feet });
             store_hull_in(world.world_ctx, &hull); recycle_hull_in(world.world_ctx, hull);
         }
     }
@@ -1163,6 +1171,10 @@ impl Fleet {
         let source = super::build::HullSource { name, def, template, slot: 0, slot_matrix: &[0.0; 16], swbf2: false };
         let (hull, extras) = super::build::build(&source, 0, Ref::default(), 0);
         Some((hull.pose?, extras.seat_turn_rates))
+    }
+    /// A class's model in the vehicle pack.
+    fn model_of(&self, name: &str) -> Option<&VehicleTemplate> {
+        self.templates.as_ref()?.get(self.defs.as_ref()?.get(name)?.get("model").and_then(Value::as_str)?)
     }
     fn flight_keys(family: bfe_family::GameFamily, flight_keys: &mut Option<HashMap<String, (Config, Option<GearClip>)>>, defs: &mut Option<HashMap<String, Value>>, templates: &mut Option<HashMap<String, VehicleTemplate>>, name: &str) -> (Config, Option<GearClip>) {
         let keys = flight_keys.get_or_insert_with(HashMap::new);
