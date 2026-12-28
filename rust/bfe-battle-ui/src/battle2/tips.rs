@@ -231,6 +231,18 @@ impl Default for Tips {
 }
 
 impl Tips {
+    /// `ticks` battle ticks with this tick's situations. While the player has the hints switched off
+    /// none counts as shown, and they start over when he switches them on.
+    pub fn advance(&mut self, on: bool, hints: Hints, ticks: u32) {
+        if !on {
+            *self = Self::default();
+            return;
+        }
+        for _ in 0..ticks {
+            self.step(hints, 1. / 60.);
+        }
+    }
+
     /// One step of `dt` seconds with this tick's situations.
     pub fn step(&mut self, hints: Hints, dt: f32) {
         for (i, tip) in self.tips.iter_mut().enumerate() {
@@ -440,6 +452,27 @@ mod tests {
             tips.step(Hints::default(), TICK);
         }
         assert!(tips.strip().is_none());
+    }
+
+    // Switched off mid-hint the strip clears at once and nothing is used up; switched on, the
+    // hints begin again with their own wait and fade.
+    #[test]
+    fn switched_off_hints_clear_and_start_over_when_switched_on() {
+        let mut hints = Hints::default();
+        hints.want(slot::SPRINT);
+        let first_shown = |tips: &mut Tips| (1..=60 * 60).find(|_| {
+            tips.advance(true, hints, 1);
+            tips.strip().is_some()
+        });
+        let mut tips = Tips::default();
+        let wait = first_shown(&mut tips);
+        assert!(wait.is_some());
+        for _ in 0..10 * 60 * 60 {
+            tips.advance(false, hints, 1);
+            assert!(tips.strip().is_none());
+        }
+        assert_eq!(first_shown(&mut tips), wait);
+        assert!(tips.strip().unwrap().1 < 0.2);
     }
 
     // The strip fades in over a quarter second and out over half a second.

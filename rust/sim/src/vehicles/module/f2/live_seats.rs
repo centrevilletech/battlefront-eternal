@@ -573,6 +573,16 @@ impl<'w, 'a> World<'w, 'a> {
     fn with_services_in(world_ctx: &'w mut crate::world::owner::World, services: Option<crate::units::f3::WorldServices<'a>>) -> Self {
             Self { world_ctx, turret: false, services }
     }
+    fn cast_masked(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<Ref<Body>>, mask: u8) -> Option<SeatHit> {
+        let w = &mut *self.world_ctx;
+        let collision = w.fleet.collision.as_mut()?;
+        if ignore.is_some_and(|body| collision.body_reference(body.slot) != Some(body)) { return None; }
+        let hit = collision.cast_masked_in(
+            &mut w.collision.state, w.movement.flags_mut(), origin, direction, far, ignore.map(|b| b.slot), mask,
+        )??;
+        let body = match hit.body { Some(slot) => Some(collision.body_reference(slot)?), None => None };
+        Some(SeatHit { point: hit.point, normal: hit.normal, distance: hit.distance, body })
+    }
     fn action(world_ctx:&mut crate::world::owner::World,native: bool, a: F2SeatAction) -> F2SeatAnswer {
             // Controller-state and controllable callbacks are foreign AI queries.
             // Publish their touched readers at the actual import, not native commits.
@@ -711,14 +721,11 @@ impl SeatWorld for World<'_, '_> {
     }
     // SeatsWorld.cast and overlapsSphere run against the shared native world.
     // Keeping them here lets each exit observe the preceding crew's placement.
-    fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<Ref<Body>>) -> Option<SeatHit> { let world_ctx = &mut *self.world_ctx;
-            let collision = world_ctx.fleet.collision.as_mut()?;
-            if let Some(body) = ignore {
-                if collision.body_reference(body.slot) != Some(body) { return None; }
-            }
-            let hit = collision.cast_masked_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), origin, direction, far, ignore.map(|b| b.slot), bfe_content::collision::mask::SOLDIER)??;
-            let body = match hit.body { Some(slot) => Some(collision.body_reference(slot)?), None => None };
-            Some(SeatHit { point: hit.point, normal: hit.normal, distance: hit.distance, body })
+    fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<Ref<Body>>) -> Option<SeatHit> {
+        self.cast_masked(origin, direction, far, ignore, bfe_content::collision::mask::SOLDIER)
+    }
+    fn cast_sight(&mut self, origin: &Vector3, direction: &Vector3, far: f64, mount: Option<Ref<Body>>) -> Option<SeatHit> {
+        self.cast_masked(origin, direction, far, mount, bfe_content::collision::mask::ORDNANCE)
     }
     fn overlaps_sphere(&mut self, center: &Vector3, radius: f64, ignore: Option<Ref<Body>>) -> bool { let world_ctx = &mut *self.world_ctx;
             let Some(collision)=world_ctx.fleet.collision.as_mut() else {return true};
@@ -1787,6 +1794,29 @@ pub(crate) fn admit_test_seats(fleet:&mut super::super::Fleet,owner:crate::vehic
 #[cfg(test)]
 mod native_banks {
     use super::*;
+
+    #[test]
+    fn turret_sight_skips_its_mount_and_only_people_use_projectile_collision() {
+        use crate::space::tests::{add_synthetic_box, make_synthetic_f3_world};
+        use bfe_content::collision::mask;
+
+        let (mut owner, world) = make_synthetic_f3_world();
+        let mut wall = |z: f64| add_synthetic_box(&mut owner, world, [-2., -2., z], [2., 2., z + 1.], true);
+        let (mount, _) = wall(3.);
+        let (_, front) = wall(40.);
+        wall(150.);
+        let tree = owner.collision.state.bodies[front as usize].tree as u32;
+        let from = Vector3::default();
+        let view = Vector3::new(0., 0., 1.);
+        for (mask, player, bot) in [(mask::ALL, 40., 40.), (mask::SOLDIER, 150., 40.), (mask::ORDNANCE, 40., 150.)] {
+            owner.collision.set_tree_masks(tree, &[mask; 12]);
+            let mut w = World::with_services_in(&mut owner, None);
+            assert_eq!(w.cast_sight(&from, &view, 512., None).unwrap().body, Some(mount));
+            assert_eq!(w.cast(&from, &view, 512., Some(mount)).unwrap().distance, bot);
+            assert_eq!(w.cast_sight(&from, &view, 512., Some(mount)).unwrap().distance, player);
+        }
+    }
+
     #[test]
     fn seat_descriptor_keeps_layout_and_banks_without_addresses() {
         let mut w=crate::world::owner::World::new();

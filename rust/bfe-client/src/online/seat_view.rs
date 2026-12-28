@@ -13,6 +13,8 @@ pub struct View {
     pub force_mode: u8,
     pitch: [f64; 2],
     yaw: Option<[f64; 2]>,
+    /// A walker driver's look arc (`construction::steer_arc`): his shown aim stays in it, past it the hull turns.
+    steer: Option<[f64; 2]>,
     wrap: bool,
     turn_rate: f64,
     filter: f64,
@@ -50,6 +52,9 @@ impl View {
             yaw: row["yawLimits"]
                 .is_array()
                 .then(|| [row["yawLimits"][0].as_f64().unwrap_or(0.), row["yawLimits"][1].as_f64().unwrap_or(0.)]),
+            steer: row["steerArc"]
+                .is_array()
+                .then(|| [row["steerArc"][0].as_f64().unwrap_or(0.), row["steerArc"][1].as_f64().unwrap_or(0.)]),
             wrap: row["wrapYaw"].as_bool().unwrap_or(false),
             turn_rate: row["turnRate"].as_f64().unwrap_or(2.),
             filter: row["filter"].as_f64().unwrap_or(10.),
@@ -100,8 +105,13 @@ impl View {
                 p::VEHICLE_PITCH_HIGH,
             )
         };
-        x[has] = self.yaw.is_some() as u8 as f64;
-        let arc = self.yaw.unwrap_or([0.; 2]);
+        let yaw = self.yaw.or(self.steer);
+        // Past a walker driver's arc his look keeps the turn he is owed: what he sees is his aim, which stays inside.
+        if yaw.is_some() && self.yaw.is_none() {
+            x[p::HAS_LOOK_YAW] = 0.;
+        }
+        x[has] = yaw.is_some() as u8 as f64;
+        let arc = yaw.unwrap_or([0.; 2]);
         x[low] = arc[0];
         x[high] = arc[1];
         x[wrap] = self.wrap as u8 as f64;
@@ -118,5 +128,22 @@ impl View {
                 x[p::PITCH_RAMP] = pitch_ramp;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walker_drivers_unsent_look_is_shown_inside_his_arc() {
+        let shown = |view: &serde_json::Value| {
+            let mut x = [0.; p::STRIDE];
+            View::new(view).preview(&mut x, false);
+            [x[p::VEHICLE_HAS_YAW_ARC], x[p::VEHICLE_ARC_LOW], x[p::VEHICLE_ARC_HIGH]]
+        };
+        assert_eq!(shown(&serde_json::json!({ "yawLimits": null, "steerArc": [-0.35, 0.35] })), [1., -0.35, 0.35]);
+        assert_eq!(shown(&serde_json::json!({ "yawLimits": null, "steerArc": [0., 0.] })), [1., 0., 0.]);
+        assert_eq!(shown(&serde_json::json!({ "yawLimits": null, "steerArc": null })), [0.; 3]);
     }
 }

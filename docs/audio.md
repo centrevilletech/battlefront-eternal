@@ -354,9 +354,21 @@ the speaker setup's channel count), so the client takes that rate and
 width, in any of 32-bit float, 64-bit float, 32, 16 or 8-bit integers, and
 resamples and maps the channels itself (stereo onto the front pair, the
 front pair's average on a mono device; `rust/bfe-client/src/audio/negotiate.rs`).
-The log names the format opened (`audio device: ...`). Only when the device
-offers nothing the client can write is there no sound; the log and the main
-menu then say so, with the device's format.
+The log names the device and format opened (`audio device: ...`). Only when
+no tried device offers anything the client can write is there no sound; the
+log and the main menu then say so, with the formats offered.
+
+On Linux the client opens the PulseAudio output device when one is listed
+(PipeWire desktops answer there too), else the PipeWire one, else ALSA's
+default. ALSA's default can point at a fixed output such as a monitor's HDMI
+while the desktop's chosen output lives in its sound server. The sound server
+decides where the game plays, so its own mixer moves the game to another
+output, and `PULSE_SINK` still applies. A server that is not running, does not
+play or does not answer within a moment falls through to the next device in
+that order, and systems with ALSA alone keep ALSA's default. A 7.1.4 layout
+asks PipeWire first: PulseAudio's device has no order for its twelve channels.
+Set `BFE_AUDIO_DEVICE` to a listed device name (for example `default`) to open
+exactly that device instead, on any system.
 
 Getting the channels to the device:
 

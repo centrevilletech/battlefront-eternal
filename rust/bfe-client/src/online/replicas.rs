@@ -1109,6 +1109,8 @@ impl Replicas {
                     shot.suppressed.set(true);
                     continue;
                 };
+                shot.origin.set(Some(ray.0));
+                shot.direction.set(Some(ray.1));
                 ray
             } else {
                 let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
@@ -2218,6 +2220,48 @@ impl Replicas {
             if shown {
                 self.presented.shown[10] += 1;
             }
+        }
+        // Mounted vehicle and turret flashes in 2004 battles (same shared flash
+        // mesh and dynamic light path as infantry, for both renderers).
+        let mut at = 0;
+        while at < self.presented.mounted_flashes.len() {
+            let entry = &mut self.presented.mounted_flashes[at];
+            let Some(mf) = self.guns.mounted_flashes.get(entry.weapon).copied().flatten() else {
+                self.presented.mounted_flashes.swap_remove(at);
+                continue;
+            };
+            let left = mf.length - ((tick - entry.fired).max(0.) + 1.) / 60.;
+            if left <= 0. {
+                self.presented.mounted_flashes.swap_remove(at);
+                continue;
+            }
+            if !entry.lit {
+                entry.lit = true;
+                if let Some((rgb, radius, duration)) = mf.light {
+                    self.lights.flash(entry.position, rgb, radius, duration);
+                }
+            }
+            if mf.scale > 0. {
+                let mut dir = three::Vector3::new(entry.direction[0], entry.direction[1], entry.direction[2]);
+                if dir.length_sq() > 1e-8 {
+                    dir.normalize();
+                } else {
+                    dir = three::Vector3::new(0., 0., 1.);
+                }
+                let mut turn = three::Quaternion::default();
+                turn.set_from_unit_vectors(&three::Vector3::new(0., 0., 1.), &dir);
+                let mut matrix = Matrix4::default();
+                matrix.compose(
+                    &three::Vector3::new(entry.position[0], entry.position[1], entry.position[2]),
+                    &turn,
+                    &three::Vector3::new(mf.scale, mf.scale, mf.scale),
+                );
+                let opacity = mf.color[3] * (2. * left / mf.length.max(1e-3)).min(1.);
+                if self.combat.particles.flash(bridge, &matrix.elements, &mf.color[..3], opacity) {
+                    self.presented.shown[10] += 1;
+                }
+            }
+            at += 1;
         }
     }
     fn present_flashes(

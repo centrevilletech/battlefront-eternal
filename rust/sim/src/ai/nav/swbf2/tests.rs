@@ -1690,6 +1690,27 @@ fn corridor_order() -> (MapNavigation, NavUnit, Swbf2GroundGoto, TestWorld, Vec3
 }
 
 #[test]
+fn soldiers_share_the_exit_allowance_until_the_next_tick() {
+    let (mut nav, unit, _, _, to) = corridor_order();
+    let state = nav.swbf2.as_mut().unwrap();
+    state.begin_tick(1);
+    assert_eq!(state.exit_work.cap, 1536.);
+    // A difficult exit used the rest of this tick's work. A later soldier
+    // must not get a fresh allowance by entering the same tick again.
+    state.exit_work.count = state.exit_work.cap;
+    state.begin_tick(1);
+    let barriers = &mut nav.common.barriers;
+    assert!(state.barrier_search.begin_local(barriers, unit.position, to, 0.45, 1));
+    state.barrier_search.step(barriers, &mut state.exit_work);
+    assert!(!state.barrier_search.finished);
+
+    state.begin_tick(2);
+    assert_eq!(state.exit_work.count, 0.);
+    state.barrier_search.step(barriers, &mut state.exit_work);
+    assert!(state.barrier_search.finished && state.barrier_search.success);
+}
+
+#[test]
 fn corridor_order_plans_immediately_without_waiting_on_collision_budget() {
     let (mut nav, mut unit, mut h, mut world, to) = corridor_order();
     nav.swbf2.as_mut().unwrap().begin_tick(1);

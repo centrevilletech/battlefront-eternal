@@ -432,7 +432,7 @@ impl Views {
 
 /// The weapon in the hand: a thrown weapon for its throw, then a repair
 /// tool while it works, otherwise the primary.
-fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Option<usize>) -> Option<usize> {
+pub(crate) fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Option<usize>) -> Option<usize> {
     thrown.or(repairing).or(primary)
 }
 
@@ -442,7 +442,7 @@ fn in_hand_weapon(thrown: Option<usize>, repairing: Option<usize>, primary: Opti
 /// registry id but not its index, so compare ids, never look the id up
 /// in a per-class table. No tool in hand (a record arriving just after
 /// he let go) plays nothing.
-fn repair_clip_weapon(repairing: Option<usize>, ids: &[usize], event_weapon: usize) -> Option<usize> {
+pub(crate) fn repair_clip_weapon(repairing: Option<usize>, ids: &[usize], event_weapon: usize) -> Option<usize> {
     repairing.filter(|&index| ids.get(index) == Some(&event_weapon))
 }
 
