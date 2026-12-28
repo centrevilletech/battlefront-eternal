@@ -290,7 +290,7 @@ impl Preview {
                         continue;
                     }
                     let core_geometry =
-                        saber::blade_mesh(edge.emitter.core_cap())?.register(&mut bridge.r, "interface/model")?;
+                        edge.emitter.core_mesh()?.register(&mut bridge.r, "interface/model")?;
                     let mut style = appearance::style("model");
                     style.lit = Some(false);
                     style.transparent = Some(true);
@@ -311,7 +311,7 @@ impl Preview {
                         &[texture],
                     )?;
                     let glow_geometry =
-                        saber::blade_mesh(edge.emitter.glow_cap())?.register(&mut bridge.r, "interface/model")?;
+                        edge.emitter.glow_mesh()?.register(&mut bridge.r, "interface/model")?;
                     let mut glow_style = appearance::style("model");
                     glow_style.lit = Some(false);
                     glow_style.transparent = Some(true);

@@ -89,11 +89,11 @@ fn trail_geometry() -> Result<Geometry, String> {
 /// 7-vertex cap-and-shaft beam mesh shared by battle and deployment blades:
 /// base spans `[-1, +1]` (total width `2 * half_width`), tip tapers to `[-0.8, +0.8]`,
 /// shaft carries `u in [0.25, 1.0]` at full brightness, and the rounded tip dome
-/// extends `cap_ratio` past `y = 1` over `u in [0.0, 0.25]`.
-pub(super) fn blade_mesh(cap_ratio: f32) -> Result<Geometry, String> {
+/// extends beyond `y = 1` over `u in [0.0, 0.25]`.
+fn blade_mesh(cap_ratio: f32, base_extension: f32) -> Result<Geometry, String> {
     let t = TIP_TAPER as f32;
     let tip_y = 1.0_f32;
-    let cap_y = tip_y + cap_ratio.max(0.0);
+    let cap_y = tip_y + cap_ratio.max(0.0) * (1. + base_extension);
     mesh(
         &[
             -t, cap_y, 0., 0., 0., 1., 0.00, 0.,
@@ -101,8 +101,8 @@ pub(super) fn blade_mesh(cap_ratio: f32) -> Result<Geometry, String> {
             -t, tip_y, 0., 0., 0., 1., 0.25, 0.,
              t, tip_y, 0., 0., 0., 1., 0.25, 1.,
             0., tip_y, 0., 0., 0., 1., 0.25, 0.5,
-            -1., 0.00, 0., 0., 0., 1., 1.00, 0.,
-             1., 0.00, 0., 0., 0., 1., 1.00, 1.,
+            -1., -base_extension, 0., 0., 0., 1., 1.00, 0.,
+             1., -base_extension, 0., 0., 0., 1., 1.00, 1.,
         ],
         &[2, 3, 0, 3, 1, 0, 5, 4, 2, 5, 6, 4, 6, 3, 4],
     )
@@ -207,11 +207,10 @@ impl Edge {
             detail: None,
             record: serde_json::json!({}),
         };
-        let mut strip = |image, blend, cap, emissive| -> Result<_, String> {
+        let mut strip = |image, blend, mesh: Geometry, emissive| -> Result<_, String> {
             let material = material(blend);
             let surface = (&material).into();
             let (mut row, key) = material_row(bridge, &[image], material, false)?;
-            let mesh = blade_mesh(cap)?;
             let id = mesh.register(&mut bridge.r, &key)?;
             bridge.actors.admit(id, &mesh, surface);
             row[draw::REC_FLAGS] = (2 | draw::NO_SHADOW) as f64;
@@ -219,8 +218,8 @@ impl Edge {
             row[draw::REC_GEOMETRY] = f64::from(id);
             Ok((row, key, surface))
         };
-        let (blade, _, _) = strip(diffuse, blade_blend(data.texture, data.own), data.emitter.core_cap(), BLADE_EMISSIVE)?;
-        let (glow, key, surface) = strip(glow_texture, Blend::Additive, data.emitter.glow_cap(), GLOW_EMISSIVE)?;
+        let (blade, _, _) = strip(diffuse, blade_blend(data.texture, data.own), data.emitter.core_mesh()?, BLADE_EMISSIVE)?;
+        let (glow, key, surface) = strip(glow_texture, Blend::Additive, data.emitter.glow_mesh()?, GLOW_EMISSIVE)?;
 
         // Enhanced: the same strip in the blade's colour (its trail colour, else
         // the plain colour of a blade without a texture).
@@ -289,17 +288,20 @@ fn with_fade(mut row: Row, fade: f64) -> Row {
     row
 }
 impl Emitter {
-    /// Rounded tip cap extension relative to the colored blade's shifted shaft length.
-    pub fn core_cap(&self) -> f32 {
+    // Bake the hilt overlap into the mesh. Both strips then have the same
+    // shaft transform and sort centre, even as the blade turns past the eye.
+    pub fn core_mesh(&self) -> Result<Geometry, String> {
         let shaft = (self.length * (1. + BASE_EXTENSION)).max(1e-3);
-        ((TIP_TAPER * self.width) / shaft).clamp(0.02, 0.25) as f32
+        let cap = ((TIP_TAPER * self.width) / shaft).clamp(0.02, 0.25);
+        blade_mesh(cap as f32, BASE_EXTENSION as f32)
     }
 
     /// Rounded tip cap extension relative to the outer glow halo's shaft length.
-    pub fn glow_cap(&self) -> f32 {
+    pub fn glow_mesh(&self) -> Result<Geometry, String> {
         let shaft = self.length.max(1e-3);
         let mid_half_width = (GLOW_WIDTH_BASE + 0.5) * self.width;
-        ((TIP_TAPER * mid_half_width) / shaft).clamp(0.04, 0.35) as f32
+        let cap = ((TIP_TAPER * mid_half_width) / shaft).clamp(0.04, 0.35);
+        blade_mesh(cap as f32, 0.)
     }
 
     pub fn ends(&self, hand: &Matrix4, length: f64) -> [Vector3; 2] {
@@ -318,25 +320,15 @@ impl Emitter {
         [base, tip]: [Vector3; 2],
         eye: &[f64; 3],
         half_width: f64,
-        base_extension: f64,
     ) -> Option<Matrix4> {
-        let mut raw_axis = tip;
-        raw_axis.sub(&base);
-        let len_sq = raw_axis.length_sq();
-        if len_sq < 1e-12 || half_width <= 0. {
+        let mut axis = tip;
+        axis.sub(&base);
+        let axis_len_sq = axis.length_sq();
+        if axis_len_sq < 1e-12 || half_width <= 0. {
             return None;
         }
-        let mut origin = base;
-        if base_extension != 0. {
-            let mut shift = raw_axis;
-            shift.multiply_scalar(base_extension);
-            origin.sub(&shift);
-        }
-        let mut axis = tip;
-        axis.sub(&origin);
-        let axis_len_sq = axis.length_sq();
         let mut sight = Vector3::new(eye[0], eye[1], eye[2]);
-        sight.sub(&origin);
+        sight.sub(&base);
         let mut side = Vector3::default();
         side.cross_vectors(&axis, &sight);
         if side.length_sq() < 1e-10 * axis_len_sq {
@@ -358,14 +350,14 @@ impl Emitter {
         let mut matrix = Matrix4::default();
         matrix
             .make_basis(&side, &axis, &normal)
-            .set_position_v3(&origin);
+            .set_position_v3(&base);
         Some(matrix)
     }
 
     /// Places the colored blade strip between `base - 0.04 * length` and `tip`,
     /// facing the eye with base half-width `self.width` (total base width `2 * width`).
     pub fn blade_strip(&self, ends: [Vector3; 2], eye: &[f64; 3]) -> Option<Matrix4> {
-        Self::strip_sized(ends, eye, self.width, BASE_EXTENSION)
+        Self::strip_sized(ends, eye, self.width)
     }
 
     /// Places the outer `lightsabreglow` halo strip between `base` and `tip`
@@ -377,7 +369,7 @@ impl Emitter {
         shimmer_unit: f64,
     ) -> Option<Matrix4> {
         let half_width = (GLOW_WIDTH_BASE + shimmer_unit.clamp(0., 1.)) * self.width;
-        Self::strip_sized(ends, eye, half_width, 0.)
+        Self::strip_sized(ends, eye, half_width)
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -869,7 +861,7 @@ mod tests {
 
     #[test]
     fn blade_mesh_has_tapered_shaft_and_rounded_tip_cap_uvs() {
-        let g = blade_mesh(0.064).unwrap();
+        let g = blade_mesh(0.064, 0.).unwrap();
         assert_eq!(g.vertices, 7);
         assert_eq!(g.indices.len(), BLADE_INDICES);
         let raw = &g.buffers[0];
@@ -899,9 +891,14 @@ mod tests {
         let ends = emitter.ends(&hand, 1.);
 
         let core = emitter.blade_strip(ends, &[1., 3., 9.]).unwrap();
-        // Base shifts back by 0.04 * 2.5 = 0.10 along +X (blade axis), total shaft = 2.60.
-        assert!((core.elements[12] - 0.9).abs() < 1e-9);
-        assert!((core.elements[4] - 2.6).abs() < 1e-9);
+        let mesh = emitter.core_mesh().unwrap();
+        let y = |i: usize| {
+            let at = (8 * i + 1) * 4;
+            f32::from_le_bytes(mesh.buffers[0][at..at + 4].try_into().unwrap()) as f64
+        };
+        // Base still reaches 0.10 into the hilt, and the tip extends 0.20.
+        assert!((core.elements[12] + y(5) * core.elements[4] - 0.9).abs() < 1e-6);
+        assert!((core.elements[12] + y(0) * core.elements[4] - 3.7).abs() < 1e-6);
         // Half-width column length equals emitter.width (mesh spans [-1, +1] -> total width 2 * width).
         assert!((core.elements[1] + 0.25).abs() < 1e-9);
 
@@ -910,6 +907,15 @@ mod tests {
         assert!((glow.elements[12] - 1.0).abs() < 1e-9);
         assert!((glow.elements[4] - 2.5).abs() < 1e-9);
         assert!((glow.elements[1] + 0.50).abs() < 1e-9);
+        for x in [0., 5.] {
+            let eye = [x, 3., 9.];
+            let core = emitter.blade_strip(ends, &eye).unwrap();
+            let halo = emitter.glow_strip(ends, &eye, 0.5).unwrap();
+            // Both renderers transform the same on-axis bounding sphere
+            // centre. The core and halo must tie exactly for either facing.
+            assert_eq!(core.elements[4..7], halo.elements[4..7]);
+            assert_eq!(core.elements[12..15], halo.elements[12..15]);
+        }
 
         // End-on camera along the blade axis still produces a valid strip instead of vanishing.
         let end_on = emitter.blade_strip(ends, &[10., 3., 4.]).unwrap();
