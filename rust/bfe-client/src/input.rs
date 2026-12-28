@@ -655,8 +655,8 @@ impl Input {
                 self.view_actions.stats = true;
             }
         }
-        // Squad orders go to the world in the command on foot, driving, and
-        // flying: the server enforces the current seat's command table.
+        // Squad orders go to the world in the command, from every seat and in
+        // flight: the server decides which order the seat gives.
         if slot_matches(&self.ground.squad_at_ease, trig) {
             self.action(Action::SquadAtEase);
         }

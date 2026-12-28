@@ -12,6 +12,7 @@ use bfe_content::defs::Defs;
 use bfe_presentation::network::Session;
 use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
 use bfe_render::hud_model::{layout::HudCommand as C, HudModel};
+use bfe_sim::host::journal::SQUAD_LABELS;
 use std::collections::HashMap;
 
 /// Where the commands go: the battle's HudModel. Tests record them instead,
@@ -670,8 +671,8 @@ impl Feed {
                     // presentEntityEvent: only the client's own unit's order
                     // shows, as the line BattleHud.squadCommand lights.
                     if let Ok(squad) = serde_json::from_slice::<Squad>(bytes) {
-                        if let Some((order, context)) = squad_order(squad.label).filter(|_| self.squads && own.is((squad.owner_id, squad.owner_generation))) {
-                            self.raise(hud, "squad", C::SQUAD, [order, context, 0., 0.]);
+                        if let Some((line, menu)) = squad_order(squad.label).filter(|_| self.squads && own.is((squad.owner_id, squad.owner_generation))) {
+                            self.raise(hud, "squad", C::SQUAD, [line, menu, 0., 0.]);
                         }
                     }
                 }
@@ -931,18 +932,10 @@ pub fn fill(template: Option<&str>, args: &[&str]) -> String {
     text
 }
 
-// BattleHud.squadCommand's names for the orders, as (line index, context):
-// context 0 is infantry (field), context 1 is vehicle driver/pilot.
+// The menu line (0 to 3) and the menu (on foot, in a vehicle, at a gun) an order lights.
 fn squad_order(label: &str) -> Option<(f64, f64)> {
-    match label {
-        "moveout" | "move" => Some((0., 0.)),
-        "hold" => Some((1., 0.)),
-        "follow" => Some((2., 0.)),
-        "atease" | "dismiss" => Some((3., 0.)),
-        "board" | "pilein" => Some((2., 1.)),
-        "unboard" | "everyoneout" => Some((3., 1.)),
-        _ => None,
-    }
+    let at = SQUAD_LABELS.iter().position(|known| !known.is_empty() && *known == label)?;
+    Some(((at % 4) as f64, (at / 4) as f64))
 }
 
 /// What a command post's summary announces (applyWorldSummary,

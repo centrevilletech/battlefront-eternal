@@ -195,11 +195,6 @@ impl VehicleAI {
         mount_lease_of(w,x)
     }
 
-    /// Any active lease held by `x` (human or AI), ignoring released leases.
-    pub fn any_lease_of<W: World + ?Sized>(w: &W, x: Option<Obj>) -> Option<LeaseView> {
-        any_lease_of(w, x)
-    }
-
     pub fn controller_lease<W: World + ?Sized>(w: &W, controller: Option<Obj>) -> Option<LeaseView> {
         Self::lease_of(w, w.controller(controller?).unit)
     }
@@ -569,7 +564,7 @@ pub trait VehicleServices: VehicleStorage {
 
     /// boardedVehicleOf(unit).
     fn boarded_vehicle_of<W: World + ?Sized>(&self, w: &W, unit: Option<Obj>) -> Option<Obj> {
-        let lease = VehicleAI::any_lease_of(w, unit)?;
+        let lease = VehicleAI::lease_of(w, unit)?;
         VehicleAI::entry_of(w, VehicleAI::body_of_lease(&lease))
     }
 
@@ -583,12 +578,15 @@ pub trait VehicleServices: VehicleStorage {
     fn is_mounted_turret<W: World + ?Sized>(&self, w: &W, sender: Option<Obj>) -> bool {
         let Some(s) = sender else { return false };
         let u = w.unit(s);
-        u.turret.is_some() || u.lease.is_some_and(|l| w.lease(l).turret.is_some()) || u.seat.is_some_and(|l| w.lease(l).turret.is_some())
+        // A person at a vehicle's gun too. A bot there keeps the driver's lines, which sound the same.
+        let gun = u.network_human && u.seat.map(|l| w.lease(l)).filter(|l| l.index > 0.0)
+            .and_then(|l| w.hull_seat(l.vehicle?, l.index as usize)).is_some_and(|seat| seat.weapons > 0);
+        gun || u.turret.is_some() || u.lease.is_some_and(|l| w.lease(l).turret.is_some()) || u.seat.is_some_and(|l| w.lease(l).turret.is_some())
     }
 
     /// emptySeats(sender).
     fn empty_seats<W: World + ?Sized>(&self, w: &W, sender: Option<Obj>) -> f64 {
-        let body = VehicleAI::any_lease_of(w, sender).and_then(|l| VehicleAI::body_of_lease(&l)).or_else(|| sender.and_then(|s| VehicleAI::body_of_unit(&w.unit(s))));
+        let body = VehicleAI::lease_of(w, sender).and_then(|l| VehicleAI::body_of_lease(&l)).or_else(|| sender.and_then(|s| VehicleAI::body_of_unit(&w.unit(s))));
         match body {
             Some(Body::Hull(h)) => w.hull(h).free_seats,
             _ => 0.0,
@@ -1351,14 +1349,9 @@ pub fn body_reach<W:MountWorld+?Sized>(world:&mut W,body:Option<Body>,point:&Vec
 /// The source's leaseOf observes an owned controllable lease first, then
 /// the rider's seat. Released and human leases never become bot controls.
 pub fn mount_lease_of<W:MountWorld+?Sized>(world:&W,unit:Option<Obj>)->Option<LeaseView> {
-    any_lease_of(world, unit).filter(|lease| !lease.human)
-}
-/// Like `mount_lease_of`, but observes human seats as well as bot seats
-/// (released leases are still ignored).
-pub fn any_lease_of<W:MountWorld+?Sized>(world:&W,unit:Option<Obj>)->Option<LeaseView> {
     let unit=world.mount_unit(unit?);
     let own=unit.lease.map(|key|world.mount_lease(key)).filter(|lease|lease.controllable==Some(unit.obj));
-    own.or_else(||unit.seat.map(|key|world.mount_lease(key))).filter(|lease|!lease.released)
+    own.or_else(||unit.seat.map(|key|world.mount_lease(key))).filter(|lease|!lease.released&&!lease.human)
 }
 /// Shared gunners use only the canonical mount and the human's lazy target.
 /// Keeping this narrow avoids acquiring combat or a second vehicle authority.

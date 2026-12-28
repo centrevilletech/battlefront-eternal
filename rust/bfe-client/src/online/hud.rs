@@ -1487,11 +1487,11 @@ impl Prepared {
             let text = self.strings[key].as_str().filter(|text| !text.is_empty()).unwrap_or(fallback);
             bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model_text(text, true) as f64;
         }
-        for (ctx, group) in ["field", "driver"].into_iter().enumerate() {
-            for (slot, dir) in ["up", "down", "right", "left"].into_iter().enumerate() {
-                let key = format!("game.squadcommand.{group}.{dir}");
-                if let Some(text) = self.strings[&key].as_str().filter(|text| !text.is_empty()) {
-                    bridge.hud_model.squad_labels[ctx][slot] = bridge.hud_model_text(text, true) as usize;
+        for (menu, group) in ["field", "driver", "gunner"].into_iter().enumerate() {
+            for (line, side) in ["up", "down", "right", "left"].into_iter().enumerate() {
+                let text = self.strings[&format!("game.squadcommand.{group}.{side}")].as_str().filter(|text| !text.trim().is_empty());
+                if let Some(text) = text {
+                    bridge.hud_model.squad_texts[menu][line] = bridge.hud_model_text(text, true) as usize;
                 }
             }
         }

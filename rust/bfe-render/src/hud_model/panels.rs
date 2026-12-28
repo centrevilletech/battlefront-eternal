@@ -596,21 +596,16 @@ impl HudModel {
             return;
         }
         let m = self.at(1., 1., true);
-        let ctx = usize::from(self.command_context != 0);
-        let fallbacks: [&str; 4] = if ctx == 0 {
-            ["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"]
-        } else {
-            ["", "", "PILE IN", "EVERYONE OUT"]
-        };
-        for (i, fallback) in fallbacks.into_iter().enumerate() {
-            let id = self.squad_labels[ctx][i];
-            let has_text = id != 0 && self.texts.get(id).is_some_and(|t| !t.is_empty());
-            if !has_text && fallback.is_empty() {
-                continue;
-            }
+        let english = [
+            ["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"],
+            ["", "", "PILE IN", "EVERYONE OUT"],
+            ["ALL CLEAR", "HOLD HER STEADY", "HOP IN", "BAIL OUT"],
+        ][self.squad_menu];
+        for (i, fallback) in english.into_iter().enumerate() {
             let color = alpha(WHITE, self.command_left / 2. * if i == self.command as usize { 1. } else { 0.5 });
             let y = -80. + i as f64 * 18.;
-            if has_text {
+            let id = self.squad_texts[self.squad_menu][i];
+            if id != 0 {
                 self.text(m, 0., y, id, 0, color, 1, 1., 0.);
             } else {
                 let mut text = Label::default();

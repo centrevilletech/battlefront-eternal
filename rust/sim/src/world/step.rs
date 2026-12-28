@@ -58,11 +58,9 @@ impl World {
                     let Some(local)=crate::units::f3::registered_viewpoint_in(&self.units) else {continue};
                     let Some(unit)=self.sim.store.unit.get(local) else {continue};
                     if unit.combat.dead {continue;}
-                    let Some(kind)=crate::players::commands::player_squad_kind(self, local, index) else {continue};
                     let Some(character)=unit.character.and_then(|r| crate::battle::f4_core::character_handle_in(&mut self.battle, r)) else {continue};
-                    if let Some(label)=crate::ai::owned::entry::ai_player_squad_command_in(self, character, kind, input.tick/60.0) {
-                        output.squads|=1<<label;
-                    }
+                    let kind=crate::players::commands::squad_kind(self,local,index);
+                    if crate::ai::owned::entry::ai_player_squad_command_in(self,character,kind,input.tick/60.0).is_some() {output.squads|=1<<index;}
                 }
             }
             crate::vehicles::module::f2::world_level_in(self,if level.is_finite() {level}else{0.0});

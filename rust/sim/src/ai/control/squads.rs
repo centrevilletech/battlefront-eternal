@@ -82,25 +82,9 @@ pub fn vo_entry(kind: f64, context: f64, human: bool) -> Option<VoEntry> {
     })
 }
 
-/// The `SQUAD_LABELS` index shown on a human player's HUD for `(kind, context)`,
-/// or `None` when that combination has no HUD entry.
-pub fn hud_label(kind: f64, context: f64) -> Option<u32> {
-    use command as k;
-    if context == 0.0 {
-        match kind {
-            x if x == k::MOVE_OUT => Some(0),
-            x if x == k::HOLD => Some(1),
-            x if x == k::FOLLOW => Some(2),
-            x if x == k::AT_EASE => Some(3),
-            _ => None,
-        }
-    } else if context == 1.0 {
-        match kind {
-            x if x == k::BOARD => Some(4),
-            x if x == k::UNBOARD => Some(5),
-            _ => None,
-        }
-    } else {
-        None
-    }
+/// The `SQUAD_LABELS` index of the menu line a spoken order lights: four
+/// lines (up, down, right, left) for each of on foot, in a vehicle and at a gun.
+pub fn menu_label(kind: f64, context: f64) -> u32 {
+    let line = [0, 3, 1, 2, 2, 3][kind as usize];
+    line + if context == 0.0 { 0 } else if context == 1.0 { 4 } else { 8 }
 }

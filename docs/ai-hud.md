@@ -60,14 +60,13 @@ After projection/selection each frame:
 - `hud.stats({kills, teamkills, deaths, captures})`: supply the human
   Character's cumulative stats every update. The initial sample is quiet;
   later changes show a three-second popup. Kills display `kills-2*teamkills`.
-- `hud.squadCommand(kind)`: after a command is accepted and spoken. On foot
-  (context 0), display indices 0/1/2/3 mean MOVE OUT/HOLD POSITION/FOLLOW ME/AT
-  EASE (`moveout`, `hold`, `follow`, `atease`). In a vehicle driver/pilot seat
-  (context 1), indices 2/3 show PILE IN and EVERYONE OUT (`board`, `unboard`),
-  leaving slots 0/1 blank. Gunner, passenger, and standalone turret seats emit
-  no squad command notice, and `board` is suppressed when the vehicle has no
-  empty seat. These indices differ from the AI's command IDs, so callers should
-  use the strings.
+- `hud.squadCommand(kind)`: after an order is spoken. It names one of twelve
+  lines (`SQUAD_LABELS`), four to a menu in the order up, down, right, left:
+  on foot MOVE OUT/HOLD POSITION/FOLLOW ME/AT EASE, in a vehicle PILE IN and
+  EVERYONE OUT (right and left only), at a gun ALL CLEAR/HOLD HER STEADY/HOP
+  IN/BAIL OUT. The menu that holds the line shows for two seconds with that
+  line lit. Lines come from `game.squadcommand.{field,driver,gunner}.*` where
+  the prepared strings hold them, else in English.
 
 The new preloaded common textures are `troop_icon`, `hit_indicator`,
 `stats_kills`, `stats_deaths`, and `stats_cpp`. Vehicle/health icons are

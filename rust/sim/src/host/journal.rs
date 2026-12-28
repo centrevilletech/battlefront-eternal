@@ -70,10 +70,11 @@ pub enum Presentation {
     Squad { label: u32, owner: Life },
 }
 
-/// The squad orders' labels, as the client's HUD names them: infantry
-/// (0..4) in key order, then vehicle driver (4..6: board / pile in,
-/// unboard / everyone out).
-pub const SQUAD_LABELS: [&str; 6] = ["moveout", "hold", "follow", "atease", "board", "unboard"];
+/// The squad orders' labels, as the client's HUD names them: the up, down,
+/// right and left lines of the menu on foot, in a vehicle (which speaks only
+/// two of them) and at a gun.
+pub const SQUAD_LABELS: [&str; 12] =
+    ["moveout", "hold", "follow", "atease", "", "", "pilein", "everyoneout", "allclear", "steady", "hopin", "bailout"];
 
 impl Presentation {
     /// The unit life that owns the event (`ownerId`, `ownerGeneration`);

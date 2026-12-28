@@ -2243,6 +2243,7 @@ HUD_STRINGS = (
     "common.vehiclepositions.pilot", "common.vehiclepositions.copilot", "common.vehiclepositions.gunner",
     "common.vehiclepositions.bomber", "common.vehiclepositions.leftturret", "common.vehiclepositions.rightturret",
     "common.vehiclepositions.passenger",
+    *(f"game.squadcommand.{menu}.{side}" for menu in ("field", "driver", "gunner") for side in ("up", "down", "right", "left")),
 )
 # Text the original game looks up by hash rather than by key.
 HUD_HASHED_STRINGS = {"hud.victory_in": 0x634F877, "hud.defeat_in": 0xEDD20CDE}

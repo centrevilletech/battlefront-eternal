@@ -21,7 +21,6 @@ pub(crate) fn empty_world()->Box<crate::world::owner::World> {
 mod mount_lifetime;
 mod goal_bots;
 mod external_walk;
-mod vehicle_orders;
 
 
 thread_local! { static COUNT_RULES: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
