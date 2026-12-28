@@ -54,6 +54,34 @@ pub(super) fn hull_heading(row: &[f64]) -> f64 {
 pub(super) fn lean_angle(code: f64) -> f64 {
     code * std::f64::consts::PI / 32767.
 }
+
+/// The wire starts with Landed. The gear animator reserves zero for Other.
+fn gear_state(state: f64) -> f64 {
+    use bfe_presentation::layout::vehicle_flight_state as pose;
+    use bfe_sim::gen::FlightState;
+    f64::from(match FlightState::from_u8(state as u8) {
+        Some(FlightState::Landed) => pose::LANDED,
+        Some(FlightState::TakingOff) => pose::TAKING_OFF,
+        Some(FlightState::Flying) => pose::FLYING,
+        Some(FlightState::Landing) => pose::LANDING,
+        Some(FlightState::Destroyed) | None => pose::OTHER,
+    })
+}
+
+/// Default to the public flight state. Only the pilot can replace it with
+/// a predicted gear position, including a genuine zero when fully stowed.
+fn follow_gear(x: &mut [f64], row: &[f64], bodies: &super::collision::Bodies) {
+    x[e::GEAR] = f64::NAN;
+    x[e::GEAR_FOLLOW] = 1.;
+    x[e::GEAR_GENERATION] = row[r::GENERATION];
+    x[e::FLIGHT_STATE] = gear_state(row[r::STATE]);
+    if x[e::FLIGHT_STATE] == f64::from(bfe_presentation::layout::vehicle_flight_state::TAKING_OFF) {
+        let key = (row[r::ID] as u32, row[r::GENERATION] as u32);
+        x[e::BODY] = bodies.hull(key).map_or(-1., |(kernel, _)| f64::from(kernel));
+        x[e::GROUND_FROM..e::GROUND_FROM + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
+    }
+}
+
 fn seat_aim(row: &[f64], mount: &[f64], seat_no: usize) -> [f64; 2] {
     // Sampled mount history uses radians. Before the first sample for a
     // seat, the vehicle row still carries the signed snapshot codes.
@@ -677,7 +705,7 @@ impl Hulls {
                 walking,
                 bike: defs.names.text(class.name).contains("speederbike"),
                 max_speed: motion.speed,
-                camera_blend: if flying {
+                camera_blend: if flying && content.family == bfe_family::GameFamily::Swbf2 {
                     bfe_sim::flight::config::Tuning::of(bfe_sim::flight::config::flight_class(defs.names.text(class.name))).camera_blend_time
                 } else {
                     0.
@@ -994,7 +1022,7 @@ impl Hulls {
                     if self.bound.get(&key) == Some(&i) {
                         self.bound.remove(&key);
                     }
-                    self.owner.network.unbind(s.rig);
+                    self.owner.unbind_rig(s.rig);
                 }
             }
         }
@@ -1049,10 +1077,6 @@ impl Hulls {
             x.fill(0.);
             x[e::RIG] = s.rig as f64;
             x[e::MODE] = if row[r::STATE] == 6. { mode::DYING } else { mode::ALIVE } as f64;
-            x[e::FLIGHT_STATE] = row[r::STATE].min(4.);
-            x[e::GEAR_FOLLOW] = m.flying as u8 as f64;
-            x[e::GEAR_GENERATION] = row[r::GENERATION];
-            x[e::GROUND_FROM..e::GROUND_FROM + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
             s.dying = row[r::STATE] == 6.;
             // Dying records carry the authoritative milliseconds left in power.
             x[e::DYING] = if s.dying { row[r::POWER] / 1000. } else { 0. };
@@ -1085,6 +1109,9 @@ impl Hulls {
             x[e::AGE] = tick / 60.;
             x[e::NOW] = tick / 60.;
             x[e::BODY] = -1.;
+            if m.flying {
+                follow_gear(x, row, &prediction.bodies);
+            }
             x[e::INPUT] = input as f64;
             x[e::OUTPUT] = output as f64;
             s.health = row[r::HEALTH];
@@ -1547,6 +1574,67 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn other_pilots_gear_follows_the_replicated_flight_state() {
+        use bfe_presentation::layout::vehicle_flight_state as pose;
+        use bfe_sim::gen::FlightState;
+        for (state, expected) in [
+            (FlightState::Flying, pose::FLYING),
+            (FlightState::Landing, pose::LANDING),
+            (FlightState::Landed, pose::LANDED),
+            (FlightState::TakingOff, pose::TAKING_OFF),
+            (FlightState::Destroyed, pose::OTHER),
+        ] {
+            assert_eq!(gear_state(state as u8 as f64), f64::from(expected), "{state:?}");
+        }
+        assert_eq!(gear_state(5.), f64::from(pose::OTHER)); // Ground vehicle
+        assert_eq!(gear_state(6.), f64::from(pose::OTHER)); // Dying
+    }
+
+    #[test]
+    fn an_observer_measures_takeoff_clearance_past_the_crafts_own_hull() {
+        use crate::online::collision::{Bodies, Geometry};
+        use bfe_content::install::CollisionKernel;
+        use bfe_sim::{collision::CollisionOwner, gen::FlightState};
+
+        let mut collision = Box::new(CollisionOwner::new());
+        // The hull's floor is a metre beneath its origin, well above the pad.
+        let vertices = [-2., -1., -2., 2., -1., -2., 0., -1., 2.];
+        let indices = [0, 2, 1];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let class = Geometry { class: 7, tree, bounds: [-2., -1., -2., 2., 0., 2.], leans: false };
+        let mut bodies = Bodies::new(&mut collision, world, &[class], 0);
+        let mut receiver = Box::new(Receiver::new(json!({})));
+        receiver.corrections = 1;
+        let row = &mut receiver.own_fact;
+        row[r::KIND] = k::VEHICLE as f64;
+        row[r::ID] = 5.;
+        row[r::GENERATION] = 9.;
+        row[r::CLASS_ID] = 7.;
+        row[r::STATE] = FlightState::TakingOff as u8 as f64;
+        row[r::POSITION + 1] = 9.;
+        row[r::QUATERNION + 3] = 1.;
+        bodies.frame(&receiver, &mut collision, world);
+
+        let mut x = [0.; e::STRIDE];
+        x[e::BODY] = -1.;
+        follow_gear(&mut x, &receiver.own_fact, &bodies);
+        assert!(x[e::GEAR].is_nan());
+        let mut cast = [0.; ray::STRIDE];
+        cast[ray::ORIGIN + 1] = x[e::GROUND_FROM + 1];
+        cast[ray::DIRECTION + 1] = -1.;
+        cast[ray::FAR] = 1024.;
+        cast[ray::IGNORE] = -1.;
+        collision.cast_rows(world, &mut cast);
+        assert_eq!(cast[ray::DISTANCE], 1.);
+        cast[ray::IGNORE] = x[e::BODY];
+        collision.cast_rows(world, &mut cast);
+        assert_eq!(cast[ray::DISTANCE], 10.);
+    }
 
     #[test]
     fn mounted_barrel_uses_its_own_aimer_and_can_override_seat_limits() {
