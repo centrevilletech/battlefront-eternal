@@ -7,7 +7,7 @@
 use crate::actor::{build_actor, Actor};
 use crate::battle::Battle;
 use crate::bin_arrays::f32s;
-use crate::clips::{load_clips, load_clips_by_crc, merge_clips, vehicle_tracks, Clips, CrcBindStats};
+use crate::clips::{keep_last_tracks, leave_aimed_nodes, load_clips, load_clips_by_crc, merge_clips, Clips, CrcBindStats};
 use crate::collision::{
     json_shape, range_shape, range_shape_local_swbf2, range_shape_transformed_swbf2,
     BodyTriangles, MapCollision,
@@ -33,12 +33,24 @@ pub struct VehicleTemplate {
     pub rig: Value,
     pub parts: crate::models::Model,
     pub shape: BodyTriangles,
+    /// The model's clips with every joint's keys. Classes may share a model: a pose takes `clips_of` its class.
     pub clips: Option<Clips>,
     pub wheel_radii: Vec<(String, f64)>,
     pub muzzle_tips: Vec<(String, [f64; 3])>,
     /// gearFoot: how far below its origin it stands on its
     /// gear (a craft with a takeoff clip), else None.
     pub gear_foot: Option<f64>,
+}
+
+impl VehicleTemplate {
+    /// The model's clips as a vehicle of `class` plays them: a walker's without the nodes that class's guns turn
+    /// and slide.
+    pub fn clips_of(&self, class: &Value) -> Option<Clips> {
+        let mut clips = self.clips.clone()?;
+        let bones: Vec<String> = crate::derived::rig_bones(&self.rig).into_iter().map(|b| b.name).collect();
+        leave_aimed_nodes(&mut clips, &bones, class);
+        Some(clips)
+    }
 }
 
 /// A prop instance's collision bodies (`body(range)`), by look.
@@ -651,7 +663,7 @@ impl Content {
                     Some(meta) => {
                         let names: Vec<String> = crate::derived::rig_bones(rig).into_iter().map(|b| b.name).collect();
                         let mut clips = load_clips(meta, &animation_floats, Some(&names))?;
-                        vehicle_tracks(&mut clips, name, &names, def.get("classes"));
+                        keep_last_tracks(&mut clips);
                         Some(clips)
                     }
                     None => None,
@@ -960,5 +972,100 @@ mod craft_rig_tests {
         // No rig for the model: nothing new to draw.
         let (name, drawn) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
         assert_eq!((name.as_str(), drawn.len()), ("made_up_walker", 0));
+    }
+}
+
+#[cfg(test)]
+mod shared_model_tests {
+    use super::*;
+    use crate::battle::{FetchLog, RosterReport, SideFiles, Swbf2Battle, VehicleBufs};
+    use crate::json::parse;
+    use crate::mission::{Policy, Query};
+
+    // A cargo walker whose clip moves its mast and an armed one that turns the same mast as its turret.
+    const LOCAL: &str = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]";
+    const POINTS: &str = "[[-2,0,0],[1,0,0],[0,1,0]]";
+
+    fn battle(family: GameFamily) -> Battle {
+        let (empty, none) = (|| parse("{}").unwrap(), || Rc::<[u8]>::from([]));
+        Battle {
+            family, map: "zed1".into(), query_text: String::new(), query: Query::parse(""), map_data: empty(), anim_meta: empty(),
+            common: empty(), effects: empty(), world: empty(),
+            policy: Policy { screen: false, side: "zed".into(), class_name: "trooper".into(), team: 1.0, post: None },
+            side: "zed".into(), unit: "trooper".into(), soldier_def: empty(), anim_buf: none(), coll_buf: none(), coll_index_buf: none(),
+            coll_poly_buf: none(), ground_buf: none(), ground_index_buf: none(), side_fx: None, props: None, props_buf: None,
+            props_index_buf: None, props_coll_buf: None, props_coll_index_buf: None, props_coll_poly_buf: None, props_anim_buf: None,
+            vehicle_dir: String::new(), vehicle_def: None, vehicle_bufs: None, sides: vec![], bodies: vec![], walkers: vec![], nav: None,
+            ai_mission: None, class_data: vec![], nav_bin: None, fetched: FetchLog::default(), swbf2: None,
+        }
+    }
+
+    fn keys() -> Rc<[u8]> {
+        Rc::from([[0.0_f32, 0.0, 0.0, 1.0, 0.0, -2.0, 0.0]; 2].concat().iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>())
+    }
+
+    fn battle_2004(order: [&str; 2]) -> Battle {
+        let class = |name: &str| match name {
+            "cargo" => r#""cargo":{"base":"walker","model":"zed","seats":[]}"#,
+            _ => r#""armed":{"base":"commandwalker","model":"zed","seats":[{"settings":{"TurretNodeName":"Mast"},"weapons":[]}]}"#,
+        };
+        let mut b = battle(GameFamily::Swbf1);
+        b.vehicle_def = Some(parse(&format!(r#"{{"classes":{{{},{}}},
+            "models":{{"zed":{{"bones":[{{"name":"root","parent":-1,"local":{LOCAL}}},{{"name":"mast","parent":0,"local":{LOCAL}}}],"parts":[]}}}},
+            "collision":{{"zed":{{"positions":[],"indices":[]}}}},
+            "animations":{{"zed":{{"fps":30,"clips":{{"death01":{{"frames":1,"flags":0,"offset":0,"tracks":[0,1],"travel":[0,0,0]}}}}}}}}}}"#,
+            class(order[0]), class(order[1]))).unwrap());
+        let none = Rc::<[u8]>::from([]);
+        b.vehicle_bufs = Some(VehicleBufs { models: none.clone(), models_index: none.clone(), extras: none.clone(), extras_index: none, animations: Some(keys()) });
+        b
+    }
+
+    fn battle_2005(order: [&str; 2]) -> Battle {
+        let mut files = crate::files::MemFiles::default();
+        files.insert("maps/zed1/map.json", format!(r#"{{"family":"swbf2","bounds":{{"min":[-50,-50,-50],"max":[50,50,50]}},
+            "meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{{}},"commandPosts":[],"layers":{{}},
+            "missions":{{"zed1_con":{{"layers":[],"sides":{{}}}}}},
+            "placedObjects":[{{"name":"pad","class":"pad","base":"vehiclespawn","matrix":{LOCAL},"position":[0,0,0],
+                "properties":[["ClassRepATK","{}"],["ClassCISDEF","{}"]]}}]}}"#, order[0], order[1]).into_bytes());
+        files.insert("maps/zed1/vehicles/vehicles.json", format!(r#"{{"version":1,"models":{{"zed":{{
+            "skeleton":[{{"name":"root","parent":null,"local":{LOCAL}}},{{"name":"mast","parent":0,"local":{LOCAL}}}],
+            "primitives":[{{"name":"plate","mask":0,"kind":4,"positions":{POINTS},"indices":[0,1,2]}}]}}}},
+            "classes":{{"cargo":{{"model":"zed"}},"armed":{{"model":"zed"}}}}}}"#).into_bytes());
+        let admission = crate::map::MapAdmission::load(&files, GameFamily::Swbf2, "zed1", Some("zed1_con"), &[]).unwrap();
+        let empty = || parse("{}").unwrap();
+        let crc = crate::zero_hash::crc_hex;
+        let bank = parse(&format!(r#"{{"fps":30,"banks":{{"zed":{{"clips":[{{"crc":"{}","frames":1,"offset":0,"flags":0,"tracks":["{}","{}"]}}]}}}}}}"#,
+            crc("death01"), crc("root"), crc("mast"))).unwrap();
+        let units = parse(r#"{"cargo":{"base":"walker","properties":[["WALKERSECTION","BODY"]]},
+            "armed":{"base":"walker","properties":[["WALKERSECTION","BODY"],["TurretNodeName","Mast"]]}}"#).unwrap();
+        let mut b = battle(GameFamily::Swbf2);
+        b.sides.push(SideFiles { name: "zed".into(), dir: "/sides/zed".into(), units_file: empty(), units, items: empty(), weapons: empty(),
+            fire_points: empty(), weapon_buf: Rc::from([]), weapon_index_buf: Rc::from([]), fx: None });
+        b.swbf2 = Some(Rc::new(Swbf2Battle {
+            map_admission: Rc::new(admission), common_anim_banks: empty(), common_anim_bin: Rc::from([]),
+            side_anim_banks: vec![("zed".into(), bank, keys())], craft_model_floors: vec![], parked_hulls: vec![],
+            unit_anim_banks: vec![], unit_clip_names: vec![], roster: RosterReport::default(),
+        }));
+        let teams = crate::vehicle_swbf2::TeamSetup { factions: [Some("rep".into()), Some("cis".into())] };
+        crate::vehicle_swbf2::attach(&mut b, &teams).unwrap();
+        b
+    }
+
+    #[test]
+    fn two_walkers_of_one_model_each_keep_their_own_animation() {
+        for order in [["cargo", "armed"], ["armed", "cargo"]] {
+            for battle in [battle_2004(order), battle_2005(order)] {
+                let family = battle.family;
+                let content = Content::build(battle).unwrap();
+                let tracks = |name: &str| {
+                    let class = content.battle.vehicle_def.as_ref().unwrap().get("classes").unwrap().get(name).unwrap();
+                    let model = class.get("model").and_then(Value::as_str).unwrap();
+                    let template = content.vehicle_templates.iter().find(|t| t.name == model).unwrap();
+                    template.clips_of(class).unwrap().get("death01").unwrap().tracks.clone()
+                };
+                assert_eq!(tracks("cargo"), [0.0, 1.0], "{family:?} {order:?}: its mast falls with its clip");
+                assert_eq!(tracks("armed"), [0.0, -1.0], "{family:?} {order:?}: its turret is left to the aim");
+            }
+        }
     }
 }

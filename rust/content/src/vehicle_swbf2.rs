@@ -963,7 +963,17 @@ fn hit_locations(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<V
 struct Built {
     record: Value,
     model: String,
-    animation: Option<Value>,
+    animation: Option<(Clips, Value)>,
+}
+
+/// Whether two classes' walks move the same joints by the same keys.
+fn same_animation(a: Option<&Clips>, b: Option<&Clips>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
+    a.list.len() == b.list.len()
+        && a.list.iter().zip(&b.list).all(|(a, b)| {
+            a.name == b.name && a.fps == b.fps && a.frames_f64() == b.frames_f64() && a.root_motion == b.root_motion
+                && a.stride == b.stride && a.tracks == b.tracks && a.data() == b.data()
+        })
 }
 
 fn class_record(
@@ -1007,7 +1017,7 @@ fn class_record(
         let clips = bank.and_then(|b| walker_animation(&bank_name, b, &bones, &aimed_nodes(&pairs), floats));
         let speed = body.settings.get("AnimationSpeed").and_then(Value::as_str).and_then(leading_number).unwrap_or(1.0);
         fx = walker_fx(&pairs, clips.as_ref().map(|(c, _)| c), speed, pack_model);
-        animation = clips.map(|(_, meta)| meta);
+        animation = clips;
         if fx.get("dying").is_some() {
             final_explosion = pairs
                 .iter()
@@ -1147,6 +1157,7 @@ pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
     let mut collisions: Vec<(String, Value)> = Vec::new();
     let mut animations: Vec<(String, Value)> = Vec::new();
     let mut animation_floats: Vec<f32> = Vec::new();
+    let mut played: HashMap<String, Option<Clips>> = HashMap::new();
     let mut banks: HashMap<String, Option<Rc<Bank>>> = HashMap::new();
     let expc = admission.map_classes.as_ref().and_then(|c| c.get("expc"));
     let mut spawns: Vec<Value> = Vec::new();
@@ -1172,12 +1183,15 @@ pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
                 let Some(mut built) = class_record(
                     &name, unit, pack_class, pack, bank.as_deref(), expc, &mut animation_floats, flies_in_hulls,
                 ) else { continue };
-                // Ground templates own a single collision shape. Two classes
-                // may draw the same model while selecting different pieces.
+                // Ground templates own a single collision shape and a single
+                // animation. Two classes may draw the same model while
+                // selecting different pieces, aiming different nodes or
+                // walking by different banks.
                 if let Some((other, _, _)) = classes.iter().find(|(_, _, model)| *model == built.model) {
                     let first = pack.class(other).expect("admitted class");
                     if first.collision_model != pack_class.collision_model
                         || first.collision_cleared != pack_class.collision_cleared
+                        || !same_animation(played.get(&built.model).and_then(Option::as_ref), built.animation.as_ref().map(|(c, _)| c))
                     {
                         built.model = format!("{}/{}", built.model, name);
                         if let Value::Object(record) = &mut built.record {
@@ -1189,9 +1203,9 @@ pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
                     let (Some(r), Some(c)) = (rig(pack, &name, unit), collision(pack, &name)) else { continue };
                     rigs.push((built.model.clone(), r));
                     collisions.push((built.model.clone(), c));
-                    if let Some(meta) = built.animation {
-                        animations.push((built.model.clone(), meta));
-                    }
+                    let (clips, meta) = built.animation.unzip();
+                    animations.extend(meta.map(|meta| (built.model.clone(), meta)));
+                    played.insert(built.model.clone(), clips);
                 }
                 classes.push((name.clone(), built.record, built.model));
             }

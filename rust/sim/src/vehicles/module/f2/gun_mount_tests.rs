@@ -17,15 +17,19 @@ fn guns_stay_mounted(w: &crate::world::owner::World, swbf2: bool, seen: &mut BTr
         let source = HullSource { name: &name, def: &w.fleet.defs.as_ref().unwrap()[&name], template: w.fleet.model_of(&name).unwrap(),
             slot: i, slot_matrix: &Matrix4::default().elements, swbf2 };
         let mut worst: (f64, String) = Default::default();
-        for crew in 0..1usize << v.seat_leases.len().min(2) {
+        // Nobody, each seat alone, and everybody.
+        let seats = v.seat_leases.len();
+        for crew in std::iter::once(0).chain((0..seats).map(|s| 1usize << s)).chain((seats > 1).then_some((1 << seats) - 1)) {
             for speed in [0.0, 1.5] {
-                for (yaw, pitch) in [(0.0, 0.0), (0.4, 0.2), (-0.4, -0.2)] {
+                // The same aim in every seat, then each seat turned against the one before it.
+                for (yaw, pitch, turn) in [(0.0, 0.0, 1.0), (0.4, 0.2, 1.0), (0.4, 0.2, -1.0)] {
                     // A new hull each time, as after a respawn.
                     let (mut hull, _) = build(&source, i, r, i as u32);
                     hull.alive = true;
                     for (s, seat) in hull.seats.iter_mut().enumerate() {
                         seat.lease = (crew >> s & 1 == 1).then(|| Lease { network_human: true, ..Default::default() });
-                        (seat.aim_yaw, seat.pitch) = (yaw, pitch);
+                        let side = if s % 2 == 1 { turn } else { 1.0 };
+                        (seat.aim_yaw, seat.pitch) = (yaw * side, pitch * side);
                     }
                     hull.velocity.z = speed;
                     // The world's clock stands at 0: every barrel has just fired.
@@ -56,7 +60,7 @@ fn guns_stay_mounted(w: &crate::world::owner::World, swbf2: bool, seen: &mut BTr
                         for (bone, slide) in turned.chain(barrels.iter().copied()) {
                             let (gap, part) = off(bone, slide);
                             if gap > worst.0 {
-                                worst = (gap, format!("{part}, crew {crew:02b}, speed {speed}, aim {yaw} {pitch}"));
+                                worst = (gap, format!("{part}, crew {crew:02b}, speed {speed}, aim {yaw} {pitch} {turn}"));
                             }
                         }
                         // A barrel only slides: it points where the node it hangs from does.
@@ -72,7 +76,7 @@ fn guns_stay_mounted(w: &crate::world::owner::World, swbf2: bool, seen: &mut BTr
                 }
             }
         }
-        println!("{name}: guns off their mounts by at most {:.4} ({})", worst.0, worst.1);
+        println!("{name}, {seats} seats: guns off their mounts by at most {:.4} ({})", worst.0, worst.1);
         seen.insert(name, worst.0);
     }
 }

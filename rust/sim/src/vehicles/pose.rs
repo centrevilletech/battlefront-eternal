@@ -884,8 +884,8 @@ fn apply(pose: &mut Pose, rig: &mut HullRig) {
 /// A hull class's walk clips, from its template (rust/content): the pose
 /// sampler's copy of each, its length and its stride. None for a template
 /// without clips (`this.clips` null).
-pub fn walk_clips(template: &bfe_content::content::VehicleTemplate) -> Option<WalkClips> {
-    let clips = template.clips.as_ref()?;
+pub fn walk_clips(template: &bfe_content::content::VehicleTemplate, def: &bfe_content::value::Value) -> Option<WalkClips> {
+    let clips = template.clips_of(def)?;
     let get = |name: &str| {
         clips.get(name).map(|c| WalkClip { clip: std::rc::Rc::new(crate::rig::content::clip(c)), duration: c.duration, stride: c.stride })
     };

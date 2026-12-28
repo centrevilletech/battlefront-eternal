@@ -154,27 +154,22 @@ pub fn keep_last_tracks(clips: &mut Clips) {
     }
 }
 
-/// A vehicle model's clips as its pose plays them: each joint's last track (`keep_last_tracks`), and none for
-/// the nodes a walker's guns turn and slide (its classes' turret, aimer and barrel nodes). The original places
-/// those from the model's own rest pose on every frame, whatever the clip says, crewed or not. The AT-AT's
-/// clips key its head half a turn round with the guns placed to match, so a head turned to its aim alone
-/// would leave the guns metres away.
-pub fn vehicle_tracks(clips: &mut Clips, model: &str, bones: &[String], classes: Option<&Value>) {
-    keep_last_tracks(clips);
+/// Leaves out of a walker's clips the nodes its class's guns turn and slide (its turret, aimer and barrel
+/// nodes). The original places those from the model's own rest pose on every frame, whatever the clip says,
+/// crewed or not. The AT-AT's clips key its head half a turn round with the guns placed to match, so a head
+/// turned to its aim alone would leave the guns metres away.
+pub fn leave_aimed_nodes(clips: &mut Clips, bones: &[String], class: &Value) {
+    if !matches!(class.get("base").and_then(Value::as_str), Some("walker" | "commandwalker")) {
+        return;
+    }
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
     let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&[]).to_vec();
     let mut aimed: Vec<String> = Vec::new();
-    for (_, class) in classes.and_then(Value::as_object).into_iter().flat_map(|o| o.entries()) {
-        let walks = matches!(class.get("base").and_then(Value::as_str), Some("walker" | "commandwalker"));
-        if !walks || class.get("model").and_then(Value::as_str) != Some(model) {
-            continue;
-        }
-        for seat in list(class.get("seats")) {
-            aimed.extend(text(seat.get("settings").and_then(|s| s.get("TurretNodeName"))));
-            for aimer in list(seat.get("weapons")).iter().flat_map(|w| list(w.get("aimers"))) {
-                aimed.extend(text(aimer.get("node")));
-                aimed.extend(list(aimer.get("barrels")).iter().filter_map(|b| text(b.get("BarrelNodeName"))));
-            }
+    for seat in list(class.get("seats")) {
+        aimed.extend(text(seat.get("settings").and_then(|s| s.get("TurretNodeName"))));
+        for aimer in list(seat.get("weapons")).iter().flat_map(|w| list(w.get("aimers"))) {
+            aimed.extend(text(aimer.get("node")));
+            aimed.extend(list(aimer.get("barrels")).iter().filter_map(|b| text(b.get("BarrelNodeName"))));
         }
     }
     for track in clips.list.iter_mut().flat_map(|clip| &mut clip.tracks) {
@@ -629,26 +624,25 @@ mod tests {
         )
         .unwrap();
         let floats: Rc<[f32]> = Rc::from(vec![0.0f32; 49]);
-        let tracks = |base: &str, model: &str| {
-            let classes = parse(&format!(
-                r#"{{"zed": {{"base": "{base}", "model": "{model}", "seats": [
+        let tracks = |base: &str| {
+            let class = parse(&format!(
+                r#"{{"base": "{base}", "seats": [
                     {{"settings": {{}}, "weapons": [{{"aimers": [{{"node": "aimer_head", "barrels": [{{"BarrelNodeName": "Barrel_L"}}]}}]}}]}},
                     {{"settings": {{"TurretNodeName": "aimer_head"}}, "weapons": [{{"aimers": [{{"node": "aimer_gun"}}]}}]}}
-                ]}}}}"#
+                ]}}"#
             ))
             .unwrap();
             let mut clips = load_clips(&bank, &floats, None).unwrap();
-            vehicle_tracks(&mut clips, "zed_model", &bones, Some(&classes));
+            keep_last_tracks(&mut clips);
+            leave_aimed_nodes(&mut clips, &bones, &class);
             ["idle", "death01"].map(|name| clips.get(name).unwrap().tracks.clone())
         };
         // The root, the leg and the fire point keep their keys.
         for base in ["walker", "commandwalker"] {
-            assert_eq!(tracks(base, "zed_model"), [vec![0., -1., -1., -1., -1., 4., 5.], vec![5., -1., -1.]]);
+            assert_eq!(tracks(base), [vec![0., -1., -1., -1., -1., 4., 5.], vec![5., -1., -1.]]);
         }
-        // A craft's gear clip and another model's clips are played whole, a joint's last track once.
-        for (base, model) in [("flyer", "zed_model"), ("walker", "other")] {
-            assert_eq!(tracks(base, model), [vec![0., -1., 1., 2., 3., 4., 5.], vec![5., 1., 3.]]);
-        }
+        // A craft's gear clip is played whole, a joint's last track once.
+        assert_eq!(tracks("flyer"), [vec![0., -1., 1., 2., 3., 4., 5.], vec![5., 1., 3.]]);
     }
 
     #[test]
