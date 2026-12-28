@@ -107,7 +107,7 @@ pub const TURRET_AIM: Kind = 37;
 /// bots. A client reconciles its hero's combo against it; without it, against the
 /// shared display (kind 5).
 pub const OWN_MELEE: Kind = 38;
-/// Active offense, defense and health regeneration on soldier lives, from
+/// Active offense, defense, health regeneration and poison on soldier lives, from
 /// medals, power-ups and auras. Optional display state (`store_world::buffs`).
 pub const BUFFS: Kind = 39;
 /// The distance of the nearest missile guiding on the craft or vehicle a player flies or mans a gun
@@ -260,7 +260,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
-    Support { kind: BUFFS, min: super::store_world::buffs::REVISION, max: super::store_world::buffs::REVISION },
+    Support { kind: BUFFS, min: 1, max: super::store_world::buffs::REVISION },
     Support { kind: MISSILE_WARNING, min: super::missile_warning::REVISION, max: super::missile_warning::REVISION },
     Support { kind: CLOAK, min: super::store_world::cloak::REVISION, max: super::store_world::cloak::REVISION },
 ];
@@ -810,7 +810,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
             }
             (WORLD_ANIM, super::world_anim::CLOCKS_ONLY) if id == 0 => super::world_anim::validate(id, body),
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
-            (BUFFS, super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
+            (BUFFS, 1 | super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
             (CLOAK, super::store_world::cloak::REVISION) => super::store_world::cloak::read(id, payload).map(drop),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;

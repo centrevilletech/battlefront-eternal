@@ -41,7 +41,7 @@ ParticleLengthMinSpeed ParticleLengthMaxSpeed""".split()
 HDR_FIELDS = {"DownSizeFactor": 0.25, "NumBloomPasses": 5, "MaxTotalWeight": 1.2, "GlowThreshold": 0.5, "GlowFactor": 1.0}
 SHADOW_DEFAULT_INTENSITY = 0.5
 CONFIG_NAMES.update({fnv1a(key): key for key in ["Effect", "Enable", "Intensity", *DUST_FIELDS, *HDR_FIELDS]})
-PACK_VERSION = 12
+PACK_VERSION = 13
 # The first joint repair wrote True. Only missions reporting a potentially
 # recoverable socket need to run this part of preparation again.
 MOUNT_JOINTS_VERSION = 2
@@ -59,7 +59,8 @@ FLASH_FIELDS = ("MuzzleFlash", "FlashRadius", "FlashLength", "FlashColor",
 # The officer's PlayEffectOnOwner is a separate, one-shot effect.
 BUFF_EFFECTS = {"BuffOffenseEffect": "com_sfx_buffed_offense",
                 "BuffDefenseEffect": "com_sfx_buffed_defense",
-                "BuffHealthEffect": "com_sfx_buffed_regen"}
+                "BuffHealthEffect": "com_sfx_buffed_regen",
+                "DebuffEffect": "com_sfx_buffed_poison"}
 ODF_NAMES = {f"{fnv1a(key):08x}": key
              for key in (*FX_KEYS, *FLASH_FIELDS, *BUFF_EFFECTS, "Discharge", "AddParticleEffect", "ExplosionCritical",
                          "ExplosionBreak", "ChildAsteroid")}
