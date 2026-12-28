@@ -376,7 +376,8 @@ impl Clocks {
         let mut last_contact = None;
         let mut last_melee = None;
         for e in contacts {
-            if e.target.slot != row[r::ID] as u32
+            if e.target.generation == 0
+                || e.target.slot != row[r::ID] as u32
                 || e.target.generation != row[r::GENERATION] as u32
                 || e.tick > tick
                 || e.outcome != Outcome::Hit
@@ -2258,5 +2259,27 @@ mod tests {
         online.contact_impact(30, Direction::Backward);
         let o10 = online.state(&row, 30, 0, &class);
         assert!(o10.melee_hit && o10.impact == Some(Direction::Backward) && o10.hit_elapsed == Some(0.));
+
+        // 3. Non-soldier body contacts (vehicle/turret/prop: LifeId::default() locally, or
+        //    schema-8 contact without targetId/name online) must not trigger soldier flinch.
+        let mut body_only = Clocks::default();
+        let mut row0 = [0.; r::STRIDE];
+        row0[r::ID] = 0.;
+        row0[r::GENERATION] = 0.;
+        row0[r::HEALTH] = 100.;
+        body_only.state(&row0, 10, 0, &class);
+        let body_hit = Contact { target: LifeId::default(), ..saber_hit };
+        body_only.local_contacts([body_hit].into_iter(), &row0, 20);
+        let b0 = body_only.state(&row0, 20, 0, &class);
+        assert!(!b0.melee_hit && b0.hit_elapsed.is_none());
+
+        let mut field = Field::default();
+        field.row[r::KIND] = f64::from(k::COMBAT);
+        field.row[r::SCHEMA] = 8.;
+        field.row[r::TICK] = 20.;
+        let json = br#"{"kind":"contact","action":"hit","weaponId":1,"ownerId":10,"ownerGeneration":1,"position":[2,1,0]}"#;
+        field.bytes[..json.len()].copy_from_slice(json);
+        field.length = json.len();
+        assert_eq!(contact_impact(&field), None);
     }
 }

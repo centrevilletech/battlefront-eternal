@@ -5008,6 +5008,29 @@ mod batch_tests {
         step(&mut sound, &mut receiver);
         let live = live_sounds(&sound);
         assert!(!live.contains(&9), "caught throw twirl must stop: {live:?}");
+
+        // 4. Vehicle/turret/prop melee contact (no targetId/name) and thrown saber hit
+        //    both trigger the blade's hit sound (4) online.
+        let hit_voices = |sound: &Sound| -> usize {
+            sound.runtime.phase.engine.voices.iter().filter(|v| !v.done && v.sound == 4).count()
+        };
+        let before_body_hit = hit_voices(&sound);
+        receiver.clock.shown = 110.0;
+        receiver.own.tick = 110.0;
+        push_schema8(&mut receiver, 110., &format!(
+            r#"{{"kind":"contact","action":"hit","weaponId":{quad_blade},"ownerId":10,"ownerGeneration":1,"position":[2,1,0]}}"#
+        ));
+        step(&mut sound, &mut receiver);
+        assert_eq!(hit_voices(&sound), before_body_hit + 1, "vehicle/body melee contact hit sound missing");
+
+        let before_throw_hit = hit_voices(&sound);
+        receiver.clock.shown = 112.0;
+        receiver.own.tick = 112.0;
+        push_schema8(&mut receiver, 112., &format!(
+            r#"{{"kind":"contact","action":"throwHit","weaponId":{quad_blade},"ownerId":10,"ownerGeneration":1,"targetId":20,"targetGeneration":2,"position":[2,1,0],"name":"forward"}}"#
+        ));
+        step(&mut sound, &mut receiver);
+        assert_eq!(hit_voices(&sound), before_throw_hit + 1, "thrown saber contact hit sound missing");
         assert!(sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN));
         assert!(!sound.runtime.phase.swbf2().unwrap().sabers.blade_active(1), "tumbling hero must extinguish saber");
 

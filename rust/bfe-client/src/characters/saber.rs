@@ -1026,4 +1026,27 @@ mod tests {
         let both_mid = off_at_idle.newest_first().next().unwrap().length_at(23., edge.turn_on_time);
         assert!((both_mid - 0.75 * 0.5).abs() < 1e-6, "combined {both_mid}");
     }
+
+    #[test]
+    fn blade_trail_budget_covers_swing_dash_and_throw_in_classic_and_enhanced() {
+        let mut edge = test_edge(DEFAULT_TURN_ON_TIME);
+        edge.trail = Some(1);
+        let mut h = History::default();
+        for t in 10..=14u32 {
+            let mut m = Matrix4::default();
+            m.elements[12] = f64::from(t - 10) * 0.4;
+            // Both swing/dash (actor.trail) and thrown outbound/return (flying) publish attack = true.
+            h.publish(t, &m, &edge, true, true, true);
+        }
+        // Active during motion in both Classic (7.2 ticks) and Enhanced (12.0 ticks).
+        assert_eq!(h.budget(&edge, 14., CLASSIC_TRAIL_LIFETIME), (2, 1));
+        assert_eq!(h.budget(&edge, 14., ENHANCED_TRAIL_LIFETIME), (2, 1));
+        // After 8 ticks (past Classic 7.2, within Enhanced 12.0): Classic expires, Enhanced persists.
+        let mut end = Matrix4::default();
+        end.elements[12] = 1.6;
+        h.publish(15, &end, &edge, true, true, false);
+        assert_eq!(h.budget(&edge, 22., CLASSIC_TRAIL_LIFETIME), (2, 0));
+        assert_eq!(h.budget(&edge, 22., ENHANCED_TRAIL_LIFETIME), (2, 1));
+        assert_eq!(h.budget(&edge, 27., ENHANCED_TRAIL_LIFETIME), (2, 0));
+    }
 }
