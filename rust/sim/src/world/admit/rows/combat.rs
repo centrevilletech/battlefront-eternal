@@ -488,10 +488,19 @@ fn save_sent(entries:&mut Vec<(String,f64)>,kind:&str,table:&Definitions,sent:im
     }
 }
 
-/// Restore the actual previously assigned tables from Cx, run one construction
-/// seam, and publish its added ids and original objects. Every later owner
-/// reads the same Value allocations from the shared Content/Defs lifetime.
-pub fn with_bindings<T>(cx:&mut super::Cx,stage:Stage,prepare:impl FnOnce(&mut Bindings,&mut Strings)->Result<(T,Vec<ExportCall>),AdmitError>)->Result<(T,super::Calls),AdmitError> {
+// The factory registers definitions through with_bindings alone. Between
+// bodies it otherwise rebuilds every table several times per soldier. Never
+// carry the tables across stages where other owners can reserve handles.
+pub(in crate::world::admit) fn for_stock<T>(
+    cx: &mut super::Cx, build: impl FnOnce(&mut super::Cx) -> Result<T, AdmitError>,
+) -> Result<T, AdmitError> {
+    cx.stock_bindings = Some(Box::new(restore(cx)?));
+    let result = build(cx);
+    cx.stock_bindings = None;
+    result
+}
+
+fn restore(cx: &super::Cx) -> Result<Bindings, AdmitError> {
     let weapons=load_ids(&cx.ids.defs,&cx.definitions.weapons,"weapon:",Stage::Combat)?;
     let classes=load_ids(&cx.ids.defs,&cx.definitions.classes,"class:",Stage::Combat)?;
     let explosions=load_ids(&cx.ids.defs,&cx.definitions.explosions,"blast:",Stage::Combat)?;
@@ -511,17 +520,25 @@ pub fn with_bindings<T>(cx:&mut super::Cx,stage:Stage,prepare:impl FnOnce(&mut B
             if !value.same(&source) {if let Some(id)=identity(value) {sources.insert(id,(value.clone(),source));}}
         }
     }
-    let mut bindings=Bindings {
+    Ok(Bindings {
         combat:CombatRows {weapons,classes,explosions,calls:Vec::new(),sent_weapons,sent_classes},
         ordnance:super::ordnance::OrdnanceRows::from_definitions(
             ordnance,ordnance_explosions,ordnance_sent)?,
         items:super::items::ItemRows::from_definitions(items,items_sent)?,
         sources,
-    };
-    // The hook may register nested explosions and combat blast definitions.
-    // Capture the shared string prefix before any of those observers run.
-    let start=cx.strings.list.len();
-    let (value,exports)=prepare(&mut bindings,&mut cx.strings)?;
+    })
+}
+
+// Registrations and sent sets are append-only while building stock.
+fn counts(b: &Bindings) -> [usize; 10] {
+    [
+        b.combat.weapons.values.len(), b.combat.classes.values.len(), b.combat.explosions.values.len(),
+        b.ordnance.definitions.values.len(), b.ordnance.explosions.values.len(), b.items.definitions.values.len(),
+        b.combat.sent_weapons.len(), b.combat.sent_classes.len(), b.ordnance.sent_count(), b.items.sent_count(),
+    ]
+}
+
+fn publish(cx: &mut super::Cx, bindings: &Bindings) -> Result<(), AdmitError> {
     save_ids(cx.battle,&mut cx.ids.defs,&mut cx.definitions.weapons,"weapon:",&bindings.combat.weapons,&bindings.sources)?;
     save_ids(cx.battle,&mut cx.ids.defs,&mut cx.definitions.classes,"class:",&bindings.combat.classes,&bindings.sources)?;
     save_ids(cx.battle,&mut cx.ids.defs,&mut cx.definitions.explosions,"blast:",&bindings.combat.explosions,&bindings.sources)?;
@@ -534,6 +551,30 @@ pub fn with_bindings<T>(cx:&mut super::Cx,stage:Stage,prepare:impl FnOnce(&mut B
         (0..bindings.combat.classes.values.len() as u32).filter(|id|bindings.combat.sent_classes.contains(id)))?;
     save_sent(&mut cx.ids.ordnance,"ordnance-sent:",&bindings.ordnance.definitions,0..bindings.ordnance.sent_count() as u32)?;
     save_sent(&mut cx.ids.items,"item-sent:",&bindings.items.definitions,0..bindings.items.sent_count() as u32)?;
+    Ok(())
+}
+
+/// Restore the actual previously assigned tables from Cx, run one construction
+/// seam, and publish its added ids and original objects. Every later owner
+/// reads the same Value allocations from the shared Content/Defs lifetime.
+pub fn with_bindings<T>(cx:&mut super::Cx,stage:Stage,prepare:impl FnOnce(&mut Bindings,&mut Strings)->Result<(T,Vec<ExportCall>),AdmitError>)->Result<(T,super::Calls),AdmitError> {
+    let stock = cx.stock_bindings.is_some();
+    let mut bindings = match cx.stock_bindings.take() {
+        Some(saved) => saved,
+        None => Box::new(restore(cx)?),
+    };
+    let before = counts(&bindings);
+    // The hook may register nested explosions and combat blast definitions.
+    // Capture the shared string prefix before any of those observers run.
+    let start=cx.strings.list.len();
+    let (value,exports)=prepare(&mut bindings,&mut cx.strings)?;
+    if !stock || counts(&bindings) != before {
+        publish(cx, &bindings)?;
+        // Reconstruct exactly what the next owner would see, including
+        // the original source of a newly registered derived definition.
+        if stock { *bindings = restore(cx)?; }
+    }
+    if stock { cx.stock_bindings = Some(bindings); }
     // Each export retained its interner position when it was encoded.
     // Moving parent-field interns past a nested call would change later ids.
     // Replay these exact prefixes even when a text is not in that child row.

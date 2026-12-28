@@ -328,8 +328,8 @@ pub struct Prepared {
     /// By wire definition id: a mine's fuse in seconds (its `LifeSpan`),
     /// where it has one; the audio scene ticks it away with `TickSound`.
     pub item_timers: Vec<Option<f64>>,
-    /// By wire definition id: a 2005 auto turret round's gun's sound class (its
-    /// FireSound plays where the round leaves); usize::MAX for every other.
+    /// A 2005 auto turret or recon droid gun's sound class by round id.
+    /// Its FireSound plays where the round leaves. Other ids hold usize::MAX.
     pub turret_fire: Vec<usize>,
     /// The combat registry's size and the deployed definitions' paths: ids
     /// past it sound only while the server names these same paths.

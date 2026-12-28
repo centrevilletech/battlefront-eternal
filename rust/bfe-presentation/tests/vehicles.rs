@@ -499,3 +499,51 @@ fn a_reused_rig_starts_at_the_new_hulls_gear_even_for_the_same_generation() {
         v.unbind_rig(r);
     }
 }
+
+#[test]
+fn a_rig_reused_after_a_walkers_death_has_its_guns_at_rest_until_they_are_aimed() {
+    let mut v = Vehicles::new();
+    // The clips leave the turret and barrel to the aim: only the body's track is bound.
+    let c = v.load_clip(2, 30.0, false, vec![0, -1, -1], [[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]; 6].concat());
+    let mut d: RigInput = serde_json::from_value(rig(true, c)).unwrap();
+    d.wheels.clear();
+    d.legs = None;
+    d.seats[0].muzzles.clear();
+    let r = v.add_rig(d);
+    let local = |v: &Vehicles, o: usize, bone: usize| -> Vec<f64> {
+        // Undo the hull's own place and heading: the marker 2 m down the barrel.
+        let w = &v.stream_out[o + eo::STRIDE + ao::STRIDE + bone * vn::STRIDE + vn::WORLD..][..16];
+        let (x, y, z) = (w[12] - 5.0, w[13] - 1.0, w[14] + 2.0);
+        let (sin, cos) = 0.5_f64.sin_cos();
+        vec![x * cos - z * sin, y, x * sin + z * cos]
+    };
+    let near = |a: &[f64], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    let mut fresh = Vec::new();
+    for life in 0..3 {
+        let o = entry(&mut v, 0, r, mode::ALIVE, 1.0 / 60.0);
+        let seats = v.slot_seats(r, 0);
+        v.stream_in[seats..seats + 2 * si::STRIDE].fill(0.0);
+        frame(&mut v, 1);
+        let empty = local(&v, o, 4);
+        if life == 0 {
+            fresh = empty.clone();
+        }
+        assert!(near(&empty, [0.0, 1.5, 2.0]) && empty == fresh, "life {life}: {empty:?}");
+        // A gunner turns it well off, then it is destroyed; the second one leaves mid-blend.
+        for _ in 0..30 {
+            entry(&mut v, 0, r, mode::ALIVE, 1.0 / 60.0);
+            let at = seats + si::STRIDE;
+            v.stream_in[at + si::HELD] = 1.0;
+            v.stream_in[at + si::POSE] = 1.0;
+            v.stream_in[at + si::AIM_YAW] = 1.7;
+            v.stream_in[at + si::PITCH] = 0.3;
+            frame(&mut v, 1);
+        }
+        assert!(!near(&local(&v, o, 4), [0.0, 1.5, 2.0]));
+        assert!(near(&local(&v, o, 2), [0.0, 1.0, 0.0]), "the turret stays on its mount");
+        entry(&mut v, 0, r, mode::DYING, 1.0 / 60.0);
+        v.input[vf::STRIDE + ve::DYING] = if life == 1 { 1.95 } else { 0.5 };
+        frame(&mut v, 1);
+        v.unbind_rig(r);
+    }
+}

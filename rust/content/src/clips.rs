@@ -154,6 +154,31 @@ pub fn keep_last_tracks(clips: &mut Clips) {
     }
 }
 
+/// Leaves out of a walker's clips the nodes its class's guns turn and slide (its turret, aimer and barrel
+/// nodes). The original places those from the model's own rest pose on every frame, whatever the clip says,
+/// crewed or not. The AT-AT's clips key its head half a turn round with the guns placed to match, so a head
+/// turned to its aim alone would leave the guns metres away.
+pub fn leave_aimed_nodes(clips: &mut Clips, bones: &[String], class: &Value) {
+    if !matches!(class.get("base").and_then(Value::as_str), Some("walker" | "commandwalker")) {
+        return;
+    }
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&[]).to_vec();
+    let mut aimed: Vec<String> = Vec::new();
+    for seat in list(class.get("seats")) {
+        aimed.extend(text(seat.get("settings").and_then(|s| s.get("TurretNodeName"))));
+        for aimer in list(seat.get("weapons")).iter().flat_map(|w| list(w.get("aimers"))) {
+            aimed.extend(text(aimer.get("node")));
+            aimed.extend(list(aimer.get("barrels")).iter().filter_map(|b| text(b.get("BarrelNodeName"))));
+        }
+    }
+    for track in clips.list.iter_mut().flat_map(|clip| &mut clip.tracks) {
+        if *track >= 0.0 && bones.get(*track as usize).is_some_and(|bone| aimed.contains(&bone.to_lowercase())) {
+            *track = -1.0;
+        }
+    }
+}
+
 /// Statistics from binding 2005 animation bank tracks onto a skeleton by bone CRC.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CrcBindStats {
@@ -598,6 +623,38 @@ mod tests {
         assert!((ca.stride - 2.0).abs() < 1e-6);
         assert!((cb.stride - 2.0).abs() < 1e-6);
         assert!((stats_a.unbound_share() - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_walkers_clips_leave_its_turret_guns_and_barrels_to_the_aim() {
+        let bones = ["Root", "Aimer_Head", "aimer_gun", "barrel_l", "hp_fire", "leg"].map(String::from);
+        let bank = parse(
+            r#"{"fps": 30, "clips": {
+                "idle": {"frames": 1, "flags": 0, "offset": 0, "tracks": [0, 1, 1, 2, 3, 4, 5], "travel": [0, 0, 0]},
+                "death01": {"frames": 1, "flags": 0, "offset": 0, "tracks": [5, 1, 3], "travel": [0, 0, 0]}
+            }}"#,
+        )
+        .unwrap();
+        let floats: Rc<[f32]> = Rc::from(vec![0.0f32; 49]);
+        let tracks = |base: &str| {
+            let class = parse(&format!(
+                r#"{{"base": "{base}", "seats": [
+                    {{"settings": {{}}, "weapons": [{{"aimers": [{{"node": "aimer_head", "barrels": [{{"BarrelNodeName": "Barrel_L"}}]}}]}}]}},
+                    {{"settings": {{"TurretNodeName": "aimer_head"}}, "weapons": [{{"aimers": [{{"node": "aimer_gun"}}]}}]}}
+                ]}}"#
+            ))
+            .unwrap();
+            let mut clips = load_clips(&bank, &floats, None).unwrap();
+            keep_last_tracks(&mut clips);
+            leave_aimed_nodes(&mut clips, &bones, &class);
+            ["idle", "death01"].map(|name| clips.get(name).unwrap().tracks.clone())
+        };
+        // The root, the leg and the fire point keep their keys.
+        for base in ["walker", "commandwalker"] {
+            assert_eq!(tracks(base), [vec![0., -1., -1., -1., -1., 4., 5.], vec![5., -1., -1.]]);
+        }
+        // A craft's gear clip is played whole, a joint's last track once.
+        assert_eq!(tracks("flyer"), [vec![0., -1., 1., 2., 3., 4., 5.], vec![5., 1., 3.]]);
     }
 
     #[test]

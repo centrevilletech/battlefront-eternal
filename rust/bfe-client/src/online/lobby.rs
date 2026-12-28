@@ -178,7 +178,10 @@ mod tests {
     const OTHER: &str = "fedcba9876543210fedcba9876543210";
 
     fn written(kind: u8) -> Entry { bfe_sim::wire::revisions::written(kind).unwrap() }
-    fn record(kind: u8, body: Value) -> Vec<u8> { serde_json::to_vec(&record_message(kind, 1, body)).unwrap() }
+    fn record(kind: u8, body: Value) -> Vec<u8> {
+        let revision = bfe_sim::wire::revisions::written(kind).map_or(1, |entry| entry.revision);
+        serde_json::to_vec(&record_message(kind, revision, body)).unwrap()
+    }
     fn notice(token: &str, mode: &str) -> Value { json!({"match": token, "mode": mode, "reason": "missing-content"}) }
     fn board(tick: u32, token: &str) -> Value {
         json!({"match": token, "tick": tick, "phase": 1, "winner": 0, "teams": [[1, "Blue", 1, 0]], "rows": []})

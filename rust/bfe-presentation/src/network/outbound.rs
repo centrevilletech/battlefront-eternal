@@ -65,6 +65,9 @@ impl Outbound {
             if !emitted&&self.fire_held[button]{self.fire(button,true,true);}
         }
     }
+    /// The next command changes what is asked for as a held key's change does,
+    /// so it goes on its own tick instead of waiting for the ordinary cadence.
+    pub fn revise(&mut self) {self.revision=self.revision.wrapping_add(1);}
     // EntityInputSender's cadence uses the most recently delivered held
     // revision. A failed transport leaves that revision and clock unchanged.
     pub fn allow(&self,tick:f64,edges:usize,interval:usize)->bool {

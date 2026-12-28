@@ -129,6 +129,9 @@ impl Replicas {
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         self.present_charges(own, prediction);
         self.present_swbf2_charges(receiver, prediction, arms, characters.as_deref_mut());
+        if let Some(chars) = characters.as_deref_mut() {
+            chars.collect_wings(&self.jets, &mut self.combat);
+        }
         let scoped = self.cameras.scoped_eye;
         let (bound, slots, units, models, guns) = (
             &self.bound,

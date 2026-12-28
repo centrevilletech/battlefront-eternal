@@ -207,6 +207,5 @@ pub(super) fn admitted() -> Views {
         rendered: false,
         last_flash: None,
         motion_time: [0.3; 7],
-        curves: Default::default(),
     }
 }

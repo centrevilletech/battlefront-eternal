@@ -158,6 +158,44 @@ fn the_lens_survives_a_camera_reset_and_a_new_turret() {
 }
 
 #[test]
+fn turret_zoom_magnifies_both_views_without_losing_the_line_of_fire() {
+    let lens = Lens::player(1.0, 1.2, 1.0);
+    for first in [false, true] {
+        let mut p = phase(View::Turret, 16. / 9., lens);
+        p.input[f::FIRST_PERSON] = f64::from(first);
+        p.input[f::TURRET_TILT] = 0.12;
+        p.input[f::ZOOM] = 4.; // Even a zoomed soldier can't magnify a gun without a sight.
+        p.frame::<V8, _>(&mut Open);
+        let normal = p.output[o::PROJECTION + 5];
+        let base = p.input[if first { f::TURRET_FIRST } else { f::TURRET_THIRD }];
+        assert_ne!(p.input[f::TURRET_FIRST], p.input[f::TURRET_THIRD]);
+        assert!((p.output[o::FOV] - lens.vertical::<V8>(base, 16. / 9., 16. / 9., Group::Vehicle)).abs() < 1e-10);
+        let position = &p.output[o::POSITION..o::POSITION + 3];
+        p.input[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(position);
+        // Project the gun's +Z direction using the drawn view and projection.
+        let line = |p: &Phase| -p.output[o::INVERSE + 9] * p.output[o::PROJECTION + 5] / p.output[o::INVERSE + 10];
+        let aim = line(&p);
+        assert!(aim.abs() < 1.);
+        for factor in [2., 8., 1.] {
+            p.set_turret_zoom(Some(factor), false);
+            for _ in 0..90 {
+                p.frame::<V8, _>(&mut Open);
+                assert!((line(&p) - aim).abs() < 1e-10);
+                assert_eq!(p.output[o::POSITION..o::POSITION + 3], p.input[f::CAMERA_POSITION..f::CAMERA_POSITION + 3]);
+            }
+            let measured = p.output[o::PROJECTION + 5] / normal;
+            assert!((measured - factor).abs() < 1e-10, "first={first}, expected {factor}x, got {measured}x");
+        }
+        p.set_turret_zoom(Some(5.), false);
+        p.frame::<V8, _>(&mut Open);
+        assert!(p.output[o::PROJECTION + 5] > normal);
+        p.set_turret_zoom(None, true);
+        p.frame::<V8, _>(&mut Open);
+        assert_eq!(p.output[o::PROJECTION + 5], normal, "no residual zoom on a replacement gun");
+    }
+}
+
+#[test]
 fn a_turret_taken_up_again_starts_its_camera_afresh() {
     let place = |p: &mut Phase| {
         p.input[f::TURRET_ID] = 7.0;

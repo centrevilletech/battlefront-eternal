@@ -335,6 +335,8 @@ struct Slot {
     cloak_fade: f64,
     /// True when a stealthed enemy should hide attached buff glows from this viewer.
     cloak_hidden: bool,
+    /// This frame's flight effect replaces the folded wing accessory.
+    flying_wings: bool,
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Drawn {
@@ -411,6 +413,19 @@ impl Slot {
             None => self.actor.place_at(&model.class, shown, false, pose),
         }
     }
+
+    fn jetting(state: &State) -> bool {
+        state.air == bfe_content_native::animation2::state::Air::Jet
+            && state.action != Action::Death
+            && state.seat.is_none()
+    }
+
+    fn ribcage(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>, chest: usize) -> ([f64; 3], [f64; 4]) {
+        self.place(model, shown, pose);
+        let (mut position, mut turn, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
+        pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
+        ([position.x, position.y, position.z], [turn.x, turn.y, turn.z, turn.w])
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CarrierPose {
@@ -431,6 +446,9 @@ pub(crate) struct Characters {
     classes: Vec<Option<usize>>,
     slots: Vec<Slot>,
     shown: f64,
+    /// The player's own soldier's life, whose body is written to the shared
+    /// record bank first so a full bank can never leave it undrawn.
+    own: Option<(u32, u32)>,
     hidden_own: Option<(u32, u32)>,
     /// The player's own 2005 soldier while this client predicts him: his poses
     /// are of the prediction's ticks and his clock is its displayed one, as
@@ -550,6 +568,15 @@ fn material_row(
 pub(crate) fn motion_id(id: u32) -> f64 {
     8589934592. + f64::from(id)
 }
+/// The order soldiers claim the shared record bank: the player's own slot
+/// first, then every other slot in its own order, each exactly once. Bank
+/// order does not set draw order (the renderer packs and sorts records),
+/// so this only decides who is left out when the bank fills.
+pub(crate) fn slot_order(own: Option<usize>, slots: usize) -> impl Iterator<Item = usize> {
+    let own = own.filter(|&i| i < slots);
+    own.into_iter().chain((0..slots).filter(move |&i| Some(i) != own))
+}
+
 fn emit(
     bridge: &mut Bridge,
     records: &mut usize,
@@ -559,7 +586,32 @@ fn emit(
     id: (u32, u32),
     part: usize,
 ) {
+    let r = &mut bridge.r;
+    emit_into(
+        &mut r.core.input,
+        &mut r.instances.overflow,
+        records,
+        template,
+        world,
+        bones,
+        (id, part),
+    );
+}
+
+/// One soldier part into the shared bank, counted there when the bank is
+/// full. Split from `emit` so a test can drive the real writer over plain
+/// bank arrays, as the buildings tests drive theirs.
+pub(crate) fn emit_into(
+    input: &mut [f64],
+    overflow: &mut draw::InstanceOverflow,
+    records: &mut usize,
+    template: &[f64; draw::REC_STRIDE],
+    world: &Matrix4,
+    bones: Option<(usize, usize, &Matrix4)>,
+    (id, part): ((u32, u32), usize),
+) {
     if *records >= draw::MAX_RECORDS {
+        overflow.note_record_drop(1);
         return;
     }
     let mut row = *template;
@@ -573,7 +625,7 @@ fn emit(
     row[draw::REC_MOTION_GENERATION] = id.1 as f64;
     row[draw::REC_MOTION_PART] = part as f64;
     let at = draw::IN_RECORDS + *records * draw::REC_STRIDE;
-    bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+    input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
     *records += 1;
 }
 impl Characters {
@@ -783,6 +835,7 @@ impl Characters {
                 died_at: None,
                 cloak_fade: 0.,
                 cloak_hidden: false,
+                flying_wings: false,
             })
             .collect();
         Ok(Self {
@@ -799,6 +852,7 @@ impl Characters {
             light,
             preview,
             shown: 0.,
+            own: None,
             hidden_own: None,
             ahead: None,
             telemetry: std::env::var_os("BFE_BENCH").is_some(),
@@ -1073,6 +1127,7 @@ impl Characters {
             .filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none())
             .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.smoother.offset)));
         let own_life = (receiver.own.id as u32, receiver.own.generation as u32);
+        self.own = Some(own_life);
         let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
         self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
             predicted.map(|(_, (tick, displayed), _)| network::Predicted { tick, displayed, root: Matrix4::default() }))).flatten();
@@ -1935,6 +1990,29 @@ impl Characters {
         let &i = self.leases.get(&own)?;
         self.slots[i].aim_bones
     }
+    /// Wings take the place of the folded mesh in this frame's body draw.
+    /// Pose them before Combat::draw publishes the attached model particles.
+    pub(crate) fn collect_wings(
+        &mut self,
+        jets: &crate::online::jetpacks::Jetpacks,
+        combat: &mut crate::online::combat::Combat,
+    ) {
+        for i in 0..self.slots.len() {
+            let Some(id) = self.slots[i].id else { continue };
+            let model = &self.models[self.slots[i].model];
+            let Some(group) = jets.wing_group(model.registry) else { continue };
+            if self.body_hidden(id) { continue; }
+            let slot = &mut self.slots[i];
+            let Some(chest) = model.bone_ribcage else { continue };
+            let shown = clock_of(self.ahead, self.shown, slot.id);
+            let state = slot.actor.state_at(shown);
+            if !Slot::jetting(&state) { continue; }
+            let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
+            combat.wings(id, group, position, state.velocity, turn);
+        }
+    }
+
     pub fn present_jets(
         &mut self,
         jets: &mut crate::online::jetpacks::Jetpacks,
@@ -1942,27 +2020,22 @@ impl Characters {
         dt: f64,
     ) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.flying_wings = false;
             let Some(id) = slot.id else { continue };
             let shown = clock_of(self.ahead, self.shown, slot.id);
             let model = &self.models[slot.model];
+            if jets.wing_group(model.registry).is_some() {
+                slot.flying_wings = combat.wings_drawn(id);
+                continue;
+            }
             let Some(chest) = model.bone_ribcage else { continue };
             let state = slot.actor.state_at(shown);
-            let active = state.air == bfe_content_native::animation2::state::Air::Jet
-                && state.action != Action::Death
-                && state.seat.is_none();
+            let active = Slot::jetting(&state);
             if !active && !jets.tracks(id) {
                 continue;
             }
             let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
-            slot.place(model, shown, &mut pose);
-            let (mut position, mut turn, mut scale) = (
-                three::Vector3::default(),
-                three::Quaternion::default(),
-                three::Vector3::default(),
-            );
-            pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
-            let position = [position.x, position.y, position.z];
-            let turn = [turn.x, turn.y, turn.z, turn.w];
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
             let class = model.registry;
             jets.update(id, class, active, position, turn, state.velocity, dt);
             if active && !jets.enhanced_for(class) {
@@ -1988,7 +2061,9 @@ impl Characters {
         self.cloth.begin();
         let camera = near::Sight::new(&bridge.r.core.input, eyes).with_reflections(bridge.actors.reflected);
         let eye = camera.midpoint();
-        for (i, s) in self.slots.iter_mut().enumerate() {
+        let own_slot = self.own.and_then(|id| self.leases.get(&id).copied());
+        for i in slot_order(own_slot, self.slots.len()) {
+            let s = &mut self.slots[i];
             let Some(id) = s.id else { continue };
             let shown = clock_of(self.ahead, self.shown, s.id);
             let m = &self.models[s.model];
@@ -2017,6 +2092,13 @@ impl Characters {
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
                 let extra = m.addon.as_ref().map_or(0, addon::Mount::count);
+                // A body that cannot fit is counted, never silently left
+                // undrawn: the overflow state is how a full bank is seen.
+                if records + m.body_parts() > draw::MAX_RECORDS {
+                    bridge.r.instances.overflow.note_record_drop(m.body_parts());
+                } else if bones + count + extra > draw::MAX_BONES {
+                    bridge.r.instances.overflow.note_bone_drop(1);
+                }
                 if bones + count + extra <= draw::MAX_BONES && records + m.body_parts() <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
                     let world = s.place(m, shown, &mut pose);
@@ -2053,7 +2135,10 @@ impl Characters {
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
-                    drawn.body_parts += m.body_parts();
+                    // Reserve the complete model as on the ground, but count
+                    // only the parts drawn while the flying wings replace the addon.
+                    let addon = m.addon.as_ref().filter(|_| !s.flying_wings);
+                    drawn.body_parts += m.body.len() + addon.map_or(0, |a| a.rows.len());
                     bones += count;
                     // Moving cloth replaces the skinned rest shape of the same pieces.
                     let moved = if m.cloth.is_empty() {
@@ -2090,7 +2175,7 @@ impl Characters {
                             part_i,
                         );
                     }
-                    if let Some(addon) = &m.addon {
+                    if let Some(addon) = addon {
                         let mut parent = pose.world[addon.joint];
                         if let Some(offset) = reaction {
                             offset.place(addon.joint, &mut parent);
@@ -2288,6 +2373,18 @@ fn arc_charge_state(
 #[cfg(test)]
 mod thrown_tests {
     use super::*;
+
+    #[test]
+    fn the_players_own_soldier_claims_the_record_bank_first() {
+        // Own slot first, every other slot once, in its own order after it:
+        // a bank filled by buildings and craft can crowd out later
+        // soldiers, never the player's own body.
+        assert_eq!(slot_order(Some(2), 5).collect::<Vec<_>>(), [2, 0, 1, 3, 4]);
+        assert_eq!(slot_order(Some(0), 3).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(slot_order(None, 3).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(slot_order(Some(0), 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(slot_order(Some(7), 2).collect::<Vec<_>>(), [0, 1], "a stale own index yields no slot twice and none out of range");
+    }
 
     #[test]
     fn a_thrown_blade_turns_its_tip_toward_the_way_it_flies() {

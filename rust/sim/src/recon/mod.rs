@@ -14,6 +14,7 @@ use v8math::{cos, hypot, max, min, sin};
 
 mod camera;
 mod defs;
+mod destruct;
 pub(crate) mod module;
 
 pub const RADIUS: f64 = 0.271;
@@ -83,6 +84,7 @@ pub struct DroidDef {
     pub third_fov: f64,
     pub first_fov: f64,
     pub explosion: Option<u32>,
+    pub destruct_charge: Option<crate::store::StrId>,
     pub loadout: Vec<DefId>,
     pub guided: Option<GuidedMissileDef>,
     /// A 2005 droid: its player has one at a time (a launch ends any other
@@ -113,6 +115,7 @@ impl Default for DroidDef {
             third_fov: 48.0 * (std::f64::consts::PI / 180.0),
             first_fov: 48.0 * (std::f64::consts::PI / 180.0),
             explosion: None,
+            destruct_charge: None,
             loadout: Vec::new(),
             guided: None,
             single: false,
@@ -122,6 +125,7 @@ impl Default for DroidDef {
 #[derive(Clone, Copy)]
 pub struct StrikeDef {
     pub ordnance: u32,
+    emitter: Option<destruct::Emitter>,
     pub elevation: f64,
     pub azimuth: f64,
     pub count: f64,
@@ -256,6 +260,10 @@ pub trait World {
     );
     /// Append the remoteShot presentation notification after native fire.
     fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3);
+    /// Only the host publishes the charge and applies the radial strike.
+    /// A replay still stops the droid and returns control on the same tick.
+    fn charge(&mut self, _droid: Ref<ReconDroid>, _pilot: &F3UnitKey, _effect: crate::store::StrId, _at: Vector3, _seconds: f64) {}
+    fn detonate(&mut self, _authority: &mut Authority, _store: &mut Store, _strike: u32, _at: Vector3, _owner: Ref<OwnerSnapshot>) {}
     /// A droid weapon's tick input was refused where it entered. A battle counts it on its fault
     /// counters; a prediction refuses its replay. No default, so no host drops it silently.
     fn weapon_fault(&mut self, detail: &'static str);
@@ -1046,21 +1054,24 @@ impl Authority {
                 self.aim(store, world, droid);
                 continue;
             }
-            self.fly(
-                store,
-                world,
-                droid,
-                dt,
-                if flying { Some(input) } else { None },
-            );
-            if store.recon_droid.get(droid).unwrap().dead {
-                continue;
+            // A local emitter locks its position on the press, before even
+            // this tick's movement. Orbital strikes keep their flight order.
+            let radial = self.radial_destruct(store, droid);
+            let early = radial.filter(|_| flying).map(|_| world.weapon_input(store, r, input));
+            let charging = radial.filter(|_| {
+                early.is_some_and(|buttons| buttons.secondary) || store.recon_droid.get(droid).unwrap().countdown >= 0.0
+            });
+            if charging.is_some() {
+                store.recon_droid.get_mut(droid).unwrap().velocity = [0.0; 3];
+                self.steer(store, droid, dt, flying.then_some(input));
+            } else {
+                self.fly(store, world, droid, dt, flying.then_some(input));
+                if store.recon_droid.get(droid).unwrap().dead { continue; }
             }
             self.aim(store, world, droid);
-            // RemoteDroids.update skips shoot entirely after a fatal impact.
-            // Its captured flying flag still selects this droid's controls.
-            let weapon_input = if flying { world.weapon_input(store, r, input) } else { Input::default() };
-            self.shoot(store, world, droid, dt, weapon_input);
+            let buttons = if flying { early.unwrap_or_else(|| world.weapon_input(store, r, input)) } else { Input::default() };
+            self.shoot(store, world, droid, dt, buttons, charging);
+            if charging.is_some() && store.recon_droid.get(droid).unwrap().dead { continue; }
             let d = store.recon_droid.get_mut(droid).unwrap();
             d.health += self.defs.droids[d.class as usize].add_health * dt;
             if d.health <= 0.0 || d.position[1] < -500.0 {
@@ -1223,6 +1234,19 @@ impl Authority {
                 most,
             ),
         );
+        store.recon_droid.get_mut(r).unwrap().velocity = a(velocity);
+        self.steer(store, r, dt, input);
+        let d = store.recon_droid.get_mut(r).unwrap();
+        let mut position = v(d.position);
+        position.add_scaled_vector(&velocity, dt);
+        d.position = a(position);
+        self.collide(store, world, r);
+    }
+
+    // The pilot can still look around while a local strike locks movement.
+    fn steer(&self, store: &mut Store, r: Ref<ReconDroid>, dt: f64, input: Option<Input>) {
+        let d = store.recon_droid.get(r).unwrap();
+        let def = &self.defs.droids[d.class as usize];
         let (turn, pitch) = (def.turn, def.pitch);
         let context = d.context;
         // Zoom scales only the accumulated pitch delta at this point.
@@ -1235,7 +1259,6 @@ impl Authority {
             1.0
         };
         let d = store.recon_droid.get_mut(r).unwrap();
-        d.velocity = a(velocity);
         if let Some(input) = input {
             let c = store.recon_context.get_mut(context).unwrap();
             d.yaw -= input.turn * turn * dt;
@@ -1248,10 +1271,6 @@ impl Authority {
             c.look_x = 0.0;
             c.look_y = 0.0;
         }
-        let mut position = v(d.position);
-        position.add_scaled_vector(&velocity, dt);
-        d.position = a(position);
-        self.collide(store, world, r);
     }
 
     /// Battlefront II guided rocket flight reusing the Space guided-rocket
@@ -1523,6 +1542,7 @@ impl Authority {
         r: Ref<ReconDroid>,
         dt: f64,
         input: Input,
+        charging: Option<(u32, f64)>,
     ) {
         let context = store.recon_droid.get(r).unwrap().context;
         let zoom = store.recon_context.get(context).unwrap().zoom
@@ -1597,15 +1617,12 @@ impl Authority {
             world.fire(self, store, ordnance, at, dir, owner);
             world.fired(store, r, shot, at);
         }
+        if let Some((strike, seconds)) = charging {
+            self.charge_destruct(store, world, r, dt, strike, seconds);
+            return;
+        }
         let d = store.recon_droid.get_mut(r).unwrap();
-        let arsenal = Arsenal {
-            weapons: &mut d.weapons,
-            selected: &mut d.selected,
-        };
-        let destruct = arsenal.current(&self.defs.weapons, 1).map(|i| {
-            let w = &d.weapons[i];
-            self.defs.levels[w.def.0 as usize][w.level as usize]
-        });
+        let destruct = self.secondary(d);
         // The destruct action starts only while its countdown is inactive.
         // The same update can then advance it by this tick's dt.
         // This keeps a zero-press-time strike eligible immediately.

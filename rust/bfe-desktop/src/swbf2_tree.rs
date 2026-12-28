@@ -1155,10 +1155,10 @@ fn strings(value: Option<&Value>) -> Option<Vec<&str>> {
     value?.as_array()?.iter().map(Value::as_str).collect()
 }
 
-/// Map generation 17 only corrected the 2004 material importer. The 2005
-/// layout and output at 16 are identical. Keep other transitions strict.
+/// Map generations 17 (materials) and 18 (post holograms) changed only
+/// 2004 maps. Keep other transitions strict.
 pub(crate) fn maps_compatible(recorded: Option<u32>, current: u32) -> bool {
-    recorded == Some(current) || (current == 17 && recorded == Some(16))
+    recorded == Some(current) || (current <= 18 && recorded.is_some_and(|v| (16..current).contains(&v)))
 }
 
 fn classify(

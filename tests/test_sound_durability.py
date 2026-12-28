@@ -61,6 +61,16 @@ class FlushTest(unittest.TestCase):
             with patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
                 self.assertEqual(flushes(lambda: health.save(Path(directory), {"version": health.VERSION})), FLUSHED)
 
+    def test_addon_sound_notes_are_durable(self):
+        import zero_sound
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "maps/abc").mkdir(parents=True)
+            def fail_bank():
+                with zero_sound.addon_audio(root, "abc", "abca", True):
+                    raise ValueError("invalid bank")
+            self.assertEqual(flushes(fail_bank), FLUSHED)
+
     def test_the_sound_tools_publish_no_file_by_a_bare_rename(self):
         # Every file the sound step writes reaches its name through atomic_write(..., sync=True) or replace_durably.
         rename = re.compile(r"""(?<!["'\w])([A-Za-z_][\w.]*)\.replace\((?!["'])""")
