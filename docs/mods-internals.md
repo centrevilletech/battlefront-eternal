@@ -774,6 +774,14 @@ owns only its own entries. An unreadable comparison stays local to its file.
 A changed image also counts for the effects that draw it, including nested
 emitters. Bolts use the shared `lightglow` and blades use the selected
 `lightsabreglow` alongside their own pictures.
+
+Stock 2004 Classic bolt cores and textured 2005 blades use the picture's
+alpha to keep their colours over bright ground. Changed pictures, flat
+colours and pictures with uniform alpha keep additive blending. For 2004
+bolts the client also checks the enclosing unit, vehicle or map turret.
+If separating cores from other uses of a picture would exceed the 64
+ordnance handles, that battle keeps one additive handle per picture.
+
 A battle writes one line to its log for each look it left to the mod
 ("Enhanced leaves the mod's own ...").
 

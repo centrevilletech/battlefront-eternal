@@ -95,6 +95,15 @@ fn style(material: &Material) -> Option<Style> {
     Some(style)
 }
 
+fn blade_style(texture: Option<usize>, own: bool) -> Style {
+    let mut style = appearance::style("model");
+    style.lit = Some(false);
+    style.transparent = Some(true);
+    style.blending = Some(if saber::blade_blend(texture, own) == Blend::Alpha { 1 } else { 2 });
+    style.depth_test = Some(true);
+    style
+}
+
 fn map(material: &Material, textures: &[u32]) -> i32 {
     material.texture.map_or(-1, |t| textures[t] as i32)
 }
@@ -290,12 +299,8 @@ impl Preview {
                         continue;
                     }
                     let core_geometry =
-                        saber::blade_mesh(edge.emitter.core_cap())?.register(&mut bridge.r, "interface/model")?;
-                    let mut style = appearance::style("model");
-                    style.lit = Some(false);
-                    style.transparent = Some(true);
-                    style.blending = Some(2);
-                    style.depth_test = Some(true);
+                        edge.emitter.core_mesh()?.register(&mut bridge.r, "interface/model")?;
+                    let mut style = blade_style(edge.texture, edge.own);
                     let texture = edge.texture.map_or(-1, |t| textures[t] as i32);
                     if texture < 0 {
                         let [r, g, b, a] = edge.color.map(|c| f64::from(c) / 255.);
@@ -311,7 +316,7 @@ impl Preview {
                         &[texture],
                     )?;
                     let glow_geometry =
-                        saber::blade_mesh(edge.emitter.glow_cap())?.register(&mut bridge.r, "interface/model")?;
+                        edge.emitter.glow_mesh()?.register(&mut bridge.r, "interface/model")?;
                     let mut glow_style = appearance::style("model");
                     glow_style.lit = Some(false);
                     glow_style.transparent = Some(true);
@@ -326,6 +331,10 @@ impl Preview {
                         false,
                         &[glow_texture as i32],
                     )?;
+                    if edge.own {
+                        staged.blades.push((mount.joint, edge.emitter, blade, halo.clone(), halo));
+                        continue;
+                    }
                     // Enhanced: the same strip in the blade's colour, as in battle.
                     let tint = match (edge.trail, edge.texture) {
                         (Some([r, g, b, _]), _) => [r, g, b],
@@ -537,6 +546,20 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_blades_use_battle_coverage_without_writing_depth() {
+        for (texture, own, dest) in [
+            (Some(0), false, glow::ONE_MINUS_SRC_ALPHA),
+            (Some(0), true, glow::ONE),
+            (None, false, glow::ONE),
+        ] {
+            let style = blade_style(texture, own);
+            let policy = bfe_render::interface_resources::Policy::new(&style, false, texture.is_some()).unwrap();
+            assert_eq!(policy.blend[3..5], [glow::SRC_ALPHA, dest]);
+            assert_eq!(policy.flags & 3, 1);
+        }
+    }
 
     fn moved(x: f32, y: f32, z: f32) -> [f32; 16] {
         let mut m = [0.; 16];

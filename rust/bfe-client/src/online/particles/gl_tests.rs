@@ -714,6 +714,7 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
         batches: Vec::new(),
         trails: Vec::new(),
         sequence: 0,
+        bolt_layers: Vec::new(),
         effect_batches: vec![None],
         drop_shadow: None,
         glows: Vec::new(),
@@ -836,6 +837,7 @@ fn bolts_after_water(ctx: &mut HeadlessRender, label: &str) {
     let scene_depth = ctx.add_rgba32f_texture(1, 1, &[1.0, 0.0, 0.0, 1.0]).unwrap();
 
     let enhanced = ctx.bridge.effect_batch(kinds::BLASTER as u32, 0, false, -1, 1, -1, &[]).unwrap();
+    let core = ctx.bridge.effect_batch(kinds::CPU as u32, 0, false, white as i32, 1, -1, &[]).unwrap();
     let classic = ctx.bridge.effect_batch(kinds::CPU as u32, 2, false, white as i32, 1, -1, &[]).unwrap();
     // One 8 m cell of water, 2 m below the eye and 8 to 16 m off: under the bolts on the screen.
     let pool = json!({ "scale": 1, "cell": 8, "height": -2, "offset": [4, 16], "cells": [[0, 0]], "look": {} });
@@ -877,7 +879,7 @@ fn bolts_after_water(ctx: &mut HeadlessRender, label: &str) {
         0.002, // pixelAngle
     ];
     let sprite = cpu_row([0.0, 3.0, -10.0], [0.2, 0.4, 1.0, 1.0], 2.0, 0.0);
-    for (kind, bolt, row) in [("Enhanced", enhanced, &capsule[..]), ("Classic", classic, &sprite[..])] {
+    for (kind, bolt, row) in [("Enhanced", enhanced, &capsule[..]), ("Classic", classic, &sprite[..]), ("Core", core, &sprite[..])] {
         let mut frame = |with_water: bool| -> Vec<u8> {
             // The target bound and cleared, with nothing in it.
             ctx.bridge.r.effects.draw_into(&mut ctx.bridge.r.core, bolt as usize, ctx.target_tex, SIZE, SIZE, 0, 0, 1);
@@ -906,6 +908,9 @@ fn bolts_after_water(ctx: &mut HeadlessRender, label: &str) {
         let alone = frame(false);
         let over_water = frame(true);
         assert!(pixel_at(&alone, 32, 41)[2] > 100, "{label}, {kind}: no bolt to lose ({:?})", pixel_at(&alone, 32, 41));
+        if bolt == core {
+            assert_near_u8(pixel_at(&alone, 32, 41)[0], 51, 1, "unit-gain core");
+        }
         assert_eq!(pixel_at(&alone, 32, 26), [0; 4], "{label}, {kind}: the bolt is clear of the water");
         assert_ne!(pixel_at(&over_water, 32, 26), [0; 4], "{label}, {kind}: no water drawn");
         let sky = (SIZE * SIZE / 2 * 4) as usize;

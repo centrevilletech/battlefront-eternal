@@ -716,6 +716,44 @@ const BOLT_LOOK: &[&str] = &[
     "base", "LaserTexture", "LaserGlowColor", "LightColor", "LaserWidth", "LaserLength", "GlowLength", "BlurLength",
     "FadeOutTime", "LightRadius",
 ];
+
+/// In 2004 the weapon is embedded in a unit, vehicle or turret. The mod manifest
+/// records the enclosing entry, not a separate ordnance class. Use the same
+/// path the combat registry walked and only the pack selected for this battle.
+fn replaced_owner(
+    changes: &bfe_content::mods_changes::ModChanges,
+    path: &str,
+    map: &str,
+    vehicle_dir: &str,
+) -> bool {
+    if changes.is_empty() {
+        return false;
+    }
+    let Ok(keys) = serde_json::from_str::<Vec<String>>(path) else { return false };
+    match keys.as_slice() {
+        [root, section, owner, ..] if root == "vehicles" && section == "classes" => {
+            changes.entry(&format!("{vehicle_dir}/vehicles.json"), section, owner)
+        }
+        // Map instances are an array. The manifest marks the entire key
+        // when a mod replaces any of the embedded turret weapons.
+        [root, section, ..] if root == "props" && section == "instances" => {
+            changes.key(&format!("maps/{map}/props.json"), section)
+        }
+        [root, side, section, owner, ..] if root == "sides" => {
+            changes.entry(&format!("sides/{side}/units.json"), section, owner)
+        }
+        _ => false,
+    }
+}
+
+/// A shared image needs a second handle when it is both a core and a
+/// beam, glow or modded bolt. Fall back to the original one-handle-per-image
+/// mapping if splitting would crowd out any later style.
+fn quad_handles_fit(mut layers: impl Iterator<Item = (usize, bool)>) -> bool {
+    let mut handles = std::collections::BTreeSet::new();
+    layers.all(|layer| !handles.insert(layer) || handles.len() <= limits::HANDLES)
+}
+
 /// A combat definition's own class name (the registry names each by its path).
 pub(super) fn class_name<'a>(path: &'a str, def: &'a bfe_content::Value) -> &'a str {
     def.get("class").and_then(bfe_content::Value::as_str).unwrap_or_else(|| path.rsplit(['.', '/']).next().unwrap_or(path))
@@ -905,10 +943,33 @@ impl Combat {
         let mut definitions = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
+        let changes = &content.mod_changes;
+        let supported = |base: &str| matches!(base,
+            "bolt" | "laser" | "bullet" | "fatray" | "beam" | "shell" | "missile" | "grenade" | "sticky" | "explosion");
+        let mut coverage = particles::Coverage::default();
+        let mut cores = [false; limits::STYLES];
+        let split = !swbf2 && quad_handles_fit(
+            prepared.textures.get("lightglow").map(|&image| (image, false)).into_iter()
+                .chain(defs.registry.definitions()
+                    .filter(|(_, def)| def.get("base").and_then(bfe_content::Value::as_str).is_some_and(supported))
+                    .take(limits::STYLES).enumerate()
+                    .filter_map(|(index, (path, def))| {
+                        let laser = def.get("LaserTexture")?.as_str()?;
+                        let image = *prepared.textures.get(laser)?;
+                        let core = def.get("base")?.as_str()? == "bolt"
+                            && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
+                            && !changes.picture(laser)
+                            && !changes.picture("lightglow")
+                            && !replaced_owner(changes, path, &content.content.battle.map, &content.content.battle.vehicle_dir)
+                            && coverage.varies(&content.textures, image);
+                        cores[index] = core;
+                        Some((image, core))
+                    })),
+        );
         // Ordnance's bounded quad handles map to renderer batches. Effects may
         // already own other batches, so renderer ids are never used as slots.
-        let mut quad = |name: &str, prepared: &mut particles::Prepared| -> f64 {
-            let Some(batch) = prepared.ordnance(name) else {
+        let mut quad = |batch: Option<usize>| -> f64 {
+            let Some(batch) = batch else {
                 return -1.;
             };
             if let Some(id) = quads.iter().position(|b| *b == batch) {
@@ -931,7 +992,7 @@ impl Combat {
                 bridge.r.core.state.reset();
             }
             let base = def.get("base").and_then(bfe_content::Value::as_str).unwrap_or("");
-            if !["bolt", "laser", "bullet", "fatray", "beam", "shell", "missile", "grenade", "sticky", "explosion"].contains(&base) {
+            if !supported(base) {
                 continue;
             }
             if styles.len() == limits::STYLES {
@@ -942,9 +1003,18 @@ impl Combat {
             let row = &mut ordnance.style_input[..s::STRIDE];
             row.fill(0.);
             let laser = def.get("LaserTexture").and_then(bfe_content::Value::as_str).unwrap_or("");
-            row[s::CORE_BATCH] = if laser.is_empty() { -1. } else { quad(laser, &mut prepared) };
-            row[s::GLOW_BATCH] = quad("lightglow", &mut prepared);
-            row[s::BEAM_BATCH] = if base == "beam" { quad(if laser.is_empty() { "lightglow" } else { laser }, &mut prepared) } else { -1. };
+            // The 2004 Classic bolt already has two additive glow layers.
+            // Composite its coloured core over the scene so bright ground
+            // cannot add through it. Keep mod-supplied looks as authored.
+            row[s::CORE_BATCH] = if laser.is_empty() {
+                -1.
+            } else if split && cores[index] {
+                quad(prepared.bolt_core(laser))
+            } else {
+                quad(prepared.ordnance(laser))
+            };
+            row[s::GLOW_BATCH] = quad(prepared.ordnance("lightglow"));
+            row[s::BEAM_BATCH] = if base == "beam" { quad(prepared.ordnance(if laser.is_empty() { "lightglow" } else { laser })) } else { -1. };
             let clamp_len = |v: f64| if swbf2 && v.is_finite() { v.min(style::SWBF2_MAX_BOLT_LENGTH) } else { v };
             for (at, key) in [
                 (s::LASER_WIDTH, "LaserWidth"),
@@ -1008,12 +1078,11 @@ impl Combat {
             // A class whose look an enabled mod changed (its laser's numbers or picture) keeps it:
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
             let section = if base == "explosion" { "expc" } else { "ordc" };
-            let changes = &content.mod_changes;
-            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
-            if swbf2 || classic {
-                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(classic) << sf::CLASSIC);
+            let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
+            if swbf2 || modded {
+                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC);
             }
-            if classic && (base == "bolt" || base == "beam") {
+            if modded && (base == "bolt" || base == "beam") {
                 super::mod_look(base, class);
             }
             if swbf2 && base == "beam" {
@@ -1069,7 +1138,7 @@ impl Combat {
                 enhanced_blast,
                 rail,
                 fade_out_ticks,
-                classic,
+                classic: modded,
             });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
@@ -3123,6 +3192,45 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_a_shared_beam_cannot_displace_the_last_ordnance_image() {
+        let layers = |count| (0..count).map(|image| (image, false)).chain([(1, true), (1, true)]);
+        assert!(quad_handles_fit(layers(limits::HANDLES - 1)));
+        assert!(!quad_handles_fit(layers(limits::HANDLES)));
+        assert!(quad_handles_fit((0..limits::HANDLES).map(|image| (image, false))));
+    }
+
+    #[test]
+    fn embedded_weapon_overrides_follow_the_selected_2004_owner() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let dir = "/maps/test/vehicles/one";
+        for (file, section, owner) in [
+            ("maps/test/vehicles/one/vehicles.json", "classes", "rig"),
+            ("sides/army/units.json", "units", "pilot"),
+        ] {
+            changes.files.insert(file.into());
+            changes.keys.entry(file.into()).or_default().insert(section.into(), Some([owner.into()].into()));
+        }
+        let vehicle = r#"["vehicles","classes","rig","seats","0","weapons","0","def","ordnance"]"#;
+        assert!(replaced_owner(&changes, vehicle, "test", dir));
+        assert!(!replaced_owner(&changes, vehicle, "test", "/maps/test/vehicles/two"));
+        assert!(replaced_owner(&changes, r#"["sides","army","units","pilot","weapons","0","ordnance"]"#, "test", dir));
+        assert!(!replaced_owner(&changes, r#"["sides","army","units","scout","weapons","0","ordnance"]"#, "test", dir));
+    }
+
+    #[test]
+    fn turret_overrides_follow_only_the_active_maps_instances() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let file = "maps/city/props.json";
+        changes.files.insert(file.into());
+        changes.keys.entry(file.into()).or_default().insert("instances".into(), None);
+        let turret = r#"["props","instances","0","weapon","ordnance"]"#;
+        assert!(replaced_owner(&changes, turret, "city", ""));
+        assert!(!replaced_owner(&changes, turret, "snow", ""));
+        changes.keys.get_mut(file).unwrap().clear();
+        assert!(!replaced_owner(&changes, turret, "city", ""));
+    }
 
     fn charge_player() -> crate::online::effects::Spawner {
         use bfe_presentation::layout::frame as f;
