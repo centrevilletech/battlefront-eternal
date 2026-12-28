@@ -149,8 +149,10 @@ fn resolve_swbf2_layer_key(world: &Value, wanted: &str) -> Option<String> {
 /// prepared mission scripts via `scripts::paths`.
 /// The parts of `common.json` that only draw or name things: the text a copy
 /// reads (in English where its game has English, else in its own language),
-/// the language it read, the fonts and the pictures.
-const SWBF2_COMMON_PRESENTATION: [&str; 4] = ["strings", "language", "fonts", "textures"];
+/// the language it read, the fonts and the pictures, with the number of the
+/// reader that exported the fonts. An upgrade keeps a complete older export
+/// without that number, so it would refuse two copies that are otherwise equal.
+const SWBF2_COMMON_PRESENTATION: [&str; 5] = ["strings", "language", "fonts", "fontCatalogVersion", "textures"];
 
 /// A prepared 2005 file as the fingerprint reads it: without what only draws
 /// or names things, so that copies whose text differs (another language, the
@@ -745,7 +747,7 @@ mod presentation_tests {
     #[test]
     fn a_2005_fingerprint_leaves_out_the_fonts_and_pictures() {
         let other = with("common/common.json", r#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},
-            "fonts":{"small":{"height":14},"large":{"height":30}},"textures":["hud/arrow","hud/star"],"animBanks":{"human_0":{"clipCount":4}}}"#);
+            "fontCatalogVersion":1,"fonts":{"small":{"height":14},"large":{"height":30}},"textures":["hud/arrow","hud/star"],"animBanks":{"human_0":{"clipCount":4}}}"#);
         assert_eq!(fingerprint(&other), fingerprint(&arena()));
     }
 
