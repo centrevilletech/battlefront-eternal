@@ -160,6 +160,35 @@ fn radar_scan_transmit_ticket_and_generation_rules_are_strict() {
     assert_eq!(h.radar[3].alpha, 1.);
 }
 #[test]
+fn an_empty_hull_is_neutral_but_shows_by_its_own_teams_rule() {
+    let mut h = model();
+    unit(&mut h, 0, 20., 0., 1.);
+    unit(&mut h, 1, 5., 0., 2.);
+    unit(&mut h, 2, 20., 0., 2.);
+    h.input[H::HAS_VIEWER] = 1.;
+    h.input[H::HAS_CONTROL] = 1.;
+    h.input[H::VIEWER_TEAM] = 1.;
+    h.input[H::CONTROL_SCAN] = 10.;
+    h.input[TEAMS + T::WORDS + T::RELATION] = 1.;
+    h.input[TEAMS + 2 * T::WORDS + T::RELATION] = -1.;
+    h.input[TEAMS + 2 * T::WORDS + T::LOCALS] = 0.;
+    let icons = |h: &mut HudModel| {
+        h.update_radar(0.);
+        h.radar_icons.iter().map(|icon| (icon.row, icon.color)).collect::<Vec<_>>()
+    };
+    assert_eq!(icons(&mut h), [(0, GREEN), (1, RED)]);
+    for i in 0..3 {
+        h.input[UNITS + i * U::WORDS + U::VACANT] = 1.;
+    }
+    // The enemy hull beyond the sensor stays off the map.
+    assert_eq!(icons(&mut h), [(0, GRAY), (1, GRAY)]);
+    // A natives' hull is neutral too while nobody has it.
+    h.input[TEAMS + 2 * T::WORDS + T::LOCALS] = 1.;
+    assert_eq!(icons(&mut h)[1], (1, GRAY));
+    h.input[UNITS + U::WORDS + U::VACANT] = 0.;
+    assert_eq!(icons(&mut h)[1], (1, YELLOW));
+}
+#[test]
 fn rendered_heading_does_not_change_sensor_discovery_and_poles_retain_yaw() {
     let mut h = model();
     unit(&mut h, 0, 0., 0., 1.);

@@ -86,6 +86,13 @@ Seated soldiers, removed pool entries and unspawned units are hidden;
 corpses blend halfway toward (64,64,64). Friendly, enemy, neutral and local
 colours are (32,223,32), (223,32,32), (192,192,192), (223,223,32).
 
+In a 2004 battle a vehicle's icon follows its crew. It takes the relation of
+its first occupied seat's team, both for its colour and for whether it shows,
+so a hull taken from the other side reads as its new crew's. With nobody
+aboard it is neutral, and the team it spawned for still decides whether it
+shows: an empty enemy vehicle needs a sensor, as a crewed one does. An empty
+command vehicle keeps its team's colour because it is still that team's post.
+
 Visibility checks friendship, reinforcements no greater than live non-hero
 soldiers, then Easy difficulty. Otherwise a sensor or a shot reveals the
 unit, with alpha falling by 32/255 per second. Sensors require strictly

@@ -186,9 +186,11 @@ impl HudModel {
             // unitColor shades dead bodies before applying the white shot flash.
             // Locals retain their own yellow relationship colour, even when allied with
             // another army. Opacity is the discovery alpha, independent of RGB flash.
+            // A hull nobody sits in is neutral. Only its colour is: its own team still
+            // decides whether it shows, so an empty enemy hull needs a sensor as before.
             self.heading(o, id);
             let team = self.input[o + U::TEAM];
-            let rel = if team == 0. {
+            let rel = if team == 0. || self.input[o + U::VACANT] != 0. {
                 0.
             } else if team != self.input[H::VIEWER_TEAM] && self.team_fact(self.input[o + U::TEAM], T::LOCALS) != 0. {
                 3.

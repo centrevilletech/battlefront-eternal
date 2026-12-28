@@ -457,3 +457,53 @@ fn online_space_receive_publish_and_predict_allocate_nothing() {
         "steady Space receive_field/receive_own/publish_snapshot/predict must allocate nothing"
     );
 }
+
+#[test]
+fn reading_who_holds_each_hull_allocates_nothing_per_frame() {
+    use bfe_sim::{
+        gen::{WireOwn, WireRecord, WireRecordKind, WireRecordState},
+        store::Strings,
+        wire::{codec, records, PositionBounds},
+    };
+    let mut rows = Vec::new();
+    for hull in 0..20 {
+        let id = f64::from(100 + hull);
+        for seat in 0..3 {
+            let rider = f64::from(1 + hull * 3 + seat);
+            rows.push(WireRecord {
+                kind: WireRecordKind::Soldier, id: rider, generation: 1., team: Some(2.), health: Some(1.), yaw: Some(0.),
+                pitch: Some(0.), state: WireRecordState::F64(0.), position: Some([0.; 3]), ..Default::default()
+            });
+            rows.push(WireRecord {
+                kind: WireRecordKind::Seat, id: rider, vehicle_id: Some(id), seat_index: Some(seat.into()), ..Default::default()
+            });
+        }
+        rows.push(WireRecord {
+            kind: WireRecordKind::Vehicle, id, generation: 4., team: Some(1.), health: Some(1.), state: WireRecordState::F64(5.),
+            position: Some([0.; 3]), quaternion: Some([0., 0., 0., 1.]), ..Default::default()
+        });
+    }
+    let bounds = PositionBounds::LEGACY;
+    let snapshot =
+        records::snapshot_from_records(6., 1., &rows, vec![], &mut Default::default(), &bounds, None, &Strings::new()).unwrap();
+    let mut receiver = Receiver::new(serde_json::Value::Null);
+    receiver.registry = true;
+    receiver.welcomed = true;
+    for packet in codec::encode_entities(&snapshot, None, 1., bounds.width()).unwrap() {
+        receiver.message(false, &packet, 100.);
+    }
+    let own = codec::own_datagram(&WireOwn { tick: 6., epoch: 1., interval: 1., own_parts: 1., ..Default::default() }).unwrap();
+    receiver.message(false, &own, 100.);
+    assert_eq!(receiver.error(), None);
+
+    ALLOCS.with(|c| c.set(0));
+    TRACK.with(|t| t.set(true));
+    let mut held = 0;
+    for _ in 0..100 {
+        held += receiver.crews().iter().flatten().filter(|crew| **crew == (0, 2)).count();
+        held += (receiver.vehicle_seats(100, 4) == 0b111) as usize;
+    }
+    TRACK.with(|t| t.set(false));
+    assert_eq!(held, 2100);
+    assert_eq!(ALLOCS.with(Cell::get), 0);
+}

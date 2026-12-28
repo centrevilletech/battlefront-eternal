@@ -1592,6 +1592,26 @@ fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
         view_yaw
     }
 }
+/// The most seats the 2004 health panel lights, one pip each.
+const SEAT_PIPS: usize = 5;
+/// The 2004 health panel's seat pips for the hull the player sits in: 1 his own seat, 2 anyone
+/// else's, 0 a free one, and -1 past its last. A turret and a player on foot have none.
+fn seat_pips(receiver: &Receiver, mount: Option<&[f64; r::STRIDE]>) -> [f64; SEAT_PIPS] {
+    let mut pips = [-1.; SEAT_PIPS];
+    if let Some(row) = mount.filter(|row| row[r::KIND] == k::VEHICLE as f64) {
+        let held = receiver.vehicle_seats(row[r::ID] as u32, row[r::GENERATION] as u32);
+        for (seat, pip) in pips.iter_mut().enumerate().take(row[r::SEAT_COUNT] as usize) {
+            *pip = if receiver.own.mount.is_some_and(|lease| lease.2 == seat) {
+                1.
+            } else if held & (1 << seat) != 0 {
+                2.
+            } else {
+                0.
+            };
+        }
+    }
+    pips
+}
 impl Hud {
     /// The centre and radius of a placed turret, in the same world space as the reticle.
     pub(crate) fn turret_bounds(&self, building: usize) -> Option<([f64; 3], f64)> {
@@ -1657,6 +1677,54 @@ impl Hud {
             holders,
             weapons: self.seat_weapons,
         })
+    }
+    /// The bodies and hulls the radar chooses its markers from. A hull goes by the team of whoever
+    /// holds it, as the simulation counts it, and by its own while it stands empty.
+    fn publish_units(&self, x: &mut [f64], receiver: &Receiver) {
+        // The 2005 game's own maps already leave empty hulls out.
+        let crews = (receiver.control_family == bfe_family::GameFamily::Swbf1).then(|| receiver.crews());
+        let mut units = 0;
+        for (slot, row) in receiver.active_slots() {
+            if units == hud_model::MAX_UNITS {
+                break;
+            }
+            let class = row[r::CLASS_ID] as usize;
+            let Some(def) = self.unit_defs.get(class) else { continue };
+            let kind = row[r::KIND] as u32;
+            if !matches!(kind, k::SOLDIER | k::DROIDEKA | k::VEHICLE) {
+                continue;
+            }
+            let at = hud_model::UNITS + units * U::WORDS;
+            let input = &mut x[at..at + U::WORDS];
+            input.copy_from_slice(def);
+            input[U::ID] = (slot + 1) as f64;
+            input[U::GENERATION] = row[r::GENERATION];
+            input[U::X..U::X + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
+            input[U::VISUAL_X] = row[r::POSITION];
+            input[U::VISUAL_Z] = row[r::POSITION + 2];
+            input[U::YAW] = row[r::YAW];
+            input[U::TEAM] = row[r::TEAM];
+            input[U::ALIVE] = (row[r::DEAD] == 0. && row[r::HEALTH] > 0.) as u8 as f64;
+            input[U::DEAD] = row[r::DEAD];
+            input[U::HAS_POSITION] = 1.;
+            input[U::SEATED] = row[r::SEAT_PRESENT];
+            if let Some(crews) = crews.as_ref().filter(|_| kind == k::VEHICLE) {
+                match crews[slot] {
+                    Some((_, team)) => input[U::TEAM] = f64::from(team),
+                    // A command vehicle is its team's post with or without a crew,
+                    // so it keeps the colour of a post they can spawn at.
+                    None => input[U::VACANT] = !self.feed.is_command(class) as u8 as f64,
+                }
+            }
+            if kind == k::SOLDIER
+                && self.radar.relation(receiver.own.team, row[r::TEAM] as usize) < 0.
+                && receiver.swbf2_stealthed((row[r::ID] as u32, row[r::GENERATION] as u32))
+            {
+                input[U::REMOVED] = 1.;
+            }
+            units += 1;
+        }
+        x[H::UNITS] = units as f64;
     }
     /// Collects mounted seat weapons (ground hull or turret) by trigger channel.
     fn collect_seat_weapons(&mut self, receiver: &Receiver, weapons: impl IntoIterator<Item = bfe_sim::gen::Weapon>) {
@@ -2193,14 +2261,7 @@ impl Hud {
         x[H::HULL_ICON] = mounted.map_or(if mount.is_some() { A::HUD_VEHICLEHEALTH as f64 } else { 0. }, |m| m.icon as f64);
         x[H::SEAT_NAME] = mounted.and_then(|m| receiver.own.mount.and_then(|lease| m.seats.get(lease.2))).copied().unwrap_or(0) as f64;
         x[H::HULL_FILL] = hull_fill;
-        x[H::SEATS..H::SEATS+5].fill(-1.);
-        if let Some(row) = mount {
-            if row[r::KIND] == k::VEHICLE as f64 {
-                for i in 0..(row[r::SEAT_COUNT] as usize).min(5) {
-                    x[H::SEATS+i] = if receiver.own.mount.is_some_and(|lease|lease.2==i) {1.} else {0.};
-                }
-            }
-        }
+        x[H::SEATS..H::SEATS + SEAT_PIPS].copy_from_slice(&seat_pips(receiver, mount));
         x[H::BATTLE] = 1.;
         let life = receiver.own.alive.then_some((receiver.own.id, receiver.own.generation));
         let server_protected = life
@@ -2270,7 +2331,7 @@ impl Hud {
         // Relation and map metadata are prerequisites, not already drawn icons.
         // HudModel decides visibility, scanning, blink clocks and final quads;
         // no DOM or native overlay independently draws a second battle HUD.
-        let mut units=0;for(slot,row)in receiver.active_slots(){if units==hud_model::MAX_UNITS{break;}let Some(def)=self.unit_defs.get(row[r::CLASS_ID]as usize)else{continue;};if row[r::KIND]!=k::SOLDIER as f64&&row[r::KIND]!=k::DROIDEKA as f64&&row[r::KIND]!=k::VEHICLE as f64{continue;}let at=hud_model::UNITS+units*U::WORDS;let input=&mut x[at..at+U::WORDS];input.copy_from_slice(def);input[U::ID]=(slot+1)as f64;input[U::GENERATION]=row[r::GENERATION];input[U::X..U::X+3].copy_from_slice(&row[r::POSITION..r::POSITION+3]);input[U::VISUAL_X]=row[r::POSITION];input[U::VISUAL_Z]=row[r::POSITION+2];input[U::YAW]=row[r::YAW];input[U::TEAM]=row[r::TEAM];input[U::ALIVE]=(row[r::DEAD]==0.&&row[r::HEALTH]>0.)as u8 as f64;input[U::DEAD]=row[r::DEAD];input[U::HAS_POSITION]=1.;input[U::SEATED]=row[r::SEAT_PRESENT];if row[r::KIND]==k::SOLDIER as f64&&self.radar.relation(receiver.own.team,row[r::TEAM]as usize)<0.&&receiver.swbf2_stealthed((row[r::ID]as u32,row[r::GENERATION]as u32)){input[U::REMOVED]=1.;}units+=1;}x[H::UNITS]=units as f64;
+        self.publish_units(x, receiver);
         let team = receiver.own.team as usize;
         let own = self.teams.get(team).copied().unwrap_or_default();
         let foe = self
@@ -3465,6 +3526,9 @@ fn seat_position_key(record: &bfe_content::Value) -> &str {
 }
 
 #[cfg(test)]
+mod occupancy_tests;
+
+#[cfg(test)]
 mod heading_tests {
     use super::heading;
     use crate::online::receiver::Own;
@@ -3666,7 +3730,7 @@ mod heading_tests {
         assert!(hud.building_target(&frame, 0).is_none());
     }
 
-    fn empty_hud() -> super::Hud {
+    pub(super) fn empty_hud() -> super::Hud {
         super::Hud {
             loadouts: Vec::new(),
             weapons: Vec::new(),

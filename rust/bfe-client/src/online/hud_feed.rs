@@ -233,6 +233,13 @@ impl Tables {
         }
         Self { labels, soldier_shots, seat_shots, turret_shots, posts }
     }
+    /// Tables that name only one command vehicle class.
+    #[cfg(test)]
+    pub fn with_command_class(class: usize) -> Self {
+        let mut posts = vec![None; class + 1];
+        posts[class] = Some(String::new());
+        Self { posts, ..Self::default() }
+    }
 
     // presentEntityEvent's weapon: the mount's seat weapon of that name, a
     // turret's own weapon, else the shooter's own weapon of that name.
@@ -327,7 +334,7 @@ impl Feed {
         }
         for fact in receiver.active() {
             let class = fact[r::CLASS_ID] as usize;
-            let command = fact[r::KIND] == k::VEHICLE as f64 && self.tables.posts.get(class).is_some_and(Option::is_some);
+            let command = fact[r::KIND] == k::VEHICLE as f64 && self.is_command(class);
             if !command || fact[r::DEAD] != 0. || fact[r::HEALTH] <= 0. || fact[r::STATE] == DYING {
                 continue;
             }
@@ -367,6 +374,11 @@ impl Feed {
     /// The hull the mount records last named for a vehicle slot.
     pub fn vehicle(&self, slot: usize) -> Option<(u32, u32)> {
         self.slots.get(slot).copied().flatten()
+    }
+
+    /// Whether a hull of this class is a command vehicle, a post while it lives.
+    pub fn is_command(&self, class: usize) -> bool {
+        self.tables.posts.get(class).is_some_and(Option::is_some)
     }
 
     /// The post label of a command vehicle class, empty for any other.
