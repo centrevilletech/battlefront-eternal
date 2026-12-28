@@ -1274,10 +1274,15 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
         ..Default::default()
     });
     let mut actors = Actors::default();
-    let mut row = |enhanced, camera_x: f64| {
+    let mut row = |enhanced, camera_x: f64, clip_scale: f64| {
         let mut view = View {
             values: input(&[])[..frame::LEN].try_into().unwrap(),
         };
+        // Scale all four clip coordinates together. The projected triangle
+        // and its UV derivatives stay fixed while the shader sees a larger W.
+        for value in &mut view.values[frame::PROJECTION..][..16] {
+            *value *= clip_scale;
+        }
         view.values[frame::VIEW + 12] = -camera_x;
         world.options.terrain_detail = enhanced;
         let resident = world
@@ -1290,9 +1295,10 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
             .map(|rgba| rgba[0])
             .collect::<Vec<_>>()
     };
-    let classic = row(false, 0.);
-    let enhanced = row(true, 0.);
-    let shifted = row(true, 0.25);
+    let classic = row(false, 0., 1.);
+    let enhanced = row(true, 0., 1.);
+    let shifted = row(true, 0.25, 1.);
+    let distant = row(true, 0., 256.);
     let error = |a: &[u8], b: &[u8]| {
         a.iter()
             .zip(b)
@@ -1302,4 +1308,6 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
     assert!(error(&classic[16..], &classic) <= 48);
     assert!(error(&enhanced[16..], &enhanced) > 48 * 8);
     assert!(error(&enhanced[8..], &shifted) <= 56);
+    // Depth alone must never push the painted layer into a coarser mip.
+    assert!(error(&enhanced, &distant) <= SIZE);
 }
