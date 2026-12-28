@@ -112,9 +112,9 @@ pub trait VehicleWorld {
     }
     /// A hull's wall probes pushed out of the walls they meet
     /// (VehiclesWorld.pushWalls): `position` and `velocity` as they leave
-    /// them; `(undo_turn, collision_damage)`.
+    /// them; true when a push went deeper than 0.15 m.
     #[allow(clippy::too_many_arguments)]
-    fn push_walls(&mut self, hull: usize, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> (bool, f64);
+    fn push_walls(&mut self, hull: usize, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> bool;
     /// CollisionWorld.ground: the terrain under (x, z) from `top` down.
     fn ground(&mut self, x: f64, z: f64, top: f64) -> Option<Ground>;
     /// The polygons near spring `index` of a hover (CollisionWorld.gather

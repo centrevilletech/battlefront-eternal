@@ -92,7 +92,7 @@ impl VehicleWorld for ColdWorld<'_> {
         Some(Hit { distance: hit.distance, point: Vector3::new(hit.px, hit.py, hit.pz), normal: Vector3::new(hit.nx, hit.ny, hit.nz),
             terrain: code == crate::collision::TERRAIN, body: (code >= 0).then_some(code as BodyId) })
     }
-    fn push_walls(&mut self, _hull: usize, _probes: &[Vector3], _radius: f64, _q: &Quaternion, _own: Option<&Quaternion>, _previous: &Vector3, _position: &mut Vector3, _velocity: &mut Vector3, _terrain: bool, _collision: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { (false, 0.0) }
+    fn push_walls(&mut self, _hull: usize, _probes: &[Vector3], _radius: f64, _q: &Quaternion, _own: Option<&Quaternion>, _previous: &Vector3, _position: &mut Vector3, _velocity: &mut Vector3, _terrain: bool) -> bool { false }
     fn ground(&mut self, _x: f64, _z: f64, _top: f64) -> Option<Ground> { None }
     fn spring_polygons<'a>(&'a mut self, _hull: usize, _index: usize, _center: &Vector3, _radius: f64, _out: &'a mut Vec<Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&[]) }
     fn move_body(&mut self, body: BodyId, matrix: &Matrix4) {

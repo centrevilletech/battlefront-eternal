@@ -998,26 +998,19 @@ pub struct Probes<'a> {
     pub own: Option<[f64; 4]>,
     pub previous: [f64; 3],
     pub terrain: bool,
-    /// Optional hover collision damage rule `(CollisionThreshold, CollisionScale)`.
-    pub collision: Option<([f64; 3], [f64; 3])>,
 }
 
 /// The hull a probe pushes (pushOut's state): its place and
-/// velocity, whether its turn this tick is to be undone (yaw), and any
-/// collision damage accumulated from contacts this pass.
+/// velocity, and whether its turn this tick is to be undone (yaw).
 pub struct Pushed {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
     pub undo_turn: bool,
-    pub damage: f64,
 }
-
-type ImpactRule = ([f64; 3], [f64; 3], [f64; 3], [f64; 3]);
 
 /// pushOut(tri, oldYaw, hull): a probe at `point` out of a wall
 /// triangle (not a floor: suspension handles those), and the hull with it.
-#[allow(clippy::too_many_arguments)]
-fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: &[f64; 3], turn: Option<[f64; 3]>, hull: bool, radius: f64, impact: Option<ImpactRule>, h: &mut Pushed) {
+fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: &[f64; 3], turn: Option<[f64; 3]>, hull: bool, radius: f64, h: &mut Pushed) {
     let face = triangle_normal(a, b, c);
     if face[1].abs() > 0.65 { return; }
     let nearest = closest_point_to_point(a, b, c, *point);
@@ -1036,12 +1029,7 @@ fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: 
     h.position = add_scaled(h.position, n, depth);
     *point = add_scaled(*point, n, depth);
     let into = dot(h.velocity, n);
-    if into < 0.0 {
-        if let Some((threshold, scale, up, forward)) = impact {
-            h.damage += crate::movement::soldier::contact_damage(&threshold, &scale, into, dot(up, n), dot(forward, n));
-        }
-        h.velocity = add_scaled(h.velocity, n, -into);
-    }
+    if into < 0.0 { h.velocity = add_scaled(h.velocity, n, -into); }
     // A long walker can already overlap a wall with several probes.
     // Resolve the penetration, but only cancel steering if the rotation
     // itself moved this probe into the wall. Otherwise even a turn away
@@ -1054,10 +1042,10 @@ fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: 
 #[test]
 fn a_walker_can_steer_out_of_a_wall_contact_but_not_deeper_into_it() {
     for (dx, blocked) in [(0.1, false), (-0.1, true)] {
-        let mut h = Pushed { position: [0.; 3], velocity: [0.; 3], undo_turn: false, damage: 0.0 };
+        let mut h = Pushed { position: [0.; 3], velocity: [0.; 3], undo_turn: false };
         let mut point = [0.5, 0., 0.];
         push_out([0., -2., -2.], [0., 2., -2.], [0., 0., 2.], &mut point,
-            &[0.5 - dx, 0., 0.], Some([dx, 0., 0.]), false, 1., None, &mut h);
+            &[0.5 - dx, 0., 0.], Some([dx, 0., 0.]), false, 1., &mut h);
         assert!(point[0] >= 1.);
         assert_eq!(h.undo_turn, blocked);
     }
@@ -1092,9 +1080,6 @@ pub fn push_walls(s: &mut State, world: usize, p: &Probes, caches: &mut (impl Pr
 #[allow(clippy::too_many_arguments)]
 pub fn push_walls_masked(s: &mut State, world: usize, p: &Probes, caches: &mut (impl ProbeCaches + ?Sized), blockers: Option<usize>, enabled: &[u8], category: u8, h: &mut Pushed, out: &mut Gathered, near: &mut Vec<u32>) {
     let grid = s.worlds[world].grid;
-    let impact = p.collision.map(|(threshold, scale)| {
-        (threshold, scale, apply_quaternion([0.0, 1.0, 0.0], p.q), apply_quaternion([0.0, 0.0, 1.0], p.q))
-    });
     let mut start = [0.0; 3];
     for _pass in 0..2 {
         for (i, probe) in p.points.iter().enumerate() {
@@ -1109,16 +1094,14 @@ pub fn push_walls_masked(s: &mut State, world: usize, p: &Probes, caches: &mut (
             for polygon in out.list() {
                 // Another hull gives way only as far as this probe came; a
                 // world-animated prop pushes as any building does.
-                let other_hull = polygon.moving && !polygon.prop;
-                let hull = p.own.is_some() && other_hull;
-                let hit_rule = if other_hull { None } else { impact };
-                for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, turn, hull, p.radius, hit_rule, h); }
+                let hull = p.own.is_some() && polygon.moving && !polygon.prop;
+                for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, turn, hull, p.radius, h); }
             }
             if let (true, Some(g)) = (p.terrain, grid) {
                 terrain_near(s, g, point, p.radius, near);
                 for &t in near.iter() {
                     let (a, b, c) = terrain_triangle(s, g, t as usize);
-                    push_out(a, b, c, &mut point, &start, turn, false, p.radius, impact, h);
+                    push_out(a, b, c, &mut point, &start, turn, false, p.radius, h);
                 }
             }
         }
@@ -1552,16 +1535,15 @@ mod tests {
             own: None,
             previous: [150.0 * 40.0, 0.0, 0.4],
             terrain: false,
-            collision: None,
         };
-        let mut expected_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false, damage: 0.0 };
+        let mut expected_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false };
         let mut base_out = Gathered::new();
         let mut base_near = Vec::new();
         let mut no_cache = [None];
         push_walls_masked(&mut owner.state, world_id, &probes, &mut no_cache[..], None, &enabled, mask::VEHICLE, &mut expected_push, &mut base_out, &mut base_near);
         assert!(expected_push.position[2] >= 1.0, "expected asteroid wall push: {:?}", expected_push.position);
 
-        let mut got_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false, damage: 0.0 };
+        let mut got_push = Pushed { position: [150.0 * 40.0, 0.0, 0.4], velocity: [0.0, 0.0, -2.0], undo_turn: false };
         let mut near = Vec::new();
         let push_allocs = count_allocs(&mut || {
             let mut no_cache = [None];
@@ -1643,8 +1625,8 @@ impl CollisionOwner {
             ids.push(v[o + 3] as i64);
         }
         let p = Probes { points, radius: v[18], q: [v[0], v[1], v[2], v[3]], own: (v[8] != 0.0).then_some([v[4], v[5], v[6], v[7]]),
-            previous: [v[9], v[10], v[11]], terrain: v[19] != 0.0, collision: None };
-        let mut h = Pushed { position: [v[12], v[13], v[14]], velocity: [v[15], v[16], v[17]], undo_turn: false, damage: 0.0 };
+            previous: [v[9], v[10], v[11]], terrain: v[19] != 0.0 };
+        let mut h = Pushed { position: [v[12], v[13], v[14]], velocity: [v[15], v[16], v[17]], undo_turn: false };
         let mut caches = IndexedCaches { ids, all: &mut self.gathers.caches };
         let blockers = (v[20] >= 0.0).then_some(v[20] as usize);
         let n = s.worlds[world as usize].order.len();

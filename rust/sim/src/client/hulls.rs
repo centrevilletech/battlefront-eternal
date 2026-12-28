@@ -478,9 +478,9 @@ struct World<'a> {
 impl VehicleWorld for World<'_> {
     fn damage_allowed(&self) -> bool { false }
     fn cast(&mut self, o: &Vector3, d: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Hit> { self.collision.cast(self.state, o, d, far, ignore)? }
-    fn push_walls(&mut self, _: usize, p: &[Vector3], r: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> (bool, f64) {
-        let Some(result) = self.collision.push_walls(self.state, self.body, p, r, q, own, previous, position, velocity, terrain, collision) else { return (false, 0.0) };
-        result
+    fn push_walls(&mut self, _: usize, p: &[Vector3], r: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> bool {
+        let Some(undo) = self.collision.push_walls(self.state, self.body, p, r, q, own, previous, position, velocity, terrain) else { return false };
+        undo
     }
     fn ground(&mut self, x: f64, z: f64, top: f64) -> Option<Ground> { self.collision.ground(self.state, x, z, top) }
     // hoverContacts borrows the collision gather until its next query, just
@@ -613,8 +613,8 @@ mod robustness_tests {
         let mut position = Vector3::new(1.0, 2.0, 3.0);
         let mut velocity = Vector3::new(4.0, 5.0, 6.0);
         assert!(world.cast(&position, &velocity, 1.0, Some(u32::MAX)).is_none());
-        assert_eq!(world.push_walls(0, &[], 1.0, &Quaternion::default(), None,
-            &Vector3::default(), &mut position, &mut velocity, false, None), (false, 0.0));
+        assert!(!world.push_walls(0, &[], 1.0, &Quaternion::default(), None,
+            &Vector3::default(), &mut position, &mut velocity, false));
         assert_eq!(position, Vector3::new(1.0, 2.0, 3.0));
         assert_eq!(velocity, Vector3::new(4.0, 5.0, 6.0));
         assert!(matches!(world.spring_polygons(0, 0, &position, 1.0, &mut Vec::new()), SpringPolygons::Native(p) if p.is_empty()));

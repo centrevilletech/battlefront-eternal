@@ -1254,18 +1254,25 @@ Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
 
-Hover impacts against static walls, trees, props and bottomed-out springs use
-the class's `CollisionThreshold` (default `7.5 2.5 0`) and `CollisionScale`
-(default `1 0 0`) with the same directional quadratic rule as soldiers and
-flyers: when the pre-stop speed into the contact normal exceeds
-`T0 + T1 * (up · n) + T2 * (forward · n)`, the hull takes
-`(S0 + S1 * (up · n) + S2 * (forward · n)) * (speed - threshold)^2` damage.
-Normal driving within spring travel deals no damage. On a speeder bike in
-Battlefront II (`CollisionThreshold 4.0 20.0 0.0`,
-`CollisionScale 0.0 -0.0001 -0.1`, 80 health), ground impacts deal no damage,
-slow bumps below 4 m/s deal no damage, glancing scrapes deal light damage,
-full-speed head-on hits deal heavy damage, and boosting head-on into a solid
-trunk destroys the bike and its rider.
+A hover that hits something is hurt the same way in both games.
+`CollisionThreshold` (default 7.5 2.5 0) and `CollisionScale` (default 1 0 0)
+are read over those defaults, so one number sets only the first. For a contact
+with normal n, limit and factor are `c0 + c1 * dot(up, n) + c2 * dot(forward, n)`
+and the damage is `factor * (speed into the surface - limit)^2`, over the limit
+only. Buildings, props and terrain hurt only through a spring pressed past its
+travel (half its radius unless `BodySpringLength` sets it), so slow bumps and
+kerbs below that hard core cost nothing, and ground hurts where a fast hull
+bottoms out on it. The speed is lost in the hit, so leaning on a wall costs
+nothing more. The exception is a class whose limit falls under zero there: a
+speeder bike nosing under a leaning trunk is worn down once a tick. Nobody is
+credited, and the rider is hurt only by the hull's destruction. The 2005
+speeder bikes set 4 20 0 and 0 -0.0001 -0.1: a tenth of the squared excess
+head-on, nothing from the ground.
+
+Here the wall probes stop a hull a little before its springs would. Each
+spring's core is therefore followed on along the way the hull was going to the
+wall it would have met. In the original games two vehicles that collide also
+hurt each other by this rule, whatever part touches; that is not done here yet.
 
 Ground correction schema 10 carries tiltRate, rollRate and support along with
 position, velocity and orientation. The extractor exports springs and walker
