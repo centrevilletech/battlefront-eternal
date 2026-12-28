@@ -291,7 +291,8 @@ existing flight command. The 2005 game is currently gated.
 On a fixed gun in Battlefront II, press Zoom (Z or middle mouse by default)
 to use the gun's sight. On an adjustable sight, hold Zoom in (W) or Zoom out
 (S) to change magnification between the weapon's `ZoomMin` and `ZoomMax`.
-Press Zoom again to return to the normal view. A gun with no magnification
+The sight magnifies your current view and slows your aim. Press Zoom
+again to return to the normal view. A gun with no magnification
 keeps its usual field of view. Leaving the gun resets its sight and keeps
 your choice of view on foot.
 

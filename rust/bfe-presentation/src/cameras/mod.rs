@@ -731,7 +731,8 @@ impl Phase {
                 &look_basis(direction, up),
                 &Vector3::new(1.0, 1.0, 1.0),
             );
-            let view = seat(
+            let first = flag(a, f::FIRST_PERSON);
+            let mut view = seat(
                 a,
                 f::TURRET_EYE,
                 f::TURRET_CENTER,
@@ -742,6 +743,12 @@ impl Phase {
                 f::TURRET_RATES,
                 f::TURRET_AIM,
             );
+            // The 2004 TurretCamera takes its zoom base from firstFov,
+            // even in chase. A 2005 gun's sight magnifies the active view:
+            // give that slot the chase angle when the gunner stays outside.
+            if self.turret_zoom.is_some() && !first {
+                view.first = view.third;
+            }
             let eye = if flag(a, f::TURRET_CANONICAL_EYE) {
                 vector(a, f::TURRET_EYE)
             } else {
@@ -767,7 +774,7 @@ impl Phase {
                 up,
                 direction,
                 eye,
-                flag(a, f::FIRST_PERSON),
+                first,
                 self.turret_zoom.unwrap_or(1.0),
                 world,
             );
@@ -775,7 +782,7 @@ impl Phase {
             // line at its original screen height as the lens eases in and out,
             // or it leaves the picture at high power. Rotate only the view,
             // after placing the camera at the authored rest and testing walls.
-            if self.turret_zoom.is_some() && !flag(a, f::FIRST_PERSON) && view.tilt != 0.0 {
+            if self.turret_zoom.is_some() && !first && view.tilt != 0.0 {
                 if let Some(fov) = self.turret.fov.filter(|&fov| fov < view.third) {
                     let scale = T::tan(fov / 2.0) / T::tan(view.third / 2.0);
                     let tilt = T::atan(T::tan(view.tilt) * scale);

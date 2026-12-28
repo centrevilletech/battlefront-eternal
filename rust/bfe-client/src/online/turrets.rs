@@ -55,6 +55,27 @@ impl Zoom {
             self.factor = (self.factor + if closer { delta } else { -delta }).clamp(self.min, self.max);
         }
     }
+
+    pub fn look(self, look: &mut crate::generated_input::ClientLook) {
+        look.x /= self.factor;
+        look.y /= self.factor;
+    }
+
+    /// Class-speed turrets add the digital turn to the stick, then clamp.
+    /// Send that same sum at sight speed on the existing fractional axes.
+    /// A server using the old servo only understands the original turn keys.
+    pub fn rates(self, command: &mut crate::generated_input::ClientCommand, flight: &mut crate::generated_input::ClientFlightCommand) {
+        use crate::generated_input::ClientHeld;
+        if self.factor == 1. {
+            return;
+        }
+        let right = 1 << ClientHeld::TurnRight as u8;
+        let left = 1 << ClientHeld::TurnLeft as u8;
+        let key = f64::from(command.held & right != 0) - f64::from(command.held & left != 0);
+        command.held &= !(right | left);
+        flight.pad_axes[0] = (key + flight.pad_axes[0]).clamp(-1., 1.) / self.factor;
+        flight.pad_axes[1] /= self.factor;
+    }
 }
 
 /// A turret's aim (yaw, pitch and the gun's own two angles) as the last few
@@ -727,6 +748,8 @@ impl Turrets {
                                 .filter(|&(ask_tick, id, _)| ask_tick == receiver.own.tick && id == mount.id)
                                 .map_or([0.; 2], |(_, _, ask)| ask)
                         });
+                        // Keep the world's combat zoom here. The gun's sight
+                        // already scaled each command before it entered history.
                         gunner_shown(&mut self.preview, &turret.aim, facing, (mount.id as f64, mount.generation as f64), &mount.values[..mount.value_count],
                             rule, receiver.own.zoom, history)
                     };

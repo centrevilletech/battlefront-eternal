@@ -235,10 +235,22 @@ impl Cameras {
         self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::ORDNANCE)
             .is_some_and(|(body, _)| hull.is_none_or(|id| id as i32 != body))
     }
-    pub(crate) fn turret_input(&mut self, command: &crate::generated_input::ClientCommand, actions: &crate::input::Swbf2Actions) {
+    pub(crate) fn turret_input(&mut self, commands: &mut crate::input::BattleCommands, actions: &crate::input::Swbf2Actions, rates: bool) {
         use crate::generated_input::ClientAction;
         if let Some(sight) = &mut self.turret_zoom {
+            let (command, look, flight, _) = commands;
             sight.step(command.actions & (1 << ClientAction::Zoom as u8) != 0, actions.zoom_in, actions.zoom_out);
+            sight.look(look);
+            if rates {
+                sight.rates(command, flight);
+            }
+        }
+    }
+
+    /// Mouse counts between ticks are previewed before the next command takes them.
+    pub(crate) fn turret_look(&self, look: &mut crate::generated_input::ClientLook) {
+        if let Some(sight) = self.turret_zoom {
+            sight.look(look);
         }
     }
 
@@ -1047,8 +1059,8 @@ mod mounted_tests {
         input.set_profile(Swbf2, &Settings::new());
         input.set_context(ControlContext::Turret);
         let step = |c: &mut Cameras, input: &mut BattleInput| {
-            let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1.6, 1., false);
-            c.turret_input(&cmd, &extra);
+            let (mut commands, extra) = input.sample_battle(1, 1, true, 1.6, 1., false);
+            c.turret_input(&mut commands, &extra, true);
             c.select_turret_zoom(sight, false);
             c.sight_zoom()
         };
@@ -1101,15 +1113,54 @@ mod mounted_tests {
     }
 
     #[test]
+    fn a_gunners_commands_and_between_tick_look_take_the_same_sensitivity() {
+        use super::super::turrets::Zoom;
+        use crate::generated_input::{ClientAction, ClientHeld, ClientLook};
+        use crate::input::{BattleCommands, Swbf2Actions};
+        use bfe_family::GameFamily::Swbf2;
+
+        let gun = bfe_content::json::parse(r#"{"weapon":{"ZoomMin":8}}"#).unwrap();
+        let mut c = cameras();
+        c.select_turret_zoom(Zoom::read(Swbf2, &gun), true);
+        let right = 1 << ClientHeld::TurnRight as u8;
+        let fire = 1 << ClientHeld::Primary as u8;
+        let mut sample = BattleCommands::default();
+        sample.0.held = right | fire;
+        sample.1 = ClientLook { x: 1., y: -12. };
+        sample.2.pad_axes = [-0.25, -0.5, 0., 0.];
+        let extra = Swbf2Actions::default();
+        let mut normal = sample.clone();
+        c.turret_input(&mut normal, &extra, true);
+        assert_eq!(normal, sample);
+
+        let mut zoomed = sample.clone();
+        zoomed.0.actions = 1 << ClientAction::Zoom as u8;
+        c.turret_input(&mut zoomed, &extra, true);
+        let mut loose = sample.1.clone();
+        c.turret_look(&mut loose);
+        assert_eq!(loose, ClientLook { x: 0.125, y: -1.5 });
+        assert_eq!(zoomed.1, loose);
+        assert_eq!(zoomed.0.held, fire);
+        assert_eq!(zoomed.2.pad_axes, [0.75 / 8., -0.5 / 8., 0., 0.]);
+
+        let mut servo = sample.clone();
+        c.turret_input(&mut servo, &extra, false);
+        assert_eq!(servo.1, loose);
+        assert_eq!(servo.0.held, sample.0.held);
+        assert_eq!(servo.2, sample.2);
+        c.select_turret_zoom(None, true);
+        c.turret_input(&mut normal, &extra, true);
+        assert_eq!(normal, sample);
+    }
+
+    #[test]
     fn a_turret_without_a_magnifying_weapon_ignores_zoom() {
         use super::super::turrets::Zoom;
         use bfe_family::GameFamily::Swbf2;
         let mut c = cameras();
         c.owner.output[o::MODE] = bfe_presentation::layout::camera_mode::TURRET as f64;
-        let cmd = crate::generated_input::ClientCommand {
-            actions: 1 << crate::generated_input::ClientAction::Zoom as u8,
-            ..Default::default()
-        };
+        let mut commands = crate::input::BattleCommands::default();
+        commands.0.actions = 1 << crate::generated_input::ClientAction::Zoom as u8;
         for raw in [
             r#"{}"#,
             r#"{"weapon":{}}"#,
@@ -1118,7 +1169,7 @@ mod mounted_tests {
             r#"{"weapon":{"ZoomMin":3,"ZoomMax":2}}"#,
         ] {
             c.select_turret_zoom(Zoom::read(Swbf2, &bfe_content::json::parse(raw).unwrap()), true);
-            c.turret_input(&cmd, &crate::input::Swbf2Actions { zoom_in: true, ..Default::default() });
+            c.turret_input(&mut commands, &crate::input::Swbf2Actions { zoom_in: true, ..Default::default() }, true);
             assert_eq!(c.sight_zoom(), 1., "{raw}");
         }
     }

@@ -3797,6 +3797,10 @@ impl BattleController {
         self.input.sync_swbf2_sprint(own.alive, sprinting, exhausted);
     }
 
+    fn live_turret_input(&self, active_gameplay: bool) -> bool {
+        active_gameplay && self.playback.is_none() && self.input.context() == Some(ControlContext::Turret)
+    }
+
     fn take_step_command(
         &mut self,
         generation: u32,
@@ -3809,17 +3813,10 @@ impl BattleController {
         self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
-        let ((command, mut look, flight, view), actions) = self.input.sample_battle(
+        let (mut commands, actions) = self.input.sample_battle(
             self.input_tick, generation, active_gameplay,
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
-        // Sample the sight once per input tick, before local and online delivery
-        // split. Replaying pending commands must never toggle it a second time.
-        if active_gameplay && self.playback.is_none() && self.input.context() == Some(ControlContext::Turret) {
-            if let Some(online) = &mut self.scene.online {
-                online.cameras.turret_input(&command, &actions);
-            }
-        }
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
         // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
         // Only while the battle has the input: chat, the pause menu, the scoreboard or another
@@ -3829,7 +3826,17 @@ impl BattleController {
         } else {
             None
         };
-        self.turn_assist.step(&mut look, command.mouse_scale, turret);
+        let (command, look, ..) = &mut commands;
+        self.turn_assist.step(look, command.mouse_scale, turret);
+        // Apply the sight once, after assist and before local and online delivery
+        // split. Pending commands retain the sensitivity they were sampled with.
+        if self.live_turret_input(active_gameplay) {
+            let rates = self.rate_turret();
+            if let Some(online) = &mut self.scene.online {
+                online.cameras.turret_input(&mut commands, &actions, rates);
+            }
+        }
+        let (command, look, flight, view) = commands;
         (command, look, flight, view, actions)
     }
 
@@ -4158,6 +4165,11 @@ impl BattleController {
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
         if let Some(share) = self.gunner_share().filter(|_| !settings.interface.get_bool("turretTurnAssist")) {
             crate::input::TurnAssist::hold_to_speed(&mut loose, mouse_scale, share);
+        }
+        if self.live_turret_input(active_gameplay) {
+            if let Some(online) = &self.scene.online {
+                online.cameras.turret_look(&mut loose);
+            }
         }
         for (_, _, _, actions, _) in step_cmds.iter().flatten() {
             if actions.map {
