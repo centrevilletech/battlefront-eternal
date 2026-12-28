@@ -424,6 +424,7 @@ impl Prepared {
             fields,
             model_at,
             model_rows: Vec::with_capacity(MODEL_DRAWS),
+            model_owners: Vec::with_capacity(MODEL_DRAWS),
             owner,
             words,
             epochs: vec![0.; 1024],
@@ -559,6 +560,9 @@ pub struct Particles {
     // frame's model draws: renderer model, then the particle's position.
     model_at: usize,
     model_rows: Vec<(u32, [f64; 3])>,
+    // Effect output index per model part that reached the world draw list.
+    // Flashes added after finish are independent of these particle owners.
+    pub(super) model_owners: Vec<usize>,
     owner: u32,
     pub words: usize,
     epochs: Vec<f64>,
@@ -638,6 +642,7 @@ impl Particles {
             b.count = 0;
         }
         self.model_rows.clear();
+        self.model_owners.clear();
         self.dome_rows.clear();
         // The draws that follow the first person arms start again too.
         bridge.r.view.input[bfe_render::view::IN_DRAWS] = 0.;
@@ -725,7 +730,8 @@ impl Particles {
                     &three::Quaternion::new(row[d::TURN], row[d::TURN + 1], row[d::TURN + 2], row[d::TURN + 3]),
                     &three::Vector3::new(row[d::SIZE], row[d::SIZE], row[d::SIZE]),
                 );
-                self.model(bridge, glow, &matrix.elements, &row[d::COLOR..d::COLOR + 3], row[d::COLOR + 3]);
+                let parts = self.model(bridge, glow, &matrix.elements, &row[d::COLOR..d::COLOR + 3], row[d::COLOR + 3]);
+                self.model_owners.extend(parts.map(|_| row[d::EFFECT] as usize));
                 continue;
             }
             let Some(batch) = self.effect_batches.get(definition).copied().flatten() else {
@@ -875,7 +881,7 @@ impl Particles {
         }
         drawn
     }
-    pub fn finish(&self, bridge: &mut Bridge) {
+    pub fn finish(&mut self, bridge: &mut Bridge) {
         let mut draws = 0;
         for b in &self.batches {
             let Some(handle) = b.handle() else { continue };
@@ -889,6 +895,7 @@ impl Particles {
             row[render::DRAW_KEY + 5] = b.order as f64;
             draws += 1;
         }
+        let batches = draws;
         for at in 0..self.model_rows.len() {
             if draws == render::MAX_DRAWS {
                 break;
@@ -896,6 +903,7 @@ impl Particles {
             self.model_draw(bridge, draws, at);
             draws += 1;
         }
+        self.model_owners.truncate(draws - batches);
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
     }
     /// The frame's camera for the model particles: their material reads the

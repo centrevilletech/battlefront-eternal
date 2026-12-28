@@ -2,6 +2,10 @@
 //! retained wire identity is independent of a trigger: pellets, terminals and
 //! automatic rounds keep their own visual lives without an authoritative World.
 pub mod swbf2;
+mod jets;
+use jets::{Attachment, JetEffects};
+#[cfg(test)]
+pub(super) use jets::wing_frames;
 use super::{
     index::Index,
     models::Model,
@@ -499,12 +503,7 @@ pub struct Combat {
     clock: f64,
     /// Tracer capsules and flares handed to the renderer so far.
     pub total_streaks: u64,
-    // The Classic jet exhausts asked for this frame (updateJetFlame
-    // with jetpackEffects "classic"): the body, the effect group, where its
-    // ribcage is and how it moves and is turned, and the effect once played.
-    flames: Vec<Flame>,
-    /// Classic jet exhaust effects started so far.
-    pub total_flames: u64,
+    pub(super) jets: JetEffects,
     timed_effects: Vec<TimedEffect>,
     missing_effects: MissingEffects,
     family: bfe_family::GameFamily,
@@ -522,15 +521,6 @@ pub struct Combat {
     /// This frame's Space rounds drawn as the model their class names (a bomb's thermal
     /// detonator, a torpedo's missile): the round class's style and its world matrix.
     space_models: Vec<(usize, [f64; 16])>,
-}
-struct Flame {
-    unit: (u32, u32),
-    group: usize,
-    position: [f64; 3],
-    velocity: [f64; 3],
-    turn: [f64; 4],
-    handle: Option<u32>,
-    seen: bool,
 }
 struct TimedEffect {
     owner: Option<(u32, u32)>,
@@ -1184,8 +1174,7 @@ impl Combat {
             ),
             clock: 0.,
             total_streaks: 0,
-            flames: Vec::with_capacity(16),
-            total_flames: 0,
+            jets: JetEffects::new(),
             timed_effects: Vec::with_capacity(64),
             missing_effects: MissingEffects::default(),
             family: content.content.battle.family,
@@ -1236,19 +1225,21 @@ impl Combat {
             self.refused += 1;
         }
     }
-    /// A body jetting with the Classic look this frame: its class's
-    /// JetExhaust effect plays at its ribcage and follows it
+    /// A body using its authored jet exhaust this frame.
+    /// The effect plays at its ribcage and follows it
     /// (`effects.play(name, flameAt, null, velocity, flameTurn)`, then
     /// `jetFlame.move(...)`), from the next frame's batch on. A frame
     /// without this call stops it. The effect's emitters stay where it
     /// authors them; the client also moves each to the pack's nearest
     /// outlet (attachNozzles).
     pub fn flame(&mut self, unit: (u32, u32), group: usize, position: [f64; 3], velocity: [f64; 3], turn: [f64; 4]) {
-        if let Some(flame) = self.flames.iter_mut().find(|flame| flame.unit == unit) {
-            (flame.position, flame.velocity, flame.turn, flame.seen) = (position, velocity, turn, true);
-        } else if self.flames.len() < self.flames.capacity() {
-            self.flames.push(Flame { unit, group, position, velocity, turn, handle: None, seen: true });
-        }
+        self.jets.request(Attachment::Exhaust, unit, group, position, velocity, turn);
+    }
+    pub(crate) fn wings(&mut self, unit: (u32, u32), group: usize, position: [f64; 3], velocity: [f64; 3], turn: [f64; 4]) {
+        self.jets.request(Attachment::Wings, unit, group, position, velocity, turn);
+    }
+    pub(crate) fn wings_drawn(&self, unit: (u32, u32)) -> bool {
+        self.jets.wings_drawn(unit, &self.effects, &self.particles.model_owners)
     }
     /// PredictedShots.fire for a round the client's replay just fired:
     /// `weapon` (its place in the battle's weapon list) at charge `level` on trigger `channel`
@@ -1674,27 +1665,11 @@ impl Combat {
         self.effects.owner.input[ef::DT] = dt;
         self.effects.owner.input[ef::PRESENT] = 1.;
         self.effects.owner.input[ef::COMMANDS] = 0.;
-        // The jet exhausts asked for since the last batch: started, moved,
-        // or stopped when their body no longer jets.
-        let mut at = 0;
-        while at < self.flames.len() {
-            let flame = &mut self.flames[at];
-            if !flame.seen {
-                if let Some(handle) = flame.handle {
-                    self.effects.stop(handle);
-                }
-                self.flames.swap_remove(at);
-                continue;
-            }
-            flame.seen = false;
-            match flame.handle {
-                Some(handle) => self.effects.sync(handle, flame.position, Some(flame.turn), Some(flame.velocity)),
-                None => {
-                    flame.handle = self.effects.start_turned(flame.group, flame.position, flame.velocity, flame.turn, flame.unit.0);
-                    self.total_flames += flame.handle.is_some() as u64;
-                }
-            }
-            at += 1;
+        if self.epoch != receiver.epoch {
+            // Retire the old attachments before any new commands can fill the batch.
+            self.jets.clear(&mut self.effects);
+        } else {
+            self.jets.step(Attachment::Exhaust, &mut self.effects);
         }
         let mut ti = 0;
         while ti < self.timed_effects.len() {
@@ -1720,7 +1695,6 @@ impl Combat {
             self.cosmetics.clear();
             self.rockets.clear();
             self.own_ends.clear();
-            self.flames.clear();
             for timed in self.timed_effects.drain(..) {
                 self.effects.stop(timed.handle);
             }
@@ -2666,7 +2640,7 @@ impl Combat {
                 eprintln!("fx-destruction enhanced={} deaths={} pieces={pieces} hot={hot} smoke={smoke} arcs={arcs} peak-heat={:.2}", self.destruction.enhanced, self.destruction.deaths, std::mem::take(&mut self.destruction.peak_heat));
             }
         }
-        self.effects.frame();
+        self.jets.publish(&mut self.effects);
         // The owners publish planar quad attributes and analytic particle
         // records. The retained renderer batches consume those publications;
         // creating one mesh per round would reintroduce resource admission

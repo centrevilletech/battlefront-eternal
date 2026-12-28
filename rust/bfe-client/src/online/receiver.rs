@@ -2292,6 +2292,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bfe_sim::movement::soldier::swbf2::body::REVISION as SOLDIER_REVISION;
     #[test]
     fn server_messages_are_bounded_in_both_games() {
         use bfe_sim::wire::revisions::Plan;
@@ -2372,7 +2373,7 @@ mod tests {
             parts.extend(more);
         }
         let owns: Vec<Vec<u8>> = [6., 3., 9., 9., 12.].into_iter().map(own_datagram).collect();
-        let plan = || Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
+        let plan = || Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
         for second in [false, true] {
             let mut r = Rng(if second { 0x2005_5eed } else { 0x2004_5eed });
             let (mut read, mut refused, mut streams) = (0, 0, 0);
@@ -2661,7 +2662,7 @@ mod tests {
     #[test]
     fn checkpoint_parts_commit_with_the_accepted_correction() {
         use bfe_sim::wire::{checkpoint::{split, Anchor, Identity}, revisions::{Plan, Use, COMBAT, INPUT, SOLDIER}};
-        let carried = Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
+        let carried = Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (COMBAT, Use::Revision(1))] };
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed, receiver.swbf2_plan) = (true, true, Some(carried));
         let identity = |tick: u32| Identity { anchor: Anchor { epoch: 1, tick, subject: 7, life: 1 }, kind: COMBAT, revision: 1 };
@@ -2686,7 +2687,7 @@ mod tests {
         // knows, refuses a part: the server's table is wrong.
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION))] });
         receiver.message(false, &parts[0], 0.);
         assert_eq!(receiver.fault, Some("a Battlefront II record this match does not carry"));
         // A 2004 battle's receiver hands it to the released decoder.
@@ -2718,7 +2719,7 @@ mod tests {
             (receiver.registry, receiver.welcomed, receiver.swbf2_plan) = (true, true, Some(plan));
             receiver
         };
-        let base = vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1))];
+        let base = vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1))];
         let advertised = Plan { kinds: [base.clone(), vec![(91, Use::Skip(2))]].concat() };
         let mut skipped = receiver(advertised.clone());
         skipped.message(false, &part(91, 2), 0.);
@@ -2763,7 +2764,7 @@ mod tests {
             receiver.message(true, format!(r#"{{"type":"welcome","playerId":4,"tick":30{extra}}}"#).as_bytes(), 0.);
             (receiver.welcomed, receiver.fault, receiver.flight_ceiling)
         };
-        let plan = || Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1))] });
+        let plan = || Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1))] });
         for ceiling in [40., 1800., 200., -12.5, 3.4028234663852886e38] {
             assert_eq!(welcome(plan(), &format!(r#","flightCeiling":{ceiling:?}"#)), (true, None, Some(ceiling)), "{ceiling}");
         }
@@ -2804,7 +2805,7 @@ mod tests {
         use bfe_sim::wire::revisions::{Plan, Use, INPUT, SOLDIER, SOLDIER_DISPLAY};
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SOLDIER_DISPLAY, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SOLDIER_DISPLAY, Use::Revision(1))] });
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
         let mut send = |receiver: &mut Receiver, tick: f64, life: f64, flags: u8| {
             let field = WireField { id: 100_005., schema: f64::from(DISPLAY_SCHEMA), generation: life, payload: vec![1, 0, 0, 128, flags] };
@@ -2913,7 +2914,7 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SOLDIER_DISPLAY, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SOLDIER_DISPLAY, Use::Revision(1))] });
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
         let field = |id: f64| WireField { id, schema: f64::from(DISPLAY_SCHEMA), generation: 1., payload: vec![1, 0, 0, 128, 1] };
         let at = |tick: f64, world: Vec<WireField>| WireSnapshot { tick, epoch: 1., slots: vec![], world };
@@ -3069,7 +3070,7 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
         let mut payload = world_anim::CLOCKS_ONLY.to_le_bytes().to_vec();
         world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
         let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
@@ -3226,7 +3227,7 @@ mod tests {
     fn local_swbf2_receiver_decodes_swbf2_soldier_display_without_network_plan() {
         use bfe_sim::gen::{WireField, WireSnapshot};
         use bfe_sim::movement::soldier::swbf2::{
-            body::{self, DISPLAY_SCHEMA},
+            body::DISPLAY_SCHEMA,
             RollDirection,
         };
         let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -3235,7 +3236,7 @@ mod tests {
 
         // Revision 1 + 9-byte rolling-forward display (energy 0x8000, Forward<<1, start tick 37, heading 0).
         let mut payload = Vec::with_capacity(11);
-        payload.extend_from_slice(&body::REVISION.to_le_bytes());
+        payload.extend_from_slice(&1u16.to_le_bytes());
         payload.extend_from_slice(&[0, 128, (RollDirection::Forward as u8) << 1]);
         payload.extend_from_slice(&37u32.to_le_bytes());
         payload.extend_from_slice(&0u16.to_le_bytes());

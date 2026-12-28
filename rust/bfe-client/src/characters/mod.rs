@@ -335,6 +335,8 @@ struct Slot {
     cloak_fade: f64,
     /// True when a stealthed enemy should hide attached buff glows from this viewer.
     cloak_hidden: bool,
+    /// This frame's flight effect replaces the folded wing accessory.
+    flying_wings: bool,
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Drawn {
@@ -410,6 +412,19 @@ impl Slot {
             Some(seat) => self.actor.place_on(&model.class, shown, seat.frame, pose),
             None => self.actor.place_at(&model.class, shown, false, pose),
         }
+    }
+
+    fn jetting(state: &State) -> bool {
+        state.air == bfe_content_native::animation2::state::Air::Jet
+            && state.action != Action::Death
+            && state.seat.is_none()
+    }
+
+    fn ribcage(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>, chest: usize) -> ([f64; 3], [f64; 4]) {
+        self.place(model, shown, pose);
+        let (mut position, mut turn, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
+        pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
+        ([position.x, position.y, position.z], [turn.x, turn.y, turn.z, turn.w])
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -822,6 +837,7 @@ impl Characters {
                 died_at: None,
                 cloak_fade: 0.,
                 cloak_hidden: false,
+                flying_wings: false,
             })
             .collect();
         Ok(Self {
@@ -1976,6 +1992,29 @@ impl Characters {
         let &i = self.leases.get(&own)?;
         self.slots[i].aim_bones
     }
+    /// Wings take the place of the folded mesh in this frame's body draw.
+    /// Pose them before Combat::draw publishes the attached model particles.
+    pub(crate) fn collect_wings(
+        &mut self,
+        jets: &crate::online::jetpacks::Jetpacks,
+        combat: &mut crate::online::combat::Combat,
+    ) {
+        for i in 0..self.slots.len() {
+            let Some(id) = self.slots[i].id else { continue };
+            let model = &self.models[self.slots[i].model];
+            let Some(group) = jets.wing_group(model.registry) else { continue };
+            if self.body_hidden(id) { continue; }
+            let slot = &mut self.slots[i];
+            let Some(chest) = model.bone_ribcage else { continue };
+            let shown = clock_of(self.ahead, self.shown, slot.id);
+            let state = slot.actor.state_at(shown);
+            if !Slot::jetting(&state) { continue; }
+            let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
+            combat.wings(id, group, position, state.velocity, turn);
+        }
+    }
+
     pub fn present_jets(
         &mut self,
         jets: &mut crate::online::jetpacks::Jetpacks,
@@ -1983,27 +2022,22 @@ impl Characters {
         dt: f64,
     ) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.flying_wings = false;
             let Some(id) = slot.id else { continue };
             let shown = clock_of(self.ahead, self.shown, slot.id);
             let model = &self.models[slot.model];
+            if jets.wing_group(model.registry).is_some() {
+                slot.flying_wings = combat.wings_drawn(id);
+                continue;
+            }
             let Some(chest) = model.bone_ribcage else { continue };
             let state = slot.actor.state_at(shown);
-            let active = state.air == bfe_content_native::animation2::state::Air::Jet
-                && state.action != Action::Death
-                && state.seat.is_none();
+            let active = Slot::jetting(&state);
             if !active && !jets.tracks(id) {
                 continue;
             }
             let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
-            slot.place(model, shown, &mut pose);
-            let (mut position, mut turn, mut scale) = (
-                three::Vector3::default(),
-                three::Quaternion::default(),
-                three::Vector3::default(),
-            );
-            pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
-            let position = [position.x, position.y, position.z];
-            let turn = [turn.x, turn.y, turn.z, turn.w];
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
             let class = model.registry;
             jets.update(id, class, active, position, turn, state.velocity, dt);
             if active && !jets.enhanced_for(class) {
@@ -2103,7 +2137,10 @@ impl Characters {
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
-                    drawn.body_parts += m.body_parts();
+                    // Reserve the complete model as on the ground, but count
+                    // only the parts drawn while the flying wings replace the addon.
+                    let addon = m.addon.as_ref().filter(|_| !s.flying_wings);
+                    drawn.body_parts += m.body.len() + addon.map_or(0, |a| a.rows.len());
                     bones += count;
                     // Moving cloth replaces the skinned rest shape of the same pieces.
                     let moved = if m.cloth.is_empty() {
@@ -2140,7 +2177,7 @@ impl Characters {
                             part_i,
                         );
                     }
-                    if let Some(addon) = &m.addon {
+                    if let Some(addon) = addon {
                         let mut parent = pose.world[addon.joint];
                         if let Some(offset) = reaction {
                             offset.place(addon.joint, &mut parent);

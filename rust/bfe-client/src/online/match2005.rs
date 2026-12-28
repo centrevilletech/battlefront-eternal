@@ -250,8 +250,15 @@ mod tests {
         // Another match of the same selection, or a 2004 battle now: look again.
         assert_eq!(accept(&signed(Some(descriptor(OTHER, WRITES))), &expected()), Err(Refusal::Changed));
         assert_eq!(accept(&signed(None), &expected()), Err(Refusal::Changed));
+        let join_soldier = |revision| {
+            let records = [WRITES[0], Entry { revision, ..written(SOLDIER) }, written(SIT_OUT)];
+            accept(&signed(Some(descriptor(TOKEN, &records))), &expected())
+        };
+        // A server still predicting revision 1 must update before this client can join.
+        let old = join_soldier(1);
+        assert!(matches!(&old, Err(Refusal::Version(text)) if text.contains("once the server updates")), "{old:?}");
         // A server one revision ahead refuses this match with the update text.
-        let future = accept(&signed(Some(descriptor(TOKEN, &[WRITES[0], Entry { kind: SOLDIER, revision: 2, required: true }, written(SIT_OUT)]))), &expected());
+        let future = join_soldier(3);
         assert!(matches!(&future, Err(Refusal::Version(text)) if text.contains("Update Battlefront Eternal")), "{future:?}");
         // A future optional kind is skipped.
         let optional = accept(&signed(Some(descriptor(TOKEN, &[WRITES[0], WRITES[1], written(SIT_OUT), Entry { kind: 99, revision: 3, required: false }]))), &expected()).unwrap();
