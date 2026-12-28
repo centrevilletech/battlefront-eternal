@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -328,6 +328,11 @@ approach vehicles and navigate around obstacles, how spawns are checked
 for clearance, how walkers turn out of wall contacts and how a soldier
 reaches a landed craft. Protocol 5 and the record layouts stay the same.
 Update clients and dedicated servers together.
+
+**Battlefront II recon droids.** In `bfe-sim-62`, a droid with a radial
+self-destruct charge stops when armed. Its pilot regains control of the
+soldier when the charge completes. The host applies the blast at the droid's
+position and publishes its effects. Update clients and servers together.
 
 **Aircraft and infantry fixes.** `bfe-sim-50` applies the 2004 aircraft
 collision settings, enables pilot missile acquisition and changes 2005
