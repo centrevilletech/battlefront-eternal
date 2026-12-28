@@ -125,6 +125,8 @@ impl Emitter {
         let collision = f3::collision_world_in(&w.units);
         let mut packet = self.packet;
         let mut near: Nearest<(LifeKey, Vector3), MAX_CANDIDATES> = Nearest::default();
+        // Everyone in range shares the damage, as with other emitters, also those behind cover.
+        let mut sharing = 0;
         for i in 0..w.sim.store.units.list.len() {
             let Member::Unit(r) = w.sim.store.units.list[i] else { continue };
             let Some(u) = w.sim.store.unit.get(r) else { continue };
@@ -151,13 +153,16 @@ impl Emitter {
             point.y += crate::combat::combat::blast_body(posture)[0];
             let distance = at.distance_to_squared(&point);
             let life = LifeKey::of(r, u);
-            if distance <= self.radius * self.radius && !native::blast_sight_blocked_in(w, collision, a(at), a(point), None) {
-                near.insert(distance, (life, point));
+            if distance <= self.radius * self.radius {
+                sharing += 1;
+                if !native::blast_sight_blocked_in(w, collision, a(at), a(point), None) {
+                    near.insert(distance, (life, point));
+                }
             }
         }
         // Damage comes from the emitter. Each affected life gets its own
         // impact effect at the point sampled before the first hit.
-        packet.damage = crate::combat::defs::emitter_damage(packet.damage, self.max_damage, 1.0, near.len());
+        packet.damage = crate::combat::defs::emitter_damage(packet.damage, self.max_damage, 1.0, sharing);
         for (_, (life, point)) in near.iter().take(self.limit) {
             if packet.damage < self.threshold || packet.damage <= 0.0 {
                 break;
