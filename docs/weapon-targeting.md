@@ -124,10 +124,11 @@ uses the original's search with the cone test and score above
 
 The 2004 reticle and enemy health bar use the same search. In both games,
 the HUD checks sight all the way to a soldier's or droideka's centre, since
-the targeting sphere can reach through a wall. If cover hides the centre,
-direct aim at an exposed body part still identifies the unit. These checks
-also apply while a weapon holds a lock. The lock and its diamond keep
-their own rules.
+the targeting sphere can reach through a wall. If cover hides the centre
+and the reticle hits a body part, the HUD checks the unit's centre line at
+the height of the hit. This lets an exposed head show over low cover while
+a hit shape poking through a wall stays hidden. These checks also apply
+while a weapon holds a lock. The lock and its diamond keep their own rules.
 
 **Everything else** (2005 battles, and turrets in both games) takes the hull
 itself: `span` measures the smallest angle between the reticle line and

@@ -12,7 +12,7 @@ use bfe_sim::collision::{CollisionOwner, Ray};
 use bfe_sim::combat::page_targeting::{Query, TARGETS};
 use bfe_sim::gen::{PageTargetFrame as F, PageTargetRow as R};
 use bfe_sim::units::shapes::{
-    arr, bound_shapes, segment_shape, soldier_shapes, v3, Bounds, Half, HitPosture, HitShape, ShapePart, ShapeType, DROIDEKA_BALL, DROIDEKA_ORD_AT,
+    bound_shapes, segment_shape, soldier_shapes, v3, Bounds, Half, HitPosture, HitShape, ShapePart, ShapeType, DROIDEKA_BALL, DROIDEKA_ORD_AT,
     DROIDEKA_ORD_HALF, DROIDEKA_ORD_RADIUS,
 };
 use three::{Matrix4, Quaternion, Vector3};
@@ -553,18 +553,20 @@ impl Targets {
             return false;
         }
         dir.normalize();
-        let mut hit = v3(from);
-        let far = hit.distance_to(&v3(row.point)) + row.radius;
+        let origin = v3(from);
+        let far = origin.distance_to(&v3(row.point)) + row.radius;
         let shapes = infantry_shapes(fact, self.class(sight.source).scale);
         // As in the shot scene, a folded droideka has only the ball.
         let count = if sight.kind == k::DROIDEKA && fact[r::MODE] >= 11. { 1 } else { 2 };
         let Some(distance) = shapes[..count].iter()
-            .filter_map(|shape| segment_shape(&hit, &dir, far, shape))
+            .filter_map(|shape| segment_shape(&origin, &dir, far, shape))
             .reduce(f64::min) else {
             return false;
         };
-        hit.add_scaled_vector(&dir, distance);
-        reaches(arr(&hit))
+        // The near face of a hit shape can poke through a wall. Check the
+        // unit's centre line at the height we hit, even for a grazing shot.
+        let [x, _, z] = row.point;
+        reaches([x, from[1] + dir.y * distance, z])
     }
 }
 
@@ -630,19 +632,25 @@ mod tests {
             (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., team);
             row[r::POSITION] = 1.5;
             row[r::POSITION + 2] = -behind;
-            let mut look = |x: f64, health: f64| {
+            let mut look = |ray, health: f64| {
                 row[r::HEALTH] = health;
                 receiver.set_test_row(1, row);
-                targets.find(&receiver, &teams, &bodies, &mut collision, world,
-                    ([x, 1., 10.], [1.5 - x, 0., -10. - behind]), (0, 1), [Some(aimed), None], &[])
+                targets.find(&receiver, &teams, &bodies, &mut collision, world, ray, (0, 1), [Some(aimed), None], &[])
             };
-            let hidden = look(1.5, 100.);
-            assert!(hidden.hover.is_none(), "fresh identification through cover: {:?}", hidden.hover);
-            assert_eq!(hidden.relations, [NOTHING; 2]);
-            let seen = look(18., 80.);
+            let chest = ([1.5, 1., 10.], [0., 0., -1.]);
+            let head = ([1.41, 1.65, 10.], [0., 0., -1.]);
+            let grazing = ([-8., 1., 0.05], [1., 0., 0.]);
+            for ray in [chest, head, grazing] {
+                let hidden = look(ray, 100.);
+                assert!(hidden.hover.is_none(), "fresh identification through cover: {ray:?} {:?}", hidden.hover);
+                assert_eq!(hidden.relations, [NOTHING; 2]);
+            }
+            // Stand beside the edge so even a soldier pressed against the wall is visible.
+            let opening = [5., 1., 0.05];
+            let seen = look((opening, [-3.5, 0., -behind - opening[2]]), 80.);
             assert_eq!(seen.relations, [relation, NOTHING]);
             assert_eq!(seen.hover.map(|h| (h.key, h.health)), Some(((3, 1), 80.)));
-            let (lost, allocations) = bfe_test_alloc::measure_thread(|| look(1.5, 30.));
+            let (lost, allocations) = bfe_test_alloc::measure_thread(|| look(chest, 30.));
             assert!(lost.hover.is_none(), "do not refresh a fading panel behind cover");
             assert_eq!(lost.relations, [NOTHING; 2]);
             assert_eq!(allocations, 0);
@@ -653,7 +661,7 @@ mod tests {
                 // still identifies him outside the fresh search cone.
                 let stale = Aimed { lock: (3., 0.), ..aimed };
                 let kept = targets.find(&receiver, &teams, &bodies, &mut collision, world,
-                    ([18., 1., 10.], [0., 0., -1.]), (0, 1), [Some(aimed), Some(stale)], &[]);
+                    (opening, [0., 0., -1.]), (0, 1), [Some(aimed), Some(stale)], &[]);
                 assert_eq!(kept.relations, [relation, NOTHING]);
             }
         }
@@ -673,6 +681,17 @@ mod tests {
     fn a_kept_infantry_lock_preserves_the_diamond_without_seeing_through_cover() {
         cover(bfe_family::GameFamily::Swbf1, 0.6, (3., 1.));
         cover(bfe_family::GameFamily::Swbf2, 10., (3., 1.));
+    }
+
+    #[test]
+    fn protruding_hit_shapes_do_not_reveal_a_soldier_through_a_wall() {
+        // Both the 0.35 m torso and the forward-offset head cross the wall.
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for behind in [0.1, 0.27] {
+                cover(family, behind, (-1., 0.));
+                cover(family, behind, (3., 1.));
+            }
+        }
     }
 
     #[test]
