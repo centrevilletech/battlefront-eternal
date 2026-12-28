@@ -2249,7 +2249,11 @@ pub fn find_gog_install_for(opts: &FindGameOptions, family: GameFamily) -> Optio
 /// Steam can put the executable and level markers in place before it finishes.
 /// Check after deduplication so the unindexed-folder and saved-path passes cannot
 /// accidentally put a partial download back. SteamCMD keeps steamapps in its target.
-fn download_finished(dir: &Path, app: &str) -> bool {
+/// Only the Mac setup starts Steam downloads, so only a Mac is held to this.
+pub(crate) fn download_finished(platform: &str, dir: &Path, app: &str) -> bool {
+    if !matches!(platform, "darwin" | "macos") {
+        return true;
+    }
     let library = dir.parent().filter(|p| p.ends_with("steamapps/common")).and_then(Path::parent);
     let apps = library.map_or_else(|| dir.join("steamapps"), Path::to_path_buf);
     let partial = apps.join("downloading").join(app).exists();
@@ -2446,9 +2450,7 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
         }
     }
 
-    if matches!(opts.platform.as_str(), "darwin" | "macos") {
-        installs.retain(|copy| download_finished(&copy.dir, profile.steam_app));
-    }
+    installs.retain(|copy| download_finished(&opts.platform, &copy.dir, profile.steam_app));
     installs
 }
 

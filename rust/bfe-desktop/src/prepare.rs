@@ -1444,7 +1444,10 @@ pub fn resolve_startup_content(
         .map(|install| install.dir.clone());
 
     if let Some(cand) = moved_to.or(prepared_game_dir) {
-        if let Some(valid) = inspect_install_for(&cand, family) {
+        let finished = |found: &crate::discover::ValidatedInstall| {
+            crate::discover::download_finished(platform, &found.dir, game_profile(family).steam_app)
+        };
+        if let Some(valid) = inspect_install_for(&cand, family).filter(finished) {
             if installs.len() <= 1 {
                 let matched = installs.first().cloned().unwrap_or(GameInstall {
                     dir: valid.dir.clone(),

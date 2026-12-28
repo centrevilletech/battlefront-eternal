@@ -1302,6 +1302,17 @@ fn startup_content_resolves_menu_confirm_prepare_and_outdated_modes() {
     .unwrap();
     assert_eq!(res_prep.mode, StartupMode::Prepare);
 
+    // Steam is downloading that copy again: a Mac waits for it, other systems are as before.
+    let manifest = home.join(".local/share/Steam/steamapps").join(format!("appmanifest_{BF1_STEAM_APP}.acf"));
+    let complete = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, complete.replace('}', "\"StateFlags\" \"1026\" }")).unwrap();
+    for (platform, prepares) in [("linux", true), ("darwin", false)] {
+        let res = resolve_startup_content(&settings, std::slice::from_ref(&content_dir), Some(&home), platform, &BTreeMap::new(), None).unwrap();
+        assert_eq!(res.mode == StartupMode::Prepare, prepares, "{platform}");
+        assert_eq!(res.install.is_some(), prepares, "{platform}");
+    }
+    fs::write(&manifest, complete).unwrap();
+
     // Current prepared content at the flat root -> Menu (including when read-only).
     make_content(&content_dir, &["bes2a"], true, Some(&steam_game));
     #[cfg(unix)]
