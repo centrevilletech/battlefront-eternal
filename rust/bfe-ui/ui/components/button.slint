@@ -29,6 +29,9 @@ export component PageButton inherits Interaction {
     preferred-height: root.dialog ? 43px : root.small ? Theme.button-small-height : Theme.button-height;
     height: self.preferred-height;
     in property <length> min-btn-width: root.small ? Theme.button-small-min-width : 0px;
+    // A caller with a hard edge (the setup panel) caps the drawn width; the label below
+    // then gives up padding and letter spacing and shrinks before it is cut.
+    in property <length> max-btn-width: 100000px;
     // Keep the natural size independent of the assigned width. In a narrow
     // column, give up padding and letter spacing before shrinking the text.
     natural := Text {
@@ -40,7 +43,7 @@ export component PageButton inherits Interaction {
         letter-spacing: root.size * root.tracking;
     }
     preferred-width: max(root.min-btn-width, natural.preferred-width + 2 * root.pad-x);
-    width: self.preferred-width;
+    width: min(self.preferred-width, root.max-btn-width);
     // How it moves when its screen comes or goes (motion.slint): a menu button is a row of
     // its column, the screen frame makes its bottom buttons feet; `motion-steady` keeps a
     // foot still across a move (the same label in the same place on both screens).
