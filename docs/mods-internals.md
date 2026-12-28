@@ -315,8 +315,9 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    class, the explicitly requested package takes precedence. The receipt
    lists any team whose declared soldiers are all missing or unusable in
    the prepared armies. An empty primary team makes that mission unavailable.
-   Installed Battlefront II add-ons prepared before mod receipt version 11
-   suggest Prepare Again if soldiers are missing. Their existing battles
+   Installed Battlefront II add-ons prepared before mod receipt version 12
+   suggest Prepare Again if soldiers are missing or a server reports
+   different map content. Their existing battles
    remain available.
    A mission can check for files in its own add-on or name another add-on
    explicitly. Soldiers and heroes declared by the script can come from

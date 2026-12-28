@@ -613,10 +613,7 @@ impl ModContext {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}"));
             } else if prepared_ready && !record.addon_dirs.is_empty() {
                 match (record.game, check) {
-                    (GameFamily::Swbf2, Ok(Some(..11))) => {
-                        record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
-                    }
-                    (GameFamily::Swbf1, Ok(Some(..4))) => {
+                    (GameFamily::Swbf2, Ok(Some(..12))) | (GameFamily::Swbf1, Ok(Some(..4))) => {
                         record.problems.push("Choose Prepare Again if soldiers are missing or the server reports different map content.".into());
                     }
                     _ => {}
@@ -4591,13 +4588,13 @@ echo '@@{"event":"finished"}'
         let dir = record.active_prepared_dir(&ctx.mods_dir).unwrap();
         let path = bfe_content::layout::family_dir(&dir, record.game).join(".prepare-mod.json");
         let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for version in [10, 11] {
+        for version in [10, 11, 12] {
             receipt["version"] = version.into();
             fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
             let listed = ctx.installed(record.clone(), None);
             assert!(listed.prepared_ready);
             let reminder = listed.record.problems.iter().any(|p| p.contains("Prepare Again if soldiers are missing"));
-            assert_eq!(reminder, version == 10);
+            assert_eq!(reminder, version < 12);
         }
         let _ = fs::remove_dir_all(root);
     }

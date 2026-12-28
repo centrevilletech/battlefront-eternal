@@ -363,12 +363,14 @@ def cause(result):
 
 def addon_content_error(result):
     """Only a diagnostic identifying bad input may leave out an add-on
-    product. An unexpected tool exit, including a signal, fails the run."""
+    product (struct.error: a record cut short or of the wrong size). An
+    unexpected tool exit, including a signal, fails the run."""
     if getattr(result, "returncode", None) not in (None, 1) or cause(result) == "computer":
         return False
     message = why(result).lower().removeprefix("extraction failed: ").removeprefix("valueerror: ")
-    if message.startswith(("it came out empty: no world", "its army ", "no archive for side ",
-                            "no archive for map ", "nonfinite world position", "invalid treeline placement",
+    if message.startswith(("it came out empty: no world", "its army ", "no archive for ",
+                            "struct.error: ", "collision polygon cannot be triangulated",
+                            "scenery exceeds map geometry file capacity", "nonfinite world position", "invalid treeline placement",
                             "invalid model identifier", "invalid particle framesize", "expected a ucfb archive")):
         return True
     if message.startswith(("unsupported ", "invalid ", "incomplete ", "truncated ", "terrain patch ",

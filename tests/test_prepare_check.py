@@ -241,7 +241,13 @@ class CheckTests(unittest.TestCase):
                                ("ValueError: broken code", 1), ("Disk full", 1)]:
             with self.subTest(detail=detail, status=status):
                 self.assertFalse(prepare.addon_content_error(prepare.Ran(False, [detail], status)))
-        self.assertTrue(prepare.addon_content_error(prepare.Ran(False, ["ValueError: unsupported terrain patch 1 layer list"], 1)))
+        for detail in ("ValueError: unsupported terrain patch 1 layer list",
+                       "struct.error: unpack_from requires a buffer of at least 24 bytes for unpacking 4 bytes at offset 20",
+                       "ValueError: Collision polygon cannot be triangulated (degenerate or self-intersecting)",
+                       "ValueError: scenery exceeds map geometry file capacity",
+                       "no archive for sca1: expected GameData/AddOn/SCA/sca1.lvl"):
+            with self.subTest(detail=detail):
+                self.assertTrue(prepare.addon_content_error(prepare.Ran(False, [detail], 1)))
 
     def test_mod_manager_publishes_only_playable_battles_after_a_partial_import(self):
         import zero_mod1
