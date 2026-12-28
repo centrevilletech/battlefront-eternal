@@ -1379,6 +1379,8 @@ impl SlintHost {
             } if !locked
                 && !((self.root.get_profile_editing() || self.mp_text_focused())
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
+                // The host form's two text boxes: Tab is the form's own step.
+                && !(self.host_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
                 // The bug report's message box: Escape leaves the sheet and Tab steps to SEND,
                 // both through the pause menu; every other key is the box's (Enter is a new line).
                 && !(self.bug_text_focused()

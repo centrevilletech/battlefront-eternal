@@ -23,7 +23,8 @@ pub const SCREENS: &[&str] = &["main", "sp", "ia", "mp", "options", "profile", "
 
 /// Sanitizes a server display name by stripping Unicode control/format characters
 /// and line/paragraph separators (`\u{2028}`, `\u{2029}`), collapsing whitespace,
-/// and truncating to at most 64 Unicode scalar values.
+/// and truncating to at most 64 Unicode scalar values. A name that holds a network address is `None`:
+/// friends see no address, even where a host named the server after its own.
 ///
 /// Mirrors `serverName` in the desktop host.
 pub fn server_name(name: &str) -> Option<String> {
@@ -34,11 +35,20 @@ pub fn server_name(name: &str) -> Option<String> {
         .collect();
     // Collapse consecutive whitespace into single spaces and cap at 64 characters.
     let collapsed: String = filtered.split_whitespace().collect::<Vec<&str>>().join(" ");
-    if collapsed.is_empty() {
+    if collapsed.is_empty() || holds_address(&collapsed) {
         None
     } else {
         Some(collapsed.chars().take(64).collect())
     }
+}
+
+/// Whether any part of `text` is an IPv4 or IPv6 address, with or without a port.
+fn holds_address(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || matches!(c, '.' | ':'))).any(|part| {
+        [part, part.trim_matches(['.', ':'])].iter().any(|part| {
+            part.parse::<std::net::IpAddr>().is_ok() || part.parse::<std::net::SocketAddr>().is_ok()
+        })
+    })
 }
 
 /// Checks for Unicode format characters (`Cf`, directional overrides/marks) and line separators.
@@ -193,6 +203,24 @@ impl PresenceController {
             discord_activity,
             steam_pairs,
             discord_socket: self.last_discord_socket.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_name;
+
+    #[test]
+    fn a_server_named_after_its_address_is_not_named_to_friends() {
+        for name in [
+            "203.0.113.5", "203.0.113.5:18451", "Join 192.168.1.10!", "http://10.0.0.2/", "[2001:db8::1]:18451",
+            "My server (fe80::1)", "at 203.0.113.5.",
+        ] {
+            assert_eq!(server_name(name), None, "{name}");
+        }
+        for name in ["Planet Lightwave", "Heroes 24/7", "Clan [DC] v1.2", "Duels: 8 PM", "Room 12:30"] {
+            assert_eq!(server_name(name).as_deref(), Some(name));
         }
     }
 }

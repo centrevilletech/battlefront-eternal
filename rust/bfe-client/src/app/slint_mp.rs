@@ -790,6 +790,12 @@ impl SlintHost {
             || self.root.global::<super::slint_ui::ModsModel>().get_link_focused()
     }
 
+    /// The host form's name or password box holds the keys.
+    pub(super) fn host_text_focused(&self) -> bool {
+        let mp = self.root.global::<MpModel>();
+        mp.get_host_active() && (mp.get_host_name_focused() || mp.get_host_password_focused())
+    }
+
     /// The shell is not drawn (a battle is loading, running or being hosted): none of the multiplayer
     /// screens or dialogs may stay on, and their state starts fresh the next time the shell shows.
     pub(super) fn hide_mp(&mut self) {

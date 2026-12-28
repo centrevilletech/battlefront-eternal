@@ -286,8 +286,15 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
 }
 
 async fn open(path: &str) -> io::Result<Socket> {
+    // Another program can be shaking hands at this moment (ERROR_PIPE_BUSY): wait for the next free
+    // instance. The caller's timeout bounds the wait.
     #[cfg(windows)]
-    return tokio::net::windows::named_pipe::ClientOptions::new().open(path);
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(path) {
+            Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(Duration::from_millis(50)).await,
+            result => return result,
+        }
+    }
     #[cfg(unix)]
     Socket::connect(path).await
 }
