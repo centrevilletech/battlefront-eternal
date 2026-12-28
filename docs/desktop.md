@@ -1032,6 +1032,48 @@ create is left alone. `BFE_NO_DESKTOP_INTEGRATION=1` turns this off. The
 launchers start the newest installed update directly when there is one
 ([desktop-updates.md](desktop-updates.md)).
 
+### SquashFS warning with AppImageLauncher
+
+AppImageLauncher 2.2.0 can fail to register a complete AppImage. Even
+**Run once** can print `This doesn't look like a squashfs image.` before
+Battlefront Eternal starts. In this case the AppImage runtime tries to
+extract the app from a temporary copy that contains only the runtime.
+
+Open a terminal in the folder containing the AppImage and substitute its
+actual filename below. If you chose **Integrate and run**, check
+`~/Applications` for the moved file.
+
+```sh
+app="$PWD/Battlefront-Eternal-linux-x64.AppImage"
+sha256sum "$app"
+```
+
+Compare the result with the `sha256:` value under **Assets** on the
+[GitHub release](https://github.com/centrevilletech/battlefront-eternal/releases)
+for **the same preview and architecture**. If it differs, download that
+asset again. An incomplete download can also fail during extraction.
+
+If the hash matches, try this in the same terminal. It skips the integration
+dialog and tells the runtime to extract from the original file for this
+launch only.
+
+```sh
+chmod +x "$app"
+APPIMAGELAUNCHER_DISABLE=1 TARGET_APPIMAGE="$app" "$app" --appimage-extract-and-run
+```
+
+This reached setup with preview 499 on Ubuntu 24.04 x64 and AppImageLauncher
+2.2.0. `APPIMAGELAUNCHER_DISABLE=1` alone still failed. Keep
+[`TARGET_APPIMAGE`](https://github.com/AppImage/type2-runtime/blob/fedfad5/src/runtime/runtime.c#L1476-L1488)
+local to this command. It selects one file and may change in future runtimes.
+
+In the [v3.0.0-beta-3 release of AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher/releases/tag/v3.0.0-beta-3),
+**Run once** and **Integrate and run** both reached setup with
+`--appimage-extract-and-run` alone. Debian and Ubuntu users can also use
+the `.deb` package.
+
+Thanks to **joshadams1134** for [reporting this](https://github.com/centrevilletech/battlefront-eternal/issues/181).
+
 ## macOS
 
 The client runs on macOS with the system's OpenGL (the 4.1 core profile,

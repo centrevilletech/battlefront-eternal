@@ -405,7 +405,9 @@ retail PC install or mounted disc). Download the app from
   only and needs no administrator rights. Without a code-signing certificate
   Windows SmartScreen warns before it starts the app.
 - **Linux (x64 and ARM64):** the AppImage (runs from any folder and adds
-  itself to your app launcher) or the Debian/Ubuntu package.
+  itself to your app launcher) or the Debian/Ubuntu package. If you see a
+  [SquashFS warning with AppImageLauncher](docs/desktop.md#squashfs-warning-with-appimagelauncher),
+  check the download before trying the workaround.
 - **macOS (Apple silicon, macOS 12.3 or later):** the disk image. Open it and
   drag the app to Applications. It is signed with a Developer ID certificate
   and notarized by Apple, so macOS opens it without a warning, and it updates
