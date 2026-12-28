@@ -267,8 +267,15 @@ battles of `mods/.overlay/`. A successful preparation replaces them and
 clears the mark; a failed or cancelled one leaves them. Nothing is
 carried when the new install is for the other game or has nothing to
 prepare. Installing the same archive again reuses its folder; another
-mod with the same name gets a numbered id. Removing a mod removes its folder
-and its place in `mods/state.json`, nothing else.
+mod with the same name gets a numbered id.
+
+Remove moves the mod to `mods/.removing-<id>-<16 lowercase hex digits>`
+and clears its load order and options in every profile. If saving fails,
+the manager moves the folder back. The client deletes the old files in the
+background, so the same mod can be installed again straight away. Startup
+and reopening Mods retry interrupted removals. They only clear profile
+entries if the original folder is still absent, and skip links and junctions.
+If another program holds a file open, close it and reopen Mods to retry.
 
 What two or more enabled mods both bring is listed as a conflict with the
 load order that decides it; nothing is guessed: a file they replace (the

@@ -2678,6 +2678,7 @@ impl ShellHost {
         };
         if !plan.missing.is_empty() {
             let mut manager = super::mods_manager::ModsManager::new(ctx, prepared);
+            manager.reader = Arc::downgrade(&self.mod_maps.reader);
             manager.open_join(super::mods_manager::JoinGate { launch: mp.clone(), server: name, plan });
             self.mods = Some(manager);
             return true;
@@ -2810,6 +2811,7 @@ impl ShellHost {
             return Some("Checking installed mods before joining...");
         }
         match screen {
+            ScreenId::Mods if self.mods.as_ref().is_some_and(|m| m.removing()) => Some("Removing mod..."),
             ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods..."),
             ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
             _ => None,
