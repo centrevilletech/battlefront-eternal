@@ -134,6 +134,47 @@ fn camera_priority_is_exclusive_and_spawn_overrides_after_the_pre_shake_record()
 }
 
 #[test]
+fn a_moving_bike_keeps_its_chase_distance_across_uneven_frames() {
+    let mut p = fixture();
+    let mut world = World { casts: 0, random: 0, wall: false };
+    p.set_authored_pilot_chase(true);
+    p.input[f::VEHICLE_ACTIVE] = 1.;
+    p.input[f::VEHICLE_BIKE] = 1.;
+    p.input[f::VEHICLE_HUMAN] = 1.;
+    // The pilot's camera rides behind the hull at TrackCenter, with no extra offset.
+    p.input[f::SEAT_CENTER + 1] = 2.;
+    p.input[f::SEAT_CENTER + 2] = -5.5;
+    p.input[f::SEAT_OFFSET + 2] = 0.;
+    let speed = 36.;
+    p.input[f::VEHICLE_MAX_SPEED] = speed;
+    p.input[f::VEHICLE_VELOCITY + 2] = speed;
+    let mut z = 0.;
+    let mut ride = |dt: f64| {
+        p.input[f::DT] = dt;
+        z += speed * dt;
+        p.input[f::VEHICLE_POSITION + 2] = z;
+        p.input[f::SEAT_POSITION + 2] = z;
+        p.input[f::VEHICLE_HULL + 14] = z;
+        p.frame::<V8, _>(&mut world);
+        p.input[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(&p.output[o::POSITION..o::POSITION + 3]);
+        p.input[f::CAMERA_QUATERNION..f::CAMERA_QUATERNION + 4].copy_from_slice(&p.output[o::QUATERNION..o::QUATERNION + 4]);
+        z - p.output[o::POSITION + 2]
+    };
+
+    // Let the camera settle at 60 Hz, then vary only the time between pictures.
+    assert_eq!(ride(0.), 5.5);
+    for _ in 0..60 {
+        ride(1. / 60.);
+    }
+    let steady = ride(1. / 60.);
+    assert!(steady > 5.5);
+    for dt in [1. / 120., 1. / 40., 1. / 144., 1. / 30.] {
+        let gap = ride(dt);
+        assert!((gap - steady).abs() < 1e-6, "frame {dt} s changed chase distance from {steady} to {gap} m");
+    }
+}
+
+#[test]
 fn recon_chase_turns_about_the_drawn_droid_even_across_sideways_corrections() {
     use bfe_presentation::cameras::soldier::{Def, Section};
     let mut p = fixture();
