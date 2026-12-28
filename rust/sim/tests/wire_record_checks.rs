@@ -136,18 +136,24 @@ fn soldier_buffs_are_optional_on_both_sides_and_checked_before_publication() {
     let surrounding = |body: &[u8]| vec![
         field(1., 7, vec![9; 12]), field(0., SCHEMA, record(REVISION, body)), field(3., 7, vec![8; 12]),
     ];
-    let buffs = [7, 3, 0, 0, 0, 5, 81, 2, 0, 0, 0, 2];
+    let buffs = [7, 3, 0, 0, 0, 15, 81, 2, 0, 0, 0, 8];
     for table in [WRITES, WRITES_SPACE] {
         let old_client = revisions::plan(&Table::of(table), &Supports::of(&older)).unwrap();
         assert_eq!(old_client.of(BUFFS), Use::Skip(REVISION));
         assert_eq!(deliver(surrounding(&buffs), Some(checks(old_client.clone())), None), (Ok(()), true, 2.));
         assert_eq!(deliver_pair(surrounding(&buffs), surrounding(&buffs), surrounding(&[]), checks(old_client)), (true, Ok(()), true));
         assert_eq!(deliver(surrounding(&buffs), Some(checks(plan_of(table))), None), (Ok(()), true, 3.));
+        let mut first = table.to_vec();
+        first.iter_mut().find(|e| e.kind == BUFFS).unwrap().revision = 1;
+        let receive = |mask| deliver(vec![field(0., SCHEMA, record(1, &[0, 1, 0, 0, 0, mask]))],
+            Some(checks(plan_of(&first))), None);
+        assert_eq!(receive(7), (Ok(()), true, 1.));
+        assert!(receive(8).0.is_err());
         let old_server: Vec<_> = table.iter().copied().filter(|e| e.kind != BUFFS).collect();
         assert_eq!(plan_of(&old_server).of(BUFFS), Use::Unnamed);
         assert_eq!(deliver(vec![field(1., 7, vec![9; 12])], Some(checks(plan_of(&old_server))), None), (Ok(()), true, 1.));
     }
-    for bad in [&buffs[..5], &[128, 1, 0, 0, 0, 1], &[0, 1, 0, 0, 0, 0], &[0, 1, 0, 0, 0, 8],
+    for bad in [&buffs[..5], &[128, 1, 0, 0, 0, 1], &[0, 1, 0, 0, 0, 0], &[0, 1, 0, 0, 0, 16],
                 &[7, 1, 0, 0, 0, 2, 7, 1, 0, 0, 0, 1]] {
         let (result, complete, _) = deliver(surrounding(bad), Some(checks(plan_of(WRITES))), None);
         assert!(result.is_err() && !complete, "{bad:?}");

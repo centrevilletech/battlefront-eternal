@@ -26,18 +26,20 @@ class EffectBindings(unittest.TestCase):
             "soldier_a": odf("soldier_a", "soldier"),
             "parent": odf("parent", "soldier", ("BuffHealthEffect", "mend"), ("BuffDefenseEffect", "ward")),
             "child": odf("child", "parent", (f"{fnv1a('BuffDefenseEffect'):08x}", "wall"),
-                         ("BuffOffenseEffect", "")),
+                         ("BuffOffenseEffect", ""), (f"{fnv1a('DebuffEffect'):08x}", "venom")),
             "lamp": odf("lamp", "prop"),
         }}
         seeds = [("entc", name) for name in ("soldier_a", "child", "lamp")]
         nodes = {fnv1a(n): True for n in ("com_sfx_buffed_offense", "com_sfx_buffed_defense",
-                                         "com_sfx_buffed_regen", "wall", "mend")}
+                                         "com_sfx_buffed_regen", "com_sfx_buffed_poison", "wall", "mend", "venom")}
         bound, _, _ = fx.bindings(catalog, seeds, nodes)
         self.assertEqual(bound, {
             "entc/soldier_a": {"BuffOffenseEffect": ["com_sfx_buffed_offense"],
                                "BuffDefenseEffect": ["com_sfx_buffed_defense"],
-                               "BuffHealthEffect": ["com_sfx_buffed_regen"]},
-            "entc/child": {"BuffOffenseEffect": [], "BuffDefenseEffect": ["wall"], "BuffHealthEffect": ["mend"]},
+                               "BuffHealthEffect": ["com_sfx_buffed_regen"],
+                               "DebuffEffect": ["com_sfx_buffed_poison"]},
+            "entc/child": {"BuffOffenseEffect": [], "BuffDefenseEffect": ["wall"], "BuffHealthEffect": ["mend"],
+                           "DebuffEffect": ["venom"]},
         })
         self.assertEqual(fx.bindings(catalog, seeds[:1], {})[0], {}, "no replacement art for an absent archive")
 

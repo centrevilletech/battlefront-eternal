@@ -146,11 +146,11 @@ pub mod buffs {
     use crate::wire::{records::SLOT_COUNT, revisions};
 
     pub const SCHEMA: u16 = revisions::field_schema(revisions::BUFFS);
-    pub const REVISION: u16 = 1;
+    pub const REVISION: u16 = 2;
     pub const PAGE: usize = 128;
     pub const PAGES: usize = SLOT_COUNT.div_ceil(PAGE);
-    // Slot within the page, life (little-endian u32), then bits 0..2 for
-    // offense, defense and health. No timers or multipliers are predicted.
+    // Slot within the page, life (little-endian u32), then bits 0..3 for
+    // offense, defense, health and (since revision 2) poison. No timers or multipliers are predicted.
     const ENTRY: usize = 6;
     const _: () = assert!(2 + PAGE * ENTRY <= 900);
     const INVALID: &str = "invalid Battlefront II soldier buffs";
@@ -168,7 +168,10 @@ pub mod buffs {
                 if !u.alive || u.dead || u.combat.dead || u.removed || u.seat.is_some() {
                     continue;
                 }
-                let mask = u8::from(rx.offense.active()) | u8::from(rx.defense.active()) << 1 | u8::from(rx.regen.active()) << 2;
+                let mask = u8::from(rx.offense.active())
+                    | u8::from(rx.defense.active()) << 1
+                    | u8::from(rx.regen.active()) << 2
+                    | u8::from(rx.poison.is_some()) << 3;
                 if mask == 0 {
                     continue;
                 }
@@ -194,12 +197,17 @@ pub mod buffs {
     pub fn read(id: u32, payload: &[u8]) -> Result<impl Iterator<Item = (usize, u32, u8)> + '_> {
         let (revision, body) = revisions::split_revision(payload)?;
         let (rows, tail) = body.as_chunks::<ENTRY>();
-        if revision != REVISION || id as usize >= PAGES || !tail.is_empty() || rows.len() > PAGE {
+        let max_mask = match revision {
+            1 => 7,
+            REVISION => 15,
+            _ => return Err(INVALID),
+        };
+        if id as usize >= PAGES || !tail.is_empty() || rows.len() > PAGE {
             return Err(INVALID);
         }
         let mut next = 0;
         for &[slot, _, _, _, _, mask] in rows {
-            if usize::from(slot) < next || usize::from(slot) >= PAGE || !(1..=7).contains(&mask) {
+            if usize::from(slot) < next || usize::from(slot) >= PAGE || !(1..=max_mask).contains(&mask) {
                 return Err(INVALID);
             }
             next = usize::from(slot) + 1;

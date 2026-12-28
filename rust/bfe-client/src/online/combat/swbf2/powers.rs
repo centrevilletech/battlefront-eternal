@@ -189,8 +189,14 @@ struct BurnSet {
 /// how long each lasts (its ordnance's `Buff*Timer`), and the class property
 /// naming the glow a soldier shows while it lasts.
 const BUFF_TIMERS: [&str; 3] = ["BuffOffenseTimer", "BuffDefenseTimer", "BuffHealthTimer"];
-const BUFF_EFFECTS: [&str; 3] = ["BuffOffenseEffect", "BuffDefenseEffect", "BuffHealthEffect"];
-pub(super) const BUFF_DEFAULTS: [&str; 3] = ["com_sfx_buffed_offense", "com_sfx_buffed_defense", "com_sfx_buffed_regen"];
+// Poison follows the three beneficial channels in the snapshot. It has no
+// legacy Buffed event and is independent of the award-effects preference.
+pub(super) const POISON: usize = 3;
+const BUFF_EFFECTS: [&str; 4] = ["BuffOffenseEffect", "BuffDefenseEffect", "BuffHealthEffect", "DebuffEffect"];
+pub(super) const BUFF_DEFAULTS: [&str; 4] = [
+    "com_sfx_buffed_offense", "com_sfx_buffed_defense", "com_sfx_buffed_regen", "com_sfx_buffed_poison",
+];
+type BuffGroups = [Option<usize>; BUFF_EFFECTS.len()];
 /// Custom attachments use the ribcage. Stock glows have their own vertical
 /// offsets from the character root, including the heal's ring at +1 m.
 const BUFF_BONE: &str = "bone_ribcage";
@@ -210,11 +216,16 @@ struct AuraBuff {
 #[derive(Clone, Debug, Default)]
 struct Buffs {
     auras: Vec<AuraBuff>,
-    classes: Vec<[Option<usize>; 3]>,
-    stock: [Option<usize>; 3],
-    /// `award-effects = off` clears the class glows (the fields
-    /// `ff_CommandRemoveAwardEffects` blanks): none is drawn.
+    classes: Vec<BuffGroups>,
+    stock: BuffGroups,
+    /// `award-effects = off` clears the three beneficial class glows.
     hidden: bool,
+}
+
+impl Buffs {
+    fn visible_mask(&self, mask: u8) -> u8 {
+        if self.hidden { mask & (1 << POISON) } else { mask }
+    }
 }
 
 /// A record's text field by its name, or by the name's hash where preparation
@@ -241,7 +252,7 @@ fn aura_buff(weapon: &Value, names: &[(String, usize)]) -> Option<AuraBuff> {
 
 /// The glows a soldier of `class` shows while buffed, as the mission's pack
 /// binds the class's (inherited) `Buff*Effect` fields.
-fn class_buff_groups(pack: &Value, class: &str, names: &[(String, usize)]) -> [Option<usize>; 3] {
+fn class_buff_groups(pack: &Value, class: &str, names: &[(String, usize)]) -> BuffGroups {
     let binding = pack
         .get("bindings")
         .and_then(|b| b.get(&format!("entc/{}", class.to_ascii_lowercase())));
@@ -626,7 +637,7 @@ impl PowerEffects {
         // Medals and pickups also grant these effects in battles with
         // no aura weapon. The wire's class registry starts at one.
         buffs.stock = BUFF_DEFAULTS.map(|name| group(names, name));
-        buffs.classes = std::iter::once([None; 3])
+        buffs.classes = std::iter::once(BuffGroups::default())
             .chain(defs.registry.classes.iter().map(|class| class_buff_groups(pack, class, names)))
             .collect();
         // A blade's explosion is no combat record of its own: its light comes
@@ -673,19 +684,17 @@ impl PowerEffects {
         seed: u32,
         effects: &mut Spawner,
     ) {
-        if self.buffs.hidden {
-            return;
-        }
-        let mask = receiver.swbf2_buff_mask(target);
+        let mask = receiver.swbf2_buff_mask(target).map(|bits| self.buffs.visible_mask(bits));
         let class = characters.class_registry(target)
             .or_else(|| buff_record(receiver, target).map(|row| row[r::CLASS_ID] as usize));
-        let groups = class.and_then(|c| self.buffs.classes.get(c)).copied().unwrap_or([None; 3]);
+        let groups = class.and_then(|c| self.buffs.classes.get(c)).copied().unwrap_or_default();
         for (i, class_group) in groups.into_iter().enumerate() {
-            let seconds = aura.map_or(0., |a| a.seconds[i]);
+            let (seconds, own) = aura.filter(|_| i < BUFF_TIMERS.len() && !self.buffs.hidden)
+                .map_or((0., None), |a| (a.seconds[i], a.own[i]));
             if !mask.map_or(seconds > 0., |bits| bits & (1 << i) != 0) {
                 continue;
             }
-            let Some(group) = class_group.or_else(|| aura.filter(|_| seconds > 0.)?.own[i]) else { continue };
+            let Some(group) = class_group.or(own.filter(|_| seconds > 0.)) else { continue };
             let bone = if self.buffs.stock.contains(&Some(group)) { 0 } else { zero_hash::crc(BUFF_BONE) };
             let Some(at) = buff_position(receiver, characters, target, bone) else { continue };
             self.start_or_refresh_smolder(target, bone, group, seconds, at, seed.wrapping_add(i as u32), Attachment::Buff { channel: i }, effects);
@@ -849,8 +858,8 @@ impl PowerEffects {
             let ended = match entry.attachment {
                 Attachment::Buff { channel } => {
                     let live = receiver.swbf2_buff_mask(entry.target)
-                        .map_or(entry.remaining > 0., |bits| bits & (1 << channel) != 0);
-                    let at = if live && !self.buffs.hidden {
+                        .map_or(entry.remaining > 0. && !self.buffs.hidden, |bits| self.buffs.visible_mask(bits) & (1 << channel) != 0);
+                    let at = if live {
                         buff_position(receiver, characters, entry.target, entry.bone_crc)
                     } else { None };
                     if let Some(pos) = at {
@@ -881,16 +890,14 @@ impl PowerEffects {
                 i += 1;
             }
         }
-        if !self.buffs.hidden {
-            // Steady-state buffs already moved with their bodies above. Only
-            // resolve groups and start effects for a new or missing channel.
-            for (target, mask) in receiver.swbf2_buffed_lives() {
-                if showing[target.0 as usize] == mask {
-                    continue;
-                }
-                let seed = target.0.wrapping_mul(3).wrapping_add(target.1.rotate_left(16));
-                self.show_buffs(receiver, characters, target, None, seed, effects);
+        // Steady-state effects already moved with their bodies above.
+        for (target, mask) in receiver.swbf2_buffed_lives() {
+            let visible = self.buffs.visible_mask(mask);
+            if showing[target.0 as usize] == visible {
+                continue;
             }
+            let seed = target.0.wrapping_mul(4).wrapping_add(target.1.rotate_left(16));
+            self.show_buffs(receiver, characters, target, None, seed, effects);
         }
     }
 
@@ -1732,9 +1739,9 @@ mod tests {
         let names: Vec<_> = BUFF_DEFAULTS.iter().enumerate().map(|(i, s)| (s.to_string(), i + 1)).collect();
         let pack = bfe_content::json::parse(r#"{"bindings":{"entc/custom":{"BuffDefenseEffect":[]}}}"#).unwrap();
         let stock = class_buff_groups(&pack, "soldier", &names);
-        assert_eq!(stock, [Some(1), Some(2), Some(3)]);
-        assert_eq!(class_buff_groups(&pack, "custom", &names), [Some(1), None, Some(3)]);
-        assert_eq!(class_buff_groups(&pack, "soldier", &[]), [None; 3], "older packs can omit all three");
+        assert_eq!(stock, [Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(class_buff_groups(&pack, "custom", &names), [Some(1), None, Some(3), Some(4)]);
+        assert_eq!(class_buff_groups(&pack, "soldier", &[]), [None; 4], "older packs can omit all four");
 
         for remote in [false, true] {
             let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -1742,7 +1749,7 @@ mod tests {
             (receiver.registry, receiver.welcomed) = (true, true);
             if remote {
                 receiver.network.borrow_mut().admit_swbf2();
-                receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (BUFFS, Use::Revision(1))] });
+                receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (BUFFS, Use::Revision(buffs::REVISION))] });
             }
             let mut encoder = Encoder::new(8);
             let mut send = |receiver: &mut Receiver, tick: f64, epoch: f64, rows: &[(u8, u8, u8)]| {
@@ -1775,8 +1782,8 @@ mod tests {
                 receiver.own.alive = true;
                 receiver.own_fact = row;
             }
-            let mut fx = buff_visuals(Buffs { stock, classes: vec![[None; 3], stock], ..Buffs::default() });
-            let mut effects = test_spawner(3);
+            let mut fx = buff_visuals(Buffs { stock, classes: vec![[None; 4], stock], ..Buffs::default() });
+            let mut effects = test_spawner(4);
             let step = |fx: &mut PowerEffects, receiver: &Receiver, effects: &mut Spawner, hidden| {
                 effects.owner.input[f::VERSION] = VERSION.into();
                 effects.owner.input[f::PRESENT] = 1.;
@@ -1802,12 +1809,13 @@ mod tests {
             assert!(fx.smolders.is_empty(), "the camera cannot see its own hidden body");
             step(&mut fx, &receiver, &mut effects, false);
             assert_eq!(fx.smolders.len(), 1, "back in third person during the same buff");
+            send(&mut receiver, 7., 1., &[(6, 2, 10)]);
             fx.set_buff_glows(false);
             step(&mut fx, &receiver, &mut effects, false);
-            assert!(fx.smolders.is_empty());
+            assert_eq!(fx.smolders.iter().map(|s| s.group).collect::<Vec<_>>(), [4], "poison is not an award");
             fx.set_buff_glows(true);
             step(&mut fx, &receiver, &mut effects, false);
-            assert_eq!(fx.smolders.len(), 1);
+            assert_eq!(fx.smolders.len(), 2);
             send(&mut receiver, 9., 1., &[]);
             step(&mut fx, &receiver, &mut effects, false);
             assert!(fx.smolders.is_empty() && effects.owner.header[h::DRAWS] == 0.);
@@ -1853,12 +1861,12 @@ mod tests {
             zero_hash::fnv1a_hex("BuffOffenseEffect")
         ))
         .unwrap();
-        assert_eq!(class_buff_groups(&pack, "INV_Knight", &names), [Some(1), Some(3), Some(2)]);
-        assert_eq!(class_buff_groups(&pack, "inv_squire", &names), [None; 3]);
+        assert_eq!(class_buff_groups(&pack, "INV_Knight", &names), [Some(1), Some(3), Some(2), None]);
+        assert_eq!(class_buff_groups(&pack, "inv_squire", &names), [None; 4]);
 
         let fresh = |hidden: bool| buff_visuals(Buffs {
             auras: vec![aura],
-            classes: vec![[None; 3], class_buff_groups(&pack, "inv_knight", &names)],
+            classes: vec![[None; 4], class_buff_groups(&pack, "inv_knight", &names)],
             hidden,
             ..Buffs::default()
         });

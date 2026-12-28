@@ -172,14 +172,15 @@ shared framing changes.
 | Sit-out score table | 27 | server | revision 1 | no | reliable record |
 | Mission roster | 28 | server | revision 1 | yes | record beside the entity registry |
 | Hero combo record | 38 | server | revision 1 | no | personal field `0x0226` in the hero's own datagram |
-| Soldier buffs | 39 | server | revision 1 | no | world field `0x0227` |
+| Soldier buffs | 39 | server | revision 2 | no | world field `0x0227` |
 | Missile warning | 40 | server | revision 1 | no | personal field `0x0228` |
 
 Soldier buffs cover up to four pages of 128 unit slots each. The field id
 is the zero-based page number. After the revision, each active life takes
 six bytes in ascending slot order. A one-byte slot within the page precedes
 the little-endian 32-bit life and a byte with offense, defense and health
-regeneration in bits 0, 1 and 2. Each page replaces its previous contents.
+regeneration in bits 0, 1 and 2. Revision 2 adds poison in bit 3. The
+client also reads revision 1. Each page replaces its previous contents.
 An empty page clears its last buff. The server keeps the timers, so a late
 joiner sees active bonuses and clients can skip the optional field.
 

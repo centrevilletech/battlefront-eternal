@@ -1991,7 +1991,10 @@ Light beams retain their color, length, elliptical widths, beam and flare
 intensities, fade and draw distance. A radial alpha mask accompanies missions
 with these definitions. Preparation checks the manifest version and referenced
 resources when resuming an interrupted installation.
-The pack records its layout `version` (10). The client still loads a pack of
+Soldier classes inherit shared effects for offense, defense, health regeneration
+and poison. A class can override or clear each effect. The caster's
+`PlayEffectOnOwner` ring is separate from each recipient's lasting effect.
+The pack records its layout `version` (13). The client still loads a pack of
 another version and names it in its log, since bindings that layout lacks show nothing.
 
 The mission effect pack also stores the visual properties of each reachable
