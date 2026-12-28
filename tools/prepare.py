@@ -192,6 +192,10 @@ class State:
             self.data["done"] = [key for key in self.data["done"]
                                  if not key.startswith("map:") and key not in
                                  ("catalog-update", "environment", "textures")]
+            # The shared step has the vehicle crews' squad orders in the game's language since the
+            # 2004 maps of generation 19.
+            if not zero_family.is_swbf2() and (self.data.get("mapImportVersion") or 0) < 19:
+                self.data["done"] = [key for key in self.data["done"] if key != "common"]
             self.data["mapImportVersion"] = MAP_IMPORT_VERSION
         # Re-export the armies when what a side exports changed. Preserve
         # completed maps/audio: their output does not depend on it.
