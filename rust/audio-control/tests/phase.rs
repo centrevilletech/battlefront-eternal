@@ -74,3 +74,24 @@ fn displayed_hull_feet_keep_placed_sounds_and_vehicle_gates() {
     p.emitters[1][emitter::ALIVE] = 1.; row[event::VALUE] = 7.; p.event(&row);
     assert_eq!(active(p), 2, "distant, dead and invalid feet stay silent");
 }
+
+#[test]
+fn a_hull_leaving_the_feed_takes_its_engine_with_it() {
+    let mut runtime = Runtime::new(7); bank(&mut runtime, 0.4);
+    let p = &mut runtime.phase; p.started = true; p.engine.running = true;
+    p.frame[frame::RUNNING] = 1.0; p.frame[frame::RATE] = 48000.0; p.frame[frame::MAX_VOICES] = 4.0; p.frame[frame::VIRTUAL_VOICES] = 8.0;
+    p.frame[frame::TEAM] = 1.0; p.frame[frame::OWN] = -1.0; p.frame[frame::FZ] = -1.0; p.frame[frame::UY] = 1.0;
+    let mut row = [0.0; emitter::STRIDE];
+    row[emitter::ID] = 1.0; row[emitter::KIND] = 3.0; row[emitter::CLASS] = 0.0;
+    row[emitter::ALIVE] = 1.0; row[emitter::GENERATION] = 1.0; row[emitter::PILOTED] = 1.0;
+    row[emitter::HEALTH] = 100.0; row[emitter::MAX_HEALTH] = 100.0; row[emitter::SPEED_LIMIT] = 20.0;
+    p.observe_emitter(&row);
+    let engines = |p: &audio_control::phase::Phase| p.engine.voices.iter().filter(|v| !v.done && v.sound == 0 && v.looping).count();
+    for n in 0..3 { p.frame[frame::DT] = 1.0/60.0; p.frame[frame::NOW] = n as f64/60.0; p.frame[frame::WALL_NOW] = n as f64/60.0; p.step(&mut Room, &[]); }
+    assert_eq!(engines(p), 1, "the piloted hull's engine runs");
+    // Destroyed hulls leave the feed without a dead row.
+    row[emitter::KIND] = 0.0;
+    p.observe_emitter(&row);
+    for n in 3..6 { p.frame[frame::DT] = 1.0/60.0; p.frame[frame::NOW] = n as f64/60.0; p.frame[frame::WALL_NOW] = n as f64/60.0; p.step(&mut Room, &[]); }
+    assert_eq!(engines(p), 0, "the engine ends with the hull");
+}
