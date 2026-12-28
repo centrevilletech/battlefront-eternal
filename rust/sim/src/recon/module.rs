@@ -86,6 +86,22 @@ impl World for NativeWorld<'_, '_> {
             normal: h.normal,
         })
     }
+    fn rocket_aim(&mut self, store: &mut Store, target: Member, life: f64, rocket: Ref<ReconDroid>) -> Option<Vector3> {
+        use crate::combat::targeting::Targets;
+        let d = store.recon_droid.get(rocket)?;
+        let (position, velocity, team) = (d.position, d.velocity, d.team);
+        let id = crate::units::registry::target_id(target);
+        if store.units.by_id(id) != Some(target) { return None; }
+        std::mem::swap(store, &mut self.w.sim.store);
+        let facts = (crate::units::f3_sensors::Sensors { w: self.w }).facts(target);
+        let aim = if !facts.seated && f3::relation_in(&self.w.units, team, facts.team) < 0. {
+            crate::units::f3_sensors::missile_target_in(self.w, id as f64, life, position, velocity).map(v)
+        } else {
+            None
+        };
+        std::mem::swap(store, &mut self.w.sim.store);
+        aim
+    }
     fn cast_guided(&mut self, origin: Vector3, direction: Vector3, far: f64, launcher: Option<Ref<Body>>) -> Option<(Hit, Option<Ref<Body>>)> {
         native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units), a(origin), a(direction), far, launcher, false, false)
             .map(|h| (Hit { distance: h.distance, point: v(h.point), normal: v(h.normal) }, h.body))
@@ -884,20 +900,25 @@ pub(crate) fn reserve_unit_slots_in(world_ctx: &mut crate::world::owner::World, 
 pub(crate) fn piloted_in(units:&crate::units::owner::Units,s: &crate::gen::Store, owner: Ref<Unit>) -> Option<Ref<ReconDroid>>{ piloted_in_in(f3::recon_services_ref(units), s, owner) }
 
 
-/// A rocket fired from a vehicle seat. A person's gunner steers it from here on; a bot's flies straight.
+/// A rocket fired from a vehicle seat. A bot keeps the target it had at launch.
 /// None: nothing launched.
 pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weapon: DefId, origin: Vector3, direction: Vector3,
     unit: Ref<Unit>, body: Ref<Body>, mut services: f3::WorldServices<'_>) -> Option<Ref<ReconDroid>> {
     let (class, immediate) = weapon_opt_in(world_ctx, weapon)?;
     let u = world_ctx.sim.store.unit.get(unit)?;
     let lease = u.seat?;
-    let index = world_ctx.sim.store.seat_lease.get(lease)?.index;
+    let seat = world_ctx.sim.store.seat_lease.get(lease)?;
+    let (index, control) = (seat.index, seat.controllable);
     let (life, team, owner) = (u.generation, u.team, F3UnitKey::of(unit, u));
     if !world_ctx.remote_publishable(class) {
         world_ctx.record_fault(crate::world::owner::FaultKind::UnpublishableRemote, "recon droid class absent from wire registry");
         return None;
     }
     let context = context_for_in(world_ctx, unit, life);
+    let target = services.ai.as_ref().filter(|_| context.is_none()).and_then(|ai| {
+        let hint = ai.weapon_hint_in(world_ctx, unit, control);
+        Some((hint.target?, hint.life))
+    });
     let yaw = v8math::atan2(direction.x, direction.z);
     let authority = &mut *services.recon;
     let token = authority.reserve(&world_ctx.sim.store)?;
@@ -908,7 +929,7 @@ pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weap
     });
     match launched {
         Ok(droid) => {
-            authority.slots[droid.slot as usize].launcher = Some(super::Launcher { body, lease, index });
+            authority.slots[droid.slot as usize].launcher = Some(super::Launcher { body, lease, index, target });
             publish_active_in(world_ctx, authority);
             publish_in(world_ctx, authority);
             Some(droid)

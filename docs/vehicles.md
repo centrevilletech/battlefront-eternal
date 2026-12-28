@@ -1308,8 +1308,10 @@ What differs from a 2004 battle, put behind the family:
   It leaves past the muzzle by `FirePointExtraOffset`, or from the vehicle's center when something stands between, and
   never meets its own vehicle. While it flies, the gunner's controls are the rocket's (the primary trigger boosts, the
   secondary sets it off) and the seat fires nothing more. When it ends he has the seat again. If he lets go with the
-  use key, dies or loses the vehicle, it blows up where it is without its critical blast. A bot's rocket flies straight on
-  along his aim and ends if he dies; in the original a bot steers it too.
+  use key, dies or loses the vehicle, it blows up where it is without its critical blast.
+  In Classic the bot skips this weapon, as in the original. In Enhanced the gunner follows the enemy he fired at
+  with the rocket's own turn and pitch rates and boosts once lined up. If the target dies or the rocket passes it,
+  the rocket flies straight on. Losing the gunner or the seat ends the flight.
 - A soldier is set down on the next point of his post's spawn path that no living hull covers, and a pad whose
   turn has come waits while any soldier on foot stands where its hull would appear.
 - A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies
