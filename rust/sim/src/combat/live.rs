@@ -268,6 +268,8 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
     fn blast_hulls(&mut self, packet: &super::impacts::BlastPacket, at: &Vector3, _: Attacker) {
         crate::units::f3_hulls::blast_in(self.w, *packet, *at, self.owner,
             crate::units::f3::required_services!(&mut self.w.units; self.recon.as_mut(),()).reborrow());
+        // 2005 space battles only: the blast reaches craft as it reaches hulls.
+        if self.w.space.is_some() { crate::space::blast_in(self.w, *packet, [at.x, at.y, at.z], self.owner); }
     }
     fn blast_items(&mut self, _: &super::impacts::BlastPacket, at: &Vector3) {
         // Items.blast marks a mine gone before its own explosion. The same

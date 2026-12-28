@@ -142,6 +142,7 @@ impl<const N: usize> Blow<'_, N> {
 fn damageable(w: &mut World, body: Ref<Body>) -> Option<Ref<Body>> {
     crate::units::f3_props::damage_body_in(&w.units, body)
         .or_else(|| crate::units::f3_hulls::hull_of_in(w, body).map(|_| body))
+        .or_else(|| crate::space::is_craft_body_in(w, body).then_some(body))
 }
 
 fn met_bodies(w: &mut World, blade: BladeSegment, width: f64) -> [Option<Ref<Body>>; MAX_TARGETS_PER_ATTACK] {
@@ -351,6 +352,50 @@ pub(super) mod tests {
             Path::new(&mut w, [0.; 3], &[sample; 3], &attack, &mut history, packet, attacker);
             let lost = 100. - w.sim.store.vehicle.get(vehicle).unwrap().health;
             assert_eq!(lost, if met { 8. } else { 0. }, "mask {mask} bottom {bottom} shielded {shielded}");
+        }
+    }
+
+    /// A blade that meets a space craft's hull hurts it by the packet's scale
+    /// for vehicles, at the battlefield's next step, parked or flying.
+    #[test]
+    fn a_blade_on_a_space_crafts_hull_hurts_it() {
+        use crate::gen::UnitBody;
+        use crate::space::flight::{SpaceFlightProfile, SpaceFlightState};
+        use bfe_content::Value;
+        let mut w = crate::space::tests::round_scene(
+            SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0])], true, |_| vec![]);
+        let kernel = w.space().unwrap().fighters[0].kernel_body.unwrap();
+        w.fleet.collision.as_mut().unwrap().bind_body(Ref::new(kernel, 1), kernel);
+        let body = w.fleet.collision.as_ref().unwrap().kernel_reference(kernel as usize).unwrap();
+        let mut soldier = crate::units::class::soldier_body(&Value::Null, 117.0, 0.0, 0.0);
+        soldier.position = [0.0, -0.9, -20.0];
+        let mut unit = crate::gen::Unit { alive: true, team: 1.0, soldier: UnitBody::Soldier(soldier), ..Default::default() };
+        (unit.combat.health, unit.combat.max_health) = (117.0, 117.0);
+        (unit.bounds.center, unit.bounds.radius) = ([0.0, 0.0, -20.0], 0.9);
+        let owner = f3::with_owner_rows(&mut w, |store, rows| rows.build(store, unit)).reference();
+        let attack = AttackDef {
+            attack_key: 9,
+            attack_group: AttackGroupId(0),
+            shared_id: 0,
+            edge: 0,
+            window: DamageWindow::Seconds { start: 0., end: 1. },
+            damage_length: 2.,
+            damage_width: 0.03,
+            damage: 100.,
+            push: 0.,
+        };
+        let packet = HitPacket { damage: 100., scales: [1., 1., 1., 0.5, 0.25], shield: 1. };
+        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
+            {
+                let f = &mut w.space_mut().unwrap().fighters[0];
+                f.alive = true;
+                f.health = f.max_health;
+                f.state = state;
+            }
+            let before = w.space().unwrap().fighters[0].health;
+            blow(&attack, &mut HitHistory::new(), packet, owner).strike(&mut w, body);
+            assert!(w.space_step_tick(crate::space::SPACE_FIXED_DT));
+            assert_eq!(before - w.space().unwrap().fighters[0].health, 50., "{state:?}");
         }
     }
 
