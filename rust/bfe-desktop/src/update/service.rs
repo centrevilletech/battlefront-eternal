@@ -102,8 +102,9 @@ pub enum Phase {
     Failed,
     /// Updates cannot be installed on this computer as it is ([`Status::line`] says what to do).
     CannotInstall,
-    /// A newer release is out, and this copy was installed by a system package manager (such as
-    /// the Debian package): updates install through the package manager rather than the user folder.
+    /// A newer release is out, and this copy is kept from outside the game (installed
+    /// by a system package manager, or started by a launcher that updates it): updates
+    /// install through that program rather than the user folder.
     PackageManaged,
 }
 
@@ -141,6 +142,11 @@ pub struct Status {
     /// checks still run so the player knows when a new version is out, while installation
     /// defers to the package manager.
     pub package_managed: bool,
+    /// A launcher that installs and updates the game itself started this copy
+    /// (`handoff::is_launcher_managed_env`): checks still run, as for a package-managed
+    /// copy, while installation defers to that launcher. Started without it, the same
+    /// installation updates itself as usual.
+    pub launcher_managed: bool,
 }
 
 /// Bytes of the download and the time left, read without allocating.
@@ -212,16 +218,19 @@ impl UpdateService {
             return Self::off();
         };
         let package_managed = ctx.is_package_managed();
+        let launcher_managed = ctx.is_launcher_managed();
         let mut status = Status {
             running: resolved.own_version.clone(),
             automatic,
             package_managed,
+            launcher_managed,
             ..Default::default()
         };
         // An update installed earlier and not running yet (the player said Later, or the
-        // hand-off could not start it): ready at once, before the feed answers. Package-managed
-        // builds defer to the package manager and never hand off into the user folder.
-        if !package_managed {
+        // hand-off could not start it): ready at once, before the feed answers. Builds
+        // another program keeps (a package manager, or the launcher that started this
+        // copy) defer to it and never hand off into the user folder.
+        if !ctx.is_externally_managed() {
             if let Some(waiting) = waiting_version(&ctx) {
                 status.phase = Phase::Ready;
                 status.target = waiting.0;
@@ -319,8 +328,8 @@ impl UpdateService {
 }
 
 fn restart_with(shared: &Shared, ctx: &UpdaterContext, after: Option<&str>) -> Result<(), String> {
-    if ctx.is_package_managed() {
-        return Err("installed as a Debian package: update with your package manager".to_string());
+    if ctx.is_externally_managed() {
+        return Err(ctx.external_manager_line().to_string());
     }
     let status = shared.status.lock().map(|s| s.clone()).unwrap_or_default();
     if status.phase != Phase::Ready {
@@ -605,7 +614,7 @@ impl Worker {
     }
 
     fn log(&self, message: &str) {
-        if self.ctx.is_package_managed() {
+        if self.ctx.is_externally_managed() {
             return;
         }
         if let Some(resolved) = self.ctx.resolve_active() {
@@ -630,7 +639,7 @@ impl Worker {
         if !release.platforms.contains_key(resolved.plat) {
             return Ok(Found::NotYetHere(release.version));
         }
-        if self.ctx.is_package_managed() {
+        if self.ctx.is_externally_managed() {
             let notes = if !release.notes.is_empty() {
                 parse_note_lines(release.notes.iter().map(String::as_str))
             } else {
@@ -699,7 +708,11 @@ impl Worker {
                 s.notes = notes;
                 s.notes_url = release.notes_url.unwrap_or_default();
                 s.not_yet_here.clear();
-                s.line = "Installed as a Debian package: update with your package manager or download the new .deb.".to_string();
+                s.line = if s.launcher_managed {
+                    "Started by a launcher: update with that launcher.".to_string()
+                } else {
+                    "Installed as a Debian package: update with your package manager or download the new .deb.".to_string()
+                };
             }),
             Found::Newer { release, manifest, notes } => return Some((release, manifest, notes)),
         }
@@ -709,6 +722,11 @@ impl Worker {
     /// Downloads and installs `release`. Err(Some(pause)) asks for another attempt after the
     /// pause; Err(None) waits for the next regular look; Err(Some(ZERO)) means the service stopped.
     fn download(&self, release: &ChannelRelease, manifest: PlatformManifest, notes: &ReleaseNotes) -> Result<(), Option<Duration>> {
+        // `look` never hands an externally kept copy a release to download; this keeps
+        // that true whatever asks for one.
+        if self.ctx.is_externally_managed() {
+            return Err(None);
+        }
         let Some(resolved) = self.ctx.resolve_active() else {
             return Err(None);
         };
