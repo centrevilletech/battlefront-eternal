@@ -7,7 +7,7 @@ use bfe_family::owner::{self, Namespace, Owner, Owners, Verdict};
 use bfe_family::GameFamily;
 
 use super::{
-    BattleSummary, GameInfo, MapCatalogEntry, PingQuality, RawSponsor, RotationItem, ServerContract,
+    BattleSummary, GameInfo, MapCatalogEntry, PingQuality, PingState, RawSponsor, RotationItem, ServerContract,
     ServerEntry, SponsorInfo,
 };
 
@@ -441,6 +441,29 @@ pub fn ping_quality(latency_ms: Option<u32>) -> (PingQuality, String) {
     }
 }
 
+/// The list's PING cell: the measured milliseconds, or in words why there are none.
+pub fn ping_text(server: &ServerEntry) -> String {
+    match (server.latency_ms, server.ping) {
+        (Some(ms), _) => ms.to_string(),
+        (None, PingState::NoAnswer) => "NO ANSWER".to_string(),
+        (None, PingState::Off) => "OFF".to_string(),
+        (None, _) => "\u{2026}".to_string(),
+    }
+}
+
+/// `GAME INFO`'s PING. A server set to `auto` may still be joined by a path the browser
+/// is not told of, so only the other policies are called out of reach.
+fn ping_fact(server: &ServerEntry) -> String {
+    match (server.latency_ms, server.ping) {
+        (Some(ms), _) => format!("{ms} MS"),
+        (None, PingState::NoAnswer) if matches!(server.relay_policy.as_deref(), Some("never" | "always")) =>
+            "CANNOT BE REACHED".to_string(),
+        (None, PingState::NoAnswer) => "NO ANSWER".to_string(),
+        (None, PingState::Off) => "OFF (BROWSER PRIVACY)".to_string(),
+        (None, _) => "CHECKING".to_string(),
+    }
+}
+
 // Validates and formats optional hosting sponsor attribution for the `GAME INFO`
 // panel (`"Hosting Generously Donated By"`).
 // Trims and caps the operator-supplied sponsor name to 60 characters and
@@ -764,14 +787,6 @@ pub fn describe_server(
     }
     .to_string();
 
-    // Unanswered TCP latency probes render as `"NO ANSWER"` in `GAME INFO`
-    // (`Number.isFinite(server.latencyMs) ? `${server.latencyMs} MS` : "NO ANSWER"`
-    //), distinct from `"-"` in table rows.
-    let ping_fact = match server.latency_ms {
-        Some(ms) => format!("{ms} MS"),
-        None => "NO ANSWER".to_string(),
-    };
-
     let loc_trimmed = server.location.trim();
     let location_fact = if loc_trimmed.is_empty() {
         "UNKNOWN".to_string()
@@ -786,7 +801,7 @@ pub fn describe_server(
             "PLAYERS",
             format!("{} OF {}", server.players, server.max_players),
         ),
-        ("PING", ping_fact),
+        ("PING", ping_fact(server)),
         ("LOCATION", location_fact),
         ("NEXT", next_battle),
         ("ROTATION", rotation_text),

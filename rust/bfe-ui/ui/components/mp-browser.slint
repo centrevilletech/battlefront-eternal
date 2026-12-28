@@ -452,7 +452,8 @@ export component BrowserServerRow inherits Interaction {
             spacing: 7px;
             alignment: start;
 
-            PingSignalBars {
+            // Words (no answer, off) take the meter's room.
+            if root.item.ping-bars > 0: PingSignalBars {
                 y: (parent.height - self.height) / 2;
                 bars: root.item.ping-bars;
             }

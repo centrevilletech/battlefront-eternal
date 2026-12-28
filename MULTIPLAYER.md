@@ -376,8 +376,9 @@ Online Options separates browser privacy from gameplay routing. Standard
 measures a TCP connection to a listed address or a UDP round trip through
 the server's relay or tunnel. This can reveal the player's IP address.
 Private sends relay checks through an extra client TURN allocation, which
-can increase ping. Direct-only listings stay blank. Disabled skips native
-online ping checks. Both UDP modes share the player's directory identity.
+can increase ping. Disabled skips native online ping checks. A direct-only
+server with a closed port is measured and joined by asking it, through the
+directory, to open its router. A row without a reading says why. Both UDP modes share the player's directory identity.
 Always Use Relay is off by default. When enabled, native online joins use
 a client relay and fail if a relayed connection is unavailable. This does
 not change the browser preference, LAN or manual Direct Connect.

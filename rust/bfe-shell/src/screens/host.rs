@@ -304,7 +304,7 @@ fn reach_lines(facts: &ConnectionFacts) -> Vec<ConnectionLine> {
         (true, _) => ("Players can join directly.".to_string(), false),
         (false, true) => ("Players will join through the relay, with a little more delay.".to_string(), false),
         (false, false) => (
-            format!("Nobody outside your network can join. Choose RELAY WHEN NEEDED above, or forward UDP port {port} on your router to this computer."),
+            format!("Some players outside your network cannot join. Choose RELAY WHEN NEEDED above, or forward port {port} (UDP and TCP) on your router to this computer."),
             true,
         ),
     };
@@ -317,7 +317,7 @@ fn reach_lines(facts: &ConnectionFacts) -> Vec<ConnectionLine> {
     }
     let relay = match policy {
         "always" => "Used for every player: your address stays private, with a little more delay.",
-        "never" => "Off: players who cannot reach you directly cannot join.",
+        "never" => "Off: players your router does not let in cannot join.",
         _ => "Carries the players who cannot reach you directly (a little more delay).",
     };
     out.push(line("RELAY", relay, policy == "never" && !any_direct));
@@ -348,8 +348,8 @@ fn address_line(label: &'static str, seen: &Option<SeenAddress>, joined: bool, p
         Some(a) => line(
             label,
             format!(
-                "Your router blocks direct joins over {family}. {}\n{}: your router's address. Forward UDP port {port} on it to this computer to let players join directly.",
-                if relay_on { "Players can still join through the relay." } else { "The relay is off, so they cannot join this way." },
+                "Your router stands in the way of direct joins over {family}. {}\n{}: your router's address. Forward port {port} (UDP and TCP) on it to this computer to let every player join directly.",
+                if relay_on { "Players can still join through the relay." } else { "The relay is off, so some players cannot join this way." },
                 a.address
             ),
             true,
@@ -420,16 +420,16 @@ mod tests {
         let routed = connection_lines(&facts);
         assert_eq!(label(&routed, "IN SHORT").unwrap().text, "Players will join through the relay, with a little more delay.");
         let v4 = label(&routed, "IPV4").unwrap();
-        assert!(v4.warn && v4.text.starts_with("Your router blocks direct joins over IPv4. Players can still join through the relay.\n198.51.100.4"));
-        assert!(v4.text.contains("Forward UDP port 18461"));
+        assert!(v4.warn && v4.text.starts_with("Your router stands in the way of direct joins over IPv4. Players can still join through the relay.\n198.51.100.4"));
+        assert!(v4.text.contains("Forward port 18461 (UDP and TCP)"));
         assert!(!label(&routed, "IPV6").unwrap().warn);
 
         // The same with the relay off: nobody outside can join, and what to do.
         facts.relay_policy = "never".into();
         let shut = connection_lines(&facts);
         let short = label(&shut, "IN SHORT").unwrap();
-        assert!(short.warn && short.text.starts_with("Nobody outside your network can join.") && short.text.contains("Choose RELAY WHEN NEEDED above"));
-        assert!(label(&shut, "IPV4").unwrap().text.starts_with("Your router blocks direct joins over IPv4. The relay is off, so they cannot join this way."));
+        assert!(short.warn && short.text.starts_with("Some players outside your network cannot join.") && short.text.contains("Choose RELAY WHEN NEEDED above"));
+        assert!(label(&shut, "IPV4").unwrap().text.starts_with("Your router stands in the way of direct joins over IPv4. The relay is off, so some players cannot join this way."));
         assert!(label(&shut, "RELAY").unwrap().warn);
 
         // While hosting: a player who came in directly over IPv4 proves the router forwards the port.

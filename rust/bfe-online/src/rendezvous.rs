@@ -24,6 +24,12 @@ use crate::master::MasterClient;
 // issues no relay URL (the official relay answers STUN on 3478).
 pub const DEFAULT_STUN: &str = "relay.battlefronteternal.com:3478";
 
+/// The STUN server when the directory issued no relay: the official relay for the
+/// official directory only. Another directory's players are not sent to it.
+pub fn default_stun(master: &MasterClient) -> Option<String> {
+    (master.base_url() == crate::master::DEFAULT_MASTER_URL).then(|| DEFAULT_STUN.to_string())
+}
+
 // At most eight candidates cross the master in either direction.
 const MAX_CANDIDATES: usize = 8;
 

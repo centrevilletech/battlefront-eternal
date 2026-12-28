@@ -750,6 +750,23 @@ pub struct ServerEntry {
     // Append optional fields after the released positional layout.
     #[serde(default, deserialize_with = "moderation::read", skip_serializing_if = "Option::is_none")]
     pub moderation: Option<ModerationInfo>,
+    /// Why `latency_ms` is or is not there. Local to this browser, never on the wire.
+    #[serde(skip)]
+    pub ping: PingState,
+}
+
+/// What the browser knows of a row's ping besides its number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PingState {
+    /// Being measured, or measured when `latency_ms` is there.
+    #[default]
+    Open,
+    /// `latency_ms` was measured before this refresh and is being measured again.
+    Earlier,
+    /// Every path a join could use was tried and none answered.
+    NoAnswer,
+    /// Server Browser Privacy does not let this browser measure this row.
+    Off,
 }
 
 impl ServerEntry {
@@ -1031,6 +1048,7 @@ impl ServerBrowser {
     pub(crate) fn clear_internet_pings(&mut self) {
         for row in &mut self.servers {
             row.latency_ms = None;
+            row.ping = PingState::Open;
         }
         self.keep_selection();
     }
@@ -1042,8 +1060,22 @@ impl ServerBrowser {
         let Some(row) = self.servers.iter_mut().find(|s| s.id == id && crate::relay_ping::eligible(s))
             else { return false };
         row.latency_ms = Some(ms);
+        row.ping = PingState::Open;
         self.keep_selection();
         true
+    }
+
+    /// Sets the state of the row of `id` while it has no reading of this refresh. `ms` is
+    /// an earlier reading to keep on show.
+    pub(crate) fn note_ping(&mut self, id: &str, ms: Option<u32>, state: PingState) -> bool {
+        let Some(row) = self.servers.iter_mut()
+            .find(|s| s.id == id && (s.latency_ms.is_none() || s.ping == PingState::Earlier))
+            else { return false };
+        let changed = row.latency_ms != ms || row.ping != state;
+        row.latency_ms = ms;
+        row.ping = state;
+        self.keep_selection();
+        changed
     }
 
     // Monotonic token of the latest `begin_refresh` call.

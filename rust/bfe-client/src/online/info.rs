@@ -1005,18 +1005,17 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let id=listing.id.to_ascii_lowercase();
     if id.len()!=64||!id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid server identity".into());}
     let relay_only=bfe_online::relay_ping::always_relay();
-    if listing.relay_policy.as_deref()==Some("never"){
-        return Err(if relay_only {
-            "This server only accepts direct connections. Always Use Relay is on."
-        } else {
-            "This server is listed without an address. Refresh the list."
-        }.into());
+    // A direct-only server answers an offer and opens its router for this player as the others
+    // do; it never adds a relay, and the directory gives none for it.
+    let direct_only=listing.relay_policy.as_deref()==Some("never");
+    if direct_only&&relay_only{
+        return Err("This server only accepts direct connections. Always Use Relay is on.".into());
     }
     // A rotation or query in the directory can predate the current battle. Only a game this
     // build does not know, or two games, end the join here: a 2005 battle is played or sat
     // out once the server names it, as the gate decides.
     if !matches!(listing.family_reading(),bfe_online::browser::FamilyReading::Known(_)){listing.declared_family()?;}
-    let credentials=master.relay_credentials(Some(&id));
+    let credentials=if direct_only{Err("this server is direct only".to_string())}else{master.relay_credentials(Some(&id))};
     let (sockets, offered, relay) = if relay_only {
         // A relay-only join never discovers or advertises a local or
         // reflexive address. Failure is final and cannot enter the direct arm.
@@ -1024,8 +1023,9 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         let offered = vec![Candidate { address: relay.address(), kind: "relay" }];
         (Vec::new(), offered, Some(relay))
     } else {
-        if let Err(error)=&credentials{eprintln!("online join: no relay credentials ({error}); trying without them");}
-        let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls)).unwrap_or_else(||rv::DEFAULT_STUN.to_string());
+        if let (false,Err(error))=(direct_only,&credentials){eprintln!("online join: no relay credentials ({error}); trying without them");}
+        let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls))
+            .or_else(||if direct_only{rv::default_stun(&master)}else{Some(rv::DEFAULT_STUN.to_string())}).unwrap_or_default();
         let stun=bfe_transport::resolve::address(&stun_host,Instant::now()+Duration::from_secs(3)).ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
         let v4=UdpSocket::bind("0.0.0.0:0").map_err(|e|format!("cannot open UDP socket: {e}"))?;
         let mut offered=Vec::with_capacity(4);
@@ -1115,6 +1115,13 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let mut selection=match server.selection(){Ok(selection)=>selection,Err(error)=>{signalling.close();return Err(error);}};
     eprintln!("online join: answer with {} candidates",first.len());
     let (found,candidates)=std::sync::mpsc::channel();let (start,started)=std::sync::mpsc::channel();
+    // The listed ports too: one may be forwarded for the game (UDP) and not for /info (TCP).
+    let mut first=first;
+    if direct_only{
+        for path in listing.endpoints.iter().take(4).filter_map(|e|Some(SocketAddr::new(e.address.parse().ok()?,e.port))){
+            if path.port()!=0&&!first.contains(&path){first.push(path);}
+        }
+    }
     for path in &first{let _=found.send(*path);}
     let alive=std::sync::Arc::new(());let watch=std::sync::Arc::downgrade(&alive);
     let keep=sockets.first().map(UdpSocket::try_clone).transpose().map_err(|e|e.to_string())?;

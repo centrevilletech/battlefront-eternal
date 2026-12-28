@@ -27,7 +27,7 @@ seconds after the last one.
 | `mods`, `allowClientMods` | Active mods required by the server's rotation (omitted on unmodded servers), and whether client cosmetic mods are permitted ([MODS.md](MODS.md)) | `config.json` `modsDir` and `allowClientMods` |
 | `simulation`, `protocol`, `content` | The release it runs and its game data fingerprint | The engine |
 | `relayPolicy`, `endpoints` | `never` lists the game port at each address it heartbeats from (IPv4, IPv6); others list none | The master |
-| `latencyMs` | Local TCP connect time for listed addresses or a measured UDP round trip through a relay or tunnel. Missing readings show a dash | `rust/bfe-online` |
+| `latencyMs` | Local TCP connect time for listed addresses or a measured UDP round trip through a relay or tunnel. A row without a reading says why ([Relay ping](#relay-ping)) | `rust/bfe-online` |
 
 Fields a server leaves out, or that fail the master's checks, are null; a
 listing from an older server has none of the newer ones. A server's text is
@@ -46,8 +46,8 @@ are separate.
 
 | Mode | What the browser sends | What a listed host can see |
 | --- | --- | --- |
-| Standard (default) | A TCP connection to a public listing or a UDP probe through the offered tunnel or server relay | Your IP address can be visible to the host and tunnel provider |
-| Private | A UDP probe through a separate client TURN allocation. Direct-only listings stay blank | The client relay address in place of your IP address |
+| Standard (default) | A TCP connection to a public listing, then the opening of a game connection if that fails. For other servers, a UDP probe through the offered tunnel or server relay | Your IP address can be visible to the host and tunnel provider |
+| Private | A UDP probe through a separate client TURN allocation. Direct-only listings that do not answer the plain connection show OFF | The client relay address in place of your IP address |
 | Disabled | No automatic checks. The directory still supplies the list | No ping request |
 
 Both UDP modes use signed directory signalling. Hosts receive the player's
@@ -58,11 +58,31 @@ a STUN result. Private uses a version 2 offer with the client relay's
 address. If a distinct public relay address is unavailable, it skips the
 check. It never retries directly.
 
-The selected row goes first. Up to 12 relay listings are checked per batch,
-at least 26 seconds apart. Private shares one short-lived client allocation
-across that batch. Timing starts when the client sends the UDP query and
-ends on the expected reply from the same endpoint. The measurement includes
-the trip to the game process and back, excluding signalling and setup.
+A direct-only server whose listed port does not answer is measured the way
+a join reaches it. The browser asks the server through the directory to
+open its router, then sends the first packet of a game connection and times
+the server's signed answer. The browser never completes the connection, so
+it takes no player slot. It uses only addresses the directory lists for
+that server, or a private address when both are behind the same router. A
+join takes the same way when the listed port is closed.
+
+The selected row goes first. Up to 12 listings are checked per batch,
+at least 26 seconds apart. A lost query is repeated within the batch, and a
+server that stays silent is asked in up to three batches per refresh. After
+a refresh a row keeps its last reading, up to five minutes old, until the new
+one arrives.
+
+| PING shows | Meaning |
+| --- | --- |
+| A number | The measured round trip in milliseconds |
+| `…` | The check is under way or waiting for its turn. GAME INFO says CHECKING |
+| NO ANSWER | No path answered. GAME INFO says CANNOT BE REACHED for a direct-only or relay-only server, because a join has no other path |
+| OFF | Server Browser Privacy does not allow this check |
+
+Private shares one short-lived client allocation across a batch. Timing
+starts when the client sends the UDP query and ends on the expected reply
+from the same endpoint. The measurement includes the trip to the game
+process and back, excluding signalling and setup.
 The extra hop in Private can raise the reading.
 
 **Always Use Relay** is a separate option, off by default. When enabled,
@@ -75,16 +95,17 @@ you join.
 
 An external server may offer both its tunnel and TURN. The first valid
 result fills the ping column. Actual gameplay may choose a different path.
-An automatic server offers a TURN check when it would also allocate TURN
-for a join. The browser check never requests the host's hidden game address.
+An automatic server always offers a TURN check. If players reach it
+directly, the reading includes the detour through the relay. Automatic
+servers from before Preview 501 offer the check only behind a router. The browser check never requests the host's hidden game address.
 Only public IPv4 destinations are eligible. Direct, LAN and Classic listings
 keep their own measurements.
 
 The game server shares at most one separate TURN allocation among 16
 browser requests per 25-second window. Each query is valid once for up to
 five seconds, with an equal-size reply. No player slot or game route is
-created. A nonresponsive path, an older server, a busy service or a reply
-taking over a second leaves the reading blank. Ping results from an older
+created. The same browser may ask three times per window. A reply taking
+over 2.5 seconds does not count. Ping results from an older
 refresh cannot update the current list.
 
 ### Sponsor logos

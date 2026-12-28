@@ -1100,10 +1100,7 @@ impl SlintHost {
                 })
                 .unwrap_or_else(|| "-".into());
             let (ping_q, _) = ping_quality(s.latency_ms);
-            let ping_text = s
-                .latency_ms
-                .map(|ms| ms.to_string())
-                .unwrap_or_else(|| "-".to_string());
+            let ping_text = browser_label(&bfe_online::ping_text(s));
             let fill = if s.max_players > 0 {
                 (s.players as f32 / s.max_players as f32).clamp(0.0, 1.0)
             } else {
@@ -1130,7 +1127,7 @@ impl SlintHost {
                 map_name: browser_label(&map_name_str),
                 mode_label: browser_label(&mode_str),
                 era_label: browser_label(&era_str),
-                ping_text: ping_text.into(),
+                ping_text,
                 ping_bars: ping_q.bars() as i32,
                 location: (if s.location.is_empty() {
                     "-".to_string()
