@@ -249,7 +249,9 @@
       "hasMapTexture": "bool",
       "scale": "f64",
       "scan": "f64",
-      "transmit": "f64"
+      "transmit": "f64",
+      "vacant": "bool",
+      "teamByCrew": "bool"
     },
     "HudState": {
       "$layout": true,
