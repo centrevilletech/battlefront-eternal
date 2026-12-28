@@ -3813,6 +3813,13 @@ impl BattleController {
             self.input_tick, generation, active_gameplay,
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
+        // Sample the sight once per input tick, before local and online delivery
+        // split. Replaying pending commands must never toggle it a second time.
+        if active_gameplay && self.playback.is_none() && self.input.context() == Some(ControlContext::Turret) {
+            if let Some(online) = &mut self.scene.online {
+                online.cameras.turret_input(&command, &actions);
+            }
+        }
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
         // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
         // Only while the battle has the input: chat, the pause menu, the scoreboard or another
