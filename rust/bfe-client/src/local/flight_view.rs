@@ -981,6 +981,12 @@ pub(crate) struct Fleet {
     death_cam: Option<DeathCam>,
     /// The last sampled frame drew the soldier's own view (no craft, no chair).
     foot_view: bool,
+    /// This fleet last set the camera's forced view (a seat, chair or rocket
+    /// with an authored view, or a seat with no cockpit to look out of). It
+    /// clears its own forcing once the player is back on foot, so leaving a
+    /// craft can never leave the on-foot view switch locked in the craft's
+    /// view; a ground turret's forcing, set elsewhere, is left alone.
+    view_forced: bool,
     /// The gun's forward axis while the player sits in a turret chair: the reticle's aim.
     chair_aim: Option<Vector3>,
     pub(crate) cockpit: Option<(u32, usize)>,
@@ -1136,6 +1142,7 @@ impl Fleet {
             rocket_last: None,
             death_cam: None,
             foot_view: false,
+            view_forced: false,
             chair_aim: None,
             cockpit: None,
             trace: std::env::var_os("BFE_DEV_SWBF2_CAMERA_TRACE")
@@ -1296,6 +1303,10 @@ impl Fleet {
         let Some((frame, alpha)) = history.sample(shown) else {
             self.chase.reset();
             self.foot_view = false;
+            if self.view_forced {
+                camera.forced_view = 0;
+                self.view_forced = false;
+            }
             return;
         };
         let chair = match own_override {
@@ -1304,6 +1315,7 @@ impl Fleet {
         };
         if let (Some(chair), Some(views)) = (chair, views) {
             camera.forced_view = views.cockpit_mode((chair.class, 0), camera.forced_view);
+            self.view_forced = true;
         }
         if let Some(OwnSpaceOverride::Chair { chair, turret_aim }) = own_override {
             // Online: the predicted chair gun's aim.
@@ -1422,6 +1434,7 @@ impl Fleet {
                     let facing = if v.length_sq() > 1e-8 { look_basis(norm(v), UP) } else { unbanked_q };
                     self.chase.reset();
                     camera.forced_view = rocket.body.force_mode;
+                    self.view_forced = true;
                     let out = self.rocket_chase.step(
                         rocket,
                         0,
@@ -1469,6 +1482,7 @@ impl Fleet {
                         .unwrap_or(&craft.camera.body)
                         .force_mode
                 };
+                self.view_forced = true;
                 let seat = (craft.class, frame.mount_seat as usize);
                 if let Some(views) = views {
                     camera.forced_view = views.cockpit_mode(seat, camera.forced_view);
@@ -1534,6 +1548,12 @@ impl Fleet {
             self.chase.reset();
         }
         self.foot_view = !mounted_found && frame.chair.is_none();
+        // Back on foot: a forcing this fleet set for a craft, chair or
+        // rocket ends with the seat, so the on-foot switch is free again.
+        if self.foot_view && chair.is_none() && self.view_forced {
+            camera.forced_view = 0;
+            self.view_forced = false;
+        }
     }
 
     pub fn budget(&self) -> usize {
@@ -1640,6 +1660,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn empty_fleet() -> Fleet {
+        Fleet {
+            craft: Vec::new(),
+            gun_eyes: Default::default(),
+            drawn: Vec::new(),
+            bone_matrices: Vec::new(),
+            props: Vec::new(),
+            collision: std::rc::Rc::new(std::cell::RefCell::new(Box::new(
+                bfe_sim::collision::CollisionOwner::new(),
+            ))),
+            world: 0,
+            chase: ChaseSolver::default(),
+            rocket_chase: ChaseSolver::default(),
+            rocket_last: None,
+            death_cam: None,
+            foot_view: false,
+            view_forced: false,
+            chair_aim: None,
+            cockpit: None,
+            trace: None,
+            lens: Lens::player(1.0, 1.0, 1.0),
+        }
+    }
+
+    #[test]
+    fn leaving_a_craft_frees_the_on_foot_view_switch() {
+        // A seat with no cockpit forces third person while flown
+        // (cockpit_mode). Once the sampled frame is on foot again, that
+        // forcing must not survive: the perspective key toggles both ways.
+        let mut fleet = empty_fleet();
+        let mut camera = MapCamera::new([0.0; 3], [1280, 720]).unwrap();
+        let mut history = History::new(crate::local::space::Counts::default());
+        let mut frame = Frame::reserved(crate::local::space::Counts::default());
+        frame.tick = 1;
+        history.publish(&mut frame);
+
+        // As the last mounted frame left it: forced third person, by the fleet.
+        camera.forced_view = 1;
+        fleet.view_forced = true;
+        assert!(!camera.toggle_perspective(), "the craft's forcing still holds aboard");
+        fleet.sample(&history, 1.0, &mut camera, 1.0 / 60.0, None, None);
+        assert_eq!(camera.forced_view, 0, "on foot the craft's forcing is gone");
+        assert!(camera.toggle_perspective());
+        assert!(camera.effective_first_person());
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person());
+
+        // A forcing the fleet did not set (a ground turret's, from the
+        // infantry camera) is not the fleet's to clear.
+        camera.forced_view = 2;
+        fleet.sample(&history, 1.0, &mut camera, 1.0 / 60.0, None, None);
+        assert_eq!(camera.forced_view, 2);
     }
 
     #[test]

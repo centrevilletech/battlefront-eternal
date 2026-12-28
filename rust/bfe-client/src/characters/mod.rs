@@ -431,6 +431,9 @@ pub(crate) struct Characters {
     classes: Vec<Option<usize>>,
     slots: Vec<Slot>,
     shown: f64,
+    /// The player's own soldier's life, whose body is written to the shared
+    /// record bank first so a full bank can never leave it undrawn.
+    own: Option<(u32, u32)>,
     hidden_own: Option<(u32, u32)>,
     /// The player's own 2005 soldier while this client predicts him: his poses
     /// are of the prediction's ticks and his clock is its displayed one, as
@@ -550,6 +553,15 @@ fn material_row(
 pub(crate) fn motion_id(id: u32) -> f64 {
     8589934592. + f64::from(id)
 }
+/// The order soldiers claim the shared record bank: the player's own slot
+/// first, then every other slot in its own order, each exactly once. Bank
+/// order does not set draw order (the renderer packs and sorts records),
+/// so this only decides who is left out when the bank fills.
+fn slot_order(own: Option<usize>, slots: usize) -> impl Iterator<Item = usize> {
+    let own = own.filter(|&i| i < slots);
+    own.into_iter().chain((0..slots).filter(move |&i| Some(i) != own))
+}
+
 fn emit(
     bridge: &mut Bridge,
     records: &mut usize,
@@ -560,6 +572,7 @@ fn emit(
     part: usize,
 ) {
     if *records >= draw::MAX_RECORDS {
+        bridge.r.instances.overflow.note_record_drop(1);
         return;
     }
     let mut row = *template;
@@ -799,6 +812,7 @@ impl Characters {
             light,
             preview,
             shown: 0.,
+            own: None,
             hidden_own: None,
             ahead: None,
             telemetry: std::env::var_os("BFE_BENCH").is_some(),
@@ -1073,6 +1087,7 @@ impl Characters {
             .filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none())
             .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.smoother.offset)));
         let own_life = (receiver.own.id as u32, receiver.own.generation as u32);
+        self.own = Some(own_life);
         let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
         self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
             predicted.map(|(_, (tick, displayed), _)| network::Predicted { tick, displayed, root: Matrix4::default() }))).flatten();
@@ -1988,7 +2003,9 @@ impl Characters {
         self.cloth.begin();
         let camera = near::Sight::new(&bridge.r.core.input, eyes).with_reflections(bridge.actors.reflected);
         let eye = camera.midpoint();
-        for (i, s) in self.slots.iter_mut().enumerate() {
+        let own_slot = self.own.and_then(|id| self.leases.get(&id).copied());
+        for i in slot_order(own_slot, self.slots.len()) {
+            let s = &mut self.slots[i];
             let Some(id) = s.id else { continue };
             let shown = clock_of(self.ahead, self.shown, s.id);
             let m = &self.models[s.model];
@@ -2017,6 +2034,13 @@ impl Characters {
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
                 let extra = m.addon.as_ref().map_or(0, addon::Mount::count);
+                // A body that cannot fit is counted, never silently left
+                // undrawn: the overflow state is how a full bank is seen.
+                if records + m.body_parts() > draw::MAX_RECORDS {
+                    bridge.r.instances.overflow.note_record_drop(m.body_parts());
+                } else if bones + count + extra > draw::MAX_BONES {
+                    bridge.r.instances.overflow.note_bone_drop(1);
+                }
                 if bones + count + extra <= draw::MAX_BONES && records + m.body_parts() <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
                     let world = s.place(m, shown, &mut pose);
@@ -2288,6 +2312,18 @@ fn arc_charge_state(
 #[cfg(test)]
 mod thrown_tests {
     use super::*;
+
+    #[test]
+    fn the_players_own_soldier_claims_the_record_bank_first() {
+        // Own slot first, every other slot once, in its own order after it:
+        // a bank filled by buildings and craft can crowd out later
+        // soldiers, never the player's own body.
+        assert_eq!(slot_order(Some(2), 5).collect::<Vec<_>>(), [2, 0, 1, 3, 4]);
+        assert_eq!(slot_order(Some(0), 3).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(slot_order(None, 3).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(slot_order(Some(0), 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(slot_order(Some(7), 2).collect::<Vec<_>>(), [0, 1], "a stale own index yields no slot twice and none out of range");
+    }
 
     #[test]
     fn a_thrown_blade_turns_its_tip_toward_the_way_it_flies() {

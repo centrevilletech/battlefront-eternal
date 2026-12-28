@@ -3880,11 +3880,13 @@ impl Scene {
         bridge.actors.asteroid_parts = 0..0;
         bridge.actors.shocks.begin();
         let (mut records, mut bones) = (0, 0);
-        if let Some(online) = &mut self.online {
-            (records, bones) = online.append_visible(bridge, records, bones, eyes);
-        }
+        // Soldiers first, as in the near bank: buildings and craft filling
+        // the bank must not leave a soldier undrawn.
         if let Some(characters) = &mut self.characters {
             (records, bones) = characters.append_visible(bridge, records, bones, eyes, self.online.as_ref().map(|o| &*o.arcs));
+        }
+        if let Some(online) = &mut self.online {
+            (records, bones) = online.append_visible(bridge, records, bones, eyes);
         }
         if let Some(online) = &self.online {
             (records, bones) = online.append_asteroids(bridge, records, bones, self.shadows_enabled);
@@ -4218,16 +4220,21 @@ impl Scene {
             .unwrap_or(0);
         if component == Component::All {
             let first = records;
-            let online_timer = self.bridge.r.core.profile.clock();
-            if let Some(online) = &mut self.online {
-                (records, bones) = online.append(&mut self.bridge, records, bones);
-            }
-            self.bridge.r.core.profile.cpu("replica instance append", online_timer);
+            // Soldiers claim the shared record bank before buildings,
+            // turrets and the fighter fleet: the bank's order does not set
+            // draw order (the renderer packs and sorts it), and a frame
+            // whose live buildings and craft overflow the bank must never
+            // leave a soldier, the player's own included, undrawn.
             let characters_timer = self.bridge.r.core.profile.clock();
             if let Some(c) = &mut self.characters {
                 (records, bones) = c.append(&mut self.bridge, records, bones, self.online.as_ref().map(|o| &*o.arcs));
             }
             self.bridge.r.core.profile.cpu("character instance append", characters_timer);
+            let online_timer = self.bridge.r.core.profile.clock();
+            if let Some(online) = &mut self.online {
+                (records, bones) = online.append(&mut self.bridge, records, bones);
+            }
+            self.bridge.r.core.profile.cpu("replica instance append", online_timer);
             if let Some(online) = &self.online {
                 (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, self.shadows_enabled);
                 crate::app::bench::drawn(&self.bridge, &view.values, first, records, self.characters.as_ref());
@@ -4475,8 +4482,8 @@ impl Scene {
         let mut records = self.static_content.select_limit(&mut self.bridge, limit);
         let mut bones = self.bridge.r.core.input[i::IN_RECORDS..].chunks_exact(i::REC_STRIDE).take(records)
             .map(|row| (row[i::REC_BONE_AT] + row[i::REC_BONES]) as usize).max().unwrap_or(0);
-        if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
         if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}
+        if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
         if let Some(online) = &self.online {
             (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, false);
         }
@@ -5724,6 +5731,44 @@ mod camera_tests {
         assert!(camera.effective_first_person());
         assert!(camera.toggle_perspective());
         assert!(!camera.effective_first_person());
+    }
+
+    #[test]
+    fn a_space_sortie_and_respawn_leave_the_on_foot_switch_working() {
+        // The battle starts in the saved on-foot view (first person here,
+        // as set_first_person applies groundFirstPerson), with the craft's
+        // own saved cockpit view also first person.
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.choose_perspective(true);
+        camera.set_flight_perspective(true);
+        assert!(camera.effective_first_person());
+        // On foot in the hangar the key takes it to third person and back.
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person());
+        assert!(camera.toggle_perspective());
+        assert!(camera.effective_first_person());
+        // Boarding loads the craft's view; a seat with no cockpit then
+        // forces third person (the fleet sets forced_view each frame).
+        camera.set_flight_mode(true);
+        assert!(camera.effective_first_person(), "the saved cockpit view");
+        camera.forced_view = 1;
+        assert!(!camera.effective_first_person());
+        assert!(!camera.toggle_perspective());
+        // Leaving the craft (the infantry camera and the fleet both clear
+        // the seat's forcing on foot) keeps the view then in use, and the
+        // key works again at once.
+        camera.forced_view = 0;
+        camera.set_flight_mode(false);
+        assert!(camera.first_person, "leaving keeps the active view");
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person(), "third person shows the marine again");
+        // Dying aboard and respawning on foot is the same transition: no
+        // forcing survives it, and the saved on-foot view is now third.
+        camera.set_flight_mode(true);
+        camera.set_flight_mode(false);
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person());
+        assert!(!camera.ground_perspective(), "the next battle starts in the on-foot view last used");
     }
 
     #[test]
