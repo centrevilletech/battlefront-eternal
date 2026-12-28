@@ -135,7 +135,7 @@ use winit::{
     event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey},
-    window::{CursorGrabMode, Fullscreen, Window, WindowId},
+    window::{CursorGrabMode, Window, WindowId},
 };
 
 #[cfg(target_os = "linux")]
