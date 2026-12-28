@@ -143,6 +143,8 @@ pub struct HudPostMeta {
     /// The large chart prints the authored HUD index, or the zero-based
     /// mission order when the post opts in without assigning a number.
     pub map_number: Option<u32>,
+    /// A hidden control zone can still be active and have a spawn path.
+    pub mapped: bool,
     pub id: usize,
     pub name: String,
     pub display_name: String,
@@ -1239,8 +1241,45 @@ impl Prepared {
             }
         };
         let is_swbf2 = content.content.battle.family == bfe_family::GameFamily::Swbf2;
-        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);let position=[row[P::X],y,row[P::Z]];let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
-            result.post_meta.push(HudPostMeta{map_number,id,name:name.clone(),display_name:label.clone(),position,team:row[P::TEAM]as u8,active:true,switch_radius:if is_swbf2{d["switchClassRadius"].as_f64().unwrap_or(0.)}else{0.},spawnable:post_spawnable(desc,index,position)});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        for (index, desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS) {
+            let name = desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string)
+                .unwrap_or_else(|| format!("#{index}"));
+            let Some(id) = defs.registry.posts.iter().position(|n| *n == name).map(|i| i + 1) else { continue };
+            let d = authored_json(desc);
+            let mut row = [0.; P::WORDS];
+            row[P::X] = d["matrix"][12].as_f64().unwrap_or(0.);
+            row[P::Z] = d["matrix"][14].as_f64().unwrap_or(0.);
+            row[P::ACTIVE] = 1.;
+            row[P::TEAM] = d["team"].as_f64().unwrap_or(0.);
+            row[P::TEXTURE] = asset(d["mapTexture"].as_str().unwrap_or(""), &mut result)? as f64;
+            row[P::SCALE] = d["mapScale"].as_f64().unwrap_or(2.5);
+            // The 2005 HUD supplies its own post picture. A scale of zero hides
+            // that picture even when the post has no texture field of its own.
+            let mapped = if is_swbf2 {
+                row[P::SCALE] > 0.
+            } else {
+                d.get("mapTexture").is_none()
+                    || (d["mapTexture"].as_str().is_some_and(|s| !s.is_empty()) && row[P::SCALE] > 0.)
+            };
+            row[P::MAPPED] = mapped as u8 as f64;
+            let region = desc.get("capture").filter(|v| v.truthy()).map(bfe_content::regions::build_region);
+            let named = post_names[index].clone();
+            let label = named.title;
+            let y = d["matrix"][13].as_f64().unwrap_or(0.);
+            let position = [row[P::X], y, row[P::Z]];
+            let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
+            result.post_meta.push(HudPostMeta {
+                map_number, mapped, id, name: name.clone(), display_name: label.clone(), position,
+                team: row[P::TEAM] as u8, active: true,
+                switch_radius: if is_swbf2 { d["switchClassRadius"].as_f64().unwrap_or(0.) } else { 0. },
+                spawnable: post_spawnable(desc, index, position),
+            });
+            let building = !name.starts_with('#') && objectives.contains(&name.as_str());
+            result.posts.push(Post {
+                id, row, label, map: named.map, region, counts: [[0.; PC::WORDS]; 8],
+                count: 0, building, seen: None, mobile: None,
+            });
+        }
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -1268,7 +1307,7 @@ impl Prepared {
             // Mobile posts are additional spawn choices, not a second icon.
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
-            result.post_meta.push(HudPostMeta { map_number: None, id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0., spawnable: true });
+            result.post_meta.push(HudPostMeta { map_number: None, mapped: true, id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0., spawnable: true });
             result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
