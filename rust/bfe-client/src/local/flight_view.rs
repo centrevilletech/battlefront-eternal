@@ -446,8 +446,11 @@ pub(crate) struct ChaseSolver {
     rotation: Quaternion,
     /// Where the eased camera was going in the last frame.
     place: Option<Vector3>,
-    /// From hull to chase eye in camera axes, before a wall pulls the eye in.
-    boom: Vector3,
+    /// How far the chase eye is from the hull, before a wall pulls the eye in.
+    boom: f64,
+    /// The drawn eye from the hull in camera axes. While the camera orbits a
+    /// reversing craft: what is left of the way from there to the boom's end.
+    eye: Vector3,
     /// Whether the last chase frame saw the pilot reversing.
     reversing: bool,
     hfov: f64,
@@ -628,7 +631,10 @@ impl ChaseSolver {
         // A long frame can skip the rest of the turn. Carry the boom through
         // the first sample of the new heading before resuming the chase.
         let orbit = reversing || (!jump && !fresh && self.reversing && trick == SpaceTrick::None);
+        let entering = reversing && !self.reversing;
         self.reversing = reversing;
+        // How much of the way to its detached aim the camera goes this frame.
+        let mut k = 1.0;
         let (aim_dir, project_x, offset) = if seat == 0 {
             let trick_detaches = match trick {
                 SpaceTrick::Loop | SpaceTrick::Immelmann => spec.trick_flip_detach > 0.0,
@@ -667,11 +673,9 @@ impl ChaseSolver {
                 look_basis(scale(look_dir, -1.0), hull_up),
                 axis::<V8>(Vector3::new(1.0, 0.0, 0.0), -PILOT_CHASE_TILT),
             );
-            let k = if !jump && self.detach > 0.0 {
-                1.0 - V8::exp(-detached_aim_tension(self.detach) * dt)
-            } else {
-                1.0
-            };
+            if !jump && self.detach > 0.0 {
+                k = 1.0 - V8::exp(-detached_aim_tension(self.detach) * dt);
+            }
             self.rotation = slerp::<V8>(self.rotation, want_q, k);
 
             let offset = if orbit {
@@ -680,16 +684,8 @@ impl ChaseSolver {
                 let rest = spec.min_cam_offset_3rd.unwrap_or(sec.track_offset);
                 let eye = add(pivot, rotate(rest, want_q));
                 let minimum = eye.distance_to(&unbanked_pos);
-                if jump || fresh || self.boom.z < minimum {
-                    self.boom = Vector3::new(0.0, 0.0, minimum);
-                } else {
-                    // Ease the direction only. Following the chord would
-                    // shorten the boom on every step toward the centre.
-                    let radius = self.boom.length();
-                    self.boom = mix(self.boom, Vector3::new(0.0, 0.0, radius), k);
-                    self.boom.set_length(radius);
-                }
-                self.boom
+                self.boom = if jump || fresh { minimum } else { self.boom.max(minimum) };
+                Vector3::new(0.0, 0.0, self.boom)
             } else if let Some(min_off) = spec.min_cam_offset_3rd {
                 if fwd_speed > 0.0 && spec.fov_effect_3rd > 0.0 {
                     let max_off = spec.max_cam_offset_3rd.unwrap_or(min_off);
@@ -723,8 +719,18 @@ impl ChaseSolver {
         }
         let obstructed = self.obstruct(world, origin, target, dt);
 
-        if jump || orbit {
+        let from_hull = |eye: Vector3, rotation: Quaternion| rotate(sub(eye, unbanked_pos), inv(rotation));
+        if jump || (orbit && fresh) {
             self.position = obstructed;
+            self.eye = Vector3::default();
+        } else if orbit {
+            // Start from the eye as it was last drawn, wherever braking, a
+            // wall or the cockpit left it, and ease onto the boom.
+            if entering {
+                self.eye = sub(self.eye, from_hull(obstructed, self.rotation));
+            }
+            self.eye = scale(self.eye, 1.0 - k);
+            self.position = add(obstructed, rotate(self.eye, self.rotation));
         } else {
             let moved = self.place.map_or(Vector3::default(), |last| sub(obstructed, last));
             self.position = ease_axes::<V8>(self.position, self.rotation, obstructed, moved, sec.move_tension, dt);
@@ -733,11 +739,12 @@ impl ChaseSolver {
         // The orbit has already eased in camera space. Its last point is
         // not the previous target of the ordinary world-space chase.
         self.place = (!orbit).then_some(obstructed);
-        if !orbit && seat == 0 && spec.trick_flip_detach > 0.0 {
+        if !orbit {
             // Carry the chase lag from the clear target. The retained wall
             // fraction will be applied once by obstruct on the next frame.
             let lag = sub(self.position, obstructed);
-            self.boom = rotate(add(sub(target, unbanked_pos), lag), inv(self.rotation));
+            self.boom = add(sub(target, unbanked_pos), lag).length();
+            self.eye = from_hull(self.position, self.rotation);
         }
         self.mount = Some(mount_key);
         self.first_person = false;
@@ -2229,9 +2236,64 @@ mod tests {
             };
             step(true, SpaceTrick::None);
             step(false, SpaceTrick::None);
-            for _ in 0..40 {
+            // The eye draws back from there without a jump, to a clear distance.
+            let mut last = f64::NEG_INFINITY;
+            for frame in 0..40 {
                 let behind = step(false, SpaceTrick::Immelmann);
-                assert!(behind > 8.0, "chase depth {behind} at speed {speed}");
+                assert!(behind > last - 0.01 && (frame < 5 || behind > 8.0), "chase depth {behind} at speed {speed}, frame {frame}");
+                last = behind;
+            }
+        }
+    }
+
+    /// Flies three seconds, then reverses. The farthest the eye moves from there
+    /// on in a sixtieth of a second, seen from the hull in camera axes (so that
+    /// the turn itself is not counted), and how far it goes in all. The hull's
+    /// middle has to stay in the picture.
+    fn reversal_step(spec: &CraftCameraSpec, flip: f64, speed: &dyn Fn(f64) -> f64, share: f64, hz: i32) -> (f64, f64) {
+        let lens = Lens::player(1.0, 1.0, 1.0);
+        let dt = 1.0 / f64::from(hz);
+        let mut solver = ChaseSolver::default();
+        let (mut at, mut start, mut last) = (Vector3::default(), Vector3::default(), Vector3::default());
+        let (mut worst, mut way) = (0.0_f64, 0.0_f64);
+        for frame in -3 * hz..hz {
+            let time = f64::from(frame) * dt;
+            let q = axis::<V8>(Vector3::new(1.0, 0.0, 0.0), -(flip * time).clamp(0.0, PI));
+            let velocity = rotate(Vector3::new(0.0, 0.0, speed(time)), q);
+            at = plus(at, velocity, dt);
+            let trick = if frame < 0 { SpaceTrick::None } else { SpaceTrick::Immelmann };
+            let out = solver.step(
+                spec, 0, at, q, q, velocity, 80.0, 120.0, trick, None, false, (1, 1, 0), dt, &mut Share(share),
+            );
+            let eye = rotate(sub(out.position, at), inv(out.rotation));
+            if frame < 0 {
+                start = eye;
+            } else {
+                worst = worst.max(eye.distance_to(&last) / dt / 60.0);
+                way = way.max(eye.distance_to(&start));
+                let p = projection_from_hfov(&lens, out.hfov, 16.0 / 9.0, out.near, 1000.0);
+                assert!(eye.z > out.near && (eye.x * p[0]).abs() < eye.z && (eye.y * p[5]).abs() < eye.z,
+                    "{hz} Hz, frame {frame}: the craft left the picture, {eye:?}");
+            }
+            last = eye;
+        }
+        (worst, way)
+    }
+
+    #[test]
+    fn a_reversal_never_jumps_the_eye_at_low_speed_after_braking_or_before_a_wall() {
+        let spec = parse_craft_camera(Some(&synthetic_fighter_def()), [0.0; 3], [0.0; 3]);
+        let braking = |t: f64| 35.0 - 85.0 * t.clamp(-1.0, 0.0);
+        // The clear share of the boom, and the speed before the reversal.
+        type Flight<'a> = (&'a str, f64, &'a dyn Fn(f64) -> f64);
+        let flights: [Flight; 7] = [
+            ("at rest", 1.0, &|_| 0.0), ("slow", 1.0, &|_| 20.0), ("lowest speed", 1.0, &|_| 35.0), ("cruise", 1.0, &|_| 72.0),
+            ("braking", 1.0, &braking), ("slow, wall behind", 0.5, &|_| 20.0), ("cruise, wall behind", 0.5, &|_| 72.0),
+        ];
+        for (name, share, speed) in flights {
+            for hz in [30, 60, 144] {
+                let (step, way) = reversal_step(&spec, 6.0, speed, share, hz);
+                assert!(step < 3.0 && step < 0.35 * way, "{name}, {hz} Hz: the eye jumped {step} of its {way} m");
             }
         }
     }
