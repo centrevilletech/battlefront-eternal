@@ -12,7 +12,14 @@ pub const ENTER_TURRET: &str = "053d95e9";
 /// Localization key for changing unit at a command post his team holds (the Enter/Use key).
 pub const CHANGE_UNIT: &str = "b946b816";
 
-pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32, overheat: &mut super::playing::Pulse) {
+pub(super) fn flight(
+    p: &mut Painter<'_>,
+    seat: &Vehicle<'_>,
+    tick: u32,
+    f: f32,
+    overheat: &mut super::playing::Pulse,
+    (offset, pivot): ([f64; 2], [f64; 2]),
+) {
     use bfe_render::interface::Instrument;
     let first = p.surface.batch_mut().count;
     gauge(p, "player1.vehicle.healthFraction", seat.hull, f, None);
@@ -21,12 +28,12 @@ pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32,
     }
     p.mark_instrument(first, Instrument::Health);
     equipment(p, &seat.slots, tick, f);
-    // A craft's rings stay at the centre; a ground seat's follow its reticle (see `playing::draw`).
+    // Ground seats already drew their rings with the reticle in playing::draw.
     if seat.ground.is_none() {
         p.place(CENTRE);
         let first = p.surface.batch_mut().count;
-        weapon_rings(p, &seat.slots, tick, f, [0., 0.], overheat);
-        p.surface.batch_mut().mark(first, bfe_render::interface::Anchor::Aim(CENTRE));
+        weapon_rings(p, &seat.slots, tick, f, offset, overheat);
+        p.surface.batch_mut().mark(first, bfe_render::interface::Anchor::Aim(pivot));
     }
     // Take-off, landing and seat-change texts are control hints (`super::tips`).
     if let Some(ground) = seat.ground {

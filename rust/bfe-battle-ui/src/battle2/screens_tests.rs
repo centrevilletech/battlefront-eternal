@@ -741,12 +741,12 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
     }
 }
 
-#[test]
-fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
+fn flight_weapons() -> (Screens, OwnedUiSurface, BattleView<'static>) {
     let layout = Layout::read(
         br#"{"file":"1playerhud","entries":[
             {"name":"group","values":["player1reticule"],"children":[
                 {"name":"position","values":[0.5,0.5,0,"Viewport"]},{"name":"Scale","values":[0.7,0.7,1]},
+                {"name":"Model3D","values":["player1reticule_shape"],"children":[{"name":"Mesh","values":["sight"]}]},
                 {"name":"BarSegmented","values":["clipbar"],"children":[
                     {"name":"Rect","values":[0.12,0.14,"Center","Center","Viewport"]},
                     {"name":"NumSegments","values":[10]},{"name":"AngleStart","values":[-110]},{"name":"AngleEnd","values":[130]},
@@ -779,22 +779,15 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
     .unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut screens = Screens::new(cat);
+    cat.meshes.insert("sight".into(), "mesh.sight".into());
+    cat.bounds.insert("mesh.sight".into(), [-0.2, -0.2, 0.2, 0.2]);
     let mut surface = OwnedUiSurface::default();
     surface.textures.extend([
+        ("mesh.sight".into(), 910),
         ("petal".into(), 911),
         ("spark".into(), 912),
         ("ember".into(), 913),
     ]);
-    let count = |surface: &OwnedUiSurface, tex: u32| -> usize {
-        surface
-            .batch
-            .draws
-            .iter()
-            .filter(|d| d.texture == tex)
-            .map(|d| d.count / 6)
-            .sum()
-    };
     let primary = Slot {
         kind: SlotKind::Weapon,
         name: Caption::Literal("Slingshot"),
@@ -826,6 +819,7 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
         ..primary
     };
     let mut v = view();
+    v.mode = Mode::SpaceAssault;
     v.vehicle = Some(Vehicle {
         subject: Subject::default(),
         seat: Seat::Pilot,
@@ -835,9 +829,63 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
         boost: None,
         slots: [Some(primary), Some(secondary)],
         landing: None,
-        flight: Flight::None,
+        flight: Flight::Flying,
         ground: None,
     });
+    (Screens::new(cat), surface, v)
+}
+
+#[test]
+fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
+    use bfe_render::interface::Anchor;
+
+    let (mut screens, mut surface, mut v) = flight_weapons();
+    surface.batch.track_anchors = true;
+    surface.sharp = surface.textures.clone();
+    // Include both refire channels alongside the partially spent clip.
+    let [primary, secondary] = &mut v.vehicle.as_mut().unwrap().slots;
+    let weapon = primary.as_mut().unwrap();
+    weapon.clip.as_mut().unwrap().value = Sample::steady(4.);
+    weapon.refire = secondary.unwrap().refire;
+
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        for size in [[1920., 1017.], [1920., 1080.]] {
+            v.aim.position = Some([0.5, 0.5]);
+            surface.batch.begin();
+            screens.draw(&mut surface, &v, size, 0.5);
+            let centred = surface.batch.position[..surface.batch.count * 12].to_vec();
+            v.aim.position = Some([0.625, 0.375]);
+            surface.batch.begin();
+            screens.draw(&mut surface, &v, size, 0.5);
+            let batch = &surface.batch;
+            assert_eq!(centred.len(), batch.count * 12);
+            for texture in 910..=913 {
+                let draw = batch.draws.iter().find(|d| d.texture == texture).unwrap();
+                for q in draw.first / 6..(draw.first + draw.count) / 6 {
+                    let i = q * 12;
+                    // The batch uses a 1024 by 768 plane with Y up. Sharp art snaps to pixels.
+                    let dx = (batch.position[i] - centred[i]) / 1024.;
+                    let dy = (batch.position[i + 1] - centred[i + 1]) / 768.;
+                    assert!((dx - 0.125).abs() < 1. / size[0] as f32, "texture {texture}: {dx}");
+                    assert!((dy - 0.125).abs() < 1. / size[1] as f32, "texture {texture}: {dy}");
+                    assert!(batch.anchors.iter().any(|(range, anchor)| matches!(anchor,
+                        Anchor::Aim([x, y]) if range.contains(&q)
+                            && (x - 0.625).abs() < 1e-6 && (y - 0.375).abs() < 1e-6
+                    )));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
+    let (mut screens, mut surface, mut v) = flight_weapons();
+    let primary = v.vehicle.unwrap().slots[0].unwrap();
+    let count = |surface: &OwnedUiSurface, tex: u32| -> usize {
+        surface.batch.draws.iter().filter(|d| d.texture == tex).map(|d| d.count / 6).sum()
+    };
     // Full clip: 10 clip segments, no primary refire, 3 of 5 secondary segments at 0.6.
     screens.draw(&mut surface, &v, [1024., 768.], 0.5);
     assert_eq!(count(&surface, 911), 10);
