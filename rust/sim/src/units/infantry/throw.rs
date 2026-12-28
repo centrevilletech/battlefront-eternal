@@ -214,7 +214,7 @@ impl Hero {
             .store
             .unit
             .at(slot as u32)
-            .filter(|(_, u)| u.alive && !u.dead && !u.removed && u.seat.is_none())
+            .filter(|(r, u)| u.alive && !u.dead && !u.removed && u.seat.is_none() && crate::space::craft_body_in(w, *r).is_none())
         else {
             self.flight = Default::default();
             self.launch_due = None;
@@ -488,14 +488,17 @@ impl Hero {
                 }, Some((self.class, effects)));
             }
         }
+        // The blade turns back on the solid that stopped it: look from the side it came by.
+        let eye = if self.flight.last_sweep_phase == SaberThrowPhase::Returning { self.flight.position } else { self.flight.prev_position };
         super::solid::Blow {
             key: self.flight.current_pass_key(),
             shared: 0,
             packet,
             owner,
             history: &mut self.flight.hit_history,
+            mark: contact::BladeMark::new(tick, source, cause, (self.class, effects)),
         }
-        .strike_met(w, sweep.curr, spec.damage_width);
+        .strike_met(w, sweep.curr, spec.damage_width, eye);
     }
 }
 
@@ -801,32 +804,46 @@ mod tests {
         }
     }
 
-    /// A thrown blade cuts a vehicle in its way once on the way out and once on the way back.
+    /// A thrown blade cuts a vehicle in its way once on the way out and once on the way back, and shows
+    /// each. One stopped at a wall does not reach the vehicle behind it.
     #[test]
     fn a_thrown_blade_strikes_a_hull_once_on_each_pass() {
-        let ThrowFixture { mut hero, mut weapon, .. } = invented_fixture(50.0, false);
-        let binding = weapon.offhand.as_mut().unwrap();
-        let spec = combo::SaberThrowDef { damage: 20., damage_scales: [1., 1., 1., 0.5, 1.], ..*binding.def.as_def() };
-        binding.def = ValidatedSaberThrowDef::try_new(spec).unwrap();
-        let (mut w, thrower, _, vehicle) = crate::battle::script::tests::seated_combat_scene(false);
-        let body = w.sim.store.vehicle.get(vehicle).unwrap().body;
-        crate::units::infantry::solid::tests::plate(&mut w, Some(body), 1., 0.5, bfe_content::collision::mask::EVERY);
-        let source = contact::identity(thrower, w.sim.store.unit.get(thrower).unwrap());
-        let across = |z| combo::BladeSegment { base: [0., 1., z], tip: [0., 1., z + 0.6] };
-        let mut lost = Vec::new();
-        for (phase, z) in [
-            (SaberThrowPhase::Outbound, 0.),
-            (SaberThrowPhase::Outbound, 0.7),
-            (SaberThrowPhase::Outbound, 0.8),
-            (SaberThrowPhase::Returning, 0.8),
-            (SaberThrowPhase::Returning, 0.7),
-        ] {
-            hero.flight.last_sweep_phase = phase;
-            let sweep = combo::BladeSweep { prev: across(z), curr: across(z), radius: 0. };
-            hero.throw_contacts(&mut w, thrower, source, binding, weapon.effects, &sweep, 1);
-            lost.push(100. - w.sim.store.vehicle.get(vehicle).unwrap().health);
+        use crate::units::infantry::solid::tests::{plate, watch};
+        use bfe_content::collision::mask::EVERY;
+        for wall in [false, true] {
+            let ThrowFixture { mut hero, mut weapon, .. } = invented_fixture(50.0, false);
+            let binding = weapon.offhand.as_mut().unwrap();
+            let spec = combo::SaberThrowDef { damage: 20., damage_scales: [1., 1., 1., 0.5, 1.], ..*binding.def.as_def() };
+            binding.def = ValidatedSaberThrowDef::try_new(spec).unwrap();
+            let (mut w, thrower, _, vehicle) = crate::battle::script::tests::seated_combat_scene(false);
+            let body = w.sim.store.vehicle.get(vehicle).unwrap().body;
+            watch(&mut w);
+            plate(&mut w, Some(body), 1., 0.5, EVERY);
+            if wall {
+                plate(&mut w, None, 0.9, 0.5, EVERY);
+            }
+            let effects = contact::ContactEffects { thrown_hit: Some(crate::store::StrId(1)), ..Default::default() };
+            let source = contact::identity(thrower, w.sim.store.unit.get(thrower).unwrap());
+            let across = |z| combo::BladeSegment { base: [0., 1., z - 0.3], tip: [0., 1., z + 0.3] };
+            let mut seen = Vec::new();
+            for (phase, before, z) in [
+                (SaberThrowPhase::Outbound, 0., 0.4),
+                (SaberThrowPhase::Outbound, 0.4, 0.8),
+                (SaberThrowPhase::Outbound, 0.8, 0.9),
+                (SaberThrowPhase::Returning, 0.9, 0.85),
+                (SaberThrowPhase::Returning, 0.85, 0.8),
+            ] {
+                hero.flight.last_sweep_phase = phase;
+                (hero.flight.prev_position, hero.flight.position) = ([0., 1., before], [0., 1., z]);
+                let sweep = combo::BladeSweep { prev: across(z), curr: across(z), radius: 0. };
+                hero.throw_contacts(&mut w, thrower, source, binding, effects, &sweep, 1);
+                let shown = w.infantry_contacts().unwrap().since(0).filter(|c| c.target == contact::LifeId::default()).count();
+                assert_eq!(contact::tests::named_effects(&w, 0).len(), shown);
+                seen.push((100. - w.sim.store.vehicle.get(vehicle).unwrap().health, shown));
+            }
+            let expected = if wall { [(0., 0); 5] } else { [(0., 0), (10., 1), (10., 1), (20., 2), (20., 2)] };
+            assert_eq!(seen, expected, "wall {wall}");
         }
-        assert_eq!(lost, [0., 10., 10., 20., 20.]);
     }
 
     impl ThrowFixture {
@@ -1392,5 +1409,120 @@ mod tests {
             "combo entered SWING attack state"
         );
         assert!(!protected(&f.world, owner), "saber swing ends spawn protection on that tick");
+    }
+
+    #[test]
+    fn throw_emits_fallback_hit_effect_on_outbound_and_return_and_none_on_wall() {
+        let mut f = invented_fixture(100.0, false);
+        let class_val = bfe_content::json::parse(
+            r#"{"weapons":[
+                {"base":"melee","class":"test_saber","HitEffect":"com_sfx_sabrehit","DeflectEffect":"com_sfx_sabredeflect","comboBindings":[{"mode":"melee"}]},
+                {"base":"meleethrow","class":"test_throw","ordnance":{"ImpactEffectWater":"com_sfx_watersplash_ord"}}
+            ]}"#,
+        )
+        .unwrap();
+        f.weapon.effects = super::super::contact_effects(&class_val, &mut f.world.sim.strings);
+        let expected_fx = f.world.sim.strings.intern_str("com_sfx_sabrehit");
+        assert_eq!(f.weapon.effects.thrown_hit, Some(expected_fx));
+
+        let owner_team = f.world.sim.store.unit.get(f.owner).unwrap().team;
+        let enemy = f
+            .world
+            .sim
+            .store
+            .unit
+            .iter()
+            .find(|&(r, u)| {
+                r != f.owner
+                    && u.alive
+                    && !u.dead
+                    && !u.removed
+                    && u.team != owner_team
+                    && matches!(u.soldier, UnitBody::Soldier(_))
+            })
+            .map(|(r, _)| r)
+            .expect("enemy soldier in combat_arena");
+        if let Some(u) = f.world.sim.store.unit.get_mut(enemy) {
+            u.seat = None;
+            u.held = crate::gen::Nullable::Null;
+            u.combat.health = 500.0;
+            u.tick_count += 1.0;
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                body.posture = crate::gen::Posture::Stand;
+                body.position = [12.0, 0.0, -4.0];
+                body.previous = [12.0, 0.0, -4.0];
+                body.settled = [12.0, 0.0, -4.0];
+                body.velocity = [0.0; 3];
+            }
+        }
+        super::super::contact::observe_lives(&mut f.world);
+        let start_word = f.world.sim.events.words().len();
+        let before_seq = f.world.infantry_contacts().unwrap().latest;
+
+        f.step(10, true);
+        for t in 11..=100u32 {
+            f.step(t, false);
+            if t >= 26 && !f.hero.flight.is_active() {
+                break;
+            }
+        }
+        let fx_names: Vec<String> = contact::tests::named_effects(&f.world, start_word).into_iter().map(|(name, _)| name).collect();
+        let throw_hits: Vec<bool> = f
+            .world
+            .infantry_contacts()
+            .unwrap()
+            .since(before_seq)
+            .filter_map(|c| match (c.cause, c.outcome) {
+                (super::super::contact::Cause::Throw { returning, .. }, super::super::contact::Outcome::Hit) => {
+                    Some(returning)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(throw_hits, vec![false, true], "must hit enemy on both outbound and return flight");
+        assert_eq!(
+            fx_names,
+            vec!["com_sfx_sabrehit", "com_sfx_sabrehit"],
+            "outbound and return throw hits must emit fallback HitEffect"
+        );
+
+        // Throwing directly into a static wall bounces back with zero contact sparks or contacts.
+        if let Some(u) = f.world.sim.store.unit.get_mut(f.owner) {
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                body.position = [65.0, 0.0, 3.0];
+                body.aim_yaw = 0.0;
+                body.aim_pitch = 0.0;
+            }
+        }
+        f.world.units.infantry.as_mut().unwrap().lives[f.slot]
+            .as_mut()
+            .unwrap()
+            .movement
+            .energy = 100.0;
+        let wall_start_word = f.world.sim.events.words().len();
+        let before_wall_seq = f.world.infantry_contacts().unwrap().latest;
+        f.step(150, true);
+        let mut wall_caught = None;
+        for t in 151..=220u32 {
+            f.step(t, false);
+            if t >= 166 && !f.hero.flight.is_active() {
+                wall_caught = Some(t);
+                break;
+            }
+        }
+        assert!(
+            wall_caught.is_some_and(|t| t < 165 + 27 + 18),
+            "wall bounce must return earlier than full flight: {wall_caught:?}"
+        );
+        let wall_fx = contact::tests::named_effects(&f.world, wall_start_word);
+        let wall_contacts: usize = f
+            .world
+            .infantry_contacts()
+            .unwrap()
+            .since(before_wall_seq)
+            .filter(|c| matches!(c.cause, super::super::contact::Cause::Throw { .. }))
+            .count();
+        assert!(wall_fx.is_empty(), "wall bounce must emit no spark effect: {wall_fx:?}");
+        assert_eq!(wall_contacts, 0, "wall bounce must record no throw contact");
     }
 }

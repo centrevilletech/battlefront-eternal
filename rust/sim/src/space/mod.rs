@@ -42,6 +42,7 @@ use crate::collision::spheres::Bounds;
 use crate::collision::{CollisionOwner, Hit, Ray, MISS};
 use crate::combat::impacts::team_damage;
 use crate::gen::{Attacker, OrdnanceOwner, UnitBody};
+use crate::units::infantry::contact::BladeMark;
 use crate::units::{f3, f3_props};
 use crate::world::admit::rows::Cx;
 use crate::world::owner::World;
@@ -128,6 +129,8 @@ struct PendingHit {
     fighter: usize,
     generation: u32,
     packet: SpaceDamagePacket,
+    /// What a blade's strike shows, if it does damage.
+    blade: Option<BladeMark>,
 }
 
 /// No fewer than the shots soldiers can have in flight at once.
@@ -3085,6 +3088,10 @@ impl SpaceBattlefield {
                 continue;
             }
             let outcome = self.damage_fighter_inner(hit.fighter, &hit.packet, ff_enabled, world);
+            if let Some(mut mark) = hit.blade.filter(|_| outcome.hull_loss > 0.0 || outcome.shield_loss > 0.0) {
+                mark.contact.tick = mark.contact.tick.saturating_add(1);
+                mark.show(world);
+            }
             self.record_impact(SpaceImpact {
                 cause: SpaceImpactCause::Round { weapon: 0 },
                 emitter: None,
@@ -3658,8 +3665,10 @@ pub(crate) fn is_craft_body_in(world: &World, body: crate::store::Ref<crate::gen
 
 /// A soldier's shot or blade struck `body`. What it does to a craft waits for
 /// the battlefield's next step: a craft it destroys loses its crew, and their
-/// deaths need the services the soldiers' own phases hold meanwhile.
-pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner) {
+/// deaths need the services the soldiers' own phases hold meanwhile. A `blade`
+/// that hurts it shows its contact then.
+pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner,
+    blade: Option<BladeMark>) {
     let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return; };
     let Some((fighter, generation)) = world.space().and_then(|space| match space.body_owner(kernel as i32) {
         SpaceBodyOwner::Fighter(f) => Some((f, space.fighters[f].generation)),
@@ -3676,7 +3685,7 @@ pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::B
     };
     let Some(space) = world.space_mut() else { return; };
     if space.pending_hits.len() < space.pending_hits.capacity() {
-        space.pending_hits.push(PendingHit { fighter, generation, packet });
+        space.pending_hits.push(PendingHit { fighter, generation, packet, blade });
     }
 }
 

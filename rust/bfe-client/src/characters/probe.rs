@@ -19,11 +19,12 @@ use std::collections::HashMap;
 /// jumped, or moved faster than a body does.
 const FAST: f32 = 15.;
 
-struct Battle {
-    rt: Runtime<crate::local::context::Native>,
+pub(super) struct Battle {
+    pub(super) world: Context,
+    pub(super) rt: Runtime<crate::local::context::Native>,
     slot: PublicationSlot,
-    receiver: crate::online::receiver::Receiver,
-    characters: Characters,
+    pub(super) receiver: crate::online::receiver::Receiver,
+    pub(super) characters: Characters,
     now_ms: f64,
     tick: u32,
     /// Per model and piece, `spans`.
@@ -174,17 +175,23 @@ fn root() -> std::path::PathBuf {
 }
 
 fn open(unit: &str, seed: u32, bots: u32) -> Result<Battle, String> {
-    let root = root();
     let side = std::env::var("PROBE_SIDE")
         .unwrap_or_else(|_| if unit.starts_with("all") || unit.starts_with("rep") { "all" } else { "imp" }.into());
     let pick = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let selection = MissionSelection { family: bfe_family::GameFamily::Swbf2, map: pick("PROBE_MAP", "tat2"), mode: pick("PROBE_MODE", "eli"), era: pick("PROBE_ERA", "gcw"), seed };
+    open_in(selection, side, Some(unit), MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() })
+}
+
+pub(super) fn open_in(selection: MissionSelection, side: String, unit: Option<&str>, preferences: MissionPreferences) -> Result<Battle, String> {
+    let root = root();
+    let seed = selection.seed;
     let options = Options {
         family: selection.family,
         map: selection.map.clone(),
         mode: selection.mode.clone(),
         side,
-        unit: Some(unit.into()),
+        unit: unit.map(Into::into),
+        heroes: preferences.heroes.is_some(),
         seed,
         bots: Bots::read("classic", "medium", "full"),
         ..Default::default()
@@ -195,7 +202,7 @@ fn open(unit: &str, seed: u32, bots: u32) -> Result<Battle, String> {
         &root,
         &options,
         &selection,
-        MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() },
+        preferences,
     )?;
     let mut content = bfe_content_native::loader::Loader::detect(&root).load_scripted_mission(
         &selection.map,
@@ -215,14 +222,15 @@ fn open(unit: &str, seed: u32, bots: u32) -> Result<Battle, String> {
     receiver.registry = true;
     receiver.welcomed = true;
     receiver.own.id = prepared.admission.player_id;
+    let world = prepared.engine.world_context();
     let rt = Runtime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot)?;
     Publication::new(&slot.block, &slot.bytes)?.deliver(slot.client, &mut receiver, 0.0)?;
-    Ok(Battle { rt, slot, receiver, characters, now_ms: 0., tick: 0, spans: HashMap::new() })
+    Ok(Battle { world, rt, slot, receiver, characters, now_ms: 0., tick: 0, spans: HashMap::new() })
 }
 
 impl Battle {
     /// One tick with the player's keys (`held`, `actions` as the client packs them).
-    fn step(&mut self, held: u32, actions: u32) -> Result<(), String> {
+    pub(super) fn step(&mut self, held: u32, actions: u32) -> Result<(), String> {
         let n = self.tick + 1;
         let command = ClientCommand {
             tick: f64::from(n),

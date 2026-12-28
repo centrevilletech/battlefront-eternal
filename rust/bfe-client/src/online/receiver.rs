@@ -2218,6 +2218,10 @@ impl Receiver {
     pub fn swbf2_throw(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::thrown::Throw> {
         self.swbf2_throws.get(&slot).filter(|(known, _)| *known == life).map(|(_, throw)| *throw)
     }
+    #[cfg(test)]
+    pub(crate) fn set_test_swbf2_throw(&mut self, slot: u32, life: u32, throw: bfe_sim::wire::thrown::Throw) {
+        self.swbf2_throws.insert(slot, (life, throw));
+    }
     /// Newest shared snapshot (`BNS1`) tick received in this epoch.
     pub fn swbf2_summary_tick(&self) -> f64 {
         self.swbf2_summary_tick

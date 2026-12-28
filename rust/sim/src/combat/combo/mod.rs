@@ -51,7 +51,7 @@ pub use sweep::{
     DamageSample, DamageSampleList, HitHistory, HitListRecord, HitLists, MeleeHitOutcome,
     MeleeTarget, TargetId, ThrowHitHistory, DAMAGE_SAMPLE_BASE_STEP_SECS, DAMAGE_SAMPLE_MAX_TRAVEL_SQ,
     DAMAGE_SAMPLE_MIN_STEP_SECS, HIT_LIST_LINGER_SECS, MAX_ACTIVE_HIT_LISTS, MAX_DAMAGE_SAMPLES,
-    MAX_TARGETS_PER_ATTACK,
+    MAX_LISTED_TARGETS, MAX_TARGETS_PER_ATTACK,
 };
 
 /// Fixed simulation tick duration (60 Hz).
@@ -684,7 +684,7 @@ impl ComboState {
             return Err(CheckpointError::InvalidDedupCount);
         }
         for rec in cp.hit_history.lists() {
-            if rec.len() > MAX_TARGETS_PER_ATTACK {
+            if rec.len() > MAX_LISTED_TARGETS {
                 return Err(CheckpointError::InvalidDedupCount);
             }
             if rec.shared_id > 0x000F_FFFF {

@@ -292,13 +292,16 @@ rules are listed under Force Push / Pull and Saber Throw above.
 The simulation samples each authored contact interval and interpolates the
 attacker's two fixed-tick roots. It clips the posed edge to the collision world
 and tests exposed soldiers using the projectile hurt shapes. Vehicles and
-buildings are each tried by themselves, so nothing in front of one shields it,
-and take one hit per attack through the native prop and hull hit services. The
+buildings each take one hit per attack through the native prop, hull and craft
+hit services, unless another solid lies between the hilt and the place the blade
+would land on. A craft in space shows a blade the shape it shows a shot. The
 blade starts 0.2 m behind its hilt. Its full `DamageWidth` widens it against the
 spheres, cylinders and boxes of a hull's collision, which walkers are built of.
 Against a collision mesh, which most tanks are built of, only its line counts. A
-thrown saber strikes vehicles and buildings by the same rule, once on the way
-out and once on the way back. The native unit-hit service applies friendly fire,
+thrown saber strikes vehicles and buildings by the same rule, from its middle,
+once on the way out and once on the way back. Vehicles and buildings have their
+own eight places in an attack's hit list, beside the eight for soldiers. A strike
+that takes health or shield shows the weapon's hit effect and sound. The native unit-hit service applies friendly fire,
 shields, health-category scaling, damage direction and death
 credit. The posed contact is the single source of blade damage for both players
 and bots. A delayed hit from the gun controller's native melee swing is consumed
