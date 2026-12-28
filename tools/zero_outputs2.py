@@ -795,7 +795,7 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None, c
             name = row[0].lower()
             known[name] = None if name in known else row
     current = {rel.lower(): rel for rel in written or ()}
-    preserve, remove, unchanged, conflicts = [], [], set(), []
+    preserve, remove, respell, unchanged, conflicts = [], [], [], set(), []
     # Extraction can take minutes. Check the paths again before comparing or
     # moving files, including folders that were absent at the initial scan.
     checked = set()
@@ -825,6 +825,8 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None, c
             if same_bytes(work / new, path):
                 if new == rel:
                     unchanged.add(rel)
+                else:
+                    respell.append((path, root / new))
                 continue
         else:
             if key == "*" and rel.split("/", 1)[0] not in ("audio", "scripts"):
@@ -857,6 +859,10 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None, c
         replace(root / rel, backups.path(rel))
     for path in remove:
         unlink(path)
+    # macOS keeps the old spelling of a file that another one replaces.
+    for path, target in respell:
+        if path.name != target.name:
+            replace(path, target)
     return unchanged
 
 
