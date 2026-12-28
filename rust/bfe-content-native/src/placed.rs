@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 mod colours;
 pub mod birds;
+pub mod fish;
 pub use colours::VertexColours;
 
 /// One immutable batch recipe per look, with each batch's vertex colours.

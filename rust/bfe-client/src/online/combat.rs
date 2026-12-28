@@ -530,6 +530,10 @@ pub struct Combat {
     /// definition: the blast's scale, its share of arcs, and whether it is a
     /// hull's or building's own (then it smoulders as a wreck). Empty in 2004.
     enhanced_deaths: Vec<Option<(f64, f64, bool)>>,
+    /// Each combat definition's damage radius, in a battle with fish; empty in any other.
+    fish_radii: Vec<f64>,
+    /// The frame's blasts, for the fish: where, and the damage radius.
+    pub(crate) water_blasts: Vec<([f64; 3], f64)>,
     /// The map's placed effects (torches, smoke, steam).
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
@@ -708,6 +712,9 @@ const ENHANCED_DEATH: usize = usize::MAX / 2;
 /// Pending effects from here up to ENHANCED_DEATH are a 2005 explosion's own
 /// pieces (this plus its combat definition).
 const CHUNK_BURST: usize = usize::MAX / 4;
+/// Pending effects from here up to CHUNK_BURST are blasts for the fish of a 2004 battle's
+/// water (this plus the explosion's combat definition).
+const FISH_BLAST: usize = usize::MAX / 8;
 /// A wreck's half size: a hull's, then a building's (m).
 const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
 /// What the Enhanced bolt, beam and sniper looks are drawn from: a class whose any of these an
@@ -1180,6 +1187,9 @@ impl Combat {
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
         let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions, &content.mod_changes) } else { Vec::new() };
+        let fish_radii = if content.fish.is_empty() { Vec::new() } else {
+            std::iter::once(0.).chain(defs.registry.combat.iter().map(|(_, def)| number(def, "DamageRadiusOuter"))).collect()
+        };
         let recon_charges = if swbf2 { recon_charge_groups(&defs.registry, &effect_names) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
@@ -1274,6 +1284,8 @@ impl Combat {
             destruction,
             droid_explosions,
             enhanced_deaths,
+            fish_radii,
+            water_blasts: Vec::with_capacity(32),
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
@@ -2063,6 +2075,9 @@ impl Combat {
                 if self.debris.bursts(definition) {
                     self.defer(Some(CHUNK_BURST + definition), position, id, stamp, false);
                 }
+                if self.fish_radii.get(definition).is_some_and(|radius| *radius > 0.) {
+                    self.defer(Some(FISH_BLAST + definition), position, id, stamp, false);
+                }
                 // Enhanced destruction (2005): a blast, or a hull's wreck, at
                 // the explosion's own tick.
                 if self.destruction.enhanced && self.enhanced_deaths.get(definition).is_some_and(Option::is_some) {
@@ -2405,6 +2420,10 @@ impl Combat {
                         self.enhanced_death(definition, position);
                     } else if let Some(definition) = group.and_then(|g| g.checked_sub(CHUNK_BURST)) {
                         self.debris.burst(definition, position, id);
+                    } else if let Some(definition) = group.and_then(|g| g.checked_sub(FISH_BLAST)) {
+                        if self.water_blasts.len() < self.water_blasts.capacity() {
+                            self.water_blasts.push((position, self.fish_radii[definition]));
+                        }
                     } else if rail && self.enhanced_sniper && self.rail_impacts.len() < self.rail_impacts.capacity() {
                         self.rail_impacts.push((group, position, id));
                     } else {

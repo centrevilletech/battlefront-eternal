@@ -285,6 +285,7 @@ impl World {
             || space.is_some()
             || source.ground_anims.is_some()
             || source.bird_flock.is_some()
+            || source.fish.is_some()
             || !source.animations.is_empty()
             || !source.energy_records.is_empty()
             || source.portals.is_active();

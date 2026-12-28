@@ -68,6 +68,8 @@ pub struct BattleContent {
     pub static_inspection: bool,
     pub mission_camera_shots: Option<Authored>,
     pub mission_bird_flock: Option<Authored>,
+    /// The fish this battle's 2004 mission puts in the water.
+    pub fish: Vec<crate::placed::fish::Kind>,
     pub(crate) prop_attributes: Vec<u8>,
     pub map: Value,
     pub world: Vec<Mesh>,
@@ -321,6 +323,14 @@ impl Loader {
             any.iter()
                 .find_map(|t| t.get(&name.to_lowercase()).cloned())
         };
+        let mission = content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(Authored::as_str);
+        let mut fish = Vec::new();
+        for kind in mission.and_then(|name| metadata["fish"][name].as_array()).into_iter().flatten().take(3) {
+            let size = kind["size"].as_f64().filter(|size| *size > 0. && *size <= 20.);
+            if let (Some(size), Some(texture)) = (size, image(&mut textures, &map_table, kind["texture"].as_str())?) {
+                fish.push(crate::placed::fish::Kind { size, texture });
+            }
+        }
         let mut world = Vec::new();
         for record in metadata["meshes"]
             .as_array()
@@ -685,6 +695,7 @@ impl Loader {
             static_inspection,
             mission_camera_shots: None,
             mission_bird_flock: None,
+            fish,
             content,
             map: metadata,
             world,
@@ -1054,6 +1065,7 @@ impl Loader {
             static_inspection: false,
             mission_camera_shots,
             mission_bird_flock,
+            fish: Vec::new(),
             content,
             map: metadata,
             world,

@@ -498,6 +498,22 @@ impl WaterHost {
         (&self.state, &self.data, &self.phase.config, self.far_reach, self.underwater)
     }
 
+    /// The surface's height now.
+    pub(crate) fn level(&self) -> f64 {
+        self.state.level()
+    }
+
+    /// The ground's height under the water at (x, z); None where there is no water.
+    pub(crate) fn bed(&self, (collision, world): (&crate::online::replay::Collision, u32), x: f64, z: f64) -> Option<f64> {
+        if !self.state.over(x, z) {
+            return None;
+        }
+        let state = &mut collision.borrow_mut().state;
+        let grid = state.worlds[world as usize].grid?;
+        let ray = bfe_sim::collision::Ray { ox: x, oy: 1e5, oz: z, dx: 0., dy: -1., dz: 0. };
+        bfe_sim::collision::grid_raycast(state, grid, &ray, f64::INFINITY).map(|hit| hit.py)
+    }
+
     pub(crate) fn surface_quality(&self) -> (f64, bool, f64) {
         (self.quality("scale"), self.shore_quality > 0., if self.shore_foam { self.shore_quality } else { 0. })
     }
