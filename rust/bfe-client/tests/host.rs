@@ -144,7 +144,7 @@ fn flyer_and_view_intentions_use_their_own_input_records() {
     let view = input.take_view();
     assert!(!view.perspective);
     let squad = 1 << ClientAction::SquadMoveOut as u8;
-    assert_eq!(input.take(1, 1).0.actions & squad, 0);
+    assert_ne!(input.take(1, 1).0.actions & squad, 0, "squad orders reach the server from a flyer");
     input.clear();
     input.flight_mode = false;
     input.key(KeyCode::KeyQ, true);
