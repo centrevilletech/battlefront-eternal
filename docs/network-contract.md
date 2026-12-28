@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -54,7 +54,7 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
-**Awarded heroes in Battlefront II.** In `bfe-sim-61`, health packs and
+**Awarded heroes in Battlefront II.** In `bfe-sim-62`, health packs and
 medical droids no longer extend a human player's time as an awarded hero.
 The hero leaves a health pack for others and can still take ammunition
 from a mixed pack. Hero Assault keeps ordinary healing. Update clients
