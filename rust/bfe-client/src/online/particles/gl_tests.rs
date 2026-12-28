@@ -722,6 +722,7 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
         fields: Default::default(),
         model_at: 0,
         model_rows: Vec::new(),
+        model_owners: Vec::new(),
         owner: 0,
         // The painting quad's own values come first in the effect data.
         words: 32,
