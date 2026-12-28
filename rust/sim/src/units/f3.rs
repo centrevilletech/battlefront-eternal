@@ -1178,6 +1178,11 @@ pub(crate) fn arsenal_reset_in(units: &mut super::owner::Units, id: u32) {
     if active_in(units) { units.state.as_mut().expect("prepared unit service").arsenals[id as usize] = units.state.as_mut().expect("prepared unit service").arsenals[id as usize].wrapping_add(1); }
 }
 
+/// How many times this body has been armed: a new life or a medal's re-arm.
+pub(crate) fn arsenal_in(units: &super::owner::Units, slot: u32) -> u32 {
+    units.state.as_ref().and_then(|state| state.arsenals.get(slot as usize)).map_or(0, |&count| count)
+}
+
 /// Address of a unit slot's delta publication word buffer, for verifying that
 /// re-arming during a tick never replaces the retained cache.
 pub fn publication_words_ptr(world_ctx: &crate::world::owner::World, slot: u32) -> Option<usize> {

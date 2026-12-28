@@ -275,7 +275,7 @@ Battlefront II infantry mover and saber state machine at 60 Hz. Class jet settin
 supply airborne thrust and select the fuel tank or the soldier’s energy reserve. The battle
 uses the prepared sound banks for the selected game. The battle screen names bots
 from the player's localized class catalog and humans from their player names.
-Direct deployment binds the equipped dispensers to the player’s current life before firing.
+Each world step binds the dispensers of every new life before that life can throw, for bots and players alike.
 A kill retains each participant's class at the time of death. The loading screen
 and active battle hide the desktop pointer. Interactive menus restore it. Character captures can
 also exercise the renderer with scripted input or with recorded states at
