@@ -8,7 +8,7 @@ New: Utilities keys for screenshots, pause and stats in Control Options. F12 sav
 New: Every server you can reach shows a ping, and more servers can be joined without port forwarding.
 New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004), and blasts in the water float dead ones up.
 New: Mac setup helps you download either classic Battlefront from Steam.
-Fixed: Your soldier and camera answer the keys sooner in Battlefront II Instant Action.
+Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
 Fixed: Classic bolts and Battlefront II lightsabers keep their color over sand and pale walls. Built by Dylan (nalyDzzz), thanks davidshort3266.
 Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and nothing keeps humming after the end.
 Fixed: The Bothan Spy's cloak flickers as in the original game and hides him from bots (thanks ArthurClayKingOfTheBritons).
