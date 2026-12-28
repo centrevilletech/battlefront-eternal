@@ -79,7 +79,7 @@ RECEIPT = ".prepare-mod.json"
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
 # 10 resolves nested side archives and the classes a mission selects from its packages.
 # 11 keeps direct Entity armies and whole-file reads alongside named packages.
-RECEIPT_VERSION = 11
+RECEIPT_VERSION = 12
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -743,6 +743,8 @@ def world_plans(missions, game_lvl_pc, reserved=(), *, library_entries=None):
                     keys.add(world_key)
                 worlds.append({"read": spelling, "path": path.as_posix(), "key": world_key})
             if not worlds or worlds[0]["read"] != primary:
+                if row.get("addOn"):
+                    plan["missingWorld"] = primary
                 continue
             plan["worlds"] = worlds
             if row.get("addOn"):
@@ -761,18 +763,22 @@ def sky_replaced_maps(replaces, maps):
     return sorted(map_id for map_id in maps if map_id[:3] in folders)
 
 
-def _addon_side_reads(manifest):
+def _addon_side_read(call):
     """Read the owner separately. A mission can name a different add-on's side."""
     from zero_mission2 import read_spelling
-    for call in (manifest or {}).get("calls", []):
-        args = call.get("args") or []
-        if call.get("name", call.get("function")) != "ReadDataFile" or not args or not isinstance(args[0], str):
-            continue
-        path = read_spelling(args[0])
-        parts = path[3:].split("/") if path.startswith("dc:") else []
-        if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
-            _, owner = zero_addon.normalize_addon_path(args[0].split(";", 1)[0])
-            yield owner, parts[1][:-4]
+    args = call.get("args") or []
+    if call.get("name", call.get("function")) != "ReadDataFile" or not args or not isinstance(args[0], str):
+        return None
+    path = read_spelling(args[0])
+    parts = path[3:].split("/") if path.startswith("dc:") else []
+    if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
+        _, owner = zero_addon.normalize_addon_path(args[0].split(";", 1)[0])
+        return owner, parts[1][:-4]
+    return None
+
+
+def _addon_side_reads(manifest):
+    return filter(None, map(_addon_side_read, (manifest or {}).get("calls", [])))
 
 
 def dc_sides(manifest):
@@ -1190,6 +1196,27 @@ def _missing_world_layers(plan, requested, cache):
     return [name for name in requested if available is not None and fnv1a(name) not in available]
 
 
+def _readable_addon_sides(manifest, add_on, owners, game, problems):
+    """Drop damaged local SIDE reads before the army is linked or scheduled.
+    Leave ordinary stock fallbacks to the manifest sanitizer."""
+    from prepare_check import archive_problem
+    kept = []
+    for call in manifest["calls"]:
+        read = _addon_side_read(call)
+        if read:
+            explicit, side = read
+            owner = owners.get(explicit) if explicit else add_on
+            path = child(owner.root, "side", f"{side}.lvl") if owner else None
+            if path and archive_problem(path, game):
+                problems.append(f"{manifest['script']}: skipped unreadable army file {call['args'][0]}")
+                continue
+            if explicit and not path and owner != add_on:
+                problems.append(f"{manifest['script']}: skipped missing army file {call['args'][0]}")
+                continue
+        kept.append(call)
+    return {**manifest, "calls": kept}
+
+
 def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems, all_scopes=None, game_scopes=None):
     """Rewrite an add-on mission manifest's ReadDataFile requests so relative add-on paths
     use `dc:`, colliding per-addon sides resolve to their isolated `<addon>__<side>` archives,
@@ -1205,6 +1232,12 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
         raw_path = args[0]
         path_part, sep, suffix = raw_path.partition(";")
         norm, explicit_addon = zero_addon.normalize_addon_path(path_part)
+        if zero_addon.is_sound_request(raw_path):
+            from prepare_check import archive_problem, sound_bank
+            path = sound_bank(raw_path, add_on.root, active_lvl_pc, SWBF2)
+            if archive_problem(path, active_lvl_pc):
+                problems.append(f"{manifest['script']}: skipped missing or unreadable sound file {raw_path}")
+                continue
         if explicit_addon is not None and explicit_addon != add_on.name:
             match = re.fullmatch(r"dc:side/([^/]+)\.lvl", norm.lower())
             target = (all_scopes or {}).get(explicit_addon, {}).get(match[1]) if match else None
@@ -1299,6 +1332,15 @@ def _check_rosters(base, rosters, problems):
                 if team in (1, 2):
                     unavailable.add((map_id, script))
     return unavailable
+
+
+def sound_problems(public, finished):
+    """Diagnostics for unreadable banks from completed map steps."""
+    for key in sorted(finished):
+        if key.startswith("map:"):
+            path = public / "maps" / key[4:] / "sound-problems.json"
+            if path.is_file():
+                yield from json.loads(path.read_bytes())
 
 
 def menu_missions(rows, finished, locl, unavailable=()):
@@ -1450,7 +1492,7 @@ def post_effects_stamp(settings):
 
 
 def prepare_mod(args):
-    from prepare import STEP, Ran, emit, needs, run_steps, run_tool, say, step, why
+    from prepare import STEP, Ran, cause, emit, needs, run_steps, run_tool, say, step, why
     from zero_hud2 import has_hud_files, write_hud_files
     from zero_load2 import write_loading_screen
     from zero_mission2 import data_files
@@ -1622,6 +1664,8 @@ def prepare_mod(args):
                 except (OSError, ValueError, RuntimeError) as error:
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
+                if add_on:
+                    manifest = _readable_addon_sides(manifest, add_on, add_on_by_name, active_lvl_pc, problems)
                 read.append((row, manifest, add_on.root if add_on else None, archive))
                 if add_on is None:
                     continue
@@ -1736,6 +1780,8 @@ def prepare_mod(args):
             if row["script"] in moved:
                 row = {**row, "map": moved[row["script"]], "nameOf": row["map"]}
             map_id = row["map"]
+            if (plans.get(map_id) or {}).get("missingWorld"):
+                continue
             # One advertised mode can request a package that the add-on never shipped.
             # Keep the other modes on the map and report the exact missing layers.
             assets = mission_assets(manifest, map_id)
@@ -1814,11 +1860,13 @@ def prepare_mod(args):
         for side in unread:
             problems.append(f"side/{side}.lvl: no battle reads this army.")
 
-        addon_core_archives = [
-            (f"addon/{a.name}/core.lvl", core)
-            for a in add_ons
-            if (core := child(a.root, "core.lvl")) is not None and core.is_file()
-        ]
+        addon_core_archives = []
+        for add_on in add_ons:
+            core = child(add_on.root, "core.lvl")
+            if core and zero_addon.readable_archive(core, active_lvl_pc):
+                addon_core_archives.append((f"addon/{add_on.name}/core.lvl", core))
+            elif core:
+                problems.append(f"{add_on.name}: skipped unreadable text file core.lvl")
         # One precedence decision for the loading catalog, HUD and mission receipt.
         resolved_strings = extra_languages(replaces, interface_addon, addon_core_archives)
 
@@ -1846,14 +1894,27 @@ def prepare_mod(args):
 
         steps = []
 
-        def in_work(action):
+        skipped = set()
+
+        class Skipped(Ran):
+            """Unblock dependent steps without caching a failed add-on product."""
+
+        def in_work(action, *, optional=False):
             def run():
+                kind, _, name = STEP.item[0].partition(":")
+                if kind == "effects" and f"map:{name}" in skipped:
+                    return Skipped(True)
                 work = Path(tempfile.mkdtemp(prefix="products-", dir=PUBLIC / ".locks"))
                 try:
-                    result = action(work)
+                    try:
+                        result = action(work)
+                    except (ValueError, KeyError, IndexError, RuntimeError) as error:
+                        result = Ran(False, [str(error)])
                     if result:
                         with install_lock:
                             products.append([STEP.item[0], install(work, PUBLIC)])
+                    elif optional and cause(result) != "computer":
+                        return Skipped(True, [why(result)])
                     return result
                 except Exception as error:  # noqa: BLE001 - the step fails, the others go on
                     return Ran(False, [str(error)])
@@ -1891,7 +1952,7 @@ def prepare_mod(args):
                 if result:
                     validate_map_scripts(work, m, setups, Path(plans[m]["mission"]), plans[m].get("nameOf"))
                 return result
-            steps.append(step(f"map:{map_id}", "core", map_id, 8, True, in_work(extract_map)))
+            steps.append(step(f"map:{map_id}", "core", map_id, 8, True, in_work(extract_map, optional=map_id in manifests)))
 
         for map_id in sorted(all_map_manifests.keys() | effect_only.keys()):
             paths = [scratch / f"{map_id}-{m['script'].lower()}.json" for m in all_map_manifests.get(map_id, ())]
@@ -1900,7 +1961,8 @@ def prepare_mod(args):
                 path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
                 paths.append(path)
             steps.append(step(f"effects:{map_id}", "core", f"{map_id} effects", 2, True,
-                              in_work(lambda work, m=map_id, ps=tuple(paths): tool(work, "zero_fx2.py", m, *ps)),
+                              in_work(lambda work, m=map_id, ps=tuple(paths): tool(work, "zero_fx2.py", m, *ps),
+                                      optional=map_id in manifests),
                               after=(f"map:{map_id}",) if map_id in all_map_manifests else ()))
 
         # Side steps.
@@ -1915,7 +1977,8 @@ def prepare_mod(args):
                     if not isinstance(index.get("units"), dict):
                         raise ValueError(f"{s}: invalid prepared unit index")
                 return result
-            steps.append(step(f"side:{side}", "core", side, 3, True, in_work(extract_side)))
+            steps.append(step(f"side:{side}", "core", side, 3, True,
+                              in_work(extract_side, optional=side in own and side not in replaced_sides)))
 
         # The mod's user scripts read as class rules, with the bodies and pictures they name
         # (tools/zero_mod_skins.py), once its armies are written.
@@ -2085,6 +2148,18 @@ def prepare_mod(args):
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
+            kind, _, name = key.partition(":")
+            # Add-on steps publish only complete products. A broken world
+            # costs its missions, a broken effects pack only its visuals.
+            if isinstance(result, Skipped):
+                skipped.add(key)
+                if kind == "side":
+                    problems.append(f"SIDE/{name}.lvl: skipped unreadable army. {why(result)}")
+                elif kind == "map" or f"map:{name}" not in skipped:
+                    problems.append(f"{name}: skipped {kind} during preparation. {why(result)}")
+                emit("step", key=key, status="done", phase=phase, label=label, weight=weight,
+                     seconds=round(time.time() - started, 1))
+                return
             if key == "sound:enhanced" and not result and not failures:
                 rmtree(PUBLIC / "audio/enhanced", ignore_errors=True)
                 problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
@@ -2128,14 +2203,21 @@ def prepare_mod(args):
     # mission's successful map and effects steps, even on a resumed run.
     added = [recorded_replacements[row["script"]] for row in added_stock_rows if row["script"] in recorded_replacements]
     unavailable = _check_rosters(base, rosters, problems) if not failures else set()
-    missions = menu_missions(recorded + added, finished, locl, unavailable)
+    problems.extend(sound_problems(PUBLIC, finished))
+    missing_effects = {key for key in skipped if key.startswith("effects:")}
+    missions = menu_missions(recorded + added, finished | missing_effects, locl, unavailable)
     shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "singleplayer", "prepared", "plays") if k in row}
                       for row in missions if "addOn" not in row]
     if shell_missions:
         save(PUBLIC / "missions.json", {"version": 2, "missions": shell_missions})
     else:
         (PUBLIC / "missions.json").unlink(missing_ok=True)
-    complete = not failures and all(s[0] in finished for s in steps)
+    complete = not failures and all(s[0] in finished or s[0] in skipped for s in steps)
+    if complete and add_ons and not replaces and not effects_settings and not any(row["plays"] for row in missions):
+        emit("error", message="No battle in this mod could be made ready to play.", problems=problems,
+             nothingToPrepare=True)
+        save(receipt_path, {**state, "family": SWBF2, "missions": missions, "problems": problems, "nothingToPrepare": True})
+        return 1
     # What the class looks step met (tools/zero_mod_skins.py), and the user scripts it does not read.
     for problem in zero_mod_skins.unread_scripts(options_spec, replaces) + (
             zero_mod_skins.problems_of(PUBLIC, skins_mod) if skins_mod else []):

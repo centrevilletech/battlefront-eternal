@@ -402,13 +402,25 @@ A 2004 add-on map is prepared the same way by `tools/zero_mod1.py` (the same
 `BFE_BASE_CONTENT`). The run sees the game and the mod's add-ons only: add-ons
 the player installed in the game's folder are left out of it. It lists the maps
 each `addme` script appends, leaves out with the reason one that has the name of
-one of the game's own maps or needs a file neither the add-on nor the game has,
+one of the game's own maps or has no usable world or mission script,
 and runs the game's own catalog, army, map and effects steps for the rest. An
 army its missions read with `dc:` is prepared from the add-on, and so is one
 the library lacks; an army no team plays (an add-on's air traffic, its locals)
 may come out without soldiers. The mod's folder then gets the library's menu
 catalog (`common/shell/shell.json`) listing only the mod's maps, a flyover only
 when its movie is listed, and the library's sound index with the mod's entries.
+
+For either game, select a single map folder, its zip, or the folder holding
+several maps. A map at the root of the import uses the installed mod id
+(`BFE_MOD_ROOT_ADDON`) for references to its own AddOn folder. Its archives
+can be in `Data/_LVL_PC` or directly in `_LVL_PC` beside `addme.script`.
+
+The Mod Manager records missing optional armies, sound and effects in the
+preparation notes. A failed add-on world leaves other maps available.
+For a 2004 battle, preparation checks both primary teams against the
+soldiers in the finished armies. Missing choices are omitted. If a declared
+roster has no usable soldiers, the notes name the battle, team and army
+files. Missing vehicles leave other choices on the same spawn pad intact.
 
 Replacement mods (sides, sounds, interface, loading screens, loose worlds,
 scripts and extra localization archives) are prepared the same way beside the

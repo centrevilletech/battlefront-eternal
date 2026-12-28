@@ -30,14 +30,14 @@ import zero_addon
 from zero_family import SWBF1, profile as zero_family_profile
 from zero_locl import languages as locl_languages
 from zero_lua import calls, data_path, load, mission_scripts, mission_setup
-from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, save
+from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, library_units, save, sound_problems
 from zero_mod_replace import (SCRATCH, bad_archives, step_error, build_virtual_game, extra_string_archives,
                               extract_replaced_streams, load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
-from zero_paths import GAME, PUBLIC, child, resolve
+from zero_paths import GAME, PUBLIC, atomic_write, child, resolve
 from zero_retry import replace, rmtree
 
-RECEIPT_VERSION = 3
+RECEIPT_VERSION = 4
 SHELL = ("common", "shell", "shell.json")
 SOUND_INDEX = ("audio", "index.json")
 NON_WORLD_DIRS = frozenset({"side", "sound", "load", "movies", "fpm", "common", "shell"})
@@ -66,6 +66,8 @@ def join_shared_sides(shared, game, add_ons, folder):
         sources = (child(addon.root, "SIDE", filename) for addon in add_ons)
         own = next((p for p in sources if p and p.is_file()), None)
         if own and stock and stock.is_file():
+            if not zero_addon.readable_archive(own, game):
+                continue
             folder.mkdir(exist_ok=True)
             (folder / filename).write_bytes(joined_archive(stock.read_bytes(), own.read_bytes()))
 
@@ -106,7 +108,7 @@ def join_army_parts(root, game, folder, own, scripts):
     archives = {}
     for side in sorted(own):
         source = child(root, "SIDE", f"{side}.lvl")
-        if source and source.is_file():
+        if zero_addon.readable_archive(source, game):
             archives[side] = (source, set(entity_classes(source.read_bytes())))
     parts = {}
     for chunk in scripts:
@@ -124,7 +126,7 @@ def join_army_parts(root, game, folder, own, scripts):
     for side, sources in parts.items():
         dest = folder / f"{side}.lvl"
         existing = dest if dest.is_file() else child(root, "SIDE", dest.name) or child(game, "SIDE", dest.name)
-        if not existing:
+        if not zero_addon.readable_archive(existing, game):
             continue
         data = existing.read_bytes()
         for source in sorted(sources):
@@ -221,7 +223,11 @@ def mod_maps(add_ons, stock, scripts, roots, game=GAME):
     from prepare_check import archive_problem, map_problems
     maps, problems = {}, []
     for add_on in add_ons:
-        own = [add_on.script] + [path for path in (child(add_on.root, name) for name in ("mission.lvl", "core.lvl")) if path]
+        core = child(add_on.root, "core.lvl")
+        if core and archive_problem(core, game):
+            problems.append(f"{add_on.name}: skipped unreadable text file core.lvl")
+        mission = child(add_on.root, "mission.lvl")
+        own = [add_on.script, mission] if mission else [add_on.script]
         broken = [found for found in (archive_problem(path, game) for path in own) if found]
         if broken:
             problems.append(f"{add_on.folder.name}: {broken[0]['message']}")
@@ -238,7 +244,7 @@ def mod_maps(add_ons, stock, scripts, roots, game=GAME):
                 continue
             if map_id in maps:
                 continue
-            found = [p for p in map_problems(map_id, game, scripts, roots, add_on=True) if p]
+            found = [p for p in map_problems(map_id, game, scripts, roots, add_on=True, optional=problems) if p]
             if found:
                 problems.append(f"{map_id}: {found[0]['message']}")
                 continue
@@ -274,7 +280,7 @@ def battle_sides(entry, scripts, game=None, problems=None):
     result = []
     for side in dict.fromkeys(sides):
         if game is not None and side not in required and not zero_addon.side_archive(side, game).is_file():
-            if problems is not None:
+            if problems is not None and not any(f"SIDE/{side}.lvl" in p and entry["id"] in p for p in problems):
                 problems.append(f"{entry['id']}: skipped missing auxiliary archive SIDE/{side}.lvl")
             continue
         result.append(side)
@@ -341,6 +347,51 @@ def mission_rows(entries, maps, finished):
     return rows
 
 
+def check_battles(base, missions, problems):
+    """A soldier may come from any loaded army. Check the finished indexes,
+    including the library's, before declaring a primary team unavailable."""
+    armies = {}
+    for row in missions:
+        if not row["plays"]:
+            continue
+        folder = PUBLIC / "maps" / row["map"]
+        script = row["script"]
+        world = json.loads((folder / "map.json").read_bytes())
+        mission = world["missions"][script]["mission"]
+        changed = False
+        problems.extend(mission.get("problems", []))
+        for pack in (folder / "vehicles" / script / "vehicles.json", folder / "environment/effects.json"):
+            if pack.is_file():
+                for note in json.loads(pack.read_bytes()).get("problems", []):
+                    if note not in problems:
+                        problems.append(note)
+        sides = mission.get("sides", [])
+        available = set()
+        for side in sides:
+            if side not in armies:
+                root = PUBLIC if (PUBLIC / "sides" / side / "units.json").is_file() else base
+                armies[side] = library_units(root, side)
+            available.update(armies[side])
+        for team in ("1", "2"):
+            roster = (mission.get("teams", {}).get(team) or {}).get("classes", [])
+            names = [name.lower() for name, _ in roster]
+            missing = set(names) - available
+            if missing and not available.isdisjoint(names):
+                # Both solo and network admission start with the first class.
+                mission["teams"][team]["classes"] = [pair for pair in roster if pair[0].lower() in available]
+                note = f"{script}: roster omits missing classes: {', '.join(sorted(missing))}"
+                mission.setdefault("problems", []).append(note)
+                problems.append(note)
+                changed = True
+            elif missing:
+                files = ", ".join(f"SIDE/{side}.lvl" for side in sides)
+                problems.append(f"{row['mapName']} ({script}): team {team} has no usable soldiers. "
+                                f"Could not find {', '.join(names)} in {files or 'any army file'}.")
+                row["prepared"] = row["plays"] = False
+        if changed:
+            atomic_write(folder / "map.json", json.dumps(world).encode(), "map")
+
+
 def _seed_common_metadata(public, base):
     """Seed bone and effect lists from the base library before running `extract.py --only common`
     so a standalone 2004 common replacement keeps all soldier/first-person clips and side effects."""
@@ -384,7 +435,7 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
 
 
 def prepare_mod(args):
-    from prepare import MAP_IMPORT_VERSION, Ran, emit, run_steps, run_tool, say, step, unusable, why
+    from prepare import MAP_IMPORT_VERSION, Ran, cause, emit, remove_map, run_steps, run_tool, say, step, unusable, why
     from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
@@ -513,12 +564,31 @@ def prepare_mod(args):
         state = {"version": RECEIPT_VERSION, "inputs": inputs, "done": [], "complete": False, "family": SWBF1}
         failures = []
         teams = set()
+        skipped = set()
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
             if result and key.startswith(("map:", "side:")) and unusable(key) and not (key.startswith("side:") and key[5:] not in teams):
                 result = Ran(False, [unusable(key)])
             error = "" if result else step_error(key, bad, why(result))
+            kind, _, name = key.partition(":")
+            # Never publish a partial map or army. These steps are retried
+            # on resume, and never hide a write failure or a bad replacement.
+            if not result and cause(result) != "computer" and (
+                    (kind == "map" and name in maps) or (kind == "side" and name not in replaced_sides)
+                    or (kind == "environment" and name in maps)):
+                if kind == "map":
+                    remove_map(name)
+                elif kind == "side" and name and Path(name).name == name and name != "..":
+                    rmtree(PUBLIC / "sides" / name, ignore_errors=True)
+                elif kind == "environment" and name and Path(name).name == name and name != "..":
+                    rmtree(PUBLIC / "maps" / name / "environment", ignore_errors=True)
+                skipped.add(key)
+                scope = f"SIDE/{name}.lvl" if kind == "side" else name
+                problems.append(f"{scope}: skipped {kind} during preparation. {error}")
+                emit("step", key=key, status="done", phase=phase, label=label, weight=weight,
+                     seconds=round(time.time() - started, 1))
+                return
             if result:
                 state["done"] = sorted(set(state["done"]) | {key})
                 save(receipt_path, {**state, "missions": [], "problems": problems})
@@ -566,8 +636,13 @@ def prepare_mod(args):
         teams.update(have.intersection(replaced_sides))
 
         wanted = []
-        for map_sides in sides.values():
-            wanted += [side for side in map_sides if side not in wanted and (side in own or side not in have)]
+        for map_id, map_sides in sides.items():
+            for side in map_sides:
+                if side in wanted or (side not in own and side in have):
+                    continue
+                if map_id in maps and not zero_addon.readable_archive(zero_addon.side_archive(side, active_lvl_pc), active_lvl_pc):
+                    continue
+                wanted.append(side)
         for side in replaced_sides:
             if side not in wanted:
                 wanted.append(side)
@@ -620,8 +695,11 @@ def prepare_mod(args):
         if entries:
             steps.append(step("catalog-update", "core", "Marking the maps ready", 1, True,
                               lambda: run_mod_tool("zero_shell.py", "--catalog"), after=("map:", "side:")))
-            steps.append(step("environment", "core", "Fountains, steam and fires", 1, True,
-                              lambda: run_mod_tool("zero_environment.py", *[e["id"] for e in entries]), after=("map:", "side:")))
+            for entry in entries:
+                map_id = entry["id"]
+                steps.append(step(f"environment:{map_id}", "core", f"{map_id} effects", 1, True,
+                                  lambda m=map_id: run_mod_tool("zero_environment.py", m)
+                                  if f"map:{m}" not in skipped else Ran(True), after=(f"map:{map_id}",)))
 
         if not steps:
             if not problems:
@@ -636,7 +714,7 @@ def prepare_mod(args):
             dict(key=k, phase=p, label=label, weight=w, available=a) for k, p, label, w, a, *_ in steps])
         if entries and any(key.startswith(("map:", "side:")) and key not in done for key, *_ in steps):
             done.discard("catalog-update")
-            done.discard("environment")
+            done.difference_update(f"environment:{entry['id']}" for entry in entries)
         run(steps)
     finally:
         rmtree(scratch, ignore_errors=True)
@@ -645,29 +723,34 @@ def prepare_mod(args):
     finished = set(state["done"])
     addon_entries = map_entries(PUBLIC, maps) if maps else []
     missions = mission_rows(addon_entries, maps, finished)
-    # Include roster and vehicle diagnostics on a resumed preparation too.
-    for row in missions:
-        if not row["plays"]:
-            continue
-        folder = PUBLIC / "maps" / row["map"]
-        entry = json.loads((folder / "map.json").read_bytes())["missions"][row["script"]]
-        problems.extend(entry["mission"].get("problems", []))
-        pack = folder / "vehicles" / row["script"] / "vehicles.json"
-        if pack.is_file():
-            problems.extend(json.loads(pack.read_bytes()).get("problems", []))
-    complete = not failures and all(s[0] in finished for s in steps)
+    problems.extend(sound_problems(PUBLIC, finished))
+    check_battles(base, missions, problems)
+    complete = not failures and all(s[0] in finished or s[0] in skipped for s in steps)
+    nothing = complete and bool(add_ons) and not replaces and not any(row["plays"] for row in missions)
+    if nothing:
+        emit("error", message="No battle in this mod could be made ready to play.", problems=problems,
+             nothingToPrepare=True)
+        complete = False
     overlay_files, replaced_banks = [], []
     if complete:
         if maps:
-            write_root_catalog(PUBLIC, base, addon_entries)
+            playable = {row["script"] for row in missions if row["plays"]}
+            for entry in addon_entries:
+                for era in entry["eras"].values():
+                    era["extracted"] = era.get("mission") in playable
+                entry["extracted"] = any(era["extracted"] for era in entry["eras"].values())
+            write_root_catalog(PUBLIC, base, [entry for entry in addon_entries if entry["extracted"]])
             write_root_sound_index(PUBLIC, base)
         say(f"mod: {drop_library_copies(PUBLIC, base) // (1024 * 1024)} MB the library already holds left to it")
         if replaces and not add_ons:
             prune_manifest_deltas(PUBLIC, base, SWBF1)
         overlay_files, replaced_banks = overlay_inventory(PUBLIC)
     save(receipt_path, {**state, "complete": complete, "missions": missions, "problems": problems,
-                        "failures": failures, "overlayFiles": overlay_files, "replacedBanks": replaced_banks})
+                        "failures": failures, "overlayFiles": overlay_files, "replacedBanks": replaced_banks,
+                        "nothingToPrepare": nothing})
     for problem in problems:
         say(f"mod: {problem}")
-    emit("finished", failed=[f["id"] for f in failures], failures=failures, addOnFailures=[], missions=len(missions))
+    if not nothing:
+        emit("finished", failed=[f["id"] for f in failures], failures=failures, addOnFailures=[],
+             missions=sum(row["plays"] for row in missions))
     return 0 if complete else 1

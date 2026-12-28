@@ -119,8 +119,11 @@ def mod_add_ons():
             continue
         entry = Path(raw)
         script, root = child(entry, prof.addon_script), child(entry, *prof.addon_data_subpath)
+        # The installer accepts both Data/_LVL_PC and a bare _LVL_PC.
+        root = root or child(entry, "_lvl_pc")
         if script and root:
-            found.append(AddOn(entry.name.lower(), entry, root, script))
+            name = os.environ.get("BFE_MOD_ROOT_ADDON") if entry.name == "source" else None
+            found.append(AddOn((name or entry.name).lower(), entry, root, script))
     return found
 
 
@@ -250,6 +253,16 @@ def battle_world(name, game=GAME):
     return None
 
 
+def readable_archive(path, game=GAME):
+    """Avoid opening a damaged optional archive again in each mod extractor."""
+    if not path or not path.is_file():
+        return False
+    if os.environ.get(MOD_ADDONS):
+        from prepare_check import archive_problem
+        return archive_problem(path, game) is None
+    return True
+
+
 def side_archive(side, game=GAME):
     """A side's archive, SIDE/<side>.lvl: a per-add-on side in BFE_MOD_SIDE_DIR,
     else the mod add-on's own army, else the game's, else an installed add-on's own army."""
@@ -322,8 +335,9 @@ def localization(game=GAME, language=None, *, first=False):
     where the game's core.lvl has it (tools/zero_language.py text), and
     every archive in the same language."""
     table = {}
-    for path in [resolve(game, "core.lvl")] + [child(add_on.root, "core.lvl") for add_on in add_ons(game)]:
-        if path and path.exists():
+    stock = resolve(game, "core.lvl")
+    for path in [stock] + [child(add_on.root, "core.lvl") for add_on in add_ons(game)]:
+        if path and path.exists() and (path == stock or readable_archive(path, game)):
             data = path.read_bytes()
             language = language or zero_language.text(data, game)
             for key, text in archive_localization(data, language, first=first).items():

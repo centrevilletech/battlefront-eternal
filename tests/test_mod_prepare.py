@@ -92,6 +92,15 @@ class ModAddOns(unittest.TestCase):
         self.assertEqual(zero_addon.map_archive("gld", self.game).read_bytes(), b"world")
         self.assertEqual(zero_mission2.mission_archive("gld"), self.addon / "data/_LVL_PC/mission.lvl")
 
+    def test_direct_map_folder_keeps_its_addon_name_and_bare_data_tree(self):
+        source = self.addon.parent
+        (self.addon / "addme.script").rename(source / "addme.script")
+        (self.addon / "data/_LVL_PC").rename(source / "_LVL_PC")
+        with mock.patch.dict(os.environ, {zero_addon.MOD_ADDONS: str(source), "BFE_MOD_ROOT_ADDON": "gld"}):
+            addon, = zero_addon.mod_add_ons()
+            self.assertEqual((addon.name, addon.root), ("gld", source / "_LVL_PC"))
+            self.assertEqual(zero_mod2.read_path("addon:gld/gld/gld.lvl", None, self.game).read_bytes(), b"world")
+
     def test_its_own_armies_come_before_the_games(self):
         self.assertEqual(zero_addon.side_archive("qrk", self.game).read_bytes(), b"game army")
         os.environ[zero_addon.MOD_SIDES] = "qrk"
@@ -911,6 +920,15 @@ class Worlds(unittest.TestCase):
         self.assertEqual(zero_mod2._missing_world_layers(plan, ["hall_flag", "hall_duel"], cache), ["hall_duel"])
         self.assertEqual(zero_mod2._missing_world_layers(plan, [], cache), [])
 
+    def test_missing_or_cut_sound_does_not_schedule_a_broken_bank(self):
+        touch(self.own / "Sound/cut.lvl", b"ucfb\x10\0\0\0")
+        manifest = self.manifest("qq9g_con", ["sound/absent.lvl;door"], ["dc:sound/cut.lvl;hall"], ["dc:QQ9/hall.lvl"])
+        problems = []
+        result = zero_mod2._sanitize_addon_manifest(manifest, zero_addon.mod_add_ons()[0], self.game, {}, problems)
+        self.assertEqual([c["args"][0] for c in result["calls"]], ["dc:QQ9/hall.lvl"])
+        self.assertIn("absent.lvl", problems[0])
+        self.assertIn("cut.lvl", problems[1])
+
     def test_addon_read_of_missing_game_side_does_not_schedule_a_phantom_army(self):
         manifest = self.manifest("qq9g_con", ["SIDE/absent.lvl"], ["SIDE/qrk.lvl", "qrk_soldier"])
         touch(self.game / "SIDE/qrk.lvl")
@@ -979,7 +997,8 @@ class Worlds(unittest.TestCase):
         self.assertEqual(moved, {"qq0c_ass": "qq0c"})
         self.assertEqual((plans["qq0c"]["nameOf"], "nameOf" in plans["qq0"]), ("qq0", False))
         # A map whose world is not there keeps its mission.lvl alone.
-        self.assertEqual(plans["gone"], {"worlds": [], "sky": None, "mission": (self.own / "mission.lvl").as_posix()})
+        self.assertEqual(plans["gone"], {"worlds": [], "sky": None, "mission": (self.own / "mission.lvl").as_posix(),
+                                         "missingWorld": "dc:qq9/absent.lvl"})
         self.assertEqual(problems, ["gone: dc:qq9/absent.lvl is read by its missions but is not there"])
 
     def test_replacement_shell_and_addon_keep_separate_worlds_skies_and_script_sources(self):
@@ -1086,6 +1105,46 @@ class Worlds(unittest.TestCase):
             self.assertEqual(chain.get("presentFiles"),
                              [shared, "dc:side/guard.lvl", "dc:side/reserve.lvl"] if mode == "ass" else None)
             self.assertEqual((out / chain["scripts"][0]["file"]).read_bytes(), body(expected))
+
+    def test_addon_failure_is_local_to_one_world_or_effects_pack(self):
+        from prepare import Ran
+        from test_addon_import import ucfb
+        from test_scripts2 import body, script
+        root = Path(self.tmp.name)
+        out = root / "out"
+        touch(self.game / "shell.lvl")
+        touch(self.game / "mission.lvl", ucfb())
+        touch(self.own / "SIDE/cut.lvl", b"ucfb")
+        touch(self.own / "SIDE/broken.lvl", ucfb())
+        rows = [{"map": name, "script": name + "c_con", "addOn": "qq9", "mode": "con", "era": "cw", "online": True}
+                for name in ("hall", "extra", "gone")]
+        touch(self.own / "mission.lvl", ucfb(*(script(row["script"], body("loom")) for row in rows)))
+
+        def record(archive, name, **kwargs):
+            return self.manifest(name, ["dc:qq9/" + name[:-5] + ".lvl"], ["dc:SIDE/cut.lvl", "pilot"],
+                                 ["dc:SIDE/broken.lvl", "pilot"])
+
+        def produce(tool, *args, env):
+            if tool == "extract.py" and "--side" in args:
+                return Ran(False, ["Missing army model"])
+            if tool == "extract.py" and args[0] == "extra":
+                return Ran(False, ["Cannot read qq9/extra.lvl"])
+            if tool == "zero_fx2.py":
+                return Ran(False, ["Missing flame model"])
+            return export_script_products(tool, *args, env=env)
+
+        with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(root / "base")}), \
+                mock.patch.object(zero_mod2, "GAME", self.game), mock.patch.object(zero_mod2, "PUBLIC", out), \
+                mock.patch("prepare.emit"), mock.patch("prepare.say"), mock.patch("zero_addon.localization", return_value={}), \
+                mock.patch("zero_mod2.read_mission_list_tables", return_value={}), mock.patch("zero_mod2.listed_missions", return_value=[]), \
+                mock.patch("zero_mod2.addon_missions", return_value=(rows, [])), \
+                mock.patch("zero_mod2.read_mission_manifest", side_effect=record), mock.patch("prepare.run_tool", side_effect=produce):
+            status = zero_mod2.prepare_mod(SimpleNamespace(jobs=2, no_enhanced_sound=True))
+        receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+        self.assertEqual(status, 0, receipt)
+        self.assertEqual([m["map"] for m in receipt["missions"] if m["plays"]], ["hall"])
+        for piece in ("extra.lvl", "gone.lvl", "flame model", "cut.lvl", "broken.lvl"):
+            self.assertTrue(any(piece in p for p in receipt["problems"]), receipt)
 
     def test_mixed_reads_keep_new_game_packages_and_report_only_empty_rosters(self):
         from test_addon_import import ucfb

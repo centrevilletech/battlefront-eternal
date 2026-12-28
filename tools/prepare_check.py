@@ -177,11 +177,10 @@ def mission_roots(game):
     return roots
 
 
-def map_problems(map_id, game, scripts, roots, add_on=False):
-    """What keeps a map from preparing: its world, and each battle's armies
-    and first sound bank (tools/extract.py's map and side steps fail
-    without them). An add-on's map says what it needs by the name its
-    scripts use, since a file nobody has has no one place to be."""
+def map_problems(map_id, game, scripts, roots, add_on=False, *, optional=None):
+    """Check the world and mission scripts. The install check also requires
+    each army and the first sound bank. The Mod Manager collects optional
+    file problems separately and checks the final rosters after extraction."""
     from zero_sound import read_mission_audio
 
     def need(path, what, named):
@@ -190,7 +189,9 @@ def map_problems(map_id, game, scripts, roots, add_on=False):
             return problem("missing", None, game, f"It needs {what}, {named}, which isn't in the add-on or the game.")
         return found
 
-    found = [need(zero_addon.map_archive(map_id, game), "its world", f"{map_id[:3].upper()}/{map_id}.lvl")]
+    world = zero_addon.map_archive(map_id, game)
+    named_world = f"{map_id[:3].upper()}/{map_id}.lvl"
+    found = []
     battles = battles_of(map_id, scripts)
     if add_on and not battles:
         found.append(problem("missing", None, game, f"Its battles ({map_id} and an era letter) aren't in its mission.lvl."))
@@ -198,15 +199,31 @@ def map_problems(map_id, game, scripts, roots, add_on=False):
         try:
             setup = mission_setup(battles[mission])
             banks = read_mission_audio(calls(load(battles[mission])))["banks"]
+            if optional is not None and not world.is_file() and not mission.endswith("_h"):
+                requested = zero_addon.world_read(battles[mission])
+                if requested:
+                    named_world = requested.replace("\\", "/")
+                    if named_world[:3].lower() == "dc:":
+                        named_world = named_world[3:]
         except UNREADABLE as error:
             found.append(problem("unreadable", None, game, f"Its mission script {mission} can't be read ({error})."))
             continue
+        # The Mod Manager checks which soldiers actually survived extraction.
+        # A file read alone does not mean the mission needs it to play.
+        def dependency(path, what, named):
+            issue = need(path, what, named)
+            if optional is None:
+                found.append(issue)
+            elif issue:
+                reason = "missing" if issue["code"] == "missing" else "unreadable"
+                optional.append(f"{map_id} ({mission}): skipped {reason} file {named}")
+
         for side in setup["sides"]:
-            found.append(need(zero_addon.side_archive(side, game), "an army", f"SIDE/{side}.lvl"))
-        if banks:
-            named = banks[0].split(";", 1)[0].replace("\\", "/")
-            found.append(need(sound_bank(banks[0], roots.get(mission), game), "its sound", named[3:] if named[:3].lower() == "dc:" else named))
-    return tidy(found)
+            dependency(zero_addon.side_archive(side, game), "an army", f"SIDE/{side}.lvl")
+        for bank in banks if optional is not None else banks[:1]:
+            named = bank.split(";", 1)[0].replace("\\", "/")
+            dependency(sound_bank(bank, roots.get(mission), game), "its sound", named[3:] if named[:3].lower() == "dc:" else named)
+    return tidy([need(world, "its world", named_world), *found])
 
 
 def language_problems(game, family=None):

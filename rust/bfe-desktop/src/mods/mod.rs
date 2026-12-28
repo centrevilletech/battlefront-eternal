@@ -1448,12 +1448,17 @@ impl ModContext {
             env: base_env,
             platform: toolchain.platform.clone(),
         });
-        for key in ["BFE_PREPARE_LOCK", "BFE_SKIP_ADDONS", "BFE_MOD_ADDONS", "BFE_MOD_REPLACES", "BFE_MOD_OPTIONS", "BFE_INTERFACE_ADDON_DIR", "BFE_MOD_SHADER_PATCH", "BFE_MOD_NAME"] {
+        for key in ["BFE_PREPARE_LOCK", "BFE_SKIP_ADDONS", "BFE_MOD_ADDONS", "BFE_MOD_ROOT_ADDON", "BFE_MOD_REPLACES", "BFE_MOD_OPTIONS", "BFE_INTERFACE_ADDON_DIR", "BFE_MOD_SHADER_PATCH", "BFE_MOD_NAME"] {
             env.remove(key);
         }
         env.insert("BFE_CONTENT_DIR".into(), output.to_string_lossy().into_owned());
         env.insert("BFE_BASE_CONTENT".into(), base.to_string_lossy().into_owned());
         if !addons.is_empty() {
+            // A directly selected map lives in source/. Keep its identity for
+            // missions which address their own files by AddOn folder name.
+            if record.addon_dirs.iter().any(|dir| dir == ".") {
+                env.insert("BFE_MOD_ROOT_ADDON".into(), record.id.clone());
+            }
             env.insert("BFE_MOD_ADDONS".into(), addons.join(if is_win { ";" } else { ":" }));
         }
         if let Some(file) = &replaces_file {
@@ -2794,6 +2799,35 @@ mod tests {
         let left: Vec<_> = fs::read_dir(&ctx.mods_dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "nothing left behind: {left:?}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn addon_folder_zip_and_collection_install_for_both_games() {
+        for (game, script) in [(GameFamily::Swbf1, LUA40), (GameFamily::Swbf2, LUA50)] {
+            let root = temp("map-layouts");
+            let ctx = context(&root, [true, true]);
+            let collection = root.join("AddOn");
+            let files = [("addme.script", script), ("Data/_LVL_PC/mission.lvl", script)];
+            for name in ["ABC", "DEF"] {
+                let folder = collection.join(name);
+                fs::create_dir_all(folder.join("Data/_LVL_PC")).unwrap();
+                for (path, data) in files {
+                    fs::write(folder.join(path), data).unwrap();
+                }
+            }
+            let archive = root.join("single.zip");
+            zip(&archive, &files);
+            for (path, dirs) in [(collection.join("ABC"), vec!["."]), (archive, vec!["."]), (collection, vec!["ABC", "DEF"])] {
+                let installed = install(&ctx, &path, None);
+                assert_eq!(installed.record.game, game);
+                assert_eq!(installed.record.addon_dirs, dirs);
+                assert!(installed.record.replaces.is_empty());
+                for dir in dirs {
+                    assert!(detect::addon_has_game_files(&installed.dir.join("source"), dir));
+                }
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
