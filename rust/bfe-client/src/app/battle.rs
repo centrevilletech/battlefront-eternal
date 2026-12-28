@@ -6225,8 +6225,16 @@ mod tests {
                         }
                         return;
                     }
-                    let n = stream.read(&mut buf).unwrap();
-                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    // Closing with part of a request unread makes Windows drop the answer.
+                    let mut n = stream.read(&mut buf).unwrap();
+                    let head = loop {
+                        let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let length = |lines: &str| lines.lines().filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                        if head.split_once("\r\n\r\n").is_some_and(|(lines, body)| body.len() >= length(lines)) { break head; }
+                        n += stream.read(&mut buf[n..]).unwrap();
+                    };
                     let body = if head.starts_with("GET /v1/servers/") { row }
                         else { assert!(head.starts_with("POST /v1/signal-ticket"), "{head}"); r#"{"ticket":"t","expires":0}"#.into() };
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
