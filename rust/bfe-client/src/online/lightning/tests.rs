@@ -448,6 +448,7 @@ fn guns_firing(shooters: Vec<Vec<(usize, usize)>>) -> Guns {
         muzzles: vec![None; weapons],
         flashes: vec![(0.1, [1.; 4]); weapons],
         flash_lights: vec![None; weapons],
+        mounted_flashes: vec![None; weapons],
         colors: vec![None; weapons],
         holds: vec![0.; weapons],
         casters: vec![None; 3],
@@ -577,4 +578,32 @@ fn stock_arc_casters_have_a_gun_and_a_drawable_bolt() {
         let particles = crate::online::particles::Prepared::new(&mut content).unwrap();
         assert!(particles.textures.contains_key("com_sfx_lightning"), "{unit}");
     }
+}
+
+#[test]
+fn mounted_flash_of_reads_2004_vehicle_presets_and_lights() {
+    let atte_turret = bfe_content::json::parse(
+        r#"{"MuzzleFlash":"med_muzzle_flash","FlashLength":0.1}"#,
+    )
+    .unwrap();
+    let flash = mounted_flash_of(&atte_turret).expect("AT-TE turret cannon flash");
+    assert_eq!(flash.scale, 1.0);
+    assert_eq!(flash.length, 0.1);
+    assert!(flash.light.is_none());
+
+    let atat_chin = bfe_content::json::parse(
+        r#"{"MuzzleFlash":"large_muzzle_flash","FlashLength":0.1,"FlashLightRadius":6.0,"FlashLightDuration":0.25,"FlashLightColor":[255,192,192,175]}"#,
+    )
+    .unwrap();
+    let flash = mounted_flash_of(&atat_chin).expect("AT-AT chin cannon flash");
+    assert_eq!(flash.scale, 1.8);
+    let (_, radius, duration) = flash.light.expect("AT-AT flash light");
+    assert_eq!((radius, duration), (6.0, 0.25));
+
+    let aat_launcher = bfe_content::json::parse(r#"{"MuzzleFlash":"lrg_weap_discharge"}"#).unwrap();
+    assert_eq!(mounted_flash_of(&aat_launcher).map(|f| f.scale), Some(1.8));
+
+    // AT-TE 2004 front and rear guns author neither MuzzleFlash nor FlashLightRadius.
+    let no_flash = bfe_content::json::parse(r#"{"FlashLength":0.1}"#).unwrap();
+    assert!(mounted_flash_of(&no_flash).is_none());
 }

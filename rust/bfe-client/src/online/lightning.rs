@@ -120,6 +120,15 @@ pub struct Unit {
     // His shield bubble while it is up and drawn: its centre and radii.
     pub shield: Option<([f64; 3], [f64; 3])>,
 }
+/// Mounted vehicle/turret muzzle flash and flash-light settings for 2004 battles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MountedFlash {
+    pub scale: f64,
+    pub length: f64,
+    pub color: [f64; 4],
+    pub light: Option<([f64; 3], f64, f64)>,
+}
+
 /// What the Enhanced look needs to know of the battle's weapons, by their
 /// registry ids: where a held gun's muzzle is in its model, how long its
 /// muzzle flash shows and in what colour, the colour of the bolt it throws
@@ -131,6 +140,8 @@ pub struct Guns {
     /// Each weapon's muzzle flash light (`FlashLightColor` 0..1 times its
     /// alpha, `FlashLightRadius`, `FlashLightDuration`), None without one.
     pub flash_lights: Vec<Option<([f64; 3], f64, f64)>>,
+    /// Mounted vehicle/turret muzzle flash and light settings, by wire weapon id.
+    pub mounted_flashes: Vec<Option<MountedFlash>>,
     pub colors: Vec<Option<[f64; 4]>>,
     pub holds: Vec<f64>,
     pub casters: Vec<Option<(usize, f64)>>,
@@ -222,6 +233,47 @@ fn charge_up_effect_name(
     None
 }
 
+/// Read authored `MuzzleFlash`, `FlashLength`, `FlashColor`, and `FlashLight*`
+/// for a mounted vehicle or turret weapon. Returns `None` when the weapon
+/// authors neither a muzzle flash preset nor a flash light.
+pub(crate) fn mounted_flash_of(record: &Value) -> Option<MountedFlash> {
+    let scale = match record.get("MuzzleFlash").and_then(Value::as_str).map(str::trim) {
+        Some(p) if p.eq_ignore_ascii_case("small_muzzle_flash") => 0.6,
+        Some(p) if p.eq_ignore_ascii_case("med_muzzle_flash") => 1.0,
+        Some(p)
+            if p.eq_ignore_ascii_case("large_muzzle_flash")
+                || p.eq_ignore_ascii_case("lrg_weap_discharge") =>
+        {
+            1.8
+        }
+        _ => 0.0,
+    };
+    let length = record
+        .get("FlashLength")
+        .and_then(Value::as_f64)
+        .filter(|l| l.is_finite() && *l > 0.)
+        .unwrap_or(0.1);
+    let mut color = [1.; 4];
+    if let Some(Value::Array(list)) = record.get("FlashColor") {
+        for (slot, value) in color.iter_mut().zip(list.iter()) {
+            *slot = value.as_f64().unwrap_or(255.) / 255.;
+        }
+    }
+    let number = |key: &str| record.get(key).and_then(Value::as_f64).unwrap_or(0.);
+    let (radius, duration) = (number("FlashLightRadius"), number("FlashLightDuration"));
+    let light = (radius > 0. && duration > 0.).then(|| {
+        let mut rgba = [255.; 4];
+        if let Some(Value::Array(list)) = record.get("FlashLightColor") {
+            for (slot, value) in rgba.iter_mut().zip(list.iter()) {
+                *slot = value.as_f64().unwrap_or(255.);
+            }
+        }
+        let a = rgba[3] / 255.;
+        ([rgba[0] / 255. * a, rgba[1] / 255. * a, rgba[2] / 255. * a], radius, duration)
+    });
+    (scale > 0.0 || light.is_some()).then_some(MountedFlash { scale, length, color, light })
+}
+
 impl Guns {
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         use bfe_content::derived::Muzzle;
@@ -234,6 +286,7 @@ impl Guns {
             muzzles: vec![None; weapons],
             flashes: vec![(0.1, [1.; 4]); weapons],
             flash_lights: vec![None; weapons],
+            mounted_flashes: vec![None; weapons],
             colors: vec![None; weapons],
             holds: vec![0.; weapons],
             casters: vec![None; defs.registry.classes.len() + 1],
@@ -364,6 +417,9 @@ impl Guns {
             if id != 0 {
                 let base = weapon.get("ordnance").and_then(|o| o.get("base")).and_then(Value::as_str);
                 guns.ahead[id] |= predicts_ahead(base);
+                if guns.mounted_flashes[id].is_none() {
+                    guns.mounted_flashes[id] = mounted_flash_of(weapon);
+                }
             }
         }
         Ok(guns)

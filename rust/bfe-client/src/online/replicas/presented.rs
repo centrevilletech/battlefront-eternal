@@ -183,6 +183,14 @@ struct Input<'a> {
     #[serde(default)]
     mount_id: u32,
     #[serde(default)]
+    mount_generation: u32,
+    #[serde(default)]
+    seat: usize,
+    #[serde(default)]
+    channel: usize,
+    #[serde(default)]
+    position: Option<[f64; 3]>,
+    #[serde(default)]
     repair: bool,
     #[serde(default)]
     melee: bool,
@@ -205,6 +213,18 @@ pub(crate) struct Swbf2Bones {
     pub parents: Vec<i32>,
     pub world: Vec<f64>,
 }
+/// A 2004 vehicle or turret shot's muzzle flash and light waiting to draw.
+#[derive(Clone, Copy)]
+pub(super) struct MountedShotFlash {
+    pub(super) position: [f64; 3],
+    pub(super) direction: [f64; 3],
+    pub(super) fired: f64,
+    pub(super) weapon: usize,
+    pub(super) lit: bool,
+}
+
+const MOUNTED_FLASHES: usize = 64;
+
 pub struct Presented {
     // Every bank name a record can carry, with the animator's bank for it
     // (SoldierAnimator.setBank: an unknown bank is the rifle's, 0).
@@ -240,6 +260,9 @@ pub struct Presented {
     swbf2_deaths: Vec<((u32, u32), f64, bool)>,
     // 2005 droids shorting out (Enhanced): their bones as posed this frame, for the destruction.
     pub(super) swbf2_bones: Vec<Swbf2Bones>,
+    // 2004 vehicle/turret muzzle flashes & flash lights, plus prediction claim table.
+    pub(super) mounted_flashes: Vec<MountedShotFlash>,
+    mounted_feedback: super::super::mounted_feedback::MountedFeedback,
     // The server epoch the kept records belong to.
     epoch: f64,
     // `Math.random()` for the blast and its bone; it decides nothing shared.
@@ -298,6 +321,8 @@ impl Presented {
             states: Vec::with_capacity(PENDING),
             swbf2_deaths: Vec::with_capacity(PENDING),
             swbf2_bones: Vec::new(),
+            mounted_flashes: Vec::with_capacity(MOUNTED_FLASHES),
+            mounted_feedback: Default::default(),
             epoch: f64::NAN,
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -539,6 +564,8 @@ impl Replicas {
             self.presented.pending.clear();
             self.presented.states.clear();
             self.presented.own_throw = None;
+            self.presented.mounted_flashes.clear();
+            self.presented.mounted_feedback = Default::default();
         }
         for field in receiver.publications.iter() {
             if field.row[r::KIND] != k::SUMMARY as f64 || field.row[r::SCHEMA] != 6. {
@@ -723,8 +750,35 @@ impl Replicas {
                 act: Act::Weapon { action, bank, posture },
             });
         }
+        let classic_mounted_flashes = self.combat.mission_effects.is_none();
         for shot in &prediction.shots {
-            if shot.vehicle.is_some() { continue; }
+            if let Some(seat) = shot.mount_key() {
+                if classic_mounted_flashes && !shot.suppressed.get() {
+                    let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
+                    if self.guns.ahead.get(weapon) == Some(&true)
+                        && self.guns.mounted_flashes.get(weapon).copied().flatten().is_some()
+                    {
+                        self.presented.mounted_feedback.remember(
+                            own.1,
+                            seat,
+                            weapon,
+                            shot.button as usize,
+                            shot.tick,
+                        );
+                        if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
+                            self.presented.mounted_flashes.remove(0);
+                        }
+                        self.presented.mounted_flashes.push(MountedShotFlash {
+                            position: shot.origin.get().unwrap_or(shot.position),
+                            direction: shot.direction.get().unwrap_or([0., 0., 1.]),
+                            fired: tick,
+                            weapon,
+                            lit: false,
+                        });
+                    }
+                }
+                continue;
+            }
             let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
             if self.guns.ahead.get(weapon) == Some(&true) {
                 self.present_event(&Event { owner: own, expiry: tick + EXPIRY, tick, seed: 0, act: Act::Shot { weapon, repair: false, melee: false } });
@@ -737,6 +791,42 @@ impl Replicas {
             let Ok(source) = serde_json::from_slice::<Input>(&field.bytes[..field.length]) else {
                 continue;
             };
+            if classic_mounted_flashes
+                && source.kind == "shot"
+                && source.mount_id != 0
+                && !source.repair
+            {
+                if let (Some(position), Some(_)) = (
+                    source.position,
+                    self.guns.mounted_flashes.get(source.weapon_id).copied().flatten(),
+                ) {
+                    let claimed = (source.owner_id, source.owner_generation) == own
+                        && self.presented.mounted_feedback.claim(
+                            source.owner_generation,
+                            (source.mount_id, source.mount_generation, source.seat),
+                            source.weapon_id,
+                            source.channel,
+                            field.row[r::TICK],
+                        );
+                    if !claimed {
+                        let direction = self
+                            .combat
+                            .latest_launch_direction((source.owner_id, source.owner_generation))
+                            .unwrap_or([0., 0., 1.]);
+                        if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
+                            self.presented.mounted_flashes.remove(0);
+                        }
+                        self.presented.mounted_flashes.push(MountedShotFlash {
+                            position,
+                            direction,
+                            fired: field.row[r::TICK],
+                            weapon: source.weapon_id,
+                            lit: false,
+                        });
+                    }
+                }
+                continue;
+            }
             let Some(act) = self.presented.decode(&source) else {
                 continue;
             };

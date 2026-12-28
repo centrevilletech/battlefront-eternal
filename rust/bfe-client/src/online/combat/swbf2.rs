@@ -69,6 +69,8 @@ struct PendingLaunch {
 
 /// A burst to stop: the round that owns it (none for a gun's flash), its handle and its end tick.
 type Stopping = (Option<u64>, u32, f64);
+/// Recorded salvo flash key: owner identity, flight tick, round definition, and launch position.
+type SalvoFlash = ((u32, u32), f64, usize, [f64; 3]);
 
 pub struct MissionEffects {
     groups: Groups,
@@ -78,7 +80,7 @@ pub struct MissionEffects {
     round_flash: Vec<Flash>,
     launches: Vec<Option<(u32, u32)>>,
     pending_launches: Vec<PendingLaunch>,
-    owners: Vec<((u32, u32), f64, usize)>,
+    owners: Vec<SalvoFlash>,
     barrel_flashes: Vec<((u32, u32), usize, rounds::MeshFlash)>,
     waiting: Vec<(Burst, Option<f64>)>,
     stopping: Vec<Stopping>,
@@ -534,11 +536,45 @@ impl MissionEffects {
     pub(crate) fn set_enhanced_rockets(&mut self, enhanced: bool) {
         self.blast_lights.enhanced = enhanced;
     }
+    /// Emit an immediate barrel muzzle flash and `MuzzleFlashEffect` burst for a
+    /// locally predicted mounted round (online vehicle/turret shots), so network
+    /// latency cannot expire short muzzle flashes before the server bolt arrives.
+    pub(in crate::online::combat) fn observe_predicted_mounted(
+        &mut self,
+        owner: (u32, u32),
+        definition: usize,
+        position: [f64; 3],
+        direction: [f64; 3],
+        tick: f64,
+        effects: &mut Spawner,
+    ) -> bool {
+        let Some(flash) = self.round_flash.get(definition) else {
+            return false;
+        };
+        if flash.muzzle.radius <= 0. && flash.groups.is_empty() {
+            return false;
+        }
+        let end = tick + flash.muzzle.ticks;
+        let launch = PendingLaunch {
+            slot: 0,
+            id: 0,
+            generation: 0,
+            owner,
+            weapon: 0,
+            end,
+            source: FlashSource::Round(definition),
+        };
+        let before = self.barrel_flashes.len() + self.stopping.len();
+        self.emit_launch(launch, 0, position, direction, tick, effects);
+        self.barrel_flashes.len() + self.stopping.len() > before
+    }
+
     pub(super) fn frame(
         &mut self,
         receiver: &Receiver,
         tick: f64,
         bolts: &[Bolt],
+        predicted_flashed: impl Fn(u32) -> bool,
         effects: &mut Spawner,
     ) {
         effects.begin_mount_frame();
@@ -565,24 +601,28 @@ impl MissionEffects {
             }
         }
         self.blast_lights.read(receiver);
-        // A salvo can publish several pellets, or retransmit its launch after the muzzle has gone.
-        self.owners.retain(|(_, stamp, _)| *stamp >= tick - 60.);
+        // A salvo can publish several pellets from one barrel, or retransmit a
+        // launch after the muzzle has gone; simultaneous twin vehicle barrels
+        // leave from separate points and each keeps its own flash.
+        self.owners.retain(|(_, stamp, _, _)| *stamp >= tick - 60.);
         self.barrel_flashes.retain(|(_, _, flash)| tick < flash.ends());
         for (i, b) in bolts.iter().enumerate() {
             if !b.active || b.flight > tick || self.launches[i] == Some((b.id, b.generation)) {
                 continue;
             }
             self.launches[i] = Some((b.id, b.generation));
+            if b.predicted.is_some_and(&predicted_flashed) {
+                continue;
+            }
             let owner = b.owner;
-            let key = (owner, b.flight, b.definition);
-            if self.owners.contains(&key) {
+            if duplicate_salvo_origin(&self.owners, owner, b.flight, b.definition, b.position) {
                 continue;
             }
             if self.owners.len() == self.owners.capacity() {
                 self.refused = self.refused.saturating_add(1);
                 continue;
             }
-            self.owners.push(key);
+            self.owners.push((owner, b.flight, b.definition, b.position));
             let held_weapon = [kind::SOLDIER, kind::DROIDEKA, kind::TURRET]
                 .into_iter()
                 .find_map(|k| receiver.record(k, owner.0 as f64, owner.1 as f64))
@@ -685,6 +725,25 @@ mod missing_effect_tests {
         );
         assert_eq!(logged.len(), 1);
     }
+}
+
+/// Shotgun pellets share one barrel origin on the same flight tick, whereas
+/// twin-barrel vehicle salvos (e.g. AT-TE recoilless, Snowspeeder cannons)
+/// launch simultaneously from distinct barrels a metre or more apart.
+fn duplicate_salvo_origin(
+    owners: &[SalvoFlash],
+    owner: (u32, u32),
+    flight: f64,
+    definition: usize,
+    position: [f64; 3],
+) -> bool {
+    const SAME_BARREL_SQ: f64 = 0.25;
+    owners.iter().any(|&(o, f, d, p)| {
+        o == owner
+            && f == flight
+            && d == definition
+            && (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f64>() < SAME_BARREL_SQ
+    })
 }
 
 struct LaunchOut<'a> {
@@ -888,5 +947,20 @@ mod tests {
             flush_launches_in(&mut pending, &mut out, 10., &bolts, Some(own), &mut effects, |_, _| None);
         }
         assert_eq!(bursts + refused, 1, "remote shooter launch must still trigger its muzzle flash");
+    }
+
+    #[test]
+    fn simultaneous_twin_barrel_salvo_flashes_both_barrels_while_shotgun_pellets_deduplicate() {
+        let shooter = (41u32, 1u32);
+        let left_barrel = [8.53, -59.39, 316.17];
+        let right_barrel = [10.50, -59.39, 316.25];
+        let mut owners = vec![(shooter, 63.0, 131usize, left_barrel)];
+        // Shotgun pellet from the exact same barrel on the same tick is suppressed.
+        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, left_barrel));
+        // Second barrel 2 m away on the same tick is NOT suppressed.
+        assert!(!duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
+        owners.push((shooter, 63.0, 131, right_barrel));
+        // Retransmission of either barrel on the same tick is suppressed.
+        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
     }
 }

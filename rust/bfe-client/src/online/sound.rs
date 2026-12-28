@@ -1427,7 +1427,7 @@ impl Sound {
                     // (the gun origin beside his head, the bolt's own origin), not at his feet.
                     let position = if let Some(seat) = shot.mount_key() {
                         self.mounted_feedback.remember(receiver.own.generation as u32, seat, weapon, shot.button as usize, shot.tick);
-                        Some(shot.position)
+                        Some(shot.origin.get().unwrap_or(shot.position))
                     } else if swbf2 && !shot.walker {
                         let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
                             three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
