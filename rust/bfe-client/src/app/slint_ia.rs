@@ -294,6 +294,11 @@ pub(super) fn drain_ia(
     }
     let mut transition = None;
     for action in pending {
+        if shell.mod_wait(ScreenId::InstantAction).is_some()
+            && !matches!(action, IaAction::Back | IaAction::SpRowSelected(_) | IaAction::SpRowActivated(_))
+        {
+            continue;
+        }
         let next = match action {
             IaAction::SpRowSelected(idx) => {
                 shell.app.set_selected_row_index(ScreenId::Singleplayer, idx);

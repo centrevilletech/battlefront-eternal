@@ -795,7 +795,14 @@ impl SlintHost {
         }
         // The update line, else why there is no sound when the output device did not open.
         let problem;
-        let update_text = if shell.update_line.is_empty() { problem = crate::audio::problem(); problem.as_str() } else { shell.update_line.as_str() };
+        let update_text = if let Some(status) = shell.map_status() {
+            status
+        } else if shell.update_line.is_empty() {
+            problem = crate::audio::problem();
+            problem.as_str()
+        } else {
+            shell.update_line.as_str()
+        };
         if self.root.get_update_text().as_str() != update_text {
             self.root.set_update_text(update_text.into());
         }
@@ -839,6 +846,7 @@ impl SlintHost {
             super::slint_mods::hide(&self.root);
         }
 
+        self.root.set_mod_wait(shell.mod_wait(id).unwrap_or_default().into());
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
         self.root
@@ -991,7 +999,7 @@ impl SlintHost {
         if let Some(mods) = shell.mods.as_mut() {
             let keys_pressed = self.gate.take_keys_pressed();
             if super::slint_mods::drain(&self.mods_ui, mods, keys_pressed) == super::mods_manager::Outcome::Leave {
-                shell.leave_mods(settings);
+                shell.leave_mods();
                 transition = transition.or(shell.flush_events(settings, audio_router));
             }
         }
@@ -1002,13 +1010,12 @@ impl SlintHost {
         }
         // A Get and join finished: on to the server; answered without getting: the sheet goes.
         if let Some(launch) = shell.mods.as_mut().and_then(|m| m.join_ready.take()) {
-            shell.mods = None;
-            shell.refresh_mod_maps(settings);
+            shell.close_mods();
             shell.note_mods_off(&launch, settings);
             return Some(ShellTransition::StartOnline(launch));
         }
         if shell.mods.as_ref().is_some_and(|m| m.join.is_none() && m.sheet.is_none()) && shell.app.current_screen() != ScreenId::Mods {
-            shell.mods = None;
+            shell.close_mods();
         }
         let pending: Vec<UiAction> = self.actions.borrow_mut().drain(..).collect();
         if pending.is_empty() {

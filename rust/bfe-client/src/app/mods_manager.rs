@@ -464,7 +464,14 @@ pub(super) enum Outcome {
     Leave,
 }
 
+struct Opening {
+    list: Receiver<Result<Vec<InstalledMod>, String>>,
+    dropped: Option<PathBuf>,
+}
+
 pub(super) struct ModsManager {
+    opening: Option<Opening>,
+    pub(super) changed: bool,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
     pub(super) game: GameFamily,
@@ -657,8 +664,10 @@ pub(super) fn context_for(settings: &super::settings::AppSettingsStore, content_
 }
 
 impl ModsManager {
-    pub(super) fn new(ctx: ModContext, prepared: [bool; 2]) -> Self {
-        let mut manager = Self {
+    fn empty(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        Self {
+            opening: None,
+            changed: false,
             ctx,
             tab: Tab::Installed,
             game: if prepared[1] || !prepared[0] { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
@@ -701,24 +710,54 @@ impl ModsManager {
             join: None,
             join_ready: None,
             repairs: Vec::new(),
-        };
-        manager.reload();
-        // With nothing installed the manager opens on what can be installed.
-        if manager.installed.is_empty() {
-            manager.tab = Tab::Featured;
-            manager.tab_cursor = 0;
-            manager.ensure_catalogue();
-        } else if !manager.installed.iter().any(|m| m.record.game == manager.game) {
-            manager.game = manager.installed[0].record.game;
         }
-        manager.settle_zone();
+    }
+
+    pub(super) fn new(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        let mut manager = Self::empty(ctx, prepared);
+        manager.reload();
+        manager.select_initial_tab();
         manager
+    }
+
+    /// Let the player leave while a large installation is being checked.
+    pub(super) fn open(ctx: ModContext, prepared: [bool; 2], reader: std::sync::Arc<()>) -> Self {
+        let mut manager = Self::empty(ctx.clone(), prepared);
+        let (tx, list) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new().name("bfe-installed-mods".into()).spawn(move || {
+            let result = ctx.list_installed();
+            drop(reader);
+            let _ = tx.send(result);
+        }) {
+            eprintln!("Cannot check installed mods: {error}");
+        }
+        manager.opening = Some(Opening { list, dropped: None });
+        manager
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    fn select_initial_tab(&mut self) {
+        if self.error_text.is_some() {
+            return;
+        }
+        // With nothing installed the manager opens on what can be installed.
+        if self.installed.is_empty() {
+            self.tab = Tab::Featured;
+            self.tab_cursor = 0;
+            self.ensure_catalogue();
+        } else if !self.installed.iter().any(|m| m.record.game == self.game) {
+            self.set_game(self.installed[0].record.game);
+        }
+        self.settle_zone();
     }
 
     /// The player opened the screen: what only needs preparing again is prepared, one mod after the
     /// other, as if they had pressed PREPARE. Each mod is tried once a start.
     pub(super) fn prepare_what_needs_it(&mut self) {
-        self.repairs = self.ctx.repairable();
+        self.repairs = self.ctx.repairs_among(&self.installed);
     }
 
     fn start_next_repair(&mut self) {
@@ -728,7 +767,7 @@ impl ModsManager {
             return;
         }
         // Since the queue was made the player may have turned a mod off, or an update of it failed.
-        let repairable = self.ctx.repairable();
+        let repairable = self.ctx.repairs_among(&self.installed);
         while !self.repairs.is_empty() {
             let id = self.repairs.remove(0);
             let Some(m) = self.installed.iter().find(|m| m.record.id == id && repairable.contains(&id)) else { continue };
@@ -770,7 +809,11 @@ impl ModsManager {
 
     /// Reads the installed mods, their state and the conflicts again.
     pub(super) fn reload(&mut self) {
-        match self.ctx.list_installed() {
+        self.apply_installed(self.ctx.list_installed());
+    }
+
+    fn apply_installed(&mut self, list: Result<Vec<InstalledMod>, String>) {
+        match list {
             Ok(list) => {
                 self.installed = list;
                 self.error_text = None;
@@ -793,7 +836,7 @@ impl ModsManager {
         let active_profile = loaded_state.for_profile(self.ctx.profile.as_deref());
         self.classic_only = active_profile.classic_only;
         self.option_values = active_profile.options.clone();
-        self.conflicts = self.ctx.detect_conflicts(self.game).unwrap_or_default();
+        self.conflicts = self.ctx.conflicts_among(self.game, &self.installed);
         let shown = self.shown_rows().len();
         self.row = self.row.min(shown.saturating_sub(1));
         self.clamp_installed_detail();
@@ -995,6 +1038,7 @@ impl ModsManager {
         }
         match self.ctx.set_mod_option(&mod_id, &group_id, &next_id) {
             Ok(()) => {
+                self.changed = true;
                 if is_default {
                     if let Some(map) = self.option_values.get_mut(&mod_id) {
                         map.remove(&group_id);
@@ -1034,6 +1078,7 @@ impl ModsManager {
         };
         match self.ctx.reset_mod_options(&mod_id) {
             Ok(()) => {
+                self.changed = true;
                 self.option_values.remove(&mod_id);
                 self.status = Some((format!("{mod_name} options reset to defaults."), false));
                 self.clamp_installed_detail();
@@ -1352,12 +1397,30 @@ impl ModsManager {
             self.row = 0;
             self.card = 0;
             self.card_detail = false;
-            self.conflicts = self.ctx.detect_conflicts(game).unwrap_or_default();
+            self.conflicts = self.ctx.conflicts_among(game, &self.installed);
         }
     }
 
     /// Work that finished, dialog answers, the featured list and pictures. Returns whether anything changed.
     pub(super) fn poll(&mut self) -> bool {
+        if let Some(opening) = &self.opening {
+            let list = match opening.list.try_recv() {
+                Ok(list) => list,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Checking installed mods stopped.".into()),
+            };
+            let dropped = self.opening.take().and_then(|o| o.dropped);
+            self.apply_installed(list);
+            if self.error_text.is_some() {
+                return true;
+            }
+            self.select_initial_tab();
+            self.prepare_what_needs_it();
+            if let Some(path) = dropped {
+                self.inspect_path(path);
+            }
+            return true;
+        }
         let mut changed = false;
         if matches!(self.sheet, Some(Sheet::Progress(ref p)) if p.outcome.is_none()) {
             self.tick = self.tick.wrapping_add(1);
@@ -1474,6 +1537,7 @@ impl ModsManager {
                 let (catalogue_id, prepares) = self.job.take().map_or((None, None), |job| (job.catalogue_id, job.prepares));
                 match result {
                     Ok(installed) => {
+                        self.changed = true;
                         let id = installed.record.id.clone();
                         self.updates.remove(&id);
                         // Only a new mod starts enabled. An update or a later part keeps
@@ -1536,10 +1600,13 @@ impl ModsManager {
                     }
                     Err(reason) => {
                         self.then = None;
+                        // A failed multi-part install can still have installed an earlier part.
+                        let previous = std::mem::take(&mut self.installed);
+                        self.reload();
+                        self.changed |= self.installed != previous;
                         if reason == CANCELLED_MSG || reason.starts_with("Cancelled") {
                             self.join = None;
                             self.sheet = None;
-                            self.reload();
                             let kept = prepares.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
                             self.status = Some((match kept {
                                 Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => format!(
@@ -1556,7 +1623,6 @@ impl ModsManager {
                             for problem in &problems {
                                 eprintln!("mod install stopped: {problem}");
                             }
-                            self.reload();
                             let kept = self
                                 .installed
                                 .iter()
@@ -1610,7 +1676,6 @@ impl ModsManager {
                                 p.eta = None;
                             }
                         }
-                        self.reload();
                     }
                 }
             }
@@ -1767,6 +1832,10 @@ impl ModsManager {
     /// A file or folder dropped onto the window, picked, or named. While a featured mod's
     /// page download is awaited, the file is taken as that mod (its credits come with it).
     pub(super) fn inspect_path(&mut self, path: PathBuf) {
+        if let Some(opening) = &mut self.opening {
+            opening.dropped.get_or_insert(path);
+            return;
+        }
         if self.job.is_some() {
             self.add_note = Some(("One mod at a time: wait for the install on screen to finish.".to_string(), true));
             return;
@@ -2083,7 +2152,9 @@ impl ModsManager {
         // Turning off a mod others need says so; turning one on may turn on what it needs.
         let needed_by = if on { self.needed_by_names(&id) } else { Vec::new() };
         let was_on: Vec<String> = self.installed.iter().filter(|m| m.enabled).map(|m| m.record.id.clone()).collect();
-        match self.ctx.set_enabled(&id, !on) {
+        let result = self.ctx.set_enabled(&id, !on);
+        self.changed |= result.is_ok();
+        match result {
             Ok(()) if !needed_by.is_empty() => {
                 let verb = if needed_by.len() == 1 { "needs" } else { "need" };
                 self.status = Some((format!("{name} is off. {} {verb} it: turn it on again to play them as made.", needed_by.join(", ")), true));
@@ -2091,11 +2162,10 @@ impl ModsManager {
             Ok(()) => self.status = Some((format!("{name} is {}.", if on { "off" } else { "on" }), false)),
             Err(e) => self.status = Some((e, true)),
         }
+        self.reload();
         if !on {
             let also: Vec<String> = self
-                .ctx
-                .list_installed()
-                .unwrap_or_default()
+                .installed
                 .iter()
                 .filter(|m| m.enabled && m.record.id != id && !was_on.contains(&m.record.id))
                 .map(|m| m.record.name.clone())
@@ -2104,7 +2174,6 @@ impl ModsManager {
                 self.status = Some((format!("{name} is on, with {} it needs.", also.join(", ")), false));
             }
         }
-        self.reload();
         if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
             self.row = pos;
         }
@@ -2141,6 +2210,7 @@ impl ModsManager {
         if let Err(e) = self.ctx.set_order(&ids) {
             self.status = Some((e, true));
         } else {
+            self.changed = true;
             self.status = Some(("Load order saved: a later mod wins where two replace the same file.".to_string(), false));
         }
         // Moving a mod is asking for the load order: the rows take the core's order again.
@@ -2172,6 +2242,7 @@ impl ModsManager {
         let on = !self.classic_only;
         match self.ctx.set_classic_only(on) {
             Ok(()) => {
+                self.changed = true;
                 self.status = Some((
                     if on {
                         "Classic only: both games play exactly as released.".to_string()
@@ -2183,7 +2254,7 @@ impl ModsManager {
             }
             Err(e) => self.status = Some((e, true)),
         }
-        self.reload();
+        self.classic_only = self.ctx.classic_only();
         // Nothing with Classic only on.
         self.prepare_what_needs_it();
     }
@@ -2357,7 +2428,10 @@ impl ModsManager {
             Sheet::Remove { id, name, .. } => {
                 if button == 0 {
                     match self.ctx.remove_mod(&id) {
-                        Ok(()) => self.status = Some((format!("{name} is removed. Your games were not touched."), false)),
+                        Ok(()) => {
+                            self.changed = true;
+                            self.status = Some((format!("{name} is removed. Your games were not touched."), false));
+                        }
                         Err(e) => self.status = Some((e, true)),
                     }
                     self.reload();
@@ -2493,6 +2567,9 @@ impl ModsManager {
 
     /// One key (as the shell names keys; a pad's buttons arrive as these too).
     pub(super) fn key(&mut self, key: &str, shift: bool) -> Outcome {
+        if self.checking() {
+            return if matches!(key, "Escape" | "Enter" | " ") { Outcome::Leave } else { Outcome::Stay };
+        }
         if self.sheet.is_some() {
             self.sheet_key(key);
             return Outcome::Stay;
@@ -2986,6 +3063,37 @@ mod tests {
         assert_eq!(shown_reasons(&problems[..2]).len(), 2);
         let long = shown_reasons(&["x".repeat(240)]);
         assert_eq!(long[0].chars().count(), 180);
+    }
+
+    #[test]
+    fn back_works_while_the_installed_list_is_still_being_checked() {
+        let dir = temp_profile("pending-list");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::empty(ctx, [true, true]);
+        let (tx, list) = mpsc::channel();
+        manager.opening = Some(Opening { list, dropped: None });
+        assert!(!manager.poll());
+        assert_eq!(manager.key("Escape", false), Outcome::Leave);
+        assert_eq!(manager.key("Enter", false), Outcome::Leave);
+        assert!(!manager.changed);
+        tx.send(Ok(Vec::new())).unwrap();
+        assert!(manager.poll());
+        assert!(!manager.checking());
+        assert_eq!(manager.tab, Tab::Featured);
+    }
+
+    #[test]
+    fn a_failed_check_stays_on_installed_and_does_not_refresh_maps() {
+        let dir = temp_profile("failed-list");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::empty(ctx, [true, true]);
+        let (tx, list) = mpsc::channel();
+        manager.opening = Some(Opening { list, dropped: None });
+        drop(tx);
+        assert!(manager.poll());
+        assert_eq!(manager.tab, Tab::Installed);
+        assert!(manager.error_text.is_some());
+        assert!(!manager.changed);
     }
 
     #[test]

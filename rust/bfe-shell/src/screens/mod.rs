@@ -1502,6 +1502,11 @@ mod tests {
         app.open_host_dialog();
         assert!(app.host_config.playlist.contains(&entry("ctf")));
         assert!(!app.host_config.playlist.contains(&entry("con")));
+        app.ia_entries = vec![entry("con")];
+        app.data.maps.retain(|map| map.name != "FIELD OF ASH");
+        app.settle_mod_maps();
+        assert!(app.ia_entries.is_empty());
+        assert!(!app.host_config.playlist.contains(&entry("ctf")));
     }
 
     #[test]

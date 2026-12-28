@@ -148,6 +148,9 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
     let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
     let mut outcome = Outcome::Stay;
     for action in applicable(pending, keys_pressed) {
+        if mgr.checking() && !matches!(action, ModsAction::Footer(0)) {
+            continue;
+        }
         // A sheet takes every click until it is answered.
         if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
             continue;
@@ -306,7 +309,9 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     model.set_classic_available(!mgr.installed.is_empty() || mgr.classic_only);
     set_text(
         model.get_classic_line(),
-        if mgr.installed.is_empty() && !mgr.classic_only {
+        if mgr.checking() || mgr.error_text.is_some() {
+            ""
+        } else if mgr.installed.is_empty() && !mgr.classic_only {
             "No mods installed: both games play exactly as released."
         } else if mgr.classic_only {
             "On: both games play exactly as released. Your mods stay installed for when you turn it off."
@@ -381,6 +386,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
 
     // Empty states.
     let (empty_title, empty_line, empty_action) = match mgr.tab {
+        Tab::Installed if mgr.checking() => ("CHECKING INSTALLED MODS...".into(), String::new(), String::new()),
         Tab::Installed => {
             let other = mgr.installed.len() - mgr.shown_rows().len();
             if let Some(err) = &mgr.error_text {

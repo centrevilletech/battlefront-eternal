@@ -2514,9 +2514,14 @@ impl ApplicationHandler for StandaloneWindowApp {
             | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
             self.pad_keyboard_mouse();
         }
-        // F11 is reserved even in text fields and binding prompts. Consume both
-        // edges before Slint, setup or combat input can act on the same key.
         if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
+            if matches!(self.state, AppState::Shell)
+                && self.shell.as_ref().is_some_and(|s| shell::ignore_join_repeat(&s.app, key.repeat))
+            {
+                return;
+            }
+            // F11 is reserved even in text fields and binding prompts. Consume both
+            // edges before Slint, setup or combat input can act on the same key.
             if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
                 if key.state == ElementState::Pressed && !key.repeat && !*is_synthetic {
                     self.toggle_fullscreen();
@@ -3949,6 +3954,9 @@ impl StandaloneWindowApp {
                         } else {
                             None
                         };
+                        if t.is_none() && self.held_shell.is_none() {
+                            shell.poll_mod_maps(&self.settings);
+                        }
                         shell.prepare_frame(dt, &self.settings);
                         // The updater in the menus: its line, its questions, Options > UPDATES,
                         // and what the version before this one asked for (app/updates.rs).
@@ -4215,43 +4223,28 @@ impl StandaloneWindowApp {
                         drawn: self.loading_drawn,
                         left: self.shell.as_ref().map_or(f64::INFINITY, |shell| shell.battle_loading_left()),
                     };
-                    let result = work.advance(
-                        &root,
-                        target,
-                        self.opts.size,
-                        &self.settings,
-                        Arc::clone(&self.audio_router),
-                        &self.opts.server_target,
-                        self.opts.record || replays::enabled(&self.settings),
-                        pace,
-                        move || context.gl(),
-                    );
+                    let result = self.shell.as_mut().map_or(Ok(None), |shell| shell.poll_loading(&self.audio_router)).and_then(|played| {
+                        if matches!(target, BattleLoadTarget::InstantAction { .. }) && self.shell.as_deref().is_some_and(ShellHost::resolving_map) {
+                            return Ok(());
+                        }
+                        work.advance(
+                            &root,
+                            played,
+                            target,
+                            self.opts.size,
+                            &self.settings,
+                            Arc::clone(&self.audio_router),
+                            &self.opts.server_target,
+                            self.opts.record || replays::enabled(&self.settings),
+                            pace,
+                            move || context.gl(),
+                        )
+                    });
                     let mut handover = None;
                     let drawing = Instant::now();
-                    let frame = if let Some(shell) = &mut self.shell {
-                        if let Some((family, map)) = work.map.take() {
-                            match family {
-                                // First named now (a join): the planet screen from its start, with
-                                // its sounds, out of black.
-                                bfe_family::GameFamily::Swbf1 if shell.loading_map_unknown() => {
-                                    shell.prepare_map_loading(&map, &self.audio_router)
-                                }
-                                bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
-                                // A client without the 2005 game's data (one that sits the battle
-                                // out) keeps the loading screen it shows: the sit-out needs none.
-                                bfe_family::GameFamily::Swbf2 => {
-                                    // Already up (the next battle of a rotation): its clock runs on.
-                                    let failed = if shell.shows_map_load(&map) {
-                                        None
-                                    } else {
-                                        shell.prepare_family_loading(family, &map, &self.audio_router).err()
-                                    };
-                                    if let Some(error) = failed {
-                                        eprintln!("battle loading: no Battlefront II loading screen here ({error}); the current one stays");
-                                        shell.name_loading_map(&map);
-                                    }
-                                }
-                            }
+                    let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
+                        if let Some(map) = work.map.take() {
+                            shell.show_online_map(map, &self.audio_router);
                         }
                         // The loading screen comes up out of black, and goes back to black over its last
                         // half second once the battle is ready (the battle comes up out of black).

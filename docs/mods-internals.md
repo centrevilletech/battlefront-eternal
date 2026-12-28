@@ -647,6 +647,17 @@ root its own menu catalog listing the mod's maps.
   never brings back a sample or stream another mod replaced. The files are
   hard links only: a bank whose files cannot be linked plays its Classic
   sound. The base library is never modified.
+- Opening Mods checks the installed files in the background. The list,
+  conflicts and initial repair choices use the same check. After a change
+  the menus stay open while a worker refreshes the map list. Each new
+  battle lookup checks the preparation receipt again, even on a cache hit.
+  File lengths come from individual metadata checks. A Windows directory
+  listing can have an old length after a write through a hard link.
+  Instant Action and Host wait for the updated list before offering maps.
+  Returning from Mods without changing anything skips that refresh.
+  A server join keeps its request and password while an active reader
+  finishes. Even a failed local refresh allows the join to proceed because
+  the server selects the map. Back cancels a queued join.
 - `mods/.overlay/` keeps the eight roots used last (a root used again counts
   as just used). A battle holds the root it is played from, from the moment
   it is composed until the battle ends (`hold_overlay`, an advisory shared

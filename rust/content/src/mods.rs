@@ -963,6 +963,12 @@ pub fn enabled_records(mods_dir: &Path, family: GameFamily, profile: Option<&str
 /// Skipping only a patch could leave its dependent maps or options half enabled.
 /// This does not change the saved Classic only switch, load order or mod choices.
 pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<ModRecord> {
+    enabled_prepared_dirs(mods_dir, family, profile).into_iter().map(|(record, _)| record).collect()
+}
+
+/// Keep the checked directory with its record for the duration of one lookup.
+/// Each new lookup, including a cache hit, checks the complete receipt again.
+pub fn enabled_prepared_dirs(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<(ModRecord, PathBuf)> {
     let records = enabled_records(mods_dir, family, profile);
     if records.iter().any(ModRecord::needs_swbf2_refresh) {
         return Vec::new();
@@ -970,7 +976,7 @@ pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&st
     records
         .into_iter()
         .map(ModRecord::as_prepared)
-        .filter(|record| record.active_prepared_dir(mods_dir).is_some())
+        .filter_map(|record| record.active_prepared_dir(mods_dir).map(|dir| (record, dir)))
         .collect()
 }
 
@@ -1181,13 +1187,13 @@ pub fn session_battle_root_with_looks_held(
         server.iter().any(|wanted| wanted.id == record.id) || held_server.iter().any(|(held, ..)| held.id == record.id)
     };
     let client_cosmetics: Vec<(ModRecord, PathBuf, bool)> = if allow_client_mods {
-        enabled_prepared(mods_dir, family, profile)
+        enabled_prepared_dirs(mods_dir, family, profile)
             .into_iter()
-            .filter(|record| (!record.replaces.is_empty() || record.look_only()) && !is_servers(record))
-            .filter_map(|record| {
-                let whole = mission.is_some_and(|m| record.plays_same(mods_dir, m));
+            .filter(|(record, _)| (!record.replaces.is_empty() || record.look_only()) && !is_servers(record))
+            .filter_map(|(record, dir)| {
+                let whole = mission.is_some_and(|m| ModRecord::read_play_from(&dir).is_some_and(|play| play.plays_same(m)));
                 if !whole && record.impact() != ModImpact::CosmeticOnly {
-                    let dir = mission.and_then(|_| record.presentation_dir(mods_dir, &base_root))?;
+                    let dir = mission.and_then(|_| record.presentation_from(&dir, &base_root))?;
                     // Its own files, not the whole mod's: an overlay of them is cached apart.
                     // Without its options: their files and markers are not among them.
                     let mut looks = record;
@@ -1195,7 +1201,6 @@ pub fn session_battle_root_with_looks_held(
                     looks.options.clear();
                     return Some((looks, dir, false));
                 }
-                let dir = record.active_prepared_dir(mods_dir)?;
                 Some((record, dir, !whole))
             })
             .collect()
@@ -1304,9 +1309,9 @@ pub fn shell_content_root_held(
     family: GameFamily,
     profile: Option<&str>,
 ) -> HeldRoot {
-    let active: Vec<ModRecord> = enabled_prepared(mods_dir, family, profile)
+    let active: Vec<_> = enabled_prepared_dirs(mods_dir, family, profile)
         .into_iter()
-        .filter(|record| !record.replaces.is_empty() || !record.options.is_empty())
+        .filter(|(record, _)| !record.replaces.is_empty() || !record.options.is_empty())
         .collect();
     if active.is_empty() {
         return HeldRoot::unheld(content_root.to_path_buf());
@@ -1314,17 +1319,14 @@ pub fn shell_content_root_held(
     let options_by_mod = profile_options_map(mods_dir, profile);
     let layers: Vec<OverlayLayer<'_>> = active
         .iter()
-        .filter_map(|record| {
-            let dir = record.active_prepared_dir(mods_dir)?;
-            Some(OverlayLayer {
-                record,
-                prepared_dir: dir,
-                cosmetic_only: false,
-                selected_options: options_by_mod.get(&record.id).cloned().unwrap_or_default(),
-                allow_server_scope: true,
-                plays_map: false,
-                server_id: &record.id,
-            })
+        .map(|(record, dir)| OverlayLayer {
+            record,
+            prepared_dir: dir.clone(),
+            cosmetic_only: false,
+            selected_options: options_by_mod.get(&record.id).cloned().unwrap_or_default(),
+            allow_server_scope: true,
+            plays_map: false,
+            server_id: &record.id,
         })
         .collect();
     compose_root_held(mods_dir, content_root, family, "", &layers)
@@ -1361,7 +1363,9 @@ pub fn battle_content_root_held(
     if active.is_empty() {
         return HeldRoot::unheld(content_root.to_path_buf());
     }
-    let (stock_map, layers) = battle_layers(mods_dir, content_root, family, map, &active, &profile_options_map(mods_dir, profile));
+    let (stock_map, layers) = battle_layers(content_root, family, map, &active, &profile_options_map(mods_dir, profile),
+        // enabled_prepared has just checked every file in this generation.
+        |record| Some(record.prepared_dir(mods_dir, record.prepared_generation?)));
     played_root(mods_dir, content_root, family, map, stock_map, &layers)
 }
 
@@ -1371,18 +1375,18 @@ pub fn battle_content_root_held(
 /// mod that replaces files or has options, and the mods that offer the map (each on a map of the
 /// library; on a map it lacks, the last, which plays it).
 fn battle_layers<'r>(
-    mods_dir: &Path,
     content_root: &Path,
     family: GameFamily,
     map: &str,
     active: &'r [ModRecord],
     options: &BTreeMap<String, BTreeMap<String, String>>,
+    directory: impl Fn(&ModRecord) -> Option<PathBuf>,
 ) -> (bool, Vec<OverlayLayer<'r>>) {
     let (stock_map, played) = battle_mods(content_root, family, map, active);
     let layers: Vec<OverlayLayer<'r>> = played
         .into_iter()
         .filter_map(|(record, plays_map)| {
-            let dir = record.active_prepared_dir(mods_dir)?;
+            let dir = directory(record)?;
             Some(OverlayLayer {
                 record,
                 prepared_dir: dir,
@@ -1430,7 +1434,7 @@ pub fn measure_battle_root(
     active: &[ModRecord],
     options: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<PathBuf, String> {
-    let (stock_map, layers) = battle_layers(mods_dir, content_root, family, map, active, options);
+    let (stock_map, layers) = battle_layers(content_root, family, map, active, options, |record| record.active_prepared_dir(mods_dir));
     match uncomposed_root(content_root, stock_map, &layers) {
         Some(root) => Ok(root),
         None => measure.compose(content_root, family, map, &layers),
@@ -1518,7 +1522,11 @@ impl ModPlay {
 impl ModRecord {
     /// [`MOD_PLAY_FILE`] of its current prepared folder, when the play check has written one.
     pub fn read_play(&self, mods_dir: &Path) -> Option<ModPlay> {
-        let path = self.active_prepared_dir(mods_dir)?.join(MOD_PLAY_FILE);
+        Self::read_play_from(&self.active_prepared_dir(mods_dir)?)
+    }
+
+    fn read_play_from(prepared: &Path) -> Option<ModPlay> {
+        let path = prepared.join(MOD_PLAY_FILE);
         let raw = read_file(&path, MAX_RECORD_BYTES).ok()?;
         serde_json::from_slice::<ModPlay>(&raw).ok().filter(|play| play.schema == MOD_PLAY_SCHEMA)
     }
@@ -1564,7 +1572,10 @@ impl ModRecord {
     /// (`prepared/<generation>-looks-<base>/`, gone with the next preparation); none when it has
     /// no such file or it cannot be made.
     pub fn presentation_dir(&self, mods_dir: &Path, base: &Path) -> Option<PathBuf> {
-        let prepared = self.active_prepared_dir(mods_dir)?;
+        self.presentation_from(&self.active_prepared_dir(mods_dir)?, base)
+    }
+
+    fn presentation_from(&self, prepared: &Path, base: &Path) -> Option<PathBuf> {
         let content_root = base;
         let canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
         let tag = fnv1a_32(canon.to_string_lossy().as_bytes(), 0x811c_9dc5);
@@ -1580,11 +1591,11 @@ impl ModRecord {
         }
         // A work folder of this build alone (two threads of one process too).
         let work = prepared.with_file_name(format!(".{}-looks-{tag:08x}.{}", self.prepared_generation?, crate::mods_overlay::unique_suffix()));
-        let made = presentation_files(&family_dir(&prepared, self.game), &library_family(content_root, self.game))
+        let made = presentation_files(&family_dir(prepared, self.game), &library_family(content_root, self.game))
             .and_then(|files| {
                 let target = family_dir(&work, self.game);
                 for rel in &files {
-                    link_file(&family_dir(&prepared, self.game).join(rel), &target.join(rel))?;
+                    link_file(&family_dir(prepared, self.game).join(rel), &target.join(rel))?;
                 }
                 fs::create_dir_all(&work).map_err(|e| e.to_string())?;
                 fs::write(work.join(PRESENTATION_MARK), wanted(!files.is_empty())).map_err(|e| e.to_string())?;
@@ -4754,6 +4765,48 @@ mod tests {
         prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(!composed.exists(), "and goes once it is published and no battle holds it");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn receipt_rejects_truncation_through_an_open_hard_link() {
+        let root = temp_dir("hard-link");
+        let mods = root.join("mods");
+        let record = invented_record("paint", GameFamily::Swbf2, vec![ModKind::Side]);
+        let prepared = add_delta_mod(&mods, &record, &[
+            ("sides/aaa/marker.bin", "custom"),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf2","overlayFiles":["sides/aaa/marker.bin"],"overlaySizes":[6]}"#),
+        ]);
+        assert!(record.active_prepared_dir(&mods).is_some());
+        let link = root.join("linked");
+        fs::hard_link(family(prepared).join("sides/aaa/marker.bin"), &link).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(link).unwrap();
+        writer.set_len(1).unwrap();
+        assert!(record.active_prepared_dir(&mods).is_none());
+        drop(writer);
+        assert!(record.active_prepared_dir(&mods).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn one_receipt_check_per_lookup_including_a_warm_battle() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("one-check");
+        let mods = root.join("mods");
+        let library = root.join("library");
+        invented_library(&family(library.clone()));
+        let game = GameFamily::Swbf2;
+        let mut record = invented_record("paint", game, vec![ModKind::Side]);
+        record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
+        add_delta_mod(&mods, &record, &[("sides/aaa/marker.bin", "custom")]);
+        enable(&mods, &["paint"], &[]);
+        CHECKS.set(0);
+        assert_ne!(shell_content_root(&mods, &library, game, None), library);
+        assert_eq!(CHECKS.get(), 1);
+        for expected in [2, 3] {
+            assert_ne!(battle_content_root(&mods, &library, game, "qq1", None), library);
+            assert_eq!(CHECKS.get(), expected);
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

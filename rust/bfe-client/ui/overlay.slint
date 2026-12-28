@@ -1,3 +1,5 @@
+import { ScreenFrame, ScreenLayout } from "components/screen-frame.slint";
+import { BackdropMovies } from "components/media.slint";
 import { ReplayBrowserPage, ReplayEntryItem } from "replays.slint";
 export { ReplayEntryItem } from "replays.slint";
 import { SpectatorScores } from "spectator-scores.slint";
@@ -162,6 +164,7 @@ export component GameUi inherits Window {
     in property <int> selected-row: 0;
     in property <string> version-text: "";
     // The updater's line under the version line on the main menu (app/updates.rs).
+    in property <string> mod-wait: "";
     in property <string> update-text: "";
     // Moving between screens (motion.slint): the screen being left stays drawn while it leaves,
     // with what it showed when the move began (each screen has its own rows, and only the screen
@@ -342,31 +345,58 @@ export component GameUi inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
-        if root.shows("ia"): InstantActionScreen {
+        if root.shows("ia") && root.mod-wait == "": InstantActionScreen {
             z: root.depth("ia");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
         // Made with the browser, so its parts enter with it; drawn while it leaves.
         // Its own chrome (brand, title, footer) animates independently of its browser body.
-        if root.shell-visible && !root.gameplay && (MpModel.browser-active || root.leaving-screen == "mp"): MultiplayerScreen {
+        if root.shell-visible && !root.gameplay && root.mod-wait == "" && (MpModel.browser-active || root.leaving-screen == "mp"): MultiplayerScreen {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             z: MpModel.browser-active ? 0 : -1;
             visible: true;
         }
 
         // The mod manager: a screen of its own, moving in and out as the others do.
-        if root.shows("mods"): ModsScreen {
+        if root.shows("mods") && root.mod-wait == "": ModsScreen {
             z: root.depth("mods");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             use-underlay: true;
         }
 
         // A screen of its own: it moves in and out as the others do.
-        if root.shows("host"): HostScreen {
+        if root.shows("host") && root.mod-wait == "": HostScreen {
             z: root.depth("host");
             covered: root.theme-picker-open || root.modal-open;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+        }
+
+        // Back is the only action until the current list is available.
+        if root.shell-visible && !root.gameplay && root.mod-wait != "": Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            BackdropMovies {
+                width: parent.width; height: parent.height;
+                use-underlay: true;
+            }
+            frame := ScreenFrame {
+                width: parent.width; height: parent.height;
+                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST SERVER"
+                    : root.active-screen == "ia" ? "INSTANT ACTION" : "MULTIPLAYER";
+                layout: ScreenLayout.wide;
+                left-highlighted: true;
+                left-activated => { root.back-activated(); }
+                Text {
+                    width: frame.body-width; height: frame.body-height;
+                    text: root.mod-wait;
+                    color: Theme.bfe-text;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
         }
 
         if IaModel.loading-visible && !root.gameplay && !root.score-spectator: LoadingPageOverlay {
@@ -456,7 +486,7 @@ export component GameUi inherits Window {
             background: Theme.popup-backdrop.transparentize(OptionsModel.modal-open ? 1 - Motion.popup-fade : Motion.popup-out);
         }
 
-        if root.shell-visible && !root.gameplay: DirectConnectModal {
+        if root.shell-visible && !root.gameplay && root.mod-wait == "": DirectConnectModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             closing: !MpModel.direct-active && root.dialog-closing == "direct";
         }
