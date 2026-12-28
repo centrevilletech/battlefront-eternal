@@ -386,12 +386,12 @@ impl Frame {
             chair_riders: Vec::with_capacity(size.buildings),
             systems: Vec::with_capacity(size.buildings),
             rounds: Vec::with_capacity(size.rounds),
-            launches: Vec::with_capacity(if size.rounds > 0 { bfe_sim::wire::space::MAX_LAUNCHES } else { 0 }),
+            launches: Vec::with_capacity(if size.rounds > 0 { 3 * bfe_sim::wire::space::MAX_LAUNCHES } else { 0 }),
             deaths: Vec::with_capacity(if has_deaths {
                 size.buildings + bfe_sim::space::MAX_SPACE_EVENTS
             } else { 0 }),
             respawns: Vec::with_capacity(if has_deaths { 32 } else { 0 }),
-            door_events: Vec::with_capacity(if size.any() { 32 } else { 0 }),
+            door_events: Vec::with_capacity(if size.any() { bfe_sim::wire::space::MAX_DOORS } else { 0 }),
             props: Vec::with_capacity(size.props),
             turrets: Vec::with_capacity(size.turrets),
             ..Default::default()
