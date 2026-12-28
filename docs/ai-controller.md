@@ -351,6 +351,14 @@ setup say. The native owner binds them all:
   `28adda49`) can mute the four priorities; stock data sets it only on
   vehicle classes (speeder bike, AT-TE, MTT, AT-ST...). Flyers inside a
   danger box padded by max(15, traversal radius) are muted too.
+- **Squad commands from players depend on seat.** On foot, the four squad keys
+  send move out, hold, follow, and at ease (context 0). In seat 0 of a vehicle
+  (driver/pilot), the right/left keys send board (`SCDriverGetInSound`,
+  suppressed when no empty seat exists) and unboard (`SCDriverGetOutSound`,
+  delivered to AI crew aboard the same vehicle) in context 1, while move out
+  and hold remain silent and do not command infantry outside. Gunner,
+  passenger, and standalone turret seats issue no squad orders; leaving the
+  vehicle restores the four infantry orders.
 - **Squad commands from AI are chatter.** For commands 0 to 3 (move out, at
   ease, hold, follow), when the sender's controller is not a player's, only
   the VO plays: an AI "follow me" (Trooper state-1 entry, probability 0.3)

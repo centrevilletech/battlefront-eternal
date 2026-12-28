@@ -1458,6 +1458,14 @@ impl Prepared {
             let text = self.strings[key].as_str().filter(|text| !text.is_empty()).unwrap_or(fallback);
             bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model_text(text, true) as f64;
         }
+        for (ctx, group) in ["field", "driver"].into_iter().enumerate() {
+            for (slot, dir) in ["up", "down", "right", "left"].into_iter().enumerate() {
+                let key = format!("game.squadcommand.{group}.{dir}");
+                if let Some(text) = self.strings[&key].as_str().filter(|text| !text.is_empty()) {
+                    bridge.hud_model.squad_labels[ctx][slot] = bridge.hud_model_text(text, true) as usize;
+                }
+            }
+        }
         let indices: Vec<u32> = (0..render::QUADS as u32)
             .flat_map(|i| [i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3])
             .collect();

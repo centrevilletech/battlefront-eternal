@@ -922,6 +922,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn swbf1_dpad_sends_squad_actions_on_foot_in_vehicles_and_in_starfighters() {
+        use ControlContext::{Infantry, Starfighter, Vehicle};
+        for seat in [Infantry, Vehicle, Starfighter] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf1, seat);
+            input.controller.pressed |= PadKey::Right.bit() | PadKey::Left.bit();
+            let actions = input.sample_battle(1, 1, true, 1., 1., false).0 .0.actions;
+            assert_ne!(actions & (1 << Action::SquadFollow as u8), 0, "{seat:?} D-pad right");
+            assert_ne!(actions & (1 << Action::SquadAtEase as u8), 0, "{seat:?} D-pad left");
+        }
+    }
+
     // A small push turns slowly (the response curve), a full push at full speed, and holding it
     // over speeds the turn up to the acceleration's top in 0.4 s.
     #[test]

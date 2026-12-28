@@ -35,15 +35,36 @@ fn ai_present(w: &World) -> bool { w.ai.battle().is_some() }
 /// `x || 0`: JavaScript's falsy zero (and -0) becomes +0.
 fn or_zero(x: f64) -> f64 { if x != 0.0 && !x.is_nan() { x } else { 0.0 } }
 
-/// Game.ai.playerCommand then the squad notice, for the order's kind
-/// (0 move out, 2 hold, 3 follow, 1 at ease, as the key order lists them).
-fn squad(w: &mut World, p: &Player, unit: Ref<Unit>, index: usize, kind: f64, time: f64) {
+/// The AI squad command kind for a player's squad key (0..4 = move out,
+/// hold, follow / pile in, at ease / everyone out), or `None` when the
+/// player's current seat has no squad orders.
+/// - On foot: Move Out (0), Hold (2), Follow (3), At Ease (1).
+/// - Vehicle driver/pilot (seat 0 of a hull): Move Out (0), Hold (2),
+///   Board / Pile In (4), Unboard / Everyone Out (5).
+/// - Vehicle gunner/passenger (seat > 0) and standalone turret: none.
+pub(crate) fn player_squad_kind(w: &World, unit: Ref<Unit>, key_index: usize) -> Option<f64> {
+    use crate::ai::control::squads::command as k;
+    let table = match seat_of(w, unit) {
+        None => [k::MOVE_OUT, k::HOLD, k::FOLLOW, k::AT_EASE],
+        Some((lease, _, _, _)) if w.sim.store.seat_lease.get(lease).is_some_and(|l| l.released) => {
+            [k::MOVE_OUT, k::HOLD, k::FOLLOW, k::AT_EASE]
+        }
+        Some((_, Some(_hull), None, 0)) => [k::MOVE_OUT, k::HOLD, k::BOARD, k::UNBOARD],
+        Some(_) => return None,
+    };
+    table.get(key_index).copied()
+}
+
+/// Game.ai.playerCommand then the squad notice, enforcing the player's
+/// current seat rules and emitting a HUD notice only when the AI accepted
+/// and spoke a visible order.
+fn squad(w: &mut World, p: &Player, unit: Ref<Unit>, key_index: usize, time: f64) {
+    let Some(kind) = player_squad_kind(w, unit, key_index) else { return };
     let Some(character) = p.character.clone() else { return };
-    let command = AiPlayerCommand { character, kind, time };
-    w.sim.calls.result(AiPlayerCommand::WORDS, |row, heap| command.put(row, heap));
-    crate::ai::owned::entry::ai_world_command_in(w);
-    let life = w.sim.store.unit.get(unit).map_or(0.0, |u| u.generation);
-    PlayerSquad { unit: unit.slot, life, label: index as u32 }.emit(&mut w.sim.events);
+    if let Some(label) = crate::ai::owned::entry::ai_player_squad_command_in(w, character, kind, time) {
+        let life = w.sim.store.unit.get(unit).map_or(0.0, |u| u.generation);
+        PlayerSquad { unit: unit.slot, life, label }.emit(&mut w.sim.events);
+    }
 }
 
 /// `u.combat.remotes.look(x, y, scale, invert)`: the recon context's own
@@ -171,9 +192,10 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
     let names = players.names.take().expect("activated players");
     let Some(p) = players.pool.get_mut(key) else { players.names = Some(names); return };
     // Squad commands first, in the key table's order (F3, F4, F2, F1 as the
-    // original PC controls list them); the order's kind is the AI's.
-    for (index, kind) in [0.0, 2.0, 3.0, 1.0].into_iter().enumerate() {
-        if p.controls.take(names.squads[index]) && ai_present(w) { squad(w, p, unit, index, kind, time); }
+    // original PC controls list them); every press is consumed so nothing
+    // queues up in seats that have no squad orders.
+    for index in 0..4 {
+        if p.controls.take(names.squads[index]) && ai_present(w) { squad(w, p, unit, index, time); }
     }
     // Older clients still send N (nextSpawn): dropped, so it never piles up.
     while p.controls.take(names.next_spawn) {}
@@ -299,8 +321,8 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     players.reserve_shadows(unit.slot as usize + 1);
     let names = players.names.take().expect("activated players");
     let Some(p) = players.pool.get_mut(key) else { players.names = Some(names); return };
-    for (index, kind) in [0.0, 2.0, 3.0, 1.0].into_iter().enumerate() {
-        if p.controls.take(names.squads[index]) && ai_present(w) { squad(w, p, unit, index, kind, time); }
+    for index in 0..4 {
+        if p.controls.take(names.squads[index]) && ai_present(w) { squad(w, p, unit, index, time); }
     }
     while p.controls.take(names.next_spawn) {}
     if let (Some(first_person), Some(u)) = (command.first_person, w.sim.store.unit.get_mut(unit)) {
@@ -957,6 +979,102 @@ mod tests {
             assert!((pitch_01 - expected_pitch).abs() < 1e-12, "{family:?}: pitch={pitch_01} expected={expected_pitch}");
             assert!((yaw_01 - yaw_05 * 0.2).abs() < 1e-12, "{family:?}: 0.1 should be 1/5 of 0.5");
             assert!((pitch_01 - pitch_05 * 0.2).abs() < 1e-12, "{family:?}: 0.1 should be 1/5 of 0.5");
+        }
+    }
+
+    #[test]
+    fn player_squad_kind_matches_seat_and_presses_are_consumed_in_non_driver_seats() {
+        use crate::ai::control::squads::command as k;
+        use crate::gen::{SeatLease, Turret, Unit, Vehicle};
+        use crate::players::{
+            commands::{apply, player_squad_kind, Command},
+            owner::{Player, Players, Swbf2Names},
+        };
+        use crate::store::Ref;
+
+        let mut world = crate::world::owner::World::new();
+        let unit = world.sim.store.unit.insert(Unit { generation: 1., alive: true, ..Default::default() });
+        let hull = world.sim.store.vehicle.insert(Vehicle::default());
+        let turret: Ref<Turret> = Ref::new(1, 1);
+
+        // On foot: four infantry orders.
+        let kinds = |w: &crate::world::owner::World| -> [Option<f64>; 4] {
+            std::array::from_fn(|i| player_squad_kind(w, unit, i))
+        };
+        assert_eq!(kinds(&world), [Some(k::MOVE_OUT), Some(k::HOLD), Some(k::FOLLOW), Some(k::AT_EASE)]);
+
+        // Vehicle driver (seat 0): Move Out, Hold, Board (Pile In), Unboard (Everyone Out).
+        let driver_lease = world.sim.store.seat_lease.insert(SeatLease {
+            unit: Some(unit),
+            vehicle: Some(hull),
+            index: 0.0,
+            human: true,
+            ..Default::default()
+        });
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(driver_lease);
+        assert_eq!(kinds(&world), [Some(k::MOVE_OUT), Some(k::HOLD), Some(k::BOARD), Some(k::UNBOARD)]);
+
+        // Vehicle gunner (seat 1) and passenger (seat 2): no squad orders.
+        for seat_index in [1.0, 2.0] {
+            world.sim.store.seat_lease.get_mut(driver_lease).unwrap().index = seat_index;
+            assert_eq!(kinds(&world), [None, None, None, None], "seat {seat_index}");
+        }
+
+        // Standalone turret: no squad orders.
+        let turret_lease = world.sim.store.seat_lease.insert(SeatLease {
+            unit: Some(unit),
+            turret: Some(turret),
+            index: 0.0,
+            human: true,
+            ..Default::default()
+        });
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(turret_lease);
+        assert_eq!(kinds(&world), [None, None, None, None]);
+
+        // Released seat lease restores infantry orders immediately.
+        world.sim.store.seat_lease.get_mut(turret_lease).unwrap().released = true;
+        assert_eq!(kinds(&world), [Some(k::MOVE_OUT), Some(k::HOLD), Some(k::FOLLOW), Some(k::AT_EASE)]);
+
+        // Leaving seat (None) restores infantry orders.
+        world.sim.store.unit.get_mut(unit).unwrap().seat = None;
+        assert_eq!(kinds(&world), [Some(k::MOVE_OUT), Some(k::HOLD), Some(k::FOLLOW), Some(k::AT_EASE)]);
+
+        // Presses sent while in a gunner/turret seat are consumed immediately in both 2004 and 2005 paths,
+        // so they cannot queue up and fire later when exiting to foot.
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut w = crate::world::owner::World::new();
+            w.movement.select_family(family).unwrap();
+            crate::units::f3::f3_init_in(&mut w, 0, 0., 0);
+            let u = w.sim.store.unit.insert(Unit { generation: 1., alive: true, network_human: Some(true), ..Default::default() });
+            crate::units::f3::adopt_for_test_in(&mut w, u);
+            let h = w.sim.store.vehicle.insert(Vehicle::default());
+            let gunner = w.sim.store.seat_lease.insert(SeatLease {
+                unit: Some(u),
+                vehicle: Some(h),
+                index: 1.0,
+                human: true,
+                ..Default::default()
+            });
+            w.sim.store.unit.get_mut(u).unwrap().seat = Some(gunner);
+
+            let mut players = Players::new();
+            players.activate(&mut w.sim.strings, 1);
+            if family == bfe_family::GameFamily::Swbf2 {
+                players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut w.sim.strings));
+            }
+            let key = players.admit(Player::new(0, 0., 4)).unwrap();
+            let presses = [
+                s2(&mut w, "squadMoveOut"),
+                s2(&mut w, "squadHold"),
+                s2(&mut w, "squadFollow"),
+                s2(&mut w, "squadAtEase"),
+            ];
+            assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 1., 1., &[], &presses));
+            apply(&mut w, &mut players, key, u, &Command::default(), &[], 1., 1., 0.);
+            let p = players.pool.get_mut(key).unwrap();
+            for code in presses {
+                assert!(!p.controls.take(code), "{family:?}: squad press leaked after gunner tick");
+            }
         }
     }
 }

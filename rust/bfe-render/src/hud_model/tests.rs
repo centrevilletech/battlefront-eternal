@@ -803,3 +803,63 @@ fn player_tags_use_the_classic_font_and_stop_with_the_combat_hud() {
     h.build_with_names(0, &[tag]);
     assert!(labels(&h).is_empty());
 }
+
+#[test]
+fn squad_menu_shows_infantry_or_driver_labels_and_supports_localization() {
+    let mut h = model();
+    // Insert printable non-space ASCII glyphs so each visible letter emits one quad.
+    for c in 33..127 {
+        h.fonts[0].glyphs.insert(c, Glyph { page: 301, advance: 6., bounds: [0., 2., 5., 14.], uv: UV });
+    }
+    let glyph_quads = |h: &HudModel| {
+        h.batch.draws.iter().filter(|d| d.texture == 301).map(|d| d.count / 6).sum::<usize>()
+    };
+    let glyph_alpha = |h: &HudModel, glyph_index: usize| {
+        let mut seen = 0usize;
+        for d in h.batch.draws.iter().filter(|d| d.texture == 301) {
+            let quads = d.count / 6;
+            if glyph_index < seen + quads {
+                let quad = d.first / 6 + (glyph_index - seen);
+                return f64::from(h.batch.tint[quad * 16 + 3]);
+            }
+            seen += quads;
+        }
+        panic!("glyph {glyph_index} not found in draw list");
+    };
+    let count_chars = |lines: &[&str]| lines.iter().flat_map(|s| s.chars()).filter(|c| *c != ' ').count();
+
+    // Context 0 (infantry): all four labels render.
+    h.event(C::SQUAD, 2., 0., 0., 0.);
+    h.build(0);
+    let foot_quads = glyph_quads(&h);
+    assert_eq!(foot_quads, count_chars(&["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"]));
+
+    // Context 1 (driver): only PILE IN (slot 2) and EVERYONE OUT (slot 3) render.
+    h.event(C::SQUAD, 2., 1., 0., 0.);
+    h.build(0);
+    let driver_quads = glyph_quads(&h);
+    assert_eq!(driver_quads, count_chars(&["PILE IN", "EVERYONE OUT"]));
+    assert!(driver_quads < foot_quads);
+    // Selected slot (PILE IN, first drawn) has full opacity; unselected slot (EVERYONE OUT) has half.
+    let pile_in_glyphs = count_chars(&["PILE IN"]);
+    close(glyph_alpha(&h, 0), 1.0);
+    close(glyph_alpha(&h, pile_in_glyphs), 0.5);
+
+    // Selecting EVERYONE OUT flips full/half opacity.
+    h.event(C::SQUAD, 3., 1., 0., 0.);
+    h.build(0);
+    close(glyph_alpha(&h, 0), 0.5);
+    close(glyph_alpha(&h, pile_in_glyphs), 1.0);
+
+    // Returning to context 0 restores all four infantry labels.
+    h.event(C::SQUAD, 0., 0., 0., 0.);
+    h.build(0);
+    assert_eq!(glyph_quads(&h), foot_quads);
+
+    // Localized handles override English fallbacks when registered.
+    h.squad_labels[1][2] = h.add_text("MONTEZ", true) as usize;
+    h.squad_labels[1][3] = h.add_text("DEHORS", true) as usize;
+    h.event(C::SQUAD, 2., 1., 0., 0.);
+    h.build(0);
+    assert_eq!(glyph_quads(&h), count_chars(&["MONTEZ", "DEHORS"]));
+}

@@ -424,8 +424,8 @@ impl Feed {
                     // presentEntityEvent: only the client's own unit's order
                     // shows, as the line BattleHud.squadCommand lights.
                     if let Ok(squad) = serde_json::from_slice::<Squad>(bytes) {
-                        if let Some(order) = squad_order(squad.label).filter(|_| self.squads && own.is((squad.owner_id, squad.owner_generation))) {
-                            self.raise(hud, "squad", C::SQUAD, [order, 0., 0., 0.]);
+                        if let Some((order, context)) = squad_order(squad.label).filter(|_| self.squads && own.is((squad.owner_id, squad.owner_generation))) {
+                            self.raise(hud, "squad", C::SQUAD, [order, context, 0., 0.]);
                         }
                     }
                 }
@@ -663,13 +663,16 @@ pub fn fill(template: Option<&str>, args: &[&str]) -> String {
     text
 }
 
-// BattleHud.squadCommand's names for the four orders, as their line index.
-fn squad_order(label: &str) -> Option<f64> {
+// BattleHud.squadCommand's names for the orders, as (line index, context):
+// context 0 is infantry (field), context 1 is vehicle driver/pilot.
+fn squad_order(label: &str) -> Option<(f64, f64)> {
     match label {
-        "moveout" | "move" => Some(0.),
-        "hold" => Some(1.),
-        "follow" => Some(2.),
-        "atease" | "dismiss" => Some(3.),
+        "moveout" | "move" => Some((0., 0.)),
+        "hold" => Some((1., 0.)),
+        "follow" => Some((2., 0.)),
+        "atease" | "dismiss" => Some((3., 0.)),
+        "board" | "pilein" => Some((2., 1.)),
+        "unboard" | "everyoneout" => Some((3., 1.)),
         _ => None,
     }
 }
