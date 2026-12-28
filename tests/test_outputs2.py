@@ -11,6 +11,132 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import zero_outputs2 as products
 
 
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "library"
+        self.work = Path(temporary.name) / "work"
+        self.key = "side:weave"
+        self.item = "sides/weave/actors/old.bin"
+        for base in self.root, self.work:
+            self.put(base, "sides/weave/units.json", b"{}")
+        self.put(self.root, self.item, b"actor")
+        self.old = products.inventory(self.root)[self.key]
+
+    @staticmethod
+    def put(base, rel, data):
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def publish(self, recorded):
+        return products.publish(self.root, self.work, self.key, products.inventory(self.work)[self.key],
+                                products.inventory(self.root)[self.key], recorded)
+
+    def test_an_earlier_size_only_product_is_kept_even_after_workspace_cleanup(self):
+        # A same-length edit is indistinguishable from the original. Never throw it away.
+        self.put(self.root, self.item, b"other")
+        self.put(self.work, "sides/weave/textures/new.ktx2", b"new")
+        expected = products.inventory(self.work)
+        self.assertEqual(self.publish(self.old), expected[self.key])
+        products.clear_workspaces(self.root)
+        self.assertEqual(products.inventory(self.root), expected)
+        backup, = (self.root / ".locks").glob("retired-*")
+        self.assertEqual((backup / (self.item + ".bak")).read_bytes(), b"other")
+
+    def test_only_an_unambiguous_matching_record_can_retire_a_file(self):
+        path = self.root / self.item
+        target = "sides/weave/textures/new.ktx2"
+        self.put(self.work, target, b"new")
+        for recorded in (None, [], [[self.item, 4]], [[self.item, True]], [[self.item, 5, "0" * 64]],
+                         [[self.item, 4], [self.item, 5]], [[self.item.upper(), 5], [self.item, 5]],
+                         [["sides/another/actors/old.bin", 5]], [["../old.bin", 5]]):
+            with self.subTest(recorded=recorded), self.assertRaisesRegex(products.OutputConflict, "old.bin"):
+                self.publish(recorded)
+            self.assertEqual(path.read_bytes(), b"actor")
+            self.assertFalse((self.root / target).exists())
+        path.write_bytes(b"edited")
+        with self.assertRaises(products.OutputConflict):
+            self.publish(self.old)
+        self.assertEqual(path.read_bytes(), b"edited")
+
+    def test_a_file_installed_before_a_stop_must_be_reproducible_without_a_receipt(self):
+        self.put(self.work, self.item, b"other")
+        with self.assertRaises(products.OutputConflict):
+            self.publish(None)
+        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+        self.put(self.work, self.item, b"actor")
+        expected = products.inventory(self.work)[self.key]
+        self.assertEqual(self.publish(None), expected)
+        self.assertEqual(products.inventory(self.root)[self.key], expected)
+
+    def test_repair_keeps_changed_bytes_even_when_the_name_and_size_are_current(self):
+        self.put(self.root, self.item, b"other")
+        self.put(self.work, self.item, b"actor")
+        self.publish(self.old)
+        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+        backup, = (self.root / ".locks").glob("retired-*")
+        self.assertEqual((backup / (self.item + ".bak")).read_bytes(), b"other")
+
+    def test_a_stop_between_moves_can_resume_with_the_original_inventory(self):
+        self.put(self.root, "sides/weave/textures/old.ktx2", b"silk")
+        previous = products.inventory(self.root)[self.key]
+        move = products.replace
+
+        def stop_after_first_move(path, target):
+            move(path, target)
+            raise InterruptedError()
+
+        with mock.patch.object(products, "replace", side_effect=stop_after_first_move):
+            with self.assertRaises(InterruptedError):
+                self.publish(previous)
+        products.clear_workspaces(self.root)
+        self.publish(previous)
+        self.assertEqual(products.inventory(self.root)[self.key], [["sides/weave/units.json", 2]])
+        self.assertCountEqual([p.read_bytes() for p in (self.root / ".locks").rglob("*.bak")], [b"actor", b"silk"])
+
+    def test_a_case_only_change_never_removes_the_replacement(self):
+        new = "sides/weave/Actors/Old.bin"
+        self.put(self.work, new, b"new actor")
+        expected = products.inventory(self.work)
+        self.assertEqual(self.publish(self.old), expected[self.key])
+        # Check the actual spelling too. On Windows both paths read the same file.
+        self.assertEqual(products.inventory(self.root), expected)
+        self.assertEqual((self.root / new).read_bytes(), b"new actor")
+
+    def test_a_different_file_under_a_case_variant_is_not_proof_of_ownership(self):
+        self.put(self.work, "sides/weave/actors/Old.bin", b"other")
+        with self.assertRaises(products.OutputConflict):
+            self.publish(None)
+        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+
+    def test_a_stopped_case_change_can_resume_only_when_both_spellings_name_the_same_file(self):
+        new = "sides/weave/actors/Old.bin"
+        self.put(self.work, new, b"actor")
+        if (self.root / new).exists():
+            expected = products.inventory(self.work)
+            self.publish(None)
+            self.assertEqual(products.inventory(self.root), expected)
+        else:
+            with self.assertRaises(products.OutputConflict):
+                self.publish(None)
+            self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+
+    def test_a_file_changed_or_added_during_extraction_is_left_alone(self):
+        target = "sides/weave/textures/new.ktx2"
+        self.put(self.work, target, b"new")
+        written = products.inventory(self.work)[self.key]
+        for name in (self.item, target):
+            with self.subTest(name=name):
+                self.put(self.root, name, b"player")
+                with self.assertRaises(products.OutputConflict):
+                    products.publish(self.root, self.work, self.key, written, self.old, self.old)
+                self.assertEqual((self.root / name).read_bytes(), b"player")
+                self.assertTrue((self.work / target).is_file())
+                self.put(self.root, self.item, b"actor")
+
+
 class InventoryTests(unittest.TestCase):
     def test_a_2004_destination_is_refused_without_opening_its_lock(self):
         import prepare

@@ -737,6 +737,11 @@ def prepare_opening(args, *, initializing=False):
                    and saved_receipt.get("complete") is True and isinstance(saved_receipt.get("plan"), list))
     state = products.Receipt(receipt, GAME)
     rebuilding_old = origin == "early"
+    if rebuilding_old and not receipt.exists():
+        # Keep any inventory the early 2005 record has before retiring its old name.
+        early = products.Receipt(PUBLIC / ".prepare.json", GAME)
+        for field in ("outputs", "previousOutputs"):
+            state.data[field] = early.data[field]
     if origin in ("early", "empty"):
         state.save(swbf2Version=PREPARED_VERSION, complete=False)
     if rebuilding_old:
@@ -757,7 +762,9 @@ def prepare_opening(args, *, initializing=False):
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
-    previous = state.data.pop("previousOutputs", None)
+    # A failure before the plan is built still saves the receipt. Keep the last
+    # inventories in it until they can be replaced or the run finishes.
+    previous = state.data.get("previousOutputs")
     if isinstance(previous, dict):
         # A run that stopped wrote only the shared rows of the steps it had kept, so its "*" lacks the optional
         # packs' files: the earlier full list keeps them (each is checked on disk at its size before it counts),
@@ -1128,8 +1135,9 @@ def prepare_opening(args, *, initializing=False):
         sound_stage.session = directory
         sizes = step_sizes(GAME, manifests_by_map)
         keys = {s[0] for s in steps}
-        for key in actual.keys() - keys - {"*"}:
-            actual.setdefault("*", []).extend(actual[key])
+        # A side or map no mission requests any more still belongs to its own
+        # step. The client and the server both reject it in the shared list.
+        removed = sorted(actual.keys() - keys - {"*"})
         if state.data.get("missionInputs") != inputs:
             state.data["done"] = []
         # The shared files (sound banks and streams, script bodies) each finished step installed, as the
@@ -1237,7 +1245,7 @@ def prepare_opening(args, *, initializing=False):
         # Keep the receipt complete only when nothing of the core runs again: the plan it records is
         # then what is done (the optional steps still to run are outside it, as a run without them
         # records), and each optional step that ends joins the finished ones.
-        keep = keep_wanted and not any(item[1] == "core" for item in pending)
+        keep = keep_wanted and not removed and not any(item[1] == "core" for item in pending)
         if keep:
             plan = [key for key in plan if key in outputs]
             # What the complete receipt said beside its steps stays until this run's end says it anew.
@@ -1254,11 +1262,11 @@ def prepare_opening(args, *, initializing=False):
         # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
                           plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
-        if pending:
+        if pending or removed:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
 
-        def finish(item, result, started):
+        def finish(item, result, started, *, conflict=None):
             key, phase, label, weight = item[:4]
             if result:
                 if phase == "extra":
@@ -1269,6 +1277,8 @@ def prepare_opening(args, *, initializing=False):
                 # the water, its units without pieces, or its energy materials without a pulse); the
                 # receipt says it is missing (extras), and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
+            elif conflict:
+                errors.append({**conflict.failure(key), "label": label})
             else:
                 errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
             # A failed step says why in the log too, not only in the receipt.
@@ -1312,6 +1322,8 @@ def prepare_opening(args, *, initializing=False):
             try:
                 if result:
                     result = install(item[0], work)
+            except products.OutputConflict as error:
+                return finish(item, Ran(False, [str(error)]), started, conflict=error)
             except (OSError, ValueError) as error:
                 result = Ran(False, [str(error)])
             finally:
@@ -1324,7 +1336,7 @@ def prepare_opening(args, *, initializing=False):
                 finish(item, result, started)
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
-        if pending:
+        if pending or removed:
             state.save(complete=keep)
         if core:
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
@@ -1356,6 +1368,13 @@ def prepare_opening(args, *, initializing=False):
                 for item, started in waiting_maps:
                     finish(item, result, started)
         if all(state.done(s[0]) for s in steps if s[1] == "core"):
+            for key in removed:
+                try:
+                    products.retire_previous(PUBLIC, key, actual[key], prior.get(key))
+                except products.OutputConflict as error:
+                    errors.append(error.failure(key))
+                except (OSError, ValueError) as error:
+                    errors.append({"id": key, "error": str(error), "cause": cause(Ran(False, [str(error)]))})
             # Every step's shared files are in: list them all, and remove those this preparation wrote
             # before that no step needs now.
             try:
@@ -1368,10 +1387,12 @@ def prepare_opening(args, *, initializing=False):
                     elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
                         unlink(PUBLIC / rel)
                     else:
-                        raise ValueError(f"Existing file was not produced by this preparation: {rel}")
+                        raise products.OutputConflict(PUBLIC, rel)
                 shared_out.clear()
                 shared_out.update((row[0], row) for row in kept)
                 record_shared()
+            except products.OutputConflict as error:
+                errors.append(error.failure("*"))
             except (OSError, ValueError) as error:
                 errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
                                "cause": cause(Ran(False, [str(error)]))})

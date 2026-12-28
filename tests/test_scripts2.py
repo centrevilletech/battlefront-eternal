@@ -663,6 +663,7 @@ class TwoMapPreparation(unittest.TestCase):
     pieces_fail = False
     attached_fail = False
     track_attached = False
+    private_files = {}
 
     def manifest(self, map_id, script=None):
         name = f"{map_id}c_spin"
@@ -739,6 +740,8 @@ class TwoMapPreparation(unittest.TestCase):
                 ran.append(f"{stage}:{side}")
                 if stage == "side":
                     put_file(out, f"sides/{side}/units.json", b'{"units": {}}')
+                    for name, content in self.private_files.get(f"side:{side}", {}).items():
+                        put_file(out, f"sides/{side}/{name}", content)
                     return True
                 if self.pieces_fail:
                     return False
@@ -754,6 +757,8 @@ class TwoMapPreparation(unittest.TestCase):
             chain.write(out)
             map_dir = out / "maps" / map_id
             put_file(out, f"maps/{map_id}/geom.bin", f"{map_id} ground".encode())
+            for name, content in self.private_files.get(f"map:{map_id}", {}).items():
+                put_file(out, f"maps/{map_id}/{name}", content)
             if stop == ("extract", map_id):
                 raise Stop()
             vehicle_files = write_pack(map_dir, {"classes": {}, "models": {}})
@@ -977,6 +982,65 @@ class PiecesStepTests(StopAndResumeTests):
     def receipt(self):
         return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
 
+    def test_a_stopped_upgrade_retires_only_recorded_files_and_matches_a_clean_library(self):
+        import prepare_server
+        from zero_mission2 import PREPARED_VERSION
+
+        self.private_files = {"side:weave": {"actors/old.bin": b"actor", "textures/Silk.ktx2": b"silk"},
+                              "map:spool": {"textures/obsolete.ktx2": b"brick"}}
+        with mock.patch("zero_mission2.PREPARED_VERSION", 20):
+            self.prepare(self.game, self.root)
+        self.private_files = {"side:weave": {"textures/silk.ktx2": b"silk", "actors/new.bin": b"new"}}
+        clean = self.game / "clean"
+        self.prepare(self.game, clean)
+        self.prepare(self.game, self.root, stop=("extract", "spool"))
+        saved = self.receipt()
+        self.assertIn("side:weave", saved["done"])
+        self.assertNotIn("map:spool", saved["done"])
+        old = ["maps/spool/textures/obsolete.ktx2", 5]
+        self.assertIn(old, saved["previousOutputs"]["map:spool"])
+        # Even a second stop, before planning, must retain that step's last inventory.
+        with mock.patch.object(self, "listed", side_effect=ValueError("unreadable list")):
+            self.prepare(self.game, self.root, expect=1)
+        self.assertIn(old, self.receipt()["previousOutputs"]["map:spool"])
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("side:weave", ran)
+        self.assertIn("spool", ran)
+        self.assertEqual(self.receipt()["swbf2Version"], PREPARED_VERSION)
+        self.assertNotIn("previousOutputs", self.receipt())
+        self.assertEqual(self.tree(self.root), self.tree(clean))
+        self.assertTrue(prepare_server.current(self.root))
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
+    def test_an_extra_file_blocks_a_rebuild_until_moved_and_never_becomes_a_product(self):
+        self.private_files = {"side:weave": {"actors/old.bin": b"actor"}}
+        self.prepare(self.game, self.root)
+        before = self.receipt()["outputs"]["side:weave"]
+        self.private_files = {"side:weave": {"actors/new.bin": b"updated"}}
+        side = self.root / "sides/weave"
+        extra = side / "textures/own.ktx2"
+        extra.parent.mkdir()
+        extra.write_bytes(b"mine")
+        for _ in range(2):
+            self.prepare(self.game, self.root, expect=1)
+            saved = self.receipt()
+            self.assertFalse(saved["complete"])
+            self.assertNotIn("side:weave", saved["outputs"])
+            self.assertEqual(saved["previousOutputs"]["side:weave"], before)
+            failure = next(f for f in saved["failures"] if f["id"] == "side:weave")
+            self.assertEqual(failure["cause"], "conflict")
+            self.assertIn("own.ktx2", failure["error"])
+            self.assertIn("Move", failure["error"])
+            self.assertEqual(extra.read_bytes(), b"mine")
+            self.assertEqual((side / "actors/old.bin").read_bytes(), b"actor")
+            self.assertFalse((side / "actors/new.bin").exists())
+        extra.rename(self.game / "own.ktx2")
+        self.prepare(self.game, self.root)
+        self.assertTrue(self.receipt()["complete"])
+        self.assertFalse((side / "actors/old.bin").exists())
+        self.assertEqual((side / "actors/new.bin").read_bytes(), b"updated")
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
     def test_pieces_are_built_listed_with_the_shared_files_and_kept_out_of_the_plan(self):
         ran, _ = self.prepare(self.game, self.root)
         self.assertIn("side:weave", ran)
@@ -1028,14 +1092,24 @@ class PiecesStepTests(StopAndResumeTests):
     def test_a_side_no_mission_loads_any_more_leaves_the_done_list(self):
         # The client asks for pieces from the receipt's done sides: a side the listed missions no longer load
         # leaves that list at the next run, so it is not asked for again at every start.
+        import prepare_server
         self.prepare(self.game, self.root)
         self.assertIn("side:weave", self.receipt()["done"])
         self.with_side = False
+        extra = self.root / "sides/weave/notes.txt"
+        extra.write_bytes(b"keep")
+        self.prepare(self.game, self.root, expect=1)
+        self.assertFalse(self.receipt()["complete"])
+        self.assertEqual(extra.read_bytes(), b"keep")
+        self.assertTrue((extra.parent / "units.json").is_file())
+        extra.rename(self.game / "notes.txt")
         ran, _ = self.prepare(self.game, self.root)
         self.assertNotIn("pieces:weave", ran)
         done = self.receipt()["done"]
         self.assertNotIn("side:weave", done)
         self.assertNotIn("pieces:weave", done)
+        self.assertFalse((extra.parent / "units.json").exists())
+        self.assertTrue(prepare_server.current(self.root))
 
 
 class ReticleStepTests(StopAndResumeTests):

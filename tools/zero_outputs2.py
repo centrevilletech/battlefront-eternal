@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 
-from zero_paths import is_link, same_bytes
+from zero_paths import is_link, plain, same_bytes
 from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
 
@@ -62,6 +62,19 @@ def _system_entry(path):
 
 class PayloadReadError(OSError):
     """An interior read failed after the receipts and marker identified the 2005 tree."""
+
+
+class OutputConflict(ValueError):
+    """A file the step cannot account for. Retrying alone cannot resolve this."""
+
+    def __init__(self, root, rel):
+        self.rel = rel
+        self.message = (f"Move {rel} outside the prepared folder, then choose TRY AGAIN. "
+                        "The file changed or was not produced by this preparation.")
+        super().__init__(f"{self.message} The prepared folder is {plain(root)}.")
+
+    def failure(self, key):
+        return {"id": key, "error": self.message, "cause": "conflict", "file": self.rel}
 
 
 def destination_origin(root, *, initializing=False, client_handover=None):
@@ -403,6 +416,14 @@ def interrupted_directory(rel):
     return None
 
 
+def _file_row(path, rel, info):
+    row = [rel, info.st_size]
+    if BODY.fullmatch(rel) or rel.startswith("firstperson/"):
+        with path.open("rb") as payload:
+            row.append(hashlib.file_digest(payload, "sha256").hexdigest())
+    return row
+
+
 def inventory(root, *, verify_links=True, leftovers=None, standalone=False):
     """Read names from disk. Receipt strings are never used for filesystem access."""
     result = {}
@@ -450,11 +471,7 @@ def inventory(root, *, verify_links=True, leftovers=None, standalone=False):
                 elif key is not None:
                     if rel.startswith("scripts/") and not BODY.fullmatch(rel):
                         raise ValueError(f"Expected a content-addressed script body at {rel}")
-                    row = [rel, info.st_size]
-                    if BODY.fullmatch(rel) or rel.startswith("firstperson/"):
-                        with path.open("rb") as payload:
-                            row.append(hashlib.file_digest(payload, "sha256").hexdigest())
-                    result.setdefault(key, []).append(row)
+                    result.setdefault(key, []).append(_file_row(path, rel, info))
 
     check_existing(root, directory=True)
     if root.exists():
@@ -666,6 +683,112 @@ def publish_shared(root, work, rows, *, map_key=None, writers=None):
     return installed
 
 
+def retire_previous(root, key, previous, recorded, *, work=None, written=None):
+    """Check all the old files before moving any. Only names found on disk select files.
+
+    A size-only row identifies the old product but cannot detect an edit of the same length.
+    Keep differing bytes under a fresh name outside the inventory, exports and workspace cleanup.
+    Move them before publication since an old spelling can name the new file on a folding disk.
+    """
+    known = {}
+    for row in recorded if isinstance(recorded, list) else ():
+        if isinstance(row, list) and row and isinstance(row[0], str):
+            name = row[0].lower()
+            known[name] = None if name in known else row
+    current = {rel.lower(): rel for rel in written or ()}
+    preserve, remove, unchanged = [], [], set()
+    # Extraction can take minutes. Check the paths again before comparing or
+    # moving files, including folders that were absent at the initial scan.
+    checked = set()
+
+    def target_path(rel):
+        path = root / relative_name(rel)
+        parent = path.parent
+        while parent != root and parent not in checked:
+            check_existing(parent, directory=True)
+            checked.add(parent)
+            parent = parent.parent
+        check_existing(path, directory=False)
+        return path
+
+    for row in previous:
+        rel = row[0]
+        if group(rel) != key:
+            raise OutputConflict(root, rel)
+        old = known.get(rel.lower())
+        new = current.pop(rel.lower(), None)
+        path = target_path(rel)
+        if new == rel:
+            # A stopped publication may have installed this file without recording it.
+            # An unrecorded file must be reproducible, even if its name is wanted now.
+            if same_bytes(work / rel, path):
+                unchanged.add(rel)
+                continue
+            # A repair that restores the recorded product can keep the damaged copy too.
+            if not matches([old], [row]) and not matches([old], [written[rel]]):
+                raise OutputConflict(root, rel)
+        else:
+            if new and target_path(new).exists():
+                # A case variant is a replacement only if the two names really alias.
+                if not (root / new).samefile(path):
+                    raise OutputConflict(root, new)
+                if same_bytes(work / new, path):
+                    continue
+            if key == "*" and rel.split("/", 1)[0] not in ("audio", "scripts"):
+                written[rel] = row
+                continue
+            if not matches([old], [row]):
+                raise OutputConflict(root, rel)
+        if _file_row(path, rel, path.lstat()) != row:
+            raise OutputConflict(root, rel)
+        if new != rel and (HUD_IMAGE.fullmatch(rel) or BODY.fullmatch(rel)):
+            if HUD_IMAGE.fullmatch(rel) and not named_image_matches(path):
+                raise OutputConflict(root, rel)
+            remove.append(path)
+        else:
+            preserve.append(rel)
+    # A new target that already exists was absent from this step's inventory.
+    for rel in current.values():
+        if target_path(rel).exists():
+            raise OutputConflict(root, rel)
+    if preserve:
+        locks = root / ".locks"
+        check_existing(locks, directory=True)
+        locks.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="retired-", dir=locks))
+        print(f"Keeping earlier files of {key} in {plain(backup)}", flush=True)
+        for rel in preserve:
+            # A nested common/common.json would identify a second library to the client.
+            target = backup / (rel + ".bak")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            replace(root / rel, target)
+    for path in remove:
+        unlink(path)
+    return unchanged
+
+
+def _align_folders(root, previous, written):
+    """Replacing a file sets its spelling on Windows but keeps its parent folder's.
+    Use the extractor's spelling for the receipt and for a later export to a case-sensitive disk."""
+    def folders(names):
+        return {p.as_posix().lower(): p for name in names for p in PurePosixPath(name).parents if p.name}
+
+    old = folders(row[0] for row in previous)
+    for folded, folder in sorted(folders(written).items(), reverse=True):
+        if folded not in old or old[folded].name == folder.name:
+            continue
+        path = root / old[folded]
+        target = path.with_name(folder.name)
+        check_existing(path, directory=True)
+        check_existing(target, directory=True)
+        # On a case-sensitive disk only an empty folder can change names.
+        if target.exists() and not target.samefile(path):
+            raise OutputConflict(root, old[folded].as_posix())
+        if not target.exists() and any(path.iterdir()):
+            raise OutputConflict(root, old[folded].as_posix())
+        replace(path, target)
+
+
 def publish(root, work, key, rows, previous, recorded, *, record=None):
     """Install only files actually emitted in an empty work folder on the same volume."""
     by_name = {row[0]: row for row in rows}
@@ -673,31 +796,20 @@ def publish(root, work, key, rows, previous, recorded, *, record=None):
         raise ValueError("Incomplete first-person files for common.")
     if key != "*" and not core_present(key, rows, record):
         raise ValueError(f"It finished without writing nonempty required files for {key}.")
-    retired = []
-    known = {r[0]: r for r in recorded if isinstance(r, list) and r and isinstance(r[0], str)} if isinstance(recorded, list) else {}
-    for row in previous:
-        if row[0] not in by_name:
-            # Preserve additional content outside the extractors' directories for export.
-            if key == "*" and row[0].split("/", 1)[0] not in ("audio", "scripts"):
-                by_name[row[0]] = row
-            elif BODY.fullmatch(row[0]) and matches([known.get(row[0])], [row]):
-                retired.append(row[0])
-            elif (HUD_IMAGE.fullmatch(row[0]) and group(row[0]) == key
-                  and matches([known.get(row[0])], [row]) and named_image_matches(root / row[0])):
-                retired.append(row[0])
-            else:
-                raise ValueError(f"Existing file was not produced by this preparation: {row[0]}")
     for row in rows:
         rel = row[0]
         if len(row) == 3 and not rel.startswith("firstperson/") and rel != f"scripts/{row[2]}.luac":
             raise ValueError(f"Script body does not match its SHA-256 name: {rel}")
+    unchanged = retire_previous(root, key, previous, recorded, work=work, written=by_name)
+    if previous:
+        _align_folders(root, previous, by_name)
     # Install the resources an effect pack references before exposing its descriptor.
     last = records_of(record)
     ordered = sorted(rows, key=lambda row: row[0] in last) if last else rows
     for rel, *_ in ordered:
+        if rel in unchanged:
+            continue
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         replace(work / rel, target)
-    for rel in retired:
-        unlink(root / rel)
     return sorted(by_name.values())

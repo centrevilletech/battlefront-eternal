@@ -1291,11 +1291,23 @@ it was installed is not listed and runs again. Once every core step is done
 the `*` list is written again from the tree, and a shared file this
 preparation wrote before that no step names now is removed. Only freshly
 produced files are renamed into place.
-The producer reports an unexpected file in an extractor's directory that
-it cannot reproduce and preserves that file for inspection. It can retire
-a previously recorded, content-addressed script body when the installation
-supplies a different one. Publication uses paths discovered in the work
-directory. Absolute paths or parent components in a receipt cannot select
+
+A map, effects, side or common step can stop producing a file on an update.
+The tools check the old files against that step's last inventory before
+installing any replacements. This also covers a side or map that no mission
+requests any more. Identical files stay in place. A size alone cannot detect
+an edit of the same length, so the tools keep old products that changed or
+are no longer needed in a fresh `.locks/retired-*/` folder with their
+relative paths and a `.bak` suffix. These backups survive retries
+and stay out of the library inventory and exports. Recorded, content-addressed
+script bodies and HUD pictures can be removed after their hashes are checked.
+
+A file installed just before a stop may have no receipt row. The tools can
+recognize it by reproducing the same bytes. If the tools cannot account for
+a file they leave it in place and name it on the failure screen. Move that
+file to a backup outside the prepared folder before choosing **TRY AGAIN**.
+Publication uses paths discovered in the work and prepared directories.
+Absolute paths or parent components in a receipt cannot select
 a source or destination. Preparation rejects symbolic links, junctions and
 special files in the tree before extracting. An interrupted run keeps an
 unfinished receipt and rebuilds the affected steps.

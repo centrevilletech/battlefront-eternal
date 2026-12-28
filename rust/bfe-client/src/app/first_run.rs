@@ -130,6 +130,25 @@ pub fn failure_message_for(
     if failures.is_empty() {
         return snapshot.error.clone().unwrap_or_else(|| "Game data could not be fully updated. Retry preparation before playing. See the preparation log for details.".into());
     }
+    // Another extraction cannot resolve a file the 2005 tools could not account for.
+    // Give the location once, with the same relative names the preparation log lists.
+    if family == bfe_family::GameFamily::Swbf2 {
+        let conflicts: Vec<_> = failures.iter()
+            .filter(|item| item["cause"] == "conflict")
+            .filter_map(|item| item["file"].as_str())
+            .filter(|name| bfe_desktop::archive::safe_path(name, false).is_ok())
+            .collect();
+        if !conflicts.is_empty() {
+            let dir = bfe_content::layout::family_dir(target, family);
+            let mut lines = vec![format!("Preparation could not verify these files in {} and left them in place.", dir.display())];
+            lines.extend(conflicts.iter().take(3).map(|name| name.to_string()));
+            if failures.len() > 3 || failures.len() > conflicts.len() {
+                lines.push("SHOW DETAILS has the full list of problems.".into());
+            }
+            lines.push("Move the listed files to a backup outside that folder, then choose TRY AGAIN.".into());
+            return lines.join("\n");
+        }
+    }
     // Whose fault each failure most likely is, as the tools say it (`cause`): the copy's (a file
     // of the game is missing, cut or unreadable), this computer's (no room, a file held by
     // another program) or the preparation's own. Only a fault of the copy is cured by repairing
@@ -2956,6 +2975,11 @@ mod tests {
         // One failure of the copy among others decides: repairing it comes before a report.
         let mixed = receipt(r#"[{"id":"common","label":"Shared","error":"x","cause":"program"},{"id":"side:rep","label":"rep","error":"y","cause":"copy"}]"#);
         assert!(mixed.contains(REPAIR), "{mixed}");
+        let conflict = receipt(r#"[{"id":"side:weave","cause":"conflict","file":"sides/weave/actors/extra.bin"},
+            {"id":"map:loom","cause":"conflict","file":"../elsewhere"}]"#);
+        assert!(conflict.contains(&bf2_dir.display().to_string()) && conflict.contains("sides/weave/actors/extra.bin"));
+        assert!(conflict.contains("Move the listed files") && conflict.contains("TRY AGAIN") && conflict.contains("SHOW DETAILS"));
+        assert!(!conflict.contains("elsewhere") && !conflict.contains(REPAIR));
         // A failure with no label (the game's list of battles) is still named.
         let bare = receipt(r#"[{"id":"missions","error":"mission.lvl: unexpected end"}]"#);
         assert!(bare.contains("\nmissions: mission.lvl: unexpected end\n"), "{bare}");
