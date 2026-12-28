@@ -1187,7 +1187,10 @@ impl Prepared {
                     {
                         let (Some(round), Some(&class)) = (gun.get("ordnance"), classes.get(text(gun.get("class")))) else { continue };
                         if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
-                            turret_fire[at + 1] = class;
+                            // A round soldiers fire too is heard from their weapon.
+                            if !defs.weapons.iter().any(|w| w.record.get("ordnance").is_some_and(|o| o.same(round))) {
+                                turret_fire[at + 1] = class;
+                            }
                         }
                     }
                 }

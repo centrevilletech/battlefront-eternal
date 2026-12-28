@@ -465,8 +465,9 @@ impl Guns {
                 else {
                     continue;
                 };
+                // A round soldiers fire too still leaves their guns.
                 if let Some(flag) = guns.recon_rounds.get_mut(round) {
-                    *flag = true;
+                    *flag = guns.shooters.get(round).is_none_or(Vec::is_empty);
                 }
                 if let Some(slot) = guns.recon_flashes.get_mut(round) {
                     if slot.is_none() {
