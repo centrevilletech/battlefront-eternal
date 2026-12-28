@@ -1958,3 +1958,234 @@ fn swbf2_non_looping_ambient_regions_and_triggers_honor_play_interval_without_st
         assert!(w[1] - w[0] >= 9.9, "trigger gap below 13-3=10 s: {:?}", w);
     }
 }
+
+#[test]
+fn swbf2_battle_end_keeps_engines_buildings_and_triggers_silent() {
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+    // Start a mounted craft engine (emitter 2), a BuildingSound, and an enabled TriggerRegion.
+    let mut craft = [0.0; emitter::STRIDE];
+    craft[emitter::ID] = 2.0;
+    craft[emitter::KIND] = 3.0;
+    craft[emitter::CLASS] = 0.0;
+    craft[emitter::ALIVE] = 1.0;
+    craft[emitter::GENERATION] = 1.0;
+    craft[emitter::FLYING] = 1.0;
+    craft[emitter::PILOTED] = 1.0;
+    craft[emitter::FLIGHT] = 3.0;
+    craft[emitter::SPEED_LIMIT] = 80.0;
+    craft[emitter::X] = 5.0;
+    rt.phase.observe_emitter(&craft);
+    {
+        let sw = rt.phase.swbf2_mut().unwrap();
+        sw.ambience.triggers[0].enabled = true;
+    }
+
+    let mut t = step_n(&mut rt, 15, 0.0);
+    let non_music_loops_before = rt
+        .phase
+        .engine
+        .voices
+        .iter()
+        .filter(|v| !v.done && v.looping && v.category != audio_control::engine::MUSIC)
+        .count();
+    assert!(
+        non_music_loops_before >= 3,
+        "expected engine + building + trigger loops active before battle end, got {non_music_loops_before}"
+    );
+
+    // End the battle and step two full seconds: victory music may run, battle loops must not restart.
+    rt.phase.frame[frame::OVER] = 1.0;
+    for _ in 0..120 {
+        t = step_n(&mut rt, 1, t);
+        let stuck: Vec<(usize, usize)> = rt
+            .phase
+            .engine
+            .voices
+            .iter()
+            .filter(|v| !v.done && v.looping && v.category != audio_control::engine::MUSIC)
+            .map(|v| (v.sound, v.category))
+            .collect();
+        assert!(
+            stuck.is_empty(),
+            "non-music battle loop restarted after frame::OVER: {stuck:?}"
+        );
+    }
+}
+
+#[test]
+fn swbf2_own_vehicle_engine_is_protected_under_voice_saturation() {
+    use audio_control::engine::{Ask, FOLEY, WEAPONS};
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+
+    // Add a high-priority, loud competitor sound to saturate both 32 real and 64 virtual slots.
+    let loud_id = rt.phase.engine.sounds.len();
+    let mut loud_row = plain_sound_row(1.0, true, false, 200.0);
+    loud_row[sound::PRIORITY] = 1.0;
+    loud_row[sound::BIAS] = 1.0;
+    rt.phase.engine.sounds.push(Sound::load(
+        &loud_row,
+        vec![Entry { id: 0, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+
+    // Mount emitter 2 as the player's own flying craft.
+    let mut craft = [0.0; emitter::STRIDE];
+    craft[emitter::ID] = 2.0;
+    craft[emitter::KIND] = 3.0;
+    craft[emitter::CLASS] = 0.0;
+    craft[emitter::ALIVE] = 1.0;
+    craft[emitter::GENERATION] = 1.0;
+    craft[emitter::FLYING] = 1.0;
+    craft[emitter::PILOTED] = 1.0;
+    craft[emitter::FLIGHT] = 3.0;
+    craft[emitter::SPEED_LIMIT] = 80.0;
+    craft[emitter::X] = 2.0;
+    rt.phase.observe_emitter(&craft);
+    rt.phase.set_own_vehicle_emitter_swbf2(Some(2));
+
+    let mut t = step_n(&mut rt, 5, 0.0);
+    let own_real_before = rt
+        .phase
+        .engine
+        .voices
+        .iter()
+        .filter(|v| !v.done && v.real && v.emitter == 2 && v.category == FOLEY)
+        .count();
+    assert!(own_real_before > 0, "own craft engine must start as a real voice");
+
+    // Flood 48 louder, higher-priority competitor voices past the 32 real-voice limit.
+    for _ in 0..48 {
+        rt.phase.play(Ask::new(loud_id, WEAPONS));
+    }
+    t = step_n(&mut rt, 5, t);
+    let own_real_under_load = rt
+        .phase
+        .engine
+        .voices
+        .iter()
+        .filter(|v| !v.done && v.real && v.emitter == 2 && v.category == FOLEY)
+        .count();
+    assert_eq!(
+        own_real_under_load, own_real_before,
+        "own craft engine must remain protected in a real slot under 32-voice saturation"
+    );
+
+    // Dismounting clears protection so the vehicle engine yields to higher-priority saturation.
+    rt.phase.set_own_vehicle_emitter_swbf2(None);
+    t = step_n(&mut rt, 2, t);
+    for _ in 0..48 {
+        rt.phase.play(Ask::new(loud_id, WEAPONS));
+    }
+    let _ = step_n(&mut rt, 3, t);
+    let protected_left = rt
+        .phase
+        .engine
+        .voices
+        .iter()
+        .any(|v| !v.done && v.emitter == 2 && v.protected);
+    assert!(!protected_left, "dismounting must clear protection on the vehicle engine");
+}
+
+#[test]
+fn swbf2_stream_trigger_region_respects_logical_vo_stream_group() {
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+    // Sound 29 is on stream 2 (appended to logical group 1); give it a long PlayInterval so a
+    // premature attempt while stream 1's VO is active would wrongly consume its cooldown.
+    rt.phase.engine.sounds[29].interval = 30.0;
+    rt.phase.engine.sounds[29].interval_dev = 0.0;
+    rt.phase.streams.segments[1].duration = 1.0;
+    rt.phase.streams.segments[2].duration = 1.0;
+    {
+        let sw = rt.phase.swbf2_mut().unwrap();
+        sw.ambience.triggers[0].sound = 29;
+        sw.ambience.triggers[0].enabled = true;
+    }
+
+    // Start an active broadcast VO on stream 1 (same logical group 1).
+    rt.phase.broadcast_voice_over(zero_hash("synth_vo_alpha"), 0);
+    let mut t = 0.0;
+    let dt = 1.0 / 60.0;
+    let mut stream1_loads = 0usize;
+    let mut stream2_loads = 0usize;
+    let mut overlapped = false;
+    for _ in 0..(3 * 60) {
+        t += dt;
+        rt.clear_output();
+        rt.phase.frame[frame::DT] = dt;
+        rt.phase.frame[frame::NOW] = t;
+        rt.phase.frame[frame::WALL_NOW] = t;
+        rt.step(&mut OpenRoom);
+        let reqs = rt.phase.streams.requests.clone();
+        for req in reqs {
+            if req.operation == request_kind::LOAD {
+                let seg = rt.phase.streams.segments[req.segment];
+                if seg.stream == 1 {
+                    stream1_loads += 1;
+                } else if seg.stream == 2 {
+                    stream2_loads += 1;
+                }
+                assert!(rt.phase.streams.ready(
+                    &mut rt.phase.engine,
+                    req.voice,
+                    req.generation,
+                    req.part,
+                    req.sample,
+                    seg.duration,
+                    seg.channels,
+                ));
+            }
+        }
+        let s1_live = rt.phase.streams.census().any(|(sid, _)| sid == 28);
+        let s2_live = rt.phase.streams.census().any(|(sid, _)| sid == 29);
+        if s1_live && s2_live {
+            overlapped = true;
+        }
+    }
+    assert_eq!(stream1_loads, 1, "broadcast VO must play on stream 1");
+    assert!(!overlapped, "stream trigger must never overlap an active VO in its logical stream group");
+    assert_eq!(
+        stream2_loads, 1,
+        "stream trigger must wait for logical group 1 to clear instead of burning its 30 s PlayInterval"
+    );
+}
+
+#[test]
+fn swbf2_looping_damage_effect_sound_loops_until_out_of_range_or_respawn() {
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+    // Make sound 16 (DamageEffectSound on class 0 & 1) looping with 120 m MuteDistance.
+    rt.phase.engine.sounds[16].looping = true;
+    rt.phase.engine.sounds[16].curve.mute = 120.0;
+    rt.phase.engine.sounds[16].curve.max = 120.0;
+
+    // Destroy the first building (which sits at origin, within 120 m of listener).
+    let name_hash = rt.phase.swbf2().unwrap().vehicles.buildings[0].name_hash;
+    rt.phase.set_building_alive_swbf2(name_hash, false);
+    let mut t = step_n(&mut rt, 10, 0.0);
+    let dmg_loop_active = |rt: &Runtime| {
+        rt.phase
+            .engine
+            .voices
+            .iter()
+            .any(|v| !v.done && v.sound == 16 && v.looping)
+    };
+    assert!(dmg_loop_active(&rt), "authored looping DamageEffectSound must loop while destroyed in range");
+
+    // Move listener past MuteDistance (250 m): loop stops.
+    rt.phase.frame[frame::PX] = 250.0;
+    t = step_n(&mut rt, 5, t);
+    assert!(!dmg_loop_active(&rt), "looping DamageEffectSound must stop past MuteDistance");
+
+    // Return inside MuteDistance: loop resumes while still destroyed.
+    rt.phase.frame[frame::PX] = 10.0;
+    t = step_n(&mut rt, 10, t);
+    assert!(dmg_loop_active(&rt), "looping DamageEffectSound must resume when returning into range");
+
+    // Repair/respawn building: damage loop stops cleanly.
+    rt.phase.set_building_alive_swbf2(name_hash, true);
+    let _ = step_n(&mut rt, 5, t);
+    assert!(!dmg_loop_active(&rt), "looping DamageEffectSound must stop when building is repaired");
+}

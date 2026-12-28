@@ -624,6 +624,29 @@ impl Phase {
             swbf2.vehicles.own_vehicle_class = class;
             swbf2.vehicles.own_first_person = first_person;
             swbf2.director.own_vehicle_class = class;
+            if class.is_none() {
+                swbf2.vehicles.own_vehicle_emitter = None;
+            }
+        }
+    }
+
+    /// Sets the emitter index of the local player's currently mounted vehicle or starfighter
+    /// so its engine voices are protected from voice-limit stealing and real-slot demotion.
+    pub fn set_own_vehicle_emitter_swbf2(&mut self, emitter: Option<usize>) {
+        if let Some(swbf2) = self.swbf2_mut() {
+            swbf2.vehicles.own_vehicle_emitter = emitter;
+        }
+    }
+
+    pub(crate) fn set_handle_protected(&mut self, handle: u64, protected: bool) {
+        if crate::layers::Layers::is_group(handle) {
+            for i in 0..self.layers.count(handle) {
+                if let Some(vid) = self.engine.resolve(self.layers.child(handle, i)) {
+                    self.engine.voices[vid].protected = protected;
+                }
+            }
+        } else if let Some(vid) = self.engine.resolve(handle) {
+            self.engine.voices[vid].protected = protected;
         }
     }
 
@@ -714,16 +737,20 @@ impl Phase {
         }
         *last = Some(at);
 
-        self.player(own, game_dt, collision);
-        self.soldiers(own);
-        self.scene(own, game_dt);
-        self.vehicles(game_dt);
-        self.swbf2_vehicles(own, game_dt);
-        self.swbf2_weapons(game_dt);
-        self.swbf2_sabers(game_dt);
-        self.swbf2_powers(game_dt);
+        if self.frame[f::OVER] == 0.0 {
+            self.player(own, game_dt, collision);
+            self.soldiers(own);
+            self.scene(own, game_dt);
+            self.vehicles(game_dt);
+            self.swbf2_vehicles(own, game_dt);
+            self.swbf2_weapons(game_dt);
+            self.swbf2_sabers(game_dt);
+            self.swbf2_powers(game_dt);
+        }
         self.swbf2_acoustics(game_dt, collision);
-        self.swbf2_ambience(game_dt);
+        if self.frame[f::OVER] == 0.0 {
+            self.swbf2_ambience(game_dt);
+        }
         self.swbf2_music(game_dt);
         self.swbf2_voice_over(game_dt);
 

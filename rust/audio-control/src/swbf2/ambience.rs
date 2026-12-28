@@ -421,15 +421,20 @@ impl Phase {
                         if want_start {
                             let had_room = self.swbf2_loop_has_room(tr.sound, false);
                             let (voice, is_stream) = if is_stream_sound(&self.engine, tr.sound) {
-                                let mut opts = Options::new(tr.sound, AMBIENCE);
-                                opts.ask.position = Some(pos);
-                                if gapless {
-                                    opts.ask.looping = Some(true);
-                                    opts.fade = 0.3;
+                                let stream = self.engine.sounds.get(tr.sound).map_or(NONE, |s| s.stream);
+                                if stream != NONE && self.swbf2_logical_free(stream) {
+                                    let mut opts = Options::new(tr.sound, AMBIENCE);
+                                    opts.ask.position = Some(pos);
+                                    if gapless {
+                                        opts.ask.looping = Some(true);
+                                        opts.fade = 0.3;
+                                    } else {
+                                        opts.fade = 0.0;
+                                    }
+                                    (self.streams.play_gated(&mut self.engine, opts), true)
                                 } else {
-                                    opts.fade = 0.0;
+                                    (SILENT, true)
                                 }
-                                (self.streams.play_gated(&mut self.engine, opts), true)
                             } else {
                                 let force_loop = if gapless { Some(true) } else { None };
                                 let v = self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), force_loop);

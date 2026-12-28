@@ -200,7 +200,7 @@ impl Swbf2Director {
 impl Phase {
     /// Returns true if the logical stream group containing `stream` has a free playback slot
     /// and the global stream ceiling allows another active stream.
-    fn swbf2_logical_free(&self, stream: usize) -> bool {
+    pub(crate) fn swbf2_logical_free(&self, stream: usize) -> bool {
         if self.streams.max_active > 0 && self.streams.active_count() >= self.streams.max_active {
             return false;
         }

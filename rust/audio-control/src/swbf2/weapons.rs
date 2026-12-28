@@ -17,6 +17,7 @@ pub const MAX_SPACE_ORDNANCE_INPUTS: usize = 256;
 /// listener and time are updated for the current frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SpaceAudioEvent {
+    RoundFired { weapon_hash: u32, position: Point },
     RoundHit { weapon_hash: u32, position: Point },
     RoundExpired { weapon_hash: u32, position: Point },
     Destruction { class_hash: u32, position: Point },
@@ -505,6 +506,14 @@ impl Phase {
         };
         for ev in events[..event_count].iter().flatten().copied() {
             match ev {
+                SpaceAudioEvent::RoundFired { weapon_hash, position } => {
+                    if let Some(class) = self.swbf2_class_by_hash(weapon_hash) {
+                        let fire_snd = self.sound(class, c::FIRE);
+                        if fire_snd != NONE {
+                            self.play_sound_at(fire_snd, WEAPONS, NONE, Some(position), Some(false));
+                        }
+                    }
+                }
                 SpaceAudioEvent::RoundHit { weapon_hash, position } => {
                     self.play_space_round_hit(weapon_hash, position);
                 }
