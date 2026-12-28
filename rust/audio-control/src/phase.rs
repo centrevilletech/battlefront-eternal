@@ -340,6 +340,14 @@ impl Phase {
             ask.protected = protect;
             if let Some(point) = at { ask.emitter = NONE; ask.position = Some(point); }
             state.v1 = self.play(ask);
+            // Player fire arrives before other events. In a full 2004 pool a
+            // later effect could steal the new shot at its default score of
+            // zero before the frame's first measurement or mixer start.
+            if own && self.family == bfe_family::GameFamily::Swbf1 {
+                if let Some(id) = self.engine.resolve(state.v1) {
+                    self.engine.measure_level(id, self.position(ask.emitter));
+                }
+            }
         }
         if own { self.player_weapon_state[id] = state; } else { self.weapon_state[id] = state; }
     }

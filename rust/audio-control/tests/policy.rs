@@ -4,6 +4,10 @@ use audio_control::{Collision, Hit, Point};
 use audio_control::engine::{Ask, Entry, Sample, Sound, NONE, SILENT, EFFECTS};
 use audio_control::layout::*;
 use audio_control::phase::Phase;
+
+#[global_allocator]
+static GLOBAL: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
+
 struct Ground;
 impl Collision for Ground {
     fn cast(&mut self, p: Point, d: Point, reach: f64) -> Option<Hit> {
@@ -71,6 +75,78 @@ fn pending_release_tails_keep_new_voices_virtual_until_slots_return() {
     p.engine.set_real(id, true);
     assert!(p.engine.voices[id].real);
     assert_ne!(p.engine.voices[id].slot, NONE);
+}
+
+#[test]
+fn swbf1_local_fire_reaches_the_mixer_when_a_distant_shot_follows_in_a_full_frame() {
+    for enhanced in [false, true] {
+        for mounted in [false, true] {
+            let mut p = phase();
+            p.frame[frame::ENHANCED] = enhanced as u8 as f64;
+            p.frame[frame::OWN] = 0.;
+            p.classes[0][class::FIRE] = 1.;
+            actor(&mut p, 0, emitter_kind::SOLDIER);
+            p.emitters[0][emitter::MOUNTED] = mounted as u8 as f64;
+            weapon(&mut p, 0, 0);
+            actor(&mut p, 1, emitter_kind::SOLDIER);
+            p.emitters[1][emitter::Z] = -350.;
+            weapon(&mut p, 1, 1);
+
+            // Fill the virtual pool with audible but quieter effects.
+            let mut background = Ask::new(0, EFFECTS);
+            background.position = Some([0., 0., -200.]);
+            for _ in 0..p.engine.virtual_voices {
+                assert_ne!(p.play(background), SILENT);
+            }
+            tick(&mut p, 0.02, &[]);
+            let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1)];
+            let (_, allocations) = bfe_test_alloc::measure_thread(|| tick(&mut p, 0.02, &shots));
+            assert_eq!(allocations, 0);
+            assert!(p.playing(p.player_weapon_state[0].v1), "local shot stolen before mixing");
+            let shot = p.engine.voices.iter().find(|v| !v.done && v.sound == 1 && v.emitter == 0).unwrap();
+            assert!(shot.real);
+            let mut commands = p.engine.commands.as_slice();
+            let mut starts = 0;
+            while let Some(&op) = commands.first() {
+                let op = op as u32;
+                if op == audio_control::render::START && commands[1] == shot.slot as f64 {
+                    assert_eq!(commands[2], shot.sample_info.render_id as f64);
+                    assert_eq!(commands[3], 0., "the attack must play from the beginning");
+                    starts += 1;
+                }
+                commands = &commands[1 + audio_control::render::arity(op)..];
+            }
+            assert_eq!(starts, 1);
+            assert_eq!(p.engine.voices.iter().filter(|v| v.real).count(), p.engine.max_voices);
+            assert_eq!(p.engine.order_len(), p.engine.virtual_voices);
+        }
+    }
+}
+
+#[test]
+fn swbf1_local_fire_can_still_lose_its_voice_when_it_is_the_quietest() {
+    for enhanced in [false, true] {
+        let mut p = phase();
+        p.frame[frame::ENHANCED] = enhanced as u8 as f64;
+        p.frame[frame::MAX_VOICES] = 2.;
+        p.frame[frame::VIRTUAL_VOICES] = 2.;
+        p.frame[frame::OWN] = 0.;
+        p.classes[0][class::FIRE] = 1.;
+        actor(&mut p, 0, emitter_kind::SOLDIER);
+        p.emitters[0][emitter::Z] = -350.;
+        weapon(&mut p, 0, 0);
+
+        let mut nearby = Ask::new(0, EFFECTS);
+        nearby.position = Some([0., 0., -3.]);
+        let first = p.play(nearby);
+        tick(&mut p, 0.02, &[]);
+        p.fire_weapon(0, false, true);
+        let shot = p.player_weapon_state[0].v1;
+        assert!(p.playing(shot));
+        assert_ne!(p.play(nearby), SILENT);
+        assert!(p.playing(first));
+        assert!(!p.playing(shot));
+    }
 }
 
 #[test]

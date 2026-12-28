@@ -398,6 +398,20 @@ impl Engine {
             if let Some(target) = self.buses.get_mut(target) { target.duck = level; }
         }
     }
+    /// Score a voice without advancing its clock or sampling its motion.
+    pub(crate) fn measure_level(&mut self, id: usize, followed: Option<Point>) {
+        let bus_gain = self.bus_gain(self.voices[id].bus); let v = &mut self.voices[id];
+        if let Some(p) = followed { v.position = Some(p); }
+        let mut gain = (v.gain * bus_gain).min(1.0) * v.gain_scale;
+        if v.mode3d {
+            if let Some(p) = v.position {
+                let (d, span, local) = self.listener.place(p); v.distance = d; v.span = span; v.local = local;
+                gain *= v.curve.gain(d); if !self.enhanced && !self.swbf2_voice_scoring { gain *= v.curve.openal(d); }
+            }
+        } else { v.distance = 0.0; v.span = 0.0; }
+        v.audible = gain; let sound = &self.sounds[v.sound];
+        v.score = if gain > 0.000001 { (1.0 - sound.bias) * gain + sound.bias * sound.priority } else { 0.0 };
+    }
     /// ports Voice.measure. Its silent clock deliberately ignores Doppler
     /// and the Classic glide, just as the client's virtual clock did.
     /// `motion`: the source's and the listener's velocities. Doppler takes
@@ -405,21 +419,19 @@ impl Engine {
     /// than one velocity-second ago (docs/formats.md, "Sound"); without them
     /// the change of distance since the last frame stands in.
     pub fn measure(&mut self, id: usize, dt: f64, followed: Option<Point>, now: f64, motion: Option<(Point, Point)>) {
-        let bus_gain = self.bus_gain(self.voices[id].bus); let v = &mut self.voices[id]; if v.done { return; }
-        if let Some(p) = followed { v.position = Some(p); }
-        let mut gain = (v.gain * bus_gain).min(1.0) * v.gain_scale;
+        if self.voices[id].done { return; }
+        self.measure_level(id, followed);
+        let v = &mut self.voices[id];
         if v.mode3d {
             if let Some(p) = v.position {
-                let (d, span, local) = self.listener.place(p); v.distance = d; v.span = span; v.local = local;
+                let d = v.distance;
                 if let Some((source, listener)) = motion {
                     let ear = self.listener.ear;
                     v.radial = length([p[0] - source[0] - ear[0] + listener[0], p[1] - source[1] - ear[1] + listener[1], p[2] - source[2] - ear[2] + listener[2]]) - d;
                 } else if let Some(last) = v.last { if dt > 0.0 { v.radial = (last - d) / dt; } }
-                v.last = Some(d); gain *= v.curve.gain(d); if !self.enhanced && !self.swbf2_voice_scoring { gain *= v.curve.openal(d); }
+                v.last = Some(d);
             }
-        } else { v.distance = 0.0; v.span = 0.0; }
-        v.audible = gain; let sound = &self.sounds[v.sound];
-        v.score = if gain > 0.000001 { (1.0 - sound.bias) * gain + sound.bias * sound.priority } else { 0.0 };
+        }
         if v.begun { v.elapsed += dt * v.pitch * v.pitch_scale; } v.begun = true;
         if !v.looping && v.elapsed >= v.sample_info.duration { self.stop_index(id, 0.005, now); }
     }
