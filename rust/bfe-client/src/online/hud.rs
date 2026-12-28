@@ -1601,10 +1601,10 @@ fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
 const SEAT_PIPS: usize = 5;
 /// The 2004 health panel's seat pips for the hull the player sits in: 1 his own seat, 2 anyone
 /// else's, 0 a free one, and -1 past its last. A turret and a player on foot have none.
-fn seat_pips(receiver: &Receiver, mount: Option<&[f64; r::STRIDE]>) -> [f64; SEAT_PIPS] {
+fn seat_pips(feed: &super::hud_feed::Feed, receiver: &Receiver, mount: Option<&[f64; r::STRIDE]>) -> [f64; SEAT_PIPS] {
     let mut pips = [-1.; SEAT_PIPS];
     if let Some(row) = mount.filter(|row| row[r::KIND] == k::VEHICLE as f64) {
-        let held = receiver.vehicle_seats(row[r::ID] as u32, row[r::GENERATION] as u32);
+        let held = feed.aboard(row[r::ID] as u32, row[r::GENERATION] as u32);
         for (seat, pip) in pips.iter_mut().enumerate().take(row[r::SEAT_COUNT] as usize) {
             *pip = if receiver.own.mount.is_some_and(|lease| lease.2 == seat) {
                 1.
@@ -1689,30 +1689,13 @@ impl Hud {
     fn read_battle(&mut self, sink: &mut impl super::hud_feed::Sink, receiver: &Receiver) -> ([(u8, usize); super::hud_feed::LOST], usize) {
         self.feed.follow(receiver);
         if receiver.control_family == bfe_family::GameFamily::Swbf1 {
-            self.settle_mobile_posts(receiver);
+            // A class without spawn points is never listed.
+            self.feed.settle(receiver, |pad, class| self.posts.iter().find(|post| post.mobile.as_ref().is_some_and(|(slot, classes)| {
+                pad == *slot as f64 && classes.iter().any(|(id, _, spawns)| *spawns && *id == class)
+            })).map(|post| post.id as u16));
         }
         self.feed.frame(sink, receiver, &self.radar);
         self.feed.lost_posts()
-    }
-    /// The player's own spawn list tells whose the empty command vehicles are. The list and
-    /// the vehicles come from one completed snapshot: the live records can be of another tick.
-    fn settle_mobile_posts(&mut self, receiver: &Receiver) {
-        let network = receiver.network.borrow();
-        let Some(snapshot) = network.completed() else { return };
-        let mut own = HudOwnSummary::default();
-        own.read(snapshot.own_field(3, 65536).unwrap_or(&[]));
-        // The list is empty once the battle is decided, whoever holds what.
-        let Some(listed) = own.listed_posts(own.team).filter(|_| !own.ended && (1..=2).contains(&own.team)) else { return };
-        for hull in snapshot.vehicles().filter(|hull| hull[r::HEALTH] > 0. && hull[r::STATE] != 6.) {
-            // A class without spawn points is never listed.
-            let post = self.posts.iter().find(|post| post.mobile.as_ref().is_some_and(|(slot, classes)| {
-                hull[r::SLOT] == *slot as f64 && classes.iter().any(|(id, _, spawns)| *spawns && *id == hull[r::CLASS_ID] as usize)
-            }));
-            if let Some(post) = post {
-                let listed = listed.contains(&(post.id as u16));
-                self.feed.settle(hull[r::ID] as u32, hull[r::GENERATION] as u32, own.team, listed, snapshot.tick());
-            }
-        }
     }
     /// The bodies and hulls the radar chooses its markers from. A hull goes by the team of whoever
     /// holds it, as the simulation counts it, and by its own while it stands empty.
@@ -2293,7 +2276,7 @@ impl Hud {
         x[H::HULL_ICON] = mounted.map_or(if mount.is_some() { A::HUD_VEHICLEHEALTH as f64 } else { 0. }, |m| m.icon as f64);
         x[H::SEAT_NAME] = mounted.and_then(|m| receiver.own.mount.and_then(|lease| m.seats.get(lease.2))).copied().unwrap_or(0) as f64;
         x[H::HULL_FILL] = hull_fill;
-        x[H::SEATS..H::SEATS + SEAT_PIPS].copy_from_slice(&seat_pips(receiver, mount));
+        x[H::SEATS..H::SEATS + SEAT_PIPS].copy_from_slice(&seat_pips(&self.feed, receiver, mount));
         x[H::BATTLE] = 1.;
         let life = receiver.own.alive.then_some((receiver.own.id, receiver.own.generation));
         let server_protected = life

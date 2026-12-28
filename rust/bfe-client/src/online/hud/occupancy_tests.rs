@@ -249,7 +249,7 @@ fn frame(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> (Vec<(u8, 
     let mount = receiver.own.mount.and_then(|(id, life, _)| receiver.record(k::VEHICLE, id.into(), life.into()));
     let x = &mut model.input;
     x[H::DT] = 1. / 60.;
-    x[H::SEATS..H::SEATS + 5].copy_from_slice(&seat_pips(receiver, mount));
+    x[H::SEATS..H::SEATS + 5].copy_from_slice(&seat_pips(&hud.feed, receiver, mount));
     x[H::VEHICLE] = f64::from(receiver.own.mount_kind == k::VEHICLE);
     hud.radar.publish(x, receiver, &hud.teams);
     x[H::HAS_VIEWER] = 1.;
@@ -469,6 +469,16 @@ fn walkers(crews: [Option<(u32, usize)>; 2], ours: f64) -> Vec<Vec<WireRecord>> 
     near[0].state = WireRecordState::F64(ours);
     vec![rider(OWN, 1., None), rider(2, 2., crews[0]), rider(3, 1., crews[1]), near, hull(21, 1, WALKER, 2., 40., 3)]
 }
+/// Enough men on the move that a tick takes more than one packet. Vehicles come first in it, and
+/// then whoever was here before them.
+fn crowd(tick: f64) -> Vec<Vec<WireRecord>> {
+    let walk = |id: u32| {
+        let mut man = rider(id, 1., None);
+        man[0].position = Some([(f64::from(id) + tick) % 50., 0., 0.]);
+        man
+    };
+    (100..350).map(walk).collect()
+}
 const STANDING: f64 = 5.;
 const BURNING: f64 = 6.;
 fn owners(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> [u8; 2] {
@@ -542,16 +552,7 @@ fn a_destroyed_command_vehicle_is_its_holders_loss_whichever_packet_comes_first(
     for reordered in [false, true] {
         let (mut hud, mut model, mut receiver) = (hud(), screen(), client(false));
         let mut world = Authority { posts: Some((false, vec![5, PAD])), ..Default::default() };
-        // Enough men on the move that a tick takes more than one packet. Vehicles come first, so
-        // the walkers are in the first.
-        let rows = |world: &Authority, ours| {
-            let mut rows: Vec<_> = (100..350).map(|id| rider(id, 1., None)).collect();
-            for (i, man) in rows.iter_mut().enumerate() {
-                man[0].position = Some([(i as f64 + world.next()) % 50., 0., 0.]);
-            }
-            rows.extend(walkers([None; 2], ours));
-            rows
-        };
+        let rows = |world: &Authority, ours| [walkers([None; 2], ours), crowd(world.next())].concat();
         let mut ticks = 0;
         while ticks < 14 || !world.lists_anew() {
             let rows = rows(&world, STANDING);
@@ -593,6 +594,66 @@ fn a_destroyed_command_vehicle_is_its_holders_loss_whichever_packet_comes_first(
 }
 
 #[test]
+fn a_command_vehicle_destroyed_before_its_new_owner_is_drawn_is_that_owners_loss() {
+    for whole in [false, true] {
+        let (mut hud, mut model, mut receiver) = (hud(), screen(), client(false));
+        // The enemy took ours before the player came.
+        let mut world = Authority { posts: Some((false, vec![5])), ..Default::default() };
+        for _ in 0..6 {
+            world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+            assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 2]);
+        }
+        // The first tick whose list can tell comes, and then its loss, in one frame.
+        world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+        if whole {
+            world.tick(&mut receiver, false, &walkers([None; 2], BURNING));
+        } else {
+            let loss = world.publish(&walkers([None; 2], BURNING));
+            arrive(&mut receiver, loss.tick, &loss.parts);
+        }
+        assert_eq!(frame(&mut hud, &mut model, &receiver).0, [(2, WALKER as usize)], "whole: {whole}");
+        assert_eq!(frame(&mut hud, &mut model, &receiver).0, []);
+    }
+}
+
+#[test]
+fn a_boarding_overtaken_by_the_next_tick_is_not_missed() {
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    // Our tank is at 100 m, out of sensor range.
+    let rows = |world: &Authority, seat| [vec![rider(OWN, 1., None), rider(2, 2., seat), hull(20, 1, TANK, 1., 100., 2)], crowd(world.next())].concat();
+    for _ in 0..3 {
+        let rows = rows(&world, None);
+        world.tick(&mut receiver, false, &rows);
+        same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GRAY], "empty");
+    }
+    // An enemy boards. Men who walk on in the next tick come first, and that tick's first packet, with him, never does.
+    let boarding = rows(&world, Some((20, 1)));
+    let boarding = world.publish(&boarding);
+    let next = rows(&world, Some((20, 1)));
+    let next = world.publish(&next);
+    assert!(next.parts.len() > 1);
+    arrive(&mut receiver, next.tick, &next.parts[1..]);
+    arrive(&mut receiver, boarding.tick, &boarding.parts);
+    arrive(&mut receiver, boarding.tick, &[boarding.own]);
+    assert_eq!(Publication::acknowledgement(&receiver), [1., boarding.tick]);
+    world.acked = Some(boarding.state);
+    for _ in 0..3 {
+        // He sits still, so the server has nothing more to say of him: his live record is of before.
+        assert_eq!(receiver.record(k::SOLDIER, 2., 1.).unwrap()[r::SEAT_PRESENT], 0.);
+        same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[], "taken unseen");
+        assert_eq!((hud.feed.holder(20, 1), hud.feed.aboard(20, 1)), (Some((2, false)), 0b10));
+        let rows = rows(&world, Some((20, 1)));
+        world.tick(&mut receiver, false, &rows);
+    }
+    // He gets out. That is known from the first packet with him, before the rest of its tick is.
+    let left = rows(&world, None);
+    let left = world.publish(&left);
+    arrive(&mut receiver, left.tick, &left.parts[..1]);
+    same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GRAY], "left");
+    assert_eq!((hud.feed.holder(20, 1), hud.feed.aboard(20, 1)), (Some((1, true)), 0));
+}
+
+#[test]
 fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
     // Our tank is at 100 m, out of sensor range. Our gunner fires and gets out, and the enemy takes it.
     let rows = |crew: Option<f64>| match crew {
@@ -628,6 +689,12 @@ fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
         assert_eq!(tick(enemy, &[(now - 1., 2)]).1, 0, "an earlier crew of the same side");
         assert_eq!(tick(enemy, &[]).1, 0);
     }
+    // A crew first seen in a hull they took before shows by a shot of that very tick.
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    world.tick(&mut receiver, false, &rows(enemy));
+    let now = receiver.latest;
+    shot(&mut receiver, now, 2, 20);
+    assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
     // A shot that outruns the record of who boarded waits for it, and then shows them.
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
     for _ in 0..3 {
@@ -673,20 +740,27 @@ fn a_late_shot_does_not_give_away_a_takeover_first_known_from_the_list() {
 fn a_player_who_changes_sides_does_not_still_see_his_old_sides_vehicles() {
     for (class, crew) in [(TANK, Some((20, 0))), (TANK, None), (WALKER, None)] {
         let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
-        let mut tick = |team: u8, x: f64| {
+        let mut tick = |team: u8, x: f64, fired: Option<f64>| {
             world.tick(&mut receiver, false, &[rider(OWN, team.into(), None), rider(3, 1., crew), hull(20, 1, class, 1., x, 2)]);
             receiver.own.team = team;
-            draw(&mut hud, &mut model, &receiver).hulls.len()
+            if let Some(fired) = fired {
+                shot(&mut receiver, fired, 3, 20);
+            }
+            (draw(&mut hud, &mut model, &receiver).hulls.len(), receiver.latest)
         };
+        let (_, before) = tick(1, 100., None);
+        assert_eq!(tick(1, 100., None).0, 1);
+        // Nor does a shot fired while it was his side's show it, whenever that comes.
+        let mut now = before;
         for _ in 0..3 {
-            assert_eq!(tick(1, 100.), 1);
+            let shown;
+            (shown, now) = tick(2, 100., Some(before));
+            assert_eq!(shown, 0, "class {class}");
         }
-        for _ in 0..3 {
-            assert_eq!(tick(2, 100.), 0, "class {class}");
-        }
-        // Then it is found, and lost, as any enemy's.
-        assert_eq!([tick(2, 40.), tick(2, 100.)], [1, 1]);
-        assert_eq!(tick(1, 100.), 1);
+        // One fired since does, and it is found, and lost, as any enemy's.
+        assert_eq!(tick(2, 100., Some(now)).0, 1);
+        assert_eq!([tick(2, 40., None).0, tick(2, 100., None).0], [1, 1]);
+        assert_eq!(tick(1, 100., None).0, 1);
     }
 }
 
@@ -704,10 +778,10 @@ fn a_2005_battle_and_a_turret_keep_their_own_look() {
     let mut gun = [0.; r::STRIDE];
     gun[r::KIND] = k::TURRET.into();
     gun[r::SEAT_COUNT] = 1.;
-    assert_eq!(seat_pips(&receiver, Some(&gun)), [-1.; 5]);
-    assert_eq!(seat_pips(&receiver, None), [-1.; 5]);
+    assert_eq!(seat_pips(&hud.feed, &receiver, Some(&gun)), [-1.; 5]);
+    assert_eq!(seat_pips(&hud.feed, &receiver, None), [-1.; 5]);
     // The panel has room for five pips, whatever the hull seats.
     gun[r::KIND] = k::VEHICLE.into();
     gun[r::SEAT_COUNT] = 8.;
-    assert_eq!(seat_pips(&receiver, Some(&gun)), [0.; 5]);
+    assert_eq!(seat_pips(&hud.feed, &receiver, Some(&gun)), [0.; 5]);
 }

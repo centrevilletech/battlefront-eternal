@@ -206,16 +206,36 @@ pub struct Session { links:Vec<std::rc::Weak<std::cell::RefCell<crate::network::
     /// The snapshot of the own datagram this receive took as the newest, its summaries rebuilt.
     own_taken: Option<usize>, }
 /// See [`Session::completed`].
+#[derive(Clone, Copy)]
 pub struct Completed<'a> { session: &'a Session, snapshot: &'a Snapshot }
-impl Completed<'_> {
+/// Someone seated in a vehicle: its id and generation, and which seat.
+pub struct Rider { pub id: f64, pub team: u8, pub lease: (u32, u32, usize),
+    /// Whether the newest tick has him too, as far as its parts are in.
+    pub here: bool }
+impl<'a> Completed<'a> {
     pub fn tick(&self) -> f64 { self.snapshot.tick }
-    pub fn own_field(&self, schema: u16, id: u32) -> Option<&[u8]> {
+    pub fn own_field(&self, schema: u16, id: u32) -> Option<&'a [u8]> {
         self.session.field_of(self.snapshot, schema, id).map(|(_, bytes)| bytes)
     }
-    /// Each vehicle's record, its pose still in wire units.
-    pub fn vehicles(&self) -> impl Iterator<Item = [f64; r::STRIDE]> + '_ {
+    /// A vehicle's record, its pose still in wire units.
+    pub fn vehicle(&self, id: u32, generation: u32) -> Option<[f64; r::STRIDE]> {
         self.snapshot.order.iter().map(|&slot| &self.snapshot.entries[slot])
-            .filter(|entry| entry.get(r::KIND) == f64::from(k::VEHICLE)).map(Entry::values)
+            .find(|entry| entry.get(r::KIND) == f64::from(k::VEHICLE) && entry.get(r::ID) == f64::from(id)
+                && entry.get(r::GENERATION) == f64::from(generation)).map(Entry::values)
+    }
+    /// The seats as `emit_seats` publishes them, whether this tick's parts were published or not.
+    pub fn riders(&self) -> impl Iterator<Item = Rider> + 'a {
+        let Self { session, snapshot } = *self;
+        let newest = session.current.map(|at| &session.snapshots[at]);
+        snapshot.order.iter().filter_map(move |&slot| {
+            let rider = &snapshot.entries[slot];
+            if rider.get(r::KIND) > 1. || rider.get(r::SLOT) < 0. { return None; }
+            let hull = snapshot.entries.get(rider.get(r::SLOT) as usize).filter(|hull| hull.present)?;
+            let same = |now: &Entry| now.present && [r::ID, r::GENERATION].iter().all(|&at| now.get(at) == rider.get(at));
+            Some(Rider { id: rider.get(r::ID), team: rider.get(r::TEAM) as u8,
+                lease: (hull.get(r::ID) as u32, hull.get(r::GENERATION) as u32, rider.get(r::SEAT_COUNT) as usize),
+                here: newest.is_some_and(|newest| same(&newest.entries[slot])) })
+        })
     }
 }
 impl Default for Session {
@@ -246,11 +266,11 @@ impl Session {
         snapshot.own.iter().map(|&f| f as usize).find(|&f| self.bank.meta[f].schema == schema && self.bank.meta[f].id == id)
             .map(|f| (self.bank.meta[f].generation, self.bank.get(f)))
     }
-    /// The newest snapshot every part of which is in, own and shared: the one place the player's own
-    /// summaries and the vehicles are known to be of the same tick. A summary the server did not send
+    /// The snapshots every part of which is in, own and shared, newest first: in each, the player's own
+    /// summaries and the records are known to be of the same tick. A summary the server did not send
     /// again is here as it last was, and so is a late part whose records were too old to publish.
-    pub fn completed(&self) -> Option<Completed<'_>> {
-        self.ring.last().map(|&at| Completed { session: self, snapshot: &self.snapshots[at] })
+    pub fn completed(&self) -> impl Iterator<Item = Completed<'_>> {
+        self.ring.iter().rev().map(move |&at| Completed { session: self, snapshot: &self.snapshots[at] })
     }
     /// Makes this a 2005 match's receiver: from the next part on, every 2005
     /// record is checked before anything of its part is stored or acknowledged.
