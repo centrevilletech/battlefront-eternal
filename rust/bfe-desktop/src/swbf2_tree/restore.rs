@@ -12,7 +12,7 @@ use std::path::Path;
 /// The step every map and army shares: its animations, the loading screens and the HUD.
 const SHARED_STEP: &str = "common";
 /// The generation that makes the shared step's weapon pictures again, and what its HUD then says of them.
-const WEAPON_PICTURES: (u32, i64) = (24, 4);
+const WEAPON_PICTURES: (u32, f64) = (24, 4.0);
 
 /// Completes again the record of the 2005 tree in `content_root` when its shared step alone
 /// is unfinished and every file that step's last finished run listed is still there. Returns
@@ -92,7 +92,7 @@ fn restorable(ops: &Ops, dir: &Path, tools: &Swbf2Tools) -> Checked<Option<serde
     let (since, pictures) = WEAPON_PICTURES;
     if generation >= since {
         let hud = read_object(ops, &dir.join("common/hud/presentation.json"))?;
-        if hud.and_then(|hud| hud.get("equipmentArt")?.as_i64()).is_none_or(|made| made < pictures) {
+        if hud.and_then(|hud| hud.get("equipmentArt")?.as_f64()).is_none_or(|made| made < pictures) {
             return Ok(None);
         }
     }
