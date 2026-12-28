@@ -17,6 +17,9 @@ pub struct HullClass {
     pub legs: Option<Legs>,
     /// A 2005 walker's turn speeds (`walk.turn`): standing, pushed, boosting.
     pub turn_speeds: Option<[f64; 3]>,
+    /// How far a walker's driver looks away from its heading (seat 0's YawLimits, none authored: not at all).
+    /// Seat 0's own yaw limits stay open: a look past this arc is what turns the hull. None: not a walker.
+    pub steer_arc: Option<[f64; 2]>,
     /// Each seat's (TurnRate, PitchRate) as aimCrew reads them, over the
     /// class's and, for the turn, the hull's own turn rate.
     pub seat_rates: Vec<(f64, f64)>,
@@ -165,6 +168,7 @@ impl HullClass {
             final_offset,
             turn_speeds: def.get("walk").and_then(|w| w.get("turn")).and_then(Value::as_array).filter(|a| a.len() == 3)
                 .map(|a| [number(a.first()), number(a.get(1)), number(a.get(2))]),
+            steer_arc: crate::rig::construction::steer_arc(def),
             boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {
                 speed: number(b.get("speed")),
                 acceleration: b.get("acceleration").and_then(Value::as_f64),

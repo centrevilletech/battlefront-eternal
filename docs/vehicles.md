@@ -258,10 +258,11 @@ either.
   walk clips, each clip lasting its frame count at 30 fps over AnimationSpeed,
   so the pace is the two steps' travel over their frames at 30 fps, times
   AnimationSpeed. Backward plays the same steps in reverse at the same pace.
-  The walker class never reads MaxStrafeSpeed: A/D turn a walker. MaxSpeed
-  only tells the AI what to expect. How fast a walker starts and stops (its
-  Acceleraton, and for an animal its gallop reached in 1/Acceleraton s) is
-  the port's.
+  The 2005 game does read MaxSpeed. Neither game's walker class reads
+  MaxStrafeSpeed: a walker only moves along its heading, and A/D turn it
+  ("Steering a walker"). In 2004 MaxSpeed only tells the AI what to expect.
+  How fast a walker starts and stops (its Acceleraton, and for an animal its
+  gallop reached in 1/Acceleraton s) is the port's.
 
 | Vehicle | Top speed | Released | Held back | Rate (m/s²) |
 | --- | ---: | ---: | ---: | --- |
@@ -771,12 +772,12 @@ up and down by metres against the bigger roots and banks).
 A 2005 walker's leg rays meet a map triangle only from its front, as that
 game's ray test does: a ray that starts inside a slab passes its underside.
 
-A 2005 walker turns at most its class's `StoppedTurnSpeed` a second while
-nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than a
-tenth of the way) and its `BoostTurnSpeed` while it boosts, on the turn keys
-and when it follows the mouse alike: the AT-RT 0.8, 0.6 and 0.4, the AT-ST
-0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and 0.03 radians a
-second. A 2004 walker turns at its `MaxTurnSpeed`.
+A 2005 walker turns at most twice its class's `StoppedTurnSpeed` a second
+while nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than
+a tenth of the way, along or across) and its `BoostTurnSpeed` while it boosts,
+as that game does for players and bots alike. The class values: the AT-RT 0.8,
+0.6 and 0.4, the AT-ST 0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and
+0.03 radians a second. A 2004 walker turns at its `MaxTurnSpeed`.
 
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
@@ -786,6 +787,29 @@ own motion. The spheres reach past a walker's body, so a hull stopped by that
 body would still sit inside them, and the walker, pushed fully out every step,
 would be driven along at the other hull's speed (on Geonosis a hailfire pushed
 an AT-TE at 8 m/s). Hovers keep the full push.
+
+### Steering a walker
+
+A walker's driver looks about only as far as seat 0's `YawLimits` let him from
+the hull's heading, and straight ahead where the class sets none (the 2004
+AT-TE and riding animals). His guns take their aim from that look, so the
+reticle stays where they can fire. A look past the limit turns the hull after
+him, at most at its turn rate (`walker::steer_by_person`). The client's
+prediction runs the same rule and holds the look it has not sent yet to the
+same arc.
+
+- **2004:** A/D turn the hull at its turn rate and the view rides along with
+  it. The mouse shares what the key leaves over.
+- **2005:** the hull turns until it walks where the stick points from the view,
+  up to 87 degrees off it, while the view stays where it looks as far as the
+  arc allows. Backing, it turns its other flank. A or D alone is full pace
+  ahead, once it has turned on the spot to within half its arc of the way it
+  should go. An AT-TE, whose arc is 20 degrees, therefore keeps turning on the
+  spot while A or D is held.
+
+Bots keep their own steering: the hull follows their aim. Not done: the 2005
+game narrows the arc while the mouse is pushed hard, and lets a class set the
+87 degrees (`ThrustAngleToStrafe`), which no stock walker does.
 
 Not done: the original's leg blend weight comes from a foot-height table
 calibrated at spawn, where the port uses the side value itself; and walkers do
