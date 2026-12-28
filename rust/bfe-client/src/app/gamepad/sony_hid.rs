@@ -125,7 +125,9 @@ impl Hid {
                 return Some(Event::Unavailable);
             };
             return match result? {
-                Ok((pad, name)) => {
+                Ok((mut pad, name)) => {
+                    // The first report is due from here on, however long the result waited.
+                    pad.opened = Instant::now();
                     self.pad = Some(pad);
                     Some(Event::Attached(name))
                 }
