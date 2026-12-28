@@ -6184,7 +6184,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { map_number: None, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
+        let meta = |id, name: &str, team| HudPostMeta { map_number: None, mapped: true, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -6214,7 +6214,7 @@ mod tests {
             weapon_ids: vec![],
         }];
         let metas = [HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 2,
             name: "west_yard".into(),
             display_name: "West Yard".into(),
@@ -6308,7 +6308,7 @@ mod tests {
     #[test]
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
             position: [158., -6., 119.], team: 1, active: false, switch_radius: 0., spawnable: true,
         };
