@@ -445,6 +445,54 @@ fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column
 }
 
 #[test]
+fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
+    use super::super::{
+        slint_battle::{register_battle_callbacks, BattleUiAction},
+        slint_ui::BattleModel,
+    };
+    use bfe_battle_ui::pause::menu::{BUG_CREDIT, BUG_NICKNAME};
+
+    let menu = Menu::new();
+    menu.root.show().unwrap();
+    menu.root.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    menu.root.set_shell_visible(false);
+    menu.root.set_gameplay(true);
+    let battle = menu.root.global::<BattleModel>();
+    battle.set_pause_open(true);
+    battle.set_pause_subscreen("bugreport".into());
+    battle.set_bug_text("The turret is silent.".into());
+    battle.set_bug_nickname("Pilot".into());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    register_battle_callbacks(&menu.root, &actions);
+
+    // The checkbox and field share a row below the message at both UI scales.
+    for (size, scale, x, y) in [([1280, 720], 1., 274., 349.), ([1280, 800], 1.25, 146., 309.)] {
+        menu.resize(size, scale);
+        assert!(!battle.get_bug_credit());
+        menu.click(x, y);
+        assert!(battle.get_bug_credit());
+        assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugCredit(true)]));
+        battle.set_bug_focus(BUG_CREDIT as i32);
+        menu.settle();
+        menu.click(x + 454., y);
+        assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugFocused(BUG_NICKNAME)]));
+        battle.set_bug_focus(BUG_NICKNAME as i32);
+        menu.settle();
+        assert!(battle.get_bug_text_focused());
+        menu.root.window().dispatch_event(WindowEvent::KeyPressed { text: "Z".into() });
+        menu.root.window().dispatch_event(WindowEvent::KeyReleased { text: "Z".into() });
+        menu.settle();
+        assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugNickname(name)] if name.contains('Z')));
+        assert_eq!(battle.get_bug_text(), "The turret is silent.");
+        menu.click(x, y);
+        battle.set_bug_focus(BUG_CREDIT as i32);
+        menu.settle();
+        assert!(!battle.get_bug_credit() && !battle.get_bug_text_focused());
+        assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugCredit(false)]));
+    }
+}
+
+#[test]
 fn a_pause_theme_preview_only_changes_the_look_on_confirm() {
     use super::super::{gamepad::pause_theme_key, slint_ui::BattleModel};
     use crate::input::controller::PadKey;

@@ -8,7 +8,8 @@
 //!
 //! The report is posted as one form (the facts and the log tails as text fields, in the order a
 //! reader wants them) with two files beside it when the service takes files: the whole report as
-//! text with longer log tails, and a small picture of the battle. A service that refuses files
+//! text with longer log tails, and a small picture of the battle. Public credit, if requested,
+//! travels only as a separate form field. A service that refuses files
 //! gets the fields alone. A report that cannot be sent is saved in the log folder, so nothing
 //! the player typed is lost.
 
@@ -64,6 +65,9 @@ const ADDRESS: &str = "[address]";
 pub struct Report {
     /// The player's own words, as typed.
     pub message: String,
+    /// A nickname explicitly offered for public credit on this report only.
+    /// It travels in a separate form field, never in the subject or diagnostic file.
+    pub public_credit: Option<String>,
     /// The mail's subject line: build and battle, never anything of the player's.
     pub subject: String,
     /// Named facts, in the order they are sent. `graphics` keeps its driver's version numbers
@@ -144,6 +148,23 @@ impl Scrubber {
     /// Folder names, passwords, tokens and keys, and network addresses.
     pub fn clean(&self, text: &str) -> String {
         mask_addresses(&mask_secrets(&self.clean_paths(text)))
+    }
+
+    /// Reject contact details, account IDs and unsafe formatting rather than
+    /// silently changing a name that someone expects to see in public.
+    pub fn credit_name<'a>(&self, value: &'a str) -> Option<&'a str> {
+        let name = value.trim();
+        if value.chars().any(char::is_control)
+            || name.chars().any(|c| matches!(c, '@' | '/' | '\\' | '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            || !name.chars().any(char::is_alphanumeric)
+            || name.parse::<std::net::IpAddr>().is_ok()
+            || name.parse::<std::net::SocketAddr>().is_ok()
+            || (name.len() >= 15 && name.bytes().all(|b| b.is_ascii_digit()))
+            || self.clean(name) != name
+        {
+            return None;
+        }
+        Some(name)
     }
 }
 
@@ -560,7 +581,13 @@ pub fn prepare(report: &Report, scrubber: &Scrubber, system_version: &str) -> Pr
     } else {
         "; file: bug-report.txt (the same with longer logs)"
     };
-    Prepared { fields: build(&fitted, &dropped, files_note), files }
+    let mut fields = build(&fitted, &dropped, files_note);
+    // Add this after building the attachment. Both delivery attempts use the
+    // same fields, including when the service declines file uploads.
+    if let Some(name) = report.public_credit.as_deref().and_then(|s| scrubber.credit_name(s)) {
+        fields.insert(2, ("public_credit".into(), name.to_owned()));
+    }
+    Prepared { fields, files }
 }
 
 /// The form as `multipart/form-data` between `boundary` lines.
@@ -857,6 +884,7 @@ mod tests {
         fs::write(dir.join("update.log"), "[2026-12-03T10:00:00.000Z] [0.1.0-preview.425] update check failed: 203.0.113.9 refused\n").unwrap();
         Report {
             message: "Fell through the floor before the bridge.".into(),
+            public_credit: None,
             subject: "Bug report: preview 425, Battlefront II Mygeeto".into(),
             facts: vec![
                 ("client".into(), "preview 425, commit 0123abc".into()),
@@ -868,6 +896,21 @@ mod tests {
             log_places: vec![logs.clone(), dir.join("update.log"), logs.join("prepare.log"), dir.join("missing")],
             screenshot_png: Some(vec![0x89, b'P', b'N', b'G']),
             save_dir: logs,
+        }
+    }
+
+    #[test]
+    fn public_credit_is_separate_from_the_message_subject_and_diagnostics() {
+        let mut report = Report { message: "The bridge disappeared.".into(), ..Default::default() };
+        let anonymous = prepare(&report, &scrubber(), "");
+        assert!(anonymous.fields.iter().all(|(key, _)| key != "public_credit"));
+        report.public_credit = Some("  Blue Pilot  ".into());
+        let mut credited = prepare(&report, &scrubber(), "");
+        assert_eq!(credited.fields.remove(2), ("public_credit".into(), "Blue Pilot".into()));
+        assert_eq!(credited, anonymous);
+        for unsafe_name in ["  ", "Sky\npilot", "Sky\r\n", "pilot@example.org", "token=abc123", "/home/skywalker", "203.0.113.9"] {
+            report.public_credit = Some(unsafe_name.into());
+            assert_eq!(prepare(&report, &scrubber(), ""), anonymous);
         }
     }
 
@@ -1008,7 +1051,7 @@ mod tests {
     #[test]
     fn a_service_that_takes_no_files_gets_the_fields_alone() {
         let dir = folder("nofiles");
-        let report = sample(&dir);
+        let report = Report { public_credit: Some("Blue Pilot".into()), ..sample(&dir) };
         let (endpoint, served) = service(vec![
             ("400 Bad Request", "{\"ok\":false,\"errors\":[{\"code\":\"NO_FILE_UPLOADS\",\"message\":\"File uploads are not supported for this form\"}]}"),
             ("200 OK", "{\"ok\":true}"),
@@ -1016,6 +1059,10 @@ mod tests {
         assert_eq!(deliver(&report, &endpoint, Duration::from_secs(10)), Outcome::Sent { files: false });
         let requests = served.join().unwrap();
         assert!(requests[0].contains("filename=\"bug-report.txt\""));
+        for request in &requests {
+            assert!(request.contains("name=\"public_credit\"\r\n\r\nBlue Pilot\r\n"));
+            assert_eq!(request.matches("Blue Pilot").count(), 1);
+        }
         assert!(!requests[1].contains("filename=") && requests[1].contains("name=\"log battle-errors.log\""), "the second try carries the fields and logs, no file");
         let _ = fs::remove_dir_all(dir);
     }
@@ -1023,7 +1070,7 @@ mod tests {
     #[test]
     fn a_report_that_does_not_go_is_saved_with_a_plain_reason() {
         let dir = folder("fail");
-        let report = sample(&dir);
+        let report = Report { public_credit: Some("Blue Pilot".into()), ..sample(&dir) };
         // Busy: the service's own limit.
         let (endpoint, served) = service(vec![("429 Too Many Requests", "{\"ok\":false,\"error\":\"rate limited\"}")]);
         let Outcome::Failed { reason, saved, .. } = deliver(&report, &endpoint, Duration::from_secs(10)) else { panic!("a refused report is not sent") };
@@ -1036,6 +1083,7 @@ mod tests {
         let text = fs::read_to_string(&saved).unwrap();
         assert!(text.contains("message: Fell through the floor before the bridge.\n") && text.contains("==== log battle-errors.log ===="), "{}", &text[..300]);
         assert!(!text.contains("skywalker"), "the saved report is the cleaned one");
+        assert!(!text.contains("public_credit") && !text.contains("Blue Pilot"));
         assert!(saved.with_extension("png").is_file(), "its picture beside it");
         // A refusal with the service's words; a captcha page; nobody listening.
         let (endpoint, served) = service(vec![("403 Forbidden", "{\"ok\":false,\"errors\":[{\"code\":\"BLOCKED\",\"message\":\"Form blocked\"}]}")]);

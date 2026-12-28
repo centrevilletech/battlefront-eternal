@@ -3,7 +3,7 @@
 // renderer into the GL framebuffer before Slint renders, showing through
 // transparent regions here (see SCREENS.md section 4).
 
-import { Theme, MenuSound } from "../theme.slint";
+import { Theme, MenuSound, ControlState } from "../theme.slint";
 import { Motion, MotionClock, MotionRole } from "../motion.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageTab, TabStrip } from "../components/tab.slint";
@@ -12,7 +12,8 @@ import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
 import { PagePattern, PageScrim, PageDim } from "../components/scrim.slint";
 import { PageBrand, PageTitle, PageText, TextRole } from "../components/typography.slint";
 import { PopupBox } from "../components/dialog.slint";
-import { MessageField } from "../components/field.slint";
+import { InputField, MessageField } from "../components/field.slint";
+import { PageToggle } from "../components/option-row.slint";
 import { Surface } from "../components/surface.slint";
 import { CountMotionModel, SpawnWaveCount } from "../components/spawn-count.slint";
 import { ThemePicker } from "main.slint";
@@ -213,20 +214,23 @@ export global BattleModel {
     in-out property <bool> pause-back-focused: false;
     in-out property <string> pause-confirm-message: "";
     in-out property <int> pause-confirm-focused-button: 1;
-    // The bug report sheet (pause-subscreen "bugreport"): the player's message, which part has the
-    // keys (0 the message box, 1 SEND, 2 CANCEL), and the line under the box: what goes with the
-    // message, then how the send went (tone 0 plain, 1 sent, 2 failed) and, on a second line,
-    // where a report that did not go was saved.
+    // Tab order matches the pause menu's BUG_* constants: message, credit, nickname, send, cancel.
+    // Tone 0 is plain, 1 sent, 2 failed. Detail gives the path when a report is saved locally.
     in-out property <string> bug-text: "";
+    in-out property <bool> bug-credit: false;
+    in-out property <string> bug-nickname: "";
+    in-out property <bool> bug-credit-invalid: false;
     in-out property <int> bug-focus: 0;
     in-out property <string> bug-note: "";
     in-out property <int> bug-note-tone: 0;
     in-out property <string> bug-detail: "";
     // Being sent, or sent: the box and SEND rest.
     in-out property <bool> bug-busy: false;
-    // The message box has the keys (set by the sheet; the client reads it to route typing).
+    // Either text field has the keys. The client reads this to route typing.
     in-out property <bool> bug-text-focused: false;
     callback bug-edited(string);
+    callback bug-credit-changed(bool);
+    callback bug-nickname-edited(string);
     callback bug-focused(int);
     callback bug-send();
     callback bug-cancel();
@@ -858,14 +862,13 @@ component PausePlayerListBody inherits Rectangle {
     }
 }
 
-// The bug report sheet: one box for the player's words, a line saying what goes with them, SEND
-// and CANCEL. Nothing else to fill in.
+// The message is enough to submit. Public credit is a choice for this report only.
 component PauseBugReportBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> pad-top: 7 * Theme.vh;
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
-    property <length> box-height: max(120px, min(320px, 34 * Theme.vh));
+    property <length> box-height: max(78px, min(320px, 34 * Theme.vh - Theme.field-height - root.gap));
     property <length> gap: 2.2 * Theme.vh;
     // The lines under the box may run wider than it: the note stays one line in every look.
     property <length> line-width: min(root.width - 32px, max(root.sheet-width, 1160px));
@@ -874,13 +877,19 @@ component PauseBugReportBody inherits Rectangle {
     property <float> body-p: (root.leaving || clock.leaving) ? Motion.body-out : Motion.body-in;
     // The message box holds the keys while the sheet says so and nothing is being sent.
     property <bool> wants-text: !root.leaving && !BattleModel.bug-busy && BattleModel.bug-focus == 0;
+    property <bool> wants-nickname: !root.leaving && !BattleModel.bug-busy
+        && BattleModel.bug-credit && BattleModel.bug-focus == 2;
     changed wants-text => { if (!root.wants-text) { box.release-focus(); } }
+    changed wants-nickname => { if (!root.wants-nickname) { nickname.release-focus(); } }
     // Asked for until it is had: a sheet just made is not yet in the window when it is made, and
     // a box asked then would stay without the keys.
     Timer {
         interval: 30ms;
-        running: root.wants-text && !box.focused;
-        triggered => { box.focus-at-end(); }
+        running: (root.wants-text && !box.focused) || (root.wants-nickname && !nickname.focused);
+        triggered => {
+            if (root.wants-text) { box.focus-at-end(); }
+            else if (root.wants-nickname) { nickname.focus-at-end(); }
+        }
     }
 
     heading := PageTitle {
@@ -909,29 +918,64 @@ component PauseBugReportBody inherits Rectangle {
             disabled: BattleModel.bug-busy || root.leaving;
             edited(text) => { BattleModel.bug-edited(text); }
             touched => { if (!root.leaving) { BattleModel.bug-focused(0); } }
-            changed focused => { BattleModel.bug-text-focused = self.focused; }
+            changed focused => { BattleModel.bug-text-focused = self.focused || nickname.focused; }
+        }
+
+        credit-row := Rectangle {
+            x: 0px;
+            y: box.y + box.height + root.gap;
+            width: parent.width;
+            height: Theme.field-height;
+            credit := PageToggle {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                label: Theme.localized("Credit me publicly");
+                checked <=> BattleModel.bug-credit;
+                disabled: BattleModel.bug-busy || root.leaving;
+                visual-state: self.disabled ? ControlState.disabled : BattleModel.bug-focus == 1
+                    ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;
+                toggled(val) => { BattleModel.bug-credit-changed(val); }
+            }
+            nickname := InputField {
+                x: credit.width + 16px;
+                y: 0px;
+                width: parent.width - self.x;
+                visible: BattleModel.bug-credit;
+                disabled: !BattleModel.bug-credit || BattleModel.bug-busy || root.leaving;
+                text <=> BattleModel.bug-nickname;
+                placeholder: Theme.localized("Nickname");
+                edited(text) => { BattleModel.bug-nickname-edited(text); }
+                accepted(text) => { if (!self.disabled) { BattleModel.bug-focused(3); } }
+                changed focused => {
+                    BattleModel.bug-text-focused = self.focused || box.focused;
+                    if (self.focused && !self.disabled) { BattleModel.bug-focused(2); }
+                }
+            }
         }
 
         note := PageText {
             x: (parent.width - self.width) / 2;
-            y: box.y + box.height + root.gap;
+            y: credit-row.y + credit-row.height + root.gap;
             width: root.line-width;
             role: TextRole.note;
             wrap: word-wrap;
-            text: BattleModel.bug-note;
+            text: Theme.localized(BattleModel.bug-note);
             color: BattleModel.bug-note-tone == 2 ? Theme.offer-error : BattleModel.bug-note-tone == 1 ? Theme.bfe-text : Theme.bfe-note;
         }
 
         detail := PageText {
             x: (parent.width - self.width) / 2;
-            y: note.y + note.height + (BattleModel.bug-detail == "" ? 0px : 0.8 * Theme.vh);
+            y: note.y + note.height + (self.visible ? 0.8 * Theme.vh : 0px);
             width: root.line-width;
-            height: BattleModel.bug-detail == "" ? 0px : self.preferred-height;
-            visible: BattleModel.bug-detail != "";
+            height: self.visible ? self.preferred-height : 0px;
+            visible: BattleModel.bug-credit-invalid || BattleModel.bug-detail != "";
             role: TextRole.note;
             wrap: word-wrap;
-            text: BattleModel.bug-detail;
-            color: Theme.bfe-text-dim;
+            text: BattleModel.bug-credit-invalid
+                ? Theme.localized("Use a nickname of up to 32 characters without contact details, or turn off credit.")
+                : BattleModel.bug-detail;
+            color: BattleModel.bug-credit-invalid ? Theme.offer-error : Theme.bfe-text-dim;
         }
 
         HorizontalLayout {
@@ -946,9 +990,9 @@ component PauseBugReportBody inherits Rectangle {
                 variant: ButtonVariant.accept;
                 dialog-font-size: 16px;
                 min-btn-width: 150px;
-                disabled: BattleModel.bug-busy;
+                disabled: BattleModel.bug-busy || BattleModel.bug-credit-invalid;
                 interactive: !root.leaving;
-                highlighted: !root.leaving && BattleModel.bug-focus == 1;
+                highlighted: !root.leaving && BattleModel.bug-focus == 3;
                 activated => { if (!root.leaving) { BattleModel.bug-send(); } }
             }
             PageButton {
@@ -957,7 +1001,7 @@ component PauseBugReportBody inherits Rectangle {
                 dialog-font-size: 16px;
                 min-btn-width: 150px;
                 interactive: !root.leaving;
-                highlighted: !root.leaving && BattleModel.bug-focus == 2;
+                highlighted: !root.leaving && BattleModel.bug-focus == 4;
                 accept-sound: MenuSound.exit;
                 activated => { if (!root.leaving) { BattleModel.bug-cancel(); } }
             }

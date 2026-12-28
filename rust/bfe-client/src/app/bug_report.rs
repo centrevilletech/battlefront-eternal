@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What the sheet tells the player goes with his words.
-pub(super) const NOTE: &str = "Sent with it: your message, the game's logs, system details and a small picture of the battle.";
+/// What the game includes with the player's message.
+pub(super) const NOTE: &str = "Your report includes your message, game logs, system details and a small screenshot of the battle.";
 const SENDING: &str = "Sending...";
 const SENT: &str = "Sent, thank you.";
 /// How long the thanks stands before the pause menu comes back.
@@ -34,6 +34,8 @@ pub(super) struct Moment {
 /// What the client knows beside the battle, gathered when SEND is pressed.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Env {
+    /// The optional public nickname chosen on this sheet, separate from diagnostic facts.
+    pub public_credit: Option<String>,
     /// Build, simulation, system, graphics, display, settings and games, in that order.
     pub facts: Vec<(String, String)>,
     /// The build in a few words, for the mail's subject.
@@ -45,7 +47,18 @@ pub(super) struct Env {
     pub save_dir: PathBuf,
 }
 
-/// A setting whose value is the player's own name or a secret: never part of a report.
+/// The same check applies to the profile suggestion and to a nickname typed for one report.
+/// Don't suggest a computer account, a server roster entry or the default player slot.
+pub(super) fn credit_name(value: &str) -> Option<&str> {
+    use bfe_shell::profile::{DEFAULT_PLAYER_NAME, PLAYER_NAME_LIMIT};
+    let name = value.trim();
+    if name.eq_ignore_ascii_case(DEFAULT_PLAYER_NAME) || name.chars().count() > PLAYER_NAME_LIMIT {
+        return None;
+    }
+    report::Scrubber::default().credit_name(value)
+}
+
+/// Names and secrets stay out of the settings and preparation records, even with credit on.
 pub(super) fn names_the_player(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     ["name", "password", "token", "secret", "key"].iter().any(|word| key.contains(word)) && !key.ends_with("keys")
@@ -210,6 +223,14 @@ impl BugSheet {
         if matches!(self.phase, Phase::Sending(_) | Phase::Sent(_)) {
             return;
         }
+        // Keyboard and controller SEND can arrive independently of the disabled button.
+        let public_credit = match env.public_credit.as_deref() {
+            Some(value) => {
+                let Some(name) = credit_name(value) else { return };
+                Some(name.to_owned())
+            }
+            None => None,
+        };
         if report::wait_left(self.last_send.map(|at| at.elapsed())).is_some() {
             self.phase = Phase::Wait;
             return;
@@ -219,6 +240,7 @@ impl BugSheet {
         facts.push(("player".to_string(), self.moment.player.clone()));
         let mut report = Report {
             message: self.text.clone(),
+            public_credit,
             subject: format!("Bug report: {}, {}", env.build, self.moment.title),
             facts,
             memory_logs: vec![(report::CLIENT_LOG.to_string(), crate::client_log::text())],
@@ -361,12 +383,41 @@ mod tests {
 
     fn env() -> Env {
         Env {
+            public_credit: None,
             facts: vec![("client".into(), "preview 425".into())],
             build: "preview 425".into(),
             records: Vec::new(),
             log_places: Vec::new(),
             save_dir: PathBuf::from("logs"),
         }
+    }
+
+    #[test]
+    fn public_credit_accepts_only_a_deliberately_chosen_nickname() {
+        assert_eq!(credit_name("  Lúcio 7  "), Some("Lúcio 7"));
+        for private in ["", "  ", "player 1", "PLAYER 1", "pilot@example.org", "10.0.0.1", "[::1]:8080",
+                        "/home/pilot", "C:\\Users\\pilot", "Pilot\nheader", "Pilot\u{202e}X", "token=abc", "12345678901234567"] {
+            assert_eq!(credit_name(private), None, "{private:?}");
+        }
+        assert!(credit_name(&"ü".repeat(32)).is_some());
+        assert!(credit_name(&"ü".repeat(33)).is_none());
+
+        let mut sheet = BugSheet::default();
+        sheet.edited("Something is missing.");
+        let with_name = |name: &str| Env { public_credit: Some(name.to_string()), ..env() };
+        sheet.send_with(with_name("PLAYER 1"), |_| panic!("invalid nickname sent"));
+        assert!(!sheet.view().busy && sheet.last_send.is_none());
+        let (tx, rx) = mpsc::channel();
+        sheet.send_with(with_name("  Green Pilot  "), move |report| {
+            tx.send(report).unwrap();
+            Outcome::Sent { files: true }
+        });
+        let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(sent.public_credit.as_deref(), Some("Green Pilot"));
+        assert_eq!(sent.message, "Something is missing.");
+        let form = report::prepare(&sent, &report::Scrubber::default(), "");
+        assert!(form.fields.contains(&("public_credit".into(), "Green Pilot".into())));
+        assert!(!String::from_utf8_lossy(&form.files[0].bytes).contains("Green Pilot"));
     }
 
     #[test]
@@ -430,6 +481,7 @@ mod tests {
         sheet.send_with(env(), |_| panic!("a second send while one runs"));
         let report = sent.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(report.message, "The floor is missing.");
+        assert_eq!(report.public_credit, None);
         assert_eq!(report.subject, "Bug report: preview 425, Battlefront II tat2");
         let names: Vec<&str> = report.facts.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["client", "battle", "player"]);

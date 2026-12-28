@@ -1085,7 +1085,7 @@ impl SlintHost {
             super::slint_options::sync(&self.root, shell, &self.options_models);
         }
     }
-    /// The bug report sheet's message box holds the keys (typing goes to it, not to the menu).
+    /// A message or nickname field on the report sheet holds the keys.
     pub(super) fn bug_text_focused(&self) -> bool {
         let battle = self.root.global::<BattleModel>();
         self.root.get_gameplay() && battle.get_pause_open() && battle.get_pause_subscreen() == "bugreport" && battle.get_bug_text_focused()
@@ -1381,8 +1381,8 @@ impl SlintHost {
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
                 // The host form's two text boxes: Tab is the form's own step.
                 && !(self.host_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
-                // The bug report's message box: Escape leaves the sheet and Tab steps to SEND,
-                // both through the pause menu; every other key is the box's (Enter is a new line).
+                // Escape leaves the report and Tab advances through its controls.
+                // All other typing belongs to the active field.
                 && !(self.bug_text_focused()
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape | NamedKey::Tab)))
                 && (self.root.get_text_focused()
