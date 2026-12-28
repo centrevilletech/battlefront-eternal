@@ -73,9 +73,8 @@ struct Bolt {
     predicted: Option<u32>,
 }
 // PredictedShots: the player's own bolt, drawn from the tick his weapon
-// fires in the client's replay until the world's copy would have ended. It
-// flies the world's path (same origin, aim, spread and first surface) on the
-// frame clock; the world's round carries the hit and its impact.
+// fires in the client's replay until the world's copy would have ended. The
+// world owns hits and impacts even when a held shot uses local scatter.
 #[derive(Clone, Copy, Default)]
 struct Cosmetic {
     key: u32,
@@ -168,11 +167,10 @@ struct Barrel {
 }
 
 impl Barrel {
-    // Only a press carries a spread seed. For held repeats the replay takes
-    // the middle of every draw, so each pair subtracts to zero. Drawing that
-    // straight bolt would claim and hide the battle's actual launch.
-    fn can_predict(self, spread: [f64; 2]) -> bool {
-        !self.needs_spread || spread != [0.; 2]
+    // In a local battle we already have the launch. Avoid hiding it
+    // with a straight replay ray. Online, always show our own shot now.
+    fn can_predict(self, local: bool, spread: [f64; 2]) -> bool {
+        !local || !self.needs_spread || spread != [0.; 2]
     }
 }
 
@@ -450,6 +448,7 @@ pub struct Combat {
     epoch: f64,
     tick: f64,
     own: (u32, u32),
+    local_battle: bool,
     infantry_weapons: usize,
     // Network commands written for the owner since its last presentation.
     net_count: usize,
@@ -1223,6 +1222,7 @@ impl Combat {
             epoch: 0.,
             tick: 0.,
             own: (0, 0),
+            local_battle: false,
             infantry_weapons: defs.weapons.len(),
             net_count: 0,
             orphans: Vec::with_capacity(64),
@@ -1355,7 +1355,7 @@ impl Combat {
             }
             return;
         };
-        if self.cosmetics.len() == COSMETICS || !barrel.can_predict(spread) {
+        if self.cosmetics.len() == COSMETICS || !barrel.can_predict(self.local_battle, spread) {
             return;
         }
         // The spread: a turn about the vertical, then a tip about the
@@ -1702,6 +1702,7 @@ impl Combat {
     /// the effects that fall due are started. Nothing is drawn here: `draw`
     /// follows once the frame's bodies are posed.
     pub fn frame(&mut self, receiver: &Receiver, tick: f64, dt: f64) {
+        self.local_battle = receiver.deployed_local;
         self.frame_shared(receiver, tick, dt);
         if let Some(mission) = &mut self.mission_effects {
             mission.display_dt = dt;
@@ -3008,7 +3009,7 @@ impl Combat {
 #[cfg(test)]
 mod record_tests {
     #[test]
-    fn a_2005_rifle_waits_for_the_battles_ray_when_replay_has_no_spread() {
+    fn only_a_local_2005_rifle_waits_for_the_battles_ray_when_replay_has_no_spread() {
         use super::{needs_spread, Barrel};
         let def = bfe_content::json::parse(r#"{"YawSpread":0.4,"PitchSpread":0.3}"#).unwrap();
         let exact = bfe_content::json::parse(r#"{"YawSpread":0,"PitchSpread":0}"#).unwrap();
@@ -3016,8 +3017,9 @@ mod record_tests {
             mounted: false, needs_spread: needs_spread(&def, None, true, false),
             definition: 1, style: 1, speed: 100., span: 1., fade: 0., elevate: 0.,
         };
-        assert!(!rifle.can_predict([0., 0.]));
-        assert!(rifle.can_predict([0., 0.001]));
+        assert!(rifle.can_predict(false, [0., 0.]));
+        assert!(!rifle.can_predict(true, [0., 0.]));
+        assert!(rifle.can_predict(true, [0., 0.001]));
         let single = bfe_content::json::parse(r#"{"TriggerSingle":1}"#).unwrap();
         assert!(!needs_spread(&def, Some(&single), true, false));
         assert!(!needs_spread(&def, Some(&exact), true, false));

@@ -1334,6 +1334,7 @@ impl Replay {
         };
         frame.put(x, &mut Vec::new());
         if self.owner.swbf2_state().is_some() {
+            self.owner.set_online_spread(!r.deployed_local);
             sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
             let slot = r.own.id as u32;
             let life = r.own.generation as u32;
