@@ -446,7 +446,9 @@ impl Vehicle {
         // even without a timed blend. Start at the cleared boom instead.
         let cut = self.first != i.first && i.blend_duration == 0.0;
         let fresh = !self.set || self.last_id != i.id || cut;
-        if !fresh && self.first != i.first {
+        if fresh {
+            self.blend_time = None;
+        } else if self.first != i.first {
             self.blend_p = cam.p;
             self.blend_q = cam.q;
             self.blend_fov = cam.fov;
@@ -807,6 +809,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_to_chase_stops_in_front_of_a_wall_on_the_first_frame() {
+        let mut craft = pilot_input(false, seat_spec([0., 2., -4.], [0., 2., 6.], 5.));
+        craft.flying = true;
+        let (mut chase, mut cam) = (Vehicle::new(), base_camera());
+        craft.first = true;
+        chase.frame::<V8, _>(&craft, &mut cam, 1. / 144., &mut OpenWorld);
+        craft.reset = false;
+        craft.first = false;
+        chase.frame::<V8, _>(&craft, &mut cam, 1. / 144., &mut Behind(Some(-6.)));
+        assert!((-6.0..-4.0).contains(&cam.p.z), "{:?}", cam.p);
+        craft.first = true;
+        chase.frame::<V8, _>(&craft, &mut cam, 1. / 144., &mut Behind(Some(-6.)));
+        assert_eq!(cam.p, craft.view.eye);
+    }
+
+    #[test]
     fn a_timed_cockpit_switch_keeps_the_2005_blend() {
         let mut craft = pilot_input(false, seat_spec([0., 2., -4.], [0., 2., 6.], 5.));
         craft.flying = true;
@@ -818,6 +836,11 @@ mod tests {
         craft.first = true;
         chase.frame::<V8, _>(&craft, &mut cam, 0.125, &mut OpenWorld);
         assert!(cam.p.distance_to(&mix(start, craft.view.eye, 0.5)) < 1e-9);
+        // Changing craft mid-blend starts at the new pilot's eye.
+        craft.id += 1.;
+        craft.position.z = 20.;
+        chase.frame::<V8, _>(&craft, &mut cam, 1. / 144., &mut OpenWorld);
+        assert_eq!(cam.p, add(craft.position, craft.view.eye));
     }
 
     #[test]

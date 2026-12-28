@@ -244,7 +244,7 @@ either.
     own.
   - *Not ported:* StrafeSpeed and StrafeRollAngle (A/D slide and lean the
     craft sideways in the 2004 game; no fighter sets them, the LAAT/i and the
-    MAF slide at 15 m/s; A/D stay the port's roll), ThrustPitchAngle (the
+    MAF slide at 15 m/s in the original), ThrustPitchAngle (the
     nose leaning with the throttle; no 2004 flyer sets it), a gamepad's turn
     ramp (its yaw grows from PitchRate to TurnRate over a second of the stick
     held over), and the pull-up near the floor and ceiling (the port
@@ -576,8 +576,11 @@ leaves that track out.
   correction. For other pilots and bots, the client translates the flight
   state in each vehicle record into the animation state. A craft first seen
   flying starts with its gear stowed. During takeoff the gear follows the
-  same ground check and timing as the pilot's. It lowers over `LandingTime`.
-  The gear position itself never goes on the wire.
+  same ground check and timing as the pilot's. The ray skips the craft's
+  own hull. The gear lowers over `LandingTime`. When the pilot leaves the
+  seat, the animation continues from the last predicted gear position.
+  A replacement craft starts from its own flight state. The gear position
+  itself never goes on the wire.
 - **Content.** The clips are in each battle's vehicle pack, after every
   walker's so their offsets are unchanged, and the network fingerprint leaves a
   flyer's clips out (`rust/sim` (`wire`)): a pack prepared before

@@ -526,6 +526,12 @@ impl Vehicles {
     pub fn entries_capacity(&self) -> usize {
         self.rigs.len() * lim::SLOTS
     }
+    /// Retire the previous hull before lending this rig to a new one.
+    pub fn unbind_rig(&mut self, rig: usize) {
+        self.network.unbind(rig);
+        // Different hull ids can have the same generation.
+        self.rigs[rig].gear_clock.fill(GearClock::default());
+    }
     /// A clip, loaded once (its frames for the sampler). Returns its handle.
     pub fn load_clip(&mut self, frames: usize, fps: f64, root_motion: bool, tracks: Vec<i32>, data: Vec<f32>) -> u32 {
         self.clips.push(Clip { frames, fps, root_motion, tracks, data });
@@ -1218,7 +1224,8 @@ fn shown_gear(r: &mut Rig, slot: usize, x: &[f64], ground: f64) -> f64 {
         c.follows = follows;
     }
     if !c.follows {
-        return clamp01(own_or(1.0));
+        c.value = clamp01(own_or(1.0));
+        return c.value;
     }
     let Some(f) = r.flight else { return c.value };
     c.state = state;
