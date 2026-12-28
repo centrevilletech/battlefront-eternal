@@ -316,8 +316,10 @@ When the gait bank and mesh share the body's nonzero bind offset, the stride is 
 For a different or missing reference, the class's skeleton root scale converts the stride.
 An in-place cycle can also inherit a parent’s authored stride. The presenter eases lower-body steering toward travel and back to rest,
 capped at eight radians per second. The hips turn up to 72 degrees while
-the torso stays on aim. Turning the thighs through the remaining angle is a
-presentation choice. A lateral dive turns the whole body toward its bearing from the current gait heading.
+the torso stays on aim. A lightsaber's walk and run carry no `AimType Torso`, so
+the wielder's chest goes with the hips and the head looks back up to 36 degrees.
+A swing or guard brings the chest to the aim. Turning the thighs through the
+remaining angle is a presentation choice. A lateral dive turns the whole body toward its bearing from the current gait heading.
 The local movement profile publishes the active roll's elapsed time and duration. Both admission paths use
 the same class dive slot. The presenter fits that complete clip to the published window, including its recovery.
 Standalone pose playback without a movement profile resolves the dive through the weapon stance.
