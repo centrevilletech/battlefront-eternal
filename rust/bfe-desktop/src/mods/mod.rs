@@ -2361,13 +2361,13 @@ fn catalogue_layers(
                 // open_layers also opens ordinary nested archives. A matching outer name and
                 // "Part 1.zip" inside it are not evidence of a part of the listed package.
                 let part = &layer.part;
-                let installer = layer.is_installer();
-                let described = part.archive.is_some() || part.version.is_some();
-                let identified = entry.part_of(&part.file_name).is_some() || entry.identify.as_ref().is_some_and(|id| {
-                    id.titles.iter().chain(&id.products).any(|t| identify::says_words(&part.title, t))
+                let described = layer.has_embedded_title || part.archive.is_some() || part.version.is_some();
+                let listed = (layer.is_installer() || described) && entry.part_of(&part.file_name).is_some();
+                let identified = entry.identify.as_ref().is_some_and(|id| {
+                    (layer.has_embedded_title && id.titles.iter().chain(&id.products).any(|t| identify::says_words(&part.title, t)))
                         || part.archive.as_ref().is_some_and(|a| id.archives.iter().any(|n| n.eq_ignore_ascii_case(a)))
                 });
-                if !(installer || described) || !identified {
+                if !listed && !identified {
                     return Err(problem(format!("{} is not a recognized part of {}.", part.file_name, entry.name)));
                 }
             }
@@ -3647,6 +3647,20 @@ mod tests {
         let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
         let path = root.join("new.bin");
         let archive = seven(&[("side/aaa.lvl", b"invented")]);
+        let title = "Battlefront 2 Remaster Part 4";
+        let outer = root.join("BF2_Remaster_Future.zip");
+        let inner = format!("{title}.bin");
+        // Identical display titles. Only the second one comes from a part's trailer.
+        zip(&outer, &[(&inner, &archive)]);
+        assert!(ctx.inspect_catalogue_file(&entry, &outer).is_err());
+        let titled = part_bin(&archive, &format!("Title={title}\n"), &[]);
+        zip(&outer, &[(&inner, &titled)]);
+        let seen = ctx.inspect_catalogue_file(&entry, &outer).unwrap();
+        assert_eq!(seen.parts[0].title, title);
+        assert_eq!(seen.parts[0].listed_as, None);
+        fs::remove_file(outer).unwrap();
+        fs::write(&path, titled).unwrap();
+        assert_eq!(ctx.inspect_catalogue_file(&entry, &path).unwrap().parts[0].title, title);
         let info = "Archive=extra.7z\nTitle=Battlefront 2 Remaster Part 4\nVersion=150327\n";
         fs::write(&path, part_bin(&archive, info, &[])).unwrap();
         let seen = ctx.inspect_catalogue_file(&entry, &path).unwrap();
