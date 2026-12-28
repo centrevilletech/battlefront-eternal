@@ -217,7 +217,7 @@ fn max_deg_bound_2004(name: &str, seat: usize, weapon: usize, range: f64) -> f64
     }
 }
 
-fn clamp_seat_yaw(hull_yaw: f64, want_rel: f64, limits: Option<[f64; 2]>, _wrap: bool) -> f64 {
+fn clamp_seat_yaw(hull_yaw: f64, want_rel: f64, limits: Option<[f64; 2]>) -> f64 {
     let Some([lo, hi]) = limits else { return hull_yaw + want_rel };
     let mid = 0.5 * (lo + hi);
     let rel = if lo + 0.04 >= hi { mid } else { (mid + want_rel).clamp(lo + 0.02, hi - 0.02) };
@@ -356,9 +356,8 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                     h.flight.state = Some(crate::flight::FlightState::Flying);
                                     h.flight.gear = 0.0;
 
-                                    let (yaw_lim, wrap_yaw, pitch_lim) = (
+                                    let (yaw_lim, pitch_lim) = (
                                         h.seats[s].yaw_limits,
-                                        h.seats[s].wrap_yaw,
                                         h.seats[s].pitch_limits,
                                     );
                                     let (seat_yaw, seat_pitch) = if flying && s == 0 {
@@ -366,7 +365,7 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                         fwd.apply_quaternion(&h.quaternion);
                                         (fwd.x.atan2(fwd.z), fwd.y.clamp(-1.0, 1.0).asin())
                                     } else {
-                                        let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim, wrap_yaw);
+                                        let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim);
                                         let sp_mid = 0.5 * (pitch_lim[0] + pitch_lim[1]);
                                         let sp = if pitch_lim[0] + 0.04 >= pitch_lim[1] {
                                             sp_mid
@@ -724,9 +723,8 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                 h.flight.state = Some(crate::flight::FlightState::Flying);
                                 h.flight.gear = 0.0;
 
-                                let (yaw_lim, wrap_yaw, pitch_lim) = (
+                                let (yaw_lim, pitch_lim) = (
                                     h.seats[s].yaw_limits,
-                                    h.seats[s].wrap_yaw,
                                     h.seats[s].pitch_limits,
                                 );
                                 let (seat_yaw, seat_pitch) = if flying && s == 0 {
@@ -734,7 +732,7 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                     fwd.apply_quaternion(&h.quaternion);
                                     (fwd.x.atan2(fwd.z), fwd.y.clamp(-1.0, 1.0).asin())
                                 } else {
-                                    let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim, wrap_yaw);
+                                    let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim);
                                     let sp_mid = 0.5 * (pitch_lim[0] + pitch_lim[1]);
                                     let sp = if pitch_lim[0] + 0.04 >= pitch_lim[1] {
                                         sp_mid
@@ -1380,9 +1378,8 @@ fn audit_all_2005_vehicle_seats() {
                                         h.quaternion = q;
                                         h.flight.state = Some(crate::flight::FlightState::Flying);
                                         h.flight.gear = 0.0;
-                                        let (yaw_lim, wrap_yaw, pitch_lim) = (
+                                        let (yaw_lim, pitch_lim) = (
                                             h.seats[s].yaw_limits,
-                                            h.seats[s].wrap_yaw,
                                             h.seats[s].pitch_limits,
                                         );
                                         let (seat_yaw, seat_pitch) = if flying && s == 0 {
@@ -1390,7 +1387,7 @@ fn audit_all_2005_vehicle_seats() {
                                             fwd.apply_quaternion(&h.quaternion);
                                             (fwd.x.atan2(fwd.z), fwd.y.clamp(-1.0, 1.0).asin())
                                         } else {
-                                            let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim, wrap_yaw);
+                                            let sy = clamp_seat_yaw(h.yaw, pcase.aim_dy, yaw_lim);
                                             let sp_mid = 0.5 * (pitch_lim[0] + pitch_lim[1]);
                                             let sp = if pitch_lim[0] + 0.04 >= pitch_lim[1] {
                                                 sp_mid

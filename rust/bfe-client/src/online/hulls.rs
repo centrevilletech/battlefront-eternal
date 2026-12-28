@@ -296,7 +296,7 @@ fn seat_forward(flying: bool, seat: usize, frame: [f64; 4], [yaw, pitch]: [f64; 
 #[allow(clippy::too_many_arguments)]
 fn seat_aim_origin(
     view: &super::seat_view::View, seat: usize, flying: bool, first_person: bool,
-    position: Vector3, _heading: f64, hull_q: Quaternion, flight: Option<Quaternion>,
+    position: Vector3, hull_q: Quaternion, flight: Option<Quaternion>,
     [aim_yaw, pitch]: [f64; 2], dir: Vector3,
 ) -> Vector3 {
     use bfe_presentation::layout::camera_frame as cf;
@@ -1221,14 +1221,13 @@ impl Hulls {
             let hull_q = Quaternion::new(out[o::QUATERNION], out[o::QUATERNION + 1], out[o::QUATERNION + 2], out[o::QUATERNION + 3]);
             let frame = std::array::from_fn(|i| out[o::FRAME + i]);
             let flight = model.flying.then(|| Quaternion::new(frame[0], frame[1], frame[2], frame[3]));
-            let heading = self.owner.placed_heading(slot.rig);
             let at = self.owner.slot_seats(slot.rig, 0) + seat_no * seat::STRIDE;
             let input = &mut self.owner.stream_in[at..at + seat::STRIDE];
             let aim = [input[seat::AIM_YAW], input[seat::PITCH]];
             let dir = v3(seat_forward(model.flying, seat_no, frame, aim));
             let origin = seat_aim_origin(
                 &model.views[seat_no], seat_no, model.flying, sight.first_person,
-                position, heading, hull_q, flight, aim, dir,
+                position, hull_q, flight, aim, dir,
             );
             let point = sight.point(origin, dir);
             input[seat::POSE] = 1.;

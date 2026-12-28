@@ -97,7 +97,8 @@ bot seats fire; tethers; bot bodies placed at their seats.
   the shared camera aim origin, `seat_aim_origin`, in both simulation and
   client prediction), or the initial thing along a bot's `intent.aim` (else
   the seat's aim) from the seat's eye. Turret nodes pose in the hull's local
-  frame (with a bounded yaw-only ring parallax correction on rolled hulls).
+  frame. A yaw-only ring takes a small correction toward the reticle in a
+  person's seat only; a bot's turns at its seat's rate.
   Rounds leave the weapon's real fire points, at that point once a barrel
   points there, else along the barrel; a weapon with no aimer nodes
   converges onto the target ahead of the muzzle for human crew, while

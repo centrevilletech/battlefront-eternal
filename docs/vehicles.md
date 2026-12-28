@@ -723,9 +723,9 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
 - Turret nodes are posed in the hull's local frame (accounting for hull
   pitch and roll on slopes and banking turns). A yaw-only turret ring
   (`PitchTurnFactor = 0`, non-split) applies a rate-limited yaw parallax
-  correction (1.5 rad/s) toward the sight hit on rolled hulls so pitch-only
-  child guns stay aligned with the reticle without visible single-tick
-  ring jumps.
+  correction (at most 1.5 rad/s) toward the sight hit, for a person's seat
+  only, so pitch-only child guns stay aligned with the reticle without
+  visible single-tick ring jumps. A bot's ring turns only at its seat's rate.
 - A human seat's aim origin is shared between simulation and client
   prediction (`seat_aim_origin`): the seat's eye in first person, and the
   chase camera's rest position brought forward along the aim to the eye's

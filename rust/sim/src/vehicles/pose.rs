@@ -520,6 +520,7 @@ impl Hull {
     /// aimers turned toward its target (a turn only with time, dt > 0).
     fn pose_seat(&mut self, i: usize, dt: f64) {
         let (aim_yaw, pitch) = (self.seats[i].aim_yaw, self.seats[i].pitch);
+        let human = self.is_human_seat(i);
         let seats = &self.seats; let driver = self.driver; let seat_index = self.seat_index;
         let p = self.pose.as_mut().unwrap();
         let root = p.rig.root;
@@ -541,7 +542,9 @@ impl Hull {
                 })
             });
             if p.seats[i].pitch_factor == 0.0 && !has_split {
-                let want_corr = target.and_then(|t| {
+                // Only a person's target lies along the seat's aim. A bot's lies where
+                // it wants to aim, and its ring still turns at the seat's own rate.
+                let want_corr = target.filter(|_| human).and_then(|t| {
                     p.rig.tree.update_world_matrix(turret, true, false);
                     let mut at = Vector3::default();
                     p.rig.tree.get_world_position(turret, &mut at);
@@ -554,7 +557,9 @@ impl Hull {
                         None
                     }
                 }).unwrap_or(0.0);
-                if dt > 0.0 {
+                if !human {
+                    p.seats[i].ring_corr = 0.0;
+                } else if dt > 0.0 {
                     p.seats[i].ring_corr = approach(
                         p.seats[i].ring_corr,
                         want_corr,
@@ -1098,6 +1103,7 @@ mod gunner_tests {
         h.seat_index = 1;
         h.seats[1].aim_yaw = 0.0;
         h.seats[1].pitch = 0.0;
+        h.seats[1].lease = Some(super::super::hull::Lease { network_human: true, ..Default::default() });
         h.pose.as_mut().unwrap().seats[1].ring_corr = 0.0;
         let sight_origin = Vector3::new(0.0, 5.5, 0.0); // 2.5 m above ring at y=3
         let dt = 1.0 / 60.0;
@@ -1117,6 +1123,21 @@ mod gunner_tests {
         for _ in 0..20 { h.pose_seat(1, dt); }
         let corr_settled = h.pose.as_ref().unwrap().seats[1].ring_corr;
         assert!((corr_settled - corr_far).abs() > 0.05, "ring should finish converging to the rolled near target");
+
+        // 7. A bot that wants to aim 40 degrees off its seat's aim: its ring stays at the
+        // seat's aim, which turns at the seat's own rate, and gains nothing from the target.
+        h.seats[1].lease = Some(super::super::hull::Lease::default());
+        let wanted = aim_vector(40.0_f64.to_radians(), 0.0);
+        h.pose.as_mut().unwrap().seats[1].target = None;
+        h.pose_seat(1, dt);
+        let turret = h.pose.as_ref().unwrap().seats[1].turret.expect("a turret ring");
+        let ring = |h: &super::super::hull::Hull| h.pose.as_ref().unwrap().rig.tree.node(turret).quaternion;
+        let at_seat = ring(&h);
+        h.pose.as_mut().unwrap().seats[1].target = Some(Vector3::new(wanted.x * 40.0, 5.5, wanted.z * 40.0));
+        for _ in 0..30 { h.pose_seat(1, dt); }
+        let (now, corr) = (ring(&h), h.pose.as_ref().unwrap().seats[1].ring_corr);
+        assert_eq!(corr, 0.0, "a bot's ring takes no correction");
+        assert_eq!([now.x, now.y, now.z, now.w], [at_seat.x, at_seat.y, at_seat.z, at_seat.w], "a bot's ring stays at the seat's aim");
     }
 }
 

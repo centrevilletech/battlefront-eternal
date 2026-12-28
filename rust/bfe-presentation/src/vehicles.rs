@@ -699,13 +699,6 @@ impl Vehicles {
         })
     }
 
-    /// The heading placed for this frame before the seat aims are posed.
-    pub fn placed_heading(&self, rig: usize) -> f64 {
-        let r = &self.rigs[rig];
-        let q = r.tree.node(r.root).quaternion;
-        math::atan2(2.0 * (q.x * q.z + q.w * q.y), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
-    }
-
     /// Read the same pose that supplied the muzzle matrices. Leg-side
     /// outputs and the number of aimers vary with the vehicle class.
     pub fn posed_aimer(&self, rig: usize, slot: usize, seat: usize, weapon: usize, index: usize) -> Option<PosedAimer> {
