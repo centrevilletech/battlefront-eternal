@@ -3618,7 +3618,8 @@ impl Scene {
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
             let seat = (!fixed && !piloting && receiver.own.alive && receiver.own.remote.is_none())
                 .then(|| resources.cameras.mounted_view(&resources.hulls, &resources.turrets)).flatten();
-            resources.first_person.select_cockpit(seat, &world, 1. / camera.snapshot().values[0], camera_dt);
+            let body = resources.cameras.mounted[0].and_then(|rig| resources.hulls.walker_body(rig));
+            resources.first_person.select_cockpit(seat, &world, 1. / camera.snapshot().values[0], camera_dt, body);
             if resources.first_person.cockpit_active() {
                 // The vehicle around the eye is not drawn behind its own cockpit, whether its crew shows or not.
                 resources.cameras.arms_scale = 1.;

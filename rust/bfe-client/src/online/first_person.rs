@@ -1,7 +1,7 @@
 //! FirstPersonView's cold rig and rigid-part admission. Units owns its pose,
 //! clip selection and held model; the renderer's view phase owns the depth
 //! clear and separate lens. No native animation controller is introduced.
-use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Cockpits, Seat}};
+use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Body, Cockpits, Seat}};
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::{loader::authored_json, BattleContent};
@@ -189,9 +189,11 @@ impl Prepared {
     }
 }
 impl Views {
-    /// The seat the player looks out of, none on foot or in the chase view, and the camera's place.
-    pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64) {
+    /// The seat the player looks out of, none on foot or in the chase view, the camera's place and the walker's
+    /// body whose steps move its cockpit.
+    pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64, body: Option<Body>) {
         self.cockpits.select(seat, camera, wide, dt);
+        self.cockpits.step(body);
     }
 
     pub(crate) fn cockpit_active(&self) -> bool {

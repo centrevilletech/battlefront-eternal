@@ -427,6 +427,8 @@ struct Model {
     // A walker's feet: its foot detector's content, its
     // StompEffect group and each foot's bone.
     feet: Option<(Value, Option<usize>, Vec<usize>)>,
+    // The body bone whose travel moves the cockpit: a walker's, but not an AT-AT's or AT-TE's.
+    walker_body: Option<usize>,
 }
 /// A replicated mounted shot waiting for the playout clock to reach its tick.
 #[derive(Clone, Copy)]
@@ -742,10 +744,9 @@ impl Hulls {
                 nodes.iter().map(|n| n["name"].as_str().unwrap_or("").to_string()).collect(),
                 effect,
             );
-            if let Some((node, inverse)) = nodes[1..1 + bone_count].iter()
-                .position(|n| n["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("bone_root")))
-                .and_then(|bone| inverses.get(bone).map(|inverse| (bone + 1, *inverse)))
-            {
+            let body = nodes[1..1 + bone_count].iter()
+                .position(|n| n["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("bone_root")));
+            if let Some((node, inverse)) = body.and_then(|bone| inverses.get(bone).map(|inverse| (bone + 1, *inverse))) {
                 if let Some(fx) = fx.as_mut() { fx.body_carrier(node, Matrix4 { elements: inverse }); }
             }
             let guns: Vec<Vec<SeatGun>> = records["seats"].as_array().unwrap().iter().enumerate().map(|(i, s)| {
@@ -803,6 +804,7 @@ impl Hulls {
                 death_span,
                 feet: walker_feet(&class.record, &records, &bones, clips.as_ref(), walk_length, &effect),
                 fx,
+                walker_body: body.filter(|_| base == "walker").map(|bone| bone + 1),
             });
         }
         // The fixed hull pool is shared by class, with a minimum reservation
@@ -1032,6 +1034,19 @@ impl Hulls {
             return false;
         }
         touches_triangles(positions, indices, point, reach)
+    }
+    /// Where a walker's body bone stands on its hull as this frame draws it.
+    pub(crate) fn walker_body(&self, rig: usize) -> Option<super::seat_cockpit::Body> {
+        let slot = self.slots.iter().find(|slot| slot.rig == rig)?;
+        let node = self.models[slot.model].walker_body?;
+        let nodes = self.owner.slot_nodes(rig, 0)?;
+        let mut hull = Matrix4::default();
+        hull.elements.copy_from_slice(&nodes[n::WORLD..n::WORLD + 16]);
+        hull.invert();
+        let at = node * n::STRIDE + n::WORLD + 12;
+        let mut body = Vector3::new(nodes[at], nodes[at + 1], nodes[at + 2]);
+        body.apply_matrix4(&hull);
+        Some((slot.identity?, [body.x, body.y, body.z]))
     }
     /// A hull's frame as this frame draws it (its root: the player's own
     /// predicted hull, a hover's bob and lean).
@@ -2568,6 +2583,7 @@ mod recoil_tests {
             death_span: 0.,
             fx: None,
             feet: None,
+            walker_body: None,
         };
         let mut slots = Vec::new();
         for _ in 0..slots_count {
@@ -2629,6 +2645,28 @@ mod recoil_tests {
         row[r::SCHEMA] = 8.;
         let bytes = serde_json::to_vec(&payload).unwrap();
         receiver.publications.push(&row, &bytes);
+    }
+
+    #[test]
+    fn a_walkers_body_is_measured_on_its_own_hull_wherever_it_stands_and_faces() {
+        let (mut hulls, collision, world) = test_hulls(1);
+        let mut receiver = Receiver::new(Value::Null);
+        let fleet = Fleet::empty_for_test(&mut collision.borrow_mut(), world);
+        let mut fx = HullEffects::default();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        let mut row = vehicle_row(20, 1, [30., 2., -8.], 0.);
+        row[r::QUATERNION + 1] = 0.6;
+        row[r::QUATERNION + 3] = 0.8;
+        receiver.set_test_row(0, row);
+        hulls.frame(&receiver, 0., 1. / 60., &fleet, &mut fx, &sight);
+        let rig = hulls.slots[0].rig;
+        assert_eq!(hulls.walker_body(rig), None, "only a walker's cockpit steps");
+        // The second bone of the test rig stands 1.5 m to one side of the hull and 1 m up.
+        hulls.models[0].walker_body = Some(2);
+        let (walker, at) = hulls.walker_body(rig).unwrap();
+        assert_eq!(walker, (20, 1));
+        assert!(at.iter().zip([-1.5, 1., 0.]).all(|(a, b)| (a - b).abs() < 1e-9), "{at:?}");
     }
 
     #[test]
@@ -2897,7 +2935,7 @@ mod recoil_tests {
                 walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
                 flying: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
                 seats: seats.len(), tow_node: None, has_tow: false, rider: Vec::new(), hover: 0.,
-                death_span: 0., fx: None, feet: None,
+                death_span: 0., fx: None, feet: None, walker_body: None,
             };
             let inv_count = model.inverses.len();
             let mut hulls = Hulls {
