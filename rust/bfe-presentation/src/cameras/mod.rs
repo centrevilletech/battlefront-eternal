@@ -238,6 +238,11 @@ impl Phase {
         self.authored_pilot_chase = enabled;
         self.vehicle.authored_pilot_chase = enabled;
     }
+    /// The 2005 side roll last shown, which this frame's `DIVE` belongs to.
+    /// Defaults to `None`: a 2004 dive runs on the frame's time.
+    pub fn set_roll_clock(&mut self, roll: Option<motion::RollClock>) {
+        self.motion.roll = roll;
+    }
     // Cold preview/test lifecycle reset, with all linear buffers retained.
     // This mirrors recreating the old camera controllers on a fresh scene.
     // Resource ids remain stable because cold content has not been replaced.
