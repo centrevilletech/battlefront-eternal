@@ -87,10 +87,17 @@ fn swbf1_local_fire_reaches_the_mixer_when_a_distant_shot_follows_in_a_full_fram
             p.classes[0][class::FIRE] = 1.;
             actor(&mut p, 0, emitter_kind::SOLDIER);
             p.emitters[0][emitter::MOUNTED] = mounted as u8 as f64;
+            // A mounted shot can use the player's second weapon channel.
+            // The 2004 client puts the hull's firing position on the player emitter.
+            let channel = usize::from(mounted);
+            if mounted {
+                p.emitters[0][emitter::Z] = -8.;
+            }
             weapon(&mut p, 0, 0);
+            weapon(&mut p, 1, 0);
             actor(&mut p, 1, emitter_kind::SOLDIER);
             p.emitters[1][emitter::Z] = -350.;
-            weapon(&mut p, 1, 1);
+            weapon(&mut p, 2, 1);
 
             // Fill the virtual pool with audible but quieter effects.
             let mut background = Ask::new(0, EFFECTS);
@@ -99,10 +106,10 @@ fn swbf1_local_fire_reaches_the_mixer_when_a_distant_shot_follows_in_a_full_fram
                 assert_ne!(p.play(background), SILENT);
             }
             tick(&mut p, 0.02, &[]);
-            let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1)];
+            let shots = [event(event_kind::FIRE, 0, channel), event(event_kind::ACTOR_FIRE, 1, 2)];
             let (_, allocations) = bfe_test_alloc::measure_thread(|| tick(&mut p, 0.02, &shots));
             assert_eq!(allocations, 0);
-            assert!(p.playing(p.player_weapon_state[0].v1), "local shot stolen before mixing");
+            assert!(p.playing(p.player_weapon_state[channel].v1), "local shot stolen before mixing");
             let shot = p.engine.voices.iter().find(|v| !v.done && v.sound == 1 && v.emitter == 0).unwrap();
             assert!(shot.real);
             let mut commands = p.engine.commands.as_slice();
