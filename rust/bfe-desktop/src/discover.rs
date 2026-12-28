@@ -2252,20 +2252,20 @@ pub fn find_gog_install_for(opts: &FindGameOptions, family: GameFamily) -> Optio
 fn download_finished(dir: &Path, app: &str) -> bool {
     let library = dir.parent().filter(|p| p.ends_with("steamapps/common")).and_then(Path::parent);
     let apps = library.map_or_else(|| dir.join("steamapps"), Path::to_path_buf);
+    let partial = apps.join("downloading").join(app).exists();
     let Ok(raw) = fs::read_to_string(apps.join(format!("appmanifest_{app}.acf"))) else {
-        return !apps.join("downloading").join(app).exists();
+        return !partial;
     };
     if library.is_some() && parse_install_dir(&raw).is_some_and(|name| {
         dir.file_name().is_some_and(|file| !file.to_string_lossy().eq_ignore_ascii_case(&name))
     }) {
         return true; // A separate copy beside the one Steam manages.
     }
-    // Keep accepting unflagged copies in bottles. 4 alone means fully installed,
-    // without an outstanding update, pause or validation.
-    parse_vdf_key_values(&raw, "stateflags").first().map_or_else(
-        || !apps.join("downloading").join(app).exists(),
-        |state| state == "4",
-    )
+    // Keep accepting unflagged copies in bottles. 4 is fully installed. With 2 (an update is
+    // offered but has not started) or 64 (running) the files are still whole.
+    parse_vdf_key_values(&raw, "stateflags").first().map_or(!partial, |state| {
+        state.parse::<u32>().is_ok_and(|flags| flags & !(2 | 64) == 4 && (flags & 2 == 0 || !partial))
+    })
 }
 
 /// Discovers all valid installations for `family` on the system.

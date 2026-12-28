@@ -4146,9 +4146,15 @@ fn mac_steam_waits_for_the_download_even_when_the_game_already_looks_valid() {
         extra: vec![game.clone()],
     };
     let scan = || find_game_installs_for(&options, GameFamily::Swbf2);
-    for state in ["1026", "6", "4"] {
+    let partial = apps.join("downloading/6060");
+    for (state, downloading, ready) in [
+        ("1026", true, false), ("1026", false, false), ("1030", true, false), ("6", true, false),
+        // Complete, with an update Steam has not started: a player's working copy stays usable.
+        ("6", false, true), ("4", false, true),
+    ] {
+        if downloading { fs::create_dir_all(&partial).unwrap(); } else { let _ = fs::remove_dir_all(&partial); }
         fs::write(&manifest, format!(r#""installdir" "Star Wars Battlefront II" "StateFlags" "{state}""#)).unwrap();
-        assert_eq!(scan().len(), usize::from(state == "4"), "state {state}");
+        assert_eq!(scan().len(), usize::from(ready), "state {state}, downloading {downloading}");
     }
     fs::remove_dir_all(&game).unwrap();
     assert!(scan().is_empty());

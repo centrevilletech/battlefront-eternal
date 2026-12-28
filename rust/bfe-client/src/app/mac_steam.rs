@@ -175,7 +175,9 @@ impl Flow {
         let pending: Vec<_> = GameFamily::ALL.into_iter().filter(|&g| {
             only.map_or_else(|| saved_games.split_whitespace().any(|s| s == g.as_str()), |one| one == g)
         }).collect();
-        let used_console = saved_games.split_whitespace().any(|s| s == "console");
+        // The Console was opened for the saved games, not for another one added later.
+        let used_console = saved_games.split_whitespace().any(|s| s == "console")
+            && pending.iter().any(|g| saved_games.split_whitespace().any(|s| s == g.as_str()));
         Self {
             page: if pending.is_empty() { Page::Choice } else if used_console { Page::Waiting } else { Page::Store },
             pending, saved, steam: None, tools: Tools::default(), used_console,
@@ -223,8 +225,9 @@ impl Flow {
         };
         self.pending.iter().map(|&g| {
             let folder = game_profile(g).steamcmd_folder;
-            // mkdir without -p for the destination also protects a copy created after Copy.
-            format!(r#"(d="$HOME/Games/{folder}" && mkdir -p "$HOME/Games" && mkdir "$d" && printf 'Steam account name: ' && read -r account && {} +@sSteamCmdForcePlatformType windows +force_install_dir "$d" +login "$account" +app_update {} validate +quit)"#, quote(cmd), game_profile(g).steam_app)
+            // mkdir without -p for the destination also protects a copy created after Copy. rmdir
+            // only takes an empty folder, which a failed sign-in leaves behind.
+            format!(r#"(d="$HOME/Games/{folder}" && mkdir -p "$HOME/Games" && {{ rmdir "$d" 2>/dev/null; mkdir "$d"; }} && printf 'Steam account name: ' && read -r account && {} +@sSteamCmdForcePlatformType windows +force_install_dir "$d" +login "$account" +app_update {} validate +quit)"#, quote(cmd), game_profile(g).steam_app)
         }).collect()
     }
 
@@ -240,6 +243,11 @@ impl Flow {
             Page::Choice => {
                 v.title = "WHICH GAME DO YOU WANT TO PLAY?".into();
                 v.detail = "Either game works on its own. Steam lists the originals as Windows games. We can help you download the files to play on your Mac.".into();
+                if setup.outdated {
+                    v.warning = true;
+                    v.title = "GAME DATA NEEDS AN UPDATE".into();
+                    v.detail = "These game files were prepared by a different version. Choose a game to download its files from Steam, choose the folder of your copy, or copy current prepared files from your other computer.".into();
+                }
                 for game in GameFamily::ALL {
                     button(game_name(game), Step::Select(Some(game)));
                 }
@@ -283,7 +291,7 @@ impl Flow {
                 v.title = "STEAMCMD HELP".into();
                 if self.tools.steamcmd.is_some() {
                     v.detail = "Copy one command at a time. Paste in Terminal and press Return. Enter your account name there. Give your password and Steam Guard code only to SteamCMD.".into();
-                    v.help = "Setup checks automatically. If the folder already exists, use Choose Game Folder or move it aside first. Nothing there will be replaced.".into();
+                    v.help = "Setup checks automatically. If the folder already has files, use Choose Game Folder or move it aside first. Nothing there will be replaced.".into();
                 } else if self.tools.brew.is_some() {
                     v.detail = "Copy the command to install SteamCMD. Open Terminal, press Command-V and Return, then come back here.".into();
                 } else if self.tools.package {
@@ -380,9 +388,15 @@ mod tests {
             let single = Flow::new(saved.clone(), Some(game));
             assert_eq!(single.commands(), ["@sSteamCmdForcePlatformType windows", command]);
         }
+        fs::write(&saved, "swbf1 console").unwrap();
+        assert_eq!(Flow::new(saved.clone(), Some(Swbf1)).page, Page::Waiting);
+        assert_eq!(Flow::new(saved.clone(), Some(Swbf2)).page, Page::Store);
         setup.steam_action(Step::Back);
         setup.steam_action(Step::Back);
         assert!(!saved.exists());
+        setup.outdated = true;
+        assert_eq!(setup.view().title, "GAME DATA NEEDS AN UPDATE");
+        assert_eq!(setup.actions()[0].1, Action::Mac(Step::Select(Some(Swbf1))));
     }
 
     #[test]
@@ -438,10 +452,42 @@ mod tests {
         for (i, year, id) in [(0, "2004", "1058020"), (1, "2005", "6060")] {
             let line = &lines[i];
             assert!(line.contains(&format!(r#""$HOME/Games/Battlefront{year}""#)));
-            assert!(line.contains(r#"mkdir "$d" &&"#));
             assert!(line.contains(r#"'a user'\''s folder/steamcmd'"#));
             assert!(line.contains(r#"+@sSteamCmdForcePlatformType windows +force_install_dir "$d" +login "$account""#));
             assert!(line.ends_with(&format!("+app_update {id} validate +quit)")));
         }
+    }
+
+    /// Runs the copied command against a stand-in SteamCMD.
+    #[cfg(unix)]
+    #[test]
+    fn copied_command_runs_and_never_touches_a_folder_with_files() {
+        use std::{io::Write, os::unix::fs::PermissionsExt, process::Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("a user's home");
+        fs::create_dir_all(&home).unwrap();
+        let tool = home.join("steamcmd");
+        fs::write(&tool, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/ran\"\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut flow = Flow::new(dir.path().join("choice"), Some(Swbf2));
+        flow.page = Page::Tools;
+        flow.tools.steamcmd = Some(tool);
+        let line = flow.commands().remove(0);
+        let run = || {
+            let _ = fs::remove_file(home.join("ran"));
+            let mut shell = Command::new("/bin/sh").args(["-c", &line]).env("HOME", &home)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let _ = shell.stdin.take().unwrap().write_all(b"player\n");
+            shell.wait().unwrap();
+            fs::read_to_string(home.join("ran")).ok()
+        };
+        let game = home.join("Games/Battlefront2005");
+        let expected = format!("+@sSteamCmdForcePlatformType\nwindows\n+force_install_dir\n{}\n+login\nplayer\n+app_update\n6060\nvalidate\n+quit\n", game.display());
+        assert_eq!(run(), Some(expected.clone()));
+        // A failed sign-in leaves the folder empty: the same command works again.
+        assert_eq!(run(), Some(expected));
+        fs::write(game.join("mod.txt"), "mine").unwrap();
+        assert_eq!(run(), None);
+        assert_eq!(fs::read_to_string(game.join("mod.txt")).unwrap(), "mine");
     }
 }
