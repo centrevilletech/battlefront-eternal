@@ -1088,9 +1088,50 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         assert!(cam.p.distance_to(&input.feet) > 3., "turn uphill: eye at {:?}", cam.p);
     }
 
-    // Only the bottom corners meet the lip, only the top corners meet the roof.
-    input.feet = Vector3::default();
+    // Looking up retracts the eye towards the slope. The rendered near
+    // plane keeps its full width and height even on a shortened boom.
+    use bfe_presentation::cameras::{lens::Lens, math::{add, rotate, DEG}};
     input.yaw = 0.;
+    for (x, z, feet_y, lens) in [
+        (0.52, -0.24, 0.243, Lens::RELEASED),
+        (-0.52, -0.24, 0.243, Lens::player(1., 1., 1.)),
+        // At maximum pitch the uphill corner cannot fit anywhere along the rail.
+        (0.8, 0., 0.08, Lens::player(1., 1., 1.)),
+    ] {
+        input.feet.y = feet_y;
+        camera.lens = lens;
+        let mut ground = Slope(x, z);
+        camera.reset(&def);
+        for pitch in [0.4, 0.25, 0.05, 0., -0.4] {
+            input.pitch = pitch;
+            camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut ground);
+            let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
+            let height = |p: Vector3| p.y - x * p.x - z * p.z;
+            assert!(cam.near > 0.);
+            if z != 0. || pitch == -0.4 {
+                assert_eq!(cam.near, soldier::CHASE_NEAR);
+            } else if pitch == 0.4 {
+                assert!(cam.near < soldier::CHASE_NEAR);
+            }
+            assert!(cam.p.z < -0.5, "pitch {pitch}: pulled into the soldier");
+            assert!(height(cam.p) >= -1e-8, "pitch {pitch}: eye {} m above ground", height(cam.p));
+            for dx in [-top * cam.aspect, top * cam.aspect] {
+                let corner = add(cam.p, rotate(Vector3::new(dx, -top, -cam.near), cam.q));
+                assert!(height(corner) >= -1e-8, "pitch {pitch}: corner {} m above ground", height(corner));
+            }
+        }
+    }
+
+    // Only the bottom corners meet the lip, only the top corners meet the roof.
+    camera.lens = Lens::RELEASED;
+    input.feet = Vector3::default();
+    input.pitch = -0.06;
+    input.yaw = 0.;
+    world.boxes.push(([-2., 0., -1.7], [-0.5, 2., -1.5]));
+    world.boxes.push(([0.5, 0., -1.7], [2., 2., -1.5]));
+    camera.reset(&def);
+    camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut world);
+    assert!(cam.p.z < -3., "clear doorway: eye at {:?}", cam.p);
     for obstacle in [
         ([-1., 0., -1.6], [1., 0.55, -1.5]),
         ([-1., 1., -3.], [1., 2., -0.1]),
@@ -1191,7 +1232,12 @@ fn a_soldier_backed_against_a_wall_is_never_seen_from_inside() {
             };
             let mut world = Counting { world: &mut walls, casts: 0 };
             camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
-            assert_eq!(world.casts, if swbf2 { 1 } else { 5 }, "rays a frame");
+            if !swbf2 && posture == 2 {
+                // Five main rays and at most two checks per lower corner.
+                assert!((5..=9).contains(&world.casts), "prone rays: {}", world.casts);
+            } else {
+                assert_eq!(world.casts, if swbf2 { 1 } else { 5 }, "rays a frame");
+            }
             assert_eq!(cam.near, soldier::CHASE_NEAR);
             // A stance change eases the camera over a few frames; judge a settled one.
             if frame % 300 < 45 {
