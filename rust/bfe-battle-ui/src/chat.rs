@@ -77,17 +77,23 @@ impl ChatMessage {
     /// Server messages suppress the speaker name even if one was supplied (`[SERVER] <text>`),
     /// whereas player messages prepend `name: ` when `name` is non-empty.
     pub fn formatted_line(&self) -> String {
+        let mut line = self.formatted_prefix();
+        line.push_str(&self.text);
+        line
+    }
+
+    /// The channel and speaker, kept separate when the scoreboard needs to elide a long name.
+    pub fn formatted_prefix(&self) -> String {
         let prefix = match self.channel {
             ChatChannel::Server => "[SERVER] ",
             ChatChannel::Team => "[TEAM] ",
             ChatChannel::Global => "",
         };
-        let speaker = if !self.name.is_empty() && self.channel != ChatChannel::Server {
-            format!("{}: ", self.name)
+        if !self.name.is_empty() && self.channel != ChatChannel::Server {
+            format!("{prefix}{}: ", self.name)
         } else {
-            String::new()
-        };
-        format!("{prefix}{speaker}{}", self.text)
+            prefix.to_owned()
+        }
     }
 }
 
@@ -327,6 +333,21 @@ pub fn route_battle_key(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_its_channel_and_speaker_then_its_text() {
+        let line = |channel, name: &str| {
+            let message = ChatMessage { name: name.into(), text: "hold: here".into(), channel, time: 0.0, tick: None };
+            assert_eq!(message.formatted_line(), message.formatted_prefix() + "hold: here");
+            message.formatted_prefix()
+        };
+        assert_eq!(line(ChatChannel::Global, "Cedar"), "Cedar: ");
+        assert_eq!(line(ChatChannel::Team, "Кедр"), "[TEAM] Кедр: ");
+        // The server speaks under its own tag, whatever name came with the message.
+        assert_eq!(line(ChatChannel::Server, "Cedar"), "[SERVER] ");
+        assert_eq!(line(ChatChannel::Global, ""), "");
+        assert_eq!(line(ChatChannel::Team, ""), "[TEAM] ");
+    }
 
     #[test]
     fn online_submission_waits_for_server_echo_and_cancel_sends_nothing() {

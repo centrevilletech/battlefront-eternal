@@ -437,7 +437,8 @@ RESET TO DEFAULTS); the pause menu's rows, questions, YES and NO.
 global chat (yellow), Y team chat (green), Enter sends, and Escape cancels.
 Text entry clears and disables gameplay input. Messages are drawn as text,
 limited to 240 characters, with eight recent lines and a twelve-second
-visibility period. Open chat shows the kept history.
+visibility period. Open chat shows the kept history. On the Battlefront (2004) scoreboard
+the feed moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
 
 Offline, a sent message echoes locally. In an online battle it goes to the
 server, and the messages the server accepts and routes (global, team and

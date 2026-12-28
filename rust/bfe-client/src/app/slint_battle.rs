@@ -326,6 +326,8 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
     if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
+    // Classic draws its own board, but both its peek and end screens use Slint chat.
+    bm.set_classic_score_visible(!page_score && board_open && !pause_open);
     let swbf2 = battle.authority.family() == bfe_family::GameFamily::Swbf2;
     root.global::<super::slint_ui::Stats2Model>().set_active(swbf2);
     bm.set_pause_open(pause_open);
@@ -417,7 +419,8 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
         .filter(|message| fallback && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
         .map(|message| BattleChatLine {
-            text: message.formatted_line().into(),
+            prefix: message.formatted_prefix().into(),
+            text: message.text.as_str().into(),
             color: color(message.channel),
         }).collect::<Vec<_>>());
 }
