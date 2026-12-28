@@ -19,6 +19,8 @@ use std::collections::HashMap;
 /// jumped, or moved faster than a body does.
 const FAST: f32 = 15.;
 
+mod latency;
+
 pub(super) struct Battle {
     pub(super) world: Context,
     pub(super) rt: Runtime<crate::local::context::Native>,
@@ -183,6 +185,12 @@ fn open(unit: &str, seed: u32, bots: u32) -> Result<Battle, String> {
 }
 
 pub(super) fn open_in(selection: MissionSelection, side: String, unit: Option<&str>, preferences: MissionPreferences) -> Result<Battle, String> {
+    open_with_content(selection, side, unit, preferences).map(|(battle, _)| battle)
+}
+
+fn open_with_content(
+    selection: MissionSelection, side: String, unit: Option<&str>, preferences: MissionPreferences,
+) -> Result<(Battle, bfe_content_native::BattleContent), String> {
     let root = root();
     let seed = selection.seed;
     let options = Options {
@@ -225,7 +233,7 @@ pub(super) fn open_in(selection: MissionSelection, side: String, unit: Option<&s
     let world = prepared.engine.world_context();
     let rt = Runtime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot)?;
     Publication::new(&slot.block, &slot.bytes)?.deliver(slot.client, &mut receiver, 0.0)?;
-    Ok(Battle { world, rt, slot, receiver, characters, now_ms: 0., tick: 0, spans: HashMap::new() })
+    Ok((Battle { world, rt, slot, receiver, characters, now_ms: 0., tick: 0, spans: HashMap::new() }, content))
 }
 
 impl Battle {

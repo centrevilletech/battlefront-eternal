@@ -716,7 +716,7 @@ impl Bench {
             |body| (body.position, body.velocity, body.posture as usize, body.air.map_or(0, |air| air as u8 + 1), body.fuel),
         );
         let shown_tick = if receiver.infantry_view.is_some() {
-            receiver.clock.shown
+            replay.predicted_ticks().map_or(receiver.clock.shown, |(_, shown)| shown)
         } else if replay.displayed.is_some() {
             replay.shown_tick()
         } else {

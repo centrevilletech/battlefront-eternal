@@ -1753,6 +1753,8 @@ pub struct BattleController {
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
     keys_released: bool,
+    /// The fraction of a tick a stopped local world is drawn at.
+    stopped_alpha: Option<f64>,
     /// Commands sent to the local world, and when the input line was last logged.
     commands_sent: u64,
     input_logged_s: f64,
@@ -1919,6 +1921,18 @@ fn advance_instant_action_request(
         next.seed = Some(next_seed());
     }
     next
+}
+
+/// The input clock runs on while a local world is stopped, but no command moves the predicted player
+/// past his last tick. Hold the drawn fraction, and carry on from it, so he does not sway between two ticks.
+fn drawn_alpha(held: &mut Option<f64>, stopped: bool, alpha: f64, accumulator: &mut f64) -> f64 {
+    if stopped {
+        return *held.get_or_insert(alpha);
+    }
+    held.take().map_or(alpha, |alpha| {
+        *accumulator = alpha * STEP;
+        alpha
+    })
 }
 
 impl BattleController {
@@ -2670,6 +2684,7 @@ impl BattleController {
             spawn_answer: Default::default(),
             input_accumulator: 0.0,
             keys_released: false,
+            stopped_alpha: None,
             commands_sent: 0,
             input_logged_s: 0.,
             spawn_port,
@@ -4155,6 +4170,10 @@ impl BattleController {
             self.input_accumulator -= STEP;
             steps += 1;
         }
+        if steps == MAX_FRAME_STEPS && matches!(self.authority, BattleAuthority::InstantAction { .. }) {
+            // The local world has run the rest of a long stall already.
+            self.input_accumulator %= STEP;
+        }
         let alpha_interp = (self.input_accumulator / STEP).clamp(0.0, 1.0);
 
         let (generation, flight_mode) = match &self.authority {
@@ -4336,6 +4355,7 @@ impl BattleController {
                 if !halted {
                     self.keys_released = false;
                 }
+                let alpha_interp = drawn_alpha(&mut self.stopped_alpha, self.keys_released, alpha_interp, &mut self.input_accumulator);
                 // Once a second: what became of the player's commands. "sent"
                 // against the world's "taken", "refused" and "late", the keys
                 // of the newest one, and everything that can shut input off.
@@ -4353,7 +4373,7 @@ impl BattleController {
                 sender.preview(receiver);
                 sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
-                    replay.present_local(receiver, sender);
+                    replay.present_local(receiver, sender, dt);
                     sender.note_replayed_zoom(replay.predicted_zoom());
                 } else {
                     replay.frame(receiver, sender);
@@ -6809,6 +6829,20 @@ mod local_own_shot_tests {
     }
 
     #[test]
+    fn a_stopped_battle_holds_the_drawn_fraction_and_goes_on_from_it() {
+        use super::{drawn_alpha, STEP};
+        let (mut held, mut accumulator) = (None, 0.);
+        assert_eq!(drawn_alpha(&mut held, false, 0.75, &mut accumulator), 0.75);
+        for alpha in [0.25, 0.75, 0.1] {
+            assert_eq!(drawn_alpha(&mut held, true, alpha, &mut accumulator), 0.25);
+        }
+        assert_eq!(accumulator, 0.);
+        assert_eq!(drawn_alpha(&mut held, false, 0.9, &mut accumulator), 0.25);
+        assert_eq!(accumulator, 0.25 * STEP);
+        assert_eq!(drawn_alpha(&mut held, false, 0.5, &mut accumulator), 0.5);
+    }
+
+    #[test]
     fn local_space_aim_follows_the_field_even_without_infantry_prediction_or_group_clocks() {
         use crate::local::space::{Counts, History};
         use crate::online::{input::Sender, receiver::Receiver, replay::Replay};
@@ -6841,7 +6875,7 @@ mod local_own_shot_tests {
         let sender = Sender::new(&[]);
         for (tick, x) in [(60., 12.), (120., 14.)] {
             receiver.clock.arrive(tick, tick / 60., 3.).unwrap();
-            replay.present_local(&receiver, &sender);
+            replay.present_local(&receiver, &sender, 1. / 60.);
             let collision = replay.collision.borrow();
             let rock = collision.state.bodies.iter().find(|body| body.prop).unwrap();
             assert_eq!(rock.matrix[12], x);
@@ -6898,7 +6932,7 @@ mod local_own_shot_tests {
                 sender.preview(r);
                 sender.ease_walker_turn(r, 1. / 120.);
                 if local {
-                    replay.present_local(r, sender);
+                    replay.present_local(r, sender, 1. / 120.);
                     let body = replay.displayed.as_ref().unwrap();
                     assert_eq!([body.aim_yaw, body.aim_pitch], [r.own.yaw, r.own.pitch]);
                 } else {
@@ -6931,7 +6965,7 @@ mod local_own_shot_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A local 2005 battle draws the player's body from the world's own ticks:
+    // When local prediction is unavailable, the world's own ticks supply the body:
     // no arsenal of his is replayed in this client, so no shot of his is shown
     // at the trigger press, and the world's record of each must not be taken
     // as already heard (nor its first-person shoot as already played). An
