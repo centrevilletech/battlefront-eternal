@@ -301,7 +301,10 @@ state moves the whole body.
 In Battlefront II Instant Action on the ground, the camera and the player's
 soldier interpolate the last two predicted movement ticks. The prediction
 replays pending commands, including sprint and roll, from the local world's
-latest correction. Mouse motion turns the view between commands. Other
+latest correction. Mouse motion turns the view between commands. While the
+battle is paused the drawn fraction of a tick is held. After a stall the
+commands of the slow frame share the ticks the world ran meanwhile, and the
+command clock slows with a world that cannot keep 60 ticks a second. Other
 soldiers stay on the world display clock. Seats, droidekas, remote droids,
 space battles and frames without a usable prediction keep the local world's
 body samples. The chase view uses the released five-ray obstruction test.

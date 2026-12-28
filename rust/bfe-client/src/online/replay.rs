@@ -1030,7 +1030,7 @@ impl Replay {
         if on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none() {
             self.followed = true;
             self.local_prediction = true;
-            self.present_body(sender.history.loose.alpha, dt);
+            self.present_local_body(sender.history.loose.alpha, dt);
             if let Some(shown) = &mut self.displayed {
                 apply_local_infantry_aim(shown, r, sender);
             }
@@ -1038,6 +1038,15 @@ impl Replay {
         } else {
             self.present_local_infantry(r, sender);
         }
+    }
+    /// Stairs are drawn as the local world climbs them. The body counts the ground's lifts from
+    /// the correction it was replayed from, a new count at every tick here, so the online stair
+    /// offset would drop him a step and creep back.
+    fn present_local_body(&mut self, alpha: f64, dt: f64) {
+        for body in self.body.iter_mut().chain(&mut self.before) {
+            body.ground_adjustment = 0.;
+        }
+        self.present_body(alpha, dt);
     }
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = true;
@@ -1941,6 +1950,30 @@ mod loose_tests {
         assert!(frames.windows(2).all(|pair| pair[1] < pair[0]), "{frames:?}");
         let next_tick = shown(&[30., 24.], 0., 0.);
         assert!((frames[3] - next_tick).abs() < 1e-12, "{} {next_tick}", frames[3]);
+    }
+
+    // Walking up a slope the ground lifts him 4 cm a tick, and the replay counts those lifts from
+    // the newest correction, two or three ticks ago by turns. He must be drawn rising evenly.
+    #[test]
+    fn a_local_climb_is_drawn_evenly_whatever_the_number_of_replayed_ticks() {
+        let dir = std::env::temp_dir().join(format!("bfe-client-local-climb-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        for frame in 0..240 {
+            let (tick, alpha) = (f64::from(frame / 2 + 1), f64::from(frame % 2) / 2.);
+            let replayed = f64::from(3 - frame % 2);
+            let at = |tick: f64, ticks: f64| Soldier { position: [0., 0.04 * tick, 0.], ground_adjustment: 0.04 * ticks, ..Default::default() };
+            replay.before = Some(at(tick - 1., replayed - 1.));
+            replay.body = Some(at(tick, replayed));
+            replay.present_local_body(alpha, 1. / 120.);
+            let (shown, expected) = (replay.displayed.as_ref().unwrap().position[1], 0.04 * (tick - 1. + alpha));
+            // The first frame of a life is drawn at the body.
+            assert!(frame == 0 || (shown - expected).abs() < 1e-9, "frame {frame}: {shown} {expected}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // When local 2005 infantry has no client-side body prediction, body
