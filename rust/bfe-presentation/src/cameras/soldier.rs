@@ -110,6 +110,8 @@ pub struct Soldier {
 /// The near distance of both games' scene camera on foot, in metres (their
 /// maps' NearSceneRange sets it).
 pub const CHASE_NEAR: f64 = 0.5;
+/// The nearest a prone soldier's chase camera draws when the ground is right at its lens, as a cockpit's does.
+const LEAST_NEAR: f64 = 0.03;
 /// Where each posture's chase camera pulls in from (stand, crouch, prone), in
 /// the soldier's frame: a point inside the body of a soldier of the class's
 /// CollisionRootScale, the same for every class of that size in both games. The
@@ -266,7 +268,7 @@ impl Soldier {
                 let k = 1.0 - M::exp(-15.0 * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
                 self.inner = if fresh { want } else { mix(self.inner, want, k) };
                 torso = self.inner;
-                if !self.near_clearance && input.zoom <= 1.0 {
+                if !self.near_clearance {
                     // A mouse turn uphill can put the head below ground before
                     // the next collision step lifts the body. Keep casting
                     // from the torso all the way to the shared upright offset,
@@ -572,7 +574,7 @@ impl Soldier {
         // rendered near plane stays full size. Only sweep a corner along
         // the rail if it is blocked at the eased eye: a sweep starting
         // underground would otherwise pull in on the way out of the floor.
-        if prone && self.clear_smooth > 0. && self.clear_smooth < 1. {
+        if prone && self.clear_smooth < 1. {
             let width = half_height * cam.aspect;
             let closest = plus(from, dir, near);
             let offsets = [-width, width].map(|x| rotate(V::new(x, -half_height, -near), cam.q));
@@ -581,12 +583,12 @@ impl Soldier {
             let fit = |world: &mut C, eye, offset: V| {
                 let far = offset.length();
                 world.cast(eye, norm(offset), far, false).filter(|&d| d > 0. && d < far - 1e-8)
-                    .map_or(near, |d| near * d / far)
+                    .map_or(near, |d| v8math::max(near * d / far, LEAST_NEAR))
             };
             for offset in offsets {
                 let limit = fit(world, eye, offset);
                 if limit < near {
-                    if let Some(hit) = world.cast(add(closest, offset), dir, travel, false) {
+                    if let Some(hit) = (travel > 0.).then(|| world.cast(add(closest, offset), dir, travel, false)).flatten() {
                         self.clear_smooth = (hit / seg).clamp(0., self.clear_smooth);
                     } else {
                         cam.near = v8math::min(cam.near, limit);

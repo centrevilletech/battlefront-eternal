@@ -1189,6 +1189,54 @@ fn prone_chase_clears_a_slope_when_the_other_corner_hits_cover() {
 }
 
 #[test]
+fn prone_chase_stays_back_when_zoomed_and_above_ground_against_a_wall() {
+    use bfe_presentation::cameras::{lens::Lens, math::{add, rotate, DEG}, motion::Motion, soldier, Camera};
+    struct Backed(Slope, BoxWorld);
+    impl Cast for Backed {
+        fn cast(&mut self, p: Vector3, d: Vector3, far: f64, s: bool) -> Option<f64> {
+            let wall = self.1.cast(p, d, far, s);
+            self.0.cast(p, d, wall.unwrap_or(far), s).or(wall)
+        }
+    }
+    let prone = soldier::Section { center: [0., 0.54, 0.], offset: [0., 0., 3.2], tilt: 0.1, ..Default::default() };
+    let mut def = soldier::Def::default();
+    (def.sections[2], def.sections[5]) = (prone, prone);
+    let mut cam = Camera {
+        p: Vector3::default(), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.),
+        fov: 65., aspect: 16. / 9., near: 0.3, far: 1000.,
+    };
+    let mut input = soldier::Input {
+        feet: Vector3::default(), yaw: 0., pitch: -0.06, posture: 2, zoom: 1., first: false,
+        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+    };
+    // A weapon that zooms in third person keeps the camera behind him, in and out of its zoom.
+    let mut camera = soldier::Soldier::new();
+    camera.chase = Some(1.);
+    let mut floor = BoxWorld { boxes: vec![([-20., -1., -20.], [20., 0., 20.])] };
+    for frame in 0..180 {
+        input.zoom = if (60..120).contains(&frame) { 2. } else { 1. };
+        camera.frame::<V8, _>(1. / 60., &input, &def, &Motion::default(), &mut cam, &mut floor);
+        assert!(cam.p.z < -3., "zoom {}, frame {frame}: eye at {:?}", input.zoom, cam.p);
+    }
+    // Backed against a wall on a cross-slope the boom has no room left, and the lens still stays above the ground.
+    (input.zoom, input.pitch, input.feet) = (1., 0.08, Vector3::new(0., 0.08, 0.));
+    camera.lens = Lens::player(1., 1., 1.);
+    for x in [0.8, -0.8] {
+        let mut world = Backed(Slope(x, 0.), BoxWorld { boxes: vec![([-8., -8., -3.], [8., 8., -0.42])] });
+        camera.reset(&def);
+        for _ in 0..30 {
+            camera.frame::<V8, _>(1. / 60., &input, &def, &Motion::default(), &mut cam, &mut world);
+            let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
+            assert!(cam.near >= 0.03);
+            for dx in [-top * cam.aspect, top * cam.aspect] {
+                let corner = add(cam.p, rotate(Vector3::new(dx, -top, -cam.near), cam.q));
+                assert!(corner.y - x * corner.x >= -1e-8, "corner {} m above ground", corner.y - x * corner.x);
+            }
+        }
+    }
+}
+
+#[test]
 fn rising_from_prone_at_a_wall_keeps_the_eye_continuous() {
     use bfe_presentation::cameras::{math::DEG, motion::Motion, soldier, Camera};
     let mut def = soldier::Def::default();
