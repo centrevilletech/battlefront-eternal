@@ -72,6 +72,13 @@ pub struct Recipe {
     pub bolt: bool,
     pub additive: bool,
 }
+impl Recipe {
+    // The bolt shader boosts RGB before blending. An alpha-composited
+    // core already carries the texture's full colour and coverage.
+    pub(crate) fn boosted_bolt(&self) -> bool {
+        self.bolt && self.additive
+    }
+}
 pub struct Prepared {
     pub recipes: Vec<Recipe>,
     keys: BTreeMap<(usize, bool, bool, bool), usize>,
@@ -177,6 +184,19 @@ impl Prepared {
     pub fn ordnance(&mut self, name: &str) -> Option<usize> {
         self.textures.get(name).copied().map(|image| self.batch(image, false, true, true))
     }
+    pub fn bolt_core(&mut self, name: &str) -> Option<usize> {
+        self.textures.get(name).copied().map(|image| self.batch(image, false, true, false))
+    }
+    // Quads are published in handle order, but batches normally sort by
+    // first use. Reserve the shared glow before any alpha core, even if a
+    // different weapon fires first or the first visible core has no glow.
+    fn first_glow(&self) -> Option<usize> {
+        let image = *self.textures.get("lightglow")?;
+        if !self.recipes.iter().any(|r| r.bolt && !r.additive) {
+            return None;
+        }
+        self.keys.get(&(image, false, true, true)).copied()
+    }
     pub async fn admit(
         self,
         content: &BattleContent,
@@ -276,6 +296,7 @@ impl Prepared {
         let mut modern = bridge.actors.enabled().then(|| {
             Box::new(crate::graphics::particles::Frame::new(swbf2, &effects.gpu_tracks))
         });
+        let glow = self.first_glow();
         for recipe in self.recipes {
             // Between complete materials the window can safely present its
             // loading screen. All bindings must be re-established afterwards.
@@ -285,7 +306,7 @@ impl Prepared {
             }
             let key = if recipe.analytic {
                 "effects/particle-analytic"
-            } else if recipe.bolt {
+            } else if recipe.boosted_bolt() {
                 "effects/particle-bolt"
             } else {
                 "effects/particle-cpu"
@@ -337,7 +358,8 @@ impl Prepared {
             let stride = if recipe.analytic { 18 } else { 21 };
             let at = words;
             words += capacity * stride;
-            batches.push(Batch { target: BatchTarget::Effect(handle), analytic: recipe.analytic, at, stride, capacity, count: 0, order: 0 });
+            let order = u32::from(glow == Some(batches.len()));
+            batches.push(Batch { target: BatchTarget::Effect(handle), analytic: recipe.analytic, at, stride, capacity, count: 0, order });
             if let Some(frame) = &mut modern {
                 frame.register(handle, recipe);
             }
@@ -415,7 +437,7 @@ impl Prepared {
             haze: None,
             trails: Vec::new(),
             batches,
-            sequence: 0,
+            sequence: u32::from(glow.is_some()),
             effect_batches: self.effect_batches,
             drop_shadow: self.drop_shadow,
             glows: glows.into_iter().map(|(_, glow)| glow).collect(),
@@ -485,7 +507,7 @@ struct Batch {
     stride: usize,
     capacity: usize,
     count: usize,
-    // Its place among the batches by first use, from one; zero until then.
+    // First-use order from one, with the Classic bolt glow reserved when needed.
     order: u32,
 }
 impl Batch {
@@ -1109,6 +1131,52 @@ fn near_eye_alpha(depth: f32, half_size: f32) -> f32 {
 #[cfg(test)]
 mod batch_capacity_tests {
     use super::*;
+
+    #[test]
+    fn bolt_core_keeps_its_texture_at_unit_gain_separate_from_additive_glow_and_particles() {
+        let mut prepared = Prepared {
+            recipes: vec![], keys: BTreeMap::new(), effect_batches: vec![], effect_models: vec![],
+            textures: BTreeMap::from([("shared".into(), 7)]), drop_shadow: None,
+        };
+        let particle = prepared.batch(7, false, false, false);
+        let glow = prepared.ordnance("shared").unwrap();
+        let core = prepared.bolt_core("shared").unwrap();
+        assert_eq!(prepared.bolt_core("shared"), Some(core));
+        assert_eq!(prepared.bolt_core("missing"), None);
+        assert_eq!(prepared.recipes.len(), 3);
+        assert_ne!(particle, core);
+        assert_eq!(prepared.recipes[core].image, 7);
+        assert!(!prepared.recipes[core].additive);
+        assert!(!prepared.recipes[core].boosted_bolt());
+        assert!(prepared.recipes[glow].additive);
+        assert!(prepared.recipes[glow].boosted_bolt());
+    }
+
+    #[test]
+    fn classic_glow_precedes_both_cores_regardless_of_first_use() {
+        let mut prepared = Prepared {
+            recipes: vec![], keys: BTreeMap::new(), effect_batches: vec![], effect_models: vec![],
+            textures: BTreeMap::from([("a".into(), 3), ("b".into(), 4), ("lightglow".into(), 5)]), drop_shadow: None,
+        };
+        assert_eq!(prepared.first_glow(), None);
+        let a = prepared.bolt_core("a").unwrap();
+        let glow = prepared.ordnance("lightglow").unwrap();
+        let b = prepared.bolt_core("b").unwrap();
+        let first = prepared.first_glow();
+        assert_eq!(first, Some(glow));
+        for order in [[a, glow, b], [glow, b, a], [b, a, glow]] {
+            let mut sequence = u32::from(first.is_some());
+            let mut batches: [_; 3] = std::array::from_fn(|i| Batch {
+                target: BatchTarget::Effect(i as u32), analytic: false, at: 0, stride: 21,
+                capacity: 2, count: 0, order: u32::from(first == Some(i)),
+            });
+            for i in order {
+                batches[i].add(&mut sequence);
+            }
+            assert!(batches[glow].order < batches[a].order);
+            assert!(batches[glow].order < batches[b].order);
+        }
+    }
 
     #[test]
     fn one_material_accepts_the_whole_mission_pool_and_counts_excess_rows() {
