@@ -451,6 +451,7 @@ impl PersistedPlayerSettings {
         self.pause_kv.remove("audioLanguage2004");
         self.pause_kv.remove("enhanceModAudio");
         self.pause_kv.remove("gameplayTips");
+        self.pause_kv.remove("utilityBindings");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
 

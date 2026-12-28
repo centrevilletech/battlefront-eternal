@@ -4,6 +4,8 @@ import { Surface } from "surface.slint";
 
 export component PageTab inherits Interaction {
     in property <string> label;
+    in property <length> label-size: Theme.tab-font-size;
+    in property <length> label-padding: min(3.6 * Theme.tab-font-size, 4 * Theme.vw);
     in property <string> badge;
     in property <bool> selected-tab: false;
     property <color> text-color: root.selected-tab ? Theme.bfe-tab-active-ink : Theme.bfe-text;
@@ -13,7 +15,7 @@ export component PageTab inherits Interaction {
     property <length> badge-gap: root.badge == "" ? 0px : 0.8 * Theme.tab-font-size;
     preferred-height: (1.5625 + 1.5) * Theme.tab-font-size;
     height: self.preferred-height;
-    preferred-width: text.preferred-width + root.badge-gap + root.badge-w + min(3.6 * Theme.tab-font-size, 4 * Theme.vw);
+    preferred-width: text.preferred-width + root.badge-gap + root.badge-w + root.label-padding;
     opacity: root.visual-state == ControlState.disabled ? Theme.tab-disabled-opacity : 1;
     accessible-role: tab;
     accessible-label: root.label;
@@ -34,7 +36,7 @@ export component PageTab inherits Interaction {
         height: parent.height;
         text: Theme.format-label(Theme.localized(root.label), !Theme.bf2);
         font-family: Theme.font-family;
-        font-size: Theme.tab-font-size;
+        font-size: root.label-size;
         font-weight: 400;
         letter-spacing: 0.16 * self.font-size;
         color: root.text-color;

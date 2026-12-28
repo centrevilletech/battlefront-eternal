@@ -1,5 +1,46 @@
 use crate::input::{BattleInput, InputTrigger};
+use bfe_interface::hotkeys::utility::Keys;
 use winit::keyboard::KeyCode;
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Utility {
+    Screenshot,
+    Pause,
+    Consume,
+    Pass,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct UtilityContext {
+    pub covered: bool,
+    pub pause_main: bool,
+    pub replay: bool,
+    pub spectator: bool,
+}
+
+impl UtilityContext {
+    fn reserved(self, code: &str) -> bool {
+        (self.replay && crate::app::replays::Playback::owns_key(code))
+            || (self.spectator && crate::spectator::Spectator::owns_key(code))
+    }
+
+    pub fn screenshot_key(self, keys: &Keys, code: &str) -> bool {
+        !self.covered && keys.screenshot.as_deref() == Some(code) && !self.reserved(code)
+    }
+
+    /// Only the top-level pause menu accepts the alternate pause key,
+    /// including the key-up that finishes Resume. Camera and replay keys
+    /// retain their normal meaning while those controls are active.
+    pub fn route(self, keys: &Keys, code: &str, down: bool, repeat: bool, modified: bool) -> Utility {
+        if keys.pause.as_deref() == Some(code) && (!self.covered || self.pause_main) && !self.reserved(code) {
+            if down && (repeat || modified) { Utility::Consume } else { Utility::Pause }
+        } else if self.screenshot_key(keys, code) {
+            if down && !repeat && !modified { Utility::Screenshot } else { Utility::Consume }
+        } else {
+            Utility::Pass
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Overlays {
@@ -65,6 +106,76 @@ mod tests {
     use super::*;
     use bfe_family::GameFamily;
     use bfe_interface::{hotkeys::ControlContext::Infantry, Settings};
+
+    #[test]
+    fn utility_input_respects_overlays_and_does_not_repeat_or_allocate() {
+        let keys = Keys { screenshot: Some("F8".into()), pause: Some("KeyP".into()) };
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+            let play = UtilityContext::default();
+            let press = |code, covered, pause_main| UtilityContext { covered, pause_main, ..play }
+                .route(&keys, code, true, false, false);
+            assert_eq!(press("F12", false, false), Utility::Pass);
+            assert_eq!(press("F8", false, false), Utility::Screenshot);
+            assert_eq!(press("KeyP", false, false), Utility::Pause);
+            assert_eq!(press("KeyP", true, true), Utility::Pause);
+            assert_eq!(press("F8", true, true), Utility::Pass);
+            for key in ["F8", "KeyP"] {
+                assert_eq!(press(key, true, false), Utility::Pass);
+                assert_eq!(play.route(&keys, key, true, true, false), Utility::Consume);
+                assert_eq!(play.route(&keys, key, true, false, true), Utility::Consume);
+            }
+            assert_eq!(play.route(&keys, "F8", false, false, false), Utility::Consume);
+            let pause = UtilityContext { covered: true, pause_main: true, ..play };
+            assert_eq!(pause.route(&keys, "KeyP", false, false, true), Utility::Pause);
+        });
+        assert_eq!(allocations, 0);
+    }
+
+    #[test]
+    fn a_screenshot_keeps_the_controllers_trigger_held_across_both_edges() {
+        use crate::input::controller::PadKey;
+        let play = UtilityContext::default();
+        let keys = Keys { screenshot: Some("F12".into()), pause: None };
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut input = BattleInput::default();
+            input.set_profile(family, &Settings::new());
+            input.controller.occupy(family, Infantry);
+            input.pad_button(PadKey::Rt, true);
+            for (tick, down, repeat) in [(1, true, false), (2, true, true), (3, false, false)] {
+                if !play.screenshot_key(&keys, "F12") {
+                    input.release_controller();
+                }
+                let action = play.route(&keys, "F12", down, repeat, false);
+                assert_eq!(action, if tick == 1 { Utility::Screenshot } else { Utility::Consume });
+                assert!(input.controller_primary_only());
+                let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                assert_ne!(command.held, 0);
+                assert_eq!(command.primary_count, if tick == 1 { 1 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn playback_and_camera_keep_their_own_controls_but_leave_screenshots_available() {
+        let play = UtilityContext::default();
+        let replay = UtilityContext { replay: true, ..play };
+        let camera = UtilityContext { spectator: true, ..play };
+        for (context, controls) in [
+            (replay, ["KeyP", "BracketLeft", "BracketRight", "PageUp", "PageDown"]),
+            (camera, ["KeyF", "KeyM", "KeyC", "KeyA", "KeyW"]),
+        ] {
+            for key in controls {
+                let keys = Keys { screenshot: Some("F12".into()), pause: Some(key.into()) };
+                assert_eq!(play.route(&keys, key, true, false, false), Utility::Pause);
+                assert_eq!(context.route(&keys, "F12", true, false, false), Utility::Screenshot);
+                for down in [true, false] {
+                    assert_eq!(context.route(&keys, key, down, false, false), Utility::Pass);
+                }
+                let keys = Keys { screenshot: Some(key.into()), pause: None };
+                assert_eq!(context.route(&keys, key, true, false, false), Utility::Pass);
+            }
+        }
+    }
 
     fn game(settings: &Settings) -> BattleInput {
         let mut input = BattleInput::default();

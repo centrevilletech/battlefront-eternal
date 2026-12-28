@@ -648,6 +648,19 @@ fn on_foot_only_the_primary_reticle_draws_and_takes_the_target_colour() {
     assert_eq!(h.batch.tint[16..19], [RETICLE[0] as f32, RETICLE[1] as f32, RETICLE[2] as f32]);
 }
 #[test]
+fn a_spectator_notice_appends_to_the_camera_or_map_without_drawing_player_panels() {
+    let mut h = model();
+    h.fonts[0].glyphs.insert(b'6' as u16, Glyph { page: 1, advance: 8., bounds: [0., 0., 7., 12.], uv: [0., 0., 1., 1.] });
+    let _ = write!(h.stats_line, "66");
+    for map in [false, true] {
+        if map { h.spectator_map(); } else { h.batch.begin(); }
+        let before = h.batch.count;
+        h.spectator_notice();
+        assert_eq!(h.batch.count, before + 4);
+    }
+}
+
+#[test]
 fn the_stats_line_draws_with_the_hud_and_not_under_a_covering_overlay() {
     let mut h = model();
     h.fonts[0].glyphs.insert(b'6' as u16, Glyph { page: 1, advance: 8., bounds: [0., 0., 7., 12.], uv: [0., 0., 1., 1.] });

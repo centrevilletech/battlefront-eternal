@@ -123,10 +123,10 @@ impl Menu {
                 disabled: false,
             })
             .collect();
-        let tabs: Vec<_> = ["infantry", "vehicle", "starfighter", "jedi", "turret"]
+        let tabs: Vec<_> = ["infantry", "vehicle", "starfighter", "jedi", "turret", "utility"]
             .map(|id| OptionsTabItem {
                 id: id.into(),
-                label: id.to_uppercase().into(),
+                label: if id == "utility" { "UTILITIES".into() } else { id.to_uppercase().into() },
             })
             .into();
         let model = self.root.global::<OptionsModel>();
@@ -189,6 +189,7 @@ fn option_pages_keep_clear_of_the_bottom_buttons_from_their_first_frame() {
                 ("options-game", 4, 0),
                 ("options-controls", 3, 34),
                 ("options-controls", 1, 18),
+                ("options-controls", 1, 3),
             ] {
                 let place = format!("{id} with {rows} rows at {size:?} / {scale} in {look}");
                 menu.page(id, rows, bindings);
@@ -238,6 +239,34 @@ fn docking_returns_the_top_row_to_view_when_the_whole_page_fits() {
         + menu.root.global::<Theme>().get_option_height() / 2.;
     menu.click(540., y);
     assert_eq!(clicked.get(), 0);
+}
+
+#[test]
+fn the_last_controls_tab_is_reachable_with_long_labels_and_large_text() {
+    let menu = Menu::new();
+    let model = menu.root.global::<OptionsModel>();
+    let clicked = Rc::new(Cell::new(-1));
+    let hit = clicked.clone();
+    model.on_tab_selected(move |i| hit.set(i));
+    for scale in [1., 2.] {
+        menu.resize([1280, 800], scale);
+        menu.page("options-controls", 1, 3);
+        let labels = ["INFANTERIE", "VÉHICULE", "CHASSEUR STELLAIRE", "JEDI", "TOURELLE", "OUTILS"];
+        sync_rows(&menu.models.tabs, &labels.map(|label| OptionsTabItem {
+            id: label.into(),
+            label: label.into(),
+        }));
+        menu.settle();
+        let y = menu.panel()[0] + model.get_panel_pad_y() + 24.;
+        clicked.set(-1);
+        for x in (0..(1280. / scale) as usize).step_by(10) {
+            menu.click(x as f32, y);
+            if clicked.get() == 5 {
+                break;
+            }
+        }
+        assert_eq!(clicked.get(), 5, "last reachable tab at {scale}x");
+    }
 }
 
 #[test]

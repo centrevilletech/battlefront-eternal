@@ -42,6 +42,9 @@ pub(super) fn key(physical: PhysicalKey, state: ElementState, repeat: bool, synt
 
 pub(super) fn capture_pointer(ctrl: &mut OptionsController, event: &WindowEvent) -> bool {
     let Some(pointer) = pointer(event) else { return false };
+    if ctrl.capturing_utility() {
+        return true;
+    }
     if ctrl.controls_family() == GameFamily::Swbf2 {
         return ctrl.capture_swbf2_pointer(pointer);
     }
@@ -106,6 +109,84 @@ mod tests {
         ctrl.apply_event(MenuInputEvent::Action(row.action.clone().unwrap()));
         assert!(!click(ctrl, MouseButton::Left, ElementState::Released));
         assert_eq!(ctrl.stack.top().unwrap().key_capture.as_ref().unwrap().action, id);
+    }
+
+    #[test]
+    fn paused_utilities_round_trip_through_player_settings_in_both_games() {
+        use crate::{app::settings::AppSettingsStore, input::BattleInput};
+        use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
+        use bfe_interface::hotkeys::{utility::Keys, ControlContext};
+        use bfe_shell::{data::ShellData, screens::ShellApp};
+        use winit::keyboard::KeyCode;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = resolve_desktop_paths(&DesktopPathsOptions {
+            home: Some(dir.path().to_owned()),
+            env: [("BFE_USER_DATA_DIR".into(), dir.path().to_str().unwrap().into())].into(),
+            ..Default::default()
+        });
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut store = AppSettingsStore::load(paths.clone());
+            let mut app = ShellApp::new(ShellData::default(), None);
+            store.apply_to_shell_app(&mut app);
+            let context = OptionsContext { in_battle: true, ..Default::default() };
+            let mut ctrl = OptionsController::new(store.interface.clone(), context);
+            ctrl.open_battle_controls(family);
+            ctrl.apply_event(MenuInputEvent::Action(WidgetAction::SelectTab("utility".into())));
+            begin(&mut ctrl, "screenshot");
+            assert!(click(&mut ctrl, MouseButton::Right, ElementState::Pressed));
+            assert!(capture_pointer(&mut ctrl, &WindowEvent::MouseWheel {
+                device_id: DeviceId::dummy(),
+                delta: MouseScrollDelta::LineDelta(0., 1.),
+                phase: TouchPhase::Moved,
+            }));
+            assert!(ctrl.capturing_utility());
+            ctrl.on_key_down("Escape", false);
+            assert!(!store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+
+            let shot = if family == GameFamily::Swbf1 { "F8" } else { "F7" };
+            for (action, key) in [("screenshot", shot), ("pause", "KeyP"), ("presses.stats", "F5")] {
+                begin(&mut ctrl, action);
+                ctrl.on_key_down(key, false);
+                assert!(store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+            }
+            let reopened = AppSettingsStore::load(paths.clone());
+            let keys = Keys::read(&reopened.interface, family);
+            assert_eq!(keys.screenshot.as_deref(), Some(shot));
+            assert_eq!(keys.pause.as_deref(), Some("KeyP"));
+            assert_eq!(Keys::read(&reopened.interface, GameFamily::Swbf1).screenshot.as_deref(), Some("F8"));
+
+            let mut input = BattleInput::default();
+            input.set_profile(family, &reopened.interface);
+            for seat in ControlContext::ALL {
+                if family == GameFamily::Swbf1 {
+                    input.device.flight_mode = seat == ControlContext::Starfighter;
+                } else {
+                    input.set_context(seat);
+                }
+                for (tick, repeat) in [(1, false), (2, true)] {
+                    input.key_event(KeyCode::F5, true, repeat, false);
+                    let ((cmd, _, _, view), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                    assert_eq!(view.stats, !repeat, "{family:?} {seat:?}");
+                    assert_eq!((cmd.actions, cmd.held), (0, 0));
+                }
+                input.key_event(KeyCode::F5, false, false, false);
+            }
+            if family == GameFamily::Swbf2 {
+                let reset = MenuInputEvent::Action(WidgetAction::ResetPage("controls".into()));
+                ctrl.apply_event(reset.clone());
+                assert!(store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+                let reset_game = AppSettingsStore::load(paths.clone());
+                assert_eq!(Keys::read(&reset_game.interface, family).screenshot.as_deref(), Some("F12"));
+                assert_eq!(Keys::read(&reset_game.interface, GameFamily::Swbf1).screenshot.as_deref(), Some("F8"));
+                ctrl.apply_event(MenuInputEvent::StepOption { key: "controlsFamily".into(), dir: 1 });
+                ctrl.apply_event(reset);
+                assert!(store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+                let defaults = AppSettingsStore::load(paths.clone());
+                assert!(!defaults.player.values.contains_key("utilityBindings"));
+                assert!(!defaults.player.pause_kv.contains_key("utilityBindings"));
+            }
+        }
     }
 
     #[test]

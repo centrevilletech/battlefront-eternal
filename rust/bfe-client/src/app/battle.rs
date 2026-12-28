@@ -100,6 +100,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod name_tags;
+mod screenshot;
 mod shortcuts;
 pub(crate) mod spawn_answer;
 #[cfg(feature = "host-stills")]
@@ -1847,6 +1848,8 @@ pub struct BattleController {
     pad_takeoff: Option<&'static str>,
     /// Whether the window's own state (no interface over the battle) lets this frame draw straight into the window.
     pub direct_allowed: bool,
+    utilities: bfe_interface::hotkeys::utility::Keys,
+    screenshots: screenshot::Screenshots,
     /// True when `Shift` or `Ctrl` is held (`overlayChord` guard for `Backquote`).
     pub modifiers_shift_or_ctrl: bool,
     /// True when `Ctrl`, `Alt`, or `Meta` is held (chat open guard).
@@ -2704,6 +2707,8 @@ impl BattleController {
             settings_revision: u64::MAX,
             pad_takeoff: None,
             direct_allowed: false,
+            utilities: Default::default(),
+            screenshots: Default::default(),
             modifiers_shift_or_ctrl: false,
             modifiers_chat: false,
         };
@@ -3300,6 +3305,7 @@ impl BattleController {
         }
         let family = self.authority.family();
         self.input.set_profile(family, &settings.interface);
+        self.utilities = bfe_interface::hotkeys::utility::Keys::read(&settings.interface, family);
         if let Some(live) = &mut self.mission_screen {
             live.apply_bindings(&settings.interface);
         }
@@ -4607,7 +4613,11 @@ impl BattleController {
         self.scene.bridge.hud_model.in_cockpit = self.scene.in_cockpit();
         self.scene.bridge.hud_model.tooltips = settings.interface.get_bool("gameplayTips");
         self.scene.bridge.hud_model.stats_line.len = 0;
-        if settings.interface.get_bool("showStats") {
+        let (screenshot, screenshot_notice) = self.screenshots.frame(!overlay_active && focused && !hidden);
+        if let Some(message) = screenshot_notice {
+            use std::fmt::Write;
+            let _ = self.scene.bridge.hud_model.stats_line.write_str(super::text_language::caption(message));
+        } else if settings.interface.get_bool("showStats") {
             self.update_stats_line(graphics);
         }
         if self.spawn_ctrl.is_open() && self.mission_screen.is_some() {
@@ -4687,6 +4697,9 @@ impl BattleController {
             } else {
                 self.scene.bridge.hud_model.batch.begin();
             }
+            if screenshot_notice.is_some() {
+                self.scene.bridge.hud_model.spectator_notice();
+            }
         } else if overlay_active {
             self.sync_ports_cold(&settings.player.profile_name);
             self.update_and_build_overlays(dt);
@@ -4729,7 +4742,10 @@ impl BattleController {
         if !tracked {
             super::bench::apply_view(&mut view);
         }
-        self.scene.set_direct(graphics.id() == "opengl" && self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
+        // GL needs the canvas for readback. The modern renderer retains a
+        // capture of its native HUD and color targets even in direct mode.
+        self.scene.set_direct(graphics.id() == "opengl" && self.direct_allowed && !screenshot
+            && !overlay_active && !pause_visual && !page_spawn && !page_score);
         let behind=if spawn_full {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
         // filtered frame is drawn once and shown again once the 0.25 s open
@@ -4761,6 +4777,9 @@ impl BattleController {
                 else if self.direct_allowed { Output::Direct }
                 else { Output::StereoCanvas };
             graphics.draw_world(&mut self.scene, &view, output)?;
+            if screenshot {
+                self.screenshots.capture(self.scene.pixels(), self.scene.size, &settings.paths.user_data);
+            }
             // Before the menu's blur goes over it: the frame as the player saw it.
             if self.bug.picture_due() && self.pause_menu.is_open {
                 let reading = std::time::Instant::now();
@@ -5262,6 +5281,34 @@ impl BattleController {
                 "spawnPost":self.spawn_ctrl.model.post,"targets":targets,"posts":posts,
                 "items":items,"itemViews":self.scene.online.as_ref().map_or(0, |scene| scene.items.visible)
             }));
+        }
+    }
+
+    fn utility_context(&self) -> shortcuts::UtilityContext {
+        shortcuts::UtilityContext {
+            covered: self.options_open || self.is_overlay_open(),
+            pause_main: self.pause_menu.is_open && self.pause_menu.stack.len() == 1
+                && !self.pause_menu.audio_panel_open && !self.options_open && !self.chat.is_open(),
+            replay: self.playback.is_some(),
+            spectator: self.scene.spectator.is_some(),
+        }
+    }
+
+    pub(super) fn screenshot_key(&mut self, code: &str, settings: &AppSettingsStore) -> bool {
+        self.sync_input_settings(settings);
+        self.utility_context().screenshot_key(&self.utilities, code)
+    }
+
+    /// Only physical keyboard events can invoke utility bindings. A pad's
+    /// navigation keys, scripted actions and menu input keep their meanings.
+    pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
+        use shortcuts::Utility;
+        self.sync_input_settings(settings);
+        match self.utility_context().route(&self.utilities, code, down, repeat, self.modifiers_chat) {
+            Utility::Screenshot => self.screenshots.request(),
+            Utility::Pause => self.handle_key("Escape", down, repeat, settings),
+            Utility::Consume => {}
+            Utility::Pass => self.handle_key(code, down, repeat, settings),
         }
     }
 

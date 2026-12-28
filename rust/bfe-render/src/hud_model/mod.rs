@@ -701,6 +701,11 @@ impl HudModel {
         self.fonts[0].draw(&mut self.batch, m, 0.5, y + 0.5, text, SHADOW, 2, scale, scale, 0.);
         self.fonts[0].draw(&mut self.batch, m, 0., y, text, [242. / 255., 239. / 255., 230. / 255., 1.], 2, scale, scale, 0.);
     }
+    /// Append a short notice to the spectator's map or empty camera batch.
+    pub fn spectator_notice(&mut self) {
+        self.instrument(Instrument::Performance, Self::draw_stats_line);
+    }
+
     fn instrument(&mut self, role: Instrument, publish: impl FnOnce(&mut Self)) {
         let first = self.batch.count;
         publish(self);

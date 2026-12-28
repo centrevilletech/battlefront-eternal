@@ -10,6 +10,7 @@ mod audio_language;
 mod battle_controls;
 mod controller;
 mod renderer;
+mod utility;
 pub use renderer::RESTART_RENDERER;
 pub use controller::{PadButton, PadEvent, PadOptions, PadPage, PadRow, BUTTONS_PAGE as PAD_BUTTONS_PAGE, SETTINGS_PAGE as PAD_SETTINGS_PAGE};
 pub use battle_controls::CapturePointer;
@@ -698,6 +699,7 @@ fn build_controls_top_items(
     strings: &HashMap<String, String>,
 ) -> Vec<OptionsItem> {
     let keys: &[&str] = match tab {
+        crate::hotkeys::utility::TAB => &[],
         "starfighter" => &["flightSensitivity", "invertFlightY", "flightResponseCurve"],
         "vehicle" => &["mouseSensitivity", "invertMouse", "turretTurnAssist"],
         _ => &["mouseSensitivity", "invertMouse"],
@@ -741,6 +743,9 @@ fn build_controls_binding_entries(
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> Vec<ListEntry> {
+    if tab == crate::hotkeys::utility::TAB {
+        return utility::entries(settings, GameFamily::Swbf1, strings);
+    }
     // Select `flightBindings` on the `starfighter` tab and `keyBindings` on `infantry`/`vehicle`.
     let bindings = if tab == "starfighter" {
         let saved_val = settings.get("flightBindings");
@@ -800,7 +805,7 @@ pub fn controls_page(settings: &Settings, ctx: &OptionsContext, active_tab: &str
             }
         })
         .collect();
-    let tabs = TabsWidget::new("tabs", tab_items, active_tab, cw.tab_y, 24.0, FONT_TINY);
+    let tabs = TabsWidget::new("tabs", utility::add_tab(tab_items), active_tab, cw.tab_y, 24.0, FONT_TINY);
 
     // Sensitivity and Y-invert option rows above the bindings list.
     let top_opts = OptionsWidget::with_layout(
@@ -1461,7 +1466,8 @@ mod tests {
         assert_eq!(ctrl.controls_family, GameFamily::Swbf1);
         ctrl.on_key_down("ArrowRight", false);
         let Some(Widget::Tabs(tabs)) = ctrl.stack.top().unwrap().widget("tabs") else { panic!() };
-        assert_eq!(tabs.tabs.len(), 5);
+        assert_eq!(tabs.tabs.len(), 6);
+        assert_eq!(tabs.tabs[5].id, "utility");
         assert_eq!(tabs.tabs[0].label, "new tab");
         ctrl.apply_event(MenuInputEvent::Action(WidgetAction::SelectTab("jedi".into())));
         let Some(Widget::List(list)) = ctrl.stack.top().unwrap().widget("bindings") else { panic!() };
