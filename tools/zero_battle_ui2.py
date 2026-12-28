@@ -80,13 +80,27 @@ def _is_rotated_3d(rotation):
 def weapon_placements(data, sections):
     """Find a map source's own HUD without treating its other packages as interface data."""
     budget = ArchiveBudget()
-    for section in sections:
-        for tag, start, end in ucfb_chunks(data, *section):
-            if tag == b"hud_":
-                entries = parse_entries(data, start, end, budget=budget)
-                if entries[0]["name"] == "1playerhud":
-                    return _weapon_mesh_info(entries)
+    try:
+        for section in sections:
+            for tag, start, end in checked_chunks(data, *section, budget):
+                if tag == b"hud_":
+                    entries = parse_entries(data, start, end, budget=budget)
+                    if entries[0]["name"] == "1playerhud":
+                        return _weapon_mesh_info(entries)
+    except ConfigError:
+        # An optional map HUD can be unusable even when the model is valid.
+        # Abandon this lookup, including on exhaustion of the archive budget.
+        return {}
     return {}
+
+
+def installed_weapon_placements(game):
+    """Use the same installed or companion HUD as the shared catalog, when available."""
+    try:
+        tree = hud_files(game).get("1playerhud")
+    except (ConfigError, OSError):
+        return {}
+    return _weapon_mesh_info(tree["entries"]) if tree else {}
 
 
 def weapon_rotation(name, weapon_meshes):
@@ -275,7 +289,7 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                         name = (node_name(data, b, e) or "").lower()
                         if name in pending and name not in found:
                             fields = list(checked_chunks(data, b, e, budget))
-                            found[name] = fields
+                            found[name] = b, e, fields
                             needed_tex.update(_mesh_textures(data, fields, budget))
                 if not found:
                     continue
@@ -295,7 +309,9 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                 def side_diffuse(name):
                     return side_tex.get(name) or diffuse(name)
                 for name in sorted(found):
-                    model_parts = zero_hud_icon.parts(data, found[name], budget)
+                    b, e, fields = found[name]
+                    model_parts = zero_hud_icon.parts(data, fields, budget)
+                    zero_hud_icon.pose_weapon(data, b, e, name, model_parts)
                     available = remaining - (len(pending) - 1) * NATIVE_PIXELS
                     icon, bounds = _project_icon(name, model_parts, side_diffuse, weapon_meshes, available)
                     if not icon:

@@ -76,7 +76,7 @@ def pose_weapon(data, body, end, name, model):
             continue
         count = struct.unpack_from("<H", data, info[0] + len(key))[0]
         if not 1 <= count <= 256:
-            raise ConfigError("invalid icon skeleton size")
+            return False
         rig = parse_skeleton(data, start, stop)
         if not rig:
             return False
