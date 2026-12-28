@@ -498,6 +498,11 @@ fn mixed_row_and_blend_exhaustion_charges_each_omitted_item_once() {
     assert_eq!(mixed.instances.overflow.total_drops(), 476);
 }
 
+/// A texture the renderer has not seen yet.
+fn new_texture(r: &Renderer<glow::Context, NoMulti>) -> glow::Texture {
+    unsafe { r.core.gl.create_texture().unwrap() }
+}
+
 #[test]
 fn a_blended_record_draws_each_group_with_its_own_texture_and_range() {
     let mut r = synthetic_renderer(1024);
@@ -512,7 +517,7 @@ fn a_blended_record_draws_each_group_with_its_own_texture_and_range() {
     let mut textures = [0; 2];
     let mut raw = [0; 2];
     for i in 0..2 {
-        let gl_tex = unsafe { r.core.gl.create_texture().unwrap() };
+        let gl_tex = new_texture(&r);
         MOCK.with_borrow(|d| raw[i] = d.next_id);
         textures[i] = r.core.add_texture(gl_tex);
     }
@@ -741,7 +746,7 @@ fn native_casters_keep_stable_slots_reuse_free_slots_and_count_saturation() {
     let mut skin_tex_ids = Vec::new();
     let mut raw_gl_ids = Vec::new();
     for _ in 0..4 {
-        let gl_tex = unsafe { r.core.gl.create_texture().unwrap() };
+        let gl_tex = new_texture(&r);
         MOCK.with_borrow_mut(|d| {
             raw_gl_ids.push(d.next_id);
         });
