@@ -572,9 +572,17 @@ impl Animator {
                     clips,
                 );
             }
-            Action::Jet => {
-                self.legs += wrap(-self.legs) * ease(0.25, dt);
-                self.play(self.action_clip, dt, None, 1.0, clips);
+            // Off the ground the whole body turns with the aim, and what turn the legs still had runs out.
+            Action::Jump | Action::Fall | Action::Jet => {
+                self.legs = wrap(self.legs + turned);
+                self.legs -= self.legs * ease(0.25, dt);
+                let at = (self.action != Action::Jet).then_some(self.action_time);
+                self.play(self.action_clip, dt, at, 1.0, clips);
+            }
+            Action::LandSoft | Action::LandHard => {
+                self.legs = wrap(self.legs + turned);
+                self.legs -= self.legs * 0.1 * ease(0.25, dt);
+                self.play(self.action_clip, dt, Some(self.action_time), 1.0, clips);
             }
             Action::Thrown => {
                 self.legs += wrap(-self.legs) * ease(0.25, dt);
@@ -1359,6 +1367,64 @@ mod tests {
             anim.overlay_weapon(dt, &mut rig, &clips);
         }
         assert!(anim.weapon.is_some(), "reload overlay must keep its 0.5 s fade-out");
+    }
+
+    /// A soldier's root, pelvis, spine, neck and head, all on one spot, with one clip that holds them still.
+    fn standing() -> (DisplayRig, Vec<DisplayClip>, Tables) {
+        let id = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let bone = |name: &str, parent| BoneDesc { name: name.into(), parent, local: id };
+        let skel = Skeleton::actor(&[
+            bone("DummyRoot", -1), bone("bone_pelvis", 0), bone("bone_a_spine", 1), bone("bone_neck", 2), bone("bone_head", 3),
+        ]);
+        let clip = DisplayClip {
+            sample: Clip { frames: 2, fps: 1.0, root_motion: false, tracks: vec![1, 2, 3, 4], data: [0., 0., 0., 1., 0., 0., 0.].repeat(8) },
+            duration: 1.0,
+            speed: 0.,
+            idle: false,
+        };
+        let tables = Tables {
+            sets: [[0; 9]; 3], alert: [0; 9], transitions: [[NONE; 3]; 3], jump: 0, fall: 0, land_soft: 0, land_hard: 0,
+            dive: NONE, jet: 0, thrown: [[0; 4]; 2], fling: [0; 7], upper: vec![vec![0]],
+        };
+        (DisplayRig::new(&skel), vec![clip], tables)
+    }
+
+    #[test]
+    fn the_whole_body_turns_with_the_aim_through_a_jump_and_its_landing() {
+        let (mut rig, clips, tables) = standing();
+        let mut anim = Animator::new(&rig, clips.len());
+        let heading = |rig: &DisplayRig| {
+            let q = rig.tree.node(rig.root).quaternion;
+            2.0 * atan2(q.y, q.w)
+        };
+        let dt = 1.0 / 60.0;
+        for side in [1.0, -1.0] {
+            anim.reset(0.0);
+            // He looks to one side and strafes that way from take-off to the end of his landing.
+            for tick in 1..=50 {
+                let yaw = side * 0.03 * f64::from(tick);
+                let air = match tick { 1..=15 => 1, 16..=40 => 2, _ => 0 };
+                let velocity = Vector3::new(side * 5. * cos(yaw), 0., -side * 5. * sin(yaw));
+                anim.update(dt, &SoldierState { yaw, air, velocity, ..Default::default() }, &mut rig, &tables, &clips);
+                if tick < 50 {
+                    assert!((heading(&rig) - yaw).abs() < 1e-9, "tick {tick}: body {} aim {yaw}", heading(&rig));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legs_turned_by_a_strafe_come_round_to_the_aim_in_the_air() {
+        let (mut rig, clips, tables) = standing();
+        let mut anim = Animator::new(&rig, clips.len());
+        anim.legs = 0.8;
+        let state = SoldierState { air: 1, ..Default::default() };
+        anim.update(1.0 / 30.0, &state, &mut rig, &tables, &clips);
+        assert!((anim.legs - 0.6).abs() < 1e-9, "a quarter of the way each thirtieth of a second: {}", anim.legs);
+        for _ in 0..30 {
+            anim.update(1.0 / 30.0, &state, &mut rig, &tables, &clips);
+        }
+        assert!(anim.legs.abs() < 1e-3);
     }
 
     // A blast from each side throws him: his pelvis keeps the place its clip gives it over his feet, and
