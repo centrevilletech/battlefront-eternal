@@ -136,8 +136,8 @@ fn background(p: &mut Phase, count: usize) {
     tick(p, 0.02, &[]);
 }
 /// Whether this shot has a voice that is really playing.
-fn heard(p: &Phase, handle: u64) -> bool {
-    p.playing(handle) && p.engine.voices[(handle % CAPACITY as u64) as usize].real
+macro_rules! heard {
+    ($p:expr, $handle:expr) => { $p.playing($handle) && $p.engine.voices[$handle as usize % CAPACITY].real };
 }
 
 #[test]
@@ -158,8 +158,8 @@ fn swbf1_nearest_shots_are_heard_whoever_fires_them() {
         let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1), event(event_kind::ACTOR_FIRE, 2, 2)];
         let (_, allocations) = bfe_test_alloc::measure_thread(|| tick(&mut p, 0.02, &shots));
         assert_eq!(allocations, 0);
-        assert!(heard(&p, p.player_weapon_state[0].v1), "the player's shot was lost");
-        assert!(heard(&p, p.weapon_state[1].v1), "the closest soldier's shot was lost");
+        assert!(heard!(p, p.player_weapon_state[0].v1), "the player's shot was lost");
+        assert!(heard!(p, p.weapon_state[1].v1), "the closest soldier's shot was lost");
         assert_eq!(live(&p, 0), 61);
         assert_eq!(p.engine.voices.iter().filter(|v| v.real).count(), 32);
         assert_eq!(p.engine.order_len(), 64);
@@ -188,8 +188,8 @@ fn swbf1_shots_after_a_camera_change_are_scored_from_the_new_place() {
             let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1), event(event_kind::ACTOR_FIRE, 2, 2)];
             tick(&mut p, 0.02, &shots);
             let near = p.player_weapon_state[0].v1;
-            assert!(heard(&p, near), "the player's shot was lost");
-            assert!(heard(&p, p.weapon_state[1].v1), "the next seat's shot was lost");
+            assert!(heard!(p, near), "the player's shot was lost");
+            assert!(heard!(p, p.weapon_state[1].v1), "the next seat's shot was lost");
             // Culled where it is asked for once the old place is out of earshot.
             assert_eq!(p.weapon_state[2].v1 == SILENT, seat == 1000.);
             assert_eq!(p.engine.order_len(), 64);
