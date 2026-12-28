@@ -12,7 +12,7 @@ use bfe_render::{
     },
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use three::{CoordinateSystem, Matrix4};
 // store_summaries.rs battle payload: four booleans, loser team, then
 // overTime and the two nullable clocks. The preceding team table is variable.
@@ -509,6 +509,8 @@ pub struct Prepared {
     sharp: Option<Box<super::reticle_vectors::Reticles>>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
+    /// The clamped textures of the 2004 scope pictures, by content image (see `scope_images`).
+    scope_textures: BTreeMap<usize, u32>,
 }
 #[derive(Clone, Copy)]
 pub struct Aim {
@@ -853,6 +855,7 @@ impl Prepared {
             sharp: (content.content.battle.family == bfe_family::GameFamily::Swbf1).then(super::reticle_vectors::Reticles::new),
             infantry_weapons: defs.weapons.len(),
             no_enter: vec![false; defs.registry.classes.len() + 1],
+            scope_textures: BTreeMap::new(),
             // Battle.names: each mission team's label, else
             // its name; a team the mission does not list has none.
             team_names: std::array::from_fn(|team| {
@@ -1376,9 +1379,23 @@ impl Prepared {
         if let Some(reticles) = result.sharp.as_mut() {
             reticles.trace(&content.textures);
         }
+        if family == bfe_family::GameFamily::Swbf1 {
+            separate_scope_assets(&mut result.weapons, &mut result.assets);
+        }
         Ok(result)
     }
+    /// The content images the weapons' scopes are drawn from. A scope picture is one quarter,
+    /// mirrored about the screen's centre: clear there, dark at its outer edges. Sampled
+    /// repeating, the outer edge shows as a line through the middle, so each needs a clamped
+    /// texture (`set_scope_texture`).
+    pub(crate) fn scope_images(&self) -> BTreeSet<usize> {
+        scope_assets(&self.weapons).into_iter().filter_map(|id| self.assets.get(id as usize)?.image).collect()
+    }
+    pub(crate) fn set_scope_texture(&mut self, image: usize, texture: u32) {
+        self.scope_textures.insert(image, texture);
+    }
     pub fn admit(self, bridge: &mut Bridge, textures: &[u32], solid: u32, size: [i32; 2]) -> Result<Hud, String> {
+        let scopes = scope_assets(&self.weapons);
         // Both map and mask entries in HudPass are sampler handles. Asset
         // zero and solid artwork share the same white pixel.
         bridge.hud_images.insert(solid as i32, 1, 1, &[255; 4]);
@@ -1388,9 +1405,10 @@ impl Prepared {
                     // Live maps retain all content images in source order.
                     // Reuse their unflipped pixels and mips, even when a
                     // larger atlas preserves the original HUD dimensions.
-                    let handle = textures[image] as i32;
+                    let clamped = scopes.contains(&(id as u32)).then(|| self.scope_textures.get(&image)).flatten();
+                    let handle = clamped.copied().unwrap_or(textures[image]) as i32;
                     if handle >= 0 {
-                        bridge.hud_images.material(handle, image);
+                        bridge.hud_images.material(handle, image, clamped.is_some());
                     }
                     handle
                 }
@@ -2722,6 +2740,27 @@ pub(crate) struct BuildingTarget {
     pub shielded: bool,
 }
 
+/// A mod can use the same picture for a scope, an icon and a reticle. Give only the
+/// scope a separate HUD handle, leaving the original name and all other uses alone.
+fn separate_scope_assets(weapons: &mut [Weapon], assets: &mut Vec<Asset>) {
+    let mut scopes = BTreeMap::new();
+    for weapon in weapons.iter_mut().filter(|w| w.scope != 0) {
+        let source = &assets[weapon.scope as usize];
+        let Some(image) = source.image else { continue };
+        let (width, height) = (source.width, source.height);
+        weapon.scope = *scopes.entry(image).or_insert_with(|| {
+            let id = assets.len() as u32;
+            assets.push(Asset { image: Some(image), width, height });
+            id
+        });
+    }
+}
+
+/// The HUD assets the weapons name as their scope (0: none).
+fn scope_assets(weapons: &[Weapon]) -> BTreeSet<u32> {
+    weapons.iter().map(|weapon| weapon.scope).filter(|&id| id != 0).collect()
+}
+
 fn resolve_scope_texture(scope_name: &str, sniper_scope: bool) -> Option<&str> {
     if !scope_name.is_empty() {
         Some(scope_name)
@@ -3260,6 +3299,102 @@ mod tests {
         assert_eq!(swbf1_lock_ring(&row), 0.);
         row[W::RETICLE] = 3.;
         assert_eq!(swbf1_lock_ring(&row), 10.);
+    }
+
+    #[test]
+    fn a_scope_sharing_its_name_with_an_icon_and_reticle_has_its_own_handle() {
+        let mut assets = vec![
+            super::Asset { image: None, width: 0., height: 0. },
+            super::Asset { image: Some(7), width: 512., height: 512. },
+        ];
+        let mut weapons = [1, 1, 0].map(|scope| {
+            let mut row = [0.; W::WORDS];
+            row[W::ICON] = 1.;
+            row[W::RETICLE] = 1.;
+            super::Weapon { row, channel: 0, scope, scope_name: String::new(), sniper_scope: false, zoom_first_person: false }
+        });
+        super::separate_scope_assets(&mut weapons, &mut assets);
+        assert_eq!(assets.len(), 3);
+        assert_eq!(assets[1].image, assets[2].image);
+        assert_eq!(weapons.each_ref().map(|w| w.scope), [2, 2, 0]);
+        assert!(weapons.iter().all(|w| w.row[W::ICON] == 1. && w.row[W::RETICLE] == 1.));
+        assert_eq!(super::scope_assets(&weapons).into_iter().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn only_the_pictures_weapons_name_as_scopes_are_clamped() {
+        let weapon = |scope| super::Weapon {
+            row: [0.; W::WORDS], channel: 0, scope, scope_name: String::new(), sniper_scope: false, zoom_first_person: false,
+        };
+        let weapons = [weapon(0), weapon(7), weapon(4), weapon(7)];
+        assert_eq!(super::scope_assets(&weapons).into_iter().collect::<Vec<_>>(), [4, 7]);
+        assert!(super::scope_assets(&weapons[..1]).is_empty());
+    }
+
+    /// The scope as the HUD builds it, sampled on the CPU with the settings the picture is
+    /// uploaded with: clear at the centre, black at the outer edges, like the 2004 art.
+    #[test]
+    fn a_clamped_scope_has_no_line_where_its_quarters_meet() {
+        const N: usize = 64;
+        let alpha = |x: usize, y: usize| if x < 4 || y < 4 { 104. } else { 0. };
+        let sample = |settings: &str, u: f64, v: f64| {
+            let settings: Value = serde_json::from_str(settings).unwrap();
+            let axis = |at: f64, wrap: &Value| {
+                let texel = at * N as f64 - 0.5;
+                let pick = |i: i32| match wrap.as_f64() {
+                    Some(1000.) => i.rem_euclid(N as i32) as usize,
+                    Some(1001.) => i.clamp(0, N as i32 - 1) as usize,
+                    other => panic!("{other:?}"),
+                };
+                let low = texel.floor();
+                ([pick(low as i32), pick(low as i32 + 1)], texel - low)
+            };
+            let ([x0, x1], fx) = axis(u, &settings["wrapS"]);
+            let ([y0, y1], fy) = axis(v, &settings["wrapT"]);
+            (alpha(x0, y0) * (1. - fx) + alpha(x1, y0) * fx) * (1. - fy) + (alpha(x0, y1) * (1. - fx) + alpha(x1, y1) * fx) * fy
+        };
+        let mut hud = bfe_render::hud_model::HudModel::new();
+        hud.assets[9].texture = 9;
+        hud.assets[9].ready = true;
+        hud.input[H::HEIGHT] = 768.;
+        hud.input[H::SCOPE] = 9.;
+        hud.build(0);
+        // Every quarter puts the picture's far corner, u and v 1, at the screen's centre.
+        assert_eq!((hud.batch.draws[0].texture, hud.batch.draws[0].count), (9, 4 * 6));
+        let far = |uv: &[f32]| uv.as_chunks::<2>().0.iter().filter(|uv| **uv == [1., 1.]).count();
+        assert_eq!(far(&hud.batch.uv[..4 * 4 * 2]), 4);
+        // The last pixel before the centre of a quarter `pixels` wide.
+        let line = |clamped: bool, pixels: f64| {
+            let settings = crate::scene::image_sampling(1., false, clamped);
+            let edge = 1. - 0.5 / pixels;
+            [sample(&settings, edge, 0.5), sample(&settings, 0.5, edge)]
+        };
+        for scale in [1.25, 1.875, 3.75] {
+            let pixels = N as f64 * scale;
+            assert!(line(false, pixels).iter().all(|&a| a > 5.), "the repeating picture shows the line");
+            assert_eq!(line(true, pixels), [0., 0.]);
+        }
+        // The outer edge keeps its darkness.
+        let settings = crate::scene::image_sampling(1., false, true);
+        assert_eq!(sample(&settings, 0., 0.), 104.);
+    }
+
+    #[test]
+    fn clamping_changes_only_the_edges_of_an_image() {
+        for anisotropy in [1., 16.] {
+            for compressed in [false, true] {
+                let parsed = |clamped| -> Value { serde_json::from_str(&crate::scene::image_sampling(anisotropy, compressed, clamped)).unwrap() };
+                let (plain, mut clamped) = (parsed(false), parsed(true));
+                assert_eq!((&plain["wrapS"], &plain["wrapT"]), (&1000.into(), &1000.into()));
+                assert_eq!((&clamped["wrapS"], &clamped["wrapT"]), (&1001.into(), &1001.into()));
+                assert_eq!(plain["mipmaps"], !compressed);
+                assert_eq!((&plain["min"], &plain["mag"]), (&1008.into(), &1006.into()));
+                for key in ["wrapS", "wrapT"] {
+                    clamped[key] = 1000.into();
+                }
+                assert_eq!(plain, clamped);
+            }
+        }
     }
 
     #[test]
