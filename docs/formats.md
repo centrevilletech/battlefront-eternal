@@ -1292,20 +1292,30 @@ the `*` list is written again from the tree, and a shared file this
 preparation wrote before that no step names now is removed. Only freshly
 produced files are renamed into place.
 
-A map, effects, side or common step can stop producing a file on an update.
-The tools check the old files against that step's last inventory before
-installing any replacements. This also covers a side or map that no mission
-requests any more. Identical files stay in place. A size alone cannot detect
-an edit of the same length, so the tools keep old products that changed or
-are no longer needed in a fresh `.locks/retired-*/` folder with their
-relative paths and a `.bak` suffix. These backups survive retries
-and stay out of the library inventory and exports. Recorded, content-addressed
-script bodies and HUD pictures can be removed after their hashes are checked.
+When a map, effects, side or common step produces a file already present at
+that path, identical bytes stay in place. If the bytes differ, the tools
+back up the existing file before installing the new one. This works even
+when a stop during installation left the file without a receipt row. For
+files the step no longer produces, the tools require a match against its
+last inventory before setting them aside. This also covers a side or map
+that no mission requests any more. Recorded, content-addressed script
+bodies and HUD pictures can be removed after their hashes are checked.
 
-A file installed just before a stop may have no receipt row. The tools can
-recognize it by reproducing the same bytes. If the tools cannot account for
-a file they leave it in place and name it on the failure screen. Move that
-file to a backup outside the prepared folder before choosing **TRY AGAIN**.
+A size alone cannot detect an edit of the same length. Each backup keeps
+the relative path with a `.bak` suffix under a fresh `.locks/retired-*/`
+folder. Backups survive retries and stay out of the inventory and exports.
+After verifying the updated library, you can remove backups you no longer
+need. Copy anything you want to keep outside the prepared folder before a
+full rebuild, which replaces that folder.
+
+If the tools cannot account for a file they leave it in place. The client
+shows the first names on the failure screen and lists all of them in
+`prepare.log`. Move the listed files to a backup outside the prepared
+folder and retry preparation. A standalone server library kept directly
+in the data folder has an additional check before extraction. It refuses
+any unrecorded file, even after a stop during installation. Move the
+reported file to a backup outside the data folder before running again.
+
 Publication uses paths discovered in the work and prepared directories.
 Absolute paths or parent components in a receipt cannot select
 a source or destination. Preparation rejects symbolic links, junctions and

@@ -715,7 +715,7 @@ def prepare_opening(args, *, initializing=False):
     from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
                          has_modules, plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
-    from zero_paths import PUBLIC
+    from zero_paths import PUBLIC, plain
     from zero_scripts2 import script_chain, script_index
     from zero_sound_health import clean_temporaries
     try:
@@ -1262,9 +1262,9 @@ def prepare_opening(args, *, initializing=False):
         # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
                           plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
-        if pending or removed:
-            state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
-                                             "*": sorted(known_shared.values())}
+        # Even with every step cached, a shared-file conflict can postpone cleanup.
+        state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
+                                         "*": sorted(known_shared.values())}
 
         def finish(item, result, started, *, conflict=None):
             key, phase, label, weight = item[:4]
@@ -1278,7 +1278,7 @@ def prepare_opening(args, *, initializing=False):
                 # receipt says it is missing (extras), and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             elif conflict:
-                errors.append({**conflict.failure(key), "label": label})
+                errors.extend({**row, "label": label} for row in conflict.failures(key))
             else:
                 errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
             # A failed step says why in the log too, not only in the receipt.
@@ -1372,27 +1372,31 @@ def prepare_opening(args, *, initializing=False):
                 try:
                     products.retire_previous(PUBLIC, key, actual[key], prior.get(key))
                 except products.OutputConflict as error:
-                    errors.append(error.failure(key))
+                    errors.extend(error.failures(key))
                 except (OSError, ValueError) as error:
                     errors.append({"id": key, "error": str(error), "cause": cause(Ran(False, [str(error)]))})
             # Every step's shared files are in: list them all, and remove those this preparation wrote
             # before that no step needs now.
             try:
                 needed = {rel for files in kept_files.values() for rel in files} | {products.SOUND_INDEX}
-                kept = []
+                kept, obsolete, conflicts = [], [], []
                 for row in products.inventory(PUBLIC).get("*", []) if core else actual.get("*", []):
                     rel = row[0]
                     if rel in needed or rel.split("/", 1)[0] not in ("audio", "scripts"):
                         kept.append(row)
                     elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
-                        unlink(PUBLIC / rel)
+                        obsolete.append(rel)
                     else:
-                        raise products.OutputConflict(PUBLIC, rel)
+                        conflicts.append(rel)
+                if conflicts:
+                    raise products.OutputConflict(PUBLIC, conflicts)
+                for rel in obsolete:
+                    unlink(PUBLIC / rel)
                 shared_out.clear()
                 shared_out.update((row[0], row) for row in kept)
                 record_shared()
             except products.OutputConflict as error:
-                errors.append(error.failure("*"))
+                errors.extend(error.failures("*"))
             except (OSError, ValueError) as error:
                 errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
                                "cause": cause(Ran(False, [str(error)]))})
@@ -1403,7 +1407,7 @@ def prepare_opening(args, *, initializing=False):
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.
         skipped = [key for key in skipped if not key.startswith("audio:")]
-    failed = [e["id"] for e in errors]
+    failed = list(dict.fromkeys(e["id"] for e in errors))
     missing = sum(not state.done(f"audio:{bank}") for bank in sounds)
     state.data["done"].sort()
     if not errors and not skipped:
@@ -1418,5 +1422,12 @@ def prepare_opening(args, *, initializing=False):
     if not args.core_only:
         from prepare import maintain_sound
         maintain_sound(args, locked=True, planned=upkeep)
+    # SHOW DETAILS keeps the last plain lines, not the structured step events.
+    blocked = [failure["file"] for failure in errors if failure.get("cause") == "conflict"]
+    if blocked:
+        print(f"Preparation could not verify these files in {plain(PUBLIC)}:", flush=True)
+        for rel in blocked:
+            print(f"  {rel}", flush=True)
+        print("Move the listed files to a backup outside the prepared folder, then run preparation again.", flush=True)
     emit("finished", failed=failed, failures=errors, addOnFailures=[])
     return int(bool(errors))

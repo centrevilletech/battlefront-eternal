@@ -65,16 +65,19 @@ class PayloadReadError(OSError):
 
 
 class OutputConflict(ValueError):
-    """A file the step cannot account for. Retrying alone cannot resolve this."""
+    """Files the step cannot account for. Retrying alone cannot resolve this."""
 
-    def __init__(self, root, rel):
-        self.rel = rel
-        self.message = (f"Move {rel} outside the prepared folder, then choose TRY AGAIN. "
-                        "The file changed or was not produced by this preparation.")
-        super().__init__(f"{self.message} The prepared folder is {plain(root)}.")
+    def __init__(self, root, files):
+        self.files = list(dict.fromkeys(files))
+        super().__init__(f"{self.message(self.files[0])} The prepared folder is {plain(root)}.")
 
-    def failure(self, key):
-        return {"id": key, "error": self.message, "cause": "conflict", "file": self.rel}
+    @staticmethod
+    def message(rel):
+        return (f"Move {rel} to a backup outside the prepared folder, then run preparation again. "
+                "The file changed or was not produced by this preparation.")
+
+    def failures(self, key):
+        return [{"id": key, "error": self.message(rel), "cause": "conflict", "file": rel} for rel in self.files]
 
 
 def destination_origin(root, *, initializing=False, client_handover=None):
@@ -696,7 +699,7 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None):
             name = row[0].lower()
             known[name] = None if name in known else row
     current = {rel.lower(): rel for rel in written or ()}
-    preserve, remove, unchanged = [], [], set()
+    preserve, remove, unchanged, conflicts = [], [], set(), []
     # Extraction can take minutes. Check the paths again before comparing or
     # moving files, including folders that were absent at the initial scan.
     checked = set()
@@ -714,43 +717,45 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None):
     for row in previous:
         rel = row[0]
         if group(rel) != key:
-            raise OutputConflict(root, rel)
-        old = known.get(rel.lower())
+            conflicts.append(rel)
+            continue
         new = current.pop(rel.lower(), None)
         path = target_path(rel)
-        if new == rel:
-            # A stopped publication may have installed this file without recording it.
-            # An unrecorded file must be reproducible, even if its name is wanted now.
-            if same_bytes(work / rel, path):
-                unchanged.add(rel)
+        # A current product can replace the same path even without a receipt (a stop
+        # mid-install, or a library from before inventories). Keep any differing bytes.
+        # A case variant is the same path only on a disk where the two names alias.
+        replacing = new == rel or (new is not None and target_path(new).exists())
+        if replacing:
+            if new != rel and not (root / new).samefile(path):
+                conflicts.append(new)
                 continue
-            # A repair that restores the recorded product can keep the damaged copy too.
-            if not matches([old], [row]) and not matches([old], [written[rel]]):
-                raise OutputConflict(root, rel)
+            if same_bytes(work / new, path):
+                if new == rel:
+                    unchanged.add(rel)
+                continue
         else:
-            if new and target_path(new).exists():
-                # A case variant is a replacement only if the two names really alias.
-                if not (root / new).samefile(path):
-                    raise OutputConflict(root, new)
-                if same_bytes(work / new, path):
-                    continue
             if key == "*" and rel.split("/", 1)[0] not in ("audio", "scripts"):
                 written[rel] = row
                 continue
-            if not matches([old], [row]):
-                raise OutputConflict(root, rel)
+            if not matches([known.get(rel.lower())], [row]):
+                conflicts.append(rel)
+                continue
         if _file_row(path, rel, path.lstat()) != row:
-            raise OutputConflict(root, rel)
-        if new != rel and (HUD_IMAGE.fullmatch(rel) or BODY.fullmatch(rel)):
+            conflicts.append(rel)
+            continue
+        if not replacing and (HUD_IMAGE.fullmatch(rel) or BODY.fullmatch(rel)):
             if HUD_IMAGE.fullmatch(rel) and not named_image_matches(path):
-                raise OutputConflict(root, rel)
+                conflicts.append(rel)
+                continue
             remove.append(path)
         else:
             preserve.append(rel)
     # A new target that already exists was absent from this step's inventory.
     for rel in current.values():
         if target_path(rel).exists():
-            raise OutputConflict(root, rel)
+            conflicts.append(rel)
+    if conflicts:
+        raise OutputConflict(root, conflicts)
     if preserve:
         locks = root / ".locks"
         check_existing(locks, directory=True)
@@ -773,19 +778,40 @@ def _align_folders(root, previous, written):
     def folders(names):
         return {p.as_posix().lower(): p for name in names for p in PurePosixPath(name).parents if p.name}
 
+    def only_system_files(folder):
+        for child in folder.iterdir():
+            info = child.lstat()
+            check_kind(child, info)
+            if stat.S_ISDIR(info.st_mode):
+                if not only_system_files(child):
+                    return False
+            elif not system_file(child.name):
+                return False
+        return True
+
     old = folders(row[0] for row in previous)
-    for folded, folder in sorted(folders(written).items(), reverse=True):
-        if folded not in old or old[folded].name == folder.name:
+    children = {}
+    # Parents first. A stop after the last file was moved can leave an empty
+    # folder in the old spelling, which the file inventory no longer sees.
+    for folded, folder in sorted(folders(written).items()):
+        target = root / folder
+        if folded in old:
+            path = target.with_name(old[folded].name)
+        else:
+            parent = target.parent
+            if parent not in children:
+                check_existing(parent, directory=True)
+                children[parent] = {p.name.lower(): p for p in parent.iterdir()} if parent.exists() else {}
+            path = children[parent].get(folder.name.lower())
+        if path is None or path.name == folder.name:
             continue
-        path = root / old[folded]
-        target = path.with_name(folder.name)
         check_existing(path, directory=True)
         check_existing(target, directory=True)
-        # On a case-sensitive disk only an empty folder can change names.
+        # Carry empty folders and system files with a change of spelling.
         if target.exists() and not target.samefile(path):
-            raise OutputConflict(root, old[folded].as_posix())
-        if not target.exists() and any(path.iterdir()):
-            raise OutputConflict(root, old[folded].as_posix())
+            raise OutputConflict(root, [path.relative_to(root).as_posix()])
+        if (folded not in old or not target.exists()) and not only_system_files(path):
+            raise OutputConflict(root, [path.relative_to(root).as_posix()])
         replace(path, target)
 
 
@@ -801,8 +827,7 @@ def publish(root, work, key, rows, previous, recorded, *, record=None):
         if len(row) == 3 and not rel.startswith("firstperson/") and rel != f"scripts/{row[2]}.luac":
             raise ValueError(f"Script body does not match its SHA-256 name: {rel}")
     unchanged = retire_previous(root, key, previous, recorded, work=work, written=by_name)
-    if previous:
-        _align_folders(root, previous, by_name)
+    _align_folders(root, previous, by_name)
     # Install the resources an effect pack references before exposing its descriptor.
     last = records_of(record)
     ordered = sorted(rows, key=lambda row: row[0] in last) if last else rows

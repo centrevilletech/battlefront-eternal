@@ -2,7 +2,9 @@
 Rebuild each fixture in that directory with `luac -s -o name.luac name.lua`.
 """
 
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -694,6 +696,8 @@ class TwoMapPreparation(unittest.TestCase):
             events.append((kind, fields.get("key"), fields.get("status")))
             if kind == "plan":
                 self.plans.append({step["key"]: step.get("status") for step in fields["steps"]})
+            if kind == "finished":
+                self.finished = fields
 
         def extract(tool, *args, env=None):
             if tool == "enhance_audio.py" and args[0] == "--plan-streams":
@@ -1012,34 +1016,107 @@ class PiecesStepTests(StopAndResumeTests):
         self.assertTrue(prepare_server.current(self.root))
         self.assertEqual(self.prepare(self.game, self.root)[0], [])
 
-    def test_an_extra_file_blocks_a_rebuild_until_moved_and_never_becomes_a_product(self):
-        self.private_files = {"side:weave": {"actors/old.bin": b"actor"}}
+    def test_a_rebuilt_map_keeps_a_backup_even_without_a_matching_inventory(self):
+        name = "textures/thread.ktx2"
+        rel = f"maps/spool/{name}"
+        for case in ("interrupted", "truncated", "edited", "generation8", "other-copy"):
+            with self.subTest(case=case):
+                self.root = self.game / case
+                self.private_files = {"map:spool": {name: b"original"}}
+                stop = ("install", "spool") if case == "interrupted" else None
+                self.prepare(self.game, self.root, stop=stop)
+                saved = self.receipt()
+                if stop:
+                    self.assertNotIn("map:spool", saved["outputs"])
+                elif case == "generation8":
+                    saved["swbf2Version"] = 8
+                    del saved["outputs"], saved["sharedFiles"]
+                elif case == "other-copy":
+                    other = self.game / "another"
+                    other.mkdir()
+                    saved["game"] = str(other)
+                else:
+                    saved["swbf2Version"] = 20
+                    (self.root / rel).write_bytes(b"x" if case == "truncated" else b"player edit")
+                if not stop:
+                    (self.root / ".prepare-swbf2.json").write_text(json.dumps(saved))
+                before = (self.root / rel).read_bytes()
+                self.private_files = {"map:spool": {name: b"newer"}}
+                self.assertIn("spool", self.prepare(self.game, self.root)[0])
+                self.assertTrue(self.receipt()["complete"])
+                self.assertIn([rel, 5], self.receipt()["outputs"]["map:spool"])
+                self.assertEqual((self.root / rel).read_bytes(), b"newer")
+                self.assertEqual(self.prepare(self.game, self.root)[0], [])
+                backup, = (self.root / ".locks").glob(f"retired-*/{rel}.bak")
+                self.assertEqual(backup.read_bytes(), before)
+
+    def check_conflicts(self, files):
+        with redirect_stdout(io.StringIO()) as log:
+            _, events = self.prepare(self.game, self.root, expect=1)
+        saved = self.receipt()
+        self.assertFalse(saved["complete"])
+        self.assertCountEqual(saved["failed"], set(files.values()))
+        self.assertEqual(self.finished["failed"], saved["failed"])
+        self.assertEqual(self.finished["failures"], saved["failures"])
+        self.assertCountEqual([f["file"] for f in saved["failures"]], files.keys())
+        messages = [line.strip() for line in log.getvalue().splitlines()]
+        self.assertNotIn("TRY AGAIN", log.getvalue())
+        for failure in saved["failures"]:
+            rel = failure["file"]
+            self.assertEqual(failure["id"], files[rel])
+            self.assertEqual(failure["cause"], "conflict")
+            self.assertIn(rel, failure["error"])
+            self.assertIn("Move", failure["error"])
+            self.assertNotIn("TRY AGAIN", failure["error"])
+            self.assertEqual(messages.count(rel), 1)
+            self.assertEqual((self.root / rel).read_bytes(), b"mine")
+        return events
+
+    def test_extra_files_are_reported_together_and_never_become_products(self):
+        self.private_files = {"side:weave": {"actors/old.bin": b"actor", "actors/kept.bin": b"old"}}
         self.prepare(self.game, self.root)
         before = self.receipt()["outputs"]["side:weave"]
-        self.private_files = {"side:weave": {"actors/new.bin": b"updated"}}
+        self.private_files = {"side:weave": {"actors/new.bin": b"updated", "actors/kept.bin": b"current"}}
         side = self.root / "sides/weave"
-        extra = side / "textures/own.ktx2"
-        extra.parent.mkdir()
-        extra.write_bytes(b"mine")
+        (side / "actors/kept.bin").write_bytes(b"edited")
+        files = {f"sides/weave/textures/own{i}.ktx2": "side:weave" for i in range(6)}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
         for _ in range(2):
-            self.prepare(self.game, self.root, expect=1)
+            events = self.check_conflicts(files)
+            self.assertEqual(events.count(("step", "side:weave", "failed")), 1)
             saved = self.receipt()
-            self.assertFalse(saved["complete"])
             self.assertNotIn("side:weave", saved["outputs"])
             self.assertEqual(saved["previousOutputs"]["side:weave"], before)
-            failure = next(f for f in saved["failures"] if f["id"] == "side:weave")
-            self.assertEqual(failure["cause"], "conflict")
-            self.assertIn("own.ktx2", failure["error"])
-            self.assertIn("Move", failure["error"])
-            self.assertEqual(extra.read_bytes(), b"mine")
             self.assertEqual((side / "actors/old.bin").read_bytes(), b"actor")
+            self.assertEqual((side / "actors/kept.bin").read_bytes(), b"edited")
             self.assertFalse((side / "actors/new.bin").exists())
-        extra.rename(self.game / "own.ktx2")
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
         self.prepare(self.game, self.root)
         self.assertTrue(self.receipt()["complete"])
         self.assertFalse((side / "actors/old.bin").exists())
         self.assertEqual((side / "actors/new.bin").read_bytes(), b"updated")
+        self.assertEqual((side / "actors/kept.bin").read_bytes(), b"current")
+        backup, = (self.root / ".locks").glob("retired-*/sides/weave/actors/kept.bin.bak")
+        self.assertEqual(backup.read_bytes(), b"edited")
         self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
+    def test_shared_conflicts_postpone_cleanup_even_when_all_steps_are_cached(self):
+        self.prepare(self.game, self.root)
+        obsolete = "audio/earlier.bin"
+        put_file(self.root, obsolete, b"old")
+        saved = self.receipt()
+        saved["outputs"]["*"].append([obsolete, 3])
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(saved))
+        extra = "audio/own.bin"
+        put_file(self.root, extra, b"mine")
+        self.check_conflicts({extra: "*"})
+        self.assertEqual((self.root / obsolete).read_bytes(), b"old")
+        (self.root / extra).rename(self.game / "own.bin")
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+        self.assertFalse((self.root / obsolete).exists())
+        self.assertTrue(self.receipt()["complete"])
 
     def test_pieces_are_built_listed_with_the_shared_files_and_kept_out_of_the_plan(self):
         ran, _ = self.prepare(self.game, self.root)
@@ -1096,19 +1173,21 @@ class PiecesStepTests(StopAndResumeTests):
         self.prepare(self.game, self.root)
         self.assertIn("side:weave", self.receipt()["done"])
         self.with_side = False
-        extra = self.root / "sides/weave/notes.txt"
-        extra.write_bytes(b"keep")
-        self.prepare(self.game, self.root, expect=1)
-        self.assertFalse(self.receipt()["complete"])
-        self.assertEqual(extra.read_bytes(), b"keep")
-        self.assertTrue((extra.parent / "units.json").is_file())
-        extra.rename(self.game / "notes.txt")
+        files = {"sides/weave/notes.txt": "side:weave", "sides/weave/other.txt": "side:weave",
+                 "audio/one.bin": "*", "audio/two.bin": "*"}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        self.check_conflicts(files)
+        units = self.root / "sides/weave/units.json"
+        self.assertTrue(units.is_file())
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
         ran, _ = self.prepare(self.game, self.root)
         self.assertNotIn("pieces:weave", ran)
         done = self.receipt()["done"]
         self.assertNotIn("side:weave", done)
         self.assertNotIn("pieces:weave", done)
-        self.assertFalse((extra.parent / "units.json").exists())
+        self.assertFalse(units.exists())
         self.assertTrue(prepare_server.current(self.root))
 
 

@@ -32,7 +32,7 @@ class PublicationTests(unittest.TestCase):
 
     def publish(self, recorded):
         return products.publish(self.root, self.work, self.key, products.inventory(self.work)[self.key],
-                                products.inventory(self.root)[self.key], recorded)
+                                products.inventory(self.root).get(self.key, []), recorded)
 
     def test_an_earlier_size_only_product_is_kept_even_after_workspace_cleanup(self):
         # A same-length edit is indistinguishable from the original. Never throw it away.
@@ -61,15 +61,12 @@ class PublicationTests(unittest.TestCase):
             self.publish(self.old)
         self.assertEqual(path.read_bytes(), b"edited")
 
-    def test_a_file_installed_before_a_stop_must_be_reproducible_without_a_receipt(self):
-        self.put(self.work, self.item, b"other")
-        with self.assertRaises(products.OutputConflict):
-            self.publish(None)
-        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
-        self.put(self.work, self.item, b"actor")
-        expected = products.inventory(self.work)[self.key]
-        self.assertEqual(self.publish(None), expected)
-        self.assertEqual(products.inventory(self.root)[self.key], expected)
+    def test_reinstall_without_a_receipt_keeps_every_different_version(self):
+        for data in (b"actor", b"other", b"latest", b"latest"):
+            self.put(self.work, self.item, data)
+            self.assertEqual(self.publish(None), products.inventory(self.root)[self.key])
+            self.assertEqual((self.root / self.item).read_bytes(), data)
+        self.assertCountEqual([p.read_bytes() for p in (self.root / ".locks").rglob("*.bak")], [b"actor", b"other"])
 
     def test_repair_keeps_changed_bytes_even_when_the_name_and_size_are_current(self):
         self.put(self.root, self.item, b"other")
@@ -99,17 +96,39 @@ class PublicationTests(unittest.TestCase):
     def test_a_case_only_change_never_removes_the_replacement(self):
         new = "sides/weave/Actors/Old.bin"
         self.put(self.work, new, b"new actor")
+        (self.root / self.item).parent.joinpath("empty").mkdir()
+        self.put(self.root, "sides/weave/actors/.DS_Store", b"settings")
         expected = products.inventory(self.work)
         self.assertEqual(self.publish(self.old), expected[self.key])
         # Check the actual spelling too. On Windows both paths read the same file.
         self.assertEqual(products.inventory(self.root), expected)
         self.assertEqual((self.root / new).read_bytes(), b"new actor")
+        self.assertTrue((self.root / new).parent.joinpath("empty").is_dir())
+        self.assertEqual((self.root / new).parent.joinpath(".DS_Store").read_bytes(), b"settings")
 
-    def test_a_different_file_under_a_case_variant_is_not_proof_of_ownership(self):
-        self.put(self.work, "sides/weave/actors/Old.bin", b"other")
-        with self.assertRaises(products.OutputConflict):
+    def test_a_stop_after_the_last_move_still_corrects_the_folder_spelling(self):
+        self.put(self.work, "sides/weave/Actors/Old.bin", b"new actor")
+        self.put(self.work, "sides/weave/units.json", b'{"new":true}')
+        expected = products.inventory(self.work)
+        with mock.patch.object(products, "_align_folders", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.publish(self.old)
+        self.assertNotIn(self.key, products.inventory(self.root))
+        self.assertEqual(self.publish(self.old), expected[self.key])
+        self.assertEqual(products.inventory(self.root), expected)
+
+    def test_a_different_case_variant_without_a_receipt_must_alias_the_new_file(self):
+        new = "sides/weave/actors/Old.bin"
+        self.put(self.work, new, b"other")
+        if (self.root / new).exists():
             self.publish(None)
-        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+            self.assertEqual((self.root / new).read_bytes(), b"other")
+            backup, = (self.root / ".locks").glob("retired-*")
+            self.assertEqual((backup / (self.item + ".bak")).read_bytes(), b"actor")
+        else:
+            with self.assertRaises(products.OutputConflict):
+                self.publish(None)
+            self.assertEqual((self.root / self.item).read_bytes(), b"actor")
 
     def test_a_stopped_case_change_can_resume_only_when_both_spellings_name_the_same_file(self):
         new = "sides/weave/actors/Old.bin"
