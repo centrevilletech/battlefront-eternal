@@ -358,7 +358,13 @@ fn open_stream(
     let scene = match family {
         GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures, audio_language),
         GameFamily::Swbf2 => Scene::online_content_swbf2(&root, &map, &query, textures, None)
-            .and_then(|c| Scene::prepare_online_content(c, &map, audio_language)),
+            .and_then(|mut c| {
+                // Weapons later builds added stay out of an older recording's list.
+                let named = setup.registry["registry"]["combatDefinitions"].as_array();
+                let named: Vec<&str> = named.into_iter().flatten().filter_map(|name| name.as_str()).collect();
+                c.follow_recorded(&named)?;
+                Scene::prepare_online_content(c, &map, audio_language)
+            }),
     };
     scene_ready(scene);
     let playback = Playback::new(&tape, &target);
