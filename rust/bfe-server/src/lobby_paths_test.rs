@@ -194,9 +194,10 @@ fn info(server: &ServerEntry) -> String {
 #[ignore = "run by direct_closed_lost_and_silent_servers in its own process"]
 fn closed_ports() {
     let mut directory = Directory::new("127.0.0.1:4000".parse().unwrap());
-    // An open port. Its connection check answers, so nothing else is asked of it.
+    // An open port. Its game check answers, so nothing else is asked of it.
     let open = Host::new("open", "never");
-    let info_port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _info = TcpListener::bind(("127.0.0.1", open.port)).unwrap();
+    let tcp_only = TcpListener::bind("127.0.0.1:0").unwrap();
     // The listed port is closed; the server's answer names the port its router opened.
     let closed = Host::new("closed", "never");
     let shut = silent();
@@ -209,7 +210,7 @@ fn closed_ports() {
     let (mut lost, mut browser_at) = (0, None);
     // Two servers that answer nothing.
     let (gone, gone_relay) = ("d".repeat(64), "e".repeat(64));
-    let nowhere = silent();
+
     let plain = |id: &str, policy: &str, ports: &[u16]| {
         let mut row = open.row(ports);
         (row["id"], row["relayPolicy"]) = (id.into(), policy.into());
@@ -217,15 +218,25 @@ fn closed_ports() {
     };
     let port = |udp: &UdpSocket| udp.local_addr().unwrap().port();
     directory.rows = json!([
-        open.row(&[info_port.local_addr().unwrap().port()]), closed.row(&[port(&shut)]), lossy.row(&[port(&front)]),
-        plain(&gone, "never", &[port(&nowhere)]), plain(&gone_relay, "always", &[]),
+        open.row(&[open.port]), closed.row(&[port(&shut)]), lossy.row(&[port(&front)]),
+        plain(&gone, "never", &[tcp_only.local_addr().unwrap().port()]), plain(&gone_relay, "always", &[]),
     ]);
     let hosts = [&open, &closed];
     let mut browser = ServerBrowser::default();
     let mut pings = BrowserPings::default();
+    use bfe_online::relay_ping::{set_preferences, PingMode};
+    set_preferences(PingMode::Disabled, false);
+    let token = browser.begin_refresh(false).unwrap();
+    browser.finish_refresh_ok(token, directory.list(&hosts), 0);
+    pings.poll(&mut browser);
+    assert!(browser.servers().iter().all(|r| ping_text(r) == "OFF"));
+    assert_eq!(open.game.lock().unwrap().endpoint.counters.received, 0);
+    assert!(directory.offers.is_empty() && directory.link.is_none());
+    set_preferences(PingMode::Standard, false);
     let token = browser.begin_refresh(false).unwrap();
     browser.finish_refresh_ok(token, directory.list(&hosts), 0);
     assert!(row(&browser, &open.online.id).latency_ms.is_some());
+    assert!(row(&browser, &gone).latency_ms.is_none(), "TCP alone cannot carry the game");
     pings.poll(&mut browser);
     assert_eq!(ping_text(row(&browser, &closed.online.id)), "\u{2026}");
     assert_eq!(info(row(&browser, &closed.online.id)), "CHECKING");
@@ -253,11 +264,15 @@ fn closed_ports() {
     }
     assert!(lost >= 2);
     for id in [&gone, &gone_relay] {
-        assert_eq!((ping_text(row(&browser, id)).as_str(), info(row(&browser, id)).as_str()), ("NO ANSWER", "CANNOT BE REACHED"));
+        assert_eq!((ping_text(row(&browser, id)).as_str(), info(row(&browser, id)).as_str()), ("NO ANSWER", "NO ANSWER"));
     }
     // The open server was never asked over signalling.
     assert!(directory.offers.iter().all(|(to, _)| *to != open.online.id));
 
+    assert_eq!(closed.game.lock().unwrap().endpoint.handshakes.pending_count(), 0);
+    assert!(directory.offers.iter().all(|(_, offer)| offer.get("udp").is_none()));
+    assert!(closed.online.offers.lock().unwrap().is_empty(), "browsing spent a join offer");
+    assert_eq!(directory.offers.iter().filter(|(id, _)| *id == gone).count(), 1);
     // A refresh keeps the readings on show while they are taken again.
     let before = row(&browser, &closed.online.id).latency_ms;
     let token = browser.begin_refresh(false).unwrap();
@@ -297,7 +312,7 @@ fn relayed() {
     let start = Instant::now();
     let mut lost = false;
     while row(&browser, &auto.online.id).latency_ms.is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no reading");
+        assert!(start.elapsed() < Duration::from_secs(40), "no reading");
         directory.step(&hosts);
         let mut buf = [0; 64];
         if !lost && turn.relayed.peek_from(&mut buf).is_ok_and(|_| buf.starts_with(b"BFP?")) {
@@ -308,7 +323,7 @@ fn relayed() {
         pings.poll(&mut browser);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(lost && start.elapsed() > Duration::from_secs(2), "answered by the second offer");
+    assert!(lost && start.elapsed() >= Duration::from_secs(26), "answered in the next browser window");
     let ms = row(&browser, &auto.online.id).latency_ms.unwrap();
     assert!(ms < 400, "{ms} ms on loopback");
     assert_eq!(directory.offers.len(), 2);

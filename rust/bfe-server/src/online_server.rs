@@ -791,7 +791,25 @@ impl OnlineServer {
             return;
         }
         // Browser pings use a separate offer shape. They cannot create a
-        // gameplay allocation, punch a hole or consume the player's join quota.
+        // gameplay allocation or consume the player's join quota.
+        if signal["latency"] == 3 {
+            if refusal.is_some() || self.config.relay_policy != "never" { return; }
+            let Some(nonce) = signal["nonce"].as_str().filter(|n| is_hex_32(n)) else { return };
+            let Ok(mut clients) = parse_candidates(&signal["candidates"]) else { return };
+            if clients.len() > 2 { return; }
+            clients.retain(|c| public_address(&c.address));
+            let Some(port) = &self.udp else { return };
+            {
+                let Ok(mut udp) = port.lock() else { return };
+                if !udp.lobby.direct_request(&m.from, Instant::now()) { return; }
+                udp.punch(&clients);
+            }
+            // No battle information, LAN candidates or player relay.
+            let _ = self.master.signal(&m.from, &serde_json::json!({
+                "type":"answer", "udp":1, "nonce":nonce, "candidates":self.candidates(&[]),
+            }));
+            return;
+        }
         if signal.get("latency").is_some() {
             let Some(source) = crate::lobby_ping::BrowserSource::parse(&signal) else { return };
             if refusal.is_some() || self.config.relay_policy == "never" { return; }

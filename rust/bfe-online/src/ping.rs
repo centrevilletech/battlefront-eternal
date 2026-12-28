@@ -147,7 +147,19 @@ fn measure_rows(mut servers: Vec<ServerEntry>, timeout: Duration,
                         break;
                     }
                     if policy.is_some_and(|p| !p.direct()) { break; }
-                    let ms = measure_server_latency(&servers_ref[i], timeout);
+                    let row = &servers_ref[i];
+                    let ms = if let Some(p) = policy.filter(|_| row.relay_policy.as_deref() == Some("never")) {
+                        let ports: Vec<_> = crate::relay_ping::game_ports(row).collect();
+                        std::thread::scope(|scope| {
+                            let checks: Vec<_> = ports.into_iter().map(|path| scope.spawn(move || {
+                                if !p.direct() { return None; }
+                                crate::relay_ping::game_ping(path, timeout)
+                            })).collect();
+                            checks.into_iter().filter_map(|job| job.join().ok().flatten()).min()
+                        })
+                    } else {
+                        measure_server_latency(row, timeout)
+                    };
                     local.push((i, ms));
                 }
                 local

@@ -444,6 +444,7 @@ pub fn ping_quality(latency_ms: Option<u32>) -> (PingQuality, String) {
 /// The list's PING cell: the measured milliseconds, or in words why there are none.
 pub fn ping_text(server: &ServerEntry) -> String {
     match (server.latency_ms, server.ping) {
+        (Some(ms), PingState::Earlier) => format!("~{ms}"),
         (Some(ms), _) => ms.to_string(),
         (None, PingState::NoAnswer) => "NO ANSWER".to_string(),
         (None, PingState::Off) => "OFF".to_string(),
@@ -451,13 +452,10 @@ pub fn ping_text(server: &ServerEntry) -> String {
     }
 }
 
-/// `GAME INFO`'s PING. A server set to `auto` may still be joined by a path the browser
-/// is not told of, so only the other policies are called out of reach.
+// A missed ping cannot establish whether a join would succeed.
 fn ping_fact(server: &ServerEntry) -> String {
     match (server.latency_ms, server.ping) {
-        (Some(ms), _) => format!("{ms} MS"),
-        (None, PingState::NoAnswer) if matches!(server.relay_policy.as_deref(), Some("never" | "always")) =>
-            "CANNOT BE REACHED".to_string(),
+        (Some(_), _) => format!("{} MS", ping_text(server)),
         (None, PingState::NoAnswer) => "NO ANSWER".to_string(),
         (None, PingState::Off) => "OFF (BROWSER PRIVACY)".to_string(),
         (None, _) => "CHECKING".to_string(),

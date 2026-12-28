@@ -1071,10 +1071,11 @@ impl ServerBrowser {
         let Some(row) = self.servers.iter_mut()
             .find(|s| s.id == id && (s.latency_ms.is_none() || s.ping == PingState::Earlier))
             else { return false };
-        let changed = row.latency_ms != ms || row.ping != state;
+        let resort = row.latency_ms != ms;
+        let changed = resort || row.ping != state;
         row.latency_ms = ms;
         row.ping = state;
-        self.keep_selection();
+        if resort { self.keep_selection(); }
         changed
     }
 
@@ -1251,6 +1252,9 @@ impl ServerBrowser {
             SortColumn::Ping => {
                 let av = a.1.latency_ms.map(u64::from).unwrap_or(u64::MAX);
                 let bv = b.1.latency_ms.map(u64::from).unwrap_or(u64::MAX);
+                if a.1.latency_ms.is_some() != b.1.latency_ms.is_some() {
+                    return a.1.latency_ms.is_none().cmp(&b.1.latency_ms.is_none());
+                }
                 av.cmp(&bv)
             }
             SortColumn::Name => a
@@ -1752,6 +1756,9 @@ mod tests {
         let ids: Vec<&str> = browser.rows().into_iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["b", "a", "d", "c"]);
         assert_eq!(browser.selected().map(|s| s.id.as_str()), Some("b"));
+
+        browser.sort_by(SortColumn::Ping);
+        assert_eq!(browser.rows().into_iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["d", "a", "b", "c"]);
 
         // First click on `PLAYERS` sorts descending (`first: -1` -> 64, 12, 3, 0).
         browser.sort_by(SortColumn::Players);
