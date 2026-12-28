@@ -896,19 +896,21 @@ pub struct OptionsController {
     game_selector: bool,
     /// Most recent host-handled named action (`"integrations"`, `"audioPanel"`).
     pub last_named_action: Option<String>,
-    /// A display resolution being tried: the value to go back to and the seconds left to keep it. The host
-    /// switches the display when the setting changes; unless the player answers YES in time, the controller
-    /// puts the old value back (a mode the monitor cannot show leaves the player a black screen otherwise).
-    pub display_trial: Option<(SettingValue, f64)>,
+    /// A resolution or monitor being tried: its option, the value to go back to and the seconds left to keep
+    /// it. The host switches the display when the setting changes; unless the player answers YES in time, the
+    /// controller puts the old value back (a mode the monitor cannot show, or a monitor that is off, leaves
+    /// the player without a picture otherwise).
+    pub display_trial: Option<(&'static str, SettingValue, f64)>,
     /// The controller pages: what the client shows and the changes it collects.
     pub pad: PadOptions,
 }
 
-/// Seconds a new display resolution stays without the player's YES.
+/// Seconds a new display resolution or monitor stays without the player's YES.
 pub const DISPLAY_TRIAL_SECONDS: f64 = 15.0;
 
-fn display_trial_message(left: f64) -> String {
-    format!("KEEP THIS RESOLUTION?\nRETURNING TO THE OLD ONE IN {}", left.ceil().max(0.0) as i64)
+fn display_trial_message(key: &str, left: f64) -> String {
+    let what = if key == "monitor" { "MONITOR" } else { "RESOLUTION" };
+    format!("KEEP THIS {what}?\nRETURNING TO THE OLD ONE IN {}", left.ceil().max(0.0) as i64)
 }
 
 impl OptionsController {
@@ -1024,16 +1026,16 @@ impl OptionsController {
         }
     }
 
-    /// Counts down a display resolution trial (see [`Self::display_trial`]): the question's text follows the
-    /// seconds left, and at zero the old resolution comes back and the question closes. Returns whether the
+    /// Counts down a resolution or monitor trial (see [`Self::display_trial`]): the question's text follows the
+    /// seconds left, and at zero the old choice comes back and the question closes. Returns whether the
     /// screen changed. The host calls it every frame the options are open, and once more when they close.
     pub fn tick_display_trial(&mut self, dt: f64) -> bool {
-        let Some((_, left)) = &mut self.display_trial else { return false };
+        let Some((key, _, left)) = &mut self.display_trial else { return false };
         let shown = left.ceil();
         *left -= dt.max(0.0);
         if *left > 0.0 {
             if left.ceil() != shown {
-                let text = display_trial_message(*left);
+                let text = display_trial_message(key, *left);
                 if let Some(top) = self.stack.top_mut().filter(|s| s.id == "confirm") {
                     if let Some(Widget::Text(message)) = top.widget_mut("message") {
                         message.text = text;
@@ -1047,10 +1049,10 @@ impl OptionsController {
         true
     }
 
-    /// Timeout or leaving fullscreen before confirming the new resolution.
+    /// Timeout or leaving fullscreen before confirming the new resolution or monitor.
     pub fn cancel_display_trial(&mut self) {
-        let Some((before, _)) = self.display_trial.take() else { return };
-        self.settings.set("displayMode", before);
+        let Some((key, before, _)) = self.display_trial.take() else { return };
+        self.settings.set(key, before);
         if self.stack.top().is_some_and(|s| s.id == "confirm") {
             self.stack.pop();
         }
@@ -1072,9 +1074,9 @@ impl OptionsController {
                     let before = self.settings.get(spec.key);
                     if step_option(&spec, &mut self.settings, dir) {
                         self.refresh_active_screen();
-                        if spec.key == "displayMode" && self.display_trial.is_none() {
-                            self.display_trial = Some((before, DISPLAY_TRIAL_SECONDS));
-                            self.stack.push(confirm_popup(&display_trial_message(DISPLAY_TRIAL_SECONDS), &self.context.strings));
+                        if matches!(spec.key, "displayMode" | "monitor") && self.display_trial.is_none() {
+                            self.display_trial = Some((spec.key, before, DISPLAY_TRIAL_SECONDS));
+                            self.stack.push(confirm_popup(&display_trial_message(spec.key, DISPLAY_TRIAL_SECONDS), &self.context.strings));
                         }
                     }
                 }
@@ -1098,9 +1100,9 @@ impl OptionsController {
                 WidgetAction::OpenPage(page) => self.open_page(&page),
                 // Pop the current sub-page or modal popup and refresh the newly exposed top screen.
                 WidgetAction::Back => {
-                    // NO (or Escape) on the resolution question goes back to the old resolution.
-                    if let Some((before, _)) = self.display_trial.take() {
-                        self.settings.set("displayMode", before);
+                    // NO (or Escape) on the resolution or monitor question goes back to the old one.
+                    if let Some((key, before, _)) = self.display_trial.take() {
+                        self.settings.set(key, before);
                     }
                     self.stack.pop();
                     self.refresh_active_screen();
@@ -1618,7 +1620,15 @@ mod tests {
         };
         assert_eq!(shown(&ctrl), "AUTOMATIC");
         assert!(!ctrl.settings.to_desktop_snapshot().values.contains_key("monitor"), "an untouched profile keeps its bytes");
+        // A monitor that is off or on another input: without an answer the old choice comes back.
         step(&mut ctrl, -1);
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-8");
+        assert_eq!(ctrl.stack.top().unwrap().id, "confirm");
+        assert!(ctrl.tick_display_trial(DISPLAY_TRIAL_SECONDS));
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        step(&mut ctrl, -1);
+        ctrl.apply_event(MenuInputEvent::Action(WidgetAction::Named("yes".into())));
+        assert!(ctrl.display_trial.is_none());
         assert_eq!(shown(&ctrl), "DP-8 2560x1440 144 HZ");
         assert_eq!(ctrl.settings.to_desktop_snapshot().values["monitor"], "DP-8");
         // Not plugged in: the desktop picks, and the choice stays for its return.

@@ -238,7 +238,10 @@ end also the online and credits rows and STEAM & DISCORD,
   choice. RESET TO DEFAULTS follows the current desktop again. MONITOR picks
   the screen the fullscreen game fills and is remembered by name; on AUTOMATIC,
   or with that monitor unplugged, the desktop picks. A window is placed by the
-  desktop. Monitors plugged in while the game runs show after a restart. In fullscreen,
+  desktop. A new monitor must be confirmed within 15 seconds, so one that is
+  off never keeps the game. Monitors plugged in while the game runs show after
+  a restart. On macOS the game may move only after you
+  leave and enter fullscreen again, or after a restart. In fullscreen,
   RESOLUTION is AUTOMATIC, the screen's own mode with its size beside it
   ("AUTOMATIC (1280X800)"), unless you choose a monitor mode on
   Windows or X11 and confirm it within 15 seconds. Switching to a window

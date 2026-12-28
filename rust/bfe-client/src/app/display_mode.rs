@@ -12,8 +12,8 @@
 //!   restores it if the process dies. On X11 nothing does that for a crashed client, so while a mode is set a
 //!   small watcher (`sh` reading a pipe from the game) puts the desktop mode back with `xrandr` when the pipe
 //!   closes, which happens however the game ends.
-//! - A new choice must be confirmed within 15 seconds (OptionsController::display_trial) or it reverts, so a
-//!   mode the monitor cannot show never leaves the player stuck.
+//! - A new resolution or monitor must be confirmed within 15 seconds (OptionsController::display_trial) or it
+//!   reverts, so a mode the monitor cannot show, or a monitor that is off, never leaves the player stuck.
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use winit::monitor::MonitorHandle;
@@ -197,26 +197,38 @@ pub struct DisplayMode {
     applied: String,
     /// The monitor choice the full screen was last asked for.
     pub(super) monitor: String,
+    /// The monitor AUTOMATIC had the game on, to go back to it.
+    home: Option<String>,
     /// X11: the watcher that restores the desktop mode if the game ends without doing it.
     watcher: Option<Child>,
 }
 
 impl DisplayMode {
     /// Every frame: the chosen mode while the game is full screen and focused, the desktop's otherwise.
-    pub fn update(&mut self, window: &Window, fullscreen: bool, focused: bool, choice: &str, monitor: &str) {
+    /// Returns whether the full screen went to another monitor (and the list of modes changed with it).
+    pub fn update(&mut self, window: &Window, fullscreen: bool, focused: bool, choice: &str, monitor: &str) -> bool {
         if fullscreen && monitor != self.monitor {
             // The old monitor gets its own mode back first; a chosen mode follows on the next frame.
             self.restore(window);
+            if matches!(self.monitor.as_str(), "" | "auto") {
+                self.home = window.current_monitor().and_then(|m| m.name());
+            }
             self.monitor = monitor.to_owned();
-            window.set_fullscreen(Some(borderless(window.available_monitors(), monitor)));
-            bfe_interface::options::set_display_modes(&modes(window, monitor), desktop(window, monitor));
+            let to = if monitor == "auto" { self.home.as_deref().unwrap_or(monitor) } else { monitor };
+            // Windows saves the window's place at every full screen request: leave first, so F11 later returns
+            // to the window the player had and not to one that fills the old monitor.
+            if cfg!(windows) {
+                window.set_fullscreen(None);
+            }
+            window.set_fullscreen(Some(borderless(window.available_monitors(), to)));
+            bfe_interface::options::set_display_modes(&modes(window, to), desktop(window, to));
             eprintln!("monitor: {monitor}");
-            return;
+            return true;
         }
         let want = if fullscreen && focused && parse(choice).is_some() && !wayland(window) { choice } else { "desktop" };
         let applied = if self.applied.is_empty() { "desktop" } else { self.applied.as_str() };
         if want == applied {
-            return;
+            return false;
         }
         if want != "desktop" && self.watcher.is_none() {
             self.watcher = watcher(window, monitor);
@@ -230,6 +242,7 @@ impl DisplayMode {
         if want == "desktop" {
             self.stop_watcher();
         }
+        false
     }
 
     /// Puts the desktop's mode back now (exit, drop).

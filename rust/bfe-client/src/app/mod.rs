@@ -3581,7 +3581,7 @@ impl StandaloneWindowApp {
             shell.app.quiet_selection = self.curtain.level() > 0.;
         }
 
-        // RESOLUTION: count down an untried choice's 15 seconds, then put the chosen mode on the display
+        // RESOLUTION and MONITOR: count down an untried choice's 15 seconds, then put the chosen mode on the display
         // while full screen and focused (the desktop's otherwise).
         if let Some(shell) = &mut self.shell {
             if shell.options_ctrl.tick_display_trial(elapsed_dt) {
@@ -3593,7 +3593,13 @@ impl StandaloneWindowApp {
             let settings = self.shell.as_ref()
                 .filter(|shell| shell.options_ctrl.display_trial.is_some())
                 .map_or(&self.settings.interface, |shell| &shell.options_ctrl.settings);
-            self.display_mode.update(window, fullscreen, self.focused, display_mode::choice(settings), display_mode::monitor_choice(settings));
+            let moved = self.display_mode.update(window, fullscreen, self.focused, display_mode::choice(settings), display_mode::monitor_choice(settings));
+            if let Some(ctrl) = self.shell.as_mut().map(|shell| &mut shell.options_ctrl) {
+                // RESOLUTION lists the new monitor's modes.
+                if moved && ctrl.stack.top().is_some_and(|page| page.id == "options-video") {
+                    ctrl.refresh_active_screen();
+                }
+            }
         }
 
         // A macOS stream stays on the device it was opened on. Once a second: when the
