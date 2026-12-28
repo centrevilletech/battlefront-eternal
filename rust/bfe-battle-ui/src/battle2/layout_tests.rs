@@ -86,6 +86,7 @@ fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
     let (mut screens, mut surface, base) = radar();
     for (icon_scale, width) in [(1.5, 15.), (0., 10.), (f32::NAN, 10.), (500., 40.)] {
         let contacts = [Contact {
+            yaw: None,
             post_number: None, subject: Subject::default(), team: base.team,
             map: [Sample::steady(0.51); 2], icon: "contact", icon_scale,
         }];
@@ -102,6 +103,7 @@ fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
 fn the_contact_limit_applies_inside_the_visible_circle() {
     let (mut screens, mut surface, base) = radar();
     let near = Contact {
+        yaw: None,
         post_number: None,
         icon_scale: 1.,
         subject: Subject::default(),
@@ -151,11 +153,19 @@ fn plane_corner(surface: &OwnedUiSurface, q: usize, corner: usize) -> [f32; 2] {
     ]
 }
 
+fn contact_forward(surface: &OwnedUiSurface) -> [f32; 2] {
+    let q = quad(surface, 805);
+    let top = plane_corner(surface, q, 0);
+    let bottom = plane_corner(surface, q, 1);
+    std::array::from_fn(|i| (top[i] - bottom[i]) / 10.)
+}
+
 #[test]
 fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     use std::f32::consts::{FRAC_PI_2, PI};
     let (mut screens, mut surface, mut view) = radar();
     let contact = Contact {
+        yaw: Some(Sample::steady(FRAC_PI_2)),
         post_number: None,
         icon_scale: 1.,
         subject: Subject::default(),
@@ -194,6 +204,10 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
         assert_eq!(&surface.batch.tint[beam * 16..beam * 16 + 4], &[1.; 4]);
         let direction = quad(&surface, 803);
         assert!((surface.batch.tint[direction * 16 + 3] - 0.23).abs() < 1e-5);
+        // The contact faces east, so its arrow points directly away from us.
+        let forward = contact_forward(&surface);
+        assert!((forward[0] - (dot[0] - 230.) / half).abs() < 0.001);
+        assert!((forward[1] - (dot[1] - 170.) / half).abs() < 0.001);
         for (texture, xy) in [(805, dot), (804, north)] {
             let q = quad(&surface, texture);
             let a = plane_corner(&surface, q, 0);
@@ -239,9 +253,42 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
 }
 
 #[test]
+fn moving_ally_turns_through_north_on_the_radar_and_chart() {
+    use std::f32::consts::{FRAC_1_SQRT_2 as D, FRAC_PI_2, FRAC_PI_4};
+    let (mut screens, mut surface, mut view) = radar();
+    view.body.as_mut().unwrap().yaw = Sample::steady(FRAC_PI_2);
+    let contact = Contact {
+        yaw: Some(Sample { previous: 3. * FRAC_PI_4, current: -3. * FRAC_PI_4 }),
+        post_number: None,
+        icon_scale: 1.,
+        subject: Subject::default(),
+        team: view.team,
+        map: [Sample { previous: 0.5, current: 0.6 }, Sample::steady(0.5)],
+        icon: "contact",
+    };
+    view.contacts = std::slice::from_ref(&contact);
+    for (fraction, expected) in [(0., [-D, -D]), (0.5, [-1., 0.]), (1., [-D, D])] {
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], fraction);
+        let [x, y] = contact_forward(&surface);
+        assert!((x - expected[0]).abs() < 0.001 && (y - expected[1]).abs() < 0.001);
+        let q = quad(&surface, 805);
+        let center = (plane_corner(&surface, q, 0)[1] + plane_corner(&surface, q, 3)[1]) / 2.;
+        let distance = fraction * 0.2 * super::playing::MAP_ACROSS as f32;
+        assert!((center - (170. - distance)).abs() < 0.001);
+    }
+    screens.toggle_map();
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 1.);
+    let [x, y] = contact_forward(&surface);
+    assert!((x + D).abs() < 0.001 && (y + D).abs() < 0.001);
+}
+
+#[test]
 fn the_cone_stays_inside_the_radar_and_contacts_keep_their_color() {
     let (mut screens, mut surface, base) = radar();
     let contacts = [Contact {
+        yaw: None,
         post_number: None,
         icon_scale: 1.,
         subject: Subject::default(),
@@ -1383,6 +1430,7 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     let mut screens = Screens::new(catalog);
     surface.textures.insert("ring".into(), 971);
     let post = |team, x| Contact {
+        yaw: None,
         post_number: None,
         icon_scale: 1.,
         subject: Subject::default(),
@@ -2905,6 +2953,7 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
         let (mut screens, mut surface, mut view) = radar();
         surface.batch.track_anchors = tracked;
         let contact = Contact {
+            yaw: None,
             post_number: None,
             icon_scale: 1.,
             subject: Subject::default(),
@@ -2939,6 +2988,7 @@ fn tactical_map_toggles_in_ground_and_space_battles_without_rotating_or_zooming_
         let (mut screens, mut surface, base) = radar();
         surface.batch.track_anchors = true;
         let contact = Contact {
+            yaw: None,
             post_number: None,
             icon_scale: 1.,
             subject: Subject::default(), team: base.team,

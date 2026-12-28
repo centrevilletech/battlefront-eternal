@@ -89,6 +89,8 @@ struct Actor {
     mount_generation: f64,
     mount_id: f64,
     rider_seat: f64,
+    /// Aboard on a seat whose clip he lacks: he stands on the deck.
+    on_deck: bool,
     node_start: usize,
     skin_start: usize,
     inverses: Vec<Matrix4>,
@@ -277,6 +279,7 @@ impl Units {
             mount_generation: -1.0,
             mount_id: -1.0,
             rider_seat: -1.0,
+            on_deck: false,
             node_start,
             skin_start: self.skin_count - inverses.len(),
             inverses,
@@ -601,6 +604,7 @@ impl Units {
                 a.mount_generation = -1.0;
                 a.mount_id = -1.0;
                 a.rider_seat = -1.0;
+                a.on_deck = false;
                 a.step_offset = 0.0;
                 a.last_step = input[i::PREVIOUS_STEP];
                 a.network = false;
@@ -756,6 +760,31 @@ impl Units {
                     })
                 });
             }
+            // A seat that shows its rider but whose pilot animation the banks
+            // lack (the gunship passenger's `standing`) leaves him his own
+            // clips. He stands still on the deck: the velocity he carries is
+            // the hull's, and its turns are not his to follow on foot.
+            let on_deck = seated && !held
+                && input[i::RIDER_KIND] == 1.0
+                && input[i::RIDER] != 0.0
+                && out[o::DEAD] == 0.0
+                && a.walker.is_none()
+                && a.animator.gunning.is_none();
+            // Boarding drops the gait he came at; leaving, he faces his aim.
+            if on_deck != a.on_deck && out[o::DEAD] == 0.0 {
+                a.animator.reset(state.yaw);
+            }
+            a.on_deck = on_deck;
+            let stance = if on_deck {
+                // The seat's frame turns the root (place_rider). The animator
+                // keeps that heading, so his body falls the way he stood.
+                let deck = v8math::atan2(input[i::RIDER_MATRIX + 8], input[i::RIDER_MATRIX + 10]);
+                a.animator.facing = deck;
+                a.animator.legs = 0.0;
+                SoldierState { yaw: deck, ..SoldierState::default() }
+            } else {
+                state
+            };
             if input[i::OWN] == 0.0
                 && out[o::NETWORK_FIRED] != 0.0
                 && out[o::DEAD] == 0.0
@@ -857,7 +886,7 @@ impl Units {
                 } else {
                     a.animator.update(
                         a.pose_clock,
-                        &state,
+                        &stance,
                         &mut a.rig,
                         &content.tables,
                         &content.clips,

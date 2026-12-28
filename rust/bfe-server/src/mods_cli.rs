@@ -391,10 +391,16 @@ pub fn describe(ctx: &ModContext, item: &InstalledMod) -> String {
     if !record.replaces.is_empty() && item.release_conflict().is_none() {
         lines.push(format!("    replaces {} of the game's files; {}", record.replaces.len(), online_line(ctx, record)));
     }
-    for problem in record.problems.iter().take(4) {
+    for problem in installation_notes(&record.problems) {
         lines.push(format!("    note: {problem}"));
     }
     lines.join("\n")
+}
+
+fn installation_notes(problems: &[String]) -> impl Iterator<Item = &String> {
+    use bfe_desktop::mods::MAP_LEFT_OUT;
+    let maps = problems.iter().filter(|p| p.starts_with(MAP_LEFT_OUT));
+    maps.chain(problems.iter().filter(|p| !p.starts_with(MAP_LEFT_OUT)).take(4))
 }
 
 fn online_line(ctx: &ModContext, record: &ModRecord) -> String {
@@ -421,6 +427,17 @@ mod tests {
 
     fn p(args: &[&str]) -> Result<ModsArgs, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn every_lost_map_precedes_optional_installation_notes() {
+        let mut problems = vec![String::from("missing sound"); 6];
+        problems.extend((1..=5).map(|id| format!("Map left out: map{id}")));
+        let notes = installation_notes(&problems).collect::<Vec<_>>();
+        assert_eq!(notes.len(), 9);
+        assert_eq!(notes[0], "Map left out: map1");
+        assert_eq!(notes[4], "Map left out: map5");
+        assert_eq!(notes[5], "missing sound");
     }
 
     #[test]

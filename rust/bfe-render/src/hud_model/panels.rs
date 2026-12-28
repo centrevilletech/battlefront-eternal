@@ -186,7 +186,9 @@ impl HudModel {
     // hud2's panel, its bar cut from the left, and its HealthTexture, all
     // in the HUD's red, where the hexagons interlock under the rest.
     pub(super) fn health(&mut self) {
-        if self.input[H::ARSENAL] == 0. {
+        // A vehicle's seat shows its hull and who is aboard, armed or not.
+        let seated = self.input[H::VEHICLE] != 0. && self.input[H::SEATS] >= 0.;
+        if self.input[H::ARSENAL] == 0. && !seated {
             return;
         }
         let m = rotate_y(translate(self.at(1., 0., true), 0., 25., 40.), -PI / 6.);

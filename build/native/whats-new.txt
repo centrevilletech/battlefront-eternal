@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: GAMEPLAY TOOLTIPS can be turned off in both games. Suggested by davidshort3266 and Muffin Man, built by Dylan (nalyDzzz).
-New: Battlefront II chat has its own space, so a burst of kills no longer pushes messages away. Built by Dylan (nalyDzzz).
-New: Bug reports can carry a nickname for public credit. It stays off until you choose it.
-New: Linux sound follows your desktop's chosen output (thanks joshadams1134), and MOVEMENT THRESHOLD tames a sensitive movement stick (built by Dylan, suggested by Varsyn).
-Fixed: Tanks, walkers and turrets hit what the reticle points at. Walkers steer and tread properly, and the AT-TE's guns have their sounds and flashes back.
-Fixed: Battlefront (2004) starfighters fly without manual roll, reach the edge of the map, and no longer smear when you switch views.
-Fixed: Starfighters can be boarded in every Battlefront II space mode, and troopers find their way out of the Geonosis bunker.
-Fixed: Interrupted Battlefront II setups recover, gunshots no longer go missing, and close cameras no longer show a face on a backpack.
+New: Every menu scrollbar can be dragged with the mouse. Built by Dylan (nalyDzzz).
+New: Battlefront (2004) shows who sits in each vehicle seat, and empty vehicles are grey on the map (thanks En-REEEE-Kay and davidshort3266).
+New: Fixed guns in Battlefront II use their own sight. Press Zoom at a gun, then hold W or S to adjust it. Built by Dylan (nalyDzzz).
+New: Battles load faster in both games, and command post holograms are back on Geonosis in Battlefront (2004).
+Fixed: AT-AT guns stay on its head, walkers no longer slide through turns, and Hoth walkers have their footsteps back (thanks Sheogorath).
+Fixed: Battlefront II recon droids fire with sound and their self destruct hurts. The Hoth dish turret's damage grows with its charge.
+Fixed: Ewok spears hit Scout Troopers, Geonosians can steer in flight, and the crosshair no longer spots soldiers through walls.
+Fixed: Blaster bolts show over water, the camera stays behind a prone soldier, and one bad map no longer stops a whole add on from working.

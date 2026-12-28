@@ -315,8 +315,9 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    class, the explicitly requested package takes precedence. The receipt
    lists any team whose declared soldiers are all missing or unusable in
    the prepared armies. An empty primary team makes that mission unavailable.
-   Installed Battlefront II add-ons prepared before mod receipt version 11
-   suggest Prepare Again if soldiers are missing. Their existing battles
+   Installed Battlefront II add-ons prepared before mod receipt version 12
+   suggest Prepare Again if soldiers are missing or a server reports
+   different map content. Their existing battles
    remain available.
    A mission can check for files in its own add-on or name another add-on
    explicitly. Soldiers and heroes declared by the script can come from
@@ -402,13 +403,28 @@ A 2004 add-on map is prepared the same way by `tools/zero_mod1.py` (the same
 `BFE_BASE_CONTENT`). The run sees the game and the mod's add-ons only: add-ons
 the player installed in the game's folder are left out of it. It lists the maps
 each `addme` script appends, leaves out with the reason one that has the name of
-one of the game's own maps or needs a file neither the add-on nor the game has,
+one of the game's own maps or has no usable world or mission script,
 and runs the game's own catalog, army, map and effects steps for the rest. An
 army its missions read with `dc:` is prepared from the add-on, and so is one
 the library lacks; an army no team plays (an add-on's air traffic, its locals)
 may come out without soldiers. The mod's folder then gets the library's menu
 catalog (`common/shell/shell.json`) listing only the mod's maps, a flyover only
 when its movie is listed, and the library's sound index with the mod's entries.
+
+For either game, select a single map folder, its zip, or the folder holding
+several maps. A map at the root of the import keeps the prepared name
+`source` so clients and servers agree even under different install IDs.
+A mission can still address the original AddOn folder by name. Only a
+single root map uses this fallback. Its archives can be in
+`Data/_LVL_PC` or directly in `_LVL_PC` beside `addme.script`.
+
+The Mod Manager records missing optional armies, sound and effects in the
+preparation notes. A failed add-on world leaves other maps available.
+Preparation retries omitted maps on resume. A tool crash fails the run.
+For a 2004 battle, preparation checks both primary teams against the
+soldiers in the finished armies. Missing choices are omitted. If a declared
+roster has no usable soldiers, the notes name the battle, team and army
+files. Missing vehicles leave other choices on the same spawn pad intact.
 
 Replacement mods (sides, sounds, interface, loading screens, loose worlds,
 scripts and extra localization archives) are prepared the same way beside the

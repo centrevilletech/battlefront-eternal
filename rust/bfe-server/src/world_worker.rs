@@ -98,6 +98,12 @@ pub struct DecodedInputCommand {
     /// Camera and controller view parameters referenced by `vi` (`WiView`).
     pub view: WiView,
 }
+impl DecodedInputCommand {
+    /// Whether a key is held or the stick is off its centre.
+    pub(crate) fn moves(&self) -> bool {
+        !self.down_codes.is_empty() || self.view.axes != [0.0; 4]
+    }
+}
 
 /// Single discrete gameplay edge decoded from a `BNI1` input packet
 /// (`edges` entry in `decodeEntityInput`).
@@ -3147,7 +3153,7 @@ impl NativeWorldHost {
                 if accepted {
                     let pilot = pilot_entries.iter().find(|e| e.sequence == cmd.sequence);
                     if let Some(player) = controls.as_deref_mut() {
-                        let active = !cmd.down_codes.is_empty() || !pkt.edges.is_empty()
+                        let active = cmd.moves() || !pkt.edges.is_empty()
                             || pilot.is_some_and(|p| p.controls != Default::default());
                         player.input(now_ms, cmd.look_total, active);
                     }

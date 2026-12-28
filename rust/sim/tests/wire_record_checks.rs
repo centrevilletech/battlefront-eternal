@@ -284,7 +284,7 @@ fn compact(suffix: &[u8]) -> Vec<u8> {
 fn a_2005_correction_is_checked_whole_before_it_commits() {
     let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
     let over = [&90f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
-    let soldier = |suffix: &[u8]| record(1, &compact(suffix));
+    let soldier = |suffix: &[u8]| record(body::REVISION, &compact(suffix));
     let complete = own_payload(1, body::SCHEMA, &soldier(&idle));
     // The envelope the header-only reader accepted: cut before its control section.
     let header_only = complete[..complete.len() - 25].to_vec();
@@ -296,11 +296,12 @@ fn a_2005_correction_is_checked_whole_before_it_commits() {
         // A class without movement numbers, and no class at all.
         (own_payload(2, body::SCHEMA, &soldier(&idle)), false),
         (own_payload(0, body::SCHEMA, &soldier(&idle)), false),
-        // A 2004 soldier body cannot appear in a 2005 match, nor the soldier body's next revision.
+        // Neither a 2004 body nor another revision of the same 2005 body can be used.
         (own_payload(1, 6, &compact(&[])), false),
-        (own_payload(1, body::SCHEMA, &record(2, &compact(&idle))), false),
+        (own_payload(1, body::SCHEMA, &record(1, &compact(&idle))), false),
+        (own_payload(1, body::SCHEMA, &record(3, &compact(&idle))), false),
         // A compact body whose flag claims more bytes than the body holds.
-        (own_payload(1, body::SCHEMA, &record(1, &[1, 0, 0, 1])), false),
+        (own_payload(1, body::SCHEMA, &record(body::REVISION, &[1, 0, 0, 1])), false),
         // A 2005 body of a kind the match does not carry.
         (own_payload(1, revisions::body_schema(revisions::COMBAT), &record(1, &[])), false),
     ] {
@@ -320,7 +321,7 @@ fn a_2005_correction_is_checked_whole_before_it_commits() {
 #[test]
 fn a_life_keeps_its_class_and_late_corrections_are_not_refused() {
     let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
-    let soldier = |class: u16| own_payload(class, body::SCHEMA, &record(1, &compact(&idle)));
+    let soldier = |class: u16| own_payload(class, body::SCHEMA, &record(body::REVISION, &compact(&idle)));
     let checks = Checks::new(plan_of(WRITES), vec![None, Some(tuning()), Some(tuning())]);
     assert!(checks.correction(1., 3., 7, 1, 11, &soldier(1)).is_ok());
     assert!(checks.correction(1., 4., 7, 1, 11, &soldier(2)).is_err());
@@ -341,7 +342,7 @@ fn a_life_keeps_its_class_and_late_corrections_are_not_refused() {
 #[test]
 fn a_late_correction_cannot_reset_the_class_of_the_current_life() {
     let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
-    let soldier = |class: u16| own_payload(class, body::SCHEMA, &record(1, &compact(&idle)));
+    let soldier = |class: u16| own_payload(class, body::SCHEMA, &record(body::REVISION, &compact(&idle)));
     let bounds = PositionBounds::LEGACY;
     let mut receiver = Session::new();
     receiver.reserve_receive();
@@ -422,7 +423,7 @@ fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients()
         fn edges(&self, handle: usize) -> Option<&EdgeHost> { self.edges.get(handle) }
     }
     let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
-    let payload = own_payload(1, body::SCHEMA, &record(1, &compact(&idle)));
+    let payload = own_payload(1, body::SCHEMA, &record(body::REVISION, &compact(&idle)));
     let bounds = PositionBounds::LEGACY;
     let mut runtime = Runtime::for_battle(bounds, Capacity::LEGACY);
     runtime.reserve_world(4, Capacity::LEGACY.fields).unwrap();
@@ -630,7 +631,7 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
         fn edges(&self, handle: usize) -> Option<&EdgeHost> { self.edges.get(handle) }
     }
     let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
-    let payload = own_payload(1, body::SCHEMA, &record(1, &compact(&idle)));
+    let payload = own_payload(1, body::SCHEMA, &record(body::REVISION, &compact(&idle)));
     let bounds = PositionBounds::LEGACY;
     let mut runtime = Runtime::for_battle(bounds, Capacity::LEGACY);
     runtime.reserve_world(4, Capacity::LEGACY.fields).unwrap();
@@ -747,7 +748,7 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
 
     // A bad record, or one a match does not name, is refused with its datagram.
     let mut corr = Writer::default();
-    codec::own_correction_into(&mut corr, 1., 1., 11., &own_payload(1, body::SCHEMA, &record(1, &compact(&idle))), None).unwrap();
+    codec::own_correction_into(&mut corr, 1., 1., 11., &own_payload(1, body::SCHEMA, &record(body::REVISION, &compact(&idle))), None).unwrap();
     let datagram = |payload: Vec<u8>| {
         let mut summary = Writer::default();
         codec::world_section_into(&mut summary, &[WireField { id: 100_001., schema: own_melee::SCHEMA, generation: 1., payload }], &[]).unwrap();

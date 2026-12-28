@@ -2,6 +2,11 @@
 //! World; this crate supplies clocks and generated command records.
 extern crate self as bfe_client;
 
+// Count allocations in the library's measure_thread tests as in the integration tests.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
+
 /// What this crate prints is also kept for a bug report (`client_log`): the same line on the
 /// console, and the newest lines of the session in memory.
 macro_rules! eprintln {

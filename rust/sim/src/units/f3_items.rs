@@ -489,7 +489,7 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
         let scale = super::f3::health_scale_in(&world_ctx.units, r.slot) as usize;
         let unit = world_ctx.sim.store.unit.get_mut(r).unwrap();
         let profile = super::f3::items_in(&mut world_ctx.units).supplies[unit.class_def.0 as usize];
-        let amount = amounts.health[scale];
+        let amount = crate::battle::supply::unit_health_gain(world_ctx.movement.family(), unit, amounts.health[scale]);
         let health = amount != 0.0 && amount.is_finite() && unit.combat.health < unit.combat.max_health && profile.heals();
         if health { unit.combat.health = v8math::max(0.0, v8math::min(unit.combat.health + amount, unit.combat.max_health)); }
         let mut ammo = false;

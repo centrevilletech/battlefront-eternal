@@ -3,7 +3,7 @@
 //! it out of what it walks into, and its probes (an animal's, lying with
 //! the ground) or its legs' rays find the floor under it.
 
-use super::hull::{angle, approach, or_zero, pushed, truthy, Hull, Input, DOWN, UP};
+use super::hull::{angle, or_zero, pushed, truthy, Hull, Input, DOWN, UP};
 use super::VehicleWorld;
 use crate::rig::math;
 use three::{clamp, Euler, EulerOrder, Quaternion, Vector3};
@@ -13,6 +13,13 @@ use v8math::{abs, hypot, max, min};
 /// tick still turns the hull at its full rate. The driver's look keeps it; his aim never leaves the arc.
 const LOOK_AHEAD: f64 = 1.0 / 30.0;
 
+/// `aim` held inside `arc` about a hull's heading. An aim inside it stays exactly as it is.
+pub(super) fn within(arc: [f64; 2], yaw: f64, aim: f64) -> f64 {
+    let off = angle(aim - yaw);
+    let inside = clamp(off, arc[0], arc[1]);
+    if inside == off { aim } else { yaw + inside }
+}
+
 /// A person steers a walker. Its driver looks about inside `arc`, measured from the hull's heading, and a look past
 /// it turns the hull after him, at most at its turn rate. A 2004 walker's side keys turn it and the view rides
 /// along. A 2005 walker turns until it walks where the stick points from the view, the view staying where it looks
@@ -21,15 +28,11 @@ const LOOK_AHEAD: f64 = 1.0 / 30.0;
 pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f64; 2]) -> Option<f64> {
     v.aim_player_seat();
     let rate = v.turn_speed(walked);
-    // A look inside the arc stays exactly as it is.
-    let held = |yaw: f64, aim: f64| {
-        let off = angle(aim - yaw);
-        let inside = clamp(off, arc[0], arc[1]);
-        if inside == off { aim } else { yaw + inside }
-    };
-    let before = held(v.yaw, v.seats[0].aim_yaw);
+    // A 2004 look past the arc is a share of its MaxTurnSpeed, and the hull turns by that share of its own rate.
+    let asks = if v.turn_speeds.is_none() { v.turn_rate } else { rate };
+    let before = within(arc, v.yaw, v.seats[0].aim_yaw);
     // A held turn key moves the look as the mouse does.
-    let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * rate * dt;
+    let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * asks * dt;
     let off = angle(aim - v.yaw);
     let past = off - clamp(off, arc[0], arc[1]);
     let side = clamp(or_zero(walked.right), -1.0, 1.0);
@@ -58,18 +61,22 @@ pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f
         keyed = bearing_error;
     }
     let most = rate * dt;
-    let follow = if by_stick { 0.0 } else { clamp(past, -most, most) * if v.turn_speeds.is_none() { 1.0 - abs(side) } else { 1.0 } };
+    let asked = clamp(past, -asks * dt, asks * dt);
+    let share = if asks == rate || asked == 0.0 { asked } else { asked * (rate / asks) };
+    let follow = if by_stick { 0.0 } else { share * if v.turn_speeds.is_none() { 1.0 - abs(side) } else { 1.0 } };
     let turned = clamp(keyed + follow, -most, most);
     v.yaw += turned;
     let ridden = if v.turn_speeds.is_none() { turned - follow } else { 0.0 };
-    let look = aim + ridden;
-    let aim = held(v.yaw, look);
-    let keep = if follow == 0.0 { 0.0 } else { rate * LOOK_AHEAD };
+    // What the look asked for is spent, however little the hull turned for it.
+    let look = aim + ridden - (asked - share);
+    let aim = within(arc, v.yaw, look);
+    let keep = if follow == 0.0 { 0.0 } else { asks * LOOK_AHEAD };
     v.set_driver_aim(aim, clamp(angle(look - aim), -keep, keep));
     (turned != 0.0).then_some(before)
 }
 
-/// walkGround.
+/// walkGround. Neither game's walker carries momentum to its side: it moves along its heading as it now stands,
+/// however fast it turns. Its pace eases up and down (ours).
 pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &Input, driving: bool, old_yaw: f64) {
     // A 2005 walker boosting walks toward its BoostSpeed instead of its own.
     let top = match v.boost.filter(|_| v.boosting) {
@@ -77,14 +84,16 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
         None => v.speed,
     };
     let forward = if driving { v.forward_input * (if v.forward_input >= 0.0 { top } else { v.reverse_speed }) } else { 0.0 };
-    let right = if driving && truthy(v.strafe_speed) { v.right_input * v.strafe_speed } else { 0.0 };
-    let norm = max(1.0, hypot(v.forward_input, if truthy(v.strafe_speed) { v.right_input } else { 0.0 }));
-    let sin = math::sin(v.yaw);
-    let cos = math::cos(v.yaw);
-    let accel = if truthy(forward) || truthy(right) { v.acceleration } else { v.deceleration * (if input.brake { 2.0 } else { 1.0 }) };
-    // +Z is forward in the assets; screen-right is -X in that frame.
-    v.velocity.x = approach(v.velocity.x, (sin * forward - cos * right) / norm, accel * dt);
-    v.velocity.z = approach(v.velocity.z, (cos * forward + sin * right) / norm, accel * dt);
+    let accel = if truthy(forward) { v.acceleration } else { v.deceleration * (if input.brake { 2.0 } else { 1.0 }) };
+    // What it walks at turns with it, so only a wall it slides along leaves it a speed off its heading.
+    let (sin, cos) = (math::sin(v.yaw - old_yaw), math::cos(v.yaw - old_yaw));
+    let (x, z) = (v.velocity.x * cos + v.velocity.z * sin, v.velocity.z * cos - v.velocity.x * sin);
+    // +Z is forward in the assets.
+    let pace = forward / max(1.0, abs(v.forward_input));
+    let (to_x, to_z) = (math::sin(v.yaw) * pace - x, math::cos(v.yaw) * pace - z);
+    let share = min(1.0, accel * dt / max(hypot(to_x, to_z), 1e-9));
+    v.velocity.x = x + to_x * share;
+    v.velocity.z = z + to_z * share;
     let legs = if v.creature { None } else { v.legs.take() };
     if !v.creature && legs.is_none() {
         v.roll -= v.roll * (1.0 - math::exp(-5.0 * dt));
@@ -355,15 +364,38 @@ mod steering_tests {
         for turn_speeds in [None, Some([0.13; 3])] {
             for (forward, right) in [(0.0, 1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
                 let (mut v, mut w) = (walker(turn_speeds, 0.35, false), RegionWorld::default());
+                // An AT-ST's pace and a quick turn.
+                (v.speed, v.reverse_speed, v.turn_rate) = (6.5, 6.5, 1.5);
                 for _ in 0..600 {
                     step(&mut v, &mut w, &Input { forward, right, ..Default::default() });
                     let (x, z) = (v.velocity.x, v.velocity.z);
                     let across = x * math::cos(v.yaw) - z * math::sin(v.yaw);
-                    assert!(abs(across) < 0.1, "sliding {across} m/s with {forward} {right}");
+                    assert!(abs(across) < 1e-9, "sliding {across} m/s with {forward} {right}");
                 }
                 assert!(v.yaw != 0.0, "its side key turns it");
+                assert!(forward == 0.0 || hypot(v.velocity.x, v.velocity.z) > 6.4, "turning costs it no pace");
             }
         }
+    }
+
+    #[test]
+    fn a_walker_slides_along_a_wall_and_comes_to_rest() {
+        let (mut v, mut w) = (walker(None, 0.35, false), RegionWorld::default());
+        let facing = std::f64::consts::FRAC_PI_4;
+        (v.yaw, v.seats[0].look_yaw) = (facing, Some(facing));
+        let mut walk = |v: &mut Hull, forward| {
+            step(v, &mut w, &Input { forward, ..Default::default() });
+            // The wall takes what goes into it.
+            v.velocity.x = 0.0;
+        };
+        for _ in 0..480 {
+            walk(&mut v, 1.0);
+        }
+        assert!((v.velocity.z - 2.5 * math::cos(facing)).abs() < 1e-3, "{}", v.velocity.z);
+        for _ in 0..480 {
+            walk(&mut v, 0.0);
+        }
+        assert!(abs(v.velocity.z) < 1e-6, "{}", v.velocity.z);
     }
 
     #[test]
@@ -405,7 +437,7 @@ mod steering_tests {
         use crate::{vehicles::class::HullClass, world::admit::rows::{fleet::class_keys, vehicle_pack::json}};
         let parse = |text: &str| bfe_content::json::parse(text).unwrap();
         for (settings, walk, arc) in [
-            (r#"{"MaxTurnSpeed":"0.6"}"#, "null", r#"{"YawLimits":"-90 90"}"#),
+            (r#"{"MaxTurnSpeed":"0.6","StoppedTurnSpeed":"0.2"}"#, "null", r#"{"YawLimits":"-90 90"}"#),
             (r#"{"MaxTurnSpeed":"0.6"}"#, "null", "{}"),
             (r#"{"ThrustAngleToStrafe":"45"}"#, r#"{"turn":[0.13,0.2,0.3]}"#, r#"{"YawLimits":"-20 20"}"#),
         ] {
@@ -413,7 +445,7 @@ mod steering_tests {
             let made = |def: &bfe_content::value::Value, predicted| {
                 let class = HullClass::new(def, 0.6);
                 let mut v = walker(class.turn_speeds, 0.0, predicted);
-                (v.steer_arc, v.side_bearing) = (class.steer_arc, class.side_bearing);
+                (v.steer_arc, v.side_bearing, v.walker_turn) = (class.steer_arc, class.side_bearing, class.walker_turn);
                 v
             };
             let mut admitted = made(&parse(&json(&class_keys(&def)).unwrap()), false);
@@ -431,6 +463,58 @@ mod steering_tests {
                 assert_eq!((admitted.yaw, admitted.seats[0].aim_yaw, admitted.position.x), (predicted.yaw, predicted.seats[0].aim_yaw, predicted.position.x));
             }
             assert!(admitted.yaw != 0.0);
+        }
+    }
+
+    /// Whatever turns it (its side keys, a turn key, the mouse, a bot), a 2004 hull turns at twice its StoppedTurnSpeed.
+    #[test]
+    fn a_2004_walker_turns_at_twice_its_stopped_turn_speed() {
+        use crate::vehicles::class::HullClass;
+        // An AT-ST's, an AT-AT's, an animal's that turns faster than its look asks, and one that names no speed.
+        for (stopped, asks, rate) in [(r#""StoppedTurnSpeed":0.5,"#, 1.5, 1.0), (r#""StoppedTurnSpeed":0.05,"#, 0.4, 0.1), (r#""StoppedTurnSpeed":1,"#, 1.0, 2.0), ("", 0.6, 0.2)] {
+            let def = bfe_content::json::parse(&format!(r#"{{"base":"walker","settings":{{{stopped}"MaxTurnSpeed":{asks}}}}}"#)).unwrap();
+            let class = HullClass::new(&def, asks);
+            for (how, input, mouse, bot) in [("side key", Input { right: -1.0, ..Default::default() }, 0.0, false), ("turn key", Input { turn: -1.0, ..Default::default() }, 0.0, false),
+                ("mouse", Input::default(), 2.0 * asks, false), ("mouse, walking", Input { forward: 1.0, ..Default::default() }, 2.0 * asks, false), ("bot", Input::default(), 0.0, true)] {
+                let (mut v, mut w) = (walker(None, 0.3, false), RegionWorld::default());
+                (v.turn_rate, v.walker_turn) = (asks, class.walker_turn);
+                if bot {
+                    (v.seats[0].lease, v.seats[0].look_yaw) = (Some(Lease::default()), None);
+                }
+                let mut from = 0.0;
+                for i in 0..360 {
+                    if i == 240 {
+                        from = v.yaw;
+                    }
+                    if bot {
+                        v.seats[0].aim_yaw = v.yaw + 1.5;
+                    } else {
+                        look(&mut v, mouse * SUBSTEP);
+                    }
+                    step(&mut v, &mut w, &input);
+                }
+                assert!((v.yaw - from - rate).abs() < 0.02 * rate, "{how} turned {} in a second, not {rate}", v.yaw - from);
+            }
+        }
+    }
+
+    /// One small look turns the hull once and stays spent, also for an animal whose hull turns by more than its look asks.
+    #[test]
+    fn one_look_turns_a_2004_hull_once_and_for_good() {
+        for (asks, rate, arc) in [(1.0, 2.0, 0.0), (1.0, 2.0, 0.3), (1.5, 1.0, 0.0), (0.4, 0.1, 0.0)] {
+            for by in [8.0 / 2048.0, -8.0 / 2048.0] {
+                let (mut v, mut w) = (walker(None, arc, false), RegionWorld::default());
+                (v.turn_rate, v.walker_turn) = (asks, Some(rate));
+                look(&mut v, by + if by > 0.0 { arc } else { -arc });
+                for _ in 0..240 {
+                    let before = v.yaw;
+                    step(&mut v, &mut w, &Input::default());
+                    assert!((v.yaw - before) * by.signum() > -1e-12, "it turned back {} at {asks}/{rate}, arc {arc}", v.yaw - before);
+                }
+                let share = by * rate / asks;
+                assert!((v.yaw - share).abs() < 1e-9, "{} for {by} at {asks}/{rate}, arc {arc}", v.yaw);
+                assert!(off_heading(&v).abs() <= arc + 1e-9);
+            }
         }
     }
 

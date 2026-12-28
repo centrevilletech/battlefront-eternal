@@ -1098,9 +1098,7 @@ impl<C: HasContext> EffectsPass<C> {
 
     // What every effect's draw leaves alike, set at the start of a run (three
     // drew in between): every channel written, no stencil, polygon offset or
-    // alpha to coverage; the scene's depth on its unit when the client took it
-    // this frame (soft particles, or an effect that reads it whatever the
-    // setting), else nothing there (never read then).
+    // alpha to coverage; the scene's depth on its unit.
     fn common<M: MultiDraw>(&self, core: &mut Core<C, M>) {
         let gl = &core.gl;
         let (state, stats) = (&mut core.state, &mut core.stats);
@@ -1111,9 +1109,18 @@ impl<C: HasContext> EffectsPass<C> {
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         stats.gl_calls += 2;
+        self.scene_depth(core);
+    }
+
+    // The scene's depth on its unit when the client took it this frame (soft
+    // particles, or an effect that reads it whatever the setting), else nothing
+    // there (never read then). Bound for each draw of a run: a model's own
+    // samplers may take this unit (the water's reflection puts its ripples
+    // there), and an effect drawn after it would fade against that texture.
+    fn scene_depth<M: MultiDraw>(&self, core: &mut Core<C, M>) {
         let depth = self.input[IN_SOFT + 5];
         let depth = if depth >= 0.0 { core.textures.get(depth as usize).copied() } else { None };
-        state.bind_texture(gl, stats, UNIT_SCENE_DEPTH, depth);
+        core.state.bind_texture(&core.gl, &mut core.stats, UNIT_SCENE_DEPTH, depth);
     }
 
     // The frame's draw `d` as the client wrote it.
@@ -1594,6 +1601,7 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         let timer=core.profile.begin(&core.gl);
         self.common(core);
         for item in run {
+            self.scene_depth(core);
             match self.entry(item.record as usize) {
                 (KIND_BATCH, e) => self.draw_batch(core, e),
                 (KIND_MESH, e) => self.draw_mesh(core, e),

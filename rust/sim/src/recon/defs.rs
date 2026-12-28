@@ -87,6 +87,7 @@ impl DroidDef {
             third_fov: def.get("ThirdPersonFOV").nn(48.0) * (std::f64::consts::PI / 180.0),
             first_fov: def.get("FirstPersonFOV").nn(48.0) * (std::f64::consts::PI / 180.0),
             explosion,
+            destruct_charge: None,
             loadout,
             guided,
             single: def.get(bfe_content::battle::DEPLOYED_KEY).truthy(),
@@ -97,6 +98,7 @@ impl StrikeDef {
     pub fn read(def: &Js, ordnance: u32) -> Self {
         Self {
             ordnance,
+            emitter: destruct::Emitter::read(def.get("strike")),
             elevation: def.get("AimElevation").nn(90.0),
             azimuth: def.get("AimAzimuth").nn(0.0),
             count: def.get("SalvoCount").or(1.0),

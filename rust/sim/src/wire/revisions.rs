@@ -34,7 +34,7 @@
 //! player's own body cannot be skipped. A later change to a
 //! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
-use crate::movement::soldier::swbf2::body::DISPLAY_REVISION;
+use crate::movement::soldier::swbf2::body::{DISPLAY_REVISION, REVISION as SOLDIER_REVISION};
 
 /// A record kind's number on the wire.
 pub type Kind = u8;
@@ -166,7 +166,7 @@ pub struct Support {
 /// What this build's server uses in a 2005 ground match. Drafts are absent.
 pub const WRITES: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
-    Entry { kind: SOLDIER, revision: 1, required: true },
+    Entry { kind: SOLDIER, revision: SOLDIER_REVISION, required: true },
     Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
@@ -194,7 +194,7 @@ pub const WRITES: &[Entry] = &[
 /// What this build's server uses in a 2005 Space Assault match.
 pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: INPUT, revision: 1, required: true },
-    Entry { kind: SOLDIER, revision: 1, required: true },
+    Entry { kind: SOLDIER, revision: SOLDIER_REVISION, required: true },
     Entry { kind: SOLDIER_DISPLAY, revision: DISPLAY_REVISION, required: false },
     Entry { kind: COMBAT_DISPLAY, revision: super::melee::REVISION, required: false },
     Entry { kind: THROWN, revision: super::thrown::REVISION, required: false },
@@ -235,7 +235,7 @@ pub fn written(kind: Kind) -> Option<Entry> {
 /// What this build's client implements.
 pub const SUPPORTS: &[Support] = &[
     Support { kind: INPUT, min: 1, max: 1 },
-    Support { kind: SOLDIER, min: 1, max: 1 },
+    Support { kind: SOLDIER, min: SOLDIER_REVISION, max: SOLDIER_REVISION },
     Support { kind: SOLDIER_DISPLAY, min: 1, max: DISPLAY_REVISION },
     Support { kind: COMBAT_DISPLAY, min: super::melee::REVISION, max: super::melee::REVISION },
     Support { kind: THROWN, min: super::thrown::REVISION, max: super::thrown::REVISION },
@@ -972,22 +972,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn soldier_prediction_requires_revision_two_on_ground_and_in_space() {
+        let mut old = supports();
+        *old.kinds.iter_mut().find(|s| s.kind == SOLDIER).unwrap() = Support { kind: SOLDIER, min: 1, max: 1 };
+        for writes in [WRITES, WRITES_SPACE] {
+            let mut table = Table::of(writes);
+            assert_eq!(plan(&table, &supports()).unwrap().of(SOLDIER), Use::Revision(2));
+            assert_eq!(check(&table, &old), Err(Unreadable { kind: SOLDIER, revision: 2, client_older: true }));
+            table.entries.iter_mut().find(|e| e.kind == SOLDIER).unwrap().revision = 1;
+            assert_eq!(check(&table, &supports()), Err(Unreadable { kind: SOLDIER, revision: 1, client_older: false }));
+        }
+    }
+
     // A server one revision ahead and a client one revision ahead, with a
     // future kind of either importance.
     #[test]
     fn a_future_revision_refuses_only_where_it_is_required() {
         let ours = supports();
-        let future_soldier = Table::of(&[Entry { kind: INPUT, revision: 1, required: true }, Entry { kind: SOLDIER, revision: 2, required: true }]);
-        assert_eq!(check(&future_soldier, &ours), Err(Unreadable { kind: SOLDIER, revision: 2, client_older: true }));
+        let future_soldier = Table::of(&[Entry { kind: INPUT, revision: 1, required: true }, Entry { kind: SOLDIER, revision: 3, required: true }]);
+        assert_eq!(check(&future_soldier, &ours), Err(Unreadable { kind: SOLDIER, revision: 3, client_older: true }));
         assert!(check(&future_soldier, &ours).unwrap_err().text().contains("Update Battlefront Eternal"));
         // A future optional kind is skipped; a future required kind refuses.
         let optional = Table::of(&[WRITES[0], WRITES[1], Entry { kind: 99, revision: 1, required: false }]);
         assert_eq!(plan(&optional, &ours).unwrap().of(99), Use::Skip(1));
         let required = Table::of(&[WRITES[0], WRITES[1], Entry { kind: 99, revision: 1, required: true }]);
         assert!(check(&required, &ours).unwrap_err().client_older);
-        // A newer client still implementing revision 1 joins this server; one
-        // that dropped it is the newer side.
-        let newer = Supports::of(&[Support { kind: INPUT, min: 1, max: 2 }, Support { kind: SOLDIER, min: 1, max: 2 },
+        // A newer client still implementing our revisions joins this server;
+        // one that dropped input revision 1 is the newer side.
+        let newer = Supports::of(&[Support { kind: INPUT, min: 1, max: 2 }, Support { kind: SOLDIER, min: 2, max: 3 },
             Support { kind: SOLDIER_DISPLAY, min: 3, max: 3 }]);
         let joined = plan(&Table::of(&WRITES[..3]), &newer).unwrap();
         assert_eq!((joined.of(INPUT), joined.of(SOLDIER_DISPLAY), joined.of(BOARD)), (Use::Revision(1), Use::Skip(DISPLAY_REVISION), Use::Unnamed));

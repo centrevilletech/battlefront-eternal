@@ -34,6 +34,9 @@ pub struct Fleet {
     pub identity: Option<(f64, f64)>,
     pub walk: [f64; 4],
     pub aim: [f64; 2],
+    /// The turn the last tick gave the driver's view besides his own look (the hull carrying it): drawn as the tick
+    /// goes by, like the hull, so his view and camera do not move in steps against it.
+    carried: f64,
     pub ticks: u64,
     pub continued: bool,
     pub prediction_tick: f64,
@@ -79,6 +82,32 @@ impl Fleet {
         let from = hull.tick_from.unwrap_or(hull.position);
         let offset = self.offset();
         Some(std::array::from_fn(|k| from[k] + (hull.position[k] - from[k]) * self.alpha.clamp(0., 1.) + offset[k]))
+    }
+    /// The piloted ground hull's heading as this frame draws it, between its last two ticks.
+    fn shown_yaw(&self, hull: &ClientHullState) -> f64 {
+        let from = hull.tick_from_yaw.unwrap_or(hull.yaw);
+        from + bfe_sim::vehicles::hull::angle(hull.yaw - from) * self.alpha.clamp(0., 1.)
+    }
+    /// The driver's aim as this frame draws it. A ground hull's driver has every command's look in his predicted
+    /// aim: the counts no command has yet turn the shown aim the same way (a craft's stick has no preview).
+    pub fn shown_aim(&self, view: &super::seat_view::View, history: &super::replay::History,
+        preview: &mut bfe_presentation::network::preview::Phase) -> [f64; 2] {
+        use bfe_presentation::network_layout::{net_preview_frame as p, net_preview_output as po};
+        let (Some(hull), Some(index)) = (&self.state, self.active) else { return self.aim };
+        if self.hulls[index].flying { return self.aim; }
+        let a = &mut preview.frame;
+        a.fill(0.);
+        a[p::ENABLED] = 1.;
+        a[p::PREDICTED] = 1.;
+        a[p::ZOOM] = 1.;
+        a[p::VEHICLE_ACTIVE] = 1.;
+        a[p::HULL_YAW] = self.shown_yaw(hull);
+        a[p::SEAT_YAW] = self.aim[0] - (1. - self.alpha.clamp(0., 1.)) * self.carried;
+        a[p::SEAT_PITCH] = self.aim[1];
+        view.preview(a, false);
+        history.preview_loose(preview);
+        preview.present();
+        [preview.output[po::VEHICLE_YAW], preview.output[po::VEHICLE_PITCH]]
     }
     pub fn vehicle_motion(&self)->(f64,f64){
         let Some(index)=self.active.filter(|_|self.identity.is_some())else{return(0.,0.);};
@@ -210,6 +239,7 @@ impl Fleet {
             identity: None,
             walk: [0.; 4],
             aim: [0.; 2],
+            carried: 0.,
             ticks: 0,
             continued: false,
             prediction_tick: 0.,
@@ -419,6 +449,8 @@ impl Fleet {
         if hull.seats_count > 0 {
             let seat = ClientHullSeat::take(&owner.output[hull.seats_at as usize..], &[]);
             self.aim = [seat.aim_yaw, seat.pitch];
+            // With nothing new replayed, the last tick is still the one being drawn.
+            if result.ticks > 0 || !result.continued { self.carried = result.look_yaw; }
         }
         self.identity = Some((receiver.own.vehicle, receiver.own.vehicle_generation));
         self.active = Some(index);
