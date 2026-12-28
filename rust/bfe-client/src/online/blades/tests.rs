@@ -130,3 +130,46 @@ fn a_missing_glow_or_unregistered_weapon_never_borrows_a_neighbours_slot() {
     assert_eq!(input[render::IN_DRAWS], MATRICES as f64);
     assert!(blades.strips.iter().all(|s| s.opacity == 1.));
 }
+
+/// Each texture lies along the blade: it is lit from the hilt to the tip and fades to
+/// both sides. Laid across, a 0.94 m blade shows only its middle, off the hand.
+#[test]
+fn a_blade_is_lit_from_the_hilt_to_the_tip_and_fades_to_its_sides() {
+    use bfe_render::actor_resources::{Geometry, Stream};
+    let length = 0.89f64.sqrt();
+    for side in [CORE_SIDE, GLOW_SIDE] {
+        let (record, vertices, indices) = strip(side, length);
+        let mesh = Geometry::new(&serde_json::from_str(&record).unwrap(), &vertices, &indices).unwrap();
+        let Stream::Float(rows) = &mesh.streams[0] else { panic!("strip storage") };
+        let corner = |i: u32| {
+            let v = &rows[i as usize * 8..][..8];
+            [v[0], v[1], v[6], v[7]].map(f64::from)
+        };
+        // The texture's place at a point of the strip.
+        let at = |x: f64, y: f64| {
+            mesh.index.as_chunks::<3>().0.iter().find_map(|t| {
+                let [a, b, c] = t.map(corner);
+                let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+                assert!(area > 0., "every triangle faces the eye");
+                let q = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / area;
+                let r = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / area;
+                (q >= -1e-6 && r >= -1e-6 && q + r <= 1. + 1e-6)
+                    .then(|| [2, 3].map(|n| a[n] + q * (b[n] - a[n]) + r * (c[n] - a[n])))
+            })
+        };
+        let close = |a: Option<[f64; 2]>, b: [f64; 2]| {
+            let a = a.expect("the strip covers the blade");
+            assert!((a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5, "{a:?} for {b:?}");
+        };
+        for step in 0..=8 {
+            let t = f64::from(step) / 8.;
+            // Down the middle from the hilt to the tip: the texture's own middle line.
+            close(at(0., (t - 0.5) * length), [1. - 0.75 * t, 0.5]);
+            // Across the blade: from one edge of the texture to the other.
+            close(at((2. * t - 1.) * side, 0.), [0.625, t]);
+        }
+        close(at(0., length / 2. + side), [0., 0.5]);
+        assert!(at(0., length / 2. + side * 1.01).is_none());
+        assert!(at(0., -length * 0.51).is_none());
+    }
+}
