@@ -2607,6 +2607,8 @@ impl BattleController {
             available: true,
         }));
         pause_menu.show_player_list = is_online;
+        pause_menu.bug_credit_suggestion = super::bug_report::credit_name(&settings.player.profile_name)
+            .unwrap_or_default().to_owned();
         pause_menu.restart_mode = if is_online {
             PauseRestartMode::Hidden
         } else {
@@ -3408,10 +3410,11 @@ impl BattleController {
         super::bug_report::Moment { battle, player, title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
-    /// The bug report sheet is up with its message box lit and free to type in.
-    pub(super) fn bug_message_lit(&self) -> bool {
-        use bfe_battle_ui::pause::{menu::BUG_MESSAGE, PauseScreenState};
-        matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus }) if *focus == BUG_MESSAGE) && !self.bug.view().busy
+    /// Either report text field is ready for keyboard or controller input.
+    pub(super) fn bug_text_lit(&self) -> bool {
+        use bfe_battle_ui::pause::{menu::{BUG_MESSAGE, BUG_NICKNAME}, PauseScreenState};
+        matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus: BUG_MESSAGE | BUG_NICKNAME, .. }))
+            && !self.bug.busy()
     }
 
     /// SEND was pressed on the bug report sheet since the last call.
@@ -3430,6 +3433,7 @@ impl BattleController {
             self.bug.left();
         }
         self.bug_sheet_up = up;
+        self.pause_menu.bug_busy = self.bug.busy();
     }
 
     pub(super) fn controller_context(&self) -> ControlContext {

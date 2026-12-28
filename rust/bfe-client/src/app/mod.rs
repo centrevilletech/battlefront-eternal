@@ -1895,7 +1895,7 @@ impl StandaloneWindowApp {
 
     /// What a bug report says of this program and this computer (the battle adds its own
     /// part): build, simulation and game data, system, graphics, display, settings and games,
-    /// and where the logs are. Nothing of the player's but his settings.
+    /// and where the logs are. Public credit is a separate choice on the report sheet.
     fn bug_env(
         settings: &AppSettingsStore,
         shell: Option<&ShellHost>,
@@ -1903,6 +1903,7 @@ impl StandaloneWindowApp {
         window: [u32; 2],
         fullscreen: bool,
         hosting_log: Option<std::path::PathBuf>,
+        public_credit: Option<&str>,
     ) -> bug_report::Env {
         let release = cli::release_version();
         let own_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
@@ -2010,6 +2011,7 @@ impl StandaloneWindowApp {
         log_places.extend(settings.paths.update_root.clone());
         log_places.extend(hosting_log);
         bug_report::Env {
+            public_credit: public_credit.map(str::to_owned),
             facts: vec![
                 ("client".to_string(), client),
                 ("simulation".to_string(), simulation),
@@ -4478,6 +4480,7 @@ impl StandaloneWindowApp {
                             [self.window_size.width, self.window_size.height],
                             self.window_mode.fullscreen,
                             hosting_log,
+                            battle.pause_menu.bug_credit(),
                         ));
                     }
                     battle.step_bug_report();
