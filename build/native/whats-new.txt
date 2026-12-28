@@ -10,5 +10,5 @@ New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004),
 New: Mac setup helps you download either classic Battlefront from Steam.
 Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
 Fixed: Your walker's bolts stay visible for their whole flight, and bolts and sabers keep their color over sand. Color by Dylan (nalyDzzz), thanks davidshort3266.
-Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and nothing keeps humming after the end.
+Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and engines stop when a vehicle is destroyed.
 Fixed: The Bothan Spy's cloak flickers as in the original game and hides him from bots (thanks ArthurClayKingOfTheBritons).
