@@ -2222,6 +2222,52 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_overlay_requires_a_compatible_complete_base_even_with_the_same_stamp() {
+        let root = temp_dir("cached-base");
+        let mods = root.join("mods");
+        let library = root.join("library");
+        let base = family(library.clone());
+        invented_library(&base);
+        let game = GameFamily::Swbf2;
+        let generation = swbf2_prepared_generation();
+        let mut record = invented_record("managed", game, vec![ModKind::Side]);
+        record.installed_at = Some("2026-12-19".into());
+        record.prepared_generation = Some(generation);
+        record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
+        let prepared = add_delta_mod(&mods, &record, &[
+            ("sides/aaa/marker.bin", "custom"),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf2","overlayFiles":["sides/aaa/marker.bin"]}"#),
+        ]);
+        enable(&mods, &["managed"], &[]);
+        let battle = || battle_content_root(&mods, &library, game, "qq1", None);
+        let path = base.join(crate::layout::SWBF2_PREPARE_STATE_FILE);
+        // Fixed widths keep the cache key even when the generation gains a digit.
+        let receipt = |version: u32, complete: bool| {
+            format!(r#"{{"swbf2Version":{version:10},"complete":{complete:5}}}"#)
+        };
+        let valid = receipt(generation, true);
+        fs::write(&path, &valid).unwrap();
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let warm = battle();
+        assert_eq!(text_of(&family(warm.clone()), "sides/aaa/marker.bin"), "custom");
+        let rewrite = |body: &str| {
+            assert_eq!(body.len(), valid.len());
+            fs::write(&path, body).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        };
+        for invalid in [receipt(22, true), receipt(generation, false)] {
+            rewrite(&invalid);
+            assert_eq!(battle(), library);
+            assert!(crate::mods_overlay::overlay_error(&prepared).is_some());
+            rewrite(&valid);
+            assert_eq!(battle(), warm);
+            assert!(crate::mods_overlay::overlay_error(&prepared).is_none());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_missing_promised_file_rejects_the_whole_layer_even_when_cached() {
         let root = temp_dir("missing-overlay");
         let mods = root.join("mods");

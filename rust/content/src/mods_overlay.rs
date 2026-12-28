@@ -527,6 +527,7 @@ fn compose_root_checked(
     };
     let clean_map = safe_map_slug(map);
     let key = cache_key(&base_family, family, clean_map, layers);
+    validate_base(&base_family, family, layers)?;
     let slug = format!("{}-{}-{:08x}{:08x}", family.as_str(), if clean_map.is_empty() { "shell" } else { clean_map }, fnv1a_32(key.as_bytes(), 0x811c_9dc5), fnv1a_32(key.as_bytes(), 0x050c_5d1f));
     // Another composer of the key may publish first, or a prune take a root between its being
     // found and its hold: a few rounds settle it.
@@ -573,21 +574,9 @@ fn find_composed(cache_dir: &Path, slug: &str, key: &str) -> Option<(PathBuf, Ov
     })
 }
 
-/// Builds the composition of `key` in `work` under its build lock, naming it `instance`. Nothing
-/// in it is left open: Windows renames no folder with a file open in it, so its builder holds it
-/// once it is published ([`PUBLISHING`]); until then a prune or trim leaves it alone as a work
-/// folder younger than [`PASSING_GRACE`].
-fn build_ready(
-    work: &Path,
-    base_family: &Path,
-    family: GameFamily,
-    map: &str,
-    layers: &[OverlayLayer<'_>],
-    key: &str,
-    instance: &str,
-) -> Result<(), String> {
-    // Older libraries can still play on their own. A current mod cannot safely
-    // borrow their buffers. The base receipt stamp is part of the cache key.
+/// Older libraries can still play on their own. Check that installed mods can borrow
+/// the library's buffers even on a cache hit: a rewrite can keep the receipt's size and time.
+fn validate_base(base_family: &Path, family: GameFamily, layers: &[OverlayLayer<'_>]) -> Result<(), String> {
     if family == GameFamily::Swbf2 && layers.iter().any(|layer| layer.record.installed_at.is_some()) {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -606,6 +595,22 @@ fn build_ready(
             }
         }
     }
+    Ok(())
+}
+
+/// Builds the composition of `key` in `work` under its build lock, naming it `instance`. Nothing
+/// in it is left open: Windows renames no folder with a file open in it, so its builder holds it
+/// once it is published ([`PUBLISHING`]); until then a prune or trim leaves it alone as a work
+/// folder younger than [`PASSING_GRACE`].
+fn build_ready(
+    work: &Path,
+    base_family: &Path,
+    family: GameFamily,
+    map: &str,
+    layers: &[OverlayLayer<'_>],
+    key: &str,
+    instance: &str,
+) -> Result<(), String> {
     // A prune may take the emptied cache folder away meanwhile: it is made again.
     let mut made = fs::create_dir_all(work);
     for _ in 0..2 {
@@ -1919,7 +1924,7 @@ fn file_stamp(path: &Path) -> String {
 
 /// A rename leaves existing hard links on the old file. Two changes can
 /// share a directory timestamp, so include file identities from the directory
-/// listing. No file contents or other maps are read to check a cache hit.
+/// listing. Computing this stamp reads no file contents or other maps.
 fn asset_directories(root: &Path, map: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut pending = [
