@@ -46,7 +46,7 @@ const FLY_RIGHT: usize = 1;
 const FLAIL: usize = 2;
 const TUMBLE: usize = 3;
 const GET_UP: usize = 5;
-/// How long the pose of the push itself shows before he flails and somersaults (seconds).
+/// How long the pose of the push itself shows before he flails (seconds).
 const FLYING: f64 = 0.3;
 
 /// SoldierAnimator's named tables, resolved once by the content host.
@@ -141,6 +141,8 @@ pub struct DisplayRig {
     pub bones: Vec<NodeId>,
     parent: NodeId,
     root_bone: usize,
+    /// bone_root, the pelvis: a thrown soldier somersaults about it. The root bone is at his feet.
+    spin_bone: usize,
     root_bind: Vector3,
     bind_lengths: Vec<(usize, Vector3)>,
     upper: Vec<usize>,
@@ -219,6 +221,9 @@ impl DisplayRig {
         let root_bone = index("DummyRoot")
             .or_else(|| skeleton.find_lower("dummyroot"))
             .expect("actor has root bone");
+        let spin_bone = index("bone_root")
+            .or_else(|| skeleton.find_lower("bone_root"))
+            .unwrap_or(root_bone);
         let mut external = TransformNode::default();
         external.matrix_auto_update = false;
         external.children.reserve(1);
@@ -230,6 +235,7 @@ impl DisplayRig {
             body,
             bones,
             root_bone,
+            spin_bone,
             root_bind: skeleton.bind_position(root_bone),
             bind_lengths,
             upper,
@@ -573,9 +579,7 @@ impl Animator {
             Action::Thrown => {
                 self.legs += wrap(-self.legs) * ease(0.25, dt);
                 let flails = self.action_clip == t.fling[FLAIL];
-                if flails {
-                    self.somersault = (self.somersault + self.somersault_rate * dt).rem_euclid(core::f64::consts::TAU);
-                }
+                self.somersault = (self.somersault + self.somersault_rate * dt).rem_euclid(core::f64::consts::TAU);
                 self.play(self.action_clip, dt, (!flails).then_some(self.action_time), 1.0, clips);
             }
             Action::Tumble => {
@@ -651,9 +655,8 @@ impl Animator {
         if self.action == Action::Thrown && self.somersault != 0.0 && self.gunning.is_none() {
             let (half, [x, z]) = (self.somersault * 0.5, self.somersault_axis);
             let turn = Quaternion::new(sin(half) * x, 0.0, sin(half) * z, cos(half));
-            rig.tree.node_mut(rig.bones[rig.root_bone]).with_quaternion(|q| {
-                q.premultiply(&turn);
-            });
+            // The game writes this turn over the clip's own.
+            rig.tree.node_mut(rig.bones[rig.spin_bone]).copy_quaternion(&turn);
         }
         let seat = self.gunning.and_then(|g| g.seat);
         if let Some(q) = seat {
@@ -1056,9 +1059,7 @@ impl Animator {
         // The battle holds him crouched while he tumbles and slides.
         let down = self.died || (!airborne && s.posture == 1);
         if self.action == Action::Thrown {
-            if t.fling[FLAIL] != NONE && self.action_clip == t.fling[FLAIL] {
-                self.thrown_way = usize::from(self.somersault > core::f64::consts::PI);
-            }
+            self.thrown_way = usize::from(self.somersault > core::f64::consts::PI);
             if down && speed > 3.0 && t.fling[TUMBLE + self.thrown_way] != NONE {
                 self.start(Action::Tumble, t.fling[TUMBLE + self.thrown_way]);
             } else {
@@ -1358,5 +1359,64 @@ mod tests {
             anim.overlay_weapon(dt, &mut rig, &clips);
         }
         assert!(anim.weapon.is_some(), "reload overlay must keep its 0.5 s fade-out");
+    }
+
+    // A blast from each side throws him: his pelvis keeps the place its clip gives it over his feet, and
+    // the rest of him turns about it from the first moment, never about his feet.
+    #[test]
+    fn a_thrown_soldier_somersaults_about_his_pelvis() {
+        let place = |y: f64| [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., y, 0., 1.];
+        let bone = |name: &str, parent, y| BoneDesc { name: name.into(), parent, local: place(y) };
+        let skel = Skeleton::actor(&[
+            bone("DummyRoot", -1, 0.),
+            bone("bone_root", 0, 1.2),
+            bone("bone_pelvis", 1, 0.),
+            bone("bone_head", 1, 0.6),
+        ]);
+        // Every clip leans the pelvis a little and holds it 1.3 m over his feet.
+        let (lean, upright) = (sin(0.2) as f32, cos(0.2) as f32);
+        let clip = || DisplayClip {
+            sample: Clip {
+                frames: 2,
+                fps: 30.0,
+                root_motion: false,
+                tracks: vec![0, 1],
+                data: [[0., 0., 0., 1., 0., 0., 0.].repeat(2), [lean, 0., 0., upright, 0., 1.3, 0.].repeat(2)].concat(),
+            },
+            duration: 1.0 / 30.0,
+            speed: 0.,
+            idle: false,
+        };
+        let clips = [clip(), clip()];
+        let tables = Tables {
+            sets: [[0; 9]; 3], alert: [0; 9], transitions: [[NONE; 3]; 3], jump: 0, fall: 0, land_soft: 0, land_hard: 0,
+            dive: 0, jet: 0, thrown: [[0; 4]; 2], fling: [0, 0, 1, 0, 0, 0, 0], upper: vec![vec![0, 1]],
+        };
+        let at = |rig: &mut DisplayRig, i: usize| {
+            rig.tree.update_matrix_world(rig.root, true);
+            let e = rig.tree.node(rig.bones[i]).matrix_world.elements;
+            Vector3::new(e[12], e[13], e[14])
+        };
+        for (x, z) in [(0., -6.5), (0., 6.5), (6.5, 0.), (-6.5, 0.)] {
+            let mut rig = DisplayRig::new(&skel);
+            let mut anim = Animator::new(&rig, clips.len());
+            let state = SoldierState { velocity: Vector3::new(x, 6., z), air: 3, ..Default::default() };
+            let mut lowest = 1.0f64;
+            for tick in 1..=60 {
+                anim.update(1. / 60., &state, &mut rig, &tables, &clips);
+                let (pelvis, head) = (at(&mut rig, 1), at(&mut rig, 3));
+                assert!(hypot(pelvis.x, pelvis.z) < 1e-6 && (pelvis.y - 1.3).abs() < 1e-6, "({x}, {z}) tick {tick}: {pelvis:?}");
+                let up = (head.y - pelvis.y) / 0.6;
+                let turned = f64::from(tick) / 60. * anim.somersault_rate;
+                assert!((up - cos(turned)).abs() < 1e-5, "({x}, {z}) tick {tick}: head {up}, turned {turned}");
+                // Forward or back he goes head over heels, sideways he cartwheels.
+                assert!(if x == 0. { head.x.abs() } else { head.z.abs() } < 1e-6, "({x}, {z}) tick {tick}: {head:?}");
+                lowest = lowest.min(up);
+            }
+            assert!(lowest < 0., "({x}, {z}) must turn: {lowest}");
+            // Back on the ground he is upright on his clip again at once.
+            anim.update(1. / 60., &SoldierState { posture: 1, ..Default::default() }, &mut rig, &tables, &clips);
+            assert!((at(&mut rig, 3).y - 1.3 - 0.6 * cos(0.4)).abs() < 1e-5);
+        }
     }
 }
