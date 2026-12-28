@@ -54,6 +54,8 @@ struct Measured {
     sound_turret_fires: u32,
     auth_bolts: u32,
     predicted_shots: u32,
+    /// Rounds shown at the trigger that one of the world's rounds answered.
+    settled: u32,
     audio_peak: f32,
 }
 
@@ -75,12 +77,22 @@ struct QueuedPub {
     bytes: Vec<u8>,
 }
 
+/// What the network does from the trigger press on, in milliseconds.
+#[derive(Clone, Copy, Default)]
+struct Trouble {
+    /// How late the player's commands arrive.
+    up: f64,
+    /// How long every other snapshot is held back, with those behind it.
+    down: f64,
+}
+
 fn measure_battle(
     family: GameFamily,
     root: &str,
     unit: &str,
     recon: bool,
     rtt_ms: f64,
+    trouble: Option<Trouble>,
 ) -> Result<Measured, String> {
     let mut args: Vec<String> = vec![
         "--local".into(),
@@ -272,7 +284,7 @@ fn measure_battle(
         if let Some(ff) = fire_frame {
             if frame == ff + 4 {
                 input.mouse(MouseButton::Left, false);
-            } else if frame == ff + 24 {
+            } else if trouble.is_none() && frame == ff + 24 {
                 second_fire_frame = Some(frame);
                 input.mouse(MouseButton::Left, true);
             } else if frame == ff + 28 {
@@ -311,9 +323,11 @@ fn measure_battle(
                     heap: slot.block.heap.clone(),
                     bytes: slot.bytes.clone(),
                 });
-                if (rt.tick() as u32) % 3 == 0 {
+                if (rt.tick() as u32).is_multiple_of(3) {
+                    let troubled = trouble.filter(|_| fire_frame.is_some() && (rt.tick() as u32).is_multiple_of(6));
+                    let held = troubled.map_or(0., |t| t.down);
                     for mut p in batch.drain(..) {
-                        p.deliver_ms = now + rtt_ms * 0.5;
+                        p.deliver_ms = now + rtt_ms * 0.5 + held;
                         pub_queue.push_back(p);
                     }
                 }
@@ -356,7 +370,7 @@ fn measure_battle(
                 cmd.sequence = sender.command_sequence();
                 cmd.tick = sender.command_tick();
                 cmd_queue.push_back(QueuedCmd {
-                    deliver_ms: now + rtt_ms * 0.5,
+                    deliver_ms: now + rtt_ms * 0.5 + trouble.filter(|_| fire_frame.is_some()).map_or(0., |t| t.up),
                     cmd,
                     look,
                     flight,
@@ -576,6 +590,8 @@ fn measure_battle(
                 out.sound_fires = fires_now;
                 out.sound_turret_fires = turret_fires_now;
                 out.auth_bolts = auth_bolts_seen;
+                let rounds = replay.recon_shots.iter();
+                out.settled = rounds.filter(|round| round.round.is_some() && !round.refused).count() as u32;
                 break;
             }
         }
@@ -606,7 +622,7 @@ fn measure_2004_recon_vs_foot_latency() {
         ("foot_online_60ms", false, 60.0),
         ("recon_online_60ms", true, 60.0),
     ] {
-        let m = measure_battle(GameFamily::Swbf1, &root, "rep_inf_clone_sharpshooter", recon, rtt)
+        let m = measure_battle(GameFamily::Swbf1, &root, "rep_inf_clone_sharpshooter", recon, rtt, None)
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         println!(
             "{label}: turn={} cam_move={} body_move={} body_yaw={} bolt={} flash={} sound={} gap2={} rev_decel={} rev_zero={} (pred_shots={} auth_bolts={} fires={} turret_fires={} peak={:.3})",
@@ -656,7 +672,7 @@ fn measure_2005_recon_vs_foot_latency() {
         None => "NEVER".to_string(),
     };
     for (label, rtt) in [("swbf2_recon_offline_0ms", 0.0), ("swbf2_recon_online_60ms", 60.0)] {
-        let m = measure_battle(GameFamily::Swbf2, &root, "rep_inf_ep3_officer", true, rtt)
+        let m = measure_battle(GameFamily::Swbf2, &root, "rep_inf_ep3_officer", true, rtt, None)
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         println!(
             "{label}: turn={} cam_move={} body_move={} body_yaw={} bolt={} sound={} rev_decel={} rev_zero={} (pred_shots={} auth_bolts={} turret_fires={} peak={:.3})",
@@ -679,6 +695,37 @@ fn measure_2005_recon_vs_foot_latency() {
         assert_eq!(m.body_move, Some(2), "{label} droid translation");
         assert_eq!(m.bolt, Some(1), "{label} first bolt");
         assert_eq!(m.sound, Some(1), "{label} first fire sound");
-        assert!(m.sound_turret_fires >= 1 && m.sound_turret_fires <= 2, "{label} fire sound count");
+        assert!(m.auth_bolts >= 1, "{label} the world fired");
+        assert_eq!((m.predicted_shots, m.settled, m.sound_turret_fires), (m.auth_bolts, m.auth_bolts, m.auth_bolts), "{label} rounds");
     }
+}
+
+/// One press of a droid's trigger on a troubled network: one round shown, one
+/// heard, and the world's own round taken for it.
+fn one_press_one_round(family: GameFamily, root: &str, unit: &str) {
+    for (rtt, up, down) in [(60., 135., 0.), (60., 0., 120.), (60., 135., 120.), (200., 70., 60.)] {
+        let m = measure_battle(family, root, unit, true, rtt, Some(Trouble { up, down }))
+            .unwrap_or_else(|e| panic!("up {up} down {down}: {e}"));
+        println!("rtt={rtt} up={up} down={down}: {m:?}");
+        assert_eq!(m.bolt, Some(1), "rtt {rtt} up {up} down {down}: first bolt");
+        assert_eq!(
+            (m.auth_bolts, m.predicted_shots, m.settled, m.sound_turret_fires),
+            (1, 1, 1, 1),
+            "rtt {rtt} up {up} down {down}: fired, shown, answered, heard"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront content in BFE_CONTENT_DIR"]
+fn one_press_shows_one_droid_round_on_a_troubled_network_2004() {
+    let root = std::env::var("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR");
+    one_press_one_round(GameFamily::Swbf1, &root, "rep_inf_clone_sharpshooter");
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+fn one_press_shows_one_droid_round_on_a_troubled_network_2005() {
+    let root = std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED");
+    one_press_one_round(GameFamily::Swbf2, &root, "rep_inf_ep3_officer");
 }
