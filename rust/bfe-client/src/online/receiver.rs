@@ -14,6 +14,11 @@ use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 use bfe_sim::wire::{store_world::{buffs, cloak}, PositionBounds};
 
+// Only the shared unit pool releases identities with tombstones. Items
+// and remote droids have independent slots and retain their inactive rows,
+// even when the id and generation match a unit removed in the same delta.
+const UNIT_KINDS: [u32; 4] = [k::SOLDIER, k::DROIDEKA, k::VEHICLE, k::TURRET];
+
 #[derive(Default, Clone, Copy)]
 pub struct Own {
     pub id: f64,
@@ -1007,9 +1012,8 @@ impl Receiver {
             }
             if kind == k::TOMBSTONE {
                 self.publications.push(row, &[]);
-                // Identity is shared across entity kinds, but a late tombstone
-                // cannot remove the newer generation that reused that identity.
-                for removed in k::SOLDIER..=k::REMOTE {
+                // A late tombstone cannot remove a newer generation.
+                for removed in UNIT_KINDS {
                     if let Some(&index) = self.indices.get(&(removed, id)) {
                         if self.facts[index][r::GENERATION] == row[r::GENERATION] {
                             self.indices.remove(&(removed, id));
@@ -1579,7 +1583,7 @@ impl Receiver {
             }
             if kind == k::TOMBSTONE {
                 self.publications.push(row, &[]);
-                for removed in k::SOLDIER..=k::REMOTE {
+                for removed in UNIT_KINDS {
                     if let Some(&index) = self.indices.get(&(removed, id)) {
                         if self.facts[index][r::GENERATION] == row[r::GENERATION] {
                             self.indices.remove(&(removed, id));
@@ -2551,6 +2555,53 @@ mod tests {
         assert!(!receiver.uses_flight_controls());
         receiver.own.mount = None;
         assert!(receiver.uses_flight_controls());
+    }
+
+    #[test]
+    fn recon_charge_keeps_the_inactive_remote_when_a_soldier_with_the_same_id_leaves() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+
+        // All three pools can issue id 2, generation 1. In the second snapshot
+        // the remote switches off before the soldier's removal is delivered.
+        let slot = |slot, cls, active| WireSlot { slot, entry: WireEntry {
+            cls, entity_id: 2., generation: 1., team: 1., class_id: 3., active,
+            definition_id: 1., seat_slot: -1., ..Default::default()
+        }};
+        let first = WireSnapshot { tick: 3., epoch: 1., world: vec![], slots: vec![
+            slot(0., WireClass::Soldier, false), slot(1., WireClass::Item, true), slot(2., WireClass::Remote, true),
+        ] };
+        let next = WireSnapshot { tick: 6., epoch: 1., world: vec![], slots: vec![
+            slot(1., WireClass::Item, true), slot(2., WireClass::Remote, false),
+        ] };
+        for writes in [None, Some(rev::WRITES)] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if let Some(writes) = writes {
+                receiver.control_family = bfe_family::GameFamily::Swbf2;
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(writes), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let mut encoder = Encoder::new(8);
+            for (snapshot, base) in [(&first, None), (&next, Some(&first))] {
+                for part in encoder.encode(snapshot, base, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, snapshot.tick * 50.);
+                }
+                if base.is_none() {
+                    // The paired own packet commits the baseline for the delta.
+                    let mut own = Writer::default();
+                    own_datagram_into(&mut own, OwnParts {
+                        epoch: 1., tick: 3., interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
+                        correction: None, summaries: None, cosmetics: None,
+                    }).unwrap();
+                    receiver.message(false, &own.0, 150.);
+                }
+                assert_eq!(receiver.fault, None);
+                assert_eq!(receiver.record(k::SOLDIER, 2., 1.).is_some(), base.is_none());
+                assert_eq!(receiver.remote_active(2, 1), Some(base.is_none()));
+                assert!(receiver.record(k::ITEM, 2., 1.).is_some());
+            }
+        }
     }
 
     #[test]
