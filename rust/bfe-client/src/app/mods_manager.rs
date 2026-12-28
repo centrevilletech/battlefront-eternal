@@ -2754,9 +2754,15 @@ impl ModsManager {
     }
 
     fn cards_key(&mut self, key: &str) {
-        let len = self.shown_cards().len();
+        let cards = self.shown_cards();
+        let len = cards.len();
+        // Space normally acts straight from the grid. Show which ZIP to
+        // download before leaving the game for a multipart file page.
+        let show_guide = key == " " && cards.get(self.card).is_some_and(|entry| {
+            entry.main_zip().is_some() && !self.is_installed(&entry.id) && !self.waiting_for(&entry.id)
+        });
         let cols = self.card_columns.max(1);
-        match key {
+        match if show_guide { "Enter" } else { key } {
             "ArrowLeft" => self.card = self.card.saturating_sub(1),
             "ArrowRight" => self.card = (self.card + 1).min(len.saturating_sub(1)),
             "ArrowUp" => {
@@ -3302,6 +3308,13 @@ mod tests {
         };
         check(&featured_guide(&entry).unwrap());
         assert_eq!(manager.card_primary_label(&entry), "GET IT FROM ITS PAGE");
+        manager.catalogue = vec![entry.clone()];
+        manager.set_tab(Tab::Featured);
+        manager.key(" ", false);
+        assert!(manager.card_detail && manager.open_pages.is_empty() && manager.waiting.is_none());
+        manager.key(" ", false);
+        assert_eq!(manager.open_pages, [entry.page_url.clone().unwrap()]);
+        assert!(manager.waiting_for(&entry.id));
         for watch in [None, Some(DownloadWatch::new(dir.clone()))] {
             let watching = watch.is_some();
             manager.waiting = Some(Waiting { entry: entry.clone(), watch, last: std::time::Instant::now() });
@@ -3369,7 +3382,7 @@ mod tests {
             r#"{"id":"ember-ridge","game":"swbf2","name":"Ember Ridge","page_url":"https://mods.example.org/ember","listed_size_bytes":48000000}"#,
         )];
         manager.set_tab(Tab::Featured);
-        manager.card_primary(0);
+        manager.key(" ", false);
         assert_eq!(manager.open_pages, ["https://mods.example.org/ember"]);
         assert!(manager.waiting_for("ember-ridge"));
         assert_eq!(manager.footer_labels().1, "STOP WAITING");

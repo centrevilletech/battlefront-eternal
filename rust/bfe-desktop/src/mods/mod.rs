@@ -1993,15 +1993,7 @@ impl ModContext {
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
         };
-        // A bad download or a loose launcher can be replaced with the complete
-        // ZIP. A missing retained layer below needs its own download instead.
-        let (mut layers, _) = catalogue_layers(entry, &files).map_err(|reason| {
-            if let Some((file, _)) = entry.main_zip() {
-                format!("{reason} In ADD A MOD, select the complete {file} by itself, still zipped.")
-            } else {
-                reason
-            }
-        })?;
+        let (mut layers, _) = catalogue_layers(entry, &files)?;
         let (kept, replaced) = kept_parts(&self.mods_dir.join(&entry.id), &mut layers, entry)?;
         let note = if replaced { kept_note(&kept) } else { None };
         let release = package_release(&layers, &kept);
@@ -2339,11 +2331,23 @@ fn catalogue_layers(
             continue;
         }
         let first = hint.unwrap_or(1);
-        let found = match package::open_layers(path, first)? {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Diagnose the file that failed, which can be a neighbouring add-on.
+        // A name pattern alone must not turn an ordinary mod into this package.
+        let problem = |reason: String| {
+            let Some((main, _)) = entry.main_zip() else { return reason };
+            let addon = entry.parts.get(first.saturating_sub(1) as usize).filter(|p| p.optional);
+            if let Some(extra) = addon.and_then(|p| p.file_names.first()) {
+                format!("{name}: {reason} Replace this add-on with a complete {extra} beside {main}, then select the main ZIP.")
+            } else {
+                format!("{name}: {reason} In ADD A MOD, select the complete {main} by itself, still zipped.")
+            }
+        };
+        let found = match package::open_layers(path, first).map_err(problem)? {
             Some(found) => found,
+            None if entry.main_zip().is_some() => return Err(problem("No package installers or parts found.".into())),
             None => vec![package::plain_layer(path, first)?],
         };
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let download_listed = entry.listed_name(name, None, None);
         let taken: BTreeSet<u32> = layers.iter().map(|l| l.part.part).collect();
         let mut numbered = Vec::new();
@@ -3608,6 +3612,12 @@ mod tests {
         let downloads = root.join("downloads");
         fs::create_dir_all(&downloads).unwrap();
         let bundle = downloads.join(&entry.file_names[0]);
+        let unrelated = downloads.join("BF2_Remaster_Compatibility.zip");
+        zip(&unrelated, &[("side/aaa.lvl", b"invented")]);
+        assert_eq!(ctx.catalogue_part_entry(&unrelated).unwrap().id, entry.id, "the pattern matches");
+        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
+        assert!(refusal.contains("No package installers") && refusal.contains(&entry.file_names[0]));
+        fs::remove_file(unrelated).unwrap();
         let bins: Vec<_> = ["maps", "sides", "spacemaps"].iter().enumerate().map(|(index, name)| {
             let info = format!("Archive={name}.7z\nTitle=Battlefront 2 Remaster Part {}\nVersion=231126\n", index + 1);
             part_bin(&seven(&[(&format!("data/_lvl_pc/side/{name}.lvl"), b"new")]), &info, &[])
@@ -3671,6 +3681,10 @@ mod tests {
         let missing = ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err();
         assert!(missing.contains("Missing installed part Umbara DLC") && missing.contains(&entry.parts[3].file_names[0]));
         assert!(!missing.contains("by itself"), "{missing}");
+        fs::write(&dlc, b"unfinished").unwrap();
+        let damaged = ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err();
+        assert!(damaged.contains(&entry.parts[3].file_names[0]) && damaged.contains("Replace this add-on"), "{damaged}");
+        assert!(!damaged.contains("by itself"));
 
         let partial = context(&root.join("partial"), [true, true]);
         let side = root.join(entries[1].0);
