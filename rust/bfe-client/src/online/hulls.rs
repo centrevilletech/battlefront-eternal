@@ -886,6 +886,30 @@ impl Hulls {
         let aim = aimed_round(v3(origin), v3(forward), target, pose, aimer.fire_outside, barrel)?;
         Some((origin, aim))
     }
+    /// Current world-space firing direction of a vehicle seat weapon barrel,
+    /// working for remote and bot seats that carry no local sight target.
+    pub fn barrel_direction(&self, identity: (u32, u32), seat: usize, slot_idx: usize) -> Option<[f64; 3]> {
+        let slot = &self.slots[*self.bound.get(&identity)?];
+        if !slot.active {
+            return None;
+        }
+        let model = &self.models[slot.model];
+        let weapon = model.guns.get(seat)?.get(slot_idx)?;
+        let nodes = self.owner.slot_nodes(slot.rig, 0)?;
+        if let Some((_, aimer)) = weapon.aimer(0) {
+            let at = aimer.direction_node * n::STRIDE + n::WORLD;
+            let mut world = Matrix4::default();
+            world.elements.copy_from_slice(nodes.get(at..at + 16)?);
+            let mut barrel = Vector3::new(0., 0., 1.);
+            barrel.transform_direction(&world);
+            if barrel.length_sq() > 1e-8 {
+                return Some(arr(barrel.normalize()));
+            }
+        }
+        let at = self.owner.slot_seats(slot.rig, 0) + seat * seat::STRIDE;
+        let input = self.owner.stream_in.get(at..at + seat::STRIDE)?;
+        Some(seat_forward(model.flying, seat, slot.flight_frame, [input[seat::AIM_YAW], input[seat::PITCH]]))
+    }
     pub fn seat_force_mode(&self, id: f64, generation: f64, seat: usize) -> u8 {
         let Some(&slot) = self.bound.get(&(id as u32, generation as u32)) else { return 0; };
         self.models[self.slots[slot].model].views.get(seat).map_or(0, |v| v.force_mode)
