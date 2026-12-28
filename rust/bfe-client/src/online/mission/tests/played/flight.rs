@@ -610,7 +610,7 @@ fn a_driven_walker_goes_where_it_faces_and_its_view_is_steady() {
                 for _ in 0..if mouse.abs() > 1000. { (hz * 0.8) as usize } else { 0 } { pilot.frame(1. / hz, Hands { held, mouse: [mouse, 0.], ..Default::default() }); }
                 let count = (hz * 1.5) as usize;
                 let frames: Vec<Frame> = (0..count).filter_map(|_| pilot.frame(1. / hz, Hands { held, mouse: [mouse, 0.], ..Default::default() })).collect();
-                if frames.len() < count { eprintln!("{case} {hz} {what}: lost the walker"); pilot.board(&name); continue; }
+                if frames.len() < count { wrong.push(format!("{case} {hz} {what}: lost the walker")); pilot.board(&name); continue; }
                 let of = |value: &dyn Fn(&Frame) -> f64| {
                     let first = value(&frames[0]);
                     uneven(&frames.iter().enumerate().map(|(i, f)| (i as f64 / hz, value(f) - first)).collect::<Vec<_>>())
@@ -642,6 +642,7 @@ fn a_driven_walker_goes_where_it_faces_and_its_view_is_steady() {
                             heading(f).to_degrees(), f.aim.to_degrees(), f.camera[0], f.camera[1], f.camera[2], looks(f).to_degrees(), f.tick);
                     }
                 }
+                if held & w != 0 && along < 1. { wrong.push(format!("{case} {hz} {what}: only {along:.2} m/s along")); }
                 // Without a turn, only something it walked into pushes it aside.
                 if turned.abs() > 0.5 && aside > 0.15 { wrong.push(format!("{case} {hz} {what}: slides {aside:.2} m/s")); }
                 if led > 0.02 && entry.starts_with("swbf1") { wrong.push(format!("{case} {hz} {what}: turns with the head by {led:.2} rad/s")); }

@@ -68,8 +68,7 @@ pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f
     v.yaw += turned;
     let ridden = if v.turn_speeds.is_none() { turned - follow } else { 0.0 };
     // What the look asked for is spent, however little the hull turned for it.
-    let spent = if abs(asked) > abs(share) { asked - share } else { 0.0 };
-    let look = aim + ridden - spent;
+    let look = aim + ridden - (asked - share);
     let aim = within(arc, v.yaw, look);
     let keep = if follow == 0.0 { 0.0 } else { asks * LOOK_AHEAD };
     v.set_driver_aim(aim, clamp(angle(look - aim), -keep, keep));
@@ -477,8 +476,6 @@ mod steering_tests {
             let class = HullClass::new(&def, asks);
             for (how, input, mouse, bot) in [("side key", Input { right: -1.0, ..Default::default() }, 0.0, false), ("turn key", Input { turn: -1.0, ..Default::default() }, 0.0, false),
                 ("mouse", Input::default(), 2.0 * asks, false), ("mouse, walking", Input { forward: 1.0, ..Default::default() }, 2.0 * asks, false), ("bot", Input::default(), 0.0, true)] {
-                // The key moves the look no faster than the class asks, and such an animal outruns it.
-                if how == "turn key" && rate > asks { continue; }
                 let (mut v, mut w) = (walker(None, 0.3, false), RegionWorld::default());
                 (v.turn_rate, v.walker_turn) = (asks, class.walker_turn);
                 if bot {
@@ -497,6 +494,26 @@ mod steering_tests {
                     step(&mut v, &mut w, &input);
                 }
                 assert!((v.yaw - from - rate).abs() < 0.02 * rate, "{how} turned {} in a second, not {rate}", v.yaw - from);
+            }
+        }
+    }
+
+    /// One small look turns the hull once and stays spent, also for an animal whose hull turns by more than its look asks.
+    #[test]
+    fn one_look_turns_a_2004_hull_once_and_for_good() {
+        for (asks, rate, arc) in [(1.0, 2.0, 0.0), (1.0, 2.0, 0.3), (1.5, 1.0, 0.0), (0.4, 0.1, 0.0)] {
+            for by in [8.0 / 2048.0, -8.0 / 2048.0] {
+                let (mut v, mut w) = (walker(None, arc, false), RegionWorld::default());
+                (v.turn_rate, v.walker_turn) = (asks, Some(rate));
+                look(&mut v, by + if by > 0.0 { arc } else { -arc });
+                for _ in 0..240 {
+                    let before = v.yaw;
+                    step(&mut v, &mut w, &Input::default());
+                    assert!((v.yaw - before) * by.signum() > -1e-12, "it turned back {} at {asks}/{rate}, arc {arc}", v.yaw - before);
+                }
+                let share = by * rate / asks;
+                assert!((v.yaw - share).abs() < 1e-9, "{} for {by} at {asks}/{rate}, arc {arc}", v.yaw);
+                assert!(off_heading(&v).abs() <= arc + 1e-9);
             }
         }
     }
