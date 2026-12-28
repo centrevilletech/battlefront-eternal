@@ -31,9 +31,7 @@ pub(super) const TIP_TAPER: f64 = 0.8;
 pub(super) const BASE_EXTENSION: f64 = 0.04;
 /// Outer glow strip base half-width factor (`(1.5 + shimmer) * LightSaberWidth`).
 pub(super) const GLOW_WIDTH_BASE: f64 = 1.5;
-/// Brightness of the colored blade strip. The game adds the blade texture at
-/// its own colour (white core, colored edge) into a scene drawn at the same
-/// scale as everything else; a stronger blade washes the edge to cyan or yellow.
+/// The blade texture supplies the white core and coloured edge at unit gain.
 pub(super) const BLADE_EMISSIVE: f64 = 1.0;
 /// Brightness of the outer glow strip: white at a fifth of full strength (51 / 255).
 pub(super) const GLOW_EMISSIVE: f64 = 51. / 255.;
@@ -179,6 +177,11 @@ fn texture(bridge: &mut Bridge, width: i32, height: i32, pixels: &[u8]) -> Resul
         Ok(id)
     }
 }
+fn blade_blend(texture: Option<usize>, own: bool) -> Blend {
+    // Respect the authored edge coverage even over bright scenery. Keep
+    // the existing treatment of modded blades and flat colour fallbacks.
+    if texture.is_some() && !own { Blend::Alpha } else { Blend::Additive }
+}
 impl Edge {
     pub fn new(
         data: assets::Edge,
@@ -191,10 +194,10 @@ impl Edge {
             Some(i) => textures[i],
             None => texture(bridge, 1, 1, &data.color)?,
         };
-        let material = Material {
+        let material = |blend| Material {
             extended: None,
             kind: MaterialKind::Unlit,
-            blend: Blend::Additive,
+            blend,
             cutout: false,
             double_sided: true,
             flags: 0,
@@ -204,22 +207,20 @@ impl Edge {
             detail: None,
             record: serde_json::json!({}),
         };
-        let surface = (&material).into();
-        let (mut blade, key) = material_row(bridge, &[diffuse], material, false)?;
-        blade[draw::REC_FLAGS] = (2 | draw::NO_SHADOW) as f64;
-        blade[draw::REC_LOOK + 3] = BLADE_EMISSIVE;
-        let mut register = |cap| -> Result<f64, String> {
+        let mut strip = |image, blend, cap, emissive| -> Result<_, String> {
+            let material = material(blend);
+            let surface = (&material).into();
+            let (mut row, key) = material_row(bridge, &[image], material, false)?;
             let mesh = blade_mesh(cap)?;
             let id = mesh.register(&mut bridge.r, &key)?;
             bridge.actors.admit(id, &mesh, surface);
-            Ok(f64::from(id))
+            row[draw::REC_FLAGS] = (2 | draw::NO_SHADOW) as f64;
+            row[draw::REC_LOOK + 3] = emissive;
+            row[draw::REC_GEOMETRY] = f64::from(id);
+            Ok((row, key, surface))
         };
-        blade[draw::REC_GEOMETRY] = register(data.emitter.core_cap())?;
-
-        let mut glow = blade;
-        glow[draw::REC_TEXTURES] = f64::from(glow_texture);
-        glow[draw::REC_LOOK + 3] = GLOW_EMISSIVE;
-        glow[draw::REC_GEOMETRY] = register(data.emitter.glow_cap())?;
+        let (blade, _, _) = strip(diffuse, blade_blend(data.texture, data.own), data.emitter.core_cap(), BLADE_EMISSIVE)?;
+        let (glow, key, surface) = strip(glow_texture, Blend::Additive, data.emitter.glow_cap(), GLOW_EMISSIVE)?;
 
         // Enhanced: the same strip in the blade's colour (its trail colour, else
         // the plain colour of a blade without a texture).
@@ -237,7 +238,7 @@ impl Edge {
             f64::from(texture(bridge, GLOW_TEX_SIZE as i32, GLOW_TEX_SIZE as i32, &tinted)?);
         glow_tinted[draw::REC_LOOK + 3] = ENHANCED_GLOW_EMISSIVE;
 
-        let mut trail_row = blade;
+        let mut trail_row = glow;
         trail_row[draw::REC_LOOK + 3] = 1.0;
 
         let trail = if let Some(color) = data.trail {
@@ -282,8 +283,7 @@ impl Edge {
     }
 }
 
-// Additive actor programs read the same final opacity as the held parts.
-// Keep the shared material, emissive gain and trail's age curve intact.
+// The core, halo and ribbon read the same final opacity as the held parts.
 fn with_fade(mut row: Row, fade: f64) -> Row {
     row[draw::REC_FADE] = fade;
     row
@@ -830,6 +830,14 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_unmodified_textured_blades_composite_their_colour_over_the_scene() {
+        assert_eq!(blade_blend(Some(2), false), Blend::Alpha);
+        assert_eq!(blade_blend(Some(2), true), Blend::Additive);
+        assert_eq!(blade_blend(None, false), Blend::Additive);
+        assert_eq!(blade_blend(None, true), Blend::Additive);
+    }
+
     #[test]
     fn adjacent_segments_sample_the_same_fade_at_the_join() {
         let point = [Vector3::default(), Vector3::new(0., 1., 0.)];
