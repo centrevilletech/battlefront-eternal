@@ -72,6 +72,13 @@ struct Bolt {
     // cosmetic's key. The world's copy is never drawn a second time.
     predicted: Option<u32>,
 }
+// An impact received before launch can already have stopped a predicted
+// bolt. Keep that claim for the delayed launch, even after the shot expires.
+struct EarlyImpact {
+    key: (u32, u32),
+    point: [f64; 3],
+    predicted: Option<u32>,
+}
 // PredictedShots: the player's own bolt, drawn from the tick his weapon
 // fires in the client's replay until the world's copy would have ended. The
 // world owns hits and impacts even when a held shot uses local scatter.
@@ -99,45 +106,38 @@ struct Cosmetic {
     flown: f64,
     fade: f64,
 }
-/// Reconcile a predicted sniper streak's launch ray to the authoritative
-/// schema-1 bolt so moving, kicked or converged sniper shots stay on the true
-/// hitscan line while preserving the drawn muzzle start point. Ordinary bolts
-/// (`fade == 0.`) keep their predicted ray untouched.
-fn reconcile_cosmetic_launch(cosmetic: &mut Cosmetic, position: [f64; 3], direction: [f64; 3], orphan_point: Option<[f64; 3]>) {
-    if cosmetic.fade <= 0. {
-        return;
-    }
-    let muzzle: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.offset[i]);
-    cosmetic.origin = position;
-    cosmetic.direction = direction;
-    if cosmetic.aimed {
-        let offset: [f64; 3] = std::array::from_fn(|i| muzzle[i] - cosmetic.origin[i]);
-        cosmetic.offset = if offset.iter().map(|o| o * o).sum::<f64>() > 400. { [0.; 3] } else { offset };
+/// A confirmed shot still draws only its prediction. The launch already
+/// accounts for surfaces the world traced, even if the local ray missed them.
+/// Only a fading sniper streak also takes the world's ray, keeping the muzzle
+/// where it was drawn.
+fn reconcile_cosmetic_launch(cosmetic: &mut Cosmetic, bolt: &Bolt, orphan_point: Option<[f64; 3]>) {
+    if cosmetic.fade > 0. {
+        let muzzle: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.offset[i]);
+        cosmetic.origin = bolt.position;
+        cosmetic.direction = bolt.direction;
+        if cosmetic.aimed {
+            let offset: [f64; 3] = std::array::from_fn(|i| muzzle[i] - cosmetic.origin[i]);
+            cosmetic.offset = if offset.iter().map(|o| o * o).sum::<f64>() > 400. { [0.; 3] } else { offset };
+        }
+    } else {
+        cosmetic.shorten(bolt.life);
     }
     if let Some(point) = orphan_point {
-        reconcile_cosmetic_end(cosmetic, point, cosmetic.born);
+        reconcile_cosmetic_end(cosmetic, point);
     }
 }
 
-/// Reconcile a predicted cosmetic's end point to the authoritative schema-2
-/// impact point. Fading sniper streaks (`fade > 0.`) always settle at the exact
-/// hit point (whether closer or farther than predicted); ordinary non-fading
-/// bolts keep their original cut-only semantics once flight ends.
-fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3], now: f64) {
+/// Fading sniper streaks settle at the authoritative hit. An ordinary
+/// bolt never extends through a nearer surface or resumes after stopping.
+fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3]) {
     let along = (0..3).map(|i| (point[i] - cosmetic.origin[i]) * cosmetic.direction[i]).sum::<f64>().max(0.);
+    let answer = along / cosmetic.speed;
     if cosmetic.fade > 0. {
-        let answer = (along / cosmetic.speed).min(cosmetic.span);
         cosmetic.world_ended = true;
-        cosmetic.life = answer;
+        cosmetic.life = answer.min(cosmetic.span);
         cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
     } else {
-        let answer = along / cosmetic.speed;
-        if now - cosmetic.born < cosmetic.life {
-            cosmetic.life = answer.max(now - cosmetic.born);
-            cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
-        } else {
-            cosmetic.life = cosmetic.life.min(answer);
-        }
+        cosmetic.shorten(answer);
     }
 }
 
@@ -364,6 +364,13 @@ const ROCKETS: usize = 8;
 // How long a drawn rocket waits for the world's copy before it is let go.
 const ROCKET_WAIT: f64 = 1.;
 impl Cosmetic {
+    // Keep even a short shot available for matching for one second. That
+    // retention window is independent of the flight the renderer sees.
+    fn shorten(&mut self, life: f64) {
+        self.life = self.life.min(life);
+        self.until = self.born + (self.life + self.fade).max(1.);
+    }
+
     // Its flight is over: nothing more to sweep.
     fn claimed_end(&self) -> bool {
         self.flown >= self.speed * self.life
@@ -452,10 +459,7 @@ pub struct Combat {
     infantry_weapons: usize,
     // Network commands written for the owner since its last presentation.
     net_count: usize,
-    // End records whose bolt this client has not been sent yet (id,
-    // generation, the point, the tick), newest last: a launch that arrives
-    // after its end still stops there.
-    orphans: Vec<(u32, u32, [f64; 3], f64)>,
+    orphans: Vec<EarlyImpact>,
     cosmetics: Vec<Cosmetic>,
     // By weapon (its place in the battle's weapon list), then by charge
     // level: a charge can fire another class of round (the bowcaster's).
@@ -668,6 +672,14 @@ fn predicted_round<'a>(
     }
     let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| record.get(key));
     Some((field("ordnance")?, field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.)))
+}
+
+fn bolt_flight(round: &bfe_content::Value) -> (f64, f64) {
+    let speed = number(round, "Velocity");
+    let speed = if speed == 0. || speed.is_nan() { 100. } else { speed.clamp(1., 2000.) };
+    let span = number(round, "LifeSpan");
+    let span = if span.is_finite() && span > 0. { span } else { 1. };
+    (speed, span)
 }
 
 /// The flight of a round the player's own launcher or thrown weapon fires,
@@ -1174,14 +1186,14 @@ impl Combat {
                             return None;
                         }
                         let definition = defs.combat_id(round)? as usize;
-                        let or = |n: f64, default: f64| if n != 0. && !n.is_nan() { n } else { default };
+                        let (speed, span) = bolt_flight(round);
                         Some(Barrel {
                             mounted,
                             needs_spread: needs_spread(record, charge, swbf2, mounted),
                             definition,
                             style: definitions.get(definition).copied().flatten()?,
-                            speed: or(number(round, "Velocity"), 100.).clamp(1., 2000.),
-                            span: or(number(round, "LifeSpan"), 1.).min(1.),
+                            speed,
+                            span,
                             fade: number(round, "FadeOutTime"),
                             elevate,
                         })
@@ -1492,8 +1504,8 @@ impl Combat {
         if direction.iter().any(|n| !n.is_finite()) {
             return;
         }
-        // As far as the world's round would fly: to the first surface, or
-        // its life (at most a second: the world answers well within it).
+        // Trace the full authored range. A matching launch confirms this
+        // visual instead of starting another one on the world clock.
         let reach = cast(origin, direction, barrel.speed * barrel.span).unwrap_or(f64::INFINITY);
         let life = barrel.span.min(reach / barrel.speed);
         self.serial = self.serial.wrapping_add(1).max(1);
@@ -2048,6 +2060,14 @@ impl Combat {
                     continue;
                 };
                 let key = (id, generation);
+                let owner = (source.view.owner.value as u32, source.owner_generation as u32);
+                let claim = |shots: &mut [Cosmetic]| {
+                    if owner == own {
+                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick)
+                    } else {
+                        None
+                    }
+                };
                 let slot = if let Some(&slot) = self.bound.get(&key) {
                     slot
                 } else {
@@ -2092,7 +2112,13 @@ impl Combat {
                             if self.orphans.len() == self.orphans.capacity() {
                                 self.orphans.remove(0);
                             }
-                            self.orphans.push((id, generation, position, stamp));
+                            let predicted = claim(&mut self.cosmetics);
+                            if let Some(key) = predicted {
+                                if let Some(shot) = self.cosmetics.iter_mut().find(|c| c.key == key) {
+                                    reconcile_cosmetic_end(shot, position);
+                                }
+                            }
+                            self.orphans.push(EarlyImpact { key, point: position, predicted });
                         }
                         if self.trace {
                             eprintln!(
@@ -2117,16 +2143,8 @@ impl Combat {
                     continue;
                 }
                 if schema == 1 {
-                    let owner = (u32::from_le_bytes(bytes[8..12].try_into().unwrap()), source.owner_generation as u32);
-                    // The player's own round, predicted from the trigger
-                    // press, flies as its cosmetic drew it: the one of this
-                    // trigger and class of round fired nearest its tick.
-                    let fired = source.execution_tick;
-                    let predicted = if owner == own {
-                        claim_bolt(&mut self.cosmetics, source.definition as usize, source.channel as u32, fired)
-                    } else {
-                        None
-                    };
+                    let orphan = self.orphans.iter().position(|e| e.key == key).map(|at| self.orphans.remove(at));
+                    let predicted = orphan.as_ref().and_then(|e| e.predicted).or_else(|| claim(&mut self.cosmetics));
                     self.serial = self.serial.wrapping_add(1).max(1);
                     self.bolts[slot] = Bolt {
                         key: self.serial,
@@ -2151,11 +2169,7 @@ impl Combat {
                     };
                     // A launch that comes after its own end record (its first
                     // copy lost, or sent late) still flies only to that point.
-                    let orphan_point = self
-                        .orphans
-                        .iter()
-                        .position(|orphan| orphan.0 == id && orphan.1 == generation)
-                        .map(|at| self.orphans.remove(at).2);
+                    let orphan_point = orphan.map(|e| e.point);
                     if let Some(point) = orphan_point {
                         let bolt = &mut self.bolts[slot];
                         if bolt.speed > 0. {
@@ -2164,12 +2178,9 @@ impl Combat {
                         }
                         bolt.terminal = true;
                     }
-                    // Reconcile the predicted cosmetic to the authoritative launch
-                    // ray so moving/kicked/converged shots never drift off hitscan.
                     if let Some(key) = self.bolts[slot].predicted {
-                        let bolt = self.bolts[slot];
                         if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
-                            reconcile_cosmetic_launch(cosmetic, bolt.position, bolt.direction, orphan_point);
+                            reconcile_cosmetic_launch(cosmetic, &self.bolts[slot], orphan_point);
                         }
                     }
                     if self.trace {
@@ -2206,9 +2217,8 @@ impl Combat {
                         // now. A class drawn on where it stops (the sniper
                         // rifles) has its streak cut there (PredictedShots.stop).
                         let rail = self.styles[style].rail.is_some();
-                        let now = self.clock;
                         if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
-                            reconcile_cosmetic_end(cosmetic, point, now);
+                            reconcile_cosmetic_end(cosmetic, point);
                         }
                         self.defer(group, point, id, stamp.min(tick), rail);
                     } else {
@@ -2756,7 +2766,7 @@ impl Combat {
             if reach > cosmetic.flown && !cosmetic.world_ended && !cosmetic.claimed_end() {
                 let from: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.direction[i] * cosmetic.flown);
                 if let Some(distance) = strike(from, cosmetic.direction, reach - cosmetic.flown) {
-                    cosmetic.life = cosmetic.life.min((cosmetic.flown + distance) / cosmetic.speed);
+                    cosmetic.shorten((cosmetic.flown + distance) / cosmetic.speed);
                     if self.trace {
                         eprintln!("ord: stop key={} flown={:.3} wall={:.1}", cosmetic.key, cosmetic.flown + distance, wall());
                     }
@@ -3229,6 +3239,42 @@ mod record_tests {
         let (infantry, height) = super::predicted_round(&def, Some(&charge), false).unwrap();
         assert!(infantry.same(charge.get("ordnance").unwrap()));
         assert_eq!(height, 0.6);
+    }
+
+    #[test]
+    fn predicted_bolts_keep_their_authored_range_on_either_side_of_one_second() {
+        use super::bolt_flight;
+        for (span, range) in [(0.5, 60.), (2.75, 330.)] {
+            let round = bfe_content::json::parse(&format!(r#"{{"base":"bolt","Velocity":120,"LifeSpan":{span}}}"#)).unwrap();
+            let (speed, life) = bolt_flight(&round);
+            assert_eq!((life, speed * life), (span, range));
+        }
+    }
+
+    #[test]
+    fn confirmed_bolt_stops_at_the_first_known_hit_in_either_delivery_order() {
+        use super::{claim_bolt, reconcile_cosmetic_end, reconcile_cosmetic_launch, Bolt, Cosmetic};
+        let shot = Cosmetic {
+            key: 7, definition: 3, direction: [0., 0., 1.], speed: 120.,
+            span: 3., life: 3., born: 10., until: 13., ..Default::default()
+        };
+        let launch = Bolt { life: 2.5, ..Default::default() };
+        let hit = [0., 0., 180.];
+        for early in [false, true] {
+            let mut shots = [shot];
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), Some(7));
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), None);
+            let c = &mut shots[0];
+            reconcile_cosmetic_launch(c, &launch, early.then_some(hit));
+            if !early {
+                assert_eq!((c.life, c.until), (2.5, 12.5));
+                reconcile_cosmetic_end(c, hit);
+            }
+            assert_eq!((c.life, c.until), (1.5, 11.5));
+        }
+        let mut blocked = Cosmetic { life: 0.25, ..shot };
+        reconcile_cosmetic_launch(&mut blocked, &launch, Some(hit));
+        assert_eq!((blocked.life, blocked.until), (0.25, 11.));
     }
 
     #[test]
@@ -3747,14 +3793,15 @@ mod tests {
         };
         // Authoritative launch shifts origin (moving shooter) and direction (kick/convergence):
         // muzzle world position stays continuous while the ray matches the server hitscan.
-        reconcile_cosmetic_launch(&mut c, [0.4, 1.6, 0.1], [0.05_f64.sin(), 0., 0.05_f64.cos()], None);
+        let launch = Bolt { position: [0.4, 1.6, 0.1], direction: [0.05_f64.sin(), 0., 0.05_f64.cos()], ..Default::default() };
+        reconcile_cosmetic_launch(&mut c, &launch, None);
         assert!((c.origin[0] - 0.4).abs() < 1e-9);
         assert!((c.origin[0] + c.offset[0] - 0.3).abs() < 1e-9, "visual muzzle must stay continuous");
 
         // Case 1: Predicted bolt flew past a moving enemy at 40 m; schema 2 arrives 60 ms late
         // (when now - born = 0.060 s = 120 m). Sniper streak must still pull back to 40 m!
         let hit_40: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 40.0);
-        reconcile_cosmetic_end(&mut c, hit_40, 10.060);
+        reconcile_cosmetic_end(&mut c, hit_40);
         assert!(c.world_ended);
         assert!((c.life * c.speed - 40.0).abs() < 1e-6, "sniper bolt must pull back to 40 m hit, got {}", c.life * c.speed);
 
@@ -3762,7 +3809,7 @@ mod tests {
         // server ray cleared the edge and hit an enemy at 180 m. Sniper streak must extend to 180 m!
         c.life = 18.0 / 2000.0;
         let hit_180: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 180.0);
-        reconcile_cosmetic_end(&mut c, hit_180, 10.060);
+        reconcile_cosmetic_end(&mut c, hit_180);
         assert!((c.life * c.speed - 180.0).abs() < 1e-6, "sniper bolt must extend to 180 m hit, got {}", c.life * c.speed);
     }
 
@@ -3849,6 +3896,12 @@ mod tests {
         let dir_shifted = [0.08_f64.sin(), 0., 0.08_f64.cos()];
         let pos_shifted = [0.5, 1.6, 0.2];
         let mut decoded = Compact::default();
+        let launch = |data: &Compact| Bolt {
+            position: data.view.position.unwrap(),
+            direction: data.view.direction.unwrap(),
+            life: data.view.life,
+            ..Default::default()
+        };
 
         // Ordinary bolt: schema 1 must NOT shift its predicted origin/direction,
         // and schema 2 after local end must NOT extend/resurrect it or set world_ended.
@@ -3856,13 +3909,13 @@ mod tests {
         decode_bolt_into(1., 100., &launch_ord, &mut decoded).unwrap();
         let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
         let ord = cosmetics.iter_mut().find(|c| c.key == key_ord).unwrap();
-        reconcile_cosmetic_launch(ord, decoded.view.position.unwrap(), decoded.view.direction.unwrap(), None);
+        reconcile_cosmetic_launch(ord, &launch(&decoded), None);
         assert_eq!(ord.origin, [0., 1.6, 0.], "ordinary bolt must keep its predicted launch origin");
         assert_eq!(ord.direction, [0., 0., 1.], "ordinary bolt must keep its predicted direction");
 
         let end_ord = make_schema_2(5, [0., 1.6, 50.], 105);
         decode_bolt_into(2., 105., &end_ord, &mut decoded).unwrap();
-        reconcile_cosmetic_end(ord, decoded.view.position.unwrap(), 10.20);
+        reconcile_cosmetic_end(ord, decoded.view.position.unwrap());
         assert!(!ord.world_ended, "ordinary bolt must not set world_ended");
         assert!((ord.life - 0.10).abs() < 1e-9, "already-ended ordinary bolt must be cut-only, never resurrected to 50 m (got {} s)", ord.life);
 
@@ -3872,14 +3925,14 @@ mod tests {
         decode_bolt_into(1., 100., &launch_snp, &mut decoded).unwrap();
         let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
         let snp = cosmetics.iter_mut().find(|c| c.key == key_snp).unwrap();
-        reconcile_cosmetic_launch(snp, decoded.view.position.unwrap(), decoded.view.direction.unwrap(), None);
+        reconcile_cosmetic_launch(snp, &launch(&decoded), None);
         assert!((snp.origin[0] - pos_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch origin");
         assert!((snp.direction[0] - dir_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch direction");
 
         let hit_180: [f64; 3] = std::array::from_fn(|i| snp.origin[i] + snp.direction[i] * 180.0);
         let end_snp = make_schema_2(6, hit_180, 105);
         decode_bolt_into(2., 105., &end_snp, &mut decoded).unwrap();
-        reconcile_cosmetic_end(snp, decoded.view.position.unwrap(), 10.06);
+        reconcile_cosmetic_end(snp, decoded.view.position.unwrap());
         assert!(snp.world_ended);
         assert!((snp.life * snp.speed - 180.0).abs() < 1e-4, "sniper streak must extend to authoritative 180 m hit");
     }

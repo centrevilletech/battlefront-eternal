@@ -487,6 +487,7 @@ dependencies = [
  "spirv",
  "tempfile",
  "three",
+ "tungstenite",
  "wayland-client",
  "wgpu",
  "winit",

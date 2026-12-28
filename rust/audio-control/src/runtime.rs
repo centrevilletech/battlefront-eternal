@@ -3,7 +3,7 @@
 use crate::layout::*;
 use crate::phase::{Phase, RECORDS};
 use crate::resources::Resources;
-use crate::{Collision, engine::CAPACITY};
+use crate::{Collision, engine::{CAPACITY, SILENT}};
 
 // Runtime.feed ports GameAudio.update's observation boundary. Rows retain
 // their last facts until a touched update arrives, including during pause.
@@ -123,6 +123,16 @@ impl Phase {
         if id >= RECORDS { return; }
         if row[emitter::KIND] == 0.0 && self.emitters[id][emitter::KIND] != 0.0 {
             let point = [row[emitter::X], row[emitter::Y], row[emitter::Z]];
+            // A hull that leaves the feed takes its engine with it. Followed
+            // one-shots freeze at its last place below, but the loops it owns
+            // end here, before a new body in this slot resets its history.
+            if self.emitters[id][emitter::KIND] == 3.0 {
+                self.stop(self.entity_state[id].primary, 0.1);
+                self.entity_state[id].primary = SILENT;
+                self.entity_state[id].on = false;
+                self.entity_state[id].turning_off = false;
+                self.quiet_hull_turrets(id);
+            }
             self.engine.detach_emitter(id, point);
             self.layers.detach_emitter(id, point);
         }

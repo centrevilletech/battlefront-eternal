@@ -530,7 +530,13 @@ impl Vehicles {
     pub fn unbind_rig(&mut self, rig: usize) {
         self.network.unbind(rig);
         // Different hull ids can have the same generation.
-        self.rigs[rig].gear_clock.fill(GearClock::default());
+        let r = &mut self.rigs[rig];
+        r.gear_clock.fill(GearClock::default());
+        let kicks = r.in_kicks();
+        let count = r.muzzles.len();
+        for &(input, _) in &r.slots {
+            self.stream_in[input + kicks..input + kicks + count].fill(f64::NAN);
+        }
     }
     /// A clip, loaded once (its frames for the sampler). Returns its handle.
     pub fn load_clip(&mut self, frames: usize, fps: f64, root_motion: bool, tracks: Vec<i32>, data: Vec<f32>) -> u32 {
@@ -664,9 +670,12 @@ impl Vehicles {
         // this rig once: a frame writes into them and never grows them.
         rig.input_len = rig.in_wheels() + rig.wheels.len() * wi::STRIDE;
         rig.output_len = rig.out_skins() + rig.skinned.len() * 16;
+        let kicks = rig.in_kicks();
+        let kick_count = rig.muzzles.len();
         for slot in 0..lim::SLOTS {
             rig.slots[slot] = (self.stream_in.len(), self.stream_out.len());
             self.stream_in.resize(self.stream_in.len() + rig.input_len, 0.0);
+            self.stream_in[rig.slots[slot].0 + kicks..rig.slots[slot].0 + kicks + kick_count].fill(f64::NAN);
             self.stream_out.resize(self.stream_out.len() + rig.output_len, 0.0);
         }
         // Each entry asks for at most its feet's rays and one ground ray.
@@ -688,8 +697,26 @@ impl Vehicles {
     pub fn slot_seats(&self, rig: usize, slot: usize) -> usize {
         self.rigs.get(rig).map_or(0, |r| r.slots[slot.min(lim::SLOTS - 1)].0 + r.in_seats())
     }
+    /// Barrel kick timestamps (s, NaN for none) follow the seat records.
+    pub fn slot_kicks(&self, rig: usize, slot: usize) -> usize {
+        self.rigs.get(rig).map_or(0, |r| r.slots[slot.min(lim::SLOTS - 1)].0 + r.in_kicks())
+    }
     pub fn slot_output(&self, rig: usize, slot: usize) -> usize {
         self.rigs.get(rig).map_or(0, |r| r.slots[slot.min(lim::SLOTS - 1)].1)
+    }
+    /// Re-apply barrel recoil and republish world matrices for one already-posed
+    /// rig slot (used when a locally predicted shot fires after `pose()`).
+    pub fn recoil_slot(&mut self, rig: usize, slot: usize, now: f64) {
+        let Some(r) = self.rigs.get_mut(rig) else { return };
+        if r.muzzles.is_empty() {
+            return;
+        }
+        let (i, o) = r.slots[slot.min(lim::SLOTS - 1)];
+        let sin = &self.stream_in[i..i + r.input_len];
+        let out = &mut self.stream_out[o..o + r.output_len];
+        recoil_barrels(r, sin, now);
+        r.tree.update_matrix_world(r.root, true);
+        publish(r, out);
     }
 
     /// Current barrel angles, keyed by seat, weapon and aimer.
@@ -746,6 +773,25 @@ impl Vehicles {
         let rig = self.rigs.get(rig)?;
         let start = rig.slots[slot.min(lim::SLOTS - 1)].1 + rig.out_nodes();
         self.stream_out.get(start..start + rig.nodes.len() * vn::STRIDE)
+    }
+
+    /// Where a published node would be with every barrel at rest, or None
+    /// when none is kicked back. Recoil is drawn only: a round and its flash
+    /// leave from the gun's own fire point.
+    pub fn unkicked(&self, rig: usize, node: usize) -> Option<[f64; 3]> {
+        let r = self.rigs.get(rig)?;
+        if r.muzzles.iter().all(|m| r.tree.node(m.barrel).position == m.rest) {
+            return None;
+        }
+        let place = |id: NodeId| r.muzzles.iter().find(|m| m.barrel == id).map_or(r.tree.node(id).position, |m| m.rest);
+        let mut at = *r.nodes.get(node)?;
+        let mut p = place(at);
+        while let Some(parent) = r.tree.node(at).parent {
+            let n = r.tree.node(parent);
+            p.multiply(&n.scale).apply_quaternion(&n.quaternion).add(&place(parent));
+            at = parent;
+        }
+        Some([p.x, p.y, p.z])
     }
 
     /// The entries the host wrote, clamped to the records; one whose rig or
@@ -848,7 +894,7 @@ impl Vehicles {
             if m == mode::ALIVE as f64 || m == mode::RENDER as f64 {
                 pose_alive(r, slot, &self.clips, x, sin, self.heights[e], out);
             } else if m == mode::DYING as f64 {
-                pose_dying(r, slot, &self.clips, x, out);
+                pose_dying(r, slot, &self.clips, x, sin, out);
             } else {
                 continue;
             }
@@ -1149,21 +1195,7 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
             }
         }
     }
-    // recoilBarrels: each barrel back along its z by its kick.
-    // The kick: 1 as it fires, decaying at 4 a second on the host's clock.
-    let now = x[ve::NOW];
-    let kicks = r.in_kicks();
-    for (k, m) in r.muzzles.iter().enumerate() {
-        let at = sin[kicks + k];
-        let kick = if at.is_nan() { 0.0 } else { v8math::max(0.0, 1.0 - 4.0 * (now - at)) };
-        let n = r.tree.node_mut(m.barrel);
-        n.position = m.rest;
-        if kick > 0.0 && m.recoil != 0.0 && !m.recoil.is_nan() {
-            let mut axis = Vector3::new(0.0, 0.0, 1.0);
-            axis.apply_quaternion(&n.quaternion);
-            n.position.add_scaled_vector(&axis, -m.recoil * kick);
-        }
-    }
+    recoil_barrels(r, sin, x[ve::NOW]);
     // poseCrew's last word: every world matrix from the root down.
     let root = r.root;
     r.tree.update_matrix_world(root, true);
@@ -1180,6 +1212,25 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
         r.tree.node_mut(bone).with_quaternion(|b| {
             b.copy(&bind).multiply(&q);
         });
+    }
+}
+
+/// recoilBarrels: each barrel back along its z by its kick.
+/// The kick: 1 as it fires, decaying at 4 a second on the host's clock.
+fn recoil_barrels(r: &mut Rig, sin: &[f64], now: f64) {
+    let kicks = r.in_kicks();
+    for m in &r.muzzles {
+        r.tree.node_mut(m.barrel).position = m.rest;
+    }
+    for (k, m) in r.muzzles.iter().enumerate() {
+        let at = sin[kicks + k];
+        let kick = if at.is_nan() || now < at { 0.0 } else { v8math::max(0.0, 1.0 - 4.0 * (now - at)) };
+        if kick > 0.0 && m.recoil != 0.0 && !m.recoil.is_nan() {
+            let n = r.tree.node_mut(m.barrel);
+            let mut axis = Vector3::new(0.0, 0.0, 1.0);
+            axis.apply_quaternion(&n.quaternion);
+            n.position.add_scaled_vector(&axis, -m.recoil * kick);
+        }
     }
 }
 
@@ -1493,7 +1544,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
 
 /// presentDying: where it was destroyed, its bones in its death clip at
 /// the time it has been dying, eased in from its last pose alive.
-fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], out: &mut [f64]) {
+fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], out: &mut [f64]) {
     let root = r.root;
     // Where it was destroyed; a ground hull at its last heading and lean.
     r.tree.node_mut(root).position = v3(&x[ve::POSITION..]);
@@ -1548,6 +1599,9 @@ fn pose_dying(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], out: &mut [f6
                 n.position.lerp_vectors(&from_t, &p, w);
             }
         }
+    } else {
+        // Without a death clip nothing else moves a barrel caught mid-kick.
+        recoil_barrels(r, sin, x[ve::NOW]);
     }
     r.tree.update_matrix_world(root, true);
 }

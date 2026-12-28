@@ -51,7 +51,7 @@ const CONTENT_ROOTS: &[&str] = &["common", "sides", "maps", "audio"];
 
 /// What `yauzl` says for a file that has no end-of-central-directory record, which the
 /// browser build shows as the failure of such an import.
-const EOCD_NOT_FOUND: &str =
+pub(crate) const EOCD_NOT_FOUND: &str =
     "End of central directory record signature not found. Either not a zip file, or file is truncated.";
 
 /// Maximum allowed file count in an imported `.bfecontent` archive (`300_000`).
