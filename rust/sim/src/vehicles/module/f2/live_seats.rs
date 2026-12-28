@@ -14,6 +14,7 @@ use crate::seats::bodies::{CombatFlags, soldier, soldier_mut};
 use crate::seats::hulls::{Hulls, HullSide, RiderFacts, Vacate};
 use crate::seats::lease::{control_key, SeatControl, SeatIntent};
 use crate::store::block::Block;
+use crate::store::DefId;
 use crate::seats::turrets::{CrewWorld, Crews, Let, Shot};
 use crate::combat::defs::WeaponClass;
 use crate::combat::weapons::{Admission, LockTarget, Shot as WeaponShot, ShotKind, WeaponDraws};
@@ -22,9 +23,19 @@ use crate::combat::weapons::{Admission, LockTarget, Shot as WeaponShot, ShotKind
 // The reusable shot and lock buffers preserve interleaving without allocating
 // a Vec for each crew tick; only construction resolves weapon definitions.
 struct TurretWeapon {
-    state: Weapon, class: Option<WeaponClass>, ordnance: Option<crate::store::DefId>,
+    state: Weapon, class: Option<WeaponClass>, ordnance: Option<DefId>,
+    // Exclusive upper charge and native bolt id. The ordinary definition
+    // handles full charge and every turret without charge-dependent damage.
+    charge_bolts: Box<[(f64, DefId)]>,
     channel: f64, random_binding:u32, shots: Vec<WeaponShot>, locks: Vec<F2TurretLockLevel>,
 }
+
+fn turret_bolt(ordinary: Option<DefId>, tiers: &[(f64, DefId)], charge: f64) -> Option<DefId> {
+    // A whole number of fixed steps can land just below a boundary.
+    tiers.iter().find(|(end, _)| charge + crate::combat::weapons::EPSILON < *end)
+        .map(|&(_, id)| id).or(ordinary)
+}
+
 // Weapon.update draws only when a shot needs spread. Owned worlds share the
 // numeric seat-weapons channel with hull guns, preserving their interleaving.
 // Standalone fleet fixtures retain their explicit foreign generator.
@@ -1312,6 +1323,10 @@ pub fn f2_turret_words(which: u32) -> u32 {
 /// Turret construction keeps its geometry and weapon in the native instance.
 
 pub(crate) fn f2_turret_adopt_in(world_ctx: &mut crate::world::owner::World) {
+    f2_turret_adopt_with_charges_in(world_ctx, &[]);
+}
+
+pub(crate) fn f2_turret_adopt_with_charges_in(world_ctx: &mut crate::world::owner::World, charges: &[f64]) {
     let a = { let (row, heap) = world_ctx.sim.calls.args(); F2TurretBirth::take(row, heap) };
     let v = a.turret;
     let mut t = crate::battle::turrets::side(v.state, &a.settings);
@@ -1323,7 +1338,8 @@ pub(crate) fn f2_turret_adopt_in(world_ctx: &mut crate::world::owner::World) {
     seats_state(&mut world_ctx.fleet.seats).owner.add_turret(t);
     let w = a.weapon.map(|weapon| {
         let class = crate::combat::module::defs_in(&mut world_ctx.combat).weapons.class(weapon.def).clone();
-        TurretWeapon { state: weapon, class: Some(class), ordnance: a.ordnance, channel: a.channel,
+        let charge_bolts = charges.chunks_exact(2).map(|pair| (pair[0], DefId(pair[1] as u32))).collect();
+        TurretWeapon { state: weapon, class: Some(class), ordnance: a.ordnance, charge_bolts, channel: a.channel,
             shots: Vec::with_capacity(32), locks: a.locks, random_binding:u32::MAX }
     });
     seats_state(&mut world_ctx.fleet.seats).turret_lives.push(a.life); seats_state(&mut world_ctx.fleet.seats).posed.push(false); seats_state(&mut world_ctx.fleet.seats).timed.push(a.timed); seats_state(&mut world_ctx.fleet.seats).weapons.push(w); seats_state(&mut world_ctx.fleet.seats).turret_rows.push(out);
@@ -1459,8 +1475,9 @@ impl CrewWorld for World<'_, '_> {
             }
             let (def, channel, target_id, target_generation) = {
                 let w = seats_state(&mut world_ctx.fleet.seats).weapons[turret].as_ref().unwrap();
-                let ShotKind::Round { target_id, target_generation, .. } = w.shots[shot].kind else { unreachable!("turret round") };
-                (w.ordnance, w.channel, target_id, target_generation)
+                let ShotKind::Round { charge, target_id, target_generation, .. } = w.shots[shot].kind else { unreachable!("turret round") };
+                let def = turret_bolt(w.ordnance, &w.charge_bolts, charge);
+                (def, w.channel, target_id, target_generation)
             };
             let body = seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[turret].desc.body;
             let round = if let Some(def) = def {
@@ -1794,6 +1811,24 @@ pub(crate) fn admit_test_seats(fleet:&mut super::super::Fleet,owner:crate::vehic
 #[cfg(test)]
 mod native_banks {
     use super::*;
+
+    #[test]
+    fn turret_charge_selection_allocates_nothing_and_preserves_plain_rounds() {
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+        let full = Some(DefId(7));
+        let tiers = [(1.0, DefId(8))];
+        assert_eq!(turret_bolt(full, &tiers, 0.0), Some(DefId(8)));
+        ALLOCATIONS.with(|n| n.set(0));
+        COUNTING.with(|on| on.set(true));
+        for i in 0..60 {
+            let charge = f64::from(i) / 60.0;
+            assert_eq!(turret_bolt(full, &tiers, charge), Some(DefId(8)));
+            assert_eq!(turret_bolt(full, &[], charge), full);
+        }
+        assert_eq!(turret_bolt(full, &tiers, 1.0 - f64::EPSILON), full);
+        COUNTING.with(|on| on.set(false));
+        assert_eq!(ALLOCATIONS.with(std::cell::Cell::get), 0);
+    }
 
     #[test]
     fn turret_sight_skips_its_mount_and_only_people_use_projectile_collision() {

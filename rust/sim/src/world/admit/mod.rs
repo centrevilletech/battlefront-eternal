@@ -1371,6 +1371,64 @@ mod bot_settings {
     }
 
     #[test]
+    fn turret_charge_uses_held_seconds_when_the_delayed_bolt_fires() {
+        use crate::abi::context::Context;
+        use crate::gen::{F2SeatCommand, F2SeatOp, SeatReason};
+        use crate::units::f3;
+        use crate::vehicles::module::f2::live_seats;
+        use serde_json::json;
+
+        let mut files = bay_turret_files();
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "heavy_gun"]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
+        units["units"]["heavy_gun"] = json!({"class":"heavy_gun","base":"armedbuilding","weapons":[{
+            "class":"test_cannon","base":"cannon","MaxPressedTime":"1.5","InitialSalvoDelay":"0.1","ShotDelay":"0.25",
+            "ordnance":{"class":"test_bolt","base":"bolt","Velocity":"120","LifeSpan":"3","Damage":"93",
+                "properties":[["Damage","11"],["NextCharge","0.25"],["Damage","29"],
+                    ["NextCharge","0.6"],["Damage","50"],["NextCharge","1.5"],["Damage","93"]]}
+        }]});
+        files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
+        let ctx = Context::new();
+        let admitted = ctx.world_admit_for_family(&files, bfe_content::GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
+        let bolts = ctx.owned(|w| {
+            let gunner = w.sim.store.unit.iter().find(|(_, u)| u.human).unwrap().0;
+            let u = w.sim.store.unit.get_mut(gunner).unwrap();
+            u.network_human = Some(true);
+            (u.alive, u.dead, u.removed, u.combat.dead) = (true, false, false, false);
+            u.combat.health = u.combat.max_health;
+            let unit_life = u.generation;
+            let index = w.fleet.turret_classes.iter().position(|c| c == "heavy_gun").unwrap();
+            assert!(w.fleet.seats_owner().crews.turrets[index].weapon);
+            let hull_life = live_seats::turret_generation_in(w, index);
+            assert!(live_seats::command_in(w, F2SeatCommand {
+                op: F2SeatOp::Man, unit: Some(gunner), unit_life, index: index as f64, hull_life,
+                hull: None, lease: None, placement: true, reason: SeatReason::Exit, safe: false,
+                force: false, promote: None, post: None, direction: 0.0,
+            }).accepted);
+
+            // At 60 Hz the six ticks of initial delay start on the release edge.
+            // Keep earlier bolts in flight to check that their damage stays fixed.
+            for (i, held) in [1, 14, 15, 35, 36, 45, 89, 90, 120].into_iter().enumerate() {
+                for tick in 1..=held + 30 {
+                    w.sim.store.unit.get_mut(gunner).unwrap().intent.buttons[0] = if tick <= held { 1.0 } else { 0.0 };
+                    f3::with_services_in(w, |w, services| live_seats::turret_tick_in(w, 1.0 / 60.0, services));
+                    assert_eq!(w.sim.store.ordnance.bolts.len(), i + usize::from(tick >= held + 7), "held {held}, tick {tick}");
+                }
+            }
+            let bolts: Vec<_> = w.sim.store.ordnance.bolts.iter().map(|&r| w.sim.store.bolt.get(r).unwrap().def).collect();
+            let damage: Vec<_> = bolts.iter().map(|&def| f3::hit_policy_in(&w.units, def).damage).collect();
+            assert_eq!(damage, [11., 11., 29., 29., 50., 50., 50., 93., 93.]);
+            bolts
+        }).unwrap();
+        let wire = |id: crate::store::DefId| ctx.wire_ordnance_id(admitted.handles.store_source, id.0).unwrap();
+        let full = wire(*bolts.last().unwrap());
+        assert!(full > 0.0);
+        assert!(bolts.into_iter().all(|id| wire(id) == full));
+    }
+
+    #[test]
     fn no_terrain_turret_reads_explosion_destruct_hash() {
         use crate::abi::context::Context;
         use bfe_content::GameFamily;

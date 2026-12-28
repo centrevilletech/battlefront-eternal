@@ -165,7 +165,7 @@ pub(crate) fn call(world: &mut World, stage: Stage, name: &str, call: &Call) -> 
         "f2_seats_adopt" => { crate::vehicles::module::f2::live_seats::f2_seats_adopt_in(w, u(c,0)); N },
         "f2_seats_adopt_words" => S(crate::vehicles::module::f2::live_seats::f2_seats_adopt_words() as f64),
         "f2_seats_init" => R(crate::vehicles::module::f2::live_seats::f2_seats_init_in(w).to_vec()),
-        "f2_turret_adopt" => { crate::vehicles::module::f2::live_seats::f2_turret_adopt_in(w); N },
+        "f2_turret_adopt" => { crate::vehicles::module::f2::live_seats::f2_turret_adopt_with_charges_in(w, &c.args); N },
         "f2_turret_life" => { crate::vehicles::module::f2::live_seats::f2_turret_life_in(w); N },
         "f2_turret_words" => S(crate::vehicles::module::f2::live_seats::f2_turret_words(u(c,0)) as f64),
         "f2_turrets_idle" => { crate::vehicles::module::f2::live_seats::f2_turrets_idle_in(w, a(c,0)); N },
