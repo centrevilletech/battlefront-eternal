@@ -1768,7 +1768,7 @@ mod heading_tests {
     fn show_feet(feet: &mut bfe_presentation::feet::Feet, slot: &Slot) {
         use bfe_presentation::layout::{foot_frame as ff, foot_input as fi};
         feet.input[ff::DT] = 1. / 60.;
-        for row in feet.input[ff::STRIDE..].chunks_exact_mut(fi::STRIDE) {
+        for row in feet.input[ff::STRIDE..].as_chunks_mut::<{ fi::STRIDE }>().0 {
             slot.foot_motion(row);
             row[fi::MATRIX..fi::MATRIX + 16].copy_from_slice(&Matrix4::default().elements);
         }
@@ -1788,7 +1788,7 @@ mod heading_tests {
             for tick in 0..=150 {
                 slot.walk = [(tick % 60) as f64 / 60., (1..=120).contains(&tick) as u8 as f64];
                 show_feet(&mut feet, &slot);
-                for (i, foot) in feet.output.chunks_exact(fe::STRIDE).enumerate() {
+                for (i, foot) in feet.output.as_chunks::<{ fe::STRIDE }>().0.iter().enumerate() {
                     assert_eq!(foot[fe::POSITION], i as f64);
                     let counts = (foot[fe::COUNT], foot[fe::LIFTS]);
                     if counts != (0., 0.) {
