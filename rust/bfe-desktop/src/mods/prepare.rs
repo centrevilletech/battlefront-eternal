@@ -43,6 +43,9 @@ pub(crate) struct RunProgress {
     /// Weight of the steps this run finished itself (not found finished already).
     ran: f64,
     first_start: Option<Instant>,
+    /// Started steps in start order, so a finished step hands the shown label back to
+    /// one still running instead of leaving its own name up while it finishes.
+    started: Vec<(String, String)>,
     pub(crate) label: String,
     pub(crate) error: Option<String>,
     /// The tools found nothing to prepare (their error event's own marker).
@@ -74,6 +77,7 @@ impl RunProgress {
                     Some("start") => {
                         self.first_start.get_or_insert(now);
                         self.label = text("label");
+                        self.started.push((key, self.label.clone()));
                     }
                     Some("running") => {
                         let Some(fraction) = event.get("progress").and_then(Value::as_f64) else {
@@ -93,11 +97,13 @@ impl RunProgress {
                         if self.finished.insert(key.clone()) && event.get("cached").and_then(Value::as_bool) != Some(true) {
                             self.ran += self.weights.get(&key).copied().unwrap_or(1.0);
                         }
+                        self.hand_back_label(&key);
                     }
                     Some("failed") => {
                         self.partial.remove(&key);
                         self.finished.insert(key.clone());
                         self.failures.push(format!("{}: {}", text("label"), text("error")));
+                        self.hand_back_label(&key);
                     }
                     _ => return false,
                 }
@@ -115,6 +121,22 @@ impl RunProgress {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A finished step whose name is shown hands it to the latest step still running:
+    /// otherwise a short step that started late (Class looks waits for the sides) would
+    /// seem to hold the whole rest of the preparation after it had finished.
+    fn hand_back_label(&mut self, finished_key: &str) {
+        let Some((_, shown)) = self.started.iter().rev().find(|(key, _)| key == finished_key) else { return };
+        if self.label != *shown && !self.label.starts_with(&format!("{shown} (")) {
+            return;
+        }
+        if let Some((key, label)) = self.started.iter().rev().find(|(key, _)| !self.finished.contains(key)) {
+            self.label = match self.partial.get(key) {
+                Some(fraction) => format!("{} ({:.0}%)", label, (fraction * 100.).floor()),
+                None => label.clone(),
+            };
         }
     }
 
@@ -1035,6 +1057,21 @@ mod tests {
         assert!(!p.line(line, now));
         assert_eq!(p.fraction(), 1.);
         assert_eq!(p.eta(now), Some(0.));
+    }
+
+    #[test]
+    fn a_finished_steps_name_hands_back_to_a_step_still_running() {
+        let start = Instant::now();
+        let mut p = RunProgress::default();
+        p.line(r#"@@{"event":"plan","steps":[{"key":"map:qq1","weight":8},{"key":"skins","weight":2}]}"#, start);
+        p.line(r#"@@{"event":"step","key":"map:qq1","status":"start","label":"qq1"}"#, start);
+        p.line(r#"@@{"event":"step","key":"skins","status":"start","label":"Class looks"}"#, start);
+        p.line(r#"@@{"event":"step","key":"skins","label":"Class looks","status":"running","progress":0.5}"#, start);
+        assert_eq!(p.label, "Class looks (50%)");
+        p.line(r#"@@{"event":"step","key":"skins","status":"done"}"#, start);
+        assert_eq!(p.label, "qq1", "the map still running is named again");
+        p.line(r#"@@{"event":"step","key":"map:qq1","status":"done"}"#, start);
+        assert_eq!(p.label, "qq1", "nothing running keeps the last name");
     }
 
     #[test]

@@ -205,7 +205,13 @@ class SkinSources:
             self.actors[identity] = key, frozenset(p.get("textureOverride", 0) for p in parts)
         return self.actors[identity]
 
-    def finish(self):
+    def finish(self, progress=None):
         from extract import write_textures
-        paths = write_textures(self.images, set(self.images), self.out / "textures")
+        # A few pictures at a time, so a long write still moves the step's progress.
+        names = sorted(self.images)
+        paths = {}
+        for at in range(0, len(names), 16):
+            paths.update(write_textures(self.images, names[at:at + 16], self.out / "textures"))
+            if progress:
+                progress(min(at + 16, len(names)) / len(names))
         return {key for key, _ in self.actors.values()}, paths

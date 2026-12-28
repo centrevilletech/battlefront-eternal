@@ -305,27 +305,67 @@ def tool_of(behave, calls=None):
 
 
 class ReplaysFinishOrFailPlainly(unittest.TestCase):
-    def recorded(self, behave, missions, configurations, temp, jobs=2, calls=None):
+    def recorded(self, behave, missions, configurations, temp, jobs=2, calls=None, stalls=None):
         with mock.patch.object(skins, "script_tool", return_value=Path(sys.executable)), \
                 mock.patch.object(skins, "script_tool_args", return_value=[]), \
                 mock.patch.object(skins.subprocess, "run", side_effect=tool_of(behave, calls)):
             return skins.replay_recorded(missions, [("user_script_9", Path(temp) / "user_script_9.lvl")],
-                                         configurations, Path(temp), "first", (0., 1.), jobs=jobs)
+                                         configurations, Path(temp), "first", (0., 1.), jobs=jobs, stalls=stalls)
 
-    def test_a_wedged_batch_is_split_and_only_its_mission_is_left_out(self):
+    def test_a_wedged_mission_is_retried_once_then_fails_the_step_naming_it(self):
+        alone_attempts = []
+
         def behave(spec, argv):
             if any(m["id"] == "harbour2_con" for m in spec["missions"]):
+                if len(spec["missions"]) == 1:
+                    alone_attempts.append(1)
                 raise subprocess.TimeoutExpired(argv, 1)
             return ok_tool(spec, argv)
 
         configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])]
         with tempfile.TemporaryDirectory() as temp, \
                 mock.patch.object(skins, "REPLAYS_PER_BATCH", 4):
-            out, failed, errors = self.recorded(behave, replay_missions(5), configurations, temp, jobs=3)
-        for i in (0, 1, 3, 4):
-            self.assertIn((f"harbour{i}_con", "army=red"), out)
-        self.assertIn(("harbour2_con", "base"), failed)
-        self.assertTrue(any("did not finish" in e for e in errors), errors)
+            with self.assertRaises(RuntimeError) as caught:
+                self.recorded(behave, replay_missions(5), configurations, temp, jobs=3)
+        self.assertIn("harbour2_con", str(caught.exception))
+        self.assertIn("did not finish", str(caught.exception))
+        self.assertEqual(len(alone_attempts), 2, "the isolated mission is retried once alone")
+
+    def test_a_wedged_mission_that_recovers_on_retry_is_read(self):
+        attempts = []
+
+        def behave(spec, argv):
+            if [m["id"] for m in spec["missions"]] == ["harbour2_con"]:
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise subprocess.TimeoutExpired(argv, 1)
+            elif any(m["id"] == "harbour2_con" for m in spec["missions"]):
+                raise subprocess.TimeoutExpired(argv, 1)
+            return ok_tool(spec, argv)
+
+        configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])]
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 4):
+            out, failed, _ = self.recorded(behave, replay_missions(5), configurations, temp, jobs=1)
+        self.assertIn(("harbour2_con", "army=red"), out)
+        self.assertFalse(failed)
+
+    def test_one_worker_with_the_bad_mission_first_fails_naming_it(self):
+        calls = []
+
+        def behave(spec, argv):
+            if any(m["id"] == "harbour0_con" for m in spec["missions"]):
+                raise subprocess.TimeoutExpired(argv, 1)
+            return ok_tool(spec, argv)
+
+        # One batch of every mission, as the missions-alone pass makes: splitting it
+        # must not count as three failed batches and give up on the wrong reason.
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(skins, "REPLAYS_PER_BATCH", 512):
+            with self.assertRaises(RuntimeError) as caught:
+                self.recorded(behave, replay_missions(9), [("base", ["cw.lvl"])], temp, jobs=1, calls=calls)
+        self.assertIn("harbour0_con", str(caught.exception))
+        self.assertLessEqual(len(calls), 8)
 
     def test_a_recorder_that_never_finishes_fails_the_step_plainly(self):
         calls = []
@@ -338,7 +378,17 @@ class ReplaysFinishOrFailPlainly(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 self.recorded(behave, replay_missions(9), [("base", ["cw.lvl"])], temp, jobs=1, calls=calls)
         self.assertIn("did not finish", str(caught.exception))
-        self.assertLessEqual(len(calls), 5, "a wedged recorder is given up on, not retried all night")
+        self.assertLessEqual(len(calls), 6, "a wedged recorder is given up on, not retried all night")
+
+    def test_the_steps_total_limit_fails_plainly_without_running_the_recorder(self):
+        import time
+        calls = []
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(RuntimeError) as caught:
+                self.recorded(ok_tool, replay_missions(2), [("base", ["cw.lvl"])], temp,
+                              stalls=skins._Stalls(time.monotonic() - 1), calls=calls)
+        self.assertIn("second limit", str(caught.exception))
+        self.assertEqual(calls, [])
 
     def test_configurations_with_the_same_files_replay_once(self):
         calls = []
@@ -364,18 +414,6 @@ class ReplaysFinishOrFailPlainly(unittest.TestCase):
         self.assertEqual(fractions, sorted(fractions))
         self.assertEqual(fractions[-1], 1.0)
         self.assertGreater(len(fractions), 1, "progress lands as batches finish, not only at the end")
-
-    def test_finished_batches_are_reused_after_an_interruption(self):
-        configurations = [("base", ["cw.lvl"]), ("army=red", ["cw.lvl", "red.txt"])]
-        with tempfile.TemporaryDirectory() as temp, \
-                mock.patch.dict("os.environ", {"BFE_SKINS_CACHE": str(Path(temp) / "cache")}):
-            first = self.recorded(ok_tool, replay_missions(3), configurations, temp)
-
-            def forbidden(spec, argv):
-                raise AssertionError("the recorder ran again for finished work")
-
-            second = self.recorded(forbidden, replay_missions(3), configurations, temp)
-        self.assertEqual(first, second)
 
 
 class FailedReplaysAreNeverChanges(unittest.TestCase):

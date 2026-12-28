@@ -109,10 +109,6 @@ ALLOWED = {
     ("zero_fp2", "cache_key = str(archive_path)"):
         "the key of the two-entry archive cache inside one preparation run; "
         "it is never written into a prepared file",
-    ("zero_mod_skins", "return [str(path), *held]"):
-        "the stamp an interrupted attempt's replay batches are keyed by on "
-        "this machine; it is hashed for the key and never written into a "
-        "prepared file",
     ("zero_outputs2", "else str(game)"):
         "a fresh receipt records this machine's absolute game folder; a "
         "resumed one keeps the spelling it recorded, compared only by "

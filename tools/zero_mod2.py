@@ -1885,17 +1885,15 @@ def prepare_mod(args):
                                        if not child(active_lvl_pc, prof.side_dir, f"{side}.lvl")]}
                    for row in recorded]), encoding="utf-8")
             # The class scripts run for every mission and every choice the player can make,
-            # in recorder batches side by side: the step keeps the cores they take. Finished
-            # batches wait in the lock folder, so a closed game does not lose them.
+            # in recorder batches side by side: the step keeps the cores they take.
             skin_choices = 1 + sum(max(0, len(g.get("choices") or []) - 1)
                                    for g in zero_mod_skins.flag_groups(options_spec or {}))
             skin_replays = (len(active_listed) + len(recorded)) * skin_choices
-            skin_workers = max(1, min(zero_mod_skins.MAX_REPLAY_WORKERS, int(args.jobs)))
+            skin_workers = zero_mod_skins.replay_workers(args.jobs)
             steps.append(step("skins", "core", "Class looks", max(3, skin_replays // 128), True, in_work(
                 lambda work: tool(work, "zero_mod_skins.py", "--prepared", PUBLIC, "--base", base,
                                   "--missions", skin_missions, "--mod-id", skins_mod,
-                                  "--jobs", skin_workers,
-                                  env_extra={"BFE_SKINS_CACHE": str(PUBLIC / ".locks" / "skins-cache")})),
+                                  "--jobs", skin_workers)),
                 after=("side:",), cores=skin_workers))
 
         # First-person arms (for add-on sides, replaced sides/fpm, extra campaign sides, or replaced common/ingame).

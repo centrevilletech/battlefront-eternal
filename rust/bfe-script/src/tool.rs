@@ -182,6 +182,9 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
     let mut firsts: Vec<Option<(String, Vec<crate::recorder::RecordedCall>)>> =
         spec.missions.iter().map(|_| None).collect();
     let mut entries: Vec<Vec<String>> = spec.missions.iter().map(|_| Vec::new()).collect();
+    // The printed total is counted as entries land, so an oversized record is refused
+    // before it is all held, not after.
+    let mut printed = "{\"runs\": [".len();
     // Configurations outermost, so each one's files are gathered once for all its missions,
     // not once a replay: the index of a whole install is thousands of names.
     for configuration in &spec.configurations {
@@ -219,21 +222,25 @@ fn run_user_scripts(spec_path: &str) -> Result<(), String> {
                     entry.push_str(&format!("\"error\": {}}}", serde_json::Value::String(e.to_string())));
                 }
             }
+            printed = printed.saturating_add(entry.len()).saturating_add(2);
+            if printed > MAX_USER_SCRIPTS_OUTPUT {
+                return Err(format!("the replays print more than {MAX_USER_SCRIPTS_OUTPUT} bytes"));
+            }
             entries[index].push(entry);
         }
     }
-    let mut out = String::from("{\"runs\": [");
+    let mut out = String::with_capacity(printed);
+    out.push_str("{\"runs\": [");
     let mut first_run = true;
     for held in entries {
         for entry in held {
-            if out.len().saturating_add(entry.len()) > MAX_USER_SCRIPTS_OUTPUT {
-                return Err(format!("the replays print more than {MAX_USER_SCRIPTS_OUTPUT} bytes"));
-            }
             if !first_run {
                 out.push_str(",\n");
             }
             first_run = false;
+            // Each entry is freed as it is joined, so the two never stand whole together.
             out.push_str(&entry);
+            drop(entry);
         }
     }
     out.push_str("]}\n");
