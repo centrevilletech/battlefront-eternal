@@ -4575,6 +4575,7 @@ impl BattleController {
         let post_change = self.authority.family() == GameFamily::Swbf1 && !self.is_overlay_open() && self.change_unit_post().is_some();
         self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
         self.scene.bridge.hud_model.in_cockpit = self.scene.in_cockpit();
+        self.scene.bridge.hud_model.tooltips = settings.interface.get_bool("gameplayTips");
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
             self.update_stats_line(graphics);

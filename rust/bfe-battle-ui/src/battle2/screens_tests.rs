@@ -139,6 +139,63 @@ fn check_takeoff_hint(pattern: &str) {
     }
 }
 
+// Switched off, the strip is empty on the HUD and over the large map, whichever hint wants it;
+// the leaving warning stays. Switched on again, the hints are back.
+#[test]
+fn switched_off_tooltips_clear_the_strip_and_keep_the_leaving_warning() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"text","values":["hint"],"children":[
+            {"name":"position","values":[200,600]},{"name":"TextBox","values":[0.4,0.05]},
+            {"name":"EventText","values":["player1.tooltips"]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    catalog.push_language([
+        (super::tips::DEFS[super::tips::slot::SPRINT].text, "Q"),
+        (super::ENTER_VEHICLE, "Q"),
+        (super::CHANGE_UNIT, "Q"),
+        (super::playing::LEAVING_KEY, "J"),
+    ]);
+    let mut screens = Screens::new(catalog);
+    assert!(screens.tooltips, "on by default");
+    let mut surface = OwnedUiSurface::default();
+    for font in &mut surface.fonts {
+        for (ch, page) in [(b'Q', 912), (b'J', 913)] {
+            if let Some(glyph) = font.glyphs.get_mut(&u16::from(ch)) {
+                glyph.page = page;
+            }
+        }
+    }
+    let body = Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [None; 2],
+        reticle: "",
+    };
+    let sprint = Some((super::tips::slot::SPRINT, 1.));
+    for _ in 0..2 {
+        for on in [true, false, true] {
+            screens.tooltips = on;
+            for (tooltip, prompt) in [(sprint, None), (sprint, Some(super::ENTER_VEHICLE)), (None, Some(super::CHANGE_UNIT))] {
+                let v = BattleView { body: Some(body), leaving: true, tooltip, enter_prompt: prompt.map(Caption::Key), ..view() };
+                surface.batch.begin();
+                screens.draw(&mut surface, &v, [1024., 768.], 1.);
+                let drawn = [912, 913].map(|id| surface.batch.draws.iter().any(|d| d.texture == id));
+                assert_eq!(drawn, [on, true], "map {}: {prompt:?}", screens.map_expanded());
+            }
+        }
+        screens.toggle_map();
+    }
+}
+
 #[test]
 fn interpolated_compass_crosses_the_heading_seam_by_the_short_turn() {
     let layout = Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[{"name":"NorthSmall","values":["NorthSmall"],"children":[{"name":"position","values":[0,-68]},{"name":"Bitmap","values":["reed"]}]}]}]}"#.as_slice(),

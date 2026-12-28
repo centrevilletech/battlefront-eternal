@@ -16,6 +16,8 @@ pub struct Screens {
     /// Translated keyboard hints, rebuilt when the player changes bindings.
     pub keyboard_hints: Vec<String>,
     pub change_unit_hint: String,
+    /// The gameplayTips setting: whether the tooltip strip shows its control hints.
+    pub tooltips: bool,
     /// The end of the battle as the end display shows it this frame (set before each draw).
     pub end: Option<super::EndShow>,
     /// The line the player is typing: the team channel and whether the cursor is lit, with
@@ -46,6 +48,7 @@ impl Screens {
             pad_hints: Vec::new(),
             keyboard_hints: Vec::new(),
             change_unit_hint: String::new(),
+            tooltips: true,
             end: None,
             entry: None,
             draft: String::new(),
@@ -126,6 +129,13 @@ impl Screens {
             // The spawn launcher, shared by both games, is drawn while the player chooses.
             Phase::Spawn => {}
             Phase::Playing => {
+                let quiet;
+                let view = if self.tooltips {
+                    view
+                } else {
+                    quiet = BattleView { enter_prompt: None, tooltip: None, ..*view };
+                    &quiet
+                };
                 super::playing::draw(
                     &mut p,
                     view,

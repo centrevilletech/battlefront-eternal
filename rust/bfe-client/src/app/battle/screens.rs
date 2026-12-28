@@ -56,6 +56,7 @@ impl<T> Presentation<T> {
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
+    screens.tooltips = settings.get_bool("gameplayTips");
     screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
         screens.catalog.localized(key)
     });
@@ -153,6 +154,19 @@ mod tests {
             assert!(screens.keyboard_hints[SPRINT].starts_with("[P] + "));
             assert_eq!(screens.change_unit_hint, "Changer [X]");
             assert_eq!(screens.pad_hints, ["Pad"]);
+        }
+    }
+
+    #[test]
+    fn the_tooltip_setting_reaches_the_battle_and_leaves_the_captions_alone() {
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        assert!(screens.tooltips);
+        for on in [false, true, false] {
+            settings.set("gameplayTips", on);
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.tooltips, on);
+            assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
         }
     }
 
@@ -533,9 +547,7 @@ impl Live {
                 // The control hints step once per battle tick, by what this tick's view asks of them.
                 let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
                 let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
-                for _ in 0..steps {
-                    self.tips.step(hints, 1. / 60.);
-                }
+                self.tips.advance(self.screens.tooltips, hints, steps);
                 if steps > 0 {
                     self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());
                 }
