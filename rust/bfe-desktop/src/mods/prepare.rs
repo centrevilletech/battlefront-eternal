@@ -34,6 +34,9 @@ pub const RECEIPT: &str = ".prepare-mod.json";
 /// The tools' lock in the folder they write.
 const LOCK: &str = ".prepare.lock";
 
+const STILL_PREPARING: &str = "This mod is still being prepared by an earlier start of Battlefront Eternal. \
+    Wait a few minutes for it to finish, then prepare it again.";
+
 /// Progress of one run of the tools, read from their event lines (`@@{json}`).
 #[derive(Debug, Default)]
 pub(crate) struct RunProgress {
@@ -53,6 +56,8 @@ pub(crate) struct RunProgress {
     /// The reasons the tools collected with their error (their `problems`), in their order.
     pub(crate) problems: Vec<String>,
     pub(crate) failures: Vec<String>,
+    /// Another run of the tools holds the mod's folder.
+    pub(crate) busy: bool,
 }
 
 impl RunProgress {
@@ -107,6 +112,12 @@ impl RunProgress {
                     }
                     _ => return false,
                 }
+                true
+            }
+            // The mod's folder is held by tools that outlived the game that started them.
+            Some("busy") => {
+                self.busy = true;
+                self.error = Some(STILL_PREPARING.to_string());
                 true
             }
             Some("error") => {

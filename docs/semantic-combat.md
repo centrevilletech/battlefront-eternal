@@ -88,6 +88,12 @@ at the drawn muzzle within 24 ticks of execution. Sniper streaks then fade at
 the shortened endpoint. Own predicted hits retain immediate feedback. Dynamic
 projectiles coast between samples and end at the terminal tick.
 
+In both games, a predicted bolt can fly for its full `LifeSpan`. The client
+traces that range for obstructions. A matching launch confirms the same
+visible bolt and can shorten its flight to a nearer hit. The client keeps
+even a short shot for one second to match a delayed launch. This does not
+change how long the bolt is visible in either look.
+
 For Battlefront II automatic infantry bolts with base spread, an online
 player sees each shot as soon as the weapon fires in replay. The press uses
 the battle's spread seed. Unseeded repeats sample the same spread locally,
