@@ -167,6 +167,8 @@ export global BattleModel {
     // Scoreboard properties
     in-out property <string> score-page: "table"; // "table" | "details" | "awards"
     in-out property <bool> score-is-end: false;
+    out property <bool> results-chat: !Stats2Model.active && self.score-is-end && !self.pause-open
+        && (self.chat-open || self.chat-lines.length > 0);
     in-out property <bool> score-show-ping: false;
     in-out property <string> score-sort-key: "kills";
     in-out property <bool> score-sort-asc: false;
@@ -568,6 +570,95 @@ export component BattleSpawnScreen inherits Rectangle {
     }
 }
 
+component ChatEntry inherits Surface {
+    in property <length> size;
+    in property <bool> compact: false;
+    chamfer: 0px;
+    height: root.size * 1.6 + (root.compact ? 8px : 18px) + 2 * Theme.bfe-panel-border.width;
+    prompt := Text {
+        x: 12px + Theme.bfe-panel-border.width;
+        height: parent.height;
+        text: BattleModel.chat-prompt;
+        color: BattleModel.chat-color;
+        font-family: Theme.font-family;
+        font-weight: 400;
+        font-size: root.size;
+        letter-spacing: root.size * 0.02;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: prompt.x + prompt.preferred-width + 2px;
+        width: root.compact ? max(0px, parent.width - self.x - prompt.x)
+            : (parent.width - 24px - 2 * Theme.bfe-panel-border.width) * 0.75;
+        height: parent.height;
+        clip: true;
+        background: transparent;
+        draft := Text {
+            x: min(0px, parent.width - self.preferred-width - 2px);
+            height: parent.height;
+            text: BattleModel.chat-draft;
+            color: BattleModel.chat-color;
+            font-family: Theme.font-family;
+            font-weight: 400;
+            font-size: root.size;
+            letter-spacing: 0px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: draft.x + draft.preferred-width;
+            y: (parent.height - root.size * 1.6) / 2;
+            width: 1px;
+            height: root.size * 1.6;
+            background: BattleModel.chat-color;
+            visible: BattleModel.chat-caret-visible;
+        }
+    }
+}
+
+// The 2004 results keep messages to the left of the title and the draft to its
+// right. Opening chat never pushes the newest line out of a short window.
+component ResultsChat inherits Rectangle {
+    in property <length> column;
+    property <length> size: clamp(2.3 * Theme.vh, 14px, 22px);
+    // Clip on whole lines, including the two that fit above a 640 by 400 Classic board.
+    property <length> pitch: round(self.size * 1.5 / 1px) * 1px;
+    opacity: BattleModel.chat-opacity;
+    clip: true;
+    if BattleModel.chat-lines.length > 0: Rectangle {
+        x: 0px;
+        y: parent.height - self.height;
+        width: root.column;
+        height: min(log.preferred-height, floor(root.height / root.pitch) * root.pitch);
+        clip: true;
+        background: Theme.bfe-dim;
+        log := VerticalLayout {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: self.preferred-height;
+            padding-left: 6px;
+            padding-right: 6px;
+            for line in BattleModel.chat-lines: Text {
+                text: line.text;
+                color: line.color;
+                font-family: Theme.font-family;
+                font-size: root.size;
+                font-weight: 400;
+                line-height-factor: root.pitch / (root.size * Theme.font-natural-line);
+                min-width: 0px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    if BattleModel.chat-open: ChatEntry {
+        x: parent.width - self.width;
+        y: parent.height - self.height;
+        width: root.column;
+        compact: true;
+        size: root.size;
+    }
+}
+
 export component BattleScoreboardScreen inherits Rectangle {
     width: 100%;
     height: 100%;
@@ -589,7 +680,7 @@ export component BattleScoreboardScreen inherits Rectangle {
         background: Theme.bfe-score-bottom-vignette;
     }
 
-    PageTitle {
+    heading := PageTitle {
         x: (parent.width - self.width) * 0.5;
         y: 5.0 * Theme.vh;
         title: Theme.localized("STATS");
@@ -601,6 +692,14 @@ export component BattleScoreboardScreen inherits Rectangle {
     property <length> body-h: 89.0 * Theme.vh - self.body-y;
     property <length> col-gap: 1.6 * Theme.vw;
     property <length> col-w: (self.width - self.edge * 2 - self.col-gap) * 0.5;
+
+    if BattleModel.results-chat: ResultsChat {
+        x: root.edge;
+        y: 0px;
+        width: root.width - 2 * root.edge;
+        height: root.tab-y - 0.6 * Theme.vh;
+        column: max(0px, min(650px, heading.x - root.edge - Theme.bfe-gap));
+    }
 
     TabStrip {
         x: root.edge;
@@ -1146,46 +1245,8 @@ component BattleChat inherits Rectangle {
             min-height: root.size * 1.6;
             vertical-alignment: center;
         }
-        if BattleModel.chat-open: Surface {
-            chamfer: 0px;
-            height: root.size * 1.6 + 18px + 2 * Theme.bfe-panel-border.width;
-            prompt := Text {
-                x: 12px + Theme.bfe-panel-border.width;
-                height: parent.height;
-                text: BattleModel.chat-prompt;
-                color: BattleModel.chat-color;
-                font-family: Theme.font-family;
-                font-weight: 400;
-                font-size: root.size;
-                letter-spacing: root.size * 0.02;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                x: prompt.x + prompt.preferred-width + 2px;
-                width: (parent.width - 24px - 2 * Theme.bfe-panel-border.width) * 0.75;
-                height: parent.height;
-                clip: true;
-                background: transparent;
-                draft := Text {
-                    x: min(0px, parent.width - self.preferred-width - 2px);
-                    height: parent.height;
-                    text: BattleModel.chat-draft;
-                    color: BattleModel.chat-color;
-                    font-family: Theme.font-family;
-                    font-weight: 400;
-                    font-size: root.size;
-                    letter-spacing: 0px;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    x: draft.x + draft.preferred-width;
-                    y: (parent.height - root.size * 1.6) / 2;
-                    width: 1px;
-                    height: root.size * 1.6;
-                    background: BattleModel.chat-color;
-                    visible: BattleModel.chat-caret-visible;
-                }
-            }
+        if BattleModel.chat-open: ChatEntry {
+            size: root.size;
         }
     }
 }
@@ -1223,10 +1284,20 @@ export component BattleScreen inherits Rectangle {
         opacity: BattleModel.chat-opacity;
     }
 
-    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && !BattleModel.chat-in-band && BattleModel.chat-ink-width == 0px: BattleChat {
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && !BattleModel.chat-in-band
+        && !BattleModel.results-chat && BattleModel.chat-ink-width == 0px: BattleChat {
         x: parent.width * 0.03;
         y: parent.height * 0.2;
         opacity: BattleModel.chat-opacity;
+    }
+
+    // The Classic window starts 11.3% down the screen (team_stats_layout).
+    if BattleModel.results-chat && !BattleModel.page-score-look: ResultsChat {
+        x: 3 * Theme.vw;
+        y: 0px;
+        width: 94 * Theme.vw;
+        height: 11 * Theme.vh;
+        column: min(650px, 46 * Theme.vw);
     }
 
     if BattleModel.spawn-visible
