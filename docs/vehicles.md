@@ -821,11 +821,18 @@ the hulls move. Both games have the same two rules:
   soldier): the square of how far the closing speed passes the threshold, times
   the vehicle's `CollisionInflict` (1 without one). His own pace along the
   ground does not count. A speeder at 25 m/s deals 225 where one at 15 deals
-  25. The port adds its own friendly fire rule.
-- A walker's foot that comes down on a soldier kills him, friend or enemy.
-  Where the feet are comes from the walk clips (`vehicles/feet.rs`), and each
-  is as wide as the part of the collision mesh it stands for. Riding animals
-  have no `LegPair` and tread on nobody.
+  25. The hull is followed along its tick's way, so a fast one cannot pass
+  through him unnoticed. In 2005 the hull under his feet does not hurt him.
+- A walker's foot that comes down on a soldier kills him. Where the feet are
+  comes from the walk clips and the leg lift (`vehicles/feet.rs`), and each is
+  as wide as the part of the collision mesh it stands for. Riding animals have
+  no `LegPair` and tread on nobody.
+
+The port is careful where the originals are not known. A hull hurts a soldier
+once until the two part. A foot counts only in the full stride of a walker
+that gets along, and only by what its walk cycle moves it: a walker that
+stands, turns on the spot, stops or settles on a slope kills nobody. Both
+follow the friendly fire setting.
 
 The driver gets the credit. A soldier who lives through it stays on his feet:
 neither game throws or knocks him down for a vehicle, only for blasts, melee

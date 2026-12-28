@@ -33,8 +33,6 @@ pub struct HullClass {
     pub final_offset: [f64; 3],
     /// A 2005 ground hull's boost (`def.boost`, the 2005 class reader's; none in a 2004 class).
     pub boost: Option<Boost>,
-    /// The class's CollisionInflict: how much of a collision's damage it does to what it hits (all of it without one).
-    pub collision_inflict: f64,
     /// A 2005 hull's weak spots (`def.hitLocations`, the 2005 class reader's; none in a 2004 class).
     pub hit_locations: Vec<HitLocation>,
 }
@@ -172,7 +170,6 @@ impl HullClass {
             final_offset,
             turn_speeds: def.get("walk").and_then(|w| w.get("turn")).and_then(Value::as_array).filter(|a| a.len() == 3)
                 .map(|a| [number(a.first()), number(a.get(1)), number(a.get(2))]),
-            collision_inflict: n("CollisionInflict", 1.0),
             steer_arc: crate::rig::construction::steer_arc(def),
             side_bearing: n("ThrustAngleToStrafe", 87.0) * std::f64::consts::PI / 180.0,
             boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {
