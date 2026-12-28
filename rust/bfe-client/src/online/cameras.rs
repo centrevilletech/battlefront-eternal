@@ -606,12 +606,12 @@ impl Cameras {
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
             if self.in_cockpit() {
-                if let Some(hulls) = hulls.as_deref_mut() {
+                if let Some(hulls) = hulls {
                     hulls.hidden = hull;
                 }
             }
             if first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
-                if let Some(turrets) = turrets.as_deref_mut() {
+                if let Some(turrets) = turrets {
                     turrets.hidden = turret;
                 }
             }
