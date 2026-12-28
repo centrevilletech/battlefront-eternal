@@ -3407,7 +3407,7 @@ impl BattleController {
             camera[1],
             camera[2],
         );
-        super::bug_report::Moment { battle, player, title: format!("{game} {map} {}", self.authority.mode()) }
+        super::bug_report::Moment { battle, player, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
     /// Either report text field is ready for keyboard or controller input.
@@ -5171,6 +5171,7 @@ impl BattleController {
     // Pausing is a cold diagnostic boundary: record the actual displayed view
     // and input acknowledgement without formatting on the steady render path.
     fn log_control_snapshot(&self) {
+        eprintln!("battle controls input: {}", self.input.controls_line());
         self.scene.log_graphics();
         let (receiver, sender, camera, replay) = match &self.authority {
             BattleAuthority::InstantAction {
@@ -5304,7 +5305,9 @@ impl BattleController {
         match overlays.route(&mut self.input, trigger, down, repeat, self.modifiers_chat) {
             shortcuts::Route::Physical => false,
             shortcuts::Route::Gameplay(key) => {
-                if !self.spawn_ctrl.is_open() && !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
+                // Same doorstep as normal gameplay keys: a player who moves with
+                // T or Y gets the same repeat handling (hold restored, no edge).
+                if !self.spawn_ctrl.is_open() { self.input.key_event(key, down, repeat, self.modifiers_shift_or_ctrl); }
                 true
             }
             shortcuts::Route::MenuKey(key) => {
@@ -5588,12 +5591,12 @@ impl BattleController {
             );
         }
 
-        // 7. Normal 3D gameplay input (`self.input`).
-        if !repeat {
-            if let Some(kc) = dom_code_to_keycode(code) {
-                self.input
-                    .key_with_modifiers(kc, down, self.modifiers_shift_or_ctrl);
-            }
+        // 7. Normal 3D gameplay input (`self.input`). Repeat presses go through too:
+        // held state is coalesced inside, and a first press the window library flags
+        // as a repeat (an earlier release it missed) must still move the soldier.
+        if let Some(kc) = dom_code_to_keycode(code) {
+            self.input
+                .key_event(kc, down, repeat, self.modifiers_shift_or_ctrl);
         }
     }
 

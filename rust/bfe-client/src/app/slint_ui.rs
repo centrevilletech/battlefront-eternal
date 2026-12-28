@@ -69,6 +69,7 @@ struct Adapter {
     cursor: Cell<CursorIcon>,
     cursor_requests: Cell<u64>,
     ime_requests: Cell<u64>,
+    ime: Cell<ImeGate>,
     // The window's size as its last resize gave it (asking the window is a round trip to
     // the X server every time on X11), shared with the underlay copy.
     size: Rc<Cell<winit::dpi::PhysicalSize<u32>>>,
@@ -104,6 +105,52 @@ impl WindowAdapter for Adapter {
         Some(self)
     }
 }
+/// Whether the window may hand keys to an input method, and when that changes.
+/// An input method left on can keep keys to itself (a hold-for-accents popup
+/// eats the raw key), so it serves only where text can actually be typed: in
+/// the shell, whatever a focused field last asked; in a battle, only while the
+/// chat line is open or the report's text field has focus, never a leftover ask
+/// from the menus; and never during live play (the battle wanting the pointer,
+/// whether or not the grab was granted).
+#[derive(Clone, Copy, PartialEq)]
+struct ImeGate {
+    wanted: bool,
+    rest: bool,
+    in_battle: bool,
+    battle_text: bool,
+}
+
+impl ImeGate {
+    const SHELL: Self = Self { wanted: true, rest: false, in_battle: false, battle_text: false };
+
+    fn allowed(&self) -> bool {
+        !self.rest && if self.in_battle { self.battle_text } else { self.wanted }
+    }
+
+    fn screens_want(&mut self, wanted: bool) {
+        self.wanted = wanted;
+    }
+
+    fn sync(&mut self, rest: bool, in_battle: bool, battle_text: bool) {
+        self.rest = rest;
+        self.in_battle = in_battle;
+        self.battle_text = battle_text;
+    }
+}
+
+impl Adapter {
+    fn apply_ime(&self) {
+        self.window.set_ime_allowed(self.ime.get().allowed());
+    }
+
+    fn screens_want_ime(&self, wanted: bool) {
+        let mut gate = self.ime.get();
+        gate.screens_want(wanted);
+        self.ime.set(gate);
+        self.apply_ime();
+    }
+}
+
 impl WindowAdapterInternal for Adapter {
     fn set_mouse_cursor(&self, cursor: MouseCursorInner) {
         self.cursor_requests.set(self.cursor_requests.get() + 1);
@@ -132,10 +179,10 @@ impl WindowAdapterInternal for Adapter {
         self.ime_requests.set(self.ime_requests.get() + 1);
         match request {
             InputMethodRequest::Disable => {
-                self.window.set_ime_allowed(false);
+                self.screens_want_ime(false);
             }
             InputMethodRequest::Enable(p) | InputMethodRequest::Update(p) => {
-                self.window.set_ime_allowed(true);
+                self.screens_want_ime(true);
                 let s = self.effective_scale.get();
                 self.window.set_ime_cursor_area(
                     winit::dpi::PhysicalPosition::new(
@@ -327,6 +374,7 @@ impl SlintHost {
             cursor: Cell::new(CursorIcon::Default),
             cursor_requests: Cell::new(0),
             ime_requests: Cell::new(0),
+            ime: Cell::new(ImeGate::SHELL),
             size: window_size.clone(),
             effective_scale: Cell::new(window.scale_factor().max(0.5)),
             suppress_redraw: Cell::new(false),
@@ -1219,6 +1267,19 @@ impl SlintHost {
         self.pad_hides_cursor = hidden;
     }
 
+    /// Where the player is, for the input method: live play rests it, and in a
+    /// battle only the chat line or a real text field wakes it.
+    pub(super) fn sync_ime(&self, rest: bool, in_battle: bool, battle_text: bool) {
+        let mut gate = self.adapter.ime.get();
+        let before = gate;
+        gate.sync(rest, in_battle, battle_text);
+        if gate == before {
+            return;
+        }
+        self.adapter.ime.set(gate);
+        self.adapter.apply_ime();
+    }
+
     pub(super) fn controller_confirm(&self, glyph: &str) {
         self.root.global::<Theme>().set_controller_confirm(glyph.into());
     }
@@ -1281,7 +1342,7 @@ impl SlintHost {
                         self.root.invoke_release_editor();
                         // Existing native fields own IME until their views move
                         // to Slint. A click returns text ownership to that host.
-                        self.adapter.window.set_ime_allowed(true);
+                        self.adapter.screens_want_ime(true);
                     }
                     return false;
                 }
@@ -1523,7 +1584,7 @@ impl SlintHost {
             return Err(format!("UI platform hooks not exercised: {report}"));
         }
         self.root.invoke_release_editor();
-        self.adapter.window.set_ime_allowed(true);
+        self.adapter.screens_want_ime(true);
         Ok(report)
     }
 }
@@ -1635,4 +1696,51 @@ fn ui_state(shell: &ShellHost) -> String {
         shell.options_ctrl.stack.screens.last().map_or("-", |s| s.id.as_str()),
         app.settings.menu_theme,
     )
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::ImeGate;
+
+    #[test]
+    fn a_battles_input_method_follows_its_screens_from_the_first_frame() {
+        // One journey through the gate the adapter itself applies: shell asks,
+        // battle syncs of (live play, in a battle, chat open or a text field),
+        // and whether keys may reach the input method at each step. The pointer
+        // grab's success plays no part: live play is the battle wanting the
+        // pointer, so a lock the compositor refuses still rests it.
+        let mut gate = ImeGate::SHELL;
+        gate.screens_want(true);
+        assert!(gate.allowed(), "profile field in the shell");
+        gate.sync(true, true, false);
+        assert!(!gate.allowed(), "first frame of the battle, grab not yet granted");
+        assert!(!gate.allowed(), "grab refused, keys are still the game's");
+        gate.screens_want(true);
+        assert!(!gate.allowed(), "a leftover ask from the menus does not wake it in play");
+        gate.sync(false, true, true);
+        assert!(gate.allowed(), "chat open for a message");
+        gate.sync(true, true, false);
+        assert!(!gate.allowed(), "chat closed, play resumes");
+        gate.sync(false, true, false);
+        assert!(!gate.allowed(), "paused with no field focused: the menu keys are the game's");
+        gate.sync(false, true, true);
+        assert!(gate.allowed(), "report text field focused in the pause");
+        gate.sync(false, true, false);
+        gate.screens_want(false);
+        assert!(!gate.allowed(), "field unfocused again");
+        assert!(!gate.allowed(), "spawn screen and the wait for a wave take no text");
+        gate.sync(false, true, false);
+        assert!(!gate.allowed(), "scoreboard: T for chat is a raw key, not text");
+        gate.sync(true, true, false);
+        assert!(!gate.allowed(), "spawned again");
+        gate.sync(false, true, false);
+        assert!(!gate.allowed(), "focus lost mid-battle");
+        gate.sync(true, true, false);
+        assert!(!gate.allowed(), "focus regained, before the replayed presses land");
+        gate.sync(false, false, false);
+        gate.screens_want(true);
+        assert!(gate.allowed(), "back in the shell, its fields ask again");
+        gate.screens_want(false);
+        assert!(!gate.allowed(), "shell field unfocused");
+    }
 }

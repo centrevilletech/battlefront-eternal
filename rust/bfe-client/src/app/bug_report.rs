@@ -27,6 +27,10 @@ pub(super) struct Moment {
     pub battle: String,
     /// Team, unit, where the player stood and what he was in.
     pub player: String,
+    /// Movement and fire bindings and how often each was pressed this battle: a key the
+    /// window never delivered reads as no presses beside its binding. Device names and
+    /// counts only, never typed text.
+    pub controls: String,
     /// The battle in a few words, for the mail's subject.
     pub title: String,
 }
@@ -238,6 +242,9 @@ impl BugSheet {
         let mut facts = env.facts;
         facts.push(("battle".to_string(), self.moment.battle.clone()));
         facts.push(("player".to_string(), self.moment.player.clone()));
+        if !self.moment.controls.is_empty() {
+            facts.push(("controls".to_string(), self.moment.controls.clone()));
+        }
         let mut report = Report {
             message: self.text.clone(),
             public_credit,
@@ -578,7 +585,7 @@ mod tests {
         let mut sheet = BugSheet::default();
         assert_eq!(sheet.view(), View { note: NOTE.to_string(), tone: 0, detail: String::new(), busy: false });
         assert!(NOTE.contains("your message") && NOTE.contains("logs") && NOTE.contains("system details"), "the player is told what goes");
-        sheet.set_moment(Moment { battle: "Battlefront II, map tat2".into(), player: "team 1, position [1.0, 2.0, 3.0]".into(), title: "Battlefront II tat2".into() });
+        sheet.set_moment(Moment { battle: "Battlefront II, map tat2".into(), player: "team 1, position [1.0, 2.0, 3.0]".into(), controls: "forward KeyW; presses KeyW 2, KeyA 0".into(), title: "Battlefront II tat2".into() });
         assert!(!sheet.edited("The floor is missing."));
         eprintln!("bug-sheet-test line kept for the report");
         let (seen, sent) = mpsc::channel();
@@ -594,8 +601,9 @@ mod tests {
         assert_eq!(report.public_credit, None);
         assert_eq!(report.subject, "Bug report: preview 425, Battlefront II tat2");
         let names: Vec<&str> = report.facts.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["client", "battle", "player"]);
+        assert_eq!(names, ["client", "battle", "player", "controls"]);
         assert_eq!(report.facts[2].1, "team 1, position [1.0, 2.0, 3.0]");
+        assert_eq!(report.facts[3].1, "forward KeyW; presses KeyW 2, KeyA 0");
         assert_eq!(report.memory_logs[0].0, report::CLIENT_LOG);
         assert!(report.memory_logs[0].1.contains("bug-sheet-test line kept for the report\n"));
         assert_eq!(report.screenshot_png, None, "no frame was taken");
