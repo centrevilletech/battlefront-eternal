@@ -513,7 +513,7 @@ fn a_late_joiner_learns_who_holds_an_empty_command_vehicle_from_his_spawn_list()
         let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), captured(), client(false));
         match case {
             "ended" => world.posts = Some((true, vec![])),
-            "no spawn points" => hud.posts.iter_mut().for_each(|post| post.mobile.as_mut().unwrap().1[0].2 = false),
+            "no spawn points" => hud.posts.iter_mut().for_each(|post| post.mobile.as_mut().unwrap().1[0].spawns = false),
             "no list" => world.posts = None,
             _ => receiver.control_family = Swbf2,
         }
