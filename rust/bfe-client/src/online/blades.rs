@@ -1,6 +1,7 @@
 //! Lightsabre blades (attachBlade): under a melee weapon's held hilt, from its authored fire point, two
 //! strips along (0, 0.8, 0.5) in the hilt's frame, 0.943 m long, each turned to the camera about that axis: the
-//! weapon's Texture 0.08 m wide, and lightsabreglow 0.16 m wide at opacity 100/255, both additive.
+//! weapon's Texture 0.08 m to each side, and lightsabreglow 0.16 m to each side at opacity 100/255, both
+//! additive. The textures lie along the blade, their rounded end at the tip.
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::BattleContent;
@@ -13,6 +14,10 @@ pub const BLADES: usize = 16;
 pub const MATRICES: usize = BLADES * 2;
 const GLOW_TEXTURE: &str = "lightsabreglow";
 const AXIS: [f64; 3] = [0., 0.8, 0.5];
+/// How far each strip reaches to each side of the blade. The original varies the
+/// glow's between 0.12 and 0.2 every frame; this is the middle.
+const CORE_SIDE: f64 = 0.08;
+const GLOW_SIDE: f64 = 0.16;
 
 struct Model {
     id: u32,
@@ -82,6 +87,21 @@ fn melee(content: &BattleContent) -> Vec<(u16, String, [f64; 3])> {
         .collect()
 }
 
+/// A strip about its middle, `side` to each side of the blade: the shaft shows the
+/// texture from a quarter in (the tip) to its end (the hilt), and the first quarter,
+/// the rounded end, goes `side` past the tip.
+fn strip(side: f64, length: f64) -> (String, Vec<f32>, [u32; 12]) {
+    let (side, half) = (side as f32, (length / 2.) as f32);
+    let vertices = [(half + side, 0.), (half, 0.25), (-half, 1.)]
+        .into_iter()
+        .flat_map(|(y, u)| [[-side, y, 0., 0., 0., 1., u, 0.], [side, y, 0., 0., 0., 1., u, 1.]])
+        .flatten()
+        .collect();
+    let indices = [0, 2, 1, 2, 3, 1, 2, 4, 3, 4, 5, 3];
+    let record = serde_json::json!({"kind":"model","parts":[{"vertexCount":6,"indexCount":indices.len()}]});
+    (record.to_string(), vertices, indices)
+}
+
 /// The textures blades draw with, for the effects' texture set.
 pub fn textures(content: &BattleContent) -> Vec<String> {
     let mut names: Vec<String> = melee(content).into_iter().map(|(_, texture, _)| texture).collect();
@@ -107,8 +127,9 @@ impl Blades {
         bridge.fx_reserve((data + MATRICES * out.fields.length) as u32);
         let length = (AXIS[0] * AXIS[0] + AXIS[1] * AXIS[1] + AXIS[2] * AXIS[2]).sqrt();
         let image = |name: &str| images.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or(-1, |(_, image)| textures[*image] as i32);
-        let mut model = |bridge: &mut Bridge, width: f64, texture: i32| -> Result<Option<Model>, String> {
-            let Some(source) = bridge.actor_source(&serde_json::json!({"kind":"plane","width":width,"height":length}).to_string(), &[], &[])? else {
+        let mut model = |bridge: &mut Bridge, side: f64, texture: i32| -> Result<Option<Model>, String> {
+            let (record, vertices, indices) = strip(side, length);
+            let Some(source) = bridge.actor_source(&record, &vertices, &indices)? else {
                 return Ok(None);
             };
             let row = bridge.actor_effect(source, layout::ACTOR_BASIC as u32, false, false, texture, "{}")?;
@@ -124,8 +145,8 @@ impl Blades {
             if core_texture < 0 {
                 continue;
             }
-            let Some(core) = model(bridge, 0.08, core_texture)? else { continue };
-            let glow = if glow_texture >= 0 { model(bridge, 0.16, glow_texture)? } else { None };
+            let Some(core) = model(bridge, CORE_SIDE, core_texture)? else { continue };
+            let glow = if glow_texture >= 0 { model(bridge, GLOW_SIDE, glow_texture)? } else { None };
             if out.blades.len() <= id as usize {
                 out.blades.resize_with(id as usize + 1, || None);
             }

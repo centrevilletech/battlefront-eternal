@@ -31,6 +31,8 @@ force powers are added.
   existing hit shapes; vehicles and buildings use their collision BVHs.
 - `attachBlade(...)`: core and glow under the existing held hilt, using its
   authored fire point and native local tip displacement `(0, 0.8, 0.5)`.
+  Both textures run along the blade: 0.08 m (core) and 0.16 m (glow) to each
+  side, with the rounded end as far again past the tip.
   Body visibility, pooling and animation thus also control blade visibility.
 
 `PlayerCombat` runs these rules for human and bot inputs. Native melee asks
@@ -87,8 +89,8 @@ or retail tables are tracked.
 ## Remaining presentation limits
 
 - The blade core blend is additive as an approximation of the original
-  game's core blend mode. Glow uses fixed width 0.16 rather than native
-  per-frame endpoint flicker. Gameplay never consumes cosmetic random draws.
+  game's core blend mode. Glow reaches a fixed 0.16 m to each side
+  rather than flickering from 0.12 to 0.2 every frame. Gameplay never consumes cosmetic random draws.
 - Dooku/Vader addon cape properties are exported, but animated capes are not
   attached. This does not change body collision or AI.
 - Swing/hit sounds and defense poses still require audio/animation wiring.
