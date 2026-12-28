@@ -271,6 +271,12 @@ pub fn bank_stem(bank_name: &str) -> String {
     lower
 }
 
+/// Only numeric suffixes split the shared human bank into parts. A named
+/// suffix identifies a separate bank, even when the same archive holds both.
+pub(crate) fn human_partition(name: &str) -> bool {
+    name.strip_prefix("human_").is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Builds a CRC-32 hex -> canonical slot clip name lookup for one 2005 bank,
 /// combining the bank's stem with [`SOLDIER_SLOT_SUFFIXES`] (plain and `_full`).
 fn bank_slot_clip_names(bank_name: &str) -> HashMap<String, String> {

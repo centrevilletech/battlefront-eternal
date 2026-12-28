@@ -455,6 +455,9 @@ gives the steps what the game would have loaded:
 - The add-on's armies take their parent classes, and the animation banks
   their soldiers name, from the game's armies the missions read: the game
   keeps one table of loaded classes and banks.
+- Battlefront II soldiers share the numbered parts of the human animation
+  bank. A specialist bank in the same archive applies only to classes that
+  request it through their definition, package or weapon.
 - Their classes are written in lower case, as the engine names a mission's
   classes (the game matches them without regard to case).
 - A vehicle the add-on's map places whose model no archive the missions read

@@ -2612,15 +2612,14 @@ fn resolve_swbf2_unit_banks(
     let (side_banks, clip_names) = swbf2_side_banks(
         side_name, class_name, def, base, common_human_banks, side_anim_json, side_bank_keys,
     )?;
-    // Prepend `common/human_*` banks only for soldiers whose skeleton matches
-    // the human upper-body rig (or that have no standalone side bank of their
-    // own). Non-human rigs with complete side banks keep only their own banks.
+    // Only the numbered partitions of the shared rig are defaults. A mod can
+    // also put weapon banks in the common archive for specific classes.
     let mut banks: Vec<String> = Vec::new();
     let use_common_human = base == "soldier"
         && (has_human_upper_body_bones(actor_bones) || side_banks.is_empty());
     if use_common_human {
         for b in common_human_banks {
-            if !b.is_empty() && !banks.iter().any(|x| x.eq_ignore_ascii_case(b)) {
+            if crate::clips::human_partition(b) && !banks.iter().any(|x| x.eq_ignore_ascii_case(b)) {
                 banks.push(b.clone());
             }
         }
@@ -2696,6 +2695,10 @@ pub fn swbf2_side_banks(
     // `clipTiming[action]` (chosen bank + CRC for this hero) when present, falling
     // back to `clips[action]` candidate lists otherwise. Multiple actions may
     // alias the same `(bank, crc)` clip, so retain every action name per key.
+    let combo_bank = |name: &str| {
+        find_side_bank(name).or_else(|| common_human_banks.iter()
+            .find(|bank| bank.eq_ignore_ascii_case(name)).map(String::as_str))
+    };
     let mut combo_common_banks: Vec<String> = Vec::new();
     let mut clip_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut push_alias = |key: String, action: &str| {
@@ -2711,7 +2714,7 @@ pub fn swbf2_side_banks(
             .unwrap_or(&[])
         {
             if let Some(bank) = binding.get("bank").and_then(Value::as_str) {
-                if let Some(hit) = find_side_bank(bank) {
+                if let Some(hit) = combo_bank(bank) {
                     push_unique(&mut combo_common_banks, hit);
                 }
             }
@@ -2722,7 +2725,7 @@ pub fn swbf2_side_banks(
                     }
                     let chosen_bank = entry.get("bank").and_then(Value::as_str);
                     if let Some(bank) = chosen_bank {
-                        if let Some(hit) = find_side_bank(bank) {
+                        if let Some(hit) = combo_bank(bank) {
                             let is_explicit = explicit_banks
                                 .iter()
                                 .any(|b| b.eq_ignore_ascii_case(hit));
@@ -2746,7 +2749,7 @@ pub fn swbf2_side_banks(
                 for (action, matches) in clips_map.entries() {
                     for m in matches.as_array().unwrap_or(&[]) {
                         if let Some(bank) = m.get("bank").and_then(Value::as_str) {
-                            if let Some(hit) = find_side_bank(bank) {
+                            if let Some(hit) = combo_bank(bank) {
                                 push_unique(&mut combo_common_banks, hit);
                             }
                         }
@@ -3077,6 +3080,22 @@ mod swbf2_tests {
                 assert_eq!(sides[addon_index].names, ["trooper"]);
             }
         }
+    }
+
+    #[test]
+    fn shared_specialist_banks_only_reach_the_classes_that_request_them() {
+        let common = ["human_0", "human_club", "human_12", "human_bow_1"].map(String::from);
+        let banks = |raw: &str| {
+            let def = crate::json::parse(raw).unwrap();
+            resolve_swbf2_unit_banks(
+                "moor", "scout", &def, "soldier", &["bone_r_upperarm".into()], &common, &Value::Null, &[],
+            ).unwrap().0
+        };
+        let combo = r#"{"weapons":[{"comboBindings":[{"bank":"human_club"}]}]}"#;
+        assert_eq!(banks(combo), ["human_0", "human_12", "human_club"]);
+        assert_eq!(banks("{}"), ["human_0", "human_12"]);
+        assert_eq!(banks(r#"{"AnimationName":"human_club"}"#), ["human_0", "human_12", "human_club"]);
+        assert_eq!(banks(r#"{"CustomAnimationBank":"human_bow"}"#), ["human_0", "human_12", "human_bow_1"]);
     }
 
     #[test]
