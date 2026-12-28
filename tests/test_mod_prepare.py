@@ -820,6 +820,41 @@ class Worlds(unittest.TestCase):
                          ["dc:levels/grove/world/hall.lvl", "dc:levels/grove/world/extra.lvl"])
         self.assertEqual(worlds[1]["key"], "world.levels.grove.world.extra")
 
+    def test_direct_entity_armies_are_scoped_and_keep_the_declared_team(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+        addon = zero_addon.mod_add_ons()[0]
+        joined = Path(self.tmp.name) / "joined"
+        joined.mkdir()
+        entry = self.entry("hall", "hallg_con", ["dc:QQ9/hall.lvl"], ["dc:Entity\\Blue.lvl", "platoon"],
+                           ["SIDE/enemy.lvl", "guard"])
+        manifest = entry[1]
+        manifest["loaded_scripts"] = ["pick"]
+        manifest["calls"].extend({"name": "AddUnitClass", "args": [1, name]} for name in ("rifleman", "medic"))
+        paths = ("dc:entity/blue.lvl", "dc:entity/gold.lvl")
+        for color in ("Blue", "Gold"):
+            units = [_make_entc(name, "soldier", []) for name in ("Rifleman", "Medic")]
+            touch(self.own / f"Entity/{color}.lvl", ucfb(lvl("platoon", *units)))
+        groups = list(zero_mod2._world_groups("hall", [entry]))
+        self.assertEqual(groups[0][1][0][1], [("dc:qq9/hall.lvl", [])])
+        scripts = {"pick": ("random", "readdatafile", *paths, "platoon")}
+        expanded = zero_mod2._include_random_files(manifest, scripts, addon, {"qq9": addon}, {}, set())
+        scoped = zero_mod2._entity_sides(expanded, addon, {"qq9": addon}, joined)
+        ready = zero_mod2._include_declared_units(scoped, joined)
+        sides = zero_mission2.mission_assets(ready, "hall")["sides"]
+        self.assertEqual(sides.pop("enemy"), ["guard"])
+        self.assertEqual(set(scoped["sideReads"][0]["paths"]), set(paths))
+        self.assertEqual(list(sides.values()), [["platoon", "rifleman", "medic"]] * 2)
+
+    def test_a_whole_army_read_is_not_narrowed_by_a_second_package(self):
+        for reads in (["dc:SIDE/guard.lvl"], ["dc:SIDE/guard.lvl", "pilot"]), (
+                ["dc:SIDE/guard.lvl;pilot"], ["dc:SIDE/guard.lvl"]):
+            manifest = self.manifest("hallg_con", *reads)
+            self.assertEqual(zero_mission2.mission_assets(manifest, "hall")["sides"], {"guard": []})
+            missions = [self.manifest("hallg_con", read) for read in reads]
+            self.assertEqual(zero_mission2.merged_assets(missions, "hall")["sides"], {"guard": []})
+
     def test_nested_armies_can_be_shared_across_addons_without_colliding(self):
         addon = zero_addon.mod_add_ons()[0]
         joined = Path(self.tmp.name) / "joined"
@@ -1051,6 +1086,69 @@ class Worlds(unittest.TestCase):
             self.assertEqual(chain.get("presentFiles"),
                              [shared, "dc:side/guard.lvl", "dc:side/reserve.lvl"] if mode == "ass" else None)
             self.assertEqual((out / chain["scripts"][0]["file"]).read_bytes(), body(expected))
+
+    def test_mixed_reads_keep_new_game_packages_and_report_only_empty_rosters(self):
+        from test_addon_import import ucfb
+        from test_scripts2 import body, script
+        root = Path(self.tmp.name)
+        out = root / "out"
+        shell = {"map": "spa2", "era": "cw", "mode": "c", "script": "spa2c_c", "online": False}
+        addon = {**shell, "addOn": "qq9", "map": "hall", "script": "hallc_con", "mode": "con"}
+        touch(self.game / "shell.lvl")
+        touch(self.game / "mission.lvl", ucfb(script("spa2c_c", body("loom"))))
+        touch(self.own / "mission.lvl", ucfb(script("hallc_con", body("weft"))))
+        touch(self.game / "spa/spa2.lvl")
+        for side in ("blue", "green"):
+            touch(self.game / f"side/{side}.lvl")
+            touch(root / f"base/sides/{side}/units.json", b'{"units":{"old":{}}}')
+        touch(self.game / "side/red.lvl")
+        touch(root / "base/sides/red/units.json", b'{"units":{"droid":{"base":"walkerdroid","actor":"actors/d.json"}}}')
+        replacements = {"shell.lvl": touch(root / "patch/shell.lvl", ucfb()),
+                        "side/green.lvl": touch(root / "patch/side/green.lvl", ucfb())}
+        requested = {}
+
+        def record(archive, name, **kwargs):
+            if name == "hallc_con":
+                manifest = self.manifest(name, ["dc:qq9/hall.lvl"], ["SIDE\\Blue.lvl"], ["side/blue.lvl;new"])
+            else:
+                manifest = self.manifest(name, ["spa/spa2.lvl"], ["SIDE/green.lvl", "new"], ["side/green.lvl"])
+            manifest["loaded_scripts"] = [name]
+            manifest["calls"].extend([{"name": "ReadDataFile", "args": ["side/red.lvl", "droid"]},
+                                      {"name": "AddUnitClass", "args": [2, "Droid"]},
+                                      {"name": "AddUnitClass", "args": [1, "missing"]},
+                                      {"name": "AddUnitClass", "args": [1, "trooper"]},
+                                      {"name": "SetHeroClass", "args": [1, "hero"]}])
+            if name == "spa2c_c":
+                manifest["calls"].append({"name": "AddUnitClass", "args": [3, "missing_guard"]})
+            return manifest
+
+        def produce(tool, *args, env):
+            if tool == "extract.py" and "--side" in args:
+                side = args[args.index("--side") + 1]
+                requested[side] = [args[i + 1] for i, arg in enumerate(args) if arg == "--unit"]
+                soldier = {"base": "soldier", "actor": "actors/body.json"}
+                units = {"hero": soldier, "trooper": soldier if side == "green" else {**soldier, "actor": None}}
+                touch(Path(env["BFE_CONTENT_DIR"]) / f"sides/{side}/units.json", json.dumps({"units": units}).encode())
+            return export_script_products(tool, *args, env=env)
+
+        with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(root / "base")}), \
+                mock.patch.object(zero_mod2, "GAME", self.game), mock.patch.object(zero_mod2, "PUBLIC", out), \
+                mock.patch("prepare.emit"), mock.patch("prepare.say"), mock.patch("zero_addon.localization", return_value={}), \
+                mock.patch("zero_mod2.load_replaces", return_value=replacements), \
+                mock.patch("zero_mod2.read_mission_list_tables", return_value={}), \
+                mock.patch("zero_mod2.listed_missions", side_effect=[[], [shell]]), \
+                mock.patch("zero_mod2.addon_missions", return_value=([addon], [])), \
+                mock.patch("zero_mod2.read_mission_manifest", side_effect=record), \
+                mock.patch("prepare.run_tool", side_effect=produce):
+            status = zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
+        receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+        self.assertEqual(status, 0, receipt["failures"])
+        self.assertEqual(requested, {"blue": ["old", "new"], "green": ["old", "new"]})
+        self.assertTrue(any("hallc_con" in p and "team 1" in p and "sides/blue/units.json" in p
+                            for p in receipt["problems"]), receipt["problems"])
+        self.assertTrue(any("spa2c_c" in p and "team 3" in p for p in receipt["problems"]))
+        self.assertFalse(any("team 2" in p for p in receipt["problems"]))
+        self.assertEqual({m["script"]: m["plays"] for m in receipt["missions"]}, {"hallc_con": False, "spa2c_c": True})
 
     def test_same_world_different_script_archives_or_sky_selections_do_not_merge(self):
         main = touch(self.game / "mission.lvl")

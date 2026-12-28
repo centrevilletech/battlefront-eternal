@@ -16,6 +16,8 @@ pub struct Screens {
     /// Translated keyboard hints, rebuilt when the player changes bindings.
     pub keyboard_hints: Vec<String>,
     pub change_unit_hint: String,
+    /// The gameplayTips setting: whether the tooltip strip shows its control hints.
+    pub tooltips: bool,
     /// The end of the battle as the end display shows it this frame (set before each draw).
     pub end: Option<super::EndShow>,
     /// The line the player is typing: the team channel and whether the cursor is lit, with
@@ -30,7 +32,8 @@ pub struct Screens {
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     playing: super::playing::Memory,
-    /// The aiming reticle's look (the reticleEffects setting) and its motion's state.
+    /// The aiming reticle's look (the reticleEffects setting) and its motion's state. The HUD has no
+    /// other Classic and Enhanced choice, so the message list follows this one too.
     pub reticle: super::playing::ReticleStyle,
 }
 
@@ -46,6 +49,7 @@ impl Screens {
             pad_hints: Vec::new(),
             keyboard_hints: Vec::new(),
             change_unit_hint: String::new(),
+            tooltips: true,
             end: None,
             entry: None,
             draft: String::new(),
@@ -79,7 +83,7 @@ impl Screens {
     }
 
     /// A menu replaces the world HUD. Paint just the received chat and draft, using
-    /// the same font, wrapping, fade and cursor as the live message list.
+    /// the same font, wrapping, fade and cursor as the live chat.
     pub fn draw_page_chat(
         &self,
         surface: &mut dyn BattleUiSurface,
@@ -92,7 +96,7 @@ impl Screens {
         let mut p = Painter::new(surface, &self.catalog, viewport);
         // Chat has already been addressed to this client. There are no combat notices here.
         let list = super::playing::MessageList { tick, player: 0, team: 0, mode: super::Mode::Other, events };
-        super::playing::messages(&mut p, list, fraction, band);
+        super::playing::chat_list(&mut p, &list, fraction, band, self.reticle.enhanced);
         self.draw_entry(&mut p);
     }
 
@@ -126,6 +130,13 @@ impl Screens {
             // The spawn launcher, shared by both games, is drawn while the player chooses.
             Phase::Spawn => {}
             Phase::Playing => {
+                let quiet;
+                let view = if self.tooltips {
+                    view
+                } else {
+                    quiet = BattleView { enter_prompt: None, tooltip: None, ..*view };
+                    &quiet
+                };
                 super::playing::draw(
                     &mut p,
                     view,

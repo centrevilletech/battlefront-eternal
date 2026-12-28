@@ -334,6 +334,10 @@ As noted in the [README](README.md), much of Battlefront Eternal's code and docu
 
 ## Reporting bugs and fidelity differences
 
+During a battle, open **Pause → Submit Bug Report**. To be thanked in a public issue or release notes, enable **Credit me publicly** and check the nickname before sending. You can edit the suggested in-game name for this report without changing your profile. Leave the switch off to omit the nickname. Keep contact details out of the message. The game includes a small screenshot of the battle when available.
+
+When triaging these submissions, use the separate `public_credit` field for attribution. The reporter keeps this field out of the attached logs. A multiplayer roster alone cannot identify who sent the report.
+
 Use the issue templates under `.github/ISSUE_TEMPLATE/`:
 
 - **Bug report:** include the version line from the bottom right of the main menu, your OS and architecture, GPU and driver, which game you were playing and where your copy comes from (Steam, GOG, Heroic, EA/Origin, Amazon or retail install/disc), the map and mode, steps to reproduce and relevant logs:

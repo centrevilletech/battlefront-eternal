@@ -1,12 +1,14 @@
 //! The browser's per-frame checks allocate nothing, for a 2004 row and for
 //! rows that name another game: the real `ServerBrowser::matches_filters`, the
 //! compatibility badge, the row's game reading, and the map filter's index in
-//! the shell's map list.
+//! the shell's map list. Nor does the 2005 HUD's chat beside a full kill list.
 
+use bfe_battle_ui::{battle2::*, OwnedUiSurface};
 use bfe_family::GameFamily;
 use bfe_online::browser::{
     compatible, row_tag, FilterUpdate, ServerBrowser, ServerBrowserService, ServerContract, ServerEntry,
 };
+use bfe_render::hud_model2::{catalog::Catalog, Layout};
 use bfe_shell::data::ShellMap;
 use bfe_test_alloc::Counting;
 use std::hint::black_box;
@@ -21,6 +23,24 @@ fn counted(mut frame: impl FnMut()) -> u32 {
         }
     })
     .1
+}
+
+// The tooltip setting is read every frame, and hidden or shown the hints step without the heap.
+#[test]
+fn the_tooltip_setting_costs_no_allocation_per_frame() {
+    use bfe_battle_ui::battle2::{tips::slot, Hints, Tips};
+    let mut settings = bfe_interface::Settings::new();
+    let mut hints = Hints::default();
+    hints.want(slot::TAKE_OFF);
+    let mut tips = Tips::default();
+    for on in [true, false, true] {
+        settings.set("gameplayTips", on);
+        let allocations = counted(|| {
+            tips.advance(black_box(&settings).get_bool("gameplayTips"), black_box(hints), 1);
+            black_box(tips.strip());
+        });
+        assert_eq!(allocations, 0, "tooltips {on}");
+    }
 }
 
 #[test]
@@ -52,5 +72,55 @@ fn browser_rows_cost_no_allocation_per_frame() {
             });
             assert_eq!(allocations, 0, "filter {filter}, row {}", row.id);
         }
+    }
+}
+
+#[test]
+fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
+            {"name":"position","values":[10,60]},{"name":"Rect","values":[500,150]},{"name":"NumLines","values":[8]},
+            {"name":"EventText","values":["player1.message"]}]},
+            {"name":"group","values":["player1jetpackbar"],"children":[{"name":"position","values":[4,280]},
+            {"name":"BarBitmap","values":["fuel"],"children":[{"name":"EventValue","values":["player1.jetFuelFraction"]},
+            {"name":"BitmapRect","values":[15,186]}]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    let mut screens = Screens::new(catalog);
+    let mut surface = OwnedUiSurface::default();
+    // The newest message runs past its rows, beside the jetpack bar.
+    let (name, long) = ("Cedar".repeat(9), "hold the ford ".repeat(17));
+    let events: Vec<_> = (0..40)
+        .map(|sequence| Event {
+            sequence,
+            until_tick: 900 + sequence,
+            audience: Audience::All,
+            message: if sequence == 7 {
+                Message::Chat { sender: Some(&name), text: &long }
+            } else if sequence < 7 {
+                Message::Chat { sender: Some("Cedar"), text: "hold the ford until the others are back" }
+            } else {
+                Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None }
+            },
+        })
+        .collect();
+    let team = |id| Team { id, name: Caption::Literal("Cedar"), icon: "", score: 0, target: None, reinforcements: None, show_score: false, bleed: 0. };
+    let view = BattleView {
+        events: &events,
+        ..BattleView::for_hero_assault(400, Phase::Playing, (4, 1), Caption::Literal("Marsh"), "", [team(1), team(2)])
+    };
+    for (enhanced, tracked) in [(false, false), (false, true), (true, false), (true, true)] {
+        screens.reticle.enhanced = enhanced;
+        surface.batch.track_anchors = tracked;
+        let mut frame = || {
+            surface.batch.begin();
+            screens.draw(&mut surface, black_box(&view), [1280., 720.], 0.5);
+        };
+        frame();
+        assert_eq!(counted(frame), 0, "enhanced {enhanced}, headset {tracked}");
+        assert!(surface.batch.count > 50);
     }
 }

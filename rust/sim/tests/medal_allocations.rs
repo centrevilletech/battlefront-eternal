@@ -80,6 +80,23 @@ fn combat_defs_arsenal_allocates_nothing() {
 }
 
 #[test]
+fn the_award_ammo_display_counts_a_split_round_once_without_allocating() {
+    use bfe_sim::gen::Weapon;
+    use bfe_sim::units::infantry::screen::ammunition;
+
+    let defs = sample_defs();
+    let mut gun = Weapon::create(DefId(3), &defs.weapons, true);
+    gun.clip = 0.6 * gun.per_shot;
+    gun.reserve = gun.clip;
+    assert!(!gun.can_shoot() && !gun.empty());
+    let (counts, allocations) = bfe_test_alloc::measure_thread(|| ammunition(&gun, 40., "cannon"));
+    assert_eq!(allocations, 0);
+    assert_eq!(counts, (Some(0), Some(1), Some(0.)));
+    assert!(gun.start_reload(defs.weapons.class(gun.def)));
+    assert_eq!(ammunition(&gun, 40., "cannon"), counts);
+}
+
+#[test]
 fn medal_tick_hooks_allocate_nothing_and_rearm_keeps_publication_cache() {
     let (mut w, character, unit) = awards::medal_alloc_world(sample_defs(), &[DefId(0), DefId(1), DefId(2)]);
 

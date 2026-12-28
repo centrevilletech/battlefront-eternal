@@ -98,7 +98,7 @@ frame with whether Tab is held, measured from the opening):
 - the spawn screen is up (Tab picks posts there);
 - the pause menu is up;
 - the chat entry is open (T or Y; its own Tab does nothing, and the entry
-  keeps the keys), nor does chat open while the board is up;
+  keeps the keys);
 - the game is over (2 s after a team has lost).
 
 The game over also takes it down. Alive, dead, on foot or in a vehicle:
@@ -113,6 +113,16 @@ all fine.
   when the list closes. This is the `ingame` bus; the menu sounds are on
   `shellfx`, which isn't under it.
 - The numbers are live.
+
+**Chat.** On both looks, held or at the battle's end, Battlefront (2004) chat
+moves from its place in play to the strip above the board (`ResultsChat` in
+`battle.slint`), clear of the title, the tabs and the team names. The feed
+is on the left, whole lines only with the newest at the bottom; the line
+being typed is on the right, so opening it moves no message. A long message
+keeps its sender and first words and ends in "...". A name too wide for the
+strip is cut on a line of its own, or shares the only line of a small window
+with the message. The pause menu hides it, and closing the board puts chat
+back. Battlefront II's statistics keep their own ([hud.md](hud.md)).
 
 ## The battle's end
 

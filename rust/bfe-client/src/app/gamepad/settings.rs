@@ -1,6 +1,6 @@
 //! This device profile is only written after an explicit change in Controller Options.
 use super::{Face, Key};
-use crate::input::controller::{binding, Tuning};
+use crate::input::controller::{binding, Tuning, MAX_MOVEMENT_THRESHOLD};
 use bfe_family::GameFamily;
 use bfe_interface::hotkeys::ControlContext;
 use bfe_interface::option_pages::{PadButton, PadEvent, PadPage, PadRow};
@@ -185,8 +185,9 @@ fn rows_with(t: Tuning, face: Option<Face>, playstation_path: bool) -> Vec<PadRo
         label: label.into(),
         value,
         slider: Some(at.clamp(0., 1.)),
+        note: "",
     };
-    let choice = |id: &str, label: &str, value: String| PadRow { id: id.into(), label: label.into(), value, slider: None };
+    let choice = |id: &str, label: &str, value: String| PadRow { id: id.into(), label: label.into(), value, slider: None, note: "" };
     let confirm = match (face.unwrap_or(Face::Xbox), t.swap_confirm) {
         (Face::Generic, false) => "BOTTOM".into(),
         (Face::Generic, true) => "RIGHT".into(),
@@ -197,6 +198,15 @@ fn rows_with(t: Tuning, face: Option<Face>, playstation_path: bool) -> Vec<PadRo
     let playstation = playstation_path.then(|| choice("pad.playstationDirect", "PLAYSTATION CONTROLLER", path.into()));
     let mut rows = vec![
         slider("pad.deadZone", "STICK DEAD ZONE", format!("{}%", t.dead_zone), f64::from(t.dead_zone) / 50.),
+        PadRow {
+            note: "RAISE TO IGNORE SMALL LEFT STICK MOVEMENTS ON FOOT",
+            ..slider(
+                "pad.movementThreshold",
+                "MOVEMENT THRESHOLD",
+                format!("{}%", t.movement_threshold),
+                f64::from(t.movement_threshold) / f64::from(MAX_MOVEMENT_THRESHOLD),
+            )
+        },
         slider("pad.sensitivity", "LOOK SENSITIVITY", format!("{}%", t.sensitivity), f64::from(t.sensitivity - 20) / 200.),
         slider("pad.curve", "LOOK RESPONSE CURVE", format!("{:.1}", f64::from(t.curve) / 10.), f64::from(t.curve - 10) / 20.),
         slider("pad.acceleration", "LOOK ACCELERATION", format!("{}%", t.acceleration), f64::from(t.acceleration) / 100.),
@@ -302,6 +312,7 @@ pub(super) fn apply(profile: &mut Profile, event: &PadEvent, dir: &Path) -> Resu
     match event {
         PadEvent::Step { id, dir } => match id.as_str() {
             "pad.deadZone" => t.dead_zone = step(t.dead_zone, *dir, 0, 50),
+            "pad.movementThreshold" => t.movement_threshold = step(t.movement_threshold, *dir, 0, MAX_MOVEMENT_THRESHOLD),
             "pad.sensitivity" => t.sensitivity = step(t.sensitivity, dir * 5, 20, 220),
             "pad.curve" => t.curve = step(t.curve, *dir, 10, 30),
             "pad.acceleration" => t.acceleration = step(t.acceleration, dir * 5, 0, 100),
@@ -314,6 +325,7 @@ pub(super) fn apply(profile: &mut Profile, event: &PadEvent, dir: &Path) -> Resu
         },
         PadEvent::Ratio { id, ratio } => match id.as_str() {
             "pad.deadZone" => t.dead_zone = at(*ratio, 0, 50),
+            "pad.movementThreshold" => t.movement_threshold = at(*ratio, 0, MAX_MOVEMENT_THRESHOLD),
             "pad.sensitivity" => t.sensitivity = at(*ratio, 20, 220),
             "pad.curve" => t.curve = at(*ratio, 10, 30),
             "pad.acceleration" => t.acceleration = at(*ratio, 0, 100),
@@ -358,6 +370,75 @@ fn save_if_changed(profile: &mut Profile, next: Profile, dir: &Path) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_threshold_slider_has_help_in_each_menu_language() {
+        use bfe_interface::{widgets::Widget, OptionsController, Settings};
+        let mut ctrl = OptionsController::new(Settings::new(), Default::default());
+        ctrl.pad.page = page(&Profile::default(), GameFamily::Swbf2, "infantry", Some(Face::PlayStation), "", None);
+        let screen = ctrl.controller_screen();
+        let Some(Widget::Options(rows)) = screen.widget("rows") else { panic!("controller options") };
+        let row = rows.items.iter().find(|r| r.id == "pad.movementThreshold").unwrap();
+        assert_eq!((row.label.as_str(), row.value_text.as_str(), row.ratio), ("MOVEMENT THRESHOLD", "10%", 0.2));
+        assert!(row.note.contains("LEFT STICK") && row.note.contains("ON FOOT"));
+        for catalogue in [include_str!("../catalogue-de.json"), include_str!("../catalogue-fr.json")] {
+            let entries: BTreeMap<String, String> = serde_json::from_str(catalogue).unwrap();
+            for text in [&row.label, &row.note] {
+                assert!(!entries[text].is_empty());
+                assert_ne!(&entries[text], text);
+            }
+        }
+    }
+
+    #[test]
+    fn movement_threshold_survives_restart_and_reset_preserves_both_games_layouts() {
+        let dir = std::env::temp_dir().join(format!("bfe-pad-movement-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        let mut layout = Key::BINDABLE;
+        layout.swap(0, 1);
+        let old = serde_json::json!({
+            "layout_version": 2,
+            "tuning": {"dead_zone": 24, "sensitivity": 145, "invert": true},
+            "layouts": {"swbf1": {"infantry": layout}, "swbf2": {"infantry": layout}}
+        });
+        let bytes = serde_json::to_vec_pretty(&old).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let mut profile = Profile::load(&dir);
+        let original = profile.tuning;
+        let step = |dir| PadEvent::Step { id: "pad.movementThreshold".into(), dir };
+        let slider = |ratio| PadEvent::Ratio { id: "pad.movementThreshold".into(), ratio };
+        assert_eq!(original.movement_threshold, 10);
+        assert_eq!(apply(&mut profile, &slider(0.2), &dir), Ok(false));
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(apply(&mut profile, &step(1), &dir), Ok(true));
+        assert_eq!(Profile::load(&dir).tuning, Tuning { movement_threshold: 11, ..original });
+        for (ratio, expected, dir_step) in [(-0.1, 0, -1), (1.1, 50, 1)] {
+            assert_eq!(apply(&mut profile, &slider(ratio), &dir), Ok(true));
+            profile = Profile::load(&dir);
+            assert_eq!(profile.tuning, Tuning { movement_threshold: expected, ..original });
+            assert_eq!(apply(&mut profile, &step(dir_step), &dir), Ok(false));
+        }
+        let raised = profile.clone();
+        assert_eq!(apply(&mut profile, &PadEvent::ResetSettings, &dir), Ok(true));
+        let reset = Profile::load(&dir);
+        assert_eq!(reset.tuning, Tuning::default());
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("movement_threshold"));
+        for game in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            for p in [&raised, &reset] {
+                assert_eq!(p.logical(game, ControlContext::Infantry, Key::South), Key::East);
+            }
+        }
+        for (value, expected) in [("-1", 0), ("999", 50), ("null", 10)] {
+            let mut bad = old.clone();
+            bad["tuning"]["movement_threshold"] = serde_json::from_str(value).unwrap();
+            std::fs::write(&file, bad.to_string()).unwrap();
+            let loaded = Profile::load(&dir);
+            assert_eq!(loaded.tuning, Tuning { movement_threshold: expected, ..original });
+            assert_eq!(loaded.layouts, reset.layouts);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     // Invented profile folder: browsing and pressing a row's own button write nothing; a
     // rebind swaps two buttons, survives a reload and leaves the released player file alone;

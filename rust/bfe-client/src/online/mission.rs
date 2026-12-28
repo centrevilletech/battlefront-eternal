@@ -802,8 +802,8 @@ impl Mission {
                 _ => tick,
             };
             self.held[channel] = Some((weapon.def.0, changed));
-            let unlimited = loadout.rounds <= 0. || matches!(loadout.base.as_str(), "melee" | "meleethrow");
-            let count = |share: f64| (!unlimited && share.is_finite()).then(|| (share * loadout.rounds.max(1.) + 0.5).floor() as u32);
+            let (rounds, reserve, clip) =
+                bfe_sim::units::infantry::screen::ammunition(&weapon, loadout.rounds, loadout.base.as_str());
             let ready_in = if weapon.reload_left > weapon.wait { weapon.reload_left } else { weapon.wait };
             // The clip's share is the predicted arsenal's, under a local view's
             // rule; the heat and refire gauges are the local screens' rule
@@ -819,12 +819,11 @@ impl Mission {
             );
             out.slots[channel] = Some(Slot { id: weapon.def.0, name: loadout.name, base: loadout.base, power: loadout.power, icon: loadout.icon,
                 icon_fallback: loadout.icon_fallback,
-                reticle: loadout.reticle, rounds: count(weapon.clip), reserve: if weapon.bottomless { None } else { count(weapon.reserve) },
+                reticle: loadout.reticle, rounds, reserve,
                 charge: charge.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.charge).map_or(0., |(_, last)| last), now)), changed,
                 ready: (ready_in.is_finite() && ready_in > 0.).then(|| tick.saturating_add((ready_in * 60.).ceil() as u32)),
-                clip: (!unlimited && !weapon.bottomless && weapon.clip.is_finite()).then(|| {
+                clip: clip.map(|now| {
                     // The gauge moves from the share it showed last for the same weapon.
-                    let now = weapon.clip.clamp(0., 1.) as f32;
                     (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.clip).map_or(now, |(_, last)| last), now)
                 }),
                 heat: heat.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.heat).map_or(now, |(_, last)| last), now)),

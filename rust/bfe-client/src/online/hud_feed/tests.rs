@@ -359,7 +359,7 @@ fn a_command_vehicle_that_stops_living_loses_its_post_once() {
 }
 
 #[test]
-fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
+fn the_own_soldier_s_repair_lock_and_building_health_are_kept() {
     assert_eq!(repair_lock(b"l3"), Some(RepairLock::Building(3)));
     assert_eq!(repair_lock(b"v12"), Some(RepairLock::Vehicle(12)));
     assert_eq!([repair_lock(b""), repair_lock(b"x1"), repair_lock(b"l")], [None; 3]);
@@ -368,42 +368,45 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     receiver.corrections = 1;
     receiver.own.id = 7.;
     receiver.own.generation = 2.;
-    let mut push = |kind: u32, id: f64, generation: f64, schema: f64, slot: f64, bytes: &[u8]| {
+    let push = |receiver: &mut Receiver, kind: u32, id: f64, generation: f64, schema: f64, bytes: &[u8]| {
         let mut row = [0.; r::STRIDE];
         row[r::KIND] = kind as f64;
         row[r::ID] = id;
         row[r::GENERATION] = generation;
         row[r::SCHEMA] = schema;
-        row[r::SLOT] = slot;
         receiver.publications.push(&row, bytes);
     };
     // His own unit state with the key "l3": id, flags, two clocks, no roster
     // slot, two selected weapons, no weapons, then the key's length and text.
     let mut state = vec![7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 2];
     state.extend(b"l3");
-    push(k::SUMMARY, UNIT_STATE_ID + 7., 2., 6., 0., &state);
-    // Another unit's lock is not his; building 3 at 450; slot 1 holds hull 40.
+    push(&mut receiver, k::SUMMARY, UNIT_STATE_ID + 7., 2., 6., &state);
+    // Another unit's lock is not his; building 3 at 450.
     let mut other = state.clone();
     other[0] = 8;
     other[22] = b'9';
-    push(k::SUMMARY, UNIT_STATE_ID + 8., 2., 6., 0., &other);
-    push(k::SUMMARY, f64::from(BUILDING_STATE_ID + 3), 1., 7., 0., br#"[3,"built",450,2,null,0,0,0,0,false,false]"#);
-    push(k::SUMMARY, f64::from(BUILDING_STATE_ID + 4), 1., 7., 0., br#"[4,"built",null,0,"idle",0,0,0,0,false,false]"#);
-    push(k::MOUNT, 40., 5., 0., 1., &[]);
-    push(k::MOUNT, 41., 5., 0., -1., &[]);
+    push(&mut receiver, k::SUMMARY, UNIT_STATE_ID + 8., 2., 6., &other);
+    push(&mut receiver, k::SUMMARY, f64::from(BUILDING_STATE_ID + 3), 1., 7., br#"[3,"built",450,2,null,0,0,0,0,false,false]"#);
+    push(&mut receiver, k::SUMMARY, f64::from(BUILDING_STATE_ID + 4), 1., 7., br#"[4,"built",null,0,"idle",0,0,0,0,false,false]"#);
     feed.frame(&mut hud, &receiver, &teams);
     // The HUD asks for lost posts after the frame: the battle's first frame keeps what it read.
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!(feed.repair(&receiver), Some(RepairLock::Building(3)));
     assert_eq!((feed.building_health(3), feed.building_health(4), feed.building_health(5)), (Some(450.), Some(f64::INFINITY), None));
-    assert_eq!((feed.vehicle(1), feed.vehicle(0)), (Some((40, 5)), None));
+    // A vehicle lock names the vehicle entity id directly ("v40").
+    receiver.publications.clear();
+    let mut vstate = vec![7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 3];
+    vstate.extend(b"v40");
+    push(&mut receiver, k::SUMMARY, UNIT_STATE_ID + 7., 2., 6., &vstate);
+    feed.frame(&mut hud, &receiver, &teams);
+    assert_eq!(feed.repair(&receiver), Some(RepairLock::Vehicle(40)));
     // A new life of his has no lock until its own state says so.
     receiver.own.generation = 3.;
     assert_eq!(feed.repair(&receiver), None);
-    // A new battle forgets the old one's seats and buildings.
+    // A new battle forgets the old one's buildings.
     receiver.epoch += 1.;
     assert_eq!(feed.lost_posts(&receiver).1, 0);
-    assert_eq!((feed.vehicle(1), feed.building_health(3)), (None, None));
+    assert_eq!(feed.building_health(3), None);
 }
 
 #[test]

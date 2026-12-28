@@ -232,6 +232,8 @@ pub fn flight_class(name: &str) -> FlightClass {
 pub struct Config {
     /// A 2004 craft's weapons each keep a target of their own; a 2005 one's share the craft's.
     pub weapon_locks: bool,
+    /// Only 2005 pilots can roll the flight frame or lock its bank.
+    pub manual_roll: bool,
     /// Battlefront I hulls carry their own directional collision rule.
     pub collision: Option<([f64; 3], [f64; 3])>,
     pub min_speed: f64,
@@ -261,6 +263,7 @@ impl Config {
         if family == bfe_family::GameFamily::Swbf2 {
             config.collision = None;
             config.weapon_locks = false;
+            config.manual_roll = true;
             config.boost_speed = num(setting(def.get("settings"), "BoostSpeed"), config.max_speed);
         }
         config
@@ -276,6 +279,7 @@ impl Config {
         let max_speed = class("MaxSpeed", 30.0);
         Config {
             weapon_locks: true,
+            manual_roll: false,
             collision: Some((
                 crate::units::class::triple(setting(def.get("settings"), "CollisionThreshold"), [5.0, 0.0, 0.0]),
                 crate::units::class::triple(setting(def.get("settings"), "CollisionScale"), [1.5, 0.0, 0.0]),

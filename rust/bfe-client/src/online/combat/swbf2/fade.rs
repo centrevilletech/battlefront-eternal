@@ -234,7 +234,7 @@ mod tests {
         let shot = |style, born| Cosmetic {
             key: 1, style, definition: 0, tick: 0., channel: 0, origin: [0.; 3], direction: [0., 0., 1.],
             offset: [0.; 3], speed: 100., life: 2., span: 2., born, until: 9., aimed: true, claimed: false,
-            world_ended: false, flown: 0., fade: 0.,
+            world_ended: false, flashed: false, flown: 0., fade: 0.,
         };
         // Frame clock 5.0 s: flown 0.05 s, 0.3 s and 1.2 s; one of another class.
         let mut own = [shot(3, 4.95), shot(3, 4.7), shot(3, 3.8), shot(6, 4.7)];

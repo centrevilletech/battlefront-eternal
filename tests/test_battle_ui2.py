@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,6 +70,129 @@ class BattleInterfaceTests(unittest.TestCase):
             self.assertEqual((folder / "presentation.json").read_bytes(), published)
 
 class IconProjectionTests(unittest.TestCase):
+    @staticmethod
+    def weapon_fixture(length=3):
+        from test_extract_swbf2 import _make_modl_swbf2
+
+        def joint(y):
+            return struct.pack("<12f", 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, y, 0)
+
+        # The base is four units above the origin that the HUD places below
+        # the row. The hinged tip is another unit up. The long axis is Z.
+        rig = chunk(b"skel", chunk(b"INFO", b"Stand\0\x03\0") + chunk(b"NAME", b"root\0base\0tip\0")
+                    + chunk(b"PRNT", b"\0root\0base\0") + chunk(b"XFRM", joint(0) + joint(4) + joint(1)))
+        info = struct.pack("<4i6f6f2i", 1, 1, 1, 0, 0, 0, 0, 0, 1, length, 0, 4, 0, 0, 6, length, 0, 1)
+        verts = struct.pack("<3I9f", 3, 12, 2, 0, 0, 0, 0, 0, length, 0, 1, 0)
+        segment = (chunk(b"TNAM", bytes(4) + b"ink\0") + chunk(b"VBUF", verts)
+                   + chunk(b"IBUF", struct.pack("<I3H", 3, 0, 1, 2))
+                   + chunk(b"SKIN", struct.pack("<II3B", 3, 1, 1, 1, 0))
+                   + chunk(b"BMAP", struct.pack("<I2B", 2, 2, 1)))
+        stand = chunk(b"modl", chunk(b"NAME", b"stand\0") + chunk(b"INFO", info) + chunk(b"segm", segment))
+        pen = _make_modl_swbf2("pen", "ink")
+        view = config(b"hud_", name_chunk("1playerhud"),
+                      data("Model3D", "player1weapon1mesh") + scope(data("MeshInfo", "pen")),
+                      data("Model3D", "player1weapon2mesh") + scope(
+                          data("MeshInfo", "stand") + scope(data("rotation", 0., 90., 0.))))
+        transforms = config(b"hud_", name_chunk("hudtransforms"))
+        return view[8:] + transforms[8:], stand + pen + rig
+
+    def test_weapon_bind_pose_precedes_hud_rotation_in_shared_and_map_art(self):
+        hud, models = self.weapon_fixture()
+        for layout in ("together", "companion", "map", "side"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                self.check_weapon_layout(tmp, layout, hud, models)
+
+    def check_weapon_layout(self, tmp, layout, hud, models):
+        from ucfb import iter_all_archives
+        from zero_class_art2 import write_map_art
+        from zero_texture import Image
+
+        game = fake_install(tmp)
+        (game / "common.lvl").write_bytes(archive(texture("ink")))
+        source = archive(models)
+        addon = Path(tmp) / "addon"
+        if layout == "companion":
+            (addon / "HUD").mkdir(parents=True)
+            (addon / "HUD/hud_16x09.lvl").write_bytes(archive(hud))
+            (game / "ingame.lvl").write_bytes(source)
+        elif layout == "side":
+            (game / "ingame.lvl").write_bytes(archive(hud))
+            (game / "side").mkdir()
+            (game / "side/local.lvl").write_bytes(source)
+        else:
+            (game / "ingame.lvl").write_bytes(archive(hud, models))
+            if layout == "together":
+                source = archive(hud, models)
+            else:
+                # A mod replaces only the model. It keeps its own shorter barrel.
+                source = archive(self.weapon_fixture(length=2)[1])
+        sources = [] if layout == "side" else [(source, list(iter_all_archives(source)))]
+        out = Path(tmp) / "prepared"
+        with patch.dict(os.environ, {"BFE_INTERFACE_ADDON_DIR": str(addon), "BFE_INTERFACE_HUD": ""}):
+            shared = ui.write_battle_interface(game, out)
+            classes = {"wpnc": {"tools": {"props": [("HUDTag", "stand"), ("HUDTag", "pen")]}}}
+            with patch.object(ui, "hud_files", wraps=ui.hud_files) as read:
+                write_map_art(out / "hud", classes, {"ink": Image(1, 1, rgba=bytes([255] * 4))}, game, sources)
+        override = json.loads((out / "hud/catalog.json").read_bytes())
+        map_length = 2 if layout == "map" else 3
+        for folder, catalog, length in ((out / ui.HUD, shared, 3), (out / "hud", override, map_length)):
+            with self.subTest(folder=folder):
+                self.assertEqual(catalog["bounds"]["mesh.pen"], [0, 0, 2, 2])
+                left, bottom, right, top = catalog["bounds"]["mesh.stand"]
+                self.assertAlmostEqual(left, 0.)
+                self.assertAlmostEqual(right, length)
+                self.assertEqual((bottom, top), (4., 6.))
+                w, h, _ = decode_png((folder / catalog["textures"]["mesh.stand"]).read_bytes())
+                self.assertAlmostEqual((w - 2) / (h - 2), length / 2, delta=.02)
+        self.assertEqual(read.call_count, 0 if layout == "together" else 1)
+
+    def test_weapon_map_uses_one_installed_lookup_for_missing_or_malformed_local_huds(self):
+        from ucfb import iter_all_archives
+        from zero_class_art2 import named_models
+
+        hud, models = self.weapon_fixture()
+        other = models.replace(b"stand", b"spare").replace(b"Stand", b"Spare")
+        sources = [(raw, list(iter_all_archives(raw))) for raw in
+                   (archive(chunk(b"hud_", b"bad"), models), archive(other))]
+        names = {"stand", "spare"}
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_install(tmp)
+            (game / "ingame.lvl").write_bytes(archive(hud))
+            with patch.object(ui, "hud_files", wraps=ui.hud_files) as read:
+                _, rotations = named_models(names, sources, game, names)
+                self.assertEqual(rotations, {"stand": (0., 90., 0.)})
+                read.assert_called_once_with(game)
+            # A local placement without a rotation still wins over the installed view.
+            local = config(b"hud_", name_chunk("1playerhud"),
+                           data("Model3D", "player1weapon1mesh") + scope(data("MeshInfo", "stand")))
+            source = archive(local[8:], models)
+            with patch.object(ui, "hud_files") as read:
+                _, rotations = named_models({"stand"}, [(source, list(iter_all_archives(source)))], game, names)
+                self.assertEqual(rotations, {"stand": None})
+                read.assert_not_called()
+            with patch.object(zero_hud2, "MAX_NODES", 1):
+                raw, rotations = named_models(names, sources, game, names)
+                self.assertEqual(rotations, {})
+                self.assertEqual(raw["stand"][0][0]["positions"][0], (0., 0., 0.))
+                with self.assertRaisesRegex(ui.ConfigError, "too many archive nodes"):
+                    ui.hud_files(game)
+
+    def test_weapon_pose_leaves_model_space_and_unrelated_skins_alone(self):
+        from ucfb import chunks
+
+        info = struct.pack("<4i6f6f2i", 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 3, 0, 1, 4, 1, 0, 1)
+        mesh = chunk(b"modl", chunk(b"NAME", b"clip\0") + chunk(b"INFO", info))
+        rig = chunk(b"skel", chunk(b"INFO", b"clip\0\x01\0") + chunk(b"NAME", b"pin\0")
+                    + chunk(b"PRNT", b"\0") + chunk(b"XFRM", struct.pack("<12f", 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0)))
+        invalid = [rig.replace(b"clip\0\x01\0", b"clip\0" + struct.pack("<H", n)) for n in (0, 257)]
+        for y, soft, sibling in [(3, False, rig), (0, True, rig), (0, False, chunk(b"lvl_", bytes(8) + rig)),
+                                 (0, False, invalid[0]), (0, False, invalid[1])]:
+            source = archive(mesh, sibling)
+            _, start, end = chunks(source, 8, len(source))[0]
+            part = dict(positions=[(0, y, 0)], normals=[(0, 1, 0)], skin=[0], bmap=[0], softSkin=soft)
+            self.assertFalse(ui.zero_hud_icon.pose_weapon(source, start, end, "clip", [part]))
+            self.assertEqual(part["positions"], [(0, y, 0)])
+
     def test_equipment_coverage_preserves_colour_and_one_texel_margin(self):
         # Three samples across, two deep, plus the rasterizer's border.
         samples = bytearray(5 * 4 * 4)

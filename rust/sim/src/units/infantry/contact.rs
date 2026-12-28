@@ -717,6 +717,10 @@ pub(crate) fn launch(w: &mut World, shot: GuardProjectile) {
     let credit = mission_credit(w, owner);
     let weapon = if let OrdnanceOwner::Unit(r) = owner {
         w.sim.store.unit.get(r).and_then(|u| {
+            // A seated driver or gunner fires a vehicle/turret weapon, never his infantry gun.
+            if u.seat.is_some() {
+                return None;
+            }
             let c = &u.combat;
             let slot = c.selected.get(channel as usize)?;
             let defs = combat::module::defs_in(&mut w.combat);
@@ -2277,6 +2281,103 @@ mod tests {
                 .reaction;
             let expected = if same_class { Some((17, 23, 0.45)) } else { Some((17, 19, 0.4)) };
             assert_eq!(got, expected, "same_class={same_class}");
+        }
+    }
+
+    #[test]
+    fn seated_driver_and_gunner_shots_credit_projectile_not_infantry_weapon() {
+        use crate::gen::{SeatLease, Vehicle, VehicleSeat};
+
+        let mut w = combat_arena();
+        let shooter = w
+            .sim
+            .store
+            .unit
+            .iter()
+            .find(|(_, u)| u.team == 1. && u.alive && !u.dead && !u.combat.weapons.is_empty())
+            .unwrap()
+            .0;
+        let victim = w
+            .sim
+            .store
+            .unit
+            .iter()
+            .find(|(_, u)| u.team == 2. && u.alive && !u.dead)
+            .unwrap()
+            .0;
+        let infantry_weapon = w.sim.store.unit.get(shooter).unwrap().combat.weapons[0].def;
+        let round_def = DefId(0);
+
+        // Baseline: on foot, firing on channel 0 credits the soldier's held infantry weapon.
+        w.sim.store.unit.get_mut(shooter).unwrap().seat = None;
+        let foot_shot = launch(&mut w, OrdnanceOwner::Unit(shooter), round_def);
+        assert_eq!(
+            firing(&w, GuardProjectile::Bolt(foot_shot)).map(|(d, _)| d),
+            Some(infantry_weapon)
+        );
+        assert_eq!(
+            GuardProjectile::Bolt(foot_shot)
+                .credit(w.units.infantry.as_ref().unwrap())
+                .unwrap()
+                .weapon,
+            Some(Weapon::RangedClass(infantry_weapon))
+        );
+
+        // Seated in driver (seat 0) and gunner (seat 1): both channels must credit the
+        // projectile definition rather than the soldier's infantry rifle.
+        let hull = w.sim.store.vehicle.insert(Vehicle {
+            alive: true,
+            seats: vec![VehicleSeat::default(), VehicleSeat::default()],
+            ..Default::default()
+        });
+        for seat_index in [0usize, 1usize] {
+            let lease = w.sim.store.seat_lease.insert(SeatLease {
+                unit: Some(shooter),
+                vehicle: Some(hull),
+                index: seat_index as f64,
+                ..Default::default()
+            });
+            w.sim.store.unit.get_mut(shooter).unwrap().seat = Some(lease);
+            for channel in [0u32, 1u32] {
+                let shot = w.sim.store.bolt.insert(Bolt {
+                    def: round_def,
+                    owner: OrdnanceOwner::Unit(shooter),
+                    network_fire_channel: channel as f64,
+                    life: 1.,
+                    speed: 10.,
+                    direction: [0., 0., -1.],
+                    ..Default::default()
+                });
+                super::launch(&mut w, GuardProjectile::Bolt(shot));
+                assert!(
+                    firing(&w, GuardProjectile::Bolt(shot)).is_none(),
+                    "seat {seat_index} ch {channel} must not resolve to infantry weapon"
+                );
+                let credit = GuardProjectile::Bolt(shot)
+                    .credit(w.units.infantry.as_ref().unwrap())
+                    .expect("credit recorded");
+                assert_eq!(
+                    credit.weapon,
+                    Some(Weapon::Projectile(round_def)),
+                    "seat {seat_index} ch {channel} must credit projectile, not rifle"
+                );
+                if seat_index == 1 && channel == 0 {
+                    // Lethal gunner kill must record Weapon::Projectile, never RangedClass.
+                    let victim_life = unit_life(&w, victim);
+                    w.sim.store.unit.get_mut(victim).unwrap().combat.health = 1.;
+                    land(&mut w, shot, victim);
+                    tick_world(&mut w, 1. / 60.);
+                    let death = w
+                        .mission_view()
+                        .unwrap()
+                        .host
+                        .deaths
+                        .iter()
+                        .find(|d| d.victim == victim_life)
+                        .expect("death recorded");
+                    assert_eq!(death.weapon, Some(Weapon::Projectile(round_def)));
+                }
+            }
         }
     }
 }

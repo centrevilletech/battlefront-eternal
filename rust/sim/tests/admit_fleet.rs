@@ -80,6 +80,8 @@ fn pack_picks_four_properties_aligns_utf8_and_copies_binary_bits() {
 fn class_keys_are_projected_and_turn_rate_uses_body_and_hashed_settings() {
     let def = value(r#"{"settings":{"MaxTurnSpeed":"2.5tail"},"springs":null,"explosion":{},"finalExplosion":0,"seats":[{"settings":null},{"settings":{"TurnRate":8}}],"weapons":[1]}"#);
     assert_eq!(vehicle_pack::json(&fleet::class_keys(&def)).unwrap(), r#"{"settings":{"MaxTurnSpeed":"2.5tail"},"springs":[],"fx":null,"explosion":true,"finalExplosion":false,"seats":[{"settings":null},{"settings":{"TurnRate":8}}]}"#);
+    let walker = value(r#"{"base":"walker","settings":{},"seats":[{"settings":{"YawLimits":"-20 20"}}]}"#);
+    assert!(vehicle_pack::json(&fleet::class_keys(&walker)).unwrap().starts_with(r#"{"base":"walker","settings""#));
     assert_eq!(fleet::turn_rate(&def), 2.5);
     assert_eq!(fleet::turn_rate(&value(r#"{"base":"flyer","settings":{"TurnRate":9}}"#)), 0.0);
     assert_eq!(fleet::turn_rate(&value(r#"{"base":"walker","settings":{"TurnRate":9,"MaxTurnSpeed":3}}"#)), 3.0);
@@ -156,22 +158,23 @@ fn full_synthetic_battle_builds_pack_map_tuning_classes_and_pad_json() {
 }
 
 #[test]
-fn flight_environment_uses_padded_bvh_bounds_and_authored_key_positions() {
+fn flight_environment_gives_bots_the_padded_bvh_extent_and_keeps_authored_key_positions() {
     let positions: Vec<_> = [0f32,0.,0., 10.,0.,0., 0.,0.,20.].into_iter().flat_map(f32::to_le_bytes).collect();
     let indices: Vec<_> = [0u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect();
     let col = bfe_content::collision::MapCollision::load(&positions,&indices,&[0,0,0,0],&[],&[]).unwrap();
     let world = value(r#"{"mission":{"maxFlyHeight":250},"flight":{"ceiling":300,"extra":-0}}"#);
     let (text,height) = fleet::flight_environment(&world,&col).unwrap();
     assert_eq!(height,250.0);
-    assert!(text.starts_with(r#"{"ceiling":300,"bounds":{"min":[-"#));
+    assert!(text.starts_with(r#"{"ceiling":300,"extent":{"min":[-"#));
     assert!(text.ends_with(r#"},"extra":-0}"#));
     let env = value(&text);
-    let min_x = env.get("bounds").unwrap().get("min").unwrap().as_array().unwrap()[0].as_f64().unwrap();
+    assert!(env.get("bounds").is_none(), "nothing but the map's own flight box turns a player back");
+    let min_x = env.get("extent").unwrap().get("min").unwrap().as_array().unwrap()[0].as_f64().unwrap();
     assert!(min_x < 0.0);
     // The raw JSON value stays authored even though the scalar export
     // converts the same height to a number at the boundary.
     let (text,height) = fleet::flight_environment(&value(r#"{"mission":{"maxFlyHeight":"250"}}"#),&col).unwrap();
-    assert_eq!(height,250.0); assert!(text.starts_with(r#"{"ceiling":"250","bounds":"#));
+    assert_eq!(height,250.0); assert!(text.starts_with(r#"{"ceiling":"250","extent":"#));
 }
 
 #[test]
