@@ -323,6 +323,16 @@ pub fn ai_world_command_in(w:&mut World)->u32 {
     w.ai.return_battle(owned);outer.finish(w,true);finish_boundary(w,version,control_version,event_count,event_words,accepted);u32::from(accepted)
 }
 
+/// Gives a player's squad order; the `SQUAD_LABELS` line it lit, if it was spoken.
+pub fn ai_player_squad_command_in(w: &mut World, character: crate::gen::F4Handle, kind: f64, time: f64) -> Option<u32> {
+    let command = crate::gen::AiPlayerCommand { character, kind, time };
+    w.sim.calls.result(crate::gen::AiPlayerCommand::WORDS, |row, heap| command.put(row, heap));
+    if ai_world_command_in(w) == 0 {
+        return None;
+    }
+    w.ai.battle().and_then(|battle| battle.runtime.core.squad_label)
+}
+
 /// F3 calls this after its unit, seat and lifecycle loans have ended. The
 /// sidecar never reads a JS mirror and never acquires another Core scope.
 pub fn publish_controls_in(w:&mut World) {

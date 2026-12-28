@@ -9,6 +9,7 @@
 //! pipeline for both games.
 
 use crate::battle::{Battle, VehicleBufs};
+use crate::collision::mask;
 use crate::clips::{load_clips_by_crc, Clips};
 use crate::odf::fnv;
 use crate::value::{Object, Value};
@@ -180,7 +181,7 @@ const KNOWN: &[&str] = &[
     "HierarchyLevel", "FireOutsideLimits", "BarrelNodeName", "BarrelRecoil", "BarrelLength", "PitchLimits",
     "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV", "ThirdPersonFOV",
     "ForceMode", "AimTension", "MoveTension", "MoveTensionX", "MoveTensionY", "MoveTensionZ",
-    "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "ChunkSection", "GeometryName", "AddSpringBody",
+    "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "MountPos", "ChunkSection", "GeometryName", "AddSpringBody",
     "BodySpringLength", "BodyVelocitySpringFactor", "BodyVelocityDampFactor", "BodyOmegaXSpringFactor",
     "BodyOmegaXDampFactor", "BodyOmegaZSpringFactor", "BodyOmegaZDampFactor", "LegPairCount", "LegBoneLeft",
     "LegBoneRight", "LegBoneTopLeft", "LegBoneTopRight", "TerrainLeft", "TerrainRight", "FootBoneLeft",
@@ -1010,6 +1011,17 @@ fn hit_locations(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<V
     out
 }
 
+/// The middles of the collision primitives a class marks for missiles to steer for (each `TargetableCollision`),
+/// in its model; a name the model lacks is passed over.
+fn target_parts(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<Value> {
+    let end = pairs.iter().position(|(k, _)| resolve(k).eq_ignore_ascii_case("ChunkSection")).unwrap_or(pairs.len());
+    pairs[..end].iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("TargetableCollision") || key.eq_ignore_ascii_case(&fnv("TargetableCollision")))
+        .filter_map(|(_, name)| model.primitives.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim())))
+        .map(|prim| numbers(prim.matrix[12..15].iter().copied()))
+        .collect()
+}
+
 /// One class's record, the name of its model and, for a walker, its animation record.
 struct Built {
     record: Value,
@@ -1113,6 +1125,10 @@ fn class_record(
         if !spots.is_empty() {
             entries.push(("hitLocations", arr(spots)));
         }
+        let targets = target_parts(&pairs, model);
+        if !targets.is_empty() {
+            entries.push(("targets", arr(targets)));
+        }
     }
     if let Some(blast) = final_explosion {
         entries.push(("finalExplosion", blast));
@@ -1169,10 +1185,13 @@ fn collision(pack: &Swbf2VehiclePack, class: &str) -> Option<Value> {
         }
         geometry.positions = source.positions;
     }
+    // The meshes come first, then the primitives.
+    let masks = (0..geometry.indices.len() / 3).map(|t| f64::from(mask::EVERY | if t < geometry.mesh_triangles { 0 } else { mask::VOLUME }));
     Some(obj(vec![
         ("positions", numbers(geometry.positions.iter().map(|&p| f64::from(p)))),
         ("indices", numbers(geometry.indices.iter().map(|&i| f64::from(i)))),
         ("polygons", numbers(geometry.polygons.iter().map(|&p| f64::from(p)))),
+        ("masks", numbers(masks)),
     ]))
 }
 
@@ -1343,6 +1362,21 @@ mod tests {
         assert!(shape.indices.is_empty());
         assert!(shape.polygons.is_empty());
         assert!(collision(&pack, "absent").is_none());
+    }
+
+    #[test]
+    fn a_hulls_primitives_are_marked_as_volumes_and_its_meshes_are_not() {
+        let doc = crate::json::parse(r#"{"version":1,"models":{"tank":{
+            "meshes":[{"mask":16,"positions":[[0,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2]}],
+            "primitives":[{"name":"plate","mask":16,"kind":4,"positions":[[-2,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2,0,2,1]}]}},
+            "classes":{"sled":{"model":"tank"}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&doc, "test").unwrap();
+        let shape = crate::collision::json_shape(&collision(&pack, "sled").unwrap());
+        assert_eq!(shape.masks, [mask::EVERY, mask::EVERY | mask::VOLUME, mask::EVERY | mask::VOLUME]);
+        // The mark hides no triangle from any query.
+        for category in [mask::ALL, mask::SOLDIER, mask::VEHICLE, mask::BUILDING, mask::TERRAIN, mask::ORDNANCE, mask::FLYER] {
+            assert!(shape.masks.iter().all(|&m| category == mask::ALL || mask::matches(m, category)));
+        }
     }
 
     #[test]
@@ -1715,6 +1749,21 @@ mod tests {
         assert_eq!(spot.get("kind").and_then(Value::as_f64), Some(4.0));
         let at: Vec<f64> = spot.get("matrix").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect();
         assert_eq!(&at[12..15], &[1.0, 2.0, 0.25]);
+    }
+
+    #[test]
+    fn a_hulls_missile_targets_are_the_middles_of_the_parts_it_marks() {
+        let model = invented_walker_model();
+        let parts = target_parts(&pairs(&[
+            ("TargetableCollision", "P_Right_Pad"),
+            ("TargetableCollision", "p_missing"),
+            ("OrdnanceCollision", "p_left_pad"),
+            ("ChunkSection", "c"),
+            (&fnv("TargetableCollision"), "p_left_pad"),
+        ]), &model);
+        assert_eq!(parts.len(), 1, "only a marked part the model has, before the chunks");
+        let at: Vec<f64> = parts[0].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(at, [1.0, 2.0, 0.25]);
     }
 
     #[test]

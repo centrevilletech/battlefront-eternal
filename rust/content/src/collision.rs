@@ -135,6 +135,11 @@ pub mod mask {
     pub const TERRAIN: u8 = 1 << 3;
     pub const ORDNANCE: u8 = 1 << 4;
     pub const FLYER: u8 = 1 << 5;
+    /// The triangle belongs to a sphere, cylinder or box, which a blade meets with its width. On a mesh
+    /// it meets the bare faces. A mark on a hull's triangles beside the categories, not a category itself.
+    pub const VOLUME: u8 = 1 << 6;
+    /// Every category at once, for a marked triangle that is solid to all of them.
+    pub const EVERY: u8 = SOLDIER | VEHICLE | BUILDING | TERRAIN | ORDNANCE | FLYER;
 
     #[inline]
     pub const fn matches(triangle_mask: u8, category_bit: u8) -> bool {
@@ -359,14 +364,14 @@ pub fn u32_array(v: Option<&Value>) -> Vec<u32> {
     v.and_then(Value::as_array).unwrap_or(&[]).iter().map(|x| to_uint32(crate::js::to_number(Some(x)))).collect()
 }
 
-/// A shape from a JSON record { positions, indices, polygons } (a vehicle
+/// A shape from a JSON record { positions, indices, polygons, masks } (a vehicle
 /// pack's `collision[name]`, its `blockers`).
 pub fn json_shape(record: &Value) -> BodyTriangles {
     BodyTriangles {
         positions: Rc::from(f32_array(record.get("positions"))),
         indices: u32_array(record.get("indices")),
         polygons: u32_array(record.get("polygons")),
-        masks: Vec::new(),
+        masks: u32_array(record.get("masks")).into_iter().map(|mask| mask as u8).collect(),
     }
 }
 

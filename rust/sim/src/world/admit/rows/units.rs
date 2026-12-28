@@ -509,7 +509,104 @@ pub fn build(cx: &mut super::Cx<'_>) -> Result<super::Calls, AdmitError> {
     cx.ids.hulls=hulls;
     calls.extend(suffix?);
     calls.extend(super::items::placed(cx)?);
+    calls.extend(prepare_vehicle_recon(cx)?);
     cx.ids.units=Some(bindings);
+    Ok(calls)
+}
+
+/// Register Battlefront II guided rockets mounted on ground vehicles so
+/// they share the recon/guided-missile runtime, explosion tables, and wire
+/// remote registry with infantry guided rockets. Battles without mounted
+/// remote weapons emit nothing and leave string/definition order untouched.
+pub(super) fn prepare_vehicle_recon(cx: &mut super::Cx<'_>) -> Result<super::Calls, AdmitError> {
+    if cx.options.family != bfe_family::GameFamily::Swbf2 {
+        return Ok(Vec::new());
+    }
+    let Some(classes) = cx
+        .battle
+        .vehicle_def
+        .as_ref()
+        .and_then(|v| v.get("classes"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut guns = Vec::new();
+    for (_, class_def) in classes.entries() {
+        for seat in class_def.get("seats").and_then(Value::as_array).unwrap_or(&[]) {
+            for weapon in seat.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
+                if let Some(gun) = weapon.get("def").filter(|g| g.get("droid")
+                    .and_then(|d| d.get("GuidedMissile")).is_some_and(Value::truthy)) {
+                    guns.push(gun.clone());
+                }
+            }
+        }
+    }
+    if guns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let content = cx.content;
+    let mut groups = load_groups(cx)?;
+    let recon_values = cx.definitions.recon.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let sent = cx
+        .ids
+        .defs
+        .iter()
+        .filter_map(|(key, _)| key.strip_prefix("f3-service:").and_then(|id| id.parse::<usize>().ok()))
+        .collect::<Vec<_>>();
+    let ((weapons, ids), calls) = super::combat::with_bindings(cx, Stage::Units, |bindings, strings| {
+        let mut weapons = Weapons {
+            sent: Vec::new(),
+            recon: super::recon::Classes::from_published(&recon_values)?,
+        };
+        for id in &sent {
+            weapons.sent.push(
+                bindings
+                    .combat
+                    .weapons
+                    .values
+                    .get(*id)
+                    .ok_or_else(|| error("service marker has no combat weapon"))?
+                    .clone(),
+            );
+        }
+        let mut services = Services {
+            content,
+            bindings,
+            groups: &mut groups,
+            strings,
+            calls: Vec::new(),
+        };
+        for gun in &guns {
+            // Only prepare recon for vehicle weapons admitted by the fleet stage.
+            if services.bindings.combat.weapons.get(gun).is_none() {
+                continue;
+            }
+            let muzzle = super::recon::droid_of(gun).map(|def| super::recon::muzzle(&content.battle, def));
+            weapons.prepare(gun, &mut services, muzzle)?;
+        }
+        let ids = weapons
+            .sent
+            .iter()
+            .map(|value| {
+                services
+                    .bindings
+                    .combat
+                    .weapons
+                    .get(value)
+                    .ok_or_else(|| error("prepared weapon lost its combat id"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(((weapons, ids), services.calls))
+    })?;
+    weapons.publish(cx)?;
+    save_groups(cx, &groups);
+    for id in ids {
+        let key = format!("f3-service:{}", id.0);
+        if !cx.ids.defs.iter().any(|(prior, _)| prior == &key) {
+            cx.ids.defs.push((key, id.0 as f64));
+        }
+    }
     Ok(calls)
 }
 

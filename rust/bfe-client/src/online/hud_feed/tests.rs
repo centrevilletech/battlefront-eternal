@@ -307,7 +307,10 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
     feed.message(&mut hud, "Republic captured the Plaza", 2.);
     assert_eq!(hud.texts, ["REPUBLIC CAPTURED THE PLAZA"]);
     assert_eq!(hud.events, [[C::MESSAGE as f64, 1., 1., 0., 0.], [C::MESSAGE as f64, 1., 2., 0., 0.]]);
-    assert_eq!(["moveout", "hold", "follow", "atease", "charge"].map(squad_order), [Some(0.), Some(1.), Some(2.), Some(3.), None]);
+    assert_eq!(
+        ["moveout", "atease", "pilein", "everyoneout", "allclear", "bailout", "", "charge"].map(squad_order),
+        [Some((0., 0.)), Some((3., 0.)), Some((2., 1.)), Some((3., 1.)), Some((0., 2.)), Some((3., 2.)), None, None]
+    );
     // A squad event of his own unit lights its line; another unit's does not.
     let mut receiver = receiver();
     receiver.corrections = 1;
@@ -324,8 +327,17 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
     push(1., r#"{"kind":"squad","ownerId":7,"ownerGeneration":2,"label":"follow"}"#);
     push(2., r#"{"kind":"squad","ownerId":8,"ownerGeneration":2,"label":"hold"}"#);
     push(3., r#"{"kind":"squad","ownerId":7,"ownerGeneration":1,"label":"hold"}"#);
+    push(4., r#"{"kind":"squad","ownerId":7,"ownerGeneration":2,"label":"pilein"}"#);
+    push(5., r#"{"kind":"squad","ownerId":7,"ownerGeneration":2,"label":"bailout"}"#);
     feed.frame(&mut hud, &receiver, &teams());
-    assert_eq!(hud.events[2..], [[C::SQUAD as f64, 2., 0., 0., 0.]]);
+    assert_eq!(
+        hud.events[2..],
+        [
+            [C::SQUAD as f64, 2., 0., 0., 0.],
+            [C::SQUAD as f64, 2., 1., 0., 0.],
+            [C::SQUAD as f64, 3., 2., 0., 0.],
+        ]
+    );
 }
 
 impl Feed {

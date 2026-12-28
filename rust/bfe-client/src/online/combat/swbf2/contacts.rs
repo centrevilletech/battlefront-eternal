@@ -51,9 +51,38 @@ impl Contacts {
             let Some(list) = class.get("weapons").and_then(Value::as_array) else { continue };
             let find = |base: &str| list.iter().find(|w| w.get("base").and_then(Value::as_str) == Some(base));
             let Some(throw) = find("meleethrow") else { continue };
-            let Some(effect) = throw.get("ordnance").and_then(|o| o.get("ImpactEffect")).and_then(Value::as_str) else { continue };
-            let Some(impact) = group(names, effect) else { continue };
-            for weapon in [find("melee"), Some(throw)].into_iter().flatten() {
+            let melee = find("melee").or_else(|| {
+                list.iter().find(|w| {
+                    w.get("comboBindings")
+                        .and_then(Value::as_array)
+                        .is_some_and(|b| b.iter().any(|e| e.get("mode").and_then(Value::as_str) == Some("melee")))
+                })
+            });
+            let impact = throw
+                .get("ordnance")
+                .and_then(|o| o.get("ImpactEffect"))
+                .and_then(Value::as_str)
+                .and_then(|effect| group(names, effect))
+                .or_else(|| {
+                    let name = melee?.get("class").and_then(Value::as_str)?;
+                    weapons.get(&fnv1a(name))?.hit
+                })
+                .or_else(|| {
+                    let melee = melee?;
+                    let effect = melee
+                        .get("HitEffect")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            melee
+                                .get("AddHitEffect")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        })?;
+                    group(names, effect)
+                });
+            let Some(impact) = impact else { continue };
+            for weapon in [melee, Some(throw)].into_iter().flatten() {
                 if let Some(name) = weapon.get("class").and_then(Value::as_str) {
                     weapons.entry(fnv1a(name)).or_default().thrown = Some(impact);
                 }
@@ -71,7 +100,7 @@ impl Contacts {
         let blade = self.weapons.get(&weapon)?;
         let group = match action {
             "hit" => blade.hit,
-            "throwHit" => blade.thrown,
+            "throwHit" => blade.thrown.or(blade.hit),
             "blocked" | "deflected" => blade.guard,
             _ => None,
         }?;
@@ -122,6 +151,25 @@ mod tests {
         assert_eq!(fx.contact("throwHit", fnv1a("toss"), 5., point), Some(3));
         assert_eq!(fx.contact("hit", 0, 5., point), None);
         assert_eq!(fx.contact("cast", blade, 5., point), None);
+    }
+
+    #[test]
+    fn throw_hit_falls_back_to_melee_hit_effect_when_ordnance_omits_impact_effect() {
+        let bindings = Groups::from([("wpnc/blade".into(), BTreeMap::from([
+            ("HitEffect".into(), vec![Some(1)]),
+            ("DeflectEffect".into(), vec![Some(2)]),
+        ]))]);
+        let class = bfe_content::json::parse(r#"{"weapons":[
+            {"base":"melee","class":"blade"},
+            {"base":"meleethrow","class":"toss","ordnance":{"ImpactEffectWater":"splash"}}
+        ]}"#).unwrap();
+        let mut fx = Contacts::new(&bindings, [&class].into_iter(), &[("SPLASH".into(), 4)]);
+        let point = [1., 2., 3.];
+        assert_eq!(fx.contact("throwHit", fnv1a("blade"), 5., point), Some(1));
+        assert!(!fx.named(1, 5., point), "matching named effect must deduplicate with fallback throwHit");
+        assert!(fx.named(1, 6., point));
+        assert_eq!(fx.contact("throwHit", fnv1a("toss"), 6., point), None);
+        assert_eq!(fx.contact("throwHit", fnv1a("toss"), 7., point), Some(1));
     }
 
     #[test]

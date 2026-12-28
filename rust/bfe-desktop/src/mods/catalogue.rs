@@ -26,6 +26,7 @@ use crate::archive::{hex_encode, random_hex_suffix};
 use crate::mods::archive_io::{check_free_space, CANCELLED_MSG};
 use crate::mods::identify::{self, Said, SaidKind};
 use crate::mods::installer;
+use crate::mods::package;
 use crate::mods::{CancelToken, ModInstallPhase, ModInstallProgress};
 
 /// Default remote catalogue URL hosted on battlefronteternal.com.
@@ -170,6 +171,10 @@ pub struct CatalogueEntry {
     /// The names the mod's file is published under, to recognise a page download in Downloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_names: Vec<String>,
+    /// For a single ZIP containing the required parts, the release those parts report.
+    /// Only a guide for the player, never a gate on installing other releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_zip_release: Option<String>,
     /// `now` when this engine plays the mod today, `later` when it waits for something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<String>,
@@ -502,6 +507,15 @@ pub(crate) fn matches_file_name(name: &str, listed: &str) -> bool {
 }
 
 impl CatalogueEntry {
+    /// The main ZIP's published name and internal release. Its page title is `version`.
+    pub fn main_zip(&self) -> Option<(&str, &str)> {
+        let [file] = self.file_names.as_slice() else { return None };
+        let release = self.main_zip_release.as_deref()?.trim();
+        (!release.is_empty() && !self.version.trim().is_empty() && self.parts.iter().any(|p| !p.optional)
+            && Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !self.is_one_click())
+            .then_some((file, release))
+    }
+
     /// Required names keep their one-based package positions even across optional slots.
     pub(crate) fn required_part_names(&self) -> Vec<String> {
         let count = self.parts.iter().rposition(|p| !p.optional).map_or(0, |i| i + 1);
@@ -560,8 +574,14 @@ impl CatalogueEntry {
     /// name, the names in an archive), else a listed name, else a name pattern; a program or a
     /// part archive known only by a pattern must also read as one. Size is never asked.
     fn recognise(&self, name: &str, said: &Said) -> Option<(bool, Option<u32>)> {
-        let lower = name.to_ascii_lowercase();
-        let program_or_part = NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end));
+        let program_or_part = is_program_or_part(name);
+        // A mod of its own can be named after this one or hold a file that is. It is added
+        // as itself, not taken for a package of installers it does not hold.
+        if self.main_zip().is_some() && said.kind == SaidKind::Archive && !self.lists(name)
+            && (said.names.iter().any(|n| package::is_game_file(n))
+                || !said.names.iter().any(|n| is_program_or_part(n) || self.lists(n))) {
+            return None;
+        }
         let identify = self.identify.as_ref();
         let content = identify.is_some_and(|id| id.knows(said))
             || (said.kind == SaidKind::Archive && said.names.iter().any(|inner| self.lists(inner)));
@@ -693,6 +713,11 @@ const DOWNLOAD_ENDINGS: [&str; 3] = [".zip", ".7z", ".rar"];
 /// Endings of an installer program and of a package's part archives: such a download is never
 /// matched by its size alone.
 const NAME_ONLY_ENDINGS: [&str; 2] = [".exe", ".bin"];
+
+fn is_program_or_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end))
+}
 
 /// The files directly in `dir` that are catalogue mods' page downloads (a browser's partial
 /// download is passed over): known by what the file says of itself (an entry's `identify`: a
@@ -1251,6 +1276,24 @@ mod tests {
         for text in entry.gaps.iter().chain([&entry.description]) {
             assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "plain dashes only: {text}");
         }
+    }
+
+    #[test]
+    fn the_remaster_file_page_matches_the_guide_and_can_change_online() {
+        let mut cat = bundled_catalogue();
+        let entry = cat.mods.iter_mut().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let guide = include_str!("../../../../docs/MODS.md");
+        let (file, release) = entry.main_zip().unwrap();
+        for text in [entry.version.as_str(), entry.page_url.as_deref().unwrap(), file, release, &entry.parts[3].file_names[0]] {
+            assert!(guide.contains(text), "missing from the player guide: {text}");
+        }
+        entry.version = "A future installer".into();
+        entry.main_zip_release = Some("new".into());
+        entry.file_names = vec!["New.zip".into()];
+        cat.updated_at = Some("2099-01-01".into());
+        let online = not_older_than_bundled(parse_and_sanitize_catalogue(&serde_json::to_vec(&cat).unwrap()).unwrap());
+        let next = online.mods.iter().find(|e| e.version == "A future installer").unwrap();
+        assert_eq!(next.main_zip(), Some(("New.zip", "new")));
     }
 
     // A client never runs on a catalogue older than the one built in: a cache published before it

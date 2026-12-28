@@ -15,6 +15,7 @@ use super::SPACE_FIXED_DT;
 use crate::collision::spheres::{box_apply_matrix4, Bounds};
 use crate::collision::{apply_matrix4, dot, sub, transform_direction, tree_raycast_masked, CollisionOwner, Hit, Ray, MISS};
 use bfe_content::bvh::{build as build_bvh, Positions};
+use bfe_content::collision::mask;
 use bfe_content::install::CollisionKernel;
 use bfe_content::js::to_number;
 use bfe_content::vehicle_pack::{
@@ -1878,6 +1879,9 @@ fn install_vehicle_pack_tree(collision: &mut CollisionOwner, geom: &Swbf2Collisi
     for (i, slot) in polys.iter_mut().enumerate() {
         *slot = geom.polygons.get(i).copied().unwrap_or(i as u32);
     }
+    // The meshes come first. The rest are the volumes a blade meets with its width.
+    let masks: Vec<u8> = (0..tri_count).map(|t| mask::EVERY | if t < geom.mesh_triangles { 0 } else { mask::VOLUME }).collect();
+    collision.set_tree_masks(tree, &masks);
     tree
 }
 
@@ -4463,6 +4467,10 @@ mod tests {
         assert_eq!(triangles(profile.flight_tree), 24);
         assert_eq!(triangles(profile.soldier_tree), 0);
         assert_eq!(triangles(profile.craft_tree), 12);
+        // The pack's meshes are met by a blade's line, its primitives by its width too.
+        let geometry = pack.collision_geometry_for("test_craft", COLLISION_MASK_ORDNANCE).unwrap();
+        let marked = |t: usize| collision.state.trees[profile.collision_tree.unwrap() as usize].masks[t] & mask::VOLUME != 0;
+        assert!((0..12).all(|t| marked(t) == (t >= geometry.mesh_triangles)));
     }
 
     #[test]
@@ -4585,7 +4593,6 @@ mod tests {
 
     #[test]
     fn live_hangar_shields_admit_aircraft_but_still_stop_soldiers_and_rounds() {
-        use bfe_content::collision::mask;
         let mut rig = KickRig::new("{}", true);
         let anims = rock_field(&mut rig, [0., 0., 5.25], [0., 0., -10., 0., 0., 0.], 1);
         let (coll, world, bounds, _) = &mut rig.world;

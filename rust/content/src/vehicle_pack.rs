@@ -132,6 +132,8 @@ pub struct Swbf2CollisionGeometry {
     pub bounds_min: [f64; 3],
     pub bounds_max: [f64; 3],
     pub mesh_count: usize,
+    /// How many of the triangles, the first ones, come from the meshes.
+    pub mesh_triangles: usize,
     pub primitive_count: usize,
 }
 
@@ -620,6 +622,7 @@ impl Swbf2VehicleModel {
             }
             mesh_count += 1;
         }
+        let mesh_triangles = indices.len() / 3;
 
         for prim in &self.primitives {
             if !selected(prim.mask, &prim.name) {
@@ -665,6 +668,7 @@ impl Swbf2VehicleModel {
             bounds_min: bmin,
             bounds_max: bmax,
             mesh_count,
+            mesh_triangles,
             primitive_count,
         }
     }

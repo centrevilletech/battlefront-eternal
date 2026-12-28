@@ -1939,7 +1939,7 @@ impl BattleController {
     /// open_instant_action later creates display resources on the GL thread.
     /// The worker receives the AI policy snapshot before admitting tick zero.
     pub fn prepare_instant_action(
-        content_dir: &Path,
+        played: bfe_content::mods::HeldRoot,
         request: BattleRequest,
         playlist_index: usize,
         bots: &BotSettings,
@@ -1974,9 +1974,7 @@ impl BattleController {
         {
             return Err("invalid map name".into());
         }
-        let played = super::instant::battle_root(content_dir, family, &map_id);
-        let root = played.root.clone();
-        let content_dir = root.as_path();
+        let content_dir = played.root.as_path();
         let seed = instant_action_seed(super::bench::seed(), request.seed, playlist_index);
         if family == GameFamily::Swbf2 {
             use bfe_content_native::setup::{Ai, BattleOptions};
@@ -2040,6 +2038,7 @@ impl BattleController {
                 request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
             let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
             let map_name = map_id.as_str();
+            let started = std::time::Instant::now();
             let (admission, read) = std::thread::scope(|scope| {
                 let reader = std::thread::Builder::new()
                     .name("bfe-battle-scene".into())
@@ -2047,22 +2046,31 @@ impl BattleController {
                     .spawn_scoped(scope, move || {
                         let (query, mission) = announced.recv().ok()?;
                         scene_ready(Scene::prepare_scripted(content_dir, map_name, &query, &mission, textures, true, player.audio_language));
-                        Some((query, mission))
+                        let scene_at = started.elapsed();
+                        // Once the window has the scene, this reader is free to
+                        // fingerprint the same query while the world finishes.
+                        let fingerprint = bfe_content_native::fingerprint::hash_for_family(
+                            &DirFiles::from_resolved_root(content_dir, family), family, &query,
+                        );
+                        eprintln!("battle loading: scene sent at {:.0} ms, fingerprint at {:.0} ms",
+                            scene_at.as_secs_f64() * 1000., started.elapsed().as_secs_f64() * 1000.);
+                        Some((query, mission, fingerprint))
                     });
                 let admission = WorldThread::admit_scripted(content_dir, options, selection, preferences, move |query: &str, mission: &str| {
+                    eprintln!("battle loading: mission at {:.0} ms", started.elapsed().as_secs_f64() * 1000.);
                     let _ = announce.send((query.to_string(), mission.to_string()));
                 });
+                eprintln!("battle loading: world at {:.0} ms", started.elapsed().as_secs_f64() * 1000.);
                 let read = reader.ok().and_then(|reader| reader.join().ok().flatten());
                 (admission, read)
             });
             let (world, mut admitted) = admission?;
             let mission = admitted.mission_json.take().ok_or("missing admitted mission")?;
-            match read {
-                Some((query, read)) if query == admitted.query && read == mission => {}
-                Some((query, _)) => return Err(format!("world admitted {} but the scene was read for {query}", admitted.query)),
+            let fingerprint = match read {
+                Some((query, read, fingerprint)) if query == admitted.query && read == mission => fingerprint?,
+                Some((query, ..)) => return Err(format!("world admitted {} but the scene was read for {query}", admitted.query)),
                 None => return Err("the admission announced no mission to read the scene for".into()),
-            }
-            let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
+            };
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
             return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted, ai, played: Some(played) });
         }
@@ -2317,7 +2325,7 @@ impl BattleController {
         settings: &AppSettingsStore,
         textures:crate::scene::TextureOptions,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        mut on_map: impl FnMut(GameFamily, &str),
+        mut on_map: impl FnMut(GameFamily, &str, Option<&Path>),
     ) -> Result<OnlineAdmission, String> {
         // A listing that names a game this build cannot play (or two games) is refused before
         // the server is contacted; the server's fresh reply is checked again below.
@@ -2360,13 +2368,16 @@ impl BattleController {
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
-                        on_map(next.family, &next.map);
+                        on_map(next.family, &next.map, None);
                     }
                 },
             )?;
-            on_map(selection.family, &selection.map);
+            on_map(selection.family, &selection.map, None);
             let mut selection = selection;
             let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+            if played.root != content_dir {
+                on_map(selection.family, &selection.map, Some(&played.root));
+            }
             let language = settings.audio_language(selection.family);
             let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
             return Ok(OnlineAdmission {
@@ -2399,14 +2410,17 @@ impl BattleController {
             |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
             |next| {
                 if let Ok(next) = crate::online::selection::Selection::announced(next) {
-                    on_map(next.family, &next.map);
+                    on_map(next.family, &next.map, None);
                 }
             },
         )?;
-        on_map(selection.family, &selection.map);
+        on_map(selection.family, &selection.map, None);
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+        if played.root != content_dir {
+            on_map(selection.family, &selection.map, Some(&played.root));
+        }
         let language = settings.audio_language(selection.family);
         let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
         Ok(OnlineAdmission {
@@ -4764,8 +4778,9 @@ impl BattleController {
             // Before the menu's blur goes over it: the frame as the player saw it.
             if self.bug.picture_due() && self.pause_menu.is_open {
                 let reading = std::time::Instant::now();
+                let frame = self.scene.frame_report();
                 let pixels = self.scene.pixels();
-                self.bug.take_picture(pixels, self.scene.size);
+                self.bug.take_picture(pixels, self.scene.size, frame);
                 eprintln!("bug report: the frame behind the menu was read in {:.1} ms", reading.elapsed().as_secs_f64() * 1000.);
             }
         } else {
@@ -6423,7 +6438,8 @@ mod startup_policy_tests {
         let mut request = BattleRequest::single("swbf2/tat2", Some("gcw")).unwrap();
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
-        let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
+        let played = crate::app::instant::battle_root(folder, GameFamily::Swbf2, "tat2");
+        let error = BattleController::prepare_instant_action(played, request, 0, &BotSettings::default(),
             IaPlayer { audio_language: "", name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
@@ -6594,7 +6610,9 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
+        let planned = request.battle_at(index);
+        let played = crate::app::instant::battle_root(root, planned.family, planned.map);
+        BattleController::prepare_instant_action(played, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
     }
@@ -6712,7 +6730,7 @@ mod family_tests {
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _| {});
+            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
             if sits_out {
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");

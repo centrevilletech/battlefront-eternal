@@ -216,11 +216,21 @@ Native acquisition and crew-team changes are exercised by
 published basis, and the displayed aim stays aligned in both views while
 authoritative packets are pending.
 
-Vehicle targeting still uses the port's existing collision-bounds aim
-point. The original game's per-vehicle subtarget selection is not yet
-reproduced, so where every vehicle component is targeted is not pixel
-equivalent. The bitmap itself is the extracted retail asset; line drawing
-uses the port's HUD quad renderer rather than the original D3D line path.
+A vehicle's class can mark parts of its collision model for missiles to steer
+for (`TargetableCollision`): the AT-ST's and AT-RT's head, the AT-AT's thighs
+and shins, a point on the fighter tanks. A homing missile steers for the
+middle of the marked part most nearly ahead of it, chosen anew each tick, in
+both games. The 2004 game keeps the part a player's search found for the
+whole flight; bots choose as here. A vehicle that marks none (the spider
+walker and the AT-TE among them) is steered for at the middle of its
+collision box, which on those walkers is inside the body. The original steers
+for the middle of the model's bounding sphere there, within 1.3 m of it on
+both. Locks, assists and bots' aim still use the middle of the box for every
+vehicle. The parts' places come from preparation (`targets` in 2004
+`vehicles.json`) or the 2005 class reader.
+
+The bitmap itself is the extracted retail asset; line drawing uses the
+port's HUD quad renderer rather than the original D3D line path.
 
 Weapon and Arsenal now retain construction, selection, corrected state and HUD
 accessors. The native simulation and ClientPrediction own firing and reload

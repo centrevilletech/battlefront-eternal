@@ -319,15 +319,25 @@ pub fn load_clips_by_crc(
     bone_names: &[String],
     extra_clip_names: &HashMap<String, Vec<String>>,
 ) -> Result<(Clips, CrcBindStats), String> {
-    let mut bone_by_crc: HashMap<String, f64> = HashMap::with_capacity(bone_names.len());
-    for (i, name) in bone_names.iter().enumerate() {
+    let keys: Vec<String> = bone_names.iter().map(|name| zero_hash::crc_hex(name)).collect();
+    load_clips_by_key(meta, floats, bank_names, &keys, extra_clip_names)
+}
+
+/// `load_clips_by_crc` for bones known by their CRCs (`Actor::joint_keys`).
+pub fn load_clips_by_key(
+    meta: &Value,
+    floats: &Rc<[f32]>,
+    bank_names: &[String],
+    bone_keys: &[String],
+    extra_clip_names: &HashMap<String, Vec<String>>,
+) -> Result<(Clips, CrcBindStats), String> {
+    let mut bone_by_crc: HashMap<&str, f64> = HashMap::with_capacity(bone_keys.len());
+    for (i, key) in bone_keys.iter().enumerate() {
         // Later duplicate wins, matching load_clips.
-        bone_by_crc.insert(zero_hash::crc_hex(name), i as f64);
+        bone_by_crc.insert(key, i as f64);
     }
-    let root_bone = bone_names
-        .iter()
-        .position(|n| n.eq_ignore_ascii_case("dummyroot"))
-        .map(|i| i as f64);
+    let root = zero_hash::crc_hex("dummyroot");
+    let root_bone = bone_keys.iter().position(|key| *key == root).map(|i| i as f64);
     let meta_obj = meta
         .as_object()
         .ok_or_else(|| "anim_banks.json: expected JSON object".to_string())?;
@@ -395,12 +405,12 @@ pub fn load_clips_by_crc(
             for t in raw_tracks {
                 let mapped = match t {
                     Value::String(s) => bone_by_crc
-                        .get(&s.to_ascii_lowercase())
+                        .get(s.to_ascii_lowercase().as_str())
                         .copied()
                         .unwrap_or(-1.0),
                     other => {
                         let idx = num(Some(other));
-                        if idx.is_finite() && idx >= 0.0 && idx.fract() == 0.0 && (idx as usize) < bone_names.len() {
+                        if idx.is_finite() && idx >= 0.0 && idx.fract() == 0.0 && (idx as usize) < bone_keys.len() {
                             idx
                         } else {
                             -1.0
@@ -425,6 +435,8 @@ pub fn load_clips_by_crc(
                     "bank {bank_name} clip {crc}: invalid frames value {frames}"
                 ));
             }
+            // A clip without a frame has no sample to move a bone by.
+            if frames == 0.0 { tracks.fill(-1.0); }
             let offset = num(desc.get("offset"));
             if !offset.is_finite()
                 || offset < 0.0
@@ -731,5 +743,13 @@ mod tests {
         // Both the combo alias and the canonical slot name are retained for the same CRC.
         assert!(clips.get("combo_leap").is_some());
         assert!(clips.get("quad_sabre_jump_full").is_some());
+    }
+
+    #[test]
+    fn an_authored_name_is_never_read_as_a_crc() {
+        let track = zero_hash::crc_hex("joint 1");
+        let meta = parse(&format!(r#"{{"banks":{{"b":{{"clips":[{{"crc":"1","frames":1,"offset":0,"tracks":["{track}","00000001"]}}]}}}}}}"#)).unwrap();
+        let (_, stats) = load_clips_by_crc(&meta, &Rc::from(vec![0.0f32; 14]), &["b".into()], &["joint 1".into()], &HashMap::new()).unwrap();
+        assert_eq!((stats.matched_tracks, stats.unmatched_tracks), (1, 1));
     }
 }

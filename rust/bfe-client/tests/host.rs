@@ -144,7 +144,7 @@ fn flyer_and_view_intentions_use_their_own_input_records() {
     let view = input.take_view();
     assert!(!view.perspective);
     let squad = 1 << ClientAction::SquadMoveOut as u8;
-    assert_eq!(input.take(1, 1).0.actions & squad, 0);
+    assert_ne!(input.take(1, 1).0.actions & squad, 0, "squad orders reach the server from a flyer");
     input.clear();
     input.flight_mode = false;
     input.key(KeyCode::KeyQ, true);
@@ -308,10 +308,16 @@ fn saved_binding_aliases_are_not_truncated_and_flight_does_not_add_ground_keys()
     input.clear();
     input.flight_mode = true;
     input.key(KeyCode::KeyQ, true);
-    input.key(KeyCode::F3, true);
+    input.key(KeyCode::KeyU, true);
+    input.key(KeyCode::F2, true);
+    input.key(KeyCode::F1, true);
     assert!(!input.take_view().perspective);
-    let squad = 1 << bfe_client::generated_input::ClientAction::SquadMoveOut as u8;
-    assert_eq!(input.take(4, 1).0.actions & squad, 0);
+    let actions = input.take(4, 1).0.actions;
+    assert_eq!(actions & (1 << Action::Jump as u8), 0, "ground jump stays suppressed in flight");
+    let board = 1 << bfe_client::generated_input::ClientAction::SquadFollow as u8;
+    let unboard = 1 << bfe_client::generated_input::ClientAction::SquadAtEase as u8;
+    assert_ne!(actions & board, 0, "pilot F2 (Pile In) must reach the server in flight");
+    assert_ne!(actions & unboard, 0, "pilot F1 (Everyone Out) must reach the server in flight");
     assert_ne!(input.take_flight().actions, 0);
 }
 

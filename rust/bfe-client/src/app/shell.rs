@@ -691,6 +691,40 @@ enum LoadingTexture {
     Native(u32),
 }
 
+struct ModStatus {
+    credits: Vec<String>,
+    classic_only: bool,
+    outdated: Vec<String>,
+    left_out: Vec<String>,
+}
+
+impl ModStatus {
+    fn read(data: &ShellData, mods_dir: &Path, profile: Option<&str>) -> Self {
+        let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
+        let state = bfe_desktop::mods::read_mod_state(mods_dir).unwrap_or_default();
+        let active = state.for_profile(profile);
+        let classic_only = !records.is_empty() && active.classic_only;
+        let prepared = |family| data.maps.iter().any(|m| m.family == family);
+        let prepared = [prepared(bfe_family::GameFamily::Swbf1), prepared(bfe_family::GameFamily::Swbf2)];
+        let named = |wanted: &dyn Fn(&bfe_desktop::mods::ModRecord) -> bool| -> Vec<String> {
+            records.iter()
+                .filter(|r| !active.classic_only && active.enabled.contains(&r.id) && wanted(r))
+                .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
+                .collect()
+        };
+        let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
+        let left_out = named(&|r| prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
+        let credits = records
+            .iter()
+            .map(|r| {
+                let by = super::mods_manager::byline(&r.authors);
+                if by.is_empty() { r.name.clone() } else { format!("{}, {by}", r.name) }
+            })
+            .collect();
+        Self { credits, classic_only, outdated, left_out }
+    }
+}
+
 /// Queue the warning behind the updater or any other open dialog. Returning
 /// from Mods without changing anything should not prompt the player again.
 #[derive(Default)]
@@ -736,6 +770,90 @@ impl ModRefreshNotice {
     }
 }
 
+type MapUpdate = (ShellData, ModStatus);
+
+/// The window is the only place that starts a reader. A reader keeps a
+/// reference until its last file is closed, even if Back dropped its receiver.
+#[derive(Default)]
+struct ModMaps {
+    reader: Arc<()>,
+    generation: u32,
+    active: Option<(u32, mpsc::Receiver<MapUpdate>)>,
+    dirty: bool,
+    failed: bool,
+    dropped: Option<PathBuf>,
+}
+
+fn local_host(mp: &MultiplayerLaunch) -> bool {
+    matches!(mp.server_id.as_str(), "local-host" | "host:local")
+}
+
+fn pending_join(app: &ShellApp) -> bool {
+    matches!(&app.pending_action, Some(ShellAction::LaunchMultiplayer(mp)) if !local_host(mp))
+}
+
+/// Holding the key that submitted the password must not activate Back.
+pub(super) fn ignore_join_repeat(app: &ShellApp, repeat: bool) -> bool {
+    repeat && pending_join(app)
+}
+
+impl ModMaps {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.dirty = true;
+        self.failed = false;
+    }
+
+    fn busy(&self) -> bool {
+        self.active.is_some() || Arc::strong_count(&self.reader) > 1
+    }
+
+    fn status(&self) -> Option<&'static str> {
+        if self.failed {
+            Some("Could not update maps. Open Mods and go back to retry.")
+        } else if self.dirty || self.active.is_some() {
+            Some("Updating the map list...")
+        } else if self.busy() {
+            Some("Checking installed mods...")
+        } else {
+            None
+        }
+    }
+
+    fn blocks_launch(&self, action: &ShellAction) -> bool {
+        let needs_list = match action {
+            ShellAction::LaunchBattle(_) => true,
+            ShellAction::LaunchMultiplayer(mp) => local_host(mp),
+            _ => false,
+        };
+        needs_list && self.status().is_some()
+    }
+
+    /// Leave the original join (including its password) on the shell until
+    /// the reader finishes. The server supplies its own list of maps.
+    fn take_action(&self, app: &mut ShellApp) -> Option<ShellAction> {
+        if pending_join(app) && self.busy() {
+            return None;
+        }
+        app.take_action()
+    }
+
+    fn take_update(&mut self) -> Option<MapUpdate> {
+        let (generation, rx) = self.active.as_ref()?;
+        let result = rx.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return None;
+        }
+        let current = *generation == self.generation;
+        self.active = None;
+        if !current {
+            return None;
+        }
+        self.failed = result.is_err();
+        result.ok()
+    }
+}
+
 pub struct ShellHost {
     /// The shared wgpu device and canvas when the window uses the native renderer.
     pub(super) native_menu: Option<std::rc::Rc<crate::graphics::Context>>,
@@ -747,6 +865,7 @@ pub struct ShellHost {
     /// the manager closes, so no screen reads the disk per frame.
     pub(super) mod_status: (usize, bool),
     mod_refresh: ModRefreshNotice,
+    mod_maps: ModMaps,
     /// The map a battle is loading, for its mod's credit on the loading screen.
     pub(super) loading_map: Option<String>,
     /// Said once per server on its loading screen: the player's mods turned off for the session.
@@ -844,6 +963,7 @@ pub struct ShellHost {
     pub loading_timeline: LoadingTimeline,
     battle_loading_kind: LoadingScreenKind,
     map_load: Option<map_load::MapLoad>,
+    pending_load: Option<map_load::Pending>,
     /// Uppercase planet title displayed on the loading screen (e.g. `"NABOO"`).
     pub loading_planet: String,
     /// Localized status text displayed on the loading screen (e.g. `"LOADING"`).
@@ -1032,6 +1152,7 @@ impl ShellHost {
             mods: None,
             mod_status: (0, false),
             mod_refresh: ModRefreshNotice::default(),
+            mod_maps: ModMaps::default(),
             loading_map: None,
             session_note: None,
             sit_out: None,
@@ -1086,6 +1207,7 @@ impl ShellHost {
             browser,
             loading_timeline,
             map_load: None,
+            pending_load: None,
             battle_loading_kind: loading_screen_for(GameFamily::Swbf1),
             loading_planet: "BATTLEFRONT ETERNAL".to_string(),
             loading_text: "PREPARING CONTENT".to_string(),
@@ -1413,7 +1535,9 @@ impl ShellHost {
         );
         self.movie_clock = std::time::Instant::now();
         self.app = app;
-        self.read_mod_status(&settings.paths.user_data.join("mods"), active_mod_profile(settings));
+        self.mod_maps.invalidate();
+        self.mod_maps.dirty = false;
+        self.apply_mod_status(ModStatus::read(&self.app.data, &mods_dir, profile));
         self.content_dir = Some(content_dir.to_path_buf());
         self.frames = 0;
         self.content_textures = made.into_inner();
@@ -1863,28 +1987,30 @@ impl ShellHost {
             .collect()
     }
 
+    fn clear_planet_pictures(&mut self) {
+        if let Some((_, made)) = self.stage_map.take() {
+            self.retire_pictures(made);
+        }
+        self.textures.loading_stages.clear();
+        self.textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
+    }
+
     /// The loading screen's planet name and pictures for `map_id`. A map not known (a direct
     /// join before the server has said which battle it runs) gets the neutral backdrop and no
     /// planet name. The timeline is the same length for every map.
-    fn load_map_pictures(&mut self, map_id: &str) {
-        let map = self.app.data.maps.iter().find(|m| m.has_browser_id(map_id)).cloned();
-        self.loading_planet = match &map {
+    fn load_map_pictures(&mut self, map_id: &str, root: Option<&Path>, planet: Option<ShellMap>) {
+        let known = self.app.data.maps.iter().find(|m| m.has_browser_id(map_id));
+        // The menu already resolved the localized planet name. The server
+        // may have chosen different pictures, or a map the menu lacks.
+        let map = planet.or_else(|| known.cloned());
+        self.loading_planet = match known.or(map.as_ref()) {
             Some(map) => loading_planet_name(map, &self.app.data.strings),
             None => map_id.to_ascii_uppercase(),
         };
-        if self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
-            if let Some((_, made)) = self.stage_map.take() {
-                self.retire_pictures(made);
-            }
-            self.textures.loading_stages.clear();
-            self.textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
-            if let Some(root) = &self.content_dir {
-                let played = crate::app::instant::battle_root(
-                    root,
-                    bfe_family::GameFamily::Swbf1,
-                    map_id,
-                );
-                if let Ok(mut images) = Library::new(&played.root, false, 4096, 0) {
+        if root.is_some() || self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
+            self.clear_planet_pictures();
+            if let Some(root) = root.or(self.content_dir.as_deref()) {
+                if let Ok(mut images) = Library::new(root, false, 4096, 0) {
                     let made = Self::upload_stages(
                         &mut self.core, &mut self.native_images, &mut images, map.as_ref(),
                         self.app.data.load.backdrop.as_deref(), &mut self.textures,
@@ -1902,35 +2028,47 @@ impl ShellHost {
         );
     }
 
-    /// Shows `map_id`'s planet on a loading screen already under way, once an online server has
-    /// said which battle it runs. The loading clock and its sounds carry on, so the screen keeps
-    /// its fixed length.
     /// An online join whose server has not yet said which battle it runs: the window stays black
     /// (the battle may be the other game's, with a loading screen of its own).
     pub(crate) fn loading_map_unknown(&self) -> bool {
         self.loading_map.as_deref() == Some("")
     }
 
-    /// The server's battle is known, though its own loading screen could not be shown: the one
-    /// up stays, in sight.
-    pub(crate) fn name_loading_map(&mut self, map_id: &str) {
-        self.loading_map = Some(map_id.to_string());
-    }
-
-    pub fn retarget_map_loading(&mut self, map_id: &str) {
-        if self.stage_map.as_ref().is_some_and(|(id, _)| id == map_id) {
-            return;
+    /// An announcement starts the clock. The selected folder may follow
+    /// later, including when the local host joins its own server.
+    pub(super) fn show_online_map(&mut self, map: super::loading::OnlineMap, audio: &SharedAudioRouter) {
+        let root = map.root.as_deref();
+        match map.family {
+            GameFamily::Swbf1 if self.loading_map_unknown() || self.map_load.is_some() => {
+                self.start_planet_loading(&map.id, root, map.planet.map(|m| *m), audio);
+            }
+            GameFamily::Swbf1 => {
+                // Retarget the pictures without replaying the opening sounds.
+                self.loading_map = Some(map.id.clone());
+                self.load_map_pictures(&map.id, root, map.planet.map(|m| *m));
+            }
+            GameFamily::Swbf2 => {
+                if let Err(error) = self.online_backdrop(&map.id, root, audio) {
+                    // A client sitting out a game may lack its data.
+                    eprintln!("battle loading: no Battlefront II loading screen here ({error})");
+                    self.loading_map = Some(map.id);
+                }
+            }
         }
-        eprintln!("battle loading: the server runs map={map_id}; loading pictures follow it");
-        self.loading_map = Some(map_id.to_string());
-        self.load_map_pictures(map_id);
     }
 
     pub fn prepare_map_loading(&mut self, map_id: &str, audio_router: &SharedAudioRouter) {
+        self.pending_load = None;
+        self.start_planet_loading(map_id, None, None, audio_router);
+    }
+
+    fn start_planet_loading(
+        &mut self, map_id: &str, root: Option<&Path>, planet: Option<ShellMap>, audio_router: &SharedAudioRouter,
+    ) {
         self.release_map_load();
         self.suspend_movies();
         self.loading_map = Some(map_id.to_string());
-        self.load_map_pictures(map_id);
+        self.load_map_pictures(map_id, root, planet);
         self.prepare_loading_art();
         self.loading_text = self
             .app
@@ -1989,21 +2127,27 @@ impl ShellHost {
         self.loading_overlay = None;
     }
 
-    /// Renders a map-loading frame while transitioning into a battle. The
-    /// screen's structure follows the incoming map's family
-    /// (`loading_screen_for`); every battle today is the 2004 game's, so
-    /// this draws its planet sequence exactly as before.
+    pub(crate) fn resolving_map(&self) -> bool {
+        self.pending_load.is_some()
+    }
+
     pub fn battle_loading_complete(&self) -> bool {
+        if self.resolving_map() { return false; }
         if let Some(done) = self.map_load_done() { return done; }
         self.loading_time >= self.loading_timeline.duration()
     }
     /// Seconds of the loading screen's fixed length still to run (negative
     /// once it is over), as of the last loading frame drawn.
     pub fn battle_loading_left(&self) -> f64 {
+        if self.resolving_map() { return f64::INFINITY; }
         if let Some(left) = self.map_load_left() { return left; }
         self.loading_timeline.duration() - self.loading_time
     }
-    pub fn draw_battle_loading(&mut self, _dt: f64) {
+    pub fn draw_battle_loading(&mut self, dt: f64) {
+        if self.resolving_map() {
+            let dots = (self.loading_time * 2.) as usize % 4;
+            return self.draw_loading_status(dt, &format!("{}{}", super::text_language::caption("LOADING"), ".".repeat(dots)));
+        }
         if self.map_load.is_some() { return self.draw_map_load(); }
         // Sound and pictures share wall time even if a shader upload delayed
         // one display frame. Gameplay's dt clamp must not stretch the sequence.
@@ -2042,21 +2186,24 @@ impl ShellHost {
     /// Renders the progress screen while `HostController::start` spawns `bfeserver`
     /// and polls `/admin` and `/info` until ready.
     pub fn draw_host_starting(&mut self, dt: f64, server_name: &str) {
-        self.loading_time += dt.clamp(0.0, 0.1);
-        let at = self.loading_timeline.at(self.loading_time);
-        let w = self.layout_size[0] as f64;
-        let h = self.layout_size[1] as f64;
         // The status is one line across the loading picture: a long name ends in an ellipsis.
         let shown: String = if server_name.chars().count() > 32 {
             format!("{}\u{2026}", server_name.chars().take(31).collect::<String>().trim_end())
         } else {
             server_name.to_string()
         };
-        let status = format!("STARTING HOSTED SERVER: {shown}");
+        self.draw_loading_status(dt, &format!("STARTING HOSTED SERVER: {shown}"));
+    }
+
+    fn draw_loading_status(&mut self, dt: f64, status: &str) {
+        self.loading_time += dt.clamp(0.0, 0.1);
+        let at = self.loading_timeline.at(self.loading_time);
+        let w = self.layout_size[0] as f64;
+        let h = self.layout_size[1] as f64;
         self.prepare_loading_art();
         let skin = self.loading_art.skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
         self.loading_vector = skin.lettering(&self.fonts).is_none();
-        self.loading_overlay = Some((skin.cased(&self.loading_planet), status.clone()));
+        self.loading_overlay = Some((skin.cased(&self.loading_planet), status.to_string()));
         draw_loading(
             &mut self.batch,
             &self.fonts,
@@ -2064,7 +2211,7 @@ impl ShellHost {
             &at,
             self.loading_time,
             &self.loading_planet,
-            &status,
+            status,
             skin,
             w,
             h,
@@ -2085,6 +2232,7 @@ impl ShellHost {
     /// Advances clocks, polls the server browser, and ensures Options state is ready
     /// before Slint projects the frame's UI and motion state.
     pub fn prepare_frame(&mut self, dt: f64, settings: &AppSettingsStore) {
+        self.pending_load = None;
         self.release_map_load();
         self.loading_overlay = None;
         let refreshed = self.browser.poll();
@@ -2414,7 +2562,14 @@ impl ShellHost {
             self.app.music_ended(handle);
         }
 
-        if let Some(action) = self.app.take_action() {
+        if let Some(action) = self.mod_maps.take_action(&mut self.app) {
+            // A click may already have queued a launch when the list changed.
+            if self.mod_maps.blocks_launch(&action) {
+                if let Some(message) = self.mod_maps.status() {
+                    self.app.popup = Some(PopupState::Notice { message: message.into() });
+                }
+                return None;
+            }
             match action {
                 ShellAction::OpenReplays => {
                     self.replay_browser = Some(super::replay_browser::Browser::open(settings,self.content_dir.clone()));
@@ -2426,7 +2581,7 @@ impl ShellHost {
                     ));
                 }
                 ShellAction::LaunchMultiplayer(mp) => {
-                    if mp.server_id == "local-host" || mp.server_id == "host:local" {
+                    if local_host(&mp) {
                         let host_opts =
                             host_options_from_shell(&self.app.host_config);
                         return Some(ShellTransition::StartHost(host_opts, mp));
@@ -2498,7 +2653,7 @@ impl ShellHost {
         let Some(JoinServer { key, name, family, mods: server_mods, allow_client_mods, battle }) = self.resolve_join_server(mp) else {
             return false;
         };
-        if server_mods.is_empty() && (self.mod_status.0 == 0 || self.mod_status.1) {
+        if server_mods.is_empty() && self.map_status().is_none() && (self.mod_status.0 == 0 || self.mod_status.1) {
             return false;
         }
         let prepared = [
@@ -2614,54 +2769,71 @@ impl ShellHost {
             return;
         }
         let open = self.app.stack.contains(&ScreenId::Mods);
-        if open && self.mods.is_none() {
+        if open && self.mods.is_none() && !self.mod_maps.busy() {
             let prepared = [
                 self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf1),
                 self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf2),
             ];
             let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared);
-            let mut mods = super::mods_manager::ModsManager::new(ctx, prepared);
-            mods.prepare_what_needs_it();
-            self.mods = Some(mods);
+            let mut manager = super::mods_manager::ModsManager::open(ctx, prepared, Arc::clone(&self.mod_maps.reader));
+            if let Some(path) = self.mod_maps.dropped.take() {
+                manager.inspect_path(path);
+            }
+            self.mods = Some(manager);
         } else if !open {
-            if let Some(mods) = self.mods.take() {
-                mods.cancel_all();
+            self.close_mods();
+        }
+    }
+
+    pub(super) fn close_mods(&mut self) {
+        self.mod_maps.dropped = None;
+        if let Some(mods) = self.mods.take() {
+            if mods.changed || self.mod_maps.failed {
+                self.mod_maps.invalidate();
             }
         }
     }
 
-    /// BACK from the mod manager: home to the main menu, with Instant Action's mod maps and
-    /// CREDITS following what the player turned on or off.
-    pub(super) fn leave_mods(&mut self, settings: &AppSettingsStore) {
+    pub(super) fn leave_mods(&mut self) {
         if self.app.current_screen() == ScreenId::Mods {
             self.app.back();
         }
-        if let Some(mods) = self.mods.take() {
-            mods.cancel_all();
+        self.close_mods();
+    }
+
+    pub(super) fn map_status(&self) -> Option<&'static str> {
+        self.mod_maps.status()
+    }
+
+    pub(super) fn mod_wait(&self, screen: ScreenId) -> Option<&'static str> {
+        if pending_join(&self.app) {
+            return Some("Checking installed mods before joining...");
         }
-        self.refresh_mod_maps(settings);
+        match screen {
+            ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods..."),
+            ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
+            _ => None,
+        }
     }
 
     /// CLASSIC ONLY from outside the manager (Instant Action): turned over, lists refreshed.
     pub(super) fn toggle_classic_only(&mut self, settings: &AppSettingsStore) {
         let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
-        let _ = ctx.set_classic_only(!ctx.classic_only());
-        self.refresh_mod_maps(settings);
-        self.app.sound_queue.push("shell_menu_accept");
+        let classic = !ctx.classic_only();
+        if ctx.set_classic_only(classic).is_ok() {
+            self.mod_status.1 = classic;
+            self.mod_maps.invalidate();
+            self.app.sound_queue.push("shell_menu_accept");
+        }
     }
 
-    /// The enabled mods' maps, eras, and modes in the shell's lists again (none with Classic only on).
-    pub(super) fn refresh_mod_maps(&mut self, settings: &AppSettingsStore) {
-        let mods_dir = settings.paths.user_data.join("mods");
-        let profile = active_mod_profile(settings);
-        if let Some(content_dir) = self.content_dir.as_deref() {
-            // Held while the lists are read from them (the shell's own stay as they are).
-            let (swbf1_root, swbf2_root, _reading) = shell_roots(&mods_dir, content_dir, profile);
-            let family_dir = bfe_content::layout::family_dir(
-                &swbf1_root,
-                bfe_family::GameFamily::Swbf1,
-            );
-            let fresh = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
+    /// Only run in interactive menus. Get and join leaves a dirty list for
+    /// the return to the menus, so admission reads the mods folder alone.
+    pub(super) fn poll_mod_maps(&mut self, settings: &AppSettingsStore) {
+        if self.mods.is_some() {
+            return;
+        }
+        if let Some((fresh, status)) = self.mod_maps.take_update() {
             self.app.data.maps = fresh.maps;
             self.app.data.later_texts = fresh.later_texts;
             self.app.data.later_playable = fresh.later_playable;
@@ -2669,38 +2841,49 @@ impl ShellHost {
             self.app.data.later_library = fresh.later_library;
             self.app.data.swbf2_pictures = fresh.swbf2_pictures;
             self.app.data.map_pictures = fresh.map_pictures;
-        } else {
-            self.app.data.maps.retain(|m| m.mod_id.is_none());
+            self.app.settle_mod_maps();
+            self.apply_mod_status(status);
         }
-        bfe_shell::data::add_mod_maps(&mut self.app.data, &mods_dir, profile);
-        self.app.ia_setup_settle();
-        self.read_mod_status(&mods_dir, profile);
+        if self.mod_maps.busy() || pending_join(&self.app) {
+            return;
+        }
+        if self.app.stack.contains(&ScreenId::Mods) {
+            self.sync_mods(settings);
+            return;
+        }
+        if !std::mem::take(&mut self.mod_maps.dirty) {
+            return;
+        }
+        let mods_dir = settings.paths.user_data.join("mods");
+        let profile = active_mod_profile(settings).map(str::to_owned);
+        let content = self.content_dir.clone();
+        let fallback = content.is_none().then(|| self.app.data.clone());
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::Builder::new().name("bfe-mod-maps".into()).spawn(move || {
+            let profile = profile.as_deref();
+            let mut data = if let Some(dir) = content {
+                let (first, second, _reading) = shell_roots(&mods_dir, &dir, profile);
+                let family = bfe_content::layout::family_dir(&first, GameFamily::Swbf1);
+                load_shell_data_from_roots(&dir, &family, &second)
+            } else {
+                let mut data = fallback.unwrap_or_default();
+                data.maps.retain(|m| m.mod_id.is_none());
+                data
+            };
+            bfe_shell::data::add_mod_maps(&mut data, &mods_dir, profile);
+            let status = ModStatus::read(&data, &mods_dir, profile);
+            let _ = tx.send((data, status));
+        });
+        if let Err(error) = worker {
+            eprintln!("Cannot refresh mod maps: {error}");
+        }
+        self.mod_maps.active = Some((self.mod_maps.generation, rx));
     }
 
-    /// How many mods are installed, whether Classic only is on, and the credits line of each.
-    pub(super) fn read_mod_status(&mut self, mods_dir: &Path, profile: Option<&str>) {
-        let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
-        let state = bfe_desktop::mods::read_mod_state(mods_dir).unwrap_or_default();
-        let active = state.for_profile(profile);
-        self.mod_status = (records.len(), !records.is_empty() && active.classic_only);
-        let prepared = |family| self.app.data.maps.iter().any(|m| m.family == family);
-        let prepared = [prepared(bfe_family::GameFamily::Swbf1), prepared(bfe_family::GameFamily::Swbf2)];
-        let named = |wanted: &dyn Fn(&bfe_desktop::mods::ModRecord) -> bool| -> Vec<String> {
-            records.iter()
-                .filter(|r| !active.classic_only && active.enabled.contains(&r.id) && wanted(r))
-                .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
-                .collect()
-        };
-        let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
-        let left_out = named(&|r| prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
-        self.mod_refresh.update(outdated, left_out);
-        self.app.mod_credits = records
-            .iter()
-            .map(|r| {
-                let by = super::mods_manager::byline(&r.authors);
-                if by.is_empty() { r.name.clone() } else { format!("{}, {by}", r.name) }
-            })
-            .collect();
+    fn apply_mod_status(&mut self, status: ModStatus) {
+        self.mod_status = (status.credits.len(), status.classic_only);
+        self.mod_refresh.update(status.outdated, status.left_out);
+        self.app.mod_credits = status.credits;
     }
 
     pub(super) fn show_mod_refresh_notice(&mut self) {
@@ -2744,6 +2927,8 @@ impl ShellHost {
             if mods.sheet.is_none() {
                 mods.inspect_path(path);
             }
+        } else {
+            self.mod_maps.dropped = Some(path);
         }
     }
 
@@ -2800,7 +2985,20 @@ impl ShellHost {
         if let Some(mods) = self.mods.as_mut().filter(|m| m.join.is_some()) {
             mods.key(key, shift);
             if mods.join.is_none() && mods.join_ready.is_none() && mods.sheet.is_none() && mods.open_pages.is_empty() {
-                self.mods = None;
+                self.close_mods();
+            }
+            return self.flush_events(settings, audio_router);
+        }
+        let screen = self.app.current_screen();
+        if self.app.popup.is_none() && self.mod_wait(screen).is_some() {
+            if matches!(key, "Escape" | "Enter" | " ") {
+                if pending_join(&self.app) {
+                    self.app.pending_action = None;
+                } else if screen == ScreenId::Mods {
+                    self.leave_mods();
+                } else {
+                    self.app.back();
+                }
             }
             return self.flush_events(settings, audio_router);
         }
@@ -2809,7 +3007,7 @@ impl ShellHost {
             self.sync_mods(settings);
             let outcome = self.mods.as_mut().map(|m| m.key(key, shift));
             if outcome == Some(super::mods_manager::Outcome::Leave) {
-                self.leave_mods(settings);
+                self.leave_mods();
             }
             return self.flush_events(settings, audio_router);
         }
@@ -3828,6 +4026,76 @@ impl Drop for ShellHost {
 #[cfg(test)]
 mod multiplayer_form_tests {
     use super::*;
+
+    #[test]
+    fn stale_map_lists_block_both_instant_action_and_host() {
+        let mut maps = ModMaps::default();
+        let mut app = ShellApp::new(ShellData::default(), None);
+        app.profile.name = "AMBER".into();
+        app.execute_host();
+        let host = app.take_action().unwrap();
+        let solo = ShellAction::LaunchBattle(bfe_shell::launch::BattleRequest::single("abc1", Some("cw")).unwrap());
+        let reader = Arc::clone(&maps.reader);
+        assert!(maps.blocks_launch(&solo));
+        drop(reader);
+        assert!(!maps.blocks_launch(&solo));
+        maps.invalidate();
+        assert!(maps.blocks_launch(&host));
+        assert!(maps.blocks_launch(&solo));
+    }
+
+    #[test]
+    fn a_password_join_survives_a_running_and_failed_refresh() {
+        use bfe_shell::screens::password::Secret;
+        let mut maps = ModMaps::default();
+        let mut app = ShellApp::new(ShellData::default(), None);
+        app.execute_host();
+        let Some(ShellAction::LaunchMultiplayer(mut remote)) = app.take_action() else { panic!() };
+        remote.server_id = "listed-server".into();
+        for during in [true, false] {
+            app.ask_password(remote.clone(), "Locked".into(), None);
+            app.password_edited("let me in");
+            app.password_submit();
+            if during {
+                let (tx, rx) = mpsc::channel();
+                maps.active = Some((maps.generation, rx));
+                assert!(maps.take_action(&mut app).is_none());
+                assert!(pending_join(&app));
+                assert!(ignore_join_repeat(&app, true));
+                assert!(!ignore_join_repeat(&app, false));
+                drop(tx);
+                assert!(maps.take_update().is_none());
+            }
+            assert!(maps.failed);
+            let action = maps.take_action(&mut app).expect("original join");
+            assert!(!ignore_join_repeat(&app, true));
+            assert!(!maps.blocks_launch(&action));
+            let ShellAction::LaunchMultiplayer(join) = action else { panic!() };
+            assert_eq!(join.server_id, remote.server_id);
+            assert_eq!(join.password, Some(Secret::new("let me in")));
+            assert!(maps.take_action(&mut app).is_none());
+        }
+        maps.invalidate();
+        let action = ShellAction::LaunchMultiplayer(remote);
+        assert!(!maps.blocks_launch(&action));
+    }
+
+    #[test]
+    fn only_the_current_map_generation_can_publish() {
+        let mut maps = ModMaps::default();
+        for obsolete in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            maps.dirty = false;
+            maps.active = Some((maps.generation, rx));
+            if obsolete {
+                maps.invalidate();
+            }
+            let status = ModStatus { credits: vec![], classic_only: false, outdated: vec![], left_out: vec![] };
+            tx.send((ShellData::default(), status)).unwrap();
+            assert_eq!(maps.take_update().is_none(), obsolete);
+            assert_eq!(maps.status().is_some(), obsolete);
+        }
+    }
 
     #[test]
     fn voice_languages_require_a_marker_for_the_selected_game() {

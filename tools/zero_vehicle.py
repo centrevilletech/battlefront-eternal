@@ -536,6 +536,25 @@ def vehicle_collision(model, cls, meshes, shapes, skeleton):
     return {k: list(poly[v]) for k, v in [('positions','pos'), ('indices','idx'), ('polygons','poly')]}
 
 
+def vehicle_targets(model, cls, shapes, skeleton):
+    """The middles, in the model, of the collision shapes the class marks for
+    missiles to steer for (each TargetableCollision, in order): the AT-ST's
+    head, the AT-AT's legs. A name the model lacks is passed over."""
+    from extract import mul
+    key, out = property_name(fnv1a('TargetableCollision')), []
+    for name in (v.strip().lower() for k, v in cls['props'] if k == key and v.strip()):
+        shape = next((s for s in shapes.get(model, []) if s.get('name', '').lower() == name), None)
+        if not shape:
+            continue
+        matrix = shape['matrix']
+        if skeleton and shape.get('parent') in skeleton['names']:
+            matrix = mul(skeleton['model'][skeleton['names'].index(shape['parent'])], matrix)
+        point = matrix[12:15]
+        if all(math.isfinite(x) for x in point):
+            out.append(list(point))
+    return out
+
+
 def vehicle_parts(parts, skeleton):
     """Keep per-vertex joints and shared triangles on deforming creatures.
 
@@ -818,6 +837,9 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
             defs[name]['springs'] = hover_springs(cls['props'])
         if final_explosion:
             defs[name]['finalExplosion'] = final_explosion
+        targets = vehicle_targets(model, cls, shapes, skeleton)
+        if targets:
+            defs[name]['targets'] = targets
     if addon:
         spawns = available_spawns(spawns, defs)
     # Flyers' clips go after every walker's, so a walker's clips keep the

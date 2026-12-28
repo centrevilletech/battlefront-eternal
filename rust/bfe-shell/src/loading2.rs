@@ -152,7 +152,7 @@ pub struct BackdropFrame {
     pub progress: f64,
 }
 
-/// A readiness wait has no picture, tip, blinking text or clock to animate.
+/// The authored sequence ends independently of the readiness wait.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MapLoadPhase {
     Showing(BackdropFrame),
@@ -220,6 +220,22 @@ impl MapLoadSequence {
         self.elapsed += 1;
         if self.elapsed < self.duration.get() && self.elapsed.is_multiple_of(self.tip_ticks.get()) {
             self.choose_tip();
+        }
+    }
+
+    /// A slow load keeps the last picture and tip visible. Pulse the lights
+    /// while waiting, without advancing the authored clock or delaying handover.
+    pub fn display_frame(&self, clock: f64) -> BackdropFrame {
+        if let MapLoadPhase::Showing(frame) = self.phase(false, clock.fract()) {
+            return frame;
+        }
+        let waiting = (clock - f64::from(self.duration.get())).max(0.);
+        BackdropFrame {
+            picture: self.picture,
+            tip: self.tip,
+            tick: clock as u32,
+            tick_fraction: clock.fract(),
+            progress: 0.75 + 0.25 * blink(waiting / f64::from(TICKS_PER_SECOND), 0.5),
         }
     }
 
@@ -346,6 +362,18 @@ mod tests {
             assert_eq!(load.phase(true, 0.), MapLoadPhase::Ready);
         }
         assert!(MapLoadTicks::new(0).is_none());
+    }
+
+    #[test]
+    fn long_loads_keep_the_picture_and_moving_lights_until_handover() {
+        let mut load = MapLoadSequence::new(MapLoadTicks::new(1).unwrap(), NonZeroU32::MIN, 2, 2, 12).unwrap();
+        let first = load.display_frame(0.5);
+        assert_eq!(load.phase(false, 0.5), MapLoadPhase::Showing(first));
+        load.tick();
+        let waiting = load.display_frame(31.);
+        assert_eq!((waiting.picture, waiting.tip), (first.picture, first.tip));
+        assert_ne!(waiting.progress, load.display_frame(61.).progress);
+        assert_eq!(load.phase(true, 0.), MapLoadPhase::Ready);
     }
 
     #[test]

@@ -46,7 +46,7 @@ Placed classes the engine draws without a model of their own, which the extracto
 | File | Contents |
 | --- | --- |
 | `maps/<map>/map.json`, `geom.bin`, `index.bin`, `textures/` | World meshes (near and far scene), terrain, the sky dome, lights, distances, spawn paths, regions, command posts; and `missions`, every battle fought in the world by mission name: its `mission` (teams, sides, attacker, `era`, `historical`), `spawnScreen` and `vehicles` pack. The runtime plays one (`rust/content` (`mission`)) |
-| `maps/<map>/vehicles/<mission>/vehicles.json`, `models.bin`, `extras.bin`, `animations.bin`, `textures/` | Each battle's vehicle pack: its pads with the classes its teams take, and those classes' rigs, collision, seats, weapons and effects |
+| `maps/<map>/vehicles/<mission>/vehicles.json`, `models.bin`, `extras.bin`, `animations.bin`, `textures/` | Each battle's vehicle pack: its pads with the classes its teams take, and those classes' rigs, collision, seats, weapons and effects. A class's `targets` are the middles, in its model, of the collision parts missiles steer for |
 | `maps/<map>/lumi.bin` | The terrain's 256 x 256 soldier light map |
 | `maps/<map>/collision.bin`, `collision_index.bin`, `collision_poly.bin` | Building and prop collision in world space: triangles, and the polygon each triangle belongs to |
 | `maps/<map>/terrain_collision.bin`, `terrain_collision_index.bin` | The terrain under the city, kept apart because soldiers test it as a height field |
@@ -812,7 +812,7 @@ A vehicle class lists its controls as sections: the hull's own (`BODY`, seat 0, 
 - **A node two seats turn:** the AT-AT's head (`aimer_head`) is the gunner's turret node and the aimer of the pilot's guns. Both write the node every update, so which one is drawn comes down to the order their updates run in, which is not known. The port draws the gunner's turn while his seat is held and the pilot's otherwise; the pilot's rounds follow his aimer either way.
 - **Changing seats:** the switch moves the controller to the next seat's control, which clears that control's inputs and builds the controller's own input or AI object for it. Nothing turns: every seat keeps its own aim, so the hull never swings to where a gun looked. A bot in the next seat moves on.
 - **The aim target** of a player's seat is the initial thing along the aim within 512 m (the vehicle itself left out): from the eye in first person, otherwise from where the chase camera rests, brought forward to the eye's plane. A bot's runs along its own aim from the eye.
-- **Frames.** The pilot's camera and eye hang from the hull's frame, the vehicle's own matrix (a walker's at its feet); the camera leaves out the hover's lean. A turret seat's hang from its aim frame: at the turret node's pivot, looking along the seat's aim, its up the node's. A section without a node places the pivot itself, in the hull's frame, with a key whose name is unknown (hash f2aa4a90): the AT-ST gunner's is (0, 8, 0), at the walker's head, the cloud car gunner's (0, −1, −15) and the gunship passenger's (1.5, −0.75, 1.75). Without either, the pivot is the vehicle's origin. The eye (the controller position the AI also sees from) is `EyePointOffset` in the seat's frame.
+- **Frames.** The pilot's camera and eye hang from the hull's frame, the vehicle's own matrix (a walker's at its feet); the camera leaves out the hover's lean. A turret seat's hang from its aim frame: at the turret node's pivot, looking along the seat's aim, its up the node's. A section without a node places the pivot itself, in the hull's frame, with `MountPos` (hash `f2aa4a90` in 2004 data): the AT-ST gunner's is (0, 8, 0), at the walker's head, the cloud car gunner's (0, −1, −15) and the gunship passenger's (1.5, −0.75, 1.75). Without either, the pivot is the vehicle's origin. The eye (the controller position the AI also sees from) is `EyePointOffset` in the seat's frame.
 - **Repeated keys:** the parsers read each key anew, so within a section a later value replaces an earlier one. The AT-AT gunner's section gives `PitchLimits` and `YawLimits` twice; `-20 15` and `-25 20` hold.
 - **The AI's reach test** (whether a mount can bear on a point) takes the point's yaw in the mount's frame as an angle from −180 to 180 degrees and compares it with `YawLimits` as written, so an arc past 180 (`80 280`) reaches only up to 180, its left part. It takes the pitch up positive and compares it with `PitchLimits`, which a turret's own aim reads down positive.
 - **Camera.** It is the soldier's chase camera on the seat's section: it looks along the seat's aim with the frame's up, pitched down by `TiltValue`, from `TrackCenter` in the seat's frame plus `TrackOffset` in its own (right, up, back). `EyePointOffset` sets `TrackCenter` too, and a `TrackCenter` of its own overrides it. The turn eases toward where it should look at `AimTension` (hash 5e3171cc) and each camera axis toward where it should be at `MoveTension` (21050bf6, all three), or `MoveTensionX`, `MoveTensionY` and `MoveTensionZ` (88f1308a, 89f1321d, 86f12d64: one value, or a pair for moving right/left, up/down, back/forward), 30/s unless a section sets them. The flyers' pilot sections set them (docs/vehicles.md "Camera"); no ground vehicle or gunner section does. Five rays from 1.5 m up in the seat's frame, the vehicle left out, pull it in at walls. More than 80 m from where it should be, it jumps. `CockpitTension` (104cd1b8) is the cockpit model's sway.
@@ -1819,7 +1819,14 @@ has `frames` consecutive samples of seven floats (local quaternion xyzw
 then translation xyz). Track keys are bone CRCs, independent of actor bone
 order. Untracked bones keep their bind transform. Duplicate source
 tracks retain their order. `skeletons[name]` has name, version and joints
-with boneCrc, parentCrc, rotation and position. Animation CRCs are
+with boneCrc, parentCrc, rotation and position. A droideka's body may leave
+out a joint of its bank that holds no vertices (a mod's may lack `bone_spine1`
+and the leg joints); its keys below that joint are still in the joint's frame,
+so the loader puts the joint back between its neighbours, the bind unchanged.
+It does so only when every class on that body needs the same joints; a body
+whose repair would break a skeleton limit stays as it is, with a log line.
+First-person arms carry such keys through the omitted joints in the same way.
+Animation CRCs are
 eight lowercase hex digits. `packages[fnv]` (or `root`) lists bank and
 skeleton names. `sets[fnv]` preserves ordered config trees with key,
 values and children. `common/common.json` lists fonts, textures, selected
@@ -1991,7 +1998,10 @@ Light beams retain their color, length, elliptical widths, beam and flare
 intensities, fade and draw distance. A radial alpha mask accompanies missions
 with these definitions. Preparation checks the manifest version and referenced
 resources when resuming an interrupted installation.
-The pack records its layout `version` (10). The client still loads a pack of
+Soldier classes inherit shared effects for offense, defense, health regeneration
+and poison. A class can override or clear each effect. The caster's
+`PlayEffectOnOwner` ring is separate from each recipient's lasting effect.
+The pack records its layout `version` (13). The client still loads a pack of
 another version and names it in its log, since bindings that layout lacks show nothing.
 
 The mission effect pack also stores the visual properties of each reachable

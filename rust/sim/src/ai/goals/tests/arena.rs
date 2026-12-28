@@ -313,6 +313,14 @@ impl Arena {
         Self::build_with_wall(bots, building, score_limit, rules, false)
     }
 
+    /// A 2004 Conquest arena with the Enhanced or Classic AI.
+    pub(crate) fn build_2004(bots: &[BotSpec], enhanced: bool) -> Self {
+        ARENA_AI.with(|c| c.set((enhanced, 3.0)));
+        let arena = Self::build(bots, None, 9999, ArenaRules::Conquest);
+        ARENA_AI.with(|c| c.set((false, 3.0)));
+        arena
+    }
+
     /// A 2005 arena with the Enhanced or Classic AI at difficulty `tier` (1 Easy, 2 Normal, 3 Hard).
     pub(crate) fn build_ai(bots: &[BotSpec], rules: ArenaRules, enhanced: bool, tier: f64) -> Self {
         ARENA_AI.with(|c| c.set((enhanced, tier)));

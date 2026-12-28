@@ -10,8 +10,8 @@ use super::{
     first_run::{self, SetupView, NO_ACTION},
     shell::ShellHost,
     slint_ui::{
-        GameUi, SetupActionItem, SetupCopyItem, SetupFactItem, SetupModel, SetupPhaseItem,
-        SlintHost, Theme,
+        GameUi, SetupActionItem, SetupActionRow, SetupCopyItem, SetupFactItem, SetupModel,
+        SetupPhaseItem, SlintHost, Theme,
     },
     startup::StartupContentState,
     AppState, StandaloneWindowApp,
@@ -44,9 +44,10 @@ pub(super) struct SetupHostState {
     left_out_items: Rc<VecModel<SharedString>>,
     release_notes_new: Rc<VecModel<SharedString>>,
     release_notes_fixes: Rc<VecModel<SharedString>>,
-    action_row_1: Rc<VecModel<SetupActionItem>>,
-    action_row_2: Rc<VecModel<SetupActionItem>>,
-    action_row_3: Rc<VecModel<SetupActionItem>>,
+    action_rows: Rc<VecModel<SetupActionRow>>,
+    // One item model per row the packing has ever needed, kept for the window's
+    // life like the lists above; rows past the current count keep theirs unused.
+    action_row_items: Vec<Rc<VecModel<SetupActionItem>>>,
     disk_leds: Rc<VecModel<Color>>,
     /// The viewport size and look the backdrop pattern image was built for.
     pattern_key: Option<(usize, usize, usize)>,
@@ -78,9 +79,7 @@ impl SlintHost {
         model.set_left_out_items(self.setup.left_out_items.clone().into());
         model.set_release_notes_new(self.setup.release_notes_new.clone().into());
         model.set_release_notes_fixes(self.setup.release_notes_fixes.clone().into());
-        model.set_action_row_1(self.setup.action_row_1.clone().into());
-        model.set_action_row_2(self.setup.action_row_2.clone().into());
-        model.set_action_row_3(self.setup.action_row_3.clone().into());
+        model.set_action_rows(self.setup.action_rows.clone().into());
         model.set_disk_led_colors(self.setup.disk_leds.clone().into());
         {
             let q = self.setup.actions.clone();
@@ -586,8 +585,8 @@ fn sync_view_to_model(
     };
     let gap = (w * 0.008).clamp(8., 14.);
     let min_bw = (w * 0.11).clamp(120., 200.);
-    let mut rows: Vec<Vec<SetupActionItem>> = vec![Vec::new()];
-    let mut used = 0.0;
+    let mut items: Vec<SetupActionItem> = Vec::new();
+    let mut widths: Vec<f64> = Vec::new();
     for (i, label) in view.actions.iter().enumerate() {
         if view.sound.as_ref().is_some_and(|s| s.action == i)
             || view.link_action == Some(i)
@@ -602,23 +601,25 @@ fn sync_view_to_model(
             label.to_uppercase()
         };
         let chars: Vec<_> = shown.encode_utf16().collect();
-        let bw = (button_font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw);
-        if used + bw > inner && !rows.last().unwrap().is_empty() && rows.len() < 3 {
-            rows.push(Vec::new());
-            used = 0.0;
-        }
-        rows.last_mut().unwrap().push(SetupActionItem {
+        widths.push((button_font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw));
+        items.push(SetupActionItem {
             label: label.into(),
             action_index: i as i32,
         });
-        used += bw + gap;
     }
-    let row1 = rows.first().cloned().unwrap_or_default();
-    let row2 = rows.get(1).cloned().unwrap_or_default();
-    let row3 = rows.get(2).cloned().unwrap_or_default();
-    sync_rows(&cache.action_row_1, &row1);
-    sync_rows(&cache.action_row_2, &row2);
-    sync_rows(&cache.action_row_3, &row3);
+    let rows: Vec<Vec<SetupActionItem>> = action_row_breaks(&widths, inner, gap)
+        .iter()
+        .map(|row| row.iter().map(|&i| items[i].clone()).collect())
+        .collect();
+    while cache.action_row_items.len() < rows.len() {
+        cache.action_row_items.push(Rc::new(VecModel::default()));
+    }
+    let mut model_rows: Vec<SetupActionRow> = Vec::with_capacity(rows.len());
+    for (pool, row) in cache.action_row_items.iter().zip(&rows) {
+        sync_rows(pool, row);
+        model_rows.push(SetupActionRow { items: pool.clone().into() });
+    }
+    sync_rows(&cache.action_rows, &model_rows);
     model.set_selected_action(if cursor == NO_ACTION {
         -1
     } else {
@@ -661,6 +662,30 @@ fn sync_view_to_model(
         })
         .collect();
     sync_rows(&cache.disk_leds, &leds);
+}
+
+/// Groups action buttons (by index into `widths`) into rows no wider than
+/// `inner`, in order, with `gap` between neighbours. There is no row limit:
+/// the panel scrolls, so a page with many or long buttons (YOUR GAME CONTENT
+/// at a tall window, where the panel stops at 860 px while the buttons still
+/// grow with the height) wraps again instead of running past the panel's
+/// edge. A single button wider than `inner` sits alone in its row; the
+/// screen caps its drawn width at the panel's inner width.
+fn action_row_breaks(widths: &[f64], inner: f64, gap: f64) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for (i, &bw) in widths.iter().enumerate() {
+        if rows.last().is_some_and(|row: &Vec<usize>| !row.is_empty()) && used + bw > inner {
+            rows.push(Vec::new());
+            used = 0.0;
+        }
+        if rows.is_empty() {
+            rows.push(Vec::new());
+        }
+        rows.last_mut().unwrap().push(i);
+        used += bw + gap;
+    }
+    rows
 }
 
 /// Balances prose lines like CSS `text-wrap: balance` so `#detail` keeps the
@@ -725,11 +750,95 @@ fn replace_whole_word_gog(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_whole_word_gog;
+    use super::{action_row_breaks, replace_whole_word_gog};
 
     #[test]
     fn preserves_uppercase_gog_in_title_case() {
         let formatted = bfe_ui::format_label("GET IT ON GOG", false);
         assert_eq!(replace_whole_word_gog(&formatted), "Get It On GOG");
+    }
+
+    #[test]
+    fn action_rows_wrap_without_a_row_limit() {
+        // Seven buttons of 350 px in a 780 px panel: two to a row, four rows.
+        // The old three-row packing put the last three on one row, past the edge.
+        let rows = action_row_breaks(&[350.; 7], 780., 14.);
+        assert_eq!(rows, [vec![0, 1], vec![2, 3], vec![4, 5], vec![6]]);
+        assert!(action_row_breaks(&[], 780., 14.).is_empty());
+        // A button wider than the panel sits alone; its neighbours still wrap.
+        let rows = action_row_breaks(&[200., 900., 200.], 780., 14.);
+        assert_eq!(rows, [vec![0], vec![1], vec![2]]);
+    }
+
+    // YOUR GAME CONTENT's buttons (and the longest first-run page's), measured
+    // with the button font as the screen packs them, fit the panel in every
+    // look at every layout size: the sizes below are layout sizes, so the
+    // small ones are also the large windows at the high interface scales
+    // (640x360 is 1280x720 at 200%). A row of one button wider than the panel
+    // is allowed: the screen caps that button's drawn width.
+    #[test]
+    fn packed_setup_buttons_fit_the_panel_at_every_size_and_look() {
+        let (_, font) =
+            super::super::page_font::atlas(include_bytes!("../../assets/fonts/saira-800-normal.ttf"))
+                .unwrap();
+        let pages: [(&str, &[&str]); 5] = [
+            ("content", &["ADD ENHANCED SOUND", "CHECK MY CONTENT", "PREPARE 2004 AGAIN", "PREPARE 2005 AGAIN", "PREPARE BOTH AGAIN", "CHOOSE GAME FOLDER", "BACK TO MENU"]),
+            ("content-fr", &["ADD ENHANCED SOUND", "CHECK MY CONTENT", "PREPARE 2004 AGAIN", "PREPARE 2005 AGAIN", "PREPARE BOTH AGAIN", "CHOISIR LE DOSSIER DU JEU", "RETOUR AU MENU"]),
+            ("content-de", &["ADD ENHANCED SOUND", "CHECK MY CONTENT", "PREPARE 2004 AGAIN", "PREPARE 2005 AGAIN", "PREPARE BOTH AGAIN", "SPIELORDNER WÄHLEN", "ZURÜCK ZUM MENÜ"]),
+            ("first-run", &["PREPARE", "CHECK AGAIN", "CHOOSE ANOTHER FOLDER", "COPY FROM ANOTHER COMPUTER", "BACK TO MENU"]),
+            ("first-run-fr", &["PREPARE", "CHECK AGAIN", "CHOISIR UN AUTRE DOSSIER", "COPIER DEPUIS UN AUTRE ORDINATEUR", "RETOUR AU MENU"]),
+        ];
+        let sizes: [(f64, f64); 9] = [
+            (480., 270.), (640., 360.), (800., 600.), (1024., 576.), (1280., 720.),
+            (1366., 768.), (1920., 1080.), (2560., 1440.), (3840., 2160.),
+        ];
+        let mut content_rows_at_1080 = 0;
+        for (w, h) in sizes {
+            // show_setup_view's panel measures.
+            let panel_w = 860f64.min(w - (w * 0.03).clamp(20., 56.) * 2.);
+            let inner = (panel_w - 2. * (w * 0.026).clamp(20., 40.)).max(120.);
+            let gap = (w * 0.008).clamp(8., 14.);
+            let min_bw = (w * 0.11).clamp(120., 200.);
+            for look in 0..3usize {
+                let (fs, tracking) = match look {
+                    0 => ((h * 0.017).clamp(13., 18.), 0.16),
+                    1 => ((h * 0.019).clamp(14., 19.), 0.02),
+                    _ => ((h * 0.017).clamp(13., 18.), 0.2),
+                };
+                for (page, labels) in pages {
+                    let widths: Vec<f64> = labels
+                        .iter()
+                        .map(|label| {
+                            let shown = if look == 1 {
+                                replace_whole_word_gog(&bfe_ui::format_label(label, false))
+                            } else {
+                                label.to_uppercase()
+                            };
+                            let chars: Vec<_> = shown.encode_utf16().collect();
+                            (font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw)
+                        })
+                        .collect();
+                    let rows = action_row_breaks(&widths, inner, gap);
+                    let flat: Vec<usize> = rows.iter().flatten().copied().collect();
+                    assert_eq!(flat, (0..labels.len()).collect::<Vec<_>>(), "{page} look {look} at {w}x{h}");
+                    for row in &rows {
+                        if row.len() > 1 {
+                            let total: f64 = row.iter().map(|&i| widths[i]).sum::<f64>()
+                                + gap * (row.len() - 1) as f64;
+                            assert!(
+                                total <= inner + 0.01,
+                                "{page} look {look} at {w}x{h}: row {row:?} is {total:.1} px in a {inner:.1} px panel"
+                            );
+                        }
+                    }
+                    if page == "content" && look == 2 && (w, h) == (1920., 1080.) {
+                        content_rows_at_1080 = rows.len();
+                    }
+                }
+            }
+        }
+        // The reported page at the reported kind of window needs the fourth row
+        // the old packing did not have.
+        assert!(content_rows_at_1080 > 3, "rows at 1920x1080: {content_rows_at_1080}");
     }
 }

@@ -411,6 +411,59 @@ mod tests {
         // A slot first seen after the start is new.
         assert!(super::seen_again(&mut lives, (6, 1, 1.0, None), true));
     }
+
+    #[test]
+    fn collect_swbf2_contacts_omits_target_and_direction_for_non_soldier_body_hits() {
+        use crate::combat::combo::DeflectDirection;
+        use crate::units::infantry::contact::{Cause, Contact, LifeId, Outcome};
+        let mut world = crate::battle::script::tests::combat_arena();
+        let mut infantry = crate::units::infantry::Infantry::test_empty(4);
+        let owner = LifeId { slot: 1, slab: 1, generation: 2 };
+        let soldier = LifeId { slot: 2, slab: 1, generation: 3 };
+        let cause = Cause::Saber { weapon: 0x1234, entered_tick: 10, state: 1, attack: 0, edge: 0 };
+        infantry.push_test_contact(Contact {
+            sequence: 0,
+            tick: 10,
+            source: Some(owner),
+            target: LifeId::default(),
+            cause,
+            outcome: Outcome::Hit,
+            point: [4., 1., 2.],
+            direction: DeflectDirection::Left,
+            reaction: None,
+            before: 0.,
+            after: 0.,
+            energy_spent: 0.,
+            critical: false,
+        });
+        infantry.push_test_contact(Contact {
+            sequence: 0,
+            tick: 11,
+            source: Some(owner),
+            target: soldier,
+            cause,
+            outcome: Outcome::Hit,
+            point: [5., 1., 2.],
+            direction: DeflectDirection::Left,
+            reaction: None,
+            before: 100.,
+            after: 80.,
+            energy_spent: 0.,
+            critical: false,
+        });
+        world.units.infantry = Some(Box::new(infantry));
+        let mut cursor = 0;
+        let mut out = Vec::new();
+        super::collect_swbf2_contacts(&world, &mut cursor, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].action, "hit");
+        assert_eq!(out[0].owner, Some((1, 2)));
+        assert_eq!(out[0].target, None);
+        assert_eq!(out[0].direction, None);
+        assert_eq!(out[1].action, "hit");
+        assert_eq!(out[1].target, Some((2, 3)));
+        assert_eq!(out[1].direction, Some("left"));
+    }
 }
 
 /// One published power event: what happened (`action`), the weapon's class hash,
@@ -466,7 +519,7 @@ pub(super) struct PublishedContact {
     action: &'static str,
     weapon: u32,
     owner: Option<(u32, u32)>,
-    target: (u32, u32),
+    target: Option<(u32, u32)>,
     position: [f64; 3],
     direction: Option<&'static str>,
 }
@@ -496,7 +549,7 @@ fn collect_swbf2_contacts(
     for e in contacts.since(*cursor) {
         *cursor = e.sequence;
         let owner = e.source.map(|src| (src.slot, src.generation));
-        let target = (e.target.slot, e.target.generation);
+        let target = (e.target.generation != 0).then_some((e.target.slot, e.target.generation));
         let entry = match (e.cause, e.outcome) {
             (Cause::Saber { weapon, .. }, Outcome::Hit) => PublishedContact {
                 action: "hit",
@@ -504,7 +557,7 @@ fn collect_swbf2_contacts(
                 owner,
                 target,
                 position: e.point,
-                direction: Some(dir_name(e.direction)),
+                direction: target.map(|_| dir_name(e.direction)),
             },
             (Cause::Throw { weapon: throw_weapon, .. }, Outcome::Hit) => {
                 let weapon = e
@@ -517,7 +570,7 @@ fn collect_swbf2_contacts(
                     owner,
                     target,
                     position: e.point,
-                    direction: Some(dir_name(e.direction)),
+                    direction: target.map(|_| dir_name(e.direction)),
                 }
             }
             (_, Outcome::Blocked) => {
@@ -572,8 +625,10 @@ fn emit_contact(
         put("ownerId", Token::Number(f64::from(slot)));
         put("ownerGeneration", Token::Number(f64::from(generation)));
     }
-    put("targetId", Token::Number(f64::from(ev.target.0)));
-    put("targetGeneration", Token::Number(f64::from(ev.target.1)));
+    if let Some((slot, generation)) = ev.target {
+        put("targetId", Token::Number(f64::from(slot)));
+        put("targetGeneration", Token::Number(f64::from(generation)));
+    }
     put("position", Token::Vector(Some(ev.position)));
     if let Some(dir) = ev.direction {
         put("name", Token::Text(dir));

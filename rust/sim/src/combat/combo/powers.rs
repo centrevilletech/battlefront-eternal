@@ -13,7 +13,7 @@ use super::data::{
 use super::deflect::PROVISIONAL_DEFLECT_SABER_THROW;
 use super::sweep::{
     resolve_melee_hit, BladeSegment, BladeSweep, MeleeHitOutcome, MeleeTarget, TargetId,
-    ThrowHitHistory, MAX_TARGETS_PER_ATTACK, PROVISIONAL_DAMAGE_WIDTH_RADIUS_SCALE,
+    ThrowHitHistory, MAX_LISTED_TARGETS, PROVISIONAL_DAMAGE_WIDTH_RADIUS_SCALE,
 };
 use super::CombatEnergy;
 use super::{CheckpointError, ComboState, StateEntry};
@@ -598,7 +598,7 @@ impl SaberThrowState {
             return Err(CheckpointError::InvalidDedupCount);
         }
         for rec in cp.hit_history.lists() {
-            if rec.len() > MAX_TARGETS_PER_ATTACK {
+            if rec.len() > MAX_LISTED_TARGETS {
                 return Err(CheckpointError::InvalidDedupCount);
             }
             if rec.attack_key > Self::RETURN_KEY || rec.shared_id != 0 {
@@ -947,7 +947,7 @@ impl SaberThrowState {
     }
 
     #[inline]
-    fn current_pass_key(&self) -> u32 {
+    pub(crate) fn current_pass_key(&self) -> u32 {
         if PROVISIONAL_SABER_THROW_SINGLE_HIT_PER_PASS
             && self.last_sweep_phase == SaberThrowPhase::Returning
         {

@@ -1663,8 +1663,7 @@ fn swbf2_mod_maps_for_record(
 /// `battle_content_root`), so the earlier mod's missions of it are not listed.
 /// Nothing changes with no mod installed or "Classic only" on.
 pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>) {
-    for record in bfe_content::mods::enabled_prepared(mods_dir, GameFamily::Swbf1, profile) {
-        let Some(root) = record.active_prepared_dir(mods_dir) else { continue };
+    for (record, root) in bfe_content::mods::enabled_prepared_dirs(mods_dir, GameFamily::Swbf1, profile) {
         let own: std::collections::BTreeSet<&str> = record.missions.iter().map(|m| m.map.as_str()).collect();
         let Ok(bytes) = bfe_content::files::read_file(&root.join("common/shell/shell.json"), 64 * 1024 * 1024) else {
             continue;
@@ -1701,8 +1700,7 @@ pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>
     // The missions each mod's new maps made playable, so a later mod offering the same map
     // takes them out with the earlier mod's eras.
     let mut playable_of_new_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for record in bfe_content::mods::enabled_prepared(mods_dir, GameFamily::Swbf2, profile) {
-        let Some(root) = record.active_prepared_dir(mods_dir) else { continue };
+    for (record, root) in bfe_content::mods::enabled_prepared_dirs(mods_dir, GameFamily::Swbf2, profile) {
         let dir = swbf2_dir(&root);
         let library = data.later_library.as_deref().unwrap_or(&dir);
         let lists = bfe_content_native::missions::lists(&dir, library).unwrap_or_default();

@@ -6,6 +6,16 @@ use bfe_storage::replay::{
     Records, Tape,
 };
 
+/// What a recording may name. It never holds a player's own soldier corrections, so one made before their
+/// revision changed still opens.
+fn supports() -> Supports {
+    let mut supports = Supports::of(revisions::SUPPORTS);
+    if let Some(soldier) = supports.kinds.iter_mut().find(|s| s.kind == revisions::SOLDIER) {
+        soldier.min = 1;
+    }
+    supports
+}
+
 pub struct Player {
     rows: Records,
     setup: Setup,
@@ -28,7 +38,7 @@ impl Player {
             .as_ref()
             .map(|s| {
                 let table = Table::read(s).map_err(str::to_string)?;
-                revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).map_err(|e| e.text())
+                revisions::plan(&table, &supports()).map_err(|e| e.text())
             })
             .transpose()?;
         Ok(Self {
@@ -161,5 +171,20 @@ impl Player {
     }
     pub fn tick(&self) -> f64 {
         self.cursor.floor()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_made_before_the_soldier_correction_changed_still_opens() {
+        let mut table = Table::of(revisions::WRITES);
+        let soldier = table.entries.iter_mut().find(|e| e.kind == revisions::SOLDIER).unwrap();
+        assert!(soldier.revision > 1);
+        soldier.revision = 1;
+        assert!(revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).is_err());
+        assert!(revisions::plan(&table, &supports()).is_ok());
     }
 }

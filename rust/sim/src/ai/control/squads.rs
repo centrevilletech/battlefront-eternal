@@ -81,3 +81,10 @@ pub fn vo_entry(kind: f64, context: f64, human: bool) -> Option<VoEntry> {
         suffix,
     })
 }
+
+/// The `SQUAD_LABELS` index of the menu line a spoken order lights: four
+/// lines (up, down, right, left) for each of on foot, in a vehicle and at a gun.
+pub fn menu_label(kind: f64, context: f64) -> u32 {
+    let line = [0, 3, 1, 2, 2, 3][kind as usize];
+    line + if context == 0.0 { 0 } else if context == 1.0 { 4 } else { 8 }
+}

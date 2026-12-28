@@ -456,8 +456,10 @@ impl Source {
         // A living, unseated saber hero's combo state at this publication's tick, for his own datagram.
         self.own_hero_combo = w.units.infantry.as_ref().and_then(|i| i.hero_combo(store, reference.slot as usize, tick))
             .map(|(life, combo)| (super::melee::ID_BASE + f64::from(reference.slot), life, combo));
+        // A gunner steering the rocket his seat fired is sent the rocket's controls instead of the seat's.
+        let remote = crate::units::f3::recon_ref(w.units).ok_or("canonical entity services unavailable")?.wire_own(store, &F3UnitKey::of(reference, unit), &mut self.own, foreign.recon_aspect)?;
         let mut vehicle = None;
-        if let Some(lease) = unit.seat {
+        if let Some(lease) = unit.seat.filter(|_| remote.is_none()) {
             let lease = store.seat_lease.get(lease).filter(|l| !l.released && l.unit == Some(reference) && l.generation == unit.generation)
                 .ok_or("mounted control lease prerequisite missing")?;
             if let Some(hull) = lease.vehicle {
@@ -520,8 +522,6 @@ impl Source {
                 .ok_or("Battlefront II class tuning prerequisite missing")?;
             (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), marked(w, reference, unit))?, (0., 0.))
         } else { (self.own.walker_swbf2(&unit.soldier, marked(w, reference, unit))?, (0., 0.)) };
-        let remote = crate::units::f3::recon_ref(w.units).ok_or("canonical entity services unavailable")?.wire_own(store, &F3UnitKey::of(reference, unit), &mut self.own, foreign.recon_aspect)?;
-        if remote.is_some() && !self.own.mounted.value.is_empty() { return Err("conflicting own control modes"); }
         let remote = remote.map(|(id, generation, class)| self.capture.remote_id(class).map(|definition| (id as f64, generation as f64, definition))
             .ok_or("recon content prerequisite missing")).transpose()?;
         let v = foreign.view;

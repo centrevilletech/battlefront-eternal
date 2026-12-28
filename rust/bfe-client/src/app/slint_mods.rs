@@ -148,6 +148,9 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
     let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
     let mut outcome = Outcome::Stay;
     for action in applicable(pending, keys_pressed) {
+        if mgr.checking() && !matches!(action, ModsAction::Footer(0)) {
+            continue;
+        }
         // A sheet takes every click until it is answered.
         if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
             continue;
@@ -306,7 +309,9 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     model.set_classic_available(!mgr.installed.is_empty() || mgr.classic_only);
     set_text(
         model.get_classic_line(),
-        if mgr.installed.is_empty() && !mgr.classic_only {
+        if mgr.checking() || mgr.error_text.is_some() {
+            ""
+        } else if mgr.installed.is_empty() && !mgr.classic_only {
             "No mods installed: both games play exactly as released."
         } else if mgr.classic_only {
             "On: both games play exactly as released. Your mods stay installed for when you turn it off."
@@ -381,6 +386,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
 
     // Empty states.
     let (empty_title, empty_line, empty_action) = match mgr.tab {
+        Tab::Installed if mgr.checking() => ("CHECKING INSTALLED MODS...".into(), String::new(), String::new()),
         Tab::Installed => {
             let other = mgr.installed.len() - mgr.shown_rows().len();
             if let Some(err) = &mgr.error_text {
@@ -466,7 +472,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         } else {
             String::new()
         };
-        let adds = if !e.adds.is_empty() { e.adds.join("; ") } else { e.description.clone() };
+        let adds = if e.main_zip().is_some() || e.adds.is_empty() { e.description.clone() } else { e.adds.join("; ") };
         // A card shows the start of it; the detail shows all of it.
         let adds = match adds.char_indices().nth(240) {
             Some((cut, _)) => format!("{}...", adds[..cut].trim_end()),
@@ -585,7 +591,9 @@ fn sync_detail(
             };
             list.push(fact("NEEDS", line));
         }
-        if !e.version.is_empty() {
+        let guide = super::mods_manager::featured_guide(e);
+        model.set_detail_zip_guide(guide.is_some());
+        if guide.is_none() && !e.version.is_empty() {
             list.push(fact("VERSION", e.version.clone()));
         }
         let size = size_line(e);
@@ -628,7 +636,7 @@ fn sync_detail(
             byline(&e.authors),
             badge,
             kind,
-            e.description.clone(),
+            guide.unwrap_or_else(|| e.description.clone()),
             pic.clone(),
             initials(&e.name),
             game_tag(e.game),
@@ -641,6 +649,11 @@ fn sync_detail(
             return;
         };
         let r = &m.record;
+        if let Some(package) = mgr.catalogue.iter().find(|e| e.id == r.id)
+            .and_then(|e| super::mods_manager::package_fact(e, &r.parts))
+        {
+            list.push(package);
+        }
         if let Some(generation) = r.prepared_generation {
             let label = if r.prepared_stale {
                 "Previous install"

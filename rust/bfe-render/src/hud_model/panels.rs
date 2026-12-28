@@ -596,19 +596,22 @@ impl HudModel {
             return;
         }
         let m = self.at(1., 1., true);
-        for (i, s) in ["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"].into_iter().enumerate() {
-            let mut text = Label::default();
-            let _ = text.write_str(s);
-            self.label(
-                m,
-                0.,
-                -80. + i as f64 * 18.,
-                &text,
-                0,
-                alpha(WHITE, self.command_left / 2. * if i == self.command as usize { 1. } else { 0.5 }),
-                1,
-                1.,
-            );
+        let english = [
+            ["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"],
+            ["", "", "PILE IN", "EVERYONE OUT"],
+            ["ALL CLEAR", "HOLD HER STEADY", "HOP IN", "BAIL OUT"],
+        ][self.squad_menu];
+        for (i, fallback) in english.into_iter().enumerate() {
+            let color = alpha(WHITE, self.command_left / 2. * if i == self.command as usize { 1. } else { 0.5 });
+            let y = -80. + i as f64 * 18.;
+            let id = self.squad_texts[self.squad_menu][i];
+            if id != 0 {
+                self.text(m, 0., y, id, 0, color, 1, 1., 0.);
+            } else {
+                let mut text = Label::default();
+                let _ = text.write_str(fallback);
+                self.label(m, 0., y, &text, 0, color, 1, 1.);
+            }
         }
     }
 

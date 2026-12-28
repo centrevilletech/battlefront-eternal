@@ -373,7 +373,13 @@ pub fn latch_lease(leases: &mut Slab<SeatLease>, units: &mut Slab<Unit>, control
         }
         None => {
             let u = units.get_mut(unit.expect("a bot's lease names its unit")).expect("the lease's unit");
-            latch(&mut lease.input, &mut was, &mut u.intent, aim_limit);
+            if u.remotes_active == Some(true) {
+                let mut idle = SeatIntent::default();
+                latch(&mut lease.input, &mut was, &mut idle, aim_limit);
+                was = u.intent.buttons;
+            } else {
+                latch(&mut lease.input, &mut was, &mut u.intent, aim_limit);
+            }
             None
         }
     };

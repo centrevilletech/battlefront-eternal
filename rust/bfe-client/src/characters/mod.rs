@@ -12,6 +12,8 @@ mod network;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
+pub(crate) mod trail_probe;
+#[cfg(test)]
 mod heronet;
 mod preview;
 mod rider;
@@ -288,6 +290,17 @@ impl Model {
     fn weapon_index(&self, registry: usize) -> Option<usize> {
         self.weapons.iter().position(|w| registry != 0 && w.registry == registry)
     }
+
+    fn saber_weapon(&self, held: usize) -> Option<&Weapon> {
+        self.weapons
+            .get(held)
+            .filter(|w| w.mounts.iter().any(|m| !m.edges.is_empty()))
+            .or_else(|| {
+                self.weapons
+                    .iter()
+                    .find(|w| w.mounts.iter().any(|m| !m.edges.is_empty()))
+            })
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WeaponPose {
@@ -319,6 +332,9 @@ struct Slot {
     /// The soldier's published throw and the replay of its flight, if the blade is out.
     throw: Throw,
     replay: Option<Replay>,
+    /// Launch tick of the throw most recently started in `replay`, so retaining a
+    /// completed throw field in the receiver does not restart flight after catch.
+    last_throw_launch: Option<f64>,
     seat: Option<SeatPlacement>,
     bind: Option<(Matrix4, Matrix4)>,
     weapon_pose: Option<WeaponPose>,
@@ -351,10 +367,16 @@ impl Slot {
     /// A published throw replaces what this slot knew: a flight is replayed from its launch,
     /// and a new launch restarts the replay.
     fn hear_throw(&mut self, throw: Throw) {
-        match (throw.launch, self.replay.as_ref()) {
-            (Some(l), Some(old)) if old.launch().tick == l.tick => {}
-            (Some(l), _) => self.replay = Some(Replay::new(l)),
-            (None, _) => self.replay = None,
+        match throw.launch {
+            Some(l) if self.last_throw_launch == Some(l.tick) => {}
+            Some(l) => {
+                self.last_throw_launch = Some(l.tick);
+                self.replay = Some(Replay::new(l));
+            }
+            None => {
+                self.last_throw_launch = None;
+                self.replay = None;
+            }
         }
         self.throw = throw;
     }
@@ -769,7 +791,7 @@ impl Characters {
                         .map(|mt| Mount {
                             joint: mt.joint,
                             parts: Vec::new(),
-                            edges: Vec::new(),
+                            edges: mt.edges.iter().map(saber::Edge::unregistered).collect(),
                         })
                         .collect(),
                     fire_point: w.fire_point,
@@ -825,6 +847,7 @@ impl Characters {
                 thrown: ThrownTracker::default(),
                 throw: Throw::IDLE,
                 replay: None,
+                last_throw_launch: None,
                 seat: None,
                 bind: None,
                 weapon_pose: None,
@@ -936,27 +959,39 @@ impl Characters {
                 } else {
                     0
                 };
-                if let Some(weapon) = model
-                    .weapons
-                    .get(state.weapon)
-                    .filter(|_| state.action != Action::Death && state.seat.is_none())
-                {
-                    let mut index = 0;
-                    for (mount_idx, mount) in weapon.mounts.iter().enumerate() {
-                        let held = body_state.is_some() && s.seat.is_none() && !mount.parts.is_empty();
-                        let draw_mount = held || (mount_idx == 0 && thrown_visible);
-                        if draw_mount {
+                if state.action != Action::Death && state.seat.is_none() {
+                    if let Some(weapon) = model
+                        .weapons
+                        .get(state.weapon)
+                        .filter(|_| body_state.is_some() && s.seat.is_none())
+                    {
+                        let mut index = 0;
+                        for (mount_idx, mount) in weapon.mounts.iter().enumerate() {
+                            if (mount_idx != 0 || !thrown_visible) && !mount.parts.is_empty() {
+                                records += mount.parts.len();
+                                for edge in &mount.edges {
+                                    if let Some(h) = s.edges.get(index) {
+                                        let (blade, trail) = h.budget(edge, shown, self.ribbons.trail_lifetime_for(edge));
+                                        records += blade;
+                                        ribbons += trail;
+                                    }
+                                    index += 1;
+                                }
+                            } else {
+                                index += mount.edges.len();
+                            }
+                        }
+                    }
+                    if thrown_visible {
+                        if let Some(mount) = model.saber_weapon(state.weapon).and_then(|w| w.mounts.first()) {
                             records += mount.parts.len();
-                            for edge in &mount.edges {
+                            for (index, edge) in mount.edges.iter().enumerate() {
                                 if let Some(h) = s.edges.get(index) {
                                     let (blade, trail) = h.budget(edge, shown, self.ribbons.trail_lifetime_for(edge));
                                     records += blade;
                                     ribbons += trail;
                                 }
-                                index += 1;
                             }
-                        } else {
-                            index += mount.edges.len();
                         }
                     }
                 }
@@ -1011,6 +1046,7 @@ impl Characters {
             s.thrown.reset();
             s.throw = Throw::IDLE;
             s.replay = None;
+            s.last_throw_launch = None;
             s.seat = None;
             s.bind = None;
             s.weapon_pose = None;
@@ -1043,6 +1079,7 @@ impl Characters {
             slot.edges = [saber::History::default(); 4];
             slot.thrown.reset();
             slot.replay = None;
+            slot.last_throw_launch = None;
             slot.bind = None;
             slot.seat = None;
             slot.cloth_cut = true;
@@ -1052,14 +1089,7 @@ impl Characters {
         let weapon = model.weapons.get(state.weapon);
         let edge_weapon = weapon
             .filter(|w| w.mounts.iter().any(|m| !m.edges.is_empty()))
-            .or_else(|| {
-                thrown.and_then(|_| {
-                    model
-                        .weapons
-                        .iter()
-                        .find(|w| w.mounts.iter().any(|m| !m.edges.is_empty()))
-                })
-            });
+            .or_else(|| thrown.and_then(|_| model.saber_weapon(state.weapon)));
         let has_edges = edge_weapon.is_some();
         if has_edges || thrown.is_some() {
             slot.actor
@@ -1342,6 +1372,9 @@ impl Characters {
             // leased after the first packet must also inherit the current pose.
             if receiver.control_family == bfe_family::GameFamily::Swbf2 || receiver.swbf2_plan.is_some() {
                 slot.clocks.sync_combat(receiver.swbf2_combat_display(id.0, id.1));
+                if let Some(throw) = receiver.swbf2_throw(id.0, id.1) {
+                    slot.hear_throw(throw);
+                }
             }
             let local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
             let ahead_swbf2 = if local.is_none() && ahead.is_some() {
@@ -2282,17 +2315,7 @@ impl Characters {
                 }
             }
             if let Some(tm) = draw_thrown.filter(|_| state.action != Action::Death && state.seat.is_none()) {
-                if let Some(mount) = m
-                    .weapons
-                    .get(state.weapon)
-                    .filter(|w| !w.mounts.is_empty())
-                    .or_else(|| {
-                        m.weapons
-                            .iter()
-                            .find(|w| w.mounts.iter().any(|mt| !mt.edges.is_empty()))
-                    })
-                    .and_then(|w| w.mounts.first())
-                {
+                if let Some(mount) = m.saber_weapon(state.weapon).and_then(|w| w.mounts.first()) {
                     let thrown_first = records;
                     let mut part = m.body_parts();
                     for r in &mount.parts {
@@ -2335,6 +2358,36 @@ impl Characters {
         (drawn.ribbons, drawn.trail_triangles) = self.ribbons.emit(bridge, &mut records);
         self.drawn = drawn;
         (records, bones)
+    }
+}
+
+/// The first blade a soldier shows, as `append_visible` places it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BladeShown {
+    pub flying: bool,
+    pub attacking: bool,
+    /// How far its trail reaches (metres), if one is drawn.
+    pub trail: Option<f64>,
+}
+#[cfg(test)]
+impl Characters {
+    pub(crate) fn blade_shown(&mut self, id: (u32, u32), enhanced: bool) -> Option<BladeShown> {
+        let i = *self.leases.get(&id)?;
+        let shown = clock_of(self.ahead, self.shown, Some(id));
+        let s = &mut self.slots[i];
+        let m = &self.models[s.model];
+        let state = s.actor.state_at(shown);
+        let thrown = s.thrown.matrix_at(shown);
+        let weapon = if thrown.is_some() { m.saber_weapon(state.weapon) } else { m.weapons.get(state.weapon) };
+        let mount = weapon?.mounts.iter().find(|mount| !mount.edges.is_empty())?;
+        let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
+        s.place(m, shown, &mut pose);
+        let edge = &mount.edges[0];
+        self.ribbons.enhanced = enhanced;
+        let lifetime = self.ribbons.trail_lifetime_for(edge);
+        let trail = s.edges[0].trail_reach(edge, thrown.as_ref().unwrap_or(&pose.world[mount.joint]), shown, lifetime);
+        Some(BladeShown { flying: thrown.is_some(), attacking: s.actor.trail, trail })
     }
 }
 
@@ -3129,6 +3182,149 @@ mod thrown_tests {
         assert_eq!(
             arc_charge_state(false, true, false, None, 1, Some(1), 63., &holds),
             (0., 1.)
+        );
+    }
+
+    #[test]
+    fn late_leased_remote_hero_inherits_active_swbf2_throw_and_does_not_restart_after_catch() {
+        use bfe_content::{actor::build_actor, json, zero_hash};
+        use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
+        use bfe_content_native::geometry::Geometry;
+        use bfe_sim::wire::thrown::{Launch, Throw};
+
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"hp_weapons","parent":-1,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.2,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let bone = zero_hash::crc_hex("hp_weapons");
+        let clip_crc = zero_hash::crc_hex("cobalt_sabre_stand_idle");
+        let samples = [0f32, 0., 0., 1., 0., 1.2, 0., 0., 0., 0., 1., 0., 1.2, 0.];
+        let meta = json::parse(
+            &serde_json::json!({
+                "fps": 10,
+                "banks": {"cobalt": {"clips": [{
+                    "crc": clip_crc,
+                    "flags": 0,
+                    "offset": 0,
+                    "frames": 2,
+                    "tracks": [bone]
+                }]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"weapons":[{"AnimationBank":"sabre"}]}"#).unwrap();
+        let animation = Character::bind(
+            "jedi",
+            &def,
+            &["cobalt".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        let class = Class {
+            name: "jedi".into(),
+            side: String::new(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        let prepared = assets::Prepared {
+            light: crate::online::unit_light::UnitLight::new(&bfe_content::Value::Null, None),
+            chairs: Vec::new(),
+            saber_glow: None,
+            models: vec![assets::Model {
+                class,
+                registry: 5,
+                bone_names: vec!["hp_weapons".into()],
+                attach_joint: Some(0),
+                geometry: Geometry {
+                    buffers: Vec::new(),
+                    attributes: Vec::new(),
+                    vertices: 0,
+                    indices: Vec::new(),
+                    groups: Vec::new(),
+                },
+                materials: Vec::new(),
+                parts: Vec::new(),
+                cloth: Vec::new(),
+                addon: None,
+                gear: vec![assets::Loadout {
+                    registry: 11,
+                    mounts: vec![assets::Mount {
+                        joint: 0,
+                        parts: Vec::new(),
+                        edges: vec![assets::Edge {
+                            emitter: saber::Emitter { socket: three::Matrix4::default(), width: 0.08, length: 1. },
+                            color: [0, 0, 255, 255],
+                            trail: Some([0, 0, 255, 128]),
+                            turn_on_time: 0.,
+                            texture: None,
+                            own: false,
+                        }],
+                    }],
+                    fire_point: None,
+                }],
+            }],
+        };
+        let mut chars = Characters::headless(prepared).unwrap();
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        receiver.own.id = 99.;
+        receiver.own.generation = 1.;
+        let launch = Launch {
+            tick: 100.,
+            origin: [0., 1.5, 1.],
+            direction: [0., 0., 1.],
+            speed: 24.,
+            out_time: 0.25,
+            return_time: 0.25,
+            rotation_rate: 4.,
+            release: [0., 1.2, 0.2],
+        };
+        // Populate retained throw state without pushing to transient publications (late-lease / missed delta).
+        receiver.set_test_swbf2_throw(12, 3, Throw { press: Some(85.), launch: Some(launch) });
+
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::SOLDIER as f64;
+        row[r::ID] = 12.;
+        row[r::GENERATION] = 3.;
+        row[r::CLASS_ID] = 5.;
+        row[r::HEALTH] = 100.;
+        row[r::WEAPON] = 11.;
+        row[r::TICK] = 106.;
+        receiver.set_test_row(0, row);
+        receiver.clock.shown = 106.;
+        chars.present_records(&receiver, None, None, false);
+
+        let slot_idx = *chars.leases.get(&(12, 3)).expect("remote hero leased");
+        assert!(
+            chars.slots[slot_idx].thrown.matrix_at(106.).is_some(),
+            "late-leased remote hero must show active thrown saber from retained receiver state"
+        );
+
+        // Once the replay finishes at tick 135 (after 0.25s out + 0.25s back = 30 ticks),
+        // keeping the same launch in receiver.swbf2_throw must NOT restart the replay.
+        let mut trails = 0;
+        for t in 107..=150 {
+            row[r::TICK] = f64::from(t);
+            receiver.set_test_row(0, row);
+            receiver.clock.shown = f64::from(t);
+            chars.present_records(&receiver, None, None, false);
+            let blade = chars.blade_shown((12, 3), false).expect("the hero holds a saber");
+            assert!(blade.flying || t >= 130, "in flight at {t}");
+            trails += u32::from(blade.flying && blade.trail.is_some());
+            // The last of the flight fades behind the caught blade, and nothing is left of it after.
+            assert!(t < 144 || blade.trail.is_none(), "{t}: {blade:?}");
+        }
+        assert!(trails >= 20, "the slash follows the saber out and back, not {trails} frames");
+        assert!(
+            chars.slots[slot_idx].thrown.matrix_at(150.).is_none(),
+            "finished throw must not restart while receiver still retains the completed launch"
         );
     }
 }

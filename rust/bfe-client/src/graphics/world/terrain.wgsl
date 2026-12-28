@@ -42,16 +42,13 @@ fn paint(layer: texture_2d<f32>, weight: f32, tile: vec4f, p: vec3f, dx: vec3f, 
 fn terrain(v: Interpolated) -> vec4f {
     let depth = v.current.w; // -view.z for both desktop and headset projections.
     let bias = exp2(camera.sample_offset.z);
-    let du = dpdx(v.world) * bias;
-    let dv = dpdy(v.world) * bias;
+    // ground_sample already breaks up repeated tiles. Let the projected
+    // pixel footprint choose the mip even at long view distances.
+    let dx = dpdx(v.world) * bias;
+    let dy = dpdy(v.world) * bias;
     let a = v.weights0;
     let b = v.weights1;
     let count = surface.flags.w;
-    // Enhanced terrain softens distant painted repeats. Two-layer vertex
-    // alpha materials and the fine detail texture retain their own gradients.
-    let soften = 1. + surface.maps.y * camera.top.w * 23. * smoothstep(60., 220., depth);
-    let dx = du * soften;
-    let dy = dv * soften;
     var sum = paint(albedo, a.x, surface.tiles[0], v.world, dx, dy);
     if count > 1. { sum += paint(layer1, a.y, surface.tiles[1], v.world, dx, dy); }
     if count > 2. { sum += paint(layer2, a.z, surface.tiles[2], v.world, dx, dy); }
@@ -67,7 +64,7 @@ fn terrain(v: Interpolated) -> vec4f {
     }
     let base = sum / max(total, .004);
     if surface.maps.x > 0. && depth < 80. {
-        let detail = ground_sample(detail_map, v.world.xz * .5, du.xz * .5, dv.xz * .5);
+        let detail = ground_sample(detail_map, v.world.xz * .5, dx.xz * .5, dy.xz * .5);
         let fade = smoothstep(30., 80., depth);
         return vec4f(base.rgb * mix(detail.rgb * 2., vec3f(1.), fade), base.a);
     }

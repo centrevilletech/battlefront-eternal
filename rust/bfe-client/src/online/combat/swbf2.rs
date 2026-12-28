@@ -453,7 +453,7 @@ impl MissionEffects {
     }
     /// Aura particle effect names cleared by `award-effects = off`.
     pub fn is_award_aura_effect(name: &str) -> bool {
-        powers::BUFF_DEFAULTS.iter().any(|effect| name.eq_ignore_ascii_case(effect))
+        powers::BUFF_DEFAULTS[..powers::POISON].iter().any(|effect| name.eq_ignore_ascii_case(effect))
     }
     /// Whether this client draws medal buff aura particles.
     pub fn award_effects_enabled(&self) -> bool {
@@ -907,6 +907,7 @@ mod tests {
         // Officer power buff auras are distinct from medal award auras and stay unaffected.
         assert!(!MissionEffects::is_award_aura_effect("com_sfx_buff_defense"));
         assert!(!MissionEffects::is_award_aura_effect("com_sfx_buff_poison"));
+        assert!(!MissionEffects::is_award_aura_effect("com_sfx_buffed_poison"));
 
         let mut fields = BTreeMap::new();
         fields.insert("BuffOffenseEffect".to_owned(), vec![Some(1)]);

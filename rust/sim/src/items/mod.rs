@@ -1293,7 +1293,7 @@ mod tests {
         fn shot_tick(&mut self, _owner: OrdnanceOwner, _channel: f64) -> Nullable<f64> { unimplemented!() }
         fn history_tick(&mut self) -> f64 { unimplemented!() }
         fn shooter(&mut self, _owner: OrdnanceOwner, _channel: f64) -> Shooter { unimplemented!() }
-        fn missile_target(&mut self, _target_id: f64, _target_generation: f64) -> Option<Vec3> { unimplemented!() }
+        fn missile_target(&mut self, _target_id: f64, _target_generation: f64, _position: Vec3, _heading: Vec3) -> Option<Vec3> { unimplemented!() }
         fn navigate_missile(&mut self, _position: Vec3, _velocity: &mut Vec3, _flight_class: Option<StrId>, _target_id: f64, _target_generation: f64, _dt: f64) -> f64 { unimplemented!() }
         fn water_crossing(&mut self, _from: Vec3, _to: Vec3) -> Option<Vec3> { unimplemented!() }
         fn waver(&mut self) -> f64 { unimplemented!() }

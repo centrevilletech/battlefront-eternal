@@ -1,6 +1,6 @@
 //! Sample the poses bracketing the display clock, independently of packet and draw rates.
 use super::{
-    state::{Action, Air, Direction, Row, State, TumblePhase},
+    state::{Action, AimType, Air, Direction, Row, State, TumblePhase},
     Class, Local, Mask,
 };
 use three::{Matrix4, Quaternion, Vector3};
@@ -12,6 +12,8 @@ const HISTORY: usize = 16;
 const MAX_AIM_PITCH: f64 = 0.7 * std::f64::consts::FRAC_PI_2;
 /// How far the hips turn from the aim toward travel before thighs take the remainder (72 degrees).
 const MAX_TRAVEL_TURN: f64 = 0.8 * std::f64::consts::FRAC_PI_2;
+/// How far the head looks back to the aim from a chest that goes along with the hips (36 degrees).
+const MAX_LOOK_BACK: f64 = 0.4 * std::f64::consts::FRAC_PI_2;
 /// How long after its jump clip starts the 2005 game draws a soldier leaving the ground (seconds): its animator starts
 /// the clip as soon as an update has entered the jump, the take-off moves him only in the next update (0.05 s), and
 /// the drawn time sits 0 to 1/3 of the way into an update at 60 frames a second, so 0.033 to 0.05 s; the middle.
@@ -133,6 +135,8 @@ pub struct Player {
     take_off: Option<TakeOff>,
     steering: [f64; HISTORY],
     body_turn: [f64; HISTORY],
+    /// How much of the hips' turn the chest goes along with: none for a gun or a swing, all for a saber's gait.
+    follow: [f64; HISTORY],
     aim_weights: [[f64; 2]; HISTORY],
     aim_from: [f64; 2],
     pub trail: bool,
@@ -529,6 +533,17 @@ impl Player {
                 toward(self.body_turn[self.newest], dive),
             )
         };
+        // The game turns the chest back to the aim only under a clip whose AimType is Torso. A saber's walk and
+        // run are not: the wielder goes sideways chest and all, looking back. A swing or guard faces its target.
+        let follows = !c.tables.aims(s.weapon) && sample.action.is_none() && sample.motion.aim_type != AimType::Torso;
+        let follows = f64::from(u8::from(follows));
+        let follow = if previous.is_some() {
+            let old = self.follow[self.newest];
+            let part = 4.5 * advance;
+            if part < 1. { old + (follows - old) * part } else { follows }
+        } else {
+            follows
+        };
         self.newest = (self.newest + 1) % HISTORY;
         self.count = (self.count + 1).min(HISTORY);
         self.states[self.newest] = s;
@@ -583,6 +598,7 @@ impl Player {
         self.clips[self.newest] = clip_sample;
         self.steering[self.newest] = yaw;
         self.body_turn[self.newest] = body;
+        self.follow[self.newest] = follow;
         self.aim_weights[self.newest] = aim_weights;
         let start = self.newest * pose.next.len();
         let shown = &mut pose.history[start..start + pose.next.len()];
@@ -831,10 +847,12 @@ impl Player {
         let lower = turn(hips);
         let foot_turn = if has_thighs { travel - hips } else { 0. };
         let foot = turn(foot_turn);
-        let counter = if state.seat.is_none() && state.seat_clip.is_none() {
-            faces - hips
+        let follow = self.follow[left] + a * (self.follow[right] - self.follow[left]);
+        let (counter, look) = if state.seat.is_none() && state.seat_clip.is_none() {
+            let back = faces - hips;
+            (back * (1. - follow), back.clamp(-MAX_LOOK_BACK, MAX_LOOK_BACK) * follow)
         } else {
-            0.
+            (0., 0.)
         };
         let use_spine = swing == 0. && rig.spine.iter().any(Option::is_some);
         let waist = if use_spine { counter } else { 0. };
@@ -899,8 +917,8 @@ impl Player {
                 let pivot = Vector3::new(e[12], e[13], e[14]);
                 model.premultiply(&foot).set_position_v3(&pivot);
             }
-            if waist != 0. {
-                let share = waist * rig.aim_share(i);
+            if waist != 0. || look != 0. {
+                let share = waist * rig.aim_share(i) + look * rig.head_aim_share(i);
                 if share != 0. {
                     let mut prev_pitch = 0.;
                     if torso_pitch != 0. || head_pitch != 0. {
@@ -2986,6 +3004,11 @@ mod jump_tests {
     }
 
     fn aim_modes_fixture(with_neck: bool, abdomen_fallback: bool) -> Class {
+        aim_fixture("carbine", "FullBody", with_neck, abdomen_fallback)
+    }
+
+    /// `stance` names the weapon's animations (a combo weapon's state 1 swings), `walk_aim` its walk's AimType.
+    fn aim_fixture(stance: &str, walk_aim: &str, with_neck: bool, abdomen_fallback: bool) -> Class {
         let bone = |name: &str, parent: i32, y: f64, z: f64| {
             serde_json::json!({
                 "name": name,
@@ -3044,7 +3067,7 @@ mod jump_tests {
                 vec![rib.clone(), wep.clone()]
             };
             clips.push(serde_json::json!({
-                "crc": zero_hash::crc_hex(&format!("quartz_carbine_{suffix}")),
+                "crc": zero_hash::crc_hex(&format!("quartz_{stance}_{suffix}")),
                 "flags": 0,
                 "offset": samples.len(),
                 "frames": 2,
@@ -3068,9 +3091,14 @@ mod jump_tests {
         .unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
         let archive = Archive::new(&meta, &bytes).unwrap();
-        let def = json::parse(r#"{"MaxSpeed":"6","weapons":[{"AnimationBank":"carbine"}]}"#).unwrap();
+        let swing = serde_json::json!({"bank": "quartz", "crc": zero_hash::crc_hex(&format!("quartz_{stance}_stand_shoot_full")), "frames": 2, "fps": 30});
+        let binding = serde_json::json!({"combo": "abcd1234", "bank": format!("quartz_{stance}"), "mode": "melee",
+            "stateAnimations": {"IDLE": [], "STRIKE": [{"key": "Animation", "name": "swing", "playback": "once"}]}, "clipTiming": {"swing": swing}});
+        let bindings = if stance == "sabre" { vec![binding] } else { vec![] };
+        let def = json::parse(&serde_json::json!({"MaxSpeed": "6", "weapons": [{"AnimationBank": stance, "comboBindings": bindings}]}).to_string()).unwrap();
+        let machines = json::parse(r#"{"abcd1234":{"states":[{"values":["IDLE"],"children":[]},{"values":["STRIKE"],"children":[{"key":"Attack"}]}],"animations":[]}}"#).unwrap();
         let sets = json::parse(
-            r#"{"set":[
+            &r#"{"set":[
                 {"values":["stand_idle_lower"],"children":[
                     {"key":"Loop","values":[1.0]},
                     {"key":"BlendInTime","values":[0.1]},
@@ -3103,7 +3131,8 @@ mod jump_tests {
                     {"key":"BlendInTime","values":[0.1]},
                     {"key":"BlendOutTime","values":[0.1]}
                 ]}
-            ]}"#,
+            ]}"#
+            .replace("FullBody", walk_aim),
         )
         .unwrap();
         let animation = Character::bind(
@@ -3115,13 +3144,51 @@ mod jump_tests {
             &archive,
         )
         .unwrap();
-        let tables = Tables::new(&animation, &def, &sets, &bfe_content::Value::Null).unwrap();
+        let tables = Tables::new(&animation, &def, &sets, &machines).unwrap();
         Class {
             side: String::new(),
             name: "aim_tester".into(),
             model: String::new(),
             animation,
             tables,
+        }
+    }
+
+    /// The 2005 game turns a saber wielder's chest with the hips on the way to a side (72 degrees) and only the
+    /// head looks back. A gun is held on the aim, and so is a swing.
+    #[test]
+    fn a_saber_gait_goes_sideways_chest_and_all_and_a_gun_or_a_swing_stays_on_the_aim() {
+        for (stance, aim, leads) in [("sabre", "Head", 1.), ("sabre", "Torso", 0.), ("carbine", "Head", 0.)] {
+            let class = aim_fixture(stance, aim, true, false);
+            let rig = &class.animation.rig;
+            for (yaw, side) in [(0.0_f64, 1.0_f64), (0.0, -1.0), (1.1, 1.0), (-2.4, -1.0)] {
+                let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+                let mut pose = arena.slot(0, rig.joints.len());
+                let mut player = Player::default();
+                // To one side, reversed, and a swing on the way.
+                for (leg, side, combo) in [(0, side, None), (1, -side, None), (2, -side, Some(1))] {
+                    if combo.is_some() && stance != "sabre" {
+                        continue;
+                    }
+                    let velocity = [side * 2. * yaw.cos(), 0., -side * 2. * yaw.sin()];
+                    for tick in leg * 120..leg * 120 + 120 {
+                        player.publish(&class, State { tick, yaw, combo, velocity, ..Default::default() }, &mut pose);
+                    }
+                    player.place_at(&class, f64::from(leg * 120 + 119), false, &mut pose);
+                    let leads = if combo.is_some() { 0. } else { leads };
+                    for (name, want) in [
+                        ("bone_pelvis", 72.),
+                        ("bone_ribcage", 72. * leads),
+                        ("hp_weapons", 72. * leads),
+                        ("bone_head", (72. - 0.625 * 36.) * leads),
+                    ] {
+                        let e = &pose.world[rig.joint(name).unwrap()].elements;
+                        let turn = e[8].atan2(e[10]) - yaw;
+                        let faces = turn.sin().atan2(turn.cos()).to_degrees() * side;
+                        assert!((faces - want).abs() < 0.5, "{stance} {aim} {combo:?} {name}: {faces} for {want}");
+                    }
+                }
+            }
         }
     }
 

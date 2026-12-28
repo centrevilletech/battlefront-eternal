@@ -115,9 +115,16 @@ struct OverlayReceipt {
     overlay_sizes: Option<Vec<Option<usize>>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Check the mod's own delta before any library files can hide a missing product.
 /// Older standalone roots without an installer record can still be walked.
 pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    CHECKS.set(CHECKS.get() + 1);
     validated_preparation_version(record, root).map(|_| ())
 }
 
@@ -161,7 +168,12 @@ pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<
             continue;
         }
         let size = receipt.overlay_sizes.as_ref().and_then(|sizes| sizes.get(index)).copied().flatten();
-        if !is_safe_rel_path(rel) || !dir.join(rel).metadata().is_ok_and(|m| {
+        if !is_safe_rel_path(rel) {
+            return Err(format!("{DAMAGED_FILE} {rel} in {}.", record.name));
+        }
+        // Query the file itself. On Windows a directory entry can still have
+        // the old length after a write through another hard link.
+        if !dir.join(rel).metadata().is_ok_and(|m| {
             m.is_file() && size.is_none_or(|n| usize::try_from(m.len()) == Ok(n))
         }) {
             return Err(format!("{DAMAGED_FILE} {rel} in {}.", record.name));

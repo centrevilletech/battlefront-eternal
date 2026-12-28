@@ -776,6 +776,8 @@ pub trait AiWorld: Characters {
     fn tickets(&self, team: f64) -> Option<f64>;
     fn reinforcements(&self, team: f64) -> Option<f64>;
     fn mine_ground_height(&mut self, point: Vec3) -> f64;
+    /// Whether the unit's class takes command posts.
+    fn captures_posts(&self, _unit: UKey) -> bool { true }
     /// Whether a floor lies under a post's walk point, from 2 m above it to 8 m below (a rule of ours for the
     /// 2005 bots: a point drawn over a drop is drawn again). A world without collision answers yes.
     fn objective_floor(&mut self, _point: Vec3) -> bool { true }
@@ -900,7 +902,7 @@ pub trait AiWorld: Characters {
     fn vehicles_current_controllable(&mut self, character: usize) -> Option<UKey>;
     fn vehicles_is_mounted_turret(&mut self, unit: UKey) -> bool;
     fn vehicles_empty_seats(&mut self, vehicle: UKey) -> f64;
-    fn vehicles_crew_controllers(&mut self, vehicle: UKey, except: usize) -> List<usize>;
+    fn vehicles_crew_controllers(&mut self, vehicle: UKey, source: usize) -> List<usize>;
     fn vehicles_seats_full(&mut self, vehicle: UKey) -> bool;
     fn vehicles_pending_reservations(&mut self, vehicle: UKey, team: f64) -> bool;
     fn vehicles_low_tickets(&mut self, team: f64) -> bool;

@@ -1,8 +1,12 @@
 //! Persistent storage and the native calls used by Vehicle.fireSeat.
 #[cfg(test)]
+mod atst_rocket;
+#[cfg(test)]
 mod atte;
 #[cfg(test)]
 mod seat_aim_audit;
+#[cfg(test)]
+mod walker_missiles;
 
 use super::*;
 use crate::units::f3::{self, WorldServices};
@@ -40,6 +44,9 @@ struct Mounted {
     random_binding: u32,
     /// The rounds this weapon has emitted (an observation; nothing in a battle reads it).
     fired: u32,
+    guided: bool,
+    /// The rocket its gunner steers. Until it ends, the weapon cannot fire again.
+    remote: Option<Ref<ReconDroid>>,
 }
 // Vehicle.fireSeat borrows the retained pose for geometry only. Physics and
 // leases stay in their canonical slabs; this scratch Hull must never be stored
@@ -145,10 +152,11 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
             // The first human gunner can fire before an AI bind or a life
             // reset. Attribute that first salvo to the same trigger as later ones.
             let input = FfWeaponInput { target: -2, channel: birth.channel, ..Default::default() };
+            let guided = !first_game && class.base().get(K::Droid).get("GuidedMissile").num() > 0.0;
             let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted {
                 random: None, lock_angles, state: birth.state.clone(), birth, class: Some(class),
                 missile_lock, homes, reach, keys, input, shots: Vec::with_capacity(32),
-                dirty: true, random_binding: u32::MAX, fired: 0,
+                dirty: true, random_binding: u32::MAX, fired: 0, guided, remote: None,
             });
             refs.push(r);
         }
@@ -498,7 +506,9 @@ fn fire_seat_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, sea
     } else if homes {
         w.aim_lock(lock_pick_in(world_ctx, r, &class, &w, seat, input.target, (masks, angles, ball)));
     }
-    let suppressed = tow && world_ctx.sim.store.vehicle.get(r).unwrap().tow_target >= 0.0;
+    let remote = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().remote;
+    let suppressed = tow && world_ctx.sim.store.vehicle.get(r).unwrap().tow_target >= 0.0
+        || remote.is_some_and(|droid| world_ctx.sim.store.recon_droid.get(droid).is_some_and(|d| !d.dead));
     let mut draws = Draws { units:&mut world_ctx.units,hull: r, seat: seat as u32, weapon: weapon as u32, random, binding, faults: 0, fault: "" };
     update_mounted(&mut w, weapon as u32, &class, dt, !suppressed && (held || pressed), !suppressed && pressed, reload, &mut draws, &mut shots);
     let (faults, fault) = (draws.faults, draws.fault);
@@ -553,12 +563,20 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, u.slot, human);
     }
     let config = crate::flight::FlightWorld::tuning(&mut JsWorld::new_in(world_ctx, r.slot), class.unwrap_or_default());
-    let (ordnance, channel, emitter) = {
+    let (ordnance, channel, emitter, guided) = {
         let weapon = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap();
         let b = &weapon.birth;
-        (b.ordnance, weapon.input.channel, m.emitter.map_or(b.emitter, |i| b.muzzles[i].emitter))
+        (b.ordnance, weapon.input.channel, m.emitter.map_or(b.emitter, |i| b.muzzles[i].emitter), weapon.guided.then_some(weapon.state.def))
     };
     if tow { launch_tow_in(world_ctx, r, seat, weapon, wr, &muzzle, &direction); }
+    else if let Some(def) = guided.filter(|_| f3::active_in(&world_ctx.units)) {
+        let from = remote_muzzle_in(world_ctx, r, wr, &muzzle, &direction);
+        let launched = match (owner, services) {
+            (OrdnanceOwner::Unit(unit), Some(services)) => crate::recon::module::launch_mounted_in(world_ctx, def, from, direction, unit, body, services),
+            _ => None,
+        };
+        if let Some(m) = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get_mut(wr) { m.remote = launched; }
+    }
     else if let Some(def) = ordnance {
         let flight = flying_missiles(world_ctx.movement.family(), flying).then_some((firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).class_names[class.unwrap_or_default() as usize], config.missile_lifetime, config.missile_speed));
         fire_round_in(world_ctx, def, v3(&muzzle), v3(&direction), owner, Some(body), emitter, channel, target_id, target_generation,
@@ -581,6 +599,32 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         let events = 0;
         import_f2_fired(&FfFired { shot: event, events });
     }
+}
+
+/// Where a steered rocket leaves its vehicle: past the muzzle by the weapon's FirePointExtraOffset
+/// (right, up and forward of the shot), or at the vehicle's own center when something stands between.
+fn remote_muzzle_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, wr: Ref<Mounted>, muzzle: &Vector3, direction: &Vector3) -> Vector3 {
+    let offset = {
+        let m = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap();
+        let v = m.class.as_ref().unwrap().levels[m.state.level as usize].field("FirePointExtraOffset");
+        [v.at(0).nn(0.0), v.at(1).nn(0.0), v.at(2).nn(0.0)]
+    };
+    let mut right = Vector3::default();
+    right.cross_vectors(direction, &Vector3::new(0.0, 1.0, 0.0)).normalize();
+    let mut up = Vector3::default();
+    up.cross_vectors(&right, direction);
+    let mut point = *muzzle;
+    point.add_scaled_vector(&right, offset[0]).add_scaled_vector(&up, offset[1]).add_scaled_vector(direction, offset[2]);
+    let v = world_ctx.sim.store.vehicle.get(r).unwrap();
+    let (center, body) = (vec(&v.item_center), v.body);
+    let mut way = point;
+    way.sub(&center);
+    let far = way.length();
+    if far < 1e-6 { return point; }
+    way.divide_scalar(far);
+    let world = f3::collision_world_in(&world_ctx.units);
+    let blocked = crate::units::native::ordnance_cast_in(world_ctx, world, v3(&center), v3(&way), far, Some(body), false, false).is_some();
+    if blocked { center } else { point }
 }
 
 /// Whether a hull's missiles fly by its class's flight tuning. A 2004 craft's missile is
@@ -916,6 +960,7 @@ impl State {
         for seat in &craft.seats { for &reference in seat {
             let weapon = st.weapons.get_mut(reference).unwrap();
             weapon.state.clone_from(&weapon.birth.state);
+            weapon.remote = None;
             weapon.random_binding = u32::MAX;
             weapon.shots.clear(); weapon.dirty = true;
             weapon.input = FfWeaponInput {

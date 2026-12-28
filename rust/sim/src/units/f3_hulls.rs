@@ -25,6 +25,8 @@ pub(crate) struct HullFiring {
 #[derive(Default)]
 pub(super) struct Hulls {
     rows: Vec<Option<F3HullSetup>>,
+    /// Model-space points by hull slot, bound once so steering never allocates a class name.
+    missile_targets: Vec<Box<[[f64; 3]]>>,
     members: Vec<Option<Ref<Vehicle>>>,
     bodies: Vec<Option<Ref<Vehicle>>>,
     serial: u32,
@@ -99,7 +101,10 @@ pub(crate) fn hull_explosions_in(units: &super::owner::Units, mut each: impl FnM
 pub fn f3_hull_in(world_ctx: &mut crate::world::owner::World) {
     let (row, heap) = world_ctx.sim.calls.args();
     let input = F3HullSetup::take(row, heap);
-    let body = world_ctx.sim.store.vehicle.get(input.hull).expect("adopted fleet hull").body;
+    let v = world_ctx.sim.store.vehicle.get(input.hull).expect("adopted fleet hull");
+    let body = v.body;
+    let name = String::from_utf16_lossy(world_ctx.sim.strings.units(v.name));
+    let targets = world_ctx.fleet.parity_class(&name).map_or(&[][..], |class| class.targets.as_slice());
     let id = input.member.map(super::registry::target_id).map(|id| id as usize);
     let all = world_ctx.units.hulls.get_or_insert_with(Hulls::default);
     all.rows.resize_with(all.rows.len().max(input.hull.slot as usize + 1), || None);
@@ -110,6 +115,8 @@ pub fn f3_hull_in(world_ctx: &mut crate::world::owner::World) {
     if let Some(id) = id { all.members[id] = Some(input.hull); }
     all.bodies[body.slot as usize] = Some(input.hull);
     let slot = input.hull.slot as usize;
+    all.missile_targets.resize_with(all.rows.len(), Box::default);
+    all.missile_targets[slot] = targets.into();
     if world_ctx.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {
         all.mission.resize_with(all.rows.len(), MissionHull::default);
         all.mission[slot] = MissionHull::default();
@@ -292,25 +299,26 @@ pub(crate) fn mutate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehic
 /// Vehicles.struck accepts only the actual hull collision owner. A stale body
 /// reference must not redirect a projectile to a recycled vehicle slot.
 pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner,
-    point: Option<Vector3>, services: WorldServices<'_>) {
-    let Some(r) = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten() else { return };
-    let Some(v) = world_ctx.sim.store.vehicle.get(r).filter(|v| v.body == body) else { return };
+    point: Option<Vector3>, services: WorldServices<'_>) -> bool {
+    let Some(r) = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten() else { return false };
+    let Some(v) = world_ctx.sim.store.vehicle.get(r).filter(|v| v.body == body) else { return false };
     // Vehicles.struck multiplies the authored health scale before friendly
     // fire. Keep that order even when either factor happens to be zero.
     let typed = packet.scales[binding(world_ctx.units.hulls.get_or_insert_with(Hulls::default), r).health as usize];
     let (team, human, _) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, v.team.unwrap_or(0.0), false, f3::friendly_fire_in(&world_ctx.units));
     let spot = point.map_or(1.0, |point| weak_spot(world_ctx, v, &point));
-    let (before, hull_team) = (v.health, v.team);
+    let (was_alive, before, hull_team) = (v.alive, v.health, v.team);
     let amount = packet.damage * typed * scale * spot;
     if !amount.is_finite() {
         world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle strike damage");
-        return;
+        return false;
     }
     // Take `firing` before `mutate_in` so any nested wreck explosion sees None and can never
     // credit a second hull to the launching weapon.
     let firing = world_ctx.units.hulls.as_mut().and_then(|hulls| hulls.firing.take());
     mutate_in(world_ctx, r, amount, Some(owner), services);
+    let hurt = was_alive && world_ctx.sim.store.vehicle.get(r).is_none_or(|v| v.health < before);
     if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         strike_in(world_ctx, r, owner, before, spot > 1.0);
         // The round that destroyed the hull: its weapon's medal counts the kill (Demolition).
@@ -323,6 +331,7 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
             }
         }
     }
+    hurt
 }
 
 /// The weapon and credit of the round or its own impact blast that follows (None after it).
@@ -363,6 +372,33 @@ fn weak_spot(world_ctx: &crate::world::owner::World, v: &Vehicle, point: &Vector
     let mut local = *point;
     local.apply_matrix4(&inverse);
     class.hit_locations.iter().find(|spot| spot.contains(&local)).map_or(1.0, |spot| spot.scale)
+}
+/// The part of a hull most nearly ahead of the missile, if the class marks any.
+pub(crate) fn target_part_in(world_ctx: &crate::world::owner::World, r: Ref<Vehicle>, from: [f64; 3], heading: [f64; 3]) -> Option<[f64; 3]> {
+    let targets = world_ctx.units.hulls.as_ref()?.missile_targets.get(r.slot as usize)?;
+    if targets.is_empty() { return None; }
+    let v = world_ctx.sim.store.vehicle.get(r)?;
+    nearest_ahead(targets, &Matrix4 { elements: v.matrix }, from, heading)
+}
+
+fn nearest_ahead(targets: &[[f64; 3]], hull: &Matrix4, from: [f64; 3], heading: [f64; 3]) -> Option<[f64; 3]> {
+    let (from, mut heading) = (vec(from), vec(heading));
+    heading.normalize();
+    let mut best: Option<([f64; 3], f64)> = None;
+    for &target in targets {
+        let mut point = vec(target);
+        point.apply_matrix4(hull);
+        let mut to = point;
+        to.sub(&from);
+        // Even finite coordinates from an add-on can overflow the transform or distance.
+        if !to.length_sq().is_finite() { continue; }
+        to.normalize();
+        let ahead = to.dot(&heading);
+        if best.is_none_or(|(_, most)| ahead > most) {
+            best = Some((array(point), ahead));
+        }
+    }
+    best.map(|(point, _)| point)
 }
 /// Vehicle.blastSphere keeps the authored model sphere, widened by the box.
 /// Its center follows the current matrix, including a destroyed walker's lean.
@@ -613,5 +649,30 @@ mod strike_tests {
         let held: Vec<u32> = log.since(1).map(|s| s.tick).collect();
         assert_eq!(held, (5..=20).collect::<Vec<_>>());
         assert_eq!(log.since(20).count(), 0);
+    }
+
+    #[test]
+    fn a_missile_steers_for_the_marked_part_ahead_of_it() {
+        // Two legs 2 m to each side of a walker that stands at x 100 and faces along x.
+        let legs = [[2.0, 5.0, 0.0], [-2.0, 5.0, 0.0]];
+        let mut hull = Matrix4::default();
+        hull.make_rotation_y(std::f64::consts::FRAC_PI_2);
+        hull.elements[12] = 100.0;
+        let at = |from, heading| nearest_ahead(&legs, &hull, from, heading).unwrap();
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(near(at([0.0, 5.0, -2.0], [120.0, 0.0, 0.0]), [100.0, 5.0, -2.0]));
+        assert!(near(at([0.0, 5.0, 2.0], [120.0, 0.0, 0.0]), [100.0, 5.0, 2.0]));
+        assert!(near(at([0.0, 5.0, -2.0], [120.0, 0.0, 5.0]), [100.0, 5.0, 2.0]), "it goes by the way the missile flies");
+        assert_eq!(nearest_ahead(&[], &hull, [0.0; 3], [1.0, 0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn a_missile_skips_parts_with_unusable_coordinates() {
+        let mut hull = Matrix4::default();
+        hull.make_rotation_y(std::f64::consts::FRAC_PI_4);
+        let parts = [[1.7e308, 0.0, 1.7e308], [0.0, 5.0, 0.0]];
+        let at = |parts: &[[f64; 3]]| nearest_ahead(parts, &hull, [0.0; 3], [0.0, 1.0, 0.0]);
+        assert_eq!(at(&parts), Some(parts[1]));
+        assert_eq!(at(&parts[..1]), None);
     }
 }

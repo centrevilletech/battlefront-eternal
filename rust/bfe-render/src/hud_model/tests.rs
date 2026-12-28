@@ -950,3 +950,25 @@ fn player_tags_use_the_classic_font_and_stop_with_the_combat_hud() {
     h.build_with_names(0, &[tag]);
     assert!(labels(&h).is_empty());
 }
+
+#[test]
+fn the_squad_menu_follows_the_seat_and_the_language() {
+    let mut h = model();
+    for c in 33..127 {
+        h.fonts[0].glyphs.insert(c, Glyph { page: 301, advance: 6., bounds: [0., 2., 5., 14.], uv: UV });
+    }
+    // Each letter's opacity, in the order drawn.
+    let letters = |h: &mut HudModel, line: f64, menu: f64| {
+        h.event(C::SQUAD, line, menu, 0., 0.);
+        h.build(0);
+        h.batch.draws.iter().filter(|d| d.texture == 301)
+            .flat_map(|d| (d.first / 6..(d.first + d.count) / 6).map(|quad| h.batch.tint[quad * 16 + 3])).collect::<Vec<f32>>()
+    };
+    let lit = |lines: &[&str], line: usize| lines.iter().enumerate()
+        .flat_map(|(i, text)| text.chars().filter(|c| *c != ' ').map(move |_| if i == line { 1. } else { 0.5 })).collect::<Vec<f32>>();
+    assert_eq!(letters(&mut h, 2., 0.), lit(&["MOVE OUT", "HOLD POSITION", "FOLLOW ME", "AT EASE"], 2));
+    assert_eq!(letters(&mut h, 2., 1.), lit(&["", "", "PILE IN", "EVERYONE OUT"], 2));
+    assert_eq!(letters(&mut h, 3., 2.), lit(&["ALL CLEAR", "HOLD HER STEADY", "HOP IN", "BAIL OUT"], 3));
+    h.squad_texts[1][2] = h.add_text("MONTEZ TOUS", true) as usize;
+    assert_eq!(letters(&mut h, 3., 1.), lit(&["", "", "MONTEZ TOUS", "EVERYONE OUT"], 3));
+}

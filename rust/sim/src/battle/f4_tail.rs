@@ -164,6 +164,10 @@ impl Root {
 pub(crate) fn wire_class_room_in(battle: &BattleOwner, store: &Store, team: usize, class: StrId) -> bool {
     event_rules_in(battle).is_none_or(|rules| rules.has_room(store, team, class))
 }
+/// Whether soldiers of a class take command posts (heroes of the 2004 game do not).
+pub(crate) fn captures_posts_in(battle: &BattleOwner, class: crate::store::DefId) -> bool {
+    battle.tail.as_ref().is_none_or(|tail| tail.owner.prepared.registry.captures(class))
+}
 pub(crate) fn event_rules_in(battle: &BattleOwner) -> Option<&super::rules::events::EventDriven> {
     match &battle.tail.as_ref()?.owner.tail.rules {
         RuleSet::EventDriven(mode) => Some(mode),

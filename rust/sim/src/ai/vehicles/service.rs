@@ -578,7 +578,10 @@ pub trait VehicleServices: VehicleStorage {
     fn is_mounted_turret<W: World + ?Sized>(&self, w: &W, sender: Option<Obj>) -> bool {
         let Some(s) = sender else { return false };
         let u = w.unit(s);
-        u.turret.is_some() || u.lease.is_some_and(|l| w.lease(l).turret.is_some()) || u.seat.is_some_and(|l| w.lease(l).turret.is_some())
+        // A person at a vehicle's gun too. A bot there keeps the driver's lines, which sound the same.
+        let gun = u.network_human && u.seat.map(|l| w.lease(l)).filter(|l| l.index > 0.0)
+            .and_then(|l| w.hull_seat(l.vehicle?, l.index as usize)).is_some_and(|seat| seat.weapons > 0);
+        gun || u.turret.is_some() || u.lease.is_some_and(|l| w.lease(l).turret.is_some()) || u.seat.is_some_and(|l| w.lease(l).turret.is_some())
     }
 
     /// emptySeats(sender).

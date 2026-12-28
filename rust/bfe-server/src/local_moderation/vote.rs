@@ -250,7 +250,12 @@ mod tests {
             clients.push(ep);
             keys.push(key);
         }
-        assert!(players::reports_ready());
+        // The recorder opens its database on its own thread, slowly on a busy machine.
+        let until = Instant::now() + Duration::from_secs(30);
+        while !players::reports_ready() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let original = code(&server.peers[&keys[0]]).to_string();
         let call = ["kick", &original];
         // Five other prefixes. Two people share the last one.

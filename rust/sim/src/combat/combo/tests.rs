@@ -245,7 +245,7 @@ impl World for BoltTestWorld {
     fn shot_tick(&mut self, _: OrdnanceOwner, _: f64) -> Nullable<f64> { Nullable::Null }
     fn history_tick(&mut self) -> f64 { 0.0 }
     fn shooter(&mut self, _: OrdnanceOwner, _: f64) -> Shooter { Shooter { fire_id: 0.0, unit: 0.0, generation: 0.0 } }
-    fn missile_target(&mut self, _: f64, _: f64) -> Option<Vec3> { None }
+    fn missile_target(&mut self, _: f64, _: f64, _: Vec3, _: Vec3) -> Option<Vec3> { None }
     fn navigate_missile(&mut self, _: Vec3, _: &mut Vec3, _: Option<StrId>, id: f64, _: f64, _: f64) -> f64 { id }
     fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { None }
     fn waver(&mut self) -> f64 { 0.0 }
@@ -570,6 +570,24 @@ fn sweep_reads_canonical_half_dedup_never_evicts_and_deflect_powers_fail_closed(
         history.record(key_b, 0, 1.0, TargetId::Life(99)),
         "filling attack A's 8-target list must not suppress attack B"
     );
+    // Vehicles and buildings fill their own places, not the soldiers'.
+    let mut mixed = HitHistory::new();
+    for slot in 0..MAX_TARGETS_PER_ATTACK as u32 {
+        assert!(mixed.record(key_a, 0, 1.0, TargetId::Body { generation: 1, slot }));
+    }
+    assert!(!mixed.record(key_a, 0, 1.0, TargetId::Body { generation: 1, slot: 99 }));
+    for id in 1..=(MAX_TARGETS_PER_ATTACK as u32) {
+        assert!(mixed.record(key_a, 0, 1.0, TargetId::Life(id)), "soldier {id} after eight bodies");
+    }
+
+    let full = mixed.lists()[0].targets();
+    assert!(HitListRecord::from_parts(key_a, 0, 1., full).is_some());
+    for id in [TargetId::Life(100), TargetId::Body { generation: 1, slot: 100 }] {
+        let mut unbalanced = full.to_vec();
+        let other = usize::from(matches!(id, TargetId::Body { .. })) * MAX_TARGETS_PER_ATTACK;
+        unbalanced[other] = id;
+        assert!(HitListRecord::from_parts(key_a, 0, 1., &unbalanced).is_none());
+    }
 
     // 3. DeflectableKind fails closed on sticky/grenade/unknown bases, and zero incoming_dir fails.
     let grenade_def = OrdnanceDef::read(|k| match k {

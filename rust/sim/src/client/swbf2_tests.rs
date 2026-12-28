@@ -583,6 +583,60 @@ mod thrown {
     }
 
     #[test]
+    fn online_held_rifle_fire_draws_inside_the_replayed_cone_after_a_correction() {
+        use crate::combat::defs::{Js, JsObj};
+        use crate::gen::{ClientShot, Weapon};
+        use crate::store::DefId;
+        use std::rc::Rc;
+        let rifle = [
+            ("base", Js::Str("cannon".into())), ("channel", Js::Num(0.)),
+            ("ordnance", Js::Obj(Rc::new(JsObj { fields: vec![("base".into(), Js::Str("bolt".into()))], def: None }))),
+            ("RoundsPerClip", Js::Num(50.)), ("ShotDelay", Js::Num(0.166)),
+            ("YawSpread", Js::Num(0.225)), ("PitchSpread", Js::Num(0.225)),
+            ("SpreadThreshold", Js::Num(3.)), ("SpreadLimit", Js::Num(1.25)),
+            ("SpreadPerShot", Js::Num(0.75)), ("SpreadRecoverRate", Js::Num(2.)),
+        ];
+        let tuning = tuning();
+        let history = authority(&tuning, None, held_fire);
+        let fire = |online, corrected| {
+            let (world, mut collision) = floor();
+            let mut prediction = armed(tuning, &rifle);
+            prediction.set_online_spread(online);
+            let mut gun = Weapon::create(DefId(0), &prediction.arsenal.defs, true);
+            let from = if corrected {
+                // The press is acknowledged. Its seed and cursor are absent
+                // from the checkpoint, but ammunition, kick and wait survive.
+                replay_with(&mut prediction, &mut collision, world, &history, PRESS - 1, CORRECTED, held_fire, &arsenal_words(&gun));
+                gun = prediction.arsenal.weapons[0].clone();
+                gun.salvo_seed = None;
+                gun.salvo_count = 0.;
+                CORRECTED
+            } else {
+                PRESS - 1
+            };
+            replay_with(&mut prediction, &mut collision, world, &history, from, PRESS + 111, held_fire, &arsenal_words(&gun));
+            let shots = prediction.notices.as_chunks::<{ ClientShot::WORDS + Soldier::WORDS }>().0.iter()
+                .map(|words| ClientShot::take(words, &[]))
+                .filter(|s| s.tick > CORRECTED as f64)
+                .map(|s| (s.tick, [s.yaw.to_degrees(), s.pitch.to_degrees()])).collect::<Vec<_>>();
+            (shots, arsenal_words(&prediction.arsenal.weapons[0]))
+        };
+        let (online, state) = fire(true, true);
+        let (local, local_state) = fire(false, true);
+        assert_eq!(state, local_state);
+        assert_eq!(online, fire(true, false).0);
+        assert_eq!(online.len(), 11);
+        assert!(local.iter().all(|(_, angles)| *angles == [0.; 2]));
+        for (i, (tick, angles)) in online.iter().enumerate() {
+            assert_eq!(*tick, (PRESS + (i + 1) * 10) as f64);
+            assert_ne!(*angles, [0.; 2]);
+            let bound = 0.225 + ((i + 1) as f64 * (0.75 - 2. / 6.) - 3.).clamp(0., 1.25 - 2. / 6.);
+            assert!(angles.iter().all(|v| v.abs() <= bound + 1e-9));
+        }
+        assert!(online.windows(2).all(|pair| pair[0].1 != pair[1].1));
+    }
+
+    #[test]
     fn jumping_and_firing_together_predicts_only_a_held_shot_on_landing() {
         use crate::combat::defs::Js;
         use crate::gen::{ClientAction, ClientShot, Weapon};

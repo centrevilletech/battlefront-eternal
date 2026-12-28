@@ -16,13 +16,10 @@ pub struct FramePlan {
     pub trace: [f64; L::OPERATIONS * C::LEN],
     pub operations: [Operation; L::OPERATIONS],
     pub count: usize,
-    // Native rendering may hold distant moving casters on a slow frame.
-    // The default retains the client's cadence and every invalid window refreshes.
-    pub shadow_periods: [u32; 4],
 }
 impl Default for FramePlan {
     fn default() -> Self {
-        let mut plan = Self { facts: [0.; F::LEN], state: [0.; S::LEN], trace: [0.; L::OPERATIONS * C::LEN], operations: [Operation::default(); L::OPERATIONS], count: 0, shadow_periods: [1; 4] };
+        let mut plan = Self { facts: [0.; F::LEN], state: [0.; S::LEN], trace: [0.; L::OPERATIONS * C::LEN], operations: [Operation::default(); L::OPERATIONS], count: 0 };
         for i in 0..L::PROBES { plan.state[S::PROBE_LAST+i] = f64::NEG_INFINITY; plan.state[S::PROBE_EYE+3*i+1] = f64::INFINITY; }
         plan.state[S::CLOUD_LAST] = f64::NEG_INFINITY;
         for i in 0..L::MIRRORS { plan.state[S::MIRROR_LEVEL+i] = f64::NAN; }
@@ -33,18 +30,7 @@ fn count(value: f64, max: usize) -> usize { (value as usize).min(max) }
 fn distance(a: &[f64], b: &[f64]) -> f64 {
     let x = a[0]-b[0]; let y = a[1]-b[1]; let z = a[2]-b[2]; x*x+y*y+z*z
 }
-fn shadow_due(facts: &[f64], frame: f64, periods: &[u32; 4], index: usize) -> bool {
-    let cascades = count(facts[F::SHADOW_COUNT], L::CASCADES);
-    if index >= cascades { return false; }
-    if facts[F::SHADOW_DIRTY + index] != 0. || facts[F::SHADOW_MOVED + index] != 0. { return true; }
-    let period = periods[index].max(if cascades > 2 && index + 1 == cascades { 2 } else { 1 });
-    let phase = if periods[index] > 1 { index } else { 0 };
-    (count(frame, u32::MAX as usize) + phase).is_multiple_of(period as usize)
-}
 impl FramePlan {
-    pub fn shadow_due(&self, index: usize) -> bool {
-        shadow_due(&self.facts, self.state[S::FRAME], &self.shadow_periods, index)
-    }
     // Water.reflect's hold policy and SkyProbe.update's cadence. View/clip
     // numerics are facts until the scene owner consumes native camera rows.
     pub fn select(&mut self) {
@@ -70,13 +56,14 @@ impl FramePlan {
         let below = f[F::WATER_EYE_Y] < f[F::WATER_LEVEL] && f[F::WATER_OVER] != 0.;
         s[S::UNDERWATER] = (below && f[F::WATER_SCALE] == 0.) as u8 as f64;
         s[S::FOG] = (below && f[F::WATER_SCALE] != 0. && f[F::WATER_OCEAN] == 0.) as u8 as f64;
-        // planCascades: a moved/invalid window refreshes both maps. Only the
-        // distant dynamic cascade alternates, and never before its first draw.
+        // A dirty window refreshes its static map. The moving casters are drawn
+        // into every cascade each frame: a held map keeps a soldier where he was,
+        // and the body that has moved on since is shaded by its own old depth.
         let cascades = count(f[F::SHADOW_COUNT], L::CASCADES);
         for i in 0..L::CASCADES {
             let dirty = f[F::SHADOW_DIRTY+i] != 0.;
             s[S::SHADOW_STATIC+i] = (i<cascades && dirty) as u8 as f64;
-            s[S::SHADOW_DYNAMIC+i] = shadow_due(f, s[S::FRAME], &self.shadow_periods, i) as u8 as f64;
+            s[S::SHADOW_DYNAMIC+i] = (i<cascades) as u8 as f64;
         }
     }
     // The operation store is bounded independently of imported view counts.
@@ -234,19 +221,22 @@ mod shadow_cadence_test {
         }
     }
     #[test]
-    fn moved_or_invalid_cascades_refresh_even_on_a_held_frame() {
-        let mut plan = FramePlan::default();
-        plan.facts[F::SHADOW_COUNT] = 4.;
-        plan.shadow_periods = [1, 2, 4, 4];
-        plan.state[S::FRAME] = 1.;
-        assert!(plan.shadow_due(0));
-        assert!(!plan.shadow_due(2));
-        plan.facts[F::SHADOW_MOVED + 2] = 1.;
-        assert!(plan.shadow_due(2));
-        plan.facts[F::SHADOW_MOVED + 2] = 0.;
-        plan.facts[F::SHADOW_DIRTY + 2] = 1.;
-        plan.select();
-        assert_eq!(plan.state[S::SHADOW_STATIC + 2], 1.);
-        assert_eq!(plan.state[S::SHADOW_DYNAMIC + 2], 1.);
+    fn moving_casters_are_drawn_into_every_cascade_each_frame() {
+        for cascades in 1..=L::CASCADES {
+            let mut plan = FramePlan::default();
+            plan.facts[F::MAIN] = 1.;
+            plan.facts[F::SHADOW_COUNT] = cascades as f64;
+            for frame in 0..8 {
+                // Only the first frame's windows are new; the rest are held.
+                for i in 0..cascades { plan.facts[F::SHADOW_DIRTY + i] = f64::from(u8::from(frame == 0)); }
+                plan.select(); plan.plan();
+                let drawn = |first: usize| (0..L::CASCADES)
+                    .filter(|i| plan.operations[..plan.count].iter().any(|o| o.kind == O::DRAW && o.role == first + i))
+                    .count();
+                assert_eq!(drawn(R::SHADOW_DYNAMIC0), cascades, "frame {frame}, {cascades} cascades");
+                assert_eq!(drawn(R::SHADOW_STATIC0), if frame == 0 { cascades } else { 0 });
+                plan.complete(true);
+            }
+        }
     }
 }

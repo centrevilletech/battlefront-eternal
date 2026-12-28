@@ -33,6 +33,8 @@ pub const MAX_RIGS: usize = 64;
 pub const MAX_BANKS: usize = 8;
 pub const MAX_CLIPS_PER_BANK: usize = 64;
 pub const MAX_BONES: usize = 64;
+/// Far above any bank's own skeleton (at most `MAX_BONES` of its joints are keyed).
+const MAX_JOINTS_PER_BANK: usize = 1024;
 pub const MAX_PARTS_PER_RIG: usize = 64;
 pub const MAX_FRAMES: usize = 4096;
 pub const MAX_VERTICES_PER_PART: usize = 65_536;
@@ -93,6 +95,14 @@ struct PreparedPart {
     material: Material,
 }
 
+/// A joint of the bank only: its keys in each clip, and its place where a clip has none.
+#[derive(Clone)]
+struct Omitted {
+    track_offsets: Vec<Option<usize>>,
+    place: Vector3,
+    turn: Quaternion,
+}
+
 #[derive(Clone)]
 struct Bone {
     name: String,
@@ -101,6 +111,10 @@ struct Bone {
     parent: Option<usize>,
     bind_pos: Vector3,
     fixed_pivot: bool,
+    /// The bank's joints the rig leaves out between this bone and its parent, nearest first.
+    omitted: Vec<Omitted>,
+    /// The bind in the nearest of those joints' frame.
+    rest: (Vector3, Quaternion),
     bind_rot: Quaternion,
     bind_scale: Vector3,
 }
@@ -573,6 +587,8 @@ fn parse_rig(
             && parent.is_some_and(|p| bones[p].name == "bone_r_forearm");
         bones.push(Bone {
             fixed_pivot,
+            omitted: Vec::new(),
+            rest: Default::default(),
             name,
             crc,
             track_offsets: Vec::new(),
@@ -711,20 +727,28 @@ fn seen_from_behind_unless_bound(
 /// its own camera and timing, and a missing or incompatible rig keeps its arms.
 fn arm_look(
     source: &str,
-    bank: &str,
+    bank: usize,
     rigs: &serde_json::Map<String, Value>,
-    loaded: &[String],
+    loaded: &[(String, usize)],
 ) -> Option<usize> {
     let source = source.trim().replace('\\', "/");
     let (archive, model) = source.rsplit_once(';')?;
     if archive.is_empty() || model.is_empty() { return None; }
     // A shared model may have a separate rig ID for each bank.
-    loaded.iter().position(|id| {
+    loaded.iter().position(|(id, rig_bank)| {
         let Some(rig) = rigs.get(id) else { return false };
         rig["kind"].as_str() != Some("cockpit")
-            && rig["bank"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(bank))
+            && *rig_bank == bank
             && rig["source"].as_str().is_some_and(|s| s.replace('\\', "/").eq_ignore_ascii_case(&source))
     })
+}
+
+/// A loaded rig by its exact ID, else by one that differs only in case, with
+/// the bank its bones were bound to: its keys can be read in no other.
+fn loaded_rig(rigs: &[(String, usize)], id: &str) -> Option<(usize, usize)> {
+    let at = rigs.iter().position(|(name, _)| name == id)
+        .or_else(|| rigs.iter().position(|(name, _)| name.eq_ignore_ascii_case(id)))?;
+    Some((at, rigs[at].1))
 }
 
 fn resolve_class_binding(
@@ -732,20 +756,10 @@ fn resolve_class_binding(
     registry: usize,
     record: &Source,
     classes_obj: &serde_json::Map<String, Value>,
-    rigs_obj: &serde_json::Map<String, Value>,
-    rig_names: &[String],
-    bank_names: &[String],
+    rigs: &[(String, usize)],
 ) -> Result<Option<ClassBinding>, String> {
     if let Some(centry) = classes_obj.get(key) {
-        let rig_key = centry["rig"].as_str().unwrap_or("").to_ascii_lowercase();
-        let bank_key = centry["bank"]
-            .as_str()
-            .unwrap_or("humanfp")
-            .to_ascii_lowercase();
-        let Some(rig_idx) = rig_names.iter().position(|n| *n == rig_key) else {
-            return Ok(None);
-        };
-        let Some(bank_idx) = bank_names.iter().position(|n| *n == bank_key) else {
+        let Some((rig, bank)) = loaded_rig(rigs, centry["rig"].as_str().unwrap_or("")) else {
             return Ok(None);
         };
         let aim_tension = centry["aimTension"]
@@ -754,8 +768,8 @@ fn resolve_class_binding(
             .unwrap_or(0.0);
         return Ok(Some(ClassBinding {
             registry,
-            rig: rig_idx,
-            bank: bank_idx,
+            rig,
+            bank,
             aim_tension,
             fov: finite_f64(&centry["fov"], "class first-person field of view")?.to_radians(),
         }));
@@ -767,18 +781,8 @@ fn resolve_class_binding(
         .rsplit(';')
         .next()
         .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let Some(rig_idx) = rig_names.iter().position(|n| *n == rig_key) else {
-        return Err(format!("first-person: missing class binding {key}"));
-    };
-    let bank_key = rigs_obj
-        .iter()
-        .find(|(id, _)| id.eq_ignore_ascii_case(&rig_key))
-        .and_then(|(_, rig)| rig["bank"].as_str())
-        .unwrap_or("humanfp")
-        .to_ascii_lowercase();
-    let Some(bank_idx) = bank_names.iter().position(|n| *n == bank_key) else {
+        .trim();
+    let Some((rig, bank)) = loaded_rig(rigs, rig_key) else {
         return Err(format!("first-person: missing class binding {key}"));
     };
     let fov = class_property(record, "firstpersonfov")
@@ -791,8 +795,8 @@ fn resolve_class_binding(
         .unwrap_or(0.0);
     Ok(Some(ClassBinding {
         registry,
-        rig: rig_idx,
-        bank: bank_idx,
+        rig,
+        bank,
         aim_tension,
         fov: fov.to_radians(),
     }))
@@ -1041,6 +1045,7 @@ impl Prepared {
         if anims.iter().any(|x| !x.is_finite()) {
             return Err("first-person: non-finite sample in anims.bin".into());
         }
+        let farthest = farthest(&anims);
         let (bank_names, banks) = parse_banks(&manifest, &anims)?;
         if ["humanfp", "droidekafp", "sbdroidfp"].iter().any(|n| !bank_names.iter().any(|bank| bank == n)) {
             return Err("first-person: missing required animation bank".into());
@@ -1085,7 +1090,7 @@ impl Prepared {
         if cockpit_count > MAX_RIGS || rigs_obj.len() - cockpit_count > MAX_RIGS {
             return Err(format!("first-person: more than {MAX_RIGS} arm rigs or cockpits"));
         }
-        let mut rig_names = Vec::with_capacity(rigs_obj.len());
+        let mut rig_banks: Vec<(String, usize)> = Vec::with_capacity(rigs_obj.len());
         let mut rigs = Vec::with_capacity(rigs_obj.len());
         for (rig_id, rentry) in rigs_obj {
             let seats = if rentry["kind"].as_str() == Some("cockpit") {
@@ -1142,7 +1147,10 @@ impl Prepared {
             )?;
             budget.bind_reflections(&mut content.textures, &manifest, &mut rig.parts)?;
             bind_tracks(&mut rig.bones, &banks[bank_index].clips);
-            rig_names.push(rig_id.to_ascii_lowercase());
+            let joints = manifest["banks"].as_object().and_then(|all| all.values().nth(bank_index))
+                .and_then(|bank| bank["skeleton"]["joints"].as_array());
+            bind_omitted(&mut rig.bones, joints.map_or(&[], Vec::as_slice), &banks[bank_index].clips, farthest);
+            rig_banks.push((rig_id.clone(), bank_index));
             rigs.push(rig);
         }
 
@@ -1156,7 +1164,7 @@ impl Prepared {
             let fov = finite_f64(&row["fov"], "class field of view")?;
             if row["rig"].as_str().and_then(|id| rigs_obj.get(id)).and_then(|rig| rig["bank"].as_str()) != row["bank"].as_str()
                 || !(1. < fov && fov < 179.) || finite_f64(&row["aimTension"], "class aim tension")? < 0.
-                || !row["rig"].as_str().is_some_and(|v| rig_names.iter().any(|n| n == v))
+                || !row["rig"].as_str().is_some_and(|v| rig_banks.iter().any(|(n, _)| n == v))
                 || !row["bank"].as_str().is_some_and(|v| bank_names.iter().any(|n| n == v)) {
                 return Err(format!("first-person: invalid class binding {name}"));
             }
@@ -1177,16 +1185,14 @@ impl Prepared {
                 reg_id as usize,
                 &class.record,
                 classes_obj,
-                rigs_obj,
-                &rig_names,
-                &bank_names,
+                &rig_banks,
             );
             let soldier = matches!(class.record.get("base").and_then(Source::as_str), Some("soldier" | "walkerdroid"));
             if let Some(mut binding) = seen_from_behind_unless_bound(found, &key, soldier, &manifest["thirdPersonOnly"])? {
                 if let Some(source) = content.looks.class(&side, &cname)
                     .and_then(|look| look.def.get("FirstPerson")).and_then(Source::as_str)
                 {
-                    if let Some(rig) = arm_look(source, &bank_names[binding.bank], rigs_obj, &rig_names) {
+                    if let Some(rig) = arm_look(source, binding.bank, rigs_obj, &rig_banks) {
                         binding.rig = rig;
                     }
                 }
@@ -2139,10 +2145,99 @@ fn slerp_q(a: Quaternion, mut b: Quaternion, t: f64) -> Quaternion {
 
 fn bind_tracks(bones: &mut [Bone], clips: &[Clip]) {
     for bone in bones {
-        bone.track_offsets = clips.iter().map(|clip| {
-            clip.tracks.iter().find(|track| track.bone_crc == bone.crc).map(|track| track.offset)
-        }).collect();
+        bone.track_offsets = track_offsets(bone.crc, clips);
     }
+}
+
+fn track_offsets(crc: u32, clips: &[Clip]) -> Vec<Option<usize>> {
+    clips.iter().map(|clip| {
+        clip.tracks.iter().find(|track| track.bone_crc == crc).map(|track| track.offset)
+    }).collect()
+}
+
+/// A mod's rig can leave out joints its bank keys the next bone under (its
+/// droideka arms lack `bone_shoulders`, and the weapon's mount the whole right
+/// arm). The bone's keys are in the nearest one's frame, so they are carried
+/// through all of them. A chain that is unclear, or does not give the bone's
+/// bind again, leaves the bone as it is. A skeleton too large, or one whose
+/// bones could stand past what the renderer takes, leaves the rig. `farthest`
+/// is the largest number in the samples.
+fn bind_omitted(bones: &mut [Bone], joints: &[Value], clips: &[Clip], farthest: f32) {
+    if joints.len() > MAX_JOINTS_PER_BANK { return }
+    let id = |joint: &Value, key: &str| joint[key].as_str().and_then(|s| parse_u32_hex(s, key).ok());
+    // None for a CRC two joints share.
+    let mut tree: HashMap<u32, Option<&Value>> = HashMap::new();
+    for joint in joints {
+        let Some(crc) = id(joint, "crc") else { continue };
+        tree.entry(crc).and_modify(|j| *j = None).or_insert(Some(joint));
+    }
+    let numbers = |joint: &Value, key: &str, n: usize| {
+        let list = joint[key].as_array().filter(|list| list.len() == n)?;
+        list.iter().map(|v| v.as_f64().filter(|v| (*v as f32).is_finite())).collect::<Option<Vec<_>>>()
+    };
+    let read = |joint: &Value| {
+        let (p, q) = (numbers(joint, "position", 3)?, numbers(joint, "rotation", 4)?);
+        let mut turn = Quaternion::new(q[0], q[1], q[2], q[3]);
+        ((turn.length_sq() - 1.).abs() < 0.02).then(|| { turn.normalize(); (Vector3::new(p[0], p[1], p[2]), turn) })
+    };
+    let mut total = bones.len();
+    for i in 0..bones.len() {
+        let Some(parent) = bones[i].parent.filter(|_| !bones[i].fixed_pivot) else { continue };
+        let parent = bones[parent].crc;
+        let mut chain: Vec<(u32, Vector3, Quaternion)> = Vec::new();
+        let mut up = tree.get(&bones[i].crc).copied().flatten().and_then(|j| id(j, "parentCrc"));
+        let clear = loop {
+            let Some(crc) = up else { break false };
+            if bones.iter().any(|b| b.crc == crc) { break crc == parent }
+            let Some(above) = tree.get(&crc).copied().flatten() else { break false };
+            let Some((place, turn)) = read(above) else { break false };
+            // A ring ends here too.
+            if total + chain.len() == MAX_BONES {
+                bones.iter_mut().for_each(|b| b.omitted.clear());
+                return;
+            }
+            chain.push((crc, place, turn));
+            up = id(above, "parentCrc");
+        };
+        if !clear || chain.is_empty() { continue }
+        // The bone's bind in the nearest joint's frame, for a clip that keys
+        // only the joints above it.
+        let (mut place, mut turn) = (bones[i].bind_pos, bones[i].bind_rot);
+        for (_, p, q) in chain.iter().rev() {
+            let mut back = *q;
+            back.conjugate();
+            place.sub(p).apply_quaternion(&back);
+            turn.premultiply(&back);
+        }
+        let (mut again, bind) = (place, bones[i].bind_pos);
+        for (_, p, q) in &chain { again.apply_quaternion(q).add(p); }
+        // False for an infinite place too.
+        let same = again.distance_to(&bind) < 1e-3;
+        if !same { continue }
+        total += chain.len();
+        bones[i].rest = (place, turn);
+        bones[i].omitted = chain.into_iter()
+            .map(|(crc, place, turn)| Omitted { track_offsets: track_offsets(crc, clips), place, turn }).collect();
+    }
+    // How far from the root any clip, or a blend of two, can put each bone,
+    // whichever way the joints turn, and how much it can be stretched.
+    let mut reach: Vec<(f64, f64)> = Vec::with_capacity(bones.len());
+    for bone in bones.iter() {
+        let (from, stretch) = bone.parent.map_or((0., 1.), |p| reach[p]);
+        let binds = bone.bind_pos.length() + bone.omitted.iter().map(|joint| joint.place.length()).sum::<f64>();
+        let keys = 2. * f64::from(farthest) * (1 + bone.omitted.len()) as f64;
+        let scale = &bone.bind_scale;
+        let most = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+        reach.push((from + stretch * (binds + keys), stretch * most));
+    }
+    let limit = f64::from(f32::MAX) / 2.;
+    if !reach.iter().all(|(far, stretch)| *far < limit && *stretch < limit) {
+        bones.iter_mut().for_each(|b| b.omitted.clear());
+    }
+}
+
+fn farthest(anims: &[f32]) -> f32 {
+    anims.iter().fold(0., |most, v| most.max(v.abs()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2166,18 +2261,34 @@ fn sample_clip(
     let f1 = (f0 + 1).min(clip.frames.saturating_sub(1));
     let frac = (f - f0 as f64).clamp(0.0, 1.0);
 
-    for (bone_idx, bone) in bones.iter().enumerate() {
-        let Some(offset) = bone.track_offsets[clip_index] else { continue };
-        let i0 = offset + f0 * 7;
-        let i1 = offset + f1 * 7;
-        let s0 = &anims[i0..i0 + 7];
-        let s1 = &anims[i1..i1 + 7];
+    // None past the end of the samples, as for a bone the clip has no keys for.
+    let sample = |offset: usize| {
+        let frame = |f: usize| anims.get(offset + f * 7..)?.first_chunk::<7>();
+        let (s0, s1) = (frame(f0)?, frame(f1)?);
         let q0 = Quaternion::new(s0[0] as f64, s0[1] as f64, s0[2] as f64, s0[3] as f64);
         let q1 = Quaternion::new(s1[0] as f64, s1[1] as f64, s1[2] as f64, s1[3] as f64);
         let p0 = Vector3::new(s0[4] as f64, s0[5] as f64, s0[6] as f64);
         let p1 = Vector3::new(s1[4] as f64, s1[5] as f64, s1[6] as f64);
-        out_rot[bone_idx] = slerp_q(q0, q1, frac);
-        out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { lerp_v3(p0, p1, frac) };
+        Some((lerp_v3(p0, p1, frac), slerp_q(q0, q1, frac)))
+    };
+    let keys = |tracks: &[Option<usize>]| tracks.get(clip_index).copied().flatten().and_then(sample);
+    for (bone_idx, bone) in bones.iter().enumerate() {
+        let own = keys(&bone.track_offsets);
+        if let Some((place, turn)) = own {
+            out_rot[bone_idx] = turn;
+            out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { place };
+        }
+        if bone.omitted.is_empty() { continue }
+        let mut keyed = own.is_some();
+        let (mut at, mut rot) = own.unwrap_or(bone.rest);
+        for joint in &bone.omitted {
+            let moved = keys(&joint.track_offsets);
+            keyed |= moved.is_some();
+            let (place, turn) = moved.unwrap_or((joint.place, joint.turn));
+            at.apply_quaternion(&turn).add(&place);
+            rot.premultiply(&turn);
+        }
+        if keyed { (out_pos[bone_idx], out_rot[bone_idx]) = (at, rot); }
     }
 }
 
@@ -2903,6 +3014,137 @@ mod tests {
             assert!((p[1].z - expected_z).abs() < 1e-6, "{bank_name}");
             assert!(q[1].x > 0.1, "{bank_name} wrist should still rotate");
         }
+    }
+
+    // The left arm and the weapon stand where the whole rig's do when a mod's
+    // rig leaves out the shoulders and the right arm, which the clip moves.
+    #[test]
+    fn arms_without_their_shoulders_stand_where_the_whole_rigs_do() {
+        let still = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let names = ["dummyroot", "bone_shoulders", "bone_l_forearm", "bone_r_forearm", "hp_weapons"];
+        let up = [names[0], names[0], names[1], names[1], names[3]];
+        let crc = |name: &str| format!("{:08x}", bfe_content::zero_hash::crc(name));
+        let joints: Vec<_> = (1..5).map(|n| json!({"crc":crc(names[n]), "parentCrc":crc(up[n]),
+            "position":[0, 0.3, 0], "rotation":[0, 0, 0, 1]})).collect();
+        let mut anims: Vec<f32> = Vec::new();
+        for n in [1f32, 2., 3., 4.] {
+            anims.extend([0.6, 0., 0., 0.8, 0.1 * n, -0.25, -0.12, 0., 0.6, 0., 0.8, n, 0.1, 0.4 * n]);
+        }
+        // One clip with all keys, one that does not key the shoulders.
+        let clips = [1, 2].map(|from| Clip { name: "idle".into(), frames: 2, fps: 30., duration: 1. / 30.,
+            tracks: (from..5).map(|n| ClipTrack { bone_crc: bfe_content::zero_hash::crc(names[n]), offset: (n - 1) * 14 }).collect() });
+        let place = |clip: usize, rig: &[(usize, i32)], joints: &[Value]| {
+            let bones: Vec<_> = rig.iter().map(|&(n, parent)| {
+                let mut at = still;
+                if n > 0 { at[13] = 0.3; }
+                json!({"name":names[n], "parent":parent, "matrix":at})
+            }).collect();
+            let mut bones = parse_rig(&json!({"bones":bones, "parts":[]}), &[], &[], &HashMap::new(), [0.; 3], "droidekafp").unwrap().bones;
+            bind_tracks(&mut bones, &clips);
+            bind_omitted(&mut bones, joints, &clips, farthest(&anims));
+            let mut p = [Vector3::default(); MAX_BONES];
+            let mut q = [Quaternion::default(); MAX_BONES];
+            for (i, bone) in bones.iter().enumerate() { (p[i], q[i]) = (bone.bind_pos, bone.bind_rot); }
+            sample_clip(clip, &clips[clip], &anims, 1. / 60., false, &bones, &mut p, &mut q);
+            let mut model: Vec<Matrix4> = Vec::new();
+            for (i, bone) in bones.iter().enumerate() {
+                let mut local = Matrix4::default();
+                local.compose(&p[i], &q[i], &bone.bind_scale);
+                let mut m = bone.parent.map_or_else(Matrix4::default, |p| model[p]);
+                m.multiply(&local);
+                model.push(m);
+            }
+            let omitted = bones.iter().map(|b| b.omitted.len()).sum::<usize>();
+            (omitted, ["bone_l_forearm", "hp_weapons"].map(|name| model[bones.iter().position(|b| b.name == name).unwrap()].elements))
+        };
+        let (whole, part) = ([(0, -1), (1, 0), (2, 1), (3, 1), (4, 3)], [(0, -1), (4, 0), (2, 0)]);
+        for clip in 0..2 {
+            let (none, a) = place(clip, &whole, &joints);
+            let (some, b) = place(clip, &part, &joints);
+            assert_eq!((none, some), (0, 3), "only the rig with gaps changes");
+            for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!((a - b).abs() < 1e-6, "clip {clip}: {a} {b}");
+            }
+        }
+        // A joint named twice, or a ring of them, leaves the rig as it is.
+        let twice: Vec<_> = joints.iter().chain(&joints[..1]).cloned().collect();
+        assert_eq!(place(0, &part, &twice).0, 0);
+        let mut ring = joints.clone();
+        ring[0]["parentCrc"] = ring[2]["crc"].clone();
+        assert_eq!(place(0, &part, &ring).0, 0);
+        // So does a skeleton past the limits, or one with bad numbers.
+        let long: Vec<_> = joints.iter().cloned().chain((0..MAX_JOINTS_PER_BANK).map(|n| json!({"crc":format!("{n:08x}")}))).collect();
+        assert_eq!(place(0, &part, &long).0, 0);
+        let mut deep = joints.clone();
+        deep[2]["parentCrc"] = json!("00000000");
+        deep.extend((0..MAX_BONES).map(|n| json!({"crc":format!("{n:08x}"), "parentCrc":format!("{:08x}", n + 1),
+            "position":[0, 0, 0], "rotation":[0, 0, 0, 1]})));
+        assert_eq!(place(0, &part, &deep).0, 0);
+        for (key, value) in [("position", json!([0, 1e308, 0])), ("position", json!([0, 0.3])),
+            ("position", json!([0, 1e30, 0])), ("rotation", json!([0, 0, 0, 1, 0])), ("rotation", json!([0, 0, 0, 2]))] {
+            let mut bad = joints.clone();
+            bad[0][key] = value;
+            assert_eq!(place(0, &part, &bad).0, 0, "{key}");
+        }
+    }
+
+    // A joint left out above a weapon's mount, itself under a bone the rig has.
+    // The heights the clip keys them at give the mount's own, and its joints put back.
+    fn left_out(held: Option<f32>, omitted: f32, own: Option<f32>) -> (f64, usize) {
+        left_out_stretched(1., held, omitted, own)
+    }
+
+    /// The root stretched along x, and the mount along y.
+    fn left_out_stretched(stretch: f64, held: Option<f32>, omitted: f32, own: Option<f32>) -> (f64, usize) {
+        let crc = bfe_content::zero_hash::crc;
+        let names = ["dummyroot", "bone_ribcage", "bone_shoulders", "hp_weapons"];
+        let bone = |name: &str, parent: i32, y: i32| json!({"name":name, "parent":parent, "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,y,0,1]});
+        let rig = json!({"parts":[], "bones":[bone(names[0], -1, 0), bone(names[1], 0, 0), bone(names[3], 1, 3)]});
+        let joints = [2, 3].map(|n| json!({"crc":format!("{:08x}", crc(names[n])), "parentCrc":format!("{:08x}", crc(names[n - 1])),
+            "position":[0, 1, 0], "rotation":[0, 0, 0, 1]}));
+        let keys = [held, Some(omitted), own];
+        let anims: Vec<f32> = keys.iter().flat_map(|y| [0., 0., 0., 1., 0., y.unwrap_or(0.), 0.]).collect();
+        let clips = [Clip { name: "idle".into(), frames: 1, fps: 30., duration: 0., tracks: (0..3).filter(|n| keys[*n].is_some())
+            .map(|n| ClipTrack { bone_crc: crc(names[n + 1]), offset: n * 7 }).collect() }];
+        let mut bones = parse_rig(&rig, &[], &[], &HashMap::new(), [0.; 3], "droidekafp").unwrap().bones;
+        bind_tracks(&mut bones, &clips);
+        (bones[0].bind_scale.x, bones[2].bind_scale.y) = (stretch, stretch);
+        bind_omitted(&mut bones, &joints, &clips, farthest(&anims));
+        let mut p = [Vector3::default(); MAX_BONES];
+        let mut q = [Quaternion::default(); MAX_BONES];
+        for (at, bone) in p.iter_mut().zip(&bones) { *at = bone.bind_pos; }
+        sample_clip(0, &clips[0], &anims, 0., false, &bones, &mut p, &mut q);
+        (p[1].y + p[2].y, bones[2].omitted.len())
+    }
+
+    #[test]
+    fn a_bone_without_keys_follows_the_left_out_joint_above_it() {
+        assert_eq!(left_out(None, 2., None), (4., 1));
+        assert_eq!(left_out(None, 2., Some(3.)), (5., 1));
+        assert_eq!(left_out(Some(1.), 2., None), (5., 1));
+    }
+
+    // Each key is a number the renderer takes, but not their sum.
+    #[test]
+    fn arms_whose_joints_add_up_past_the_drawable_range_stay_as_they_were() {
+        let far = 2e38f32;
+        assert_eq!(left_out(Some(far), far, None), (f64::from(far) + 3., 0));
+        assert_eq!(left_out(None, far, Some(far)), (f64::from(far), 0));
+        // Nor may a joint turn one stretch into another.
+        assert_eq!(left_out_stretched(2e20, None, 2., None).1, 0);
+        assert_eq!(left_out_stretched(2., None, 2., None).1, 1);
+    }
+
+    #[test]
+    fn keys_past_the_end_of_the_samples_are_not_read() {
+        let (bank, anims, bones) = synthetic_bank_and_anims();
+        let (mut p, mut q) = ([Vector3::default(); MAX_BONES], [Quaternion::default(); MAX_BONES]);
+        let clip = Clip { frames: 2, ..bank.clips[0].clone() };
+        for samples in [&anims[..7], &[]] {
+            sample_clip(0, &clip, samples, 0., false, &bones, &mut p, &mut q);
+        }
+        sample_clip(bank.clips.len(), &clip, &anims, 0., false, &bones, &mut p, &mut q);
+        assert!(p.iter().all(|p| *p == Vector3::default()));
     }
 
     #[test]
@@ -3893,23 +4135,32 @@ mod tests {
             "pilot": {"source": "army\\pod;pilot", "bank": "humanfp", "kind": "cockpit"}
         });
         let rigs = manifest.as_object().unwrap();
-        let loaded = ["summer".to_owned(), "winter-humanfp".to_owned(), "pilot".to_owned()];
-        let select = |s| arm_look(s, "humanfp", rigs, &loaded);
+        let loaded = ["summer", "winter-humanfp", "pilot"].map(|id| (id.to_owned(), 0));
+        let select = |s| arm_look(s, 0, rigs, &loaded);
         assert_eq!(select("ARMY/Snow;Winter"), Some(1));
         assert_eq!(select("other/snow;winter"), None);
         assert_eq!(select("army/pod;pilot"), None);
         assert_eq!(select("winter"), None);
-        assert_eq!(arm_look("army/snow;winter", "sbdroidfp", rigs, &loaded), None);
-        assert_eq!(arm_look("army/snow;winter", "humanfp", rigs, &[]), None);
+        assert_eq!(arm_look("army/snow;winter", 1, rigs, &loaded), None);
+        assert_eq!(arm_look("army/snow;winter", 0, rigs, &[]), None);
+    }
+
+    // Two IDs that differ only in case, each with its own bank.
+    #[test]
+    fn a_class_plays_the_bank_its_own_rig_was_bound_to() {
+        let rigs = [("Arms".to_string(), 0), ("arms".to_string(), 1)];
+        let classes = json!({"side/one":{"rig":"arms","bank":"droidekafp","fov":70},"side/two":{"rig":"Arms","bank":"sbdroidfp","fov":70}});
+        let record = bfe_content::json::parse(r#"{"properties":[["FirstPerson","pack;ARMS"]]}"#).unwrap();
+        for (key, expected) in [("side/one", 1), ("side/two", 0), ("side/authored", 0)] {
+            let bound = resolve_class_binding(key, 1, &record, classes.as_object().unwrap(), &rigs).unwrap().unwrap();
+            assert_eq!((bound.rig, bound.bank), (expected, expected), "{key}");
+        }
     }
 
     #[test]
     fn class_binding_falls_back_to_authored_first_person_rig_when_absent_from_manifest_classes() {
         let classes_obj = serde_json::Map::new();
-        let rigs_val = json!({"proto_1st_rig": {"bank": "humanfp"}});
-        let rigs_obj = rigs_val.as_object().unwrap();
-        let rig_names = vec!["proto_1st_rig".to_string()];
-        let bank_names = vec!["humanfp".to_string()];
+        let rigs = [("proto_1st_rig".to_string(), 0)];
         let record = bfe_content::json::parse(
             r#"{"properties":[["FirstPersonFOV","65"],["FirstPerson","proto\\rig;Proto_1st_Rig"]]}"#,
         )
@@ -3919,9 +4170,7 @@ mod tests {
             7,
             &record,
             &classes_obj,
-            rigs_obj,
-            &rig_names,
-            &bank_names,
+            &rigs,
         )
         .unwrap()
         .expect("should bind via authored FirstPerson rig");
@@ -3937,12 +4186,10 @@ mod tests {
             8,
             &unknown,
             &classes_obj,
-            rigs_obj,
-            &rig_names,
-            &bank_names,
+            &rigs,
         )
         .is_err());
-        let broken = || resolve_class_binding("native/broken", 8, &unknown, &classes_obj, rigs_obj, &rig_names, &bank_names);
+        let broken = || resolve_class_binding("native/broken", 8, &unknown, &classes_obj, &rigs);
         let listed = json!({"native/broken": "first-person arms are not in the game or the add-on"});
         assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &listed).unwrap().is_none());
         assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &json!({})).is_err());

@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-63`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,29 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Combat, vehicles and orders after Preview 500.** Revision `bfe-sim-63`
+changes these results:
+- A homing missile steers for the part a vehicle's class marks for it, such
+  as a walker's head or legs, in both games.
+- Battlefront II lightsabers and soldiers' explosions hurt vehicles, buildings
+  and ships by one rule. Each target is struck once per swing, or once each way
+  for a throw, and a wall in between stops the strike.
+- The Battlefront II AT-ST gunner steers his rocket. While it flies his
+  controls are the rocket's, and it ends with his seat.
+- Speeder bikes and other hovers take crash damage in both games, from their
+  class's `CollisionThreshold` and `CollisionScale`.
+- Battlefront II poison is published in bit 3 of the optional soldier status
+  record, which advances to revision 2. Revision 1 still reads.
+- Battlefront (2004) squad orders work from every vehicle seat. The host picks
+  the order from the player's seat.
+- With Enhanced AI, 2004 heroes at an enemy command post fight and look around.
+- Prepared 2004 maps of generation 19 hold the points missiles steer for. They
+  count when a player's files are compared with the server's, so a server
+  prepares its 2004 maps again.
+
+Update clients and servers together. Protocol 5 and the other record layouts
+are unchanged.
 
 **Awarded heroes in Battlefront II.** In `bfe-sim-62`, health packs and
 medical droids no longer extend a human player's time as an awarded hero.

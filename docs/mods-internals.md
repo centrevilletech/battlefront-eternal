@@ -647,6 +647,17 @@ root its own menu catalog listing the mod's maps.
   never brings back a sample or stream another mod replaced. The files are
   hard links only: a bank whose files cannot be linked plays its Classic
   sound. The base library is never modified.
+- Opening Mods checks the installed files in the background. The list,
+  conflicts and initial repair choices use the same check. After a change
+  the menus stay open while a worker refreshes the map list. Each new
+  battle lookup checks the preparation receipt again, even on a cache hit.
+  File lengths come from individual metadata checks. A Windows directory
+  listing can have an old length after a write through a hard link.
+  Instant Action and Host wait for the updated list before offering maps.
+  Returning from Mods without changing anything skips that refresh.
+  A server join keeps its request and password while an active reader
+  finishes. Even a failed local refresh allows the join to proceed because
+  the server selects the map. Back cancels a queued join.
 - `mods/.overlay/` keeps the eight roots used last (a root used again counts
   as just used). A battle holds the root it is played from, from the moment
   it is composed until the battle ends (`hold_overlay`, an advisory shared
@@ -980,6 +991,18 @@ adds, the build it was tested with and the result (`works`,
 lists, the archive's format, the ids of the mods it `requires`, the file
 names its page download is published under, and the `parts` of a mod
 published as several downloads (above).
+
+For a browser download with all required parts in one ZIP, set
+`main_zip_release` to the release string inside the main parts. Use the
+author's exact file title in `version`, the single ZIP name in `file_names`,
+the file page in `page_url` and a short explanation of required and optional
+parts in `description`. Featured and the waiting banner share these fields.
+The release is a hint for the player. It does not restrict which releases
+can be installed. When the package changes, check the author's file page
+and the parts, update [the player guide](MODS.md#updating-harrisonfogs-november-remaster),
+bump `updated_at` and publish the same
+[bundled catalogue](../rust/bfe-desktop/src/mods/catalog.json) at the URL
+above. Keep older part names for recognition.
 
 - An entry installs in one click only when it has at least one `https://`
   download address with no credentials in it and a SHA-256. Every address,

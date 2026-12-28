@@ -132,6 +132,9 @@ pub struct HoverClass {
     pub omega_x_damp: f64,
     pub omega_z_spring: f64,
     pub omega_z_damp: f64,
+    /// CollisionThreshold and CollisionScale (`crate::movement::soldier::contact_damage`).
+    pub collision_threshold: [f64; 3],
+    pub collision_scale: [f64; 3],
     pub springs: Vec<Spring>,
 }
 
@@ -371,6 +374,7 @@ impl Hull {
             };
             self.boost_step(&boost, driving && input.boost && pushed, dt);
         }
+        let mut impact = 0.0;
         if !self.walking {
             // A hover: its physics, then the collision pass (its wall
             // spheres, then its springs), then its springs' forces.
@@ -379,8 +383,12 @@ impl Hull {
             w.enable_body(self.body, false);
             let mut q = Quaternion::default();
             self.hull_quaternion(&mut q);
+            let (at, incoming) = (self.position, self.velocity);
             self.push_walls(w, old_yaw, &q, true);
-            let compression = hover::hover_contacts(self, w);
+            impact = hover::wall_damage(self, w, &at, &incoming, &q);
+            let (compression, bottomed) = hover::hover_contacts(self, w);
+            // The wall a probe and a spring both met hurts once.
+            impact = v8math::max(impact, bottomed);
             w.enable_body(self.body, self.alive);
             hover::hover_springs(self, dt, &compression);
         } else {
@@ -402,6 +410,9 @@ impl Hull {
             }
         }
         self.sync_body(w);
+        if impact > 0.0 {
+            self.damage(w, impact, OrdnanceOwner::Null);
+        }
         self.step_regions(w, dt);
         // Deep water wears a walker down.
         if self.walking && self.alive {

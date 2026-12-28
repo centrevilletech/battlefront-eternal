@@ -457,10 +457,7 @@ impl Replicas {
             let Some((_, actor)) = content.content.actors.iter().find(|(n, _)| n == body_key) else {
                 continue;
             };
-            if input.bones.len() != actor.bones.len()
-                || input.bones.is_empty()
-                || !input.bones.iter().any(|b| b.name.eq_ignore_ascii_case("dummyroot"))
-            {
+            if !drawable(&input, actor.bones.len()) {
                 continue;
             }
             if mesh.textures.len() > 4 {
@@ -3333,6 +3330,38 @@ fn fallback_reticle_point(
         origin.y + 1024. * basis.direction.y,
         origin.z + 1024. * basis.direction.z,
     ]
+}
+
+/// Whether a body's pose data fits its skeleton of `bones` bones and the spawn
+/// preview. A mod's body that does not is left out.
+fn drawable(input: &bfe_presentation::unit_content::Input, bones: usize) -> bool {
+    input.bones.len() == bones
+        && (1..=Units::PREVIEW_BONES).contains(&bones)
+        && input.bones.iter().any(|b| b.name.eq_ignore_ascii_case("dummyroot"))
+}
+
+#[cfg(test)]
+mod preview_size_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_too_large_for_the_spawn_preview_is_left_out() {
+        for (bones, fits) in [(Units::PREVIEW_BONES, true), (Units::PREVIEW_BONES + 1, false)] {
+            let rows: Vec<_> = (0..bones).map(|n| serde_json::json!({"name":if n == 0 { "DummyRoot" } else { "arm" },
+                "parent":if n == 0 { -1 } else { 0 }, "pose":[0,0,0,1, 0,0,0, 1,1,1]})).collect();
+            let set = vec![None::<usize>; 9];
+            let input: bfe_presentation::unit_content::Input = serde_json::from_value(serde_json::json!({"bones":rows, "clips":[], "walker":null,
+                "tables":{"sets":[set, set, set], "alert":set, "transitions":[[null, null, null], [null, null, null], [null, null, null]],
+                    "thrown":[[null, null, null, null], [null, null, null, null]], "upper":[]}})).unwrap();
+            let shown = drawable(&input, bones);
+            if shown {
+                let mut preview = Units::preview();
+                let content = preview.share(std::sync::Arc::new(input.load()));
+                preview.actor(content, &vec![Matrix4::default().elements; bones]);
+            }
+            assert_eq!(shown, fits, "{bones} bones");
+        }
+    }
 }
 
 #[cfg(test)]

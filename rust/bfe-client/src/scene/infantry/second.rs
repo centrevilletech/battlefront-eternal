@@ -138,9 +138,6 @@ impl Scene {
         camera_dt: f64,
     ) {
         let timer = self.bridge.r.core.profile.clock();
-        if let Some(shadows) = &mut self.shadows {
-            shadows.frame_time(dt);
-        }
         if let Some(resources) = &mut self.online {
             camera.drop_lift();
             crate::app::bench::apply_camera(camera);
@@ -301,6 +298,7 @@ impl Scene {
             } else {
                 resources.cameras.eye_view
             };
+            resources.hud.scope_view = scope_view;
             self.bridge.hud_model.input[bfe_render::hud_model::layout::HudFrame::SCOPE] =
                 if resources.hud.scoped && scope_view {
                     resources.hud.scope as f64

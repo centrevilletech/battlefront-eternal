@@ -1737,11 +1737,21 @@ mod live {
         assert!(world::effects_in(&a.w).poisoned(a.others[2]).is_none(), "distant enemy spared");
         assert!(world::effects_in(&a.w).poisoned(caster).is_none(), "caster spared");
 
+        use crate::wire::{stagger::Stagger, store_world::buffs};
+        let mut stage = Stagger::new();
+        let mut visible = |a: &Arena, tick| {
+            stage.begin();
+            buffs::take(tick, 1., &a.w.sim.store, world::effects_in(&a.w), &mut stage).unwrap();
+            stage.world().iter().flat_map(|field| buffs::read(field.id as u32, &field.payload).unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(visible(&a, 10.), [(a.others[0].slot as usize, 1, 8)]);
+
         // Tick 125 frames (> 2.0 s) so poison finishes dealing 60 hp.
         for _ in 0..125 {
             world::finish_tick_in(&mut a.w, 1.0 / 60.0);
         }
         assert!(world::effects_in(&a.w).poisoned(a.others[0]).is_none());
+        assert!(visible(&a, 135.).is_empty());
         assert!((health(&a.w, a.others[0]) - 940.0).abs() < 1.0, "got hp={}", health(&a.w, a.others[0]));
         assert_eq!(health(&a.w, a.others[1]), 1000.0);
         assert_eq!(health(&a.w, a.others[2]), 1000.0);

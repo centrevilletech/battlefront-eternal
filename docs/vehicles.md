@@ -160,7 +160,8 @@ The general flight targeting defaults are 1600 m, 15°/25° and 1 s, with
 .3 s grace for lost sight. A Battlefront I craft's missile is an ordinary one: it flies at its
 ordnance's own speed, for its own life, and turns toward its target at its own turn rate, as the
 original's does. Missiles from Battlefront II craft over a ground map use proportional navigation
-gain 3.5, speed 180 m/s, turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°. A powered roll
+gain 3.5, speed 180 m/s, turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°, toward the same
+point of a vehicle as every other homing missile ([weapon targeting](weapon-targeting.md)). A powered roll
 exceeding 8 rad/s inside 300 m breaks seeker tracking; tracking loss is irreversible.
 This is the port's own counterplay tuning.
 
@@ -1254,6 +1255,26 @@ Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
 
+A hover that hits something is hurt the same way in both games.
+`CollisionThreshold` (default 7.5 2.5 0) and `CollisionScale` (default 1 0 0)
+are read over those defaults, so one number sets only the first. For a contact
+with normal n, limit and factor are `c0 + c1 * dot(up, n) + c2 * dot(forward, n)`
+and the damage is `factor * (speed into the surface - limit)^2`, over the limit
+only. Buildings, props and terrain hurt only through a spring pressed past its
+travel (half its radius unless `BodySpringLength` sets it), so slow bumps and
+kerbs below that hard core cost nothing, and ground hurts where a fast hull
+bottoms out on it. The speed is lost in the hit, so leaning on a wall costs
+nothing more. The exception is a class whose limit falls under zero there: a
+speeder bike nosing under a leaning trunk is worn down once a tick. Nobody is
+credited, and the rider is hurt only by the hull's destruction. The 2005
+speeder bikes set 4 20 0 and 0 -0.0001 -0.1: a tenth of the squared excess
+head-on, nothing from the ground.
+
+Here the wall probes stop a hull a little before its springs would. Each
+spring's core is therefore followed on along the way the hull was going to the
+wall it would have met. In the original games two vehicles that collide also
+hurt each other by this rule, whatever part touches; that is not done here yet.
+
 Ground correction schema 10 carries tiltRate, rollRate and support along with
 position, velocity and orientation. The extractor exports springs and walker
 foot bottoms. Rhen Var Harbor has vehicles; Citadel does not.
@@ -1303,6 +1324,12 @@ What differs from a 2004 battle, put behind the family:
 - A player takes a seat with the use key, goes to the next seat with the next-weapon key and fires the seat's
   weapons on the two triggers, one weapon for each; a gun holds its fire while the seat's aim is outside its
   aimer's limits. A walker, tread or hover turns with the look, and a ground flyer needs its take-off first.
+- The AT-ST's second seat fires a rocket its gunner steers, on the runtime of the rocket carried on foot (`rust/sim/src/recon`).
+  It leaves past the muzzle by `FirePointExtraOffset`, or from the vehicle's center when something stands between, and
+  never meets its own vehicle. While it flies, the gunner's controls are the rocket's (the primary trigger boosts, the
+  secondary sets it off) and the seat fires nothing more. When it ends he has the seat again. If he lets go with the
+  use key, dies or loses the vehicle, it blows up where it is without its critical blast. A bot's rocket flies straight on
+  along his aim and ends if he dies; in the original a bot steers it too.
 - A soldier is set down on the next point of his post's spawn path that no living hull covers, and a pad whose
   turn has come waits while any soldier on foot stands where its hull would appear.
 - A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies
@@ -1356,7 +1383,8 @@ Soldiers' shots and bots' sight end at a craft's bodies for shots, parked or
 flying; a bot aboard one sees past it, and past the craft its target is aboard.
 A shot hurts the craft at the next step of the battlefield, by its scale for
 vehicles and the friendly-fire rule; a craft it destroys loses its crew, to the
-shooter's credit. The blasts of soldiers' weapons do not reach craft yet.
+shooter's credit. The blasts of soldiers' weapons reach craft the same way, by
+the same falloff, cover and friendly-fire rules as a craft round's own blast.
 
 Ship self-turrets test range, line of sight, angle and warm-up before firing. A
 ship gun's placed class, its weapon, the weapon's ordnance and the ordnance's
