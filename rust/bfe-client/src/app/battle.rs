@@ -279,6 +279,8 @@ fn with_coming(
 /// A join's error when the player leaves the loading screen while it waits on the server
 /// (Escape or the controller's back): the shell is already back at the server list.
 pub(crate) const JOIN_CANCELLED: &str = "The join was cancelled.";
+/// No target of a join could be reached (see [`join_targets`]).
+const NOT_REACHED: &str = "The listed address does not answer.";
 
 /// Waits `total` in short slices: false as soon as `cancelled` is set.
 fn wait_unless_cancelled(cancelled: &std::sync::atomic::AtomicBool, total: std::time::Duration) -> bool {
@@ -305,9 +307,11 @@ fn wait_unless_cancelled(cancelled: &std::sync::atomic::AtomicBool, total: std::
 /// its loading state: in both the join waits until that battle runs and joins it (up to 90 s),
 /// rather than load the finished battle and be turned away. `cancelled` (the player left the
 /// loading screen) is checked before every target and through every wait, in 50 ms slices: the
-/// join ends at once with [`JOIN_CANCELLED`].
+/// join ends at once with [`JOIN_CANCELLED`]. With `other_way`, a round in which no target could
+/// be reached at all ends the join with [`NOT_REACHED`] for the caller to try its other way.
 pub(crate) fn join_targets<R>(
     targets: &[String],
+    other_way: bool,
     cancelled: &std::sync::atomic::AtomicBool,
     mut prepare: impl FnMut(&str) -> Result<R, crate::online::info::PrepareError>,
     next_of: impl Fn(&R) -> Option<String>,
@@ -321,11 +325,16 @@ pub(crate) fn join_targets<R>(
     let mut failure: Option<(bool, String)> = None;
     'rounds: loop {
         let mut retry = true;
+        let mut reached = false;
         for target in targets {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(JOIN_CANCELLED.into());
             }
-            match prepare(target) {
+            let result = prepare(target);
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(JOIN_CANCELLED.into());
+            }
+            match result {
                 Ok(ready) => {
                     if let Some(next) = next_of(&ready) {
                         let since = *between.get_or_insert_with(|| {
@@ -364,17 +373,22 @@ pub(crate) fn join_targets<R>(
                     }
                     eprintln!("online join: {target}: {error}");
                     retry = false;
+                    reached = true;
                     failure = Some((true, error));
                 }
                 Err(PrepareError::Failed(error)) => {
                     eprintln!("online join: {target}: {error}");
                     retry &= transient(&error);
-                    let answered = !unreachable(&error);
+                    let answered = if other_way { !transient(&error) } else { !unreachable(&error) };
+                    reached |= answered;
                     if failure.as_ref().is_none_or(|(had, _)| answered && !had) {
                         failure = Some((answered, error));
                     }
                 }
             }
+        }
+        if other_way && between.is_none() && !reached {
+            return Err(NOT_REACHED.into());
         }
         if !retry || started.elapsed() >= Duration::from_secs(10) {
             break;
@@ -2368,9 +2382,46 @@ impl BattleController {
         // What this build plays (both games); a battle whose game data the
         // player has not prepared is sat out.
         let gate = bfe_family::Gate::BUILT;
+        // A server on the internet list whose listed port cannot be reached (its router does not
+        // forward it) is joined as one without an address: its router is opened from inside.
+        let other_way = launch.kind == bfe_shell::screens::MultiplayerKind::Online && launch.listed_identity().is_some();
+        let direct = if targets.is_empty() {
+            None
+        } else {
+            let joined = join_targets(
+                &targets,
+                other_way,
+                &cancelled,
+                |target| {
+                    crate::online::info::prepare_for_role(
+                        target,
+                        content_dir,
+                        &id_path,
+                        &settings.player.profile_name,
+                        launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
+                        launch.listed_identity(),
+                        launch.spectate,
+                        gate,
+                    )
+                },
+                |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
+                |next| {
+                    if let Ok(next) = crate::online::selection::Selection::announced(next) {
+                        on_map(next.family, &next.map, None);
+                    }
+                },
+            );
+            match joined {
+                Err(error) if error == NOT_REACHED => {
+                    eprintln!("online join: the listed address does not answer; asking the server through the online service");
+                    None
+                }
+                joined => Some(joined?),
+            }
+        };
         // A listed server without a direct address: its listing and the master's
         // signalling (hole punching, then the relay) replace /info.
-        if targets.is_empty() {
+        let Some((target, (server_info, mut selection, endpoint))) = direct else {
             let Some(id) = launch.listed_identity().map(str::to_string) else {
                 return Err("No server address specified for online join".to_string());
             };
@@ -2382,6 +2433,7 @@ impl BattleController {
                 launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                 launch.spectate,
                 gate,
+                cancelled.clone(),
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
@@ -2407,30 +2459,7 @@ impl BattleController {
                 gate,
                 played,
             });
-        }
-
-        let (target, (server_info, mut selection, endpoint)) = join_targets(
-            &targets,
-            &cancelled,
-            |target| {
-                crate::online::info::prepare_for_role(
-                    target,
-                    content_dir,
-                    &id_path,
-                    &settings.player.profile_name,
-                    launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
-                    launch.listed_identity(),
-                    launch.spectate,
-                    gate,
-                )
-            },
-            |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
-            |next| {
-                if let Ok(next) = crate::online::selection::Selection::announced(next) {
-                    on_map(next.family, &next.map, None);
-                }
-            },
-        )?;
+        };
         on_map(selection.family, &selection.map, None);
 
         // A battle on a server's mod map reads the player's copy of that mod.
@@ -6089,6 +6118,7 @@ mod tests {
         let started = std::time::Instant::now();
         let result = join_targets(
             &[address],
+            true,
             &cancelled,
             |target| crate::online::info::prepare_for_role(target, &root, &root.join("identity"), "Pilot", None, None, false, bfe_family::Gate::BUILT),
             |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
@@ -6096,6 +6126,130 @@ mod tests {
         );
         assert_eq!(result.err().as_deref(), Some(JOIN_CANCELLED));
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "left after {:?}", started.elapsed());
+    }
+
+    // A closed port ends the direct attempt after one round, for the caller's other way; a
+    // server that answers anything keeps it.
+    #[test]
+    fn a_closed_port_leaves_the_join_to_its_other_way() {
+        use crate::online::info::PrepareError;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let mut asked = 0;
+        let targets = ["192.0.2.1:1".to_string(), "192.0.2.2:1".to_string()];
+        let closed = join_targets(&targets, true, &cancelled, |_| {
+            asked += 1;
+            Err::<(), _>(PrepareError::Failed("cannot reach server information endpoint".into()))
+        }, |_| None, |_| {});
+        assert_eq!((closed.err().as_deref(), asked), (Some(NOT_REACHED), 2));
+        let answered = join_targets(&targets, true, &cancelled, |target| {
+            Err::<(), _>(PrepareError::Failed(if target == "192.0.2.1:1" { "cannot reach server information endpoint" } else { "server information request failed" }.into()))
+        }, |_| None, |_| {});
+        assert_eq!(answered.err().as_deref(), Some("server information request failed"));
+        let left = join_targets(&targets[..1], true, &cancelled, |_| {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            Err::<(), _>(PrepareError::Failed("cannot reach server information endpoint".into()))
+        }, |_| None, |_| {});
+        assert_eq!(left.err().as_deref(), Some(JOIN_CANCELLED));
+    }
+
+    // The whole join of a direct-only server whose listed port is closed: the online service
+    // carries one offer, and the game connects on the address the server's answer names.
+    #[test]
+    fn a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        // The directory's address and the profile are read from the environment.
+        for tcp in [false, true] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let directory = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            if tcp { command.env("BFE_TEST_TCP_ONLY", "1"); }
+            let out = command.args(["--ignored", "--exact", "--nocapture", "app::battle::tests::closed_port_join"])
+                .env("BFE_MASTER_URL", format!("http://{directory}"))
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("APPDATA", dir.path())
+                .output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in its own process by a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory"]
+    fn closed_port_join() {
+        use bfe_transport::layout::network_contract as contract;
+        use std::io::{Read, Write};
+        let identity = bfe_transport::crypto::Identity::generate().unwrap();
+        let id = identity.id_hex();
+        let mut game = bfe_server::udp_server::UdpGameServer::bind(0, Some("127.0.0.1"), identity, 8, 8, 100_000,
+            "content".into(), "fingerprint".into()).unwrap();
+        let port = game.port();
+        // The router takes TCP connections only in the second case.
+        let shut = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let row = serde_json::json!({"id": id, "name": "Behind a router", "relayPolicy": "never",
+            "endpoints": [{"address": "127.0.0.1", "port": shut.local_addr().unwrap().port(), "transport": "udp"}],
+            "protocol": contract::PROTOCOL, "simulation": contract::SIMULATION, "content": "content",
+            "query": "?map=nab2&side=rep&match=ab", "rotation": ["swbf1/nab2:rep:conquest"],
+            "battle": {"map": "nab2", "side": "rep", "era": "cw", "mode": "conquest"}, "players": 1, "maxPlayers": 64});
+        let entry: bfe_online::ServerEntry = serde_json::from_value(row.clone()).unwrap();
+        if std::env::var_os("BFE_TEST_TCP_ONLY").is_some() {
+            let tcp = std::net::TcpListener::bind(shut.local_addr().unwrap()).unwrap();
+            let mut info = row.clone();
+            info["profile"] = contract::PROFILE.into();
+            info["fingerprint"] = "fingerprint".into();
+            std::thread::spawn(move || {
+                let (mut stream, _) = tcp.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let body = info.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            });
+        }
+        let address = std::env::var("BFE_MASTER_URL").unwrap();
+        let http = std::net::TcpListener::bind(address.strip_prefix("http://").unwrap()).unwrap();
+        let server_id = id.clone();
+        std::thread::spawn(move || {
+            for stream in http.incoming() {
+                let (mut stream, row, id) = (stream.unwrap(), row.to_string(), server_id.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 4096];
+                    let n = stream.peek(&mut buf).unwrap();
+                    if buf[..n].starts_with(b"GET /v1/signal?") {
+                        let mut link = tungstenite::accept(stream).unwrap();
+                        while let Ok(message) = link.read() {
+                            let Ok(offer) = serde_json::from_str::<serde_json::Value>(message.to_text().unwrap_or("")) else { continue };
+                            let offered: serde_json::Value = serde_json::from_str(offer["payload"].as_str().unwrap()).unwrap();
+                            assert_eq!((offer["to"].as_str(), offered["udp"].as_i64()), (Some(id.as_str()), Some(1)));
+                            let payload = serde_json::json!({"type": "answer", "udp": 1, "nonce": offered["nonce"],
+                                "battle": "?map=nab2&side=rep&match=ab",
+                                "candidates": [{"address": "127.0.0.1", "port": port, "kind": "srflx"}]}).to_string();
+                            let answer = serde_json::json!({"from": id, "type": "answer", "payload": payload}).to_string();
+                            link.send(tungstenite::Message::Text(answer.into())).unwrap();
+                        }
+                        return;
+                    }
+                    let n = stream.read(&mut buf).unwrap();
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let body = if head.starts_with("GET /v1/servers/") { row }
+                        else { assert!(head.starts_with("POST /v1/signal-ticket"), "{head}"); r#"{"ticket":"t","expires":0}"#.into() };
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        let launch = bfe_shell::screens::resolve_server_join(&entry, bfe_shell::screens::MultiplayerKind::Online, "Pilot");
+        assert_eq!(launch.direct_targets().len(), 1);
+        // The player has prepared no map, so this battle is sat out and nothing is loaded.
+        let content = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("no-content");
+        let settings = AppSettingsStore::load(crate::app::settings::current_desktop_paths());
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 256, capabilities: 0 };
+        let started = std::time::Instant::now();
+        let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _, _| {}).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
+        assert_eq!(joined.target, format!("{}{id}", crate::online::info::LISTED));
+        while !joined.endpoint.ready() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(15), "{:?}", joined.endpoint.waiting_reason());
+            joined.endpoint.pump(&mut |_, _, _, _| {}).unwrap();
+            game.poll(|_| false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(joined.endpoint.path().map(|p| p.port()), Some(port));
     }
 
     #[test]
@@ -6763,7 +6917,8 @@ mod family_tests {
             project_root: dir.clone(),
         };
         let settings = crate::app::settings::AppSettingsStore::load(paths);
-        let id = "ab".repeat(32);
+        let identity = bfe_transport::crypto::Identity::generate().unwrap();
+        let id = identity.id_hex();
         let reply = |extra: &str| {
             format!(
                 r#"{{"id":"{id}","protocol":{},"profile":"{}","simulation":"{}","content":"c","query":"?map=tat2&side=all&match={}"{extra}}}"#,
@@ -6778,6 +6933,21 @@ mod family_tests {
             let (first, _) = info_server(reply(refusing));
             let (second, asked) = info_server(reply(""));
             let (host, port) = first.rsplit_once(':').unwrap();
+            // The accepted reply has a working game port too. A TCP-only
+            // fixture would correctly fall through to the next address.
+            let responder = sits_out.then(|| {
+                let mut game = bfe_server::udp_server::UdpGameServer::bind(port.parse().unwrap(), Some(host),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < std::time::Duration::from_secs(5) {
+                        game.poll(|_| false);
+                        if game.endpoint.counters.initiations > 0 { return; }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    panic!("missing game port check");
+                })
+            });
             let launch = super::MultiplayerLaunch {
                 kind: bfe_shell::screens::MultiplayerKind::Online,
                 server_id: id.clone(),
@@ -6798,7 +6968,8 @@ mod family_tests {
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
-            if sits_out {
+            if let Some(responder) = responder {
+                responder.join().unwrap();
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");
             } else {

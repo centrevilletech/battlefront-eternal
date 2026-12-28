@@ -10,7 +10,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::browser::{EndpointAddr, ServerEntry};
+use crate::browser::{EndpointAddr, PingState, ServerEntry};
 use crate::direct::{resolve_host_port, strip_host_brackets, validate_direct_endpoint};
 use crate::identity::is_lower_hex_64;
 
@@ -147,7 +147,19 @@ fn measure_rows(mut servers: Vec<ServerEntry>, timeout: Duration,
                         break;
                     }
                     if policy.is_some_and(|p| !p.direct()) { break; }
-                    let ms = measure_server_latency(&servers_ref[i], timeout);
+                    let row = &servers_ref[i];
+                    let ms = if let Some(p) = policy.filter(|_| row.relay_policy.as_deref() == Some("never")) {
+                        let ports: Vec<_> = crate::relay_ping::game_ports(row).collect();
+                        std::thread::scope(|scope| {
+                            let checks: Vec<_> = ports.into_iter().map(|path| scope.spawn(move || {
+                                if !p.direct() { return None; }
+                                crate::relay_ping::game_ping(path, timeout)
+                            })).collect();
+                            checks.into_iter().filter_map(|job| job.join().ok().flatten()).min()
+                        })
+                    } else {
+                        measure_server_latency(row, timeout)
+                    };
                     local.push((i, ms));
                 }
                 local
@@ -165,6 +177,8 @@ fn measure_rows(mut servers: Vec<ServerEntry>, timeout: Duration,
     });
     for (server, ms) in servers.iter_mut().zip(results) {
         server.latency_ms = ms;
+        // The directory's rows are asked again through signalling (`relay_ping`).
+        if ms.is_none() && policy.is_none() { server.ping = PingState::NoAnswer; }
     }
     servers
 }

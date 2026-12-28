@@ -68,8 +68,53 @@ fn every_paragraph_of_the_online_notice_has_its_german() {
     assert!(german[2].contains("https://online.example"));
 }
 
+// The host panel includes the configured port and the address the router reports.
+fn forwarding_label(text: &str, german: bool) -> Option<String> {
+    if text == "Off: players your router does not let in cannot join." {
+        return Some(if german { "Aus. Spieler, die dein Router blockiert, können nicht beitreten." }
+            else { "Désactivé. Les joueurs bloqués par votre routeur ne peuvent pas rejoindre la partie." }.into());
+    }
+    if let Some(port) = text.strip_prefix("Some players outside your network cannot join. Choose RELAY WHEN NEEDED above, or forward port ")
+        .and_then(|v| v.strip_suffix(" (UDP and TCP) on your router to this computer.")) {
+        return Some(if german {
+            format!("Einige Spieler außerhalb deines Netzwerks können nicht beitreten. Wähle RELAY BEI BEDARF oder leite Port {port} (UDP und TCP) im Router an diesen Computer weiter.")
+        } else {
+            format!("Certains joueurs hors de votre réseau ne peuvent pas vous rejoindre. Choisissez RELAIS SI NÉCESSAIRE ou redirigez le port {port} (UDP et TCP) du routeur vers cet ordinateur.")
+        });
+    }
+    let (family, rest) = text.strip_prefix("Your router stands in the way of direct joins over ")?.split_once(". ")?;
+    let (relay, rest) = rest.split_once('\n')?;
+    let (address, rest) = rest.split_once(": your router's address. Forward port ")?;
+    let (port, _) = rest.split_once(" (UDP and TCP)")?;
+    let on = relay.starts_with("Players");
+    Some(if german {
+        let note = if on { "Spieler können über das Relay beitreten." } else { "Ohne Relay können einige Spieler nicht beitreten." };
+        format!("Dein Router blockiert direkte Verbindungen über {family}. {note}\nRouteradresse {address}. Leite Port {port} (UDP und TCP) an diesen Computer weiter.")
+    } else {
+        let note = if on { "Les joueurs peuvent passer par le relais." } else { "Sans relais, certains joueurs ne peuvent pas vous rejoindre." };
+        format!("Votre routeur bloque les connexions directes en {family}. {note}\nAdresse du routeur {address}. Redirigez le port {port} (UDP et TCP) vers cet ordinateur.")
+    })
+}
+
+#[test]
+fn forwarding_instructions_keep_the_configured_port_in_both_languages() {
+    let lines = host::connection_lines(&host::ConnectionFacts {
+        port: 34567, relay_policy: "never".into(), check: host::Check::Done,
+        ipv4: Some(host::SeenAddress { address: "example".into(), port: 34567, own: false }),
+        ..Default::default()
+    });
+    for german in [true, false] {
+        for name in ["IN SHORT", "IPV4", "RELAY"] {
+            let line = lines.iter().find(|l| l.label == name).unwrap();
+            let translated = forwarding_label(&line.text, german).unwrap();
+            assert!(name == "RELAY" || translated.contains("34567"));
+        }
+    }
+}
+
 pub(super) fn browser_label(text: &str) -> SharedString {
     if bfe_render::hud_model2::catalog::german_text() {
+        if let Some(label) = forwarding_label(text, true) { return label.into(); }
         if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
             .and_then(|v| v.strip_suffix(". The server is not listed on the internet.")) {
             return format!("Spieler im lokalen Netzwerk verbinden sich über Port {port}. Der Server wird nicht im Internet angezeigt.").into();
@@ -88,6 +133,7 @@ pub(super) fn browser_label(text: &str) -> SharedString {
         return german_battle_title(text).unwrap_or_else(|| caption(text).into()).into();
     }
     if !bfe_render::hud_model2::catalog::french_text() { return text.into(); }
+    if let Some(label) = forwarding_label(text, false) { return label.into(); }
     if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
         .and_then(|rest| rest.strip_suffix(". The server is not listed on the internet.")) {
         return format!("Les joueurs du réseau local se connectent sur le port {port}. Le serveur est invisible sur Internet.").into();
@@ -1100,10 +1146,7 @@ impl SlintHost {
                 })
                 .unwrap_or_else(|| "-".into());
             let (ping_q, _) = ping_quality(s.latency_ms);
-            let ping_text = s
-                .latency_ms
-                .map(|ms| ms.to_string())
-                .unwrap_or_else(|| "-".to_string());
+            let ping_text = browser_label(&bfe_online::ping_text(s));
             let fill = if s.max_players > 0 {
                 (s.players as f32 / s.max_players as f32).clamp(0.0, 1.0)
             } else {
@@ -1130,7 +1173,7 @@ impl SlintHost {
                 map_name: browser_label(&map_name_str),
                 mode_label: browser_label(&mode_str),
                 era_label: browser_label(&era_str),
-                ping_text: ping_text.into(),
+                ping_text,
                 ping_bars: ping_q.bars() as i32,
                 location: (if s.location.is_empty() {
                     "-".to_string()
