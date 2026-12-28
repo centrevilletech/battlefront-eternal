@@ -1303,6 +1303,12 @@ What differs from a 2004 battle, put behind the family:
 - A player takes a seat with the use key, goes to the next seat with the next-weapon key and fires the seat's
   weapons on the two triggers, one weapon for each; a gun holds its fire while the seat's aim is outside its
   aimer's limits. A walker, tread or hover turns with the look, and a ground flyer needs its take-off first.
+- The AT-ST's second seat fires a rocket its gunner steers, on the runtime of the rocket carried on foot (`rust/sim/src/recon`).
+  It leaves past the muzzle by `FirePointExtraOffset`, or from the vehicle's center when something stands between, and
+  never meets its own vehicle. While it flies, the gunner's controls are the rocket's (the primary trigger boosts, the
+  secondary sets it off) and the seat fires nothing more. When it ends he has the seat again. If he lets go with the
+  use key, dies or loses the vehicle, it blows up where it is without its critical blast. A bot's rocket flies straight on
+  along his aim and ends if he dies; in the original a bot steers it too.
 - A soldier is set down on the next point of his post's spawn path that no living hull covers, and a pad whose
   turn has come waits while any soldier on foot stands where its hull would appear.
 - A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies

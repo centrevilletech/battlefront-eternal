@@ -445,3 +445,130 @@ fn atte_all_seats_2005() {
         assert!(p[3].max_peak > 0.02, "BF2 seat 2 rear chaingun peak (enh={enhanced})");
     }
 }
+
+/// The AT-ST's gunner is sent his rocket's controls while he steers it and the seat's again after, the
+/// rocket is published for everyone, and the client has its model, flame and seat pivot.
+#[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+fn atst_rocket_reaches_the_client_2005() {
+    let root = std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED");
+    let ctx = Context::new();
+    let options = AdmitOptions {
+        family: GameFamily::Swbf2,
+        map: "hot1".into(),
+        mode: "con".into(),
+        side: "imp".into(),
+        seed: 59,
+        bots: Bots::read("classic", "medium", "full"),
+        ..Default::default()
+    };
+    let selection = MissionSelection { family: GameFamily::Swbf2, map: "hot1".into(), era: "gcw".into(), mode: "con".into(), seed: 59 };
+    let preferences = MissionPreferences { direct_spawn: true, bots_per_team: Some(0), ..Default::default() };
+    let (prepared, journal) = BattlePrepared::developer_mission_in(ctx.clone(), Path::new(&root), &options, &selection, preferences).unwrap();
+    let mut battle = BattleRuntime::new(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS).unwrap();
+    let content = Loader::from_resolved_root(&root, GameFamily::Swbf2)
+        .load_scripted_mission("hot1", &journal.resources.query, &journal.resources.mission_json)
+        .unwrap();
+    let defs = content.defs().unwrap();
+
+    let class = defs.vehicles.iter().find(|v| defs.names.text(v.name) == "imp_walk_atst_snow").expect("the AT-ST");
+    let template = &content.content.vehicle_templates[class.template.unwrap()];
+    let rig = super::hulls::rig_records(template, class, bfe_content_native::loader::authored_json(&class.record)).unwrap();
+    assert_eq!(rig["seats"][1]["view"]["pivot"][1].as_f64(), Some(8.0), "the gunner looks from the walker's head");
+
+    let (id, def) = defs
+        .registry
+        .combat
+        .iter()
+        .enumerate()
+        .find(|(_, (_, def))| def.get("class").and_then(Value::as_str) == Some("com_weap_veh_guided_rocket_ord"))
+        .map(|(i, (_, def))| (i + 1, def))
+        .expect("the rocket is in the registry");
+    let model = def.get("GeometryName").and_then(Value::as_str).unwrap();
+    assert!(content.content.weapon_models.get(model).is_some_and(|m| !m.is_empty()), "{model} is loaded");
+    assert!(super::combat::swbf2::RemoteEngine::read(def).scales(30.0).0.is_some_and(|flame| flame > 0.0));
+    let effects = &content.effects.iter().find(|(name, _)| name == "battle").unwrap().1.handles;
+    for key in ["ThrustEffect", "ContrailEffect"] {
+        let name = def.get(key).and_then(Value::as_str).unwrap();
+        assert!(effects.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)), "{name} is loaded");
+    }
+
+    let bit = |n: u32| 1u32 << n;
+    let mut placed = false;
+    let (mut flown, mut public, mut top, mut pitches) = (0, 0, 0.0f64, [f64::INFINITY, f64::NEG_INFINITY]);
+    let mut back = false;
+    for step in 1..=600 {
+        let own = &battle.receiver().own;
+        if !placed && step >= 15 && own.alive {
+            placed = ctx
+                .owned(|w| {
+                    let body = w.human_body()?;
+                    let slot = w.soldier_spots().into_iter().find(|s| s.3 == body.position)?.0;
+                    let mut at = None;
+                    w.vehicle_positions(|_, name, alive, position, _| {
+                        if alive && at.is_none() && String::from_utf16_lossy(name) == "imp_walk_atst_snow" { at = Some(position); }
+                    });
+                    let [x, y, z] = at?;
+                    Some(w.probe_place(slot, [x, y, z - 3.5], 0.0))
+                })
+                .unwrap()
+                == Some(true);
+        }
+        let (mut held, mut actions, mut look) = (0, 0, 0.0);
+        match (own.mount, own.remote) {
+            (_, Some(_)) => {
+                held = bit(ClientHeld::Primary as u32);
+                if flown < 15 { look = -30.0; }
+                if flown == 45 {
+                    held |= bit(ClientHeld::Secondary as u32);
+                    actions = bit(ClientAction::FireSecondary as u32);
+                }
+            }
+            (Some((_, _, 1)), _) if flown > 0 => {
+                back = true;
+                break;
+            }
+            (Some((_, _, 1)), _) => held = bit(ClientHeld::Primary as u32),
+            (Some(_), _) if step % 10 == 0 => actions = bit(ClientAction::NextPrimary as u32),
+            (None, _) if placed && step % 5 == 0 => actions = bit(ClientAction::Use as u32),
+            _ => {}
+        }
+        let next = battle.tick() + 1.0;
+        let command = ClientCommand {
+            tick: next,
+            sequence: next,
+            generation: own.generation,
+            held,
+            actions,
+            look_count: 1,
+            has_aspect: true,
+            aspect: 16.0 / 9.0,
+            has_mouse_scale: true,
+            mouse_scale: 1.0,
+            ..Default::default()
+        };
+        battle.step(&command, &ClientLook { x: 0.0, y: look }, &ClientFlightCommand { scale: 1.0, curve: 1.0, ..Default::default() }).unwrap();
+        let receiver = battle.receiver();
+        if let Some((slot, generation, sent)) = receiver.own.remote {
+            assert_eq!(sent, id);
+            assert!(receiver.own.mount.is_none(), "one set of controls at a time");
+            flown += 1;
+            let [x, y, z] = receiver.own.remote_velocity;
+            top = top.max((x * x + y * y + z * z).sqrt());
+            pitches = [pitches[0].min(receiver.own.remote_pitch), pitches[1].max(receiver.own.remote_pitch)];
+            public += usize::from(receiver.active().any(|row| {
+                row[r::KIND] == k::REMOTE as f64
+                    && row[r::ID] == f64::from(slot)
+                    && row[r::GENERATION] == generation as f64
+                    && row[r::DEFINITION_ID] as usize == id
+            }));
+        }
+        battle.receiver_mut().publications.clear();
+    }
+    assert_eq!(battle.refusals(), 0, "every command was taken");
+    battle.close();
+    println!("rocket: {flown} ticks steered, {public} published, {top:.1} m/s, pitch {pitches:?}, back in the seat: {back}");
+    assert!(flown > 30 && public > 30, "steered and published");
+    assert!(top > 50.0 && pitches[1] - pitches[0] > 0.05, "boosted and steered");
+    assert!(back, "the seat's controls again");
+}

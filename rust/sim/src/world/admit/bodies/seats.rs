@@ -75,7 +75,7 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
         let mut inverse = tree.node(root).matrix_world; inverse.invert(); pivot.apply_matrix4(&inverse);
         let mut turn = Quaternion::default(); tree.get_world_quaternion(bones[drum], &mut turn);
         let mut local = root_turn; local.multiply(&turn); up.apply_quaternion(&local).normalize();
-    } else { pivot.from_array(&odf::scan_vector(key("f2aa4a90")).unwrap_or([0.;3]), 0); }
+    } else { pivot.from_array(&odf::scan_vector(key("MountPos").or_else(|| key("f2aa4a90"))).unwrap_or([0.;3]), 0); }
     let parent_turn = drum.and_then(|i| tree.node(bones[i]).parent).map(|parent| {
         let mut q = Quaternion::default(); tree.get_world_quaternion(parent, &mut q);
         let mut local = root_turn; local.multiply(&q).invert(); q4(local)

@@ -338,7 +338,8 @@ impl Views {
         if let Some(d) = recon.filter(|_| !self.hide_piloted_remote) {
             let (id, generation, def) = d.remote;
             if self.remote_models.get(def).and_then(Option::as_ref).is_some() {
-                self.remotes.push((def, u32::from(id), generation, d.position, d.aim[0], 0.));
+                let pitch = if self.remote_guided.get(def).copied().unwrap_or(false) { d.aim[1] } else { 0. };
+                self.remotes.push((def, u32::from(id), generation, d.position, d.aim[0], pitch));
             }
         }
         for row in receiver

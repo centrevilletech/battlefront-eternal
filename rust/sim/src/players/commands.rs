@@ -445,7 +445,8 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     }
     shadow.network = Some(facts);
     let previous = seat_of(w, unit);
-    if let Some((lease, hull, _, _)) = previous {
+    // While he steers a rocket fired from the seat, his keys and look are the rocket's.
+    if let Some((lease, hull, _, _)) = previous.filter(|_| !remotes_active) {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }
             if intent.previous_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), -1.0); }
@@ -493,7 +494,7 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     // driver gets this command's boost, and a gunner gets no foot axes.
     // Neither can reuse a previous seat's (or a previous life's) keys.
     shadow.flight = Flight::Absent;
-    if let Some((_, Some(hull), _, index)) = seat_of(w, unit) {
+    if let Some((_, Some(hull), _, index)) = seat_of(w, unit).filter(|_| !remotes_active) {
         if previous.is_some() || w.sim.store.vehicle.get(hull).is_some_and(|v| !v.flying) {
             let keys = seat_keys(w, p, &names, hull, index, command);
             intent.forward = or_zero(keys.forward);

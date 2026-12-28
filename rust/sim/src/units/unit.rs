@@ -216,7 +216,13 @@ impl Unit {
         self.tick_count += 1.0;
         // The occupied control consumes its intent and runs the vehicle
         // physics: no edges consumed, the hidden soldier not stepped twice.
+        // A gunner steering the rocket his seat fired: his controls are the rocket's.
         if self.seat.is_some() && self.alive {
+            if self.remotes_active == Some(true) && world.has_remote_step(id, self) {
+                let buttons = self.intent.buttons;
+                self.controls.latch(&buttons);
+                world.remote_step(id, self, h, true);
+            }
             return;
         }
         // A creature holds him: it moves him, and nothing he does counts

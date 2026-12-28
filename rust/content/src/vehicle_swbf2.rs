@@ -180,7 +180,7 @@ const KNOWN: &[&str] = &[
     "HierarchyLevel", "FireOutsideLimits", "BarrelNodeName", "BarrelRecoil", "BarrelLength", "PitchLimits",
     "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV", "ThirdPersonFOV",
     "ForceMode", "AimTension", "MoveTension", "MoveTensionX", "MoveTensionY", "MoveTensionZ",
-    "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "ChunkSection", "GeometryName", "AddSpringBody",
+    "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "MountPos", "ChunkSection", "GeometryName", "AddSpringBody",
     "BodySpringLength", "BodyVelocitySpringFactor", "BodyVelocityDampFactor", "BodyOmegaXSpringFactor",
     "BodyOmegaXDampFactor", "BodyOmegaZSpringFactor", "BodyOmegaZDampFactor", "LegPairCount", "LegBoneLeft",
     "LegBoneRight", "LegBoneTopLeft", "LegBoneTopRight", "TerrainLeft", "TerrainRight", "FootBoneLeft",
