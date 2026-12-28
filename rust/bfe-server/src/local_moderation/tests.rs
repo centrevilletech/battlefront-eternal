@@ -131,6 +131,32 @@ fn neutral_commands_and_keepalives_do_not_reset_inactivity_or_supply_ping() {
 }
 
 #[test]
+fn a_gunner_who_turns_only_by_the_stick_is_not_removed_for_inactivity() {
+    let rules = Rules { idle_kick_seconds: 60, ..Default::default() };
+    // One view with the stick's axes, one command: no key, no look, no edge.
+    let packet = |axis: f64| {
+        let mut p = b"BNI1".to_vec();
+        for n in [1u32, 1] { p.extend(n.to_le_bytes()); }
+        p.extend([1, 1, 0, 0]);
+        for n in [16u16, 0] { p.extend(n.to_le_bytes()); }
+        for n in [axis, 0., 0., 0.] { p.extend(n.to_le_bytes()); }
+        p.extend([0; 2]);
+        for n in [1u32, 1] { p.extend(n.to_le_bytes()); }
+        p.extend([0; 33]);
+        crate::world_worker::decode_entity_input_for(&p, bfe_family::GameFamily::Swbf2).unwrap()
+    };
+    let mut p = Participant::new(0.);
+    let mut play = |at: f64, axis: f64| {
+        let command = &packet(axis).commands[0];
+        p.input(at, command.look_total, command.moves());
+        p.removal(&rules, at, None)
+    };
+    for second in 1..=120 { assert_eq!(play(f64::from(second) * 1000., 0.125), None, "{second} s"); }
+    assert_eq!(play(179_999., 0.), None);
+    assert!(play(180_000., 0.).unwrap().contains("inactivity"));
+}
+
+#[test]
 fn generated_private_envelopes_never_turn_malformed_commands_into_public_chat() {
     use crate::game_session::{GameSessionState, SessionAction};
     let mut session = GameSessionState::new("peer".into(), 0.);

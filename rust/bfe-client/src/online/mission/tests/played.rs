@@ -2383,26 +2383,23 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
         while a < -std::f64::consts::PI { a += std::f64::consts::TAU; }
         a
     };
-    // The drive after boarding, in ticks: W, W with D, D alone (stopped), W with A, W.
-    let script = |t: u32| match t {
-        0..=59 => 0,
-        60..=239 => hold(ClientHeld::Forward),
-        240..=359 => hold(ClientHeld::Forward) | hold(ClientHeld::Right),
-        360..=479 => hold(ClientHeld::Right),
-        480..=599 => hold(ClientHeld::Forward) | hold(ClientHeld::Left),
-        600..=779 => hold(ClientHeld::Forward),
-        _ => 0,
-    };
+    // The drive after boarding: the keys, the tick they are let go, and how far left of the view the walker
+    // then faces, in degrees. It turns to walk where they point, at most its class's 87 degrees off the view.
+    let (w, a, d) = (hold(ClientHeld::Forward), hold(ClientHeld::Left), hold(ClientHeld::Right));
+    let legs = [(0, 60, 0.), (w, 240, 0.), (w | d, 420, -45.), (d, 600, -87.), (w | a, 840, 45.), (w, 1020, 0.), (0, 1080, 0.)];
+    let script = |t: u32| legs.iter().find(|leg| t < leg.1).map_or(0, |leg| leg.0);
     let mut predicted: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
     let mut errors: Vec<f64> = Vec::new();
     let mut watched: Vec<(f64, [f64; 3], f64)> = Vec::new();
+    // Off the driver's view, by the tick of his drive.
+    let mut faced: Vec<(u32, f64)> = Vec::new();
     let mut shown_apart: Vec<f64> = Vec::new();
     let (mut walk, mut stood, mut detour, mut side, mut boarded_at) = (0u32, [0.; 3], 0u32, 1.0_f64, None::<u32>);
     let (mut drive, mut ticks) = (0u32, 0u32);
     let mut heading = String::new();
     let trace = std::env::var_os("BFE_WALKER_TRACE").is_some();
     let start = Instant::now();
-    while drive < 900 {
+    while drive < 1080 {
         assert!(start.elapsed() < Duration::from_secs(120), "timed out: walked {walk} ticks, boarded {boarded_at:?}, drove {drive}; {heading}");
         let sent = driver.turn(|rx| {
             let mut cmd = ClientCommand::default();
@@ -2459,35 +2456,34 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
             let [x, y, z, w] = [row[r::QUATERNION], row[r::QUATERNION + 1], row[r::QUATERNION + 2], row[r::QUATERNION + 3]];
             let yaw = (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y));
             if watched.last().is_none_or(|v| v.0 != row[r::TICK]) { watched.push((row[r::TICK], at, yaw)); }
+            faced.push((drive, turn(yaw - driver.receiver.own.yaw).to_degrees()));
             if let Some(own) = row_of(&driver.receiver).filter(|own| own[r::TICK] == row[r::TICK]) {
                 shown_apart.push((own[r::POSITION] - at[0]).hypot(own[r::POSITION + 2] - at[2]));
             }
         }
     }
-    // The turn rates the watcher saw: over the stopped turn (D alone) and the walking turn (W with D), in rad/s.
-    let rate = |from: f64, to: f64| {
-        let span: Vec<_> = watched.iter().filter(|w| w.0 >= from && w.0 <= to).collect();
-        let (Some(a), Some(b)) = (span.first(), span.last()) else { return f64::NAN };
-        if b.0 <= a.0 { return f64::NAN; }
-        turn(b.2 - a.2).abs() / ((b.0 - a.0) / 60.)
-    };
-    let first = watched.iter().map(|w| w.0).fold(f64::INFINITY, f64::min);
     let walked = watched.windows(2).map(|w| (w[1].1[0] - w[0].1[0]).hypot(w[1].1[2] - w[0].1[2])).sum::<f64>();
     errors.sort_by(f64::total_cmp);
     let median = errors.get(errors.len() / 2).copied().unwrap_or(f64::NAN);
     let worst = errors.last().copied().unwrap_or(f64::NAN);
     let apart = shown_apart.iter().copied().fold(0.0_f64, f64::max);
     let fleet = &driver.replay.fleet;
-    // The driver's commands reach the server some ticks after he sends them: the spans start a quarter second in.
-    let (stopped, walking) = (rate(first + 375., first + 470.), rate(first + 255., first + 350.));
-    println!("WALKER {{\"mission\":\"{mission}\",\"boardedAfter\":{},\"samples\":{},\"medianError\":{median:.4},\"worstError\":{worst:.4},\"snaps\":{},\"correctionMetres\":{:.3},\"watched\":{},\"metres\":{walked:.1},\"driverWatcherApart\":{apart:.4},\"stoppedTurn\":{stopped:.3},\"walkingTurn\":{walking:.3},\"late\":{},\"dropped\":{}}}",
+    // What the watcher saw over the last half second of each leg: the least and the most.
+    let settled = legs.map(|(_, end, wanted)| {
+        let span = faced.iter().filter(|f| (end - 30..end).contains(&f.0)).map(|f| f.1);
+        (wanted, span.clone().fold(f64::INFINITY, f64::min), span.fold(f64::NEG_INFINITY, f64::max))
+    });
+    println!("WALKER {{\"mission\":\"{mission}\",\"boardedAfter\":{},\"samples\":{},\"medianError\":{median:.4},\"worstError\":{worst:.4},\"snaps\":{},\"correctionMetres\":{:.3},\"watched\":{},\"metres\":{walked:.1},\"driverWatcherApart\":{apart:.4},\"facedWantedLeastMost\":\"{settled:.2?}\",\"late\":{},\"dropped\":{}}}",
         boarded_at.unwrap_or(0), errors.len(), fleet.snaps, fleet.correction_metres, watched.len(), driver.sender.late, driver.receiver.server_dropped);
     assert!(errors.len() >= 300, "too few compared ticks: {}", errors.len());
     assert!(walked > 15., "the walker walked: {walked:.1} m");
     assert_eq!(fleet.snaps, 0, "no snap of the driver's walker");
     assert!(median < 0.05, "median prediction error {median:.4} m");
     assert!(apart < 1e-6, "driver and watcher are shown the same hull rows: {apart}");
-    assert!((0.7..0.9).contains(&stopped) && (0.5..0.7).contains(&walking), "the AT-RT turns at 0.8 rad/s stopped, 0.6 walking: {stopped:.3} {walking:.3}");
+    // Until the first key it keeps the heading it was boarded at.
+    for (wanted, least, most) in settled.into_iter().skip(1) {
+        assert!((least - wanted).abs() < 1. && (most - wanted).abs() < 1., "it turns to {wanted} degrees off the view and stays: {least:.2} to {most:.2}");
+    }
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
