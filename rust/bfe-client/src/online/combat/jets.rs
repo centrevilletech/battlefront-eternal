@@ -118,7 +118,7 @@ pub(in crate::online) fn wing_frames(content: &bfe_presentation::Content, group:
         // The model may be missing, out of capacity, or belong to another effect.
         assert!(!jets.wings_drawn(flyer, &fx, &[]));
         assert!(!jets.wings_drawn(flyer, &fx, &[1]));
-        for row in fx.owner.draws.chunks_exact(d::STRIDE).take(draws) {
+        for row in fx.owner.draws.as_chunks::<{ d::STRIDE }>().0.iter().take(draws) {
             assert_eq!(row[d::KIND], f64::from(draw_kind::MODEL));
             assert_eq!(&row[d::POSITION..d::POSITION + 3], &chest);
             let owners = [row[d::EFFECT] as usize];
@@ -173,7 +173,7 @@ fn only_a_published_model_of_this_flyer_replaces_its_folded_wings() {
     }
     jets.publish(&mut fx);
     assert_eq!(fx.owner.header[h::DRAWS], 3.);
-    let owners: Vec<_> = fx.owner.draws.chunks_exact(d::STRIDE).take(3).map(|row| row[d::EFFECT] as usize).collect();
+    let owners: Vec<_> = fx.owner.draws.as_chunks::<{ d::STRIDE }>().0.iter().take(3).map(|row| row[d::EFFECT] as usize).collect();
     // A missing mesh leaves no row. If the draw list fills after the first
     // flyer, neither the exhaust nor his identical model can stand in for the second.
     assert!(!jets.wings_drawn((2, 1), &fx, &owners[..1]));

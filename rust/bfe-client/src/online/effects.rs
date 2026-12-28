@@ -111,7 +111,7 @@ impl Spawner {
     /// combat effect always precedes any separately mounted effects.
     pub(super) fn model_drawn(&self, handle: u32, owners: &[usize]) -> bool {
         let Some(id) = self.live(handle) else { return false };
-        self.owner.effect_output.chunks_exact(eo::STRIDE)
+        self.owner.effect_output.as_chunks::<{ eo::STRIDE }>().0.iter()
             .take(self.owner.header[h::EFFECTS] as usize)
             .position(|row| row[eo::ID] == id as f64 && row[eo::GENERATION] == self.generation[id] as f64)
             .is_some_and(|index| owners.contains(&index))
