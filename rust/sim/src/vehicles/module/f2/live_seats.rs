@@ -1337,7 +1337,7 @@ pub(crate) fn f2_turret_adopt_with_charges_in(world_ctx: &mut crate::world::owne
     seats_state(&mut world_ctx.fleet.seats).owner.add_turret(t);
     let w = a.weapon.map(|weapon| {
         let class = crate::combat::module::defs_in(&mut world_ctx.combat).weapons.class(weapon.def).clone();
-        let charge_bolts = charges.chunks_exact(2).map(|pair| (pair[0], DefId(pair[1] as u32))).collect();
+        let charge_bolts = charges.as_chunks::<2>().0.iter().map(|&[end, id]| (end, DefId(id as u32))).collect();
         TurretWeapon { state: weapon, class: Some(class), ordnance: a.ordnance, charge_bolts, channel: a.channel,
             shots: Vec::with_capacity(32), locks: a.locks, random_binding:u32::MAX }
     });
