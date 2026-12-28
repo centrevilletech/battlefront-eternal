@@ -51,7 +51,7 @@ export {
     CountMotionModel,
 }
 
-export struct BattleChatLine { text: string, color: color }
+export struct BattleChatLine { prefix: string, text: string, color: color }
 
 export global BattleModel {
     in-out property <bool> spectate-available;
@@ -641,17 +641,37 @@ component ResultsChat inherits Rectangle {
             height: self.preferred-height;
             padding-left: 6px;
             padding-right: 6px;
-            for line in BattleModel.chat-lines: Text {
-                text: line.text;
-                color: line.color;
-                font-family: Theme.font-family;
-                font-size: root.size;
-                font-weight: 400;
-                min-width: 0px;
-                wrap: word-wrap;
-                // Keep the sender and opening words even when one message fills the strip.
-                max-lines: root.lines;
-                overflow: elide;
+            for line in BattleModel.chat-lines: Rectangle {
+                height: body.y + body.preferred-height;
+                // Keep short prefixes inline. A wide sender gets at most one line,
+                // or just over half the width when the whole strip is one line tall.
+                sender := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: root.lines == 1 ? min(self.preferred-width, parent.width * 0.55) : parent.width;
+                    text: line.prefix;
+                    color: line.color;
+                    font-family: Theme.font-family;
+                    font-size: root.size;
+                    font-weight: 400;
+                    visible: root.lines == 1 || self.preferred-width > self.width;
+                    height: self.visible ? root.pitch : 0px;
+                    overflow: elide;
+                }
+                body := Text {
+                    x: root.lines == 1 ? sender.width : 0px;
+                    y: root.lines == 1 ? 0px : sender.height;
+                    width: parent.width - self.x;
+                    height: self.preferred-height;
+                    text: sender.visible ? line.text : line.prefix + line.text;
+                    color: line.color;
+                    font-family: Theme.font-family;
+                    font-size: root.size;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                    max-lines: sender.visible ? max(1, root.lines - 1) : root.lines;
+                    overflow: elide;
+                }
             }
         }
     }
@@ -1240,7 +1260,7 @@ component BattleChat inherits Rectangle {
         spacing: 0px;
         padding: 0px;
         for line in BattleModel.chat-lines: Text {
-            text: line.text;
+            text: line.prefix + line.text;
             color: line.color;
             font-family: Theme.font-family;
             font-weight: 400;

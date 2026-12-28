@@ -77,17 +77,23 @@ impl ChatMessage {
     /// Server messages suppress the speaker name even if one was supplied (`[SERVER] <text>`),
     /// whereas player messages prepend `name: ` when `name` is non-empty.
     pub fn formatted_line(&self) -> String {
+        let mut line = self.formatted_prefix();
+        line.push_str(&self.text);
+        line
+    }
+
+    /// The channel and speaker, kept separate when the scoreboard needs to elide a long name.
+    pub fn formatted_prefix(&self) -> String {
         let prefix = match self.channel {
             ChatChannel::Server => "[SERVER] ",
             ChatChannel::Team => "[TEAM] ",
             ChatChannel::Global => "",
         };
-        let speaker = if !self.name.is_empty() && self.channel != ChatChannel::Server {
-            format!("{}: ", self.name)
+        if !self.name.is_empty() && self.channel != ChatChannel::Server {
+            format!("{prefix}{}: ", self.name)
         } else {
-            String::new()
-        };
-        format!("{prefix}{speaker}{}", self.text)
+            prefix.to_owned()
+        }
     }
 }
 

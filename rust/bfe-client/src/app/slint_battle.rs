@@ -413,7 +413,8 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
         .filter(|message| fallback && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
         .map(|message| BattleChatLine {
-            text: message.formatted_line().into(),
+            prefix: message.formatted_prefix().into(),
+            text: message.text.as_str().into(),
             color: color(message.channel),
         }).collect::<Vec<_>>());
 }

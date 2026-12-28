@@ -26,6 +26,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     board.set_chat_color(Color::from_rgb_u8(80, 255, 112));
 
     for (w, h, look, page) in [
+        (640, 360, "bf1", "table"),
         (640, 400, "bf1", "table"),
         (800, 600, "bf2", "details"),
         (1280, 800, "eternal", "awards"),
@@ -61,14 +62,38 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             pixels
         };
         let empty = render();
-        // Changing only the sender or opening words must change the visible text.
-        // Changing just the end of a 240-character message must not.
-        let long = |name: &str, opening: &str, end: &str| {
+        let message = |prefix: &str, text: &str| {
             board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
-                text: format!("{name}: {opening} {} {end}", "Test".repeat(57)).into(),
+                prefix: prefix.into(),
+                text: text.into(),
                 color: Color::from_rgb_u8(255, 255, 64),
             }])));
             render()
+        };
+        // A 24-character server name plus the team tag used to occupy both
+        // lines at 640x400. Even the single line at 640x360 needs both parts.
+        let commander = "[TEAM] CommanderThunderbolt1234: ";
+        let team = message(commander, "Retreat!");
+        assert!(
+            team != message(commander, "Advance!"),
+            "team message lost on {page} at {w}x{h}"
+        );
+        assert!(
+            team != message("[TEAM] RecruiterThunderbolt1234: ", "Retreat!"),
+            "team sender lost on {page} at {w}x{h}"
+        );
+        assert!(
+            message("[TEAM] Pilot 1: ", "Retreat!") != message("[TEAM] Pilot 2: ", "Retreat!"),
+            "short team sender cut off on {page} at {w}x{h}"
+        );
+
+        // Changing only the sender or opening words must change the visible text.
+        // Changing just the end of a 240-character message must not.
+        let long = |name: &str, opening: &str, end: &str| {
+            message(
+                &format!("{name}: "),
+                &format!("{opening} {} {end}", "Test".repeat(57)),
+            )
         };
         let wrapped = long("Pilot 1", "Meet at", "one");
         assert!(
@@ -94,17 +119,19 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             });
         let first = rows.next().expect("missing wrapped message");
         let last = rows.next_back().expect("missing last line");
-        assert!(last - first > 22, "single line on {page} at {w}x{h}");
+        assert_eq!(last - first > 22, h >= 400, "wrapping on {page} at {w}x{h}");
 
         let mut lines = vec![
             BattleChatLine {
+                prefix: "".into(),
                 text: "an older line ".repeat(12).into(),
                 color: Color::from_rgb_u8(96, 184, 255),
             };
             7
         ];
         lines.push(BattleChatLine {
-            text: "Pilot: see you next round!".into(),
+            prefix: "Pilot: ".into(),
+            text: "see you next round!".into(),
             color: Color::from_rgb_u8(255, 255, 64),
         });
         board.set_chat_lines(ModelRc::new(VecModel::from(lines)));
@@ -145,11 +172,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
         board.set_chat_open(false);
         board.set_chat_lines(ModelRc::default());
         let live = render();
-        board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
-            text: "Pilot: back in play".into(),
-            color: Color::from_rgb_u8(255, 255, 64),
-        }])));
-        let y = render()
+        let y = message("Pilot: ", "back in play")
             .iter()
             .zip(&live)
             .position(|(pixel, old)| pixel != old)
