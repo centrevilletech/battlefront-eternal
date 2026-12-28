@@ -1362,6 +1362,36 @@ struct SoundInputs {
     placed_objects: Vec<RawPlacedObject>,
 }
 
+fn build_trigger_region(
+    source: &RawRegion,
+    name: &str,
+    data: &Data,
+    names: &SoundNames,
+    team_sides: &[&str; 3],
+) -> Option<TriggerRegion> {
+    if name.is_empty() || !source.matrix.iter().chain(&source.size).all(|v| v.is_finite()) {
+        return None;
+    }
+    let shape = parse_shape(&source.kind);
+    let direct = sound_index(names, Some(&Value::str(name)));
+    // Authored Region groups start enabled. A bare sound name is a script
+    // target only and must not start a continuous sound just by loading a map.
+    let grouped = resolve_trigger_region_sound(data, names, name, team_sides);
+    let snd = if grouped != NONE { grouped } else { direct };
+    Some(TriggerRegion {
+        hash: zero_hash(name),
+        matrix: source.matrix,
+        size: source.size,
+        shape,
+        sound: snd,
+        enabled: grouped != NONE,
+        was_active: false,
+        voice: audio_control::engine::SILENT,
+        is_stream: false,
+        retry: Default::default(),
+    })
+}
+
 fn read_region_value(source: &Value) -> RawRegion {
     RawRegion {
         name: text(source.get("name")).to_string(),
@@ -2893,29 +2923,8 @@ impl SoundInputs {
                 import(&mut runtime, import::REGION, &row)?;
             } else if tag.eq_ignore_ascii_case("soundtrigger") {
                 let name = parts.next().unwrap_or("");
-                if name.is_empty() {
-                    continue;
-                }
-                if source.matrix.iter().chain(&source.size).all(|v| v.is_finite()) {
-                    let shape = parse_shape(&source.kind);
-                    let direct = sound_index(&names, Some(&Value::str(name)));
-                    let snd = if direct != NONE {
-                        direct
-                    } else {
-                        resolve_trigger_region_sound(&data, &names, name, &self.team_sides)
-                    };
-                    runtime.phase.swbf2_mut().unwrap().ambience.triggers.push(TriggerRegion {
-                        hash: zero_hash(name),
-                        matrix: source.matrix,
-                        size: source.size,
-                        shape,
-                        sound: snd,
-                        enabled: false,
-                        was_active: false,
-                        voice: audio_control::engine::SILENT,
-                        is_stream: false,
-                        retry: Default::default(),
-                    });
+                if let Some(tr) = build_trigger_region(source, name, &data, &names, &self.team_sides) {
+                    runtime.phase.swbf2_mut().unwrap().ambience.triggers.push(tr);
                 }
             }
         }
@@ -3660,6 +3669,37 @@ mod tests {
         assert_eq!(side_for_team(Some(&all)), "All");
         assert_eq!(side_for_team(Some(&imp)), "Imp");
         assert_eq!(side_for_team(None), "");
+    }
+
+    #[test]
+    fn soundtrigger_regions_start_enabled_and_resolve_region_sound() {
+        let reg_h = key("synth_hangar_pa");
+        let grp_h = key("grp_pa");
+        let snd_h = key("snd_pa_loop");
+        let raw = format!(
+            r#"{{
+                "objects": [
+                    {{"type": "Region", "Name": "{reg_h}", "Groups": ["{grp_h}"]}},
+                    {{"type": "Group", "Name": "{grp_h}", "Reinforcements": 1.0, "Republic": "{snd_h}"}}
+                ]
+            }}"#
+        );
+        let data = Data::new(bfe_content::json::parse(&raw).unwrap()).unwrap();
+        let mut names = SoundNames::new();
+        names.insert(&snd_h, 11);
+        let source = RawRegion {
+            name: "soundtrigger synth_hangar_pa".into(),
+            kind: "box".into(),
+            matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.],
+            size: [20., 10., 20.],
+        };
+        let tr = build_trigger_region(&source, "synth_hangar_pa", &data, &names, &["", "Rep", "Cis"])
+            .expect("valid soundtrigger region");
+        assert!(tr.enabled, "world soundtrigger regions must start enabled");
+        assert_eq!(tr.sound, 11);
+        let bare = build_trigger_region(&source, &snd_h, &data, &names, &["", "Rep", "Cis"]).unwrap();
+        assert_eq!(bare.sound, 11);
+        assert!(!bare.enabled);
     }
 
     #[test]

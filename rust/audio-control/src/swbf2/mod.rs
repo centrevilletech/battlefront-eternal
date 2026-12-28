@@ -635,6 +635,17 @@ impl Phase {
         }
     }
 
+    /// Releases the previous space snapshot's loops before reusing emitter slots.
+    pub fn reset_space_audio(&mut self) {
+        if self.swbf2().is_some() {
+            self.stop_vehicles();
+            self.stop_swbf2_vehicles();
+            self.stop_swbf2_weapons();
+            self.stop_swbf2_ambience();
+            self.turret_state[..self.turret_count].fill(Default::default());
+        }
+    }
+
     /// Updates the alive state of a placed building/subsystem by `zero_hash(instance_name)`.
     /// Setting `alive = false` stops any persistent `BuildingSound` and fires `DamageEffectSound`.
     pub fn set_building_alive_swbf2(&mut self, instance_name_hash: u32, alive: bool) {
@@ -686,8 +697,17 @@ impl Phase {
         }
         self.engine.reclaim();
         self.diagnostic.update(&mut self.engine, &mut self.streams);
+        let over = self.frame[f::OVER] != 0.0;
         for event in events {
-            self.event(event);
+            use crate::layout::event_kind as k;
+            // A late shot can start a fire loop and chatter bypasses the VO director.
+            // Keep device, menu and lifecycle events working on the result screen.
+            if !over || matches!(event[ev::KIND] as usize,
+                k::START | k::END | k::PAUSE | k::RETARGET | k::INTERFACE
+                | k::BUS_FADE | k::TEST_CHANNEL | k::TEST_AROUND)
+            {
+                self.event(event);
+            }
         }
         if !self.started {
             return;
@@ -714,16 +734,27 @@ impl Phase {
         }
         *last = Some(at);
 
-        self.player(own, game_dt, collision);
-        self.soldiers(own);
-        self.scene(own, game_dt);
-        self.vehicles(game_dt);
-        self.swbf2_vehicles(own, game_dt);
-        self.swbf2_weapons(game_dt);
-        self.swbf2_sabers(game_dt);
-        self.swbf2_powers(game_dt);
+        if !over {
+            self.player(own, game_dt, collision);
+            self.soldiers(own);
+            self.scene(own, game_dt);
+            self.vehicles(game_dt);
+            self.swbf2_vehicles(own, game_dt);
+            self.swbf2_weapons(game_dt);
+            self.swbf2_sabers(game_dt);
+            self.swbf2_powers(game_dt);
+        } else if let Some(sw) = self.swbf2_mut() {
+            // Snapshots can still arrive under the result screen. Never carry
+            // their one-shots or held inputs into the next round.
+            sw.weapons.discard_inputs();
+            sw.vehicles.discard_inputs();
+            sw.sabers.discard_inputs();
+            sw.powers.discard_inputs();
+        }
         self.swbf2_acoustics(game_dt, collision);
-        self.swbf2_ambience(game_dt);
+        if !over {
+            self.swbf2_ambience(game_dt);
+        }
         self.swbf2_music(game_dt);
         self.swbf2_voice_over(game_dt);
 
