@@ -53,15 +53,16 @@ impl World {
             crate::ordnance::module::ord_water_in(self,0,u32::from(level.is_finite()));
             crate::ordnance::module::ord_water_in(self,1,u32::from(level.is_finite()));
             if input.ai {
-                for (index, kind) in [0.0,2.0,3.0,1.0].into_iter().enumerate() {
+                for index in 0..4 {
                     if input.squads & (1<<index)==0 {continue;}
                     let Some(local)=crate::units::f3::registered_viewpoint_in(&self.units) else {continue};
                     let Some(unit)=self.sim.store.unit.get(local) else {continue};
                     if unit.combat.dead {continue;}
+                    let Some(kind)=crate::players::commands::player_squad_kind(self, local, index) else {continue};
                     let Some(character)=unit.character.and_then(|r| crate::battle::f4_core::character_handle_in(&mut self.battle, r)) else {continue};
-                    let command=crate::gen::AiPlayerCommand {character,kind,time:input.tick/60.0};
-                    self.sim.calls.result(crate::gen::AiPlayerCommand::WORDS,|row,heap|command.put(row,heap));
-                    if crate::ai::owned::entry::ai_world_command_in(self)!=0 {output.squads|=1<<index;}
+                    if let Some(label)=crate::ai::owned::entry::ai_player_squad_command_in(self, character, kind, input.tick/60.0) {
+                        output.squads|=1<<label;
+                    }
                 }
             }
             crate::vehicles::module::f2::world_level_in(self,if level.is_finite() {level}else{0.0});

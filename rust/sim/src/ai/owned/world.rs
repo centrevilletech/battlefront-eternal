@@ -510,9 +510,9 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     }
     fn vehicles_is_mounted_turret(&mut self, unit: UKey) -> bool { self.vehicles(|v,f|v.is_mounted_turret(f,Some(unit))) }
     fn vehicles_empty_seats(&mut self, vehicle: UKey) -> f64 { self.vehicles(|v,f|v.empty_seats(f,Some(vehicle))) }
-    fn vehicles_crew_controllers(&mut self,vehicle:UKey,except:usize)->List<usize> {
-        let except=self.controller(except);
-        let source=self.rows.state.controllers.read(&self.rows.state.entities,except).unwrap().character;
+    fn vehicles_crew_controllers(&mut self,vehicle:UKey,source:usize)->List<usize> {
+        let source=self.rows.state.roster.reference(row_context!(self.rows),self.rows.characters,source)
+            .and_then(|reference|self.rows.state.entities.find(super::entities::Entity::Character(reference)));
         self.vehicles(|vehicles,frame| {
             let found=vehicles.crew_controllers(frame,Some(vehicle),source);
             let mut out=frame.rows.state.buffers.indices.take();

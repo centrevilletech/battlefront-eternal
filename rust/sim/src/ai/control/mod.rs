@@ -134,6 +134,9 @@ pub struct Core {
     /// Controllers whose walking bot aims and fires as the 2005 flag offense
     /// does on the move (see [`Core::flag_offense_aim`]).
     pub(crate) aim_on_move: Vec<bool>,
+    /// `SQUAD_LABELS` index spoken by the most recent `player_command`, or
+    /// `None` if the command was silent or rejected.
+    pub(crate) last_hud_label: Option<u32>,
 }
 
 // Keep the concrete native world through the scheduler and its helpers so
@@ -164,6 +167,7 @@ impl Core {
             objective_scratch: goals::ObjectiveScratch::default(),
             hold_course: Vec::new(),
             aim_on_move: Vec::new(),
+            last_hud_label: None,
         }
     }
 
@@ -4123,6 +4127,9 @@ impl Core {
         let Some(sender) = self.current_controllable(w, source) else { return };
         let human = w.character(source).human;
         let Some(entry) = squads::vo_entry(command.kind, context, human) else { return };
+        if human {
+            self.last_hud_label = squads::hud_label(command.kind, context);
+        }
         w.emit_vo(sender, entry.suffix, &entry.property, command.kind, Some(context), Some(!human), Some(human));
     }
 
@@ -4176,7 +4183,7 @@ impl Core {
         let mut delivered = w.index_buffer();
         if context == 0.0 || command.kind == squads::command::BOARD {
             let radius = if command.kind < 2.0 { 45.0 } else { 30.0 };
-            let from = w.unit_scalars(sender).position;
+            let from = w.unit_scalars(boarded.unwrap_or(sender)).position;
             let sender_team = w.unit_scalars(sender).team;
             for ch in 0..self.character_count {
                 if ch == source || w.character(ch).human {
@@ -4221,11 +4228,9 @@ impl Core {
             return delivered;
         }
         if let (Some(boarded), true) = (boarded, self.options.bind.vehicles) {
-            if let Some(except) = self.controller_of_character(source) {
-                for ci in w.vehicles_crew_controllers(boarded, except) {
-                    self.controllers[ci].receive_command(command);
-                    delivered.push(ci);
-                }
+            for ci in w.vehicles_crew_controllers(boarded, source) {
+                self.controllers[ci].receive_command(command);
+                delivered.push(ci);
             }
         }
         delivered
@@ -4233,12 +4238,16 @@ impl Core {
 
     /// playerCommand.
     pub fn player_command<W:AiWorld+?Sized>(&mut self, w: &mut W, character: usize, kind: f64) -> crate::ai::owned::scratch::List<usize> {
+        self.last_hud_label = None;
         if character >= self.character_count {
             return w.index_buffer();
         }
         let Some(unit) = w.character(character).unit else { return w.index_buffer() };
         let target = if kind == squads::command::FOLLOW {
             Some(EntRef { unit, generation: w.unit_scalars(unit).generation })
+        } else if kind == squads::command::BOARD && self.options.bind.vehicles {
+            w.vehicles_boarded_vehicle_of_character(character)
+                .map(|vehicle| EntRef { unit: vehicle, generation: w.unit_scalars(vehicle).generation })
         } else {
             None
         };

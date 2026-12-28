@@ -262,7 +262,12 @@ pub struct HudModel {
     stat_flash: [f64; 3],
     stats_left: f64,
     command: f64,
+    command_context: u8,
     command_left: f64,
+    /// Optional localized text handles (`self.texts` indices) for the squad
+    /// command menu: `[0]` infantry (field), `[1]` vehicle driver/pilot, in
+    /// up/down/right/left order. Zero falls back to built-in English labels.
+    pub squad_labels: [[usize; 4]; 2],
     countdown_second: f64,
     countdown_alpha: f64,
     expanded: bool,
@@ -321,7 +326,9 @@ impl HudModel {
             stat_flash: [0.; 3],
             stats_left: 0.,
             command: 0.,
+            command_context: 0,
             command_left: 0.,
+            squad_labels: [[0; 4]; 2],
             countdown_second: f64::NAN,
             countdown_alpha: 1.,
             expanded: false,
@@ -553,6 +560,7 @@ impl HudModel {
             C::SHOT => self.shot(a as usize, b, c),
             C::SQUAD => {
                 self.command = a;
+                self.command_context = if b != 0. { 1 } else { 0 };
                 self.command_left = 2.;
             }
             C::TOGGLE_MAP => self.expanded = !self.expanded,
