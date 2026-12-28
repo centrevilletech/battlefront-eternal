@@ -453,56 +453,74 @@ fn animation_samples_in_an_actor_file_still_participate() {
     assert_ne!(before.0, after.0);
 }
 
+/// A droideka class `hinged` whose bank turns the lower spine (`bone_spine1`)
+/// back a quarter and the next joint ahead again; its body has that joint
+/// only when `whole`. `spare`: the class `spare` on the same body, by its bank.
+fn hinged(whole: bool, spare: Option<&str>) -> MemFiles {
+    use serde_json::json;
+    let turn = |[x, y, z, w]: [f64; 4]| {
+        let mut m = three::Matrix4::default();
+        m.compose(&three::Vector3::default(), &three::Quaternion::new(x, y, z, w), &three::Vector3::new(1., 1., 1.));
+        m.elements
+    };
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let (still, back, ahead, gun) = ([0., 0., 0., 1.], [-h, 0., 0., h], [h, 0., 0., h], [0., -h, 0., h]);
+    let mut files = court(r#""all":[],"rep":[]"#);
+    let bone = |name: &str, parent: i32, q: [f64; 4]| json!({"name":name,"parent":parent,"local":turn(q)});
+    let mut bones = vec![bone("DummyRoot", -1, still), bone("center_box", 0, still)];
+    if whole {
+        bones.extend([bone("bone_spine1", 1, back), bone("bone_spine2", 2, ahead)]);
+    } else {
+        bones.push(bone("bone_spine2", 1, still));
+    }
+    let at = bones.len() as i32;
+    bones.extend([bone("bone_l_gun", at - 1, gun), bone("hp_gun_1", at, still)]);
+    let mut actor: serde_json::Value = serde_json::from_slice(&files.files["sides/all/actors/sivlet.json"]).unwrap();
+    actor["bones"] = json!(bones);
+    files.insert("sides/all/actors/roller.json", serde_json::to_vec(&actor).unwrap());
+    for end in [".bin", "_index.bin"] {
+        let bytes = files.files[&format!("sides/all/actors/sivlet{end}")].to_vec();
+        files.insert(&format!("sides/all/actors/roller{end}"), bytes);
+    }
+    let mut units: serde_json::Value = serde_json::from_slice(&files.files["sides/all/units.json"]).unwrap();
+    for (name, bank) in std::iter::once(("hinged", "Hinge")).chain(spare.map(|bank| ("spare", bank))) {
+        units["units"][name] = json!({"base":"walkerdroid","model":"roller","actor":"actors/roller.json",
+            "properties":[["AnimationName",bank]],"weapons":[{"aimers":["hp_gun_1"]}]});
+    }
+    files.insert("sides/all/units.json", serde_json::to_vec(&units).unwrap());
+    let crc = bfe_content::zero_hash::crc_hex;
+    let joint = |name: &str, parent: &str, q: [f64; 4]| json!({"boneCrc":crc(name),"parentCrc":crc(parent),"position":[0,0,0],"rotation":q});
+    let keys = [("bone_spine1", back), ("bone_spine2", ahead), ("bone_l_gun", gun)];
+    let bank = json!({"clips":[{"crc":crc("idle"),"flags":0,"frames":1,"offset":0,"tracks":keys.map(|(name, _)| crc(name))}]});
+    files.insert("sides/all/anim_banks.json", serde_json::to_vec(&json!({"fps":30,
+        "banks":{"hinge":bank,"flat":bank},
+        "skeletons":{"hinge":{"joints":[joint("bone_l_gun", "bone_spine2", gun), joint("bone_spine2", "bone_spine1", ahead),
+            joint("bone_spine1", "center_box", back), joint("center_box", "DummyRoot", still)]},
+            "flat":{"joints":[joint("bone_spine2", "center_box", still)]}}})).unwrap());
+    files.insert("sides/all/anim_banks.bin", keys.iter()
+        .flat_map(|(_, q)| q.iter().copied().chain([0.; 3])).flat_map(|v| (v as f32).to_le_bytes()).collect());
+    files
+}
+
+fn hinged_content(files: &MemFiles) -> bfe_content::content::Content {
+    let battle = Battle::load_for_family(&Loader::new(files), GameFamily::Swbf2, "court", QUERY).unwrap();
+    bfe_content::content::Content::build(battle).unwrap()
+}
+
+fn hinged_bones(files: &MemFiles) -> usize {
+    hinged_content(files).actors.iter().find(|(name, _)| name == "all/roller").unwrap().1.bones.len()
+}
+
 // A mod's droideka can leave out a joint none of its vertices hang on
 // (`bone_spine1`), while its bank still keys the next joint in that one's
 // frame. Its guns must point where the whole body's do: ahead, not up.
 #[test]
 fn a_droideka_without_its_lower_spine_joint_points_its_guns_ahead() {
     use bfe_pose::rig::{content, droideka};
-    use serde_json::json;
     use three::Vector3;
-    let turn = |x: f64, y: f64, z: f64, w: f64| {
-        let q = three::Quaternion::new(x, y, z, w);
-        let mut m = three::Matrix4::default();
-        m.compose(&Vector3::default(), &q, &Vector3::new(1., 1., 1.));
-        m.elements
-    };
-    let h = std::f64::consts::FRAC_1_SQRT_2;
-    // The lower spine lies back a quarter turn; the next joint undoes it.
-    let (back, ahead, gun) = ([-h, 0., 0., h], [h, 0., 0., h], [0., -h, 0., h]);
     let aim = |whole: bool| {
-        let mut files = court(r#""all":[],"rep":[]"#);
-        let bone = |name: &str, parent: i32, q: [f64; 4]| json!({"name":name,"parent":parent,"local":turn(q[0], q[1], q[2], q[3])});
-        let still = [0., 0., 0., 1.];
-        let mut bones = vec![bone("DummyRoot", -1, still), bone("center_box", 0, still)];
-        if whole {
-            bones.extend([bone("bone_spine1", 1, back), bone("bone_spine2", 2, ahead)]);
-        } else {
-            bones.push(bone("bone_spine2", 1, still));
-        }
-        let at = bones.len() as i32;
-        bones.extend([bone("bone_l_gun", at - 1, gun), bone("hp_gun_1", at, still)]);
-        let meta = "sides/all/actors/sivlet.json";
-        let mut actor: serde_json::Value = serde_json::from_slice(&files.files[meta]).unwrap();
-        actor["bones"] = json!(bones);
-        files.insert(meta, serde_json::to_vec(&actor).unwrap());
-        let mut units: serde_json::Value = serde_json::from_slice(&files.files["sides/all/units.json"]).unwrap();
-        units["units"]["hinged"] = json!({"base":"walkerdroid","model":"sivlet","actor":"actors/sivlet.json",
-            "properties":[["AnimationName","Hinge"]],"weapons":[{"aimers":["hp_gun_1"]}]});
-        files.insert("sides/all/units.json", serde_json::to_vec(&units).unwrap());
-        let crc = bfe_content::zero_hash::crc_hex;
-        let joint = |name: &str, parent: &str, q: [f64; 4]| json!({"boneCrc":crc(name),"parentCrc":crc(parent),"position":[0,0,0],"rotation":q});
-        let keys = [("bone_spine1", back), ("bone_spine2", ahead), ("bone_l_gun", gun)];
-        files.insert("sides/all/anim_banks.json", serde_json::to_vec(&json!({"fps":30,
-            "banks":{"hinge":{"clips":[{"crc":crc("idle"),"flags":0,"frames":1,"offset":0,
-                "tracks":keys.map(|(name, _)| crc(name))}]}},
-            "skeletons":{"hinge":{"joints":[joint("bone_l_gun", "bone_spine2", gun), joint("bone_spine2", "bone_spine1", ahead),
-                joint("bone_spine1", "center_box", back), joint("center_box", "DummyRoot", still)]}}})).unwrap());
-        files.insert("sides/all/anim_banks.bin", keys.iter()
-            .flat_map(|(_, q)| q.iter().copied().chain([0.; 3])).flat_map(|v| (v as f32).to_le_bytes()).collect());
-        let battle = Battle::load_for_family(&Loader::new(&files), GameFamily::Swbf2, "court", QUERY).unwrap();
-        let built = bfe_content::content::Content::build(battle).unwrap();
-        let actor = &built.actors.iter().find(|(name, _)| name == "all/sivlet").unwrap().1;
+        let built = hinged_content(&hinged(whole, None));
+        let actor = &built.actors.iter().find(|(name, _)| name == "all/roller").unwrap().1;
         let clips = &built.walker_clips.iter().find(|(name, _)| name == "all/hinged").unwrap().1;
         let idle = content::clip(clips.get("idle").unwrap());
         let mut by_mode = [None; 14];
@@ -523,4 +541,41 @@ fn a_droideka_without_its_lower_spine_joint_points_its_guns_ahead() {
     for (a, b) in whole.iter().zip(&omitted) {
         assert!(a.distance_to(b) < 1e-6, "{b:?} instead of {a:?}");
     }
+}
+
+// Two skeletons whose names differ only in case: their order is not in the
+// fingerprint, so it must not choose between them either.
+#[test]
+fn files_of_one_fingerprint_repair_a_droideka_alike() {
+    let bones = [false, true].map(|swapped| {
+        let mut files = hinged(false, None);
+        let meta: serde_json::Value = serde_json::from_slice(&files.files["sides/all/anim_banks.json"]).unwrap();
+        let (tree, none) = (format!(r#""hinge":{}"#, meta["skeletons"]["hinge"]), r#""HINGE":{"joints":[]}"#.to_string());
+        let pair = if swapped { [none, tree] } else { [tree, none] }.join(",");
+        let text = format!(r#"{{"fps":30,"banks":{},"skeletons":{{{pair}}}}}"#, meta["banks"]);
+        files.insert("sides/all/anim_banks.json", text.into_bytes());
+        (hash(&files), hinged_bones(&files))
+    });
+    assert_eq!(bones[0], bones[1]);
+    assert_eq!(bones[0].1, 6, "the skeleton with the bank's own name");
+}
+
+// All classes on one body share its bones: a joint one bank needs would move
+// another bank's keys, so they must agree. An unusable tree repairs nothing.
+#[test]
+fn a_droideka_body_is_repaired_only_where_every_bank_agrees() {
+    assert_eq!(hinged_bones(&hinged(false, Some("HINGE"))), 6);
+    assert_eq!(hinged_bones(&hinged(false, Some("none"))), 6, "a class without a bank has no keys to move");
+    assert_eq!(hinged_bones(&hinged(false, Some("flat"))), 5);
+    let mut files = hinged(false, Some("hinge"));
+    let mut units: serde_json::Value = serde_json::from_slice(&files.files["sides/all/units.json"]).unwrap();
+    units["units"]["spare"]["base"] = "soldier".into();
+    files.insert("sides/all/units.json", serde_json::to_vec(&units).unwrap());
+    assert_eq!(hinged_bones(&files), 5, "a soldier on the same body");
+    let mut files = hinged(false, None);
+    let mut meta: serde_json::Value = serde_json::from_slice(&files.files["sides/all/anim_banks.json"]).unwrap();
+    let joints = &mut meta["skeletons"]["hinge"]["joints"];
+    joints[2]["parentCrc"] = joints[2]["boneCrc"].clone();
+    files.insert("sides/all/anim_banks.json", serde_json::to_vec(&meta).unwrap());
+    assert_eq!(hinged_bones(&files), 5, "a cycle leaves the body as it was");
 }

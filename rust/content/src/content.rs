@@ -7,7 +7,7 @@
 use crate::actor::{build_actor, Actor};
 use crate::battle::Battle;
 use crate::bin_arrays::f32s;
-use crate::clips::{keep_last_tracks, load_clips, load_clips_by_crc, merge_clips, Clips, CrcBindStats};
+use crate::clips::{keep_last_tracks, load_clips, load_clips_by_crc, load_clips_by_key, merge_clips, Clips, CrcBindStats};
 use crate::collision::{
     json_shape, range_shape, range_shape_local_swbf2, range_shape_transformed_swbf2,
     BodyTriangles, MapCollision,
@@ -397,6 +397,57 @@ pub fn route_words(bin: Option<&[u8]>, routes: Option<&Value>) -> Option<Result<
     }).collect()))
 }
 
+/// A 2005 droideka's body and the animation bank it moves by.
+fn walker_bank(def: &Value) -> Option<(&str, &str)> {
+    if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { return None; }
+    let model = def.get("model").and_then(Value::as_str)?;
+    let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
+        p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
+        p.at(1).and_then(Value::as_str)
+    }));
+    Some((model, bank.unwrap_or(model)))
+}
+
+/// The joint tree of the bank `load_clips_by_key` finds under this name: None
+/// without a bank. The tree with the bank's exact name, else the first in
+/// byte order: files that differ only in the order of names have one
+/// fingerprint, so the server and a client must not choose by that order.
+fn bank_joints<'a>(meta: &'a Value, bank: &str) -> Option<&'a [Value]> {
+    let banks = meta.get("banks").and_then(Value::as_object)?;
+    let bank = banks.keys().find(|k| *k == bank).or_else(|| banks.keys().find(|k| k.eq_ignore_ascii_case(bank)))?;
+    let tree = meta.get("skeletons").and_then(Value::as_object).and_then(|all| {
+        all.entries().filter(|(name, _)| name.eq_ignore_ascii_case(bank)).min_by_key(|(name, _)| (*name != bank, *name))
+    });
+    Some(tree.and_then(|(_, tree)| tree.get("joints")).and_then(Value::as_array).unwrap_or(&[]))
+}
+
+/// Puts back the joints a droideka's body leaves out (`restored_joints`).
+/// Every class on a body shares its bones, so the body changes only when all
+/// of them ask for the same joints: another class, or another bank, would
+/// otherwise take its keys in the wrong frame. A body that cannot be repaired
+/// is left as it was.
+fn restore_walker_joints(side: &str, units: &crate::value::Object, meta: &Value, actors: &mut [(String, Actor)]) {
+    for (key, actor) in actors {
+        let Some(model) = key.strip_prefix(side).and_then(|k| k.strip_prefix('/')) else { continue };
+        let mut plans = Vec::new();
+        for (_, def) in units.entries().filter(|(_, def)| def.get("model").and_then(Value::as_str) == Some(model)) {
+            match walker_bank(def) {
+                None => plans.push(Ok(None)),
+                Some((_, bank)) => plans.extend(bank_joints(meta, bank).map(|joints| actor.restored_joints(joints))),
+            }
+        }
+        let refused = match plans.iter().find(|plan| plan.is_err()) {
+            Some(Err(error)) => error.clone(),
+            _ if plans.windows(2).all(|two| two[0] == two[1]) => {
+                if let Some(Ok(Some(bones))) = plans.pop() { actor.bones = bones; }
+                continue;
+            }
+            _ => "its classes need different joints".to_string(),
+        };
+        eprintln!("{key}: left-out joints not put back: {refused}");
+    }
+}
+
 fn bone_names(actor: &Actor) -> Vec<String> {
     actor.bones.iter().map(|b| b.name.clone()).collect()
 }
@@ -577,22 +628,12 @@ impl Content {
             for side in &b.sides {
                 let Some(units) = side.units.as_object() else { continue };
                 let Some((meta, side_fl)) = side_floats.get(side.name.as_str()) else { continue };
+                restore_walker_joints(&side.name, units, meta, &mut actors);
                 for (class_name, def) in units.entries() {
-                    if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { continue; }
-                    let Some(model) = def.get("model").and_then(Value::as_str) else { continue };
+                    let Some((model, bank)) = walker_bank(def) else { continue };
                     let body_key = format!("{}/{model}", side.name);
-                    let Some((_, actor)) = actors.iter_mut().find(|(k, _)| *k == body_key) else { continue };
-                    let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
-                        p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
-                        p.at(1).and_then(Value::as_str)
-                    })).unwrap_or(model);
-                    let tree = meta.get("skeletons").and_then(Value::as_object)
-                        .and_then(|all| all.entries().find(|(name, _)| name.eq_ignore_ascii_case(bank)))
-                        .and_then(|(_, tree)| tree.get("joints")).and_then(Value::as_array);
-                    if let Some(joints) = tree {
-                        actor.restore_joints(joints).map_err(|e| format!("{body_key}: {e}"))?;
-                    }
-                    let (clips, stats) = load_clips_by_crc(meta, side_fl, &[bank.to_string()], &bone_names(actor), &walker_names)?;
+                    let Some((_, actor)) = actors.iter().find(|(k, _)| *k == body_key) else { continue };
+                    let (clips, stats) = load_clips_by_key(meta, side_fl, &[bank.to_string()], &actor.joint_keys(), &walker_names)?;
                     if !stats.banks.is_empty() {
                         swbf2_walker_clips.push((format!("{}/{class_name}", side.name), clips));
                     }

@@ -1823,6 +1823,9 @@ with boneCrc, parentCrc, rotation and position. A droideka's body may leave
 out a joint of its bank that holds no vertices (a mod's may lack `bone_spine1`
 and the leg joints); its keys below that joint are still in the joint's frame,
 so the loader puts the joint back between its neighbours, the bind unchanged.
+It does so only when every class on that body needs the same joints; a body
+whose repair would break a skeleton limit stays as it is, with a log line.
+First-person arms carry such keys through the omitted joints in the same way.
 Animation CRCs are
 eight lowercase hex digits. `packages[fnv]` (or `root`) lists bank and
 skeleton names. `sets[fnv]` preserves ordered config trees with key,

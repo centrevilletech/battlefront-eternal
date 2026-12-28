@@ -93,6 +93,14 @@ struct PreparedPart {
     material: Material,
 }
 
+/// A joint of the bank only: its keys in each clip, and its place where a clip has none.
+#[derive(Clone)]
+struct Omitted {
+    track_offsets: Vec<Option<usize>>,
+    place: Vector3,
+    turn: Quaternion,
+}
+
 #[derive(Clone)]
 struct Bone {
     name: String,
@@ -101,6 +109,8 @@ struct Bone {
     parent: Option<usize>,
     bind_pos: Vector3,
     fixed_pivot: bool,
+    /// The bank's joints the rig leaves out between this bone and its parent, nearest first.
+    omitted: Vec<Omitted>,
     bind_rot: Quaternion,
     bind_scale: Vector3,
 }
@@ -560,6 +570,7 @@ fn parse_rig(
             && parent.is_some_and(|p| bones[p].name == "bone_r_forearm");
         bones.push(Bone {
             fixed_pivot,
+            omitted: Vec::new(),
             name,
             crc,
             track_offsets: Vec::new(),
@@ -1129,6 +1140,9 @@ impl Prepared {
             )?;
             budget.bind_reflections(&mut content.textures, &manifest, &mut rig.parts)?;
             bind_tracks(&mut rig.bones, &banks[bank_index].clips);
+            let joints = manifest["banks"].as_object().and_then(|all| all.values().nth(bank_index))
+                .and_then(|bank| bank["skeleton"]["joints"].as_array());
+            bind_omitted(&mut rig.bones, joints.map_or(&[], Vec::as_slice), &banks[bank_index].clips);
             rig_names.push(rig_id.to_ascii_lowercase());
             rigs.push(rig);
         }
@@ -2135,9 +2149,47 @@ fn slerp_q(a: Quaternion, mut b: Quaternion, t: f64) -> Quaternion {
 
 fn bind_tracks(bones: &mut [Bone], clips: &[Clip]) {
     for bone in bones {
-        bone.track_offsets = clips.iter().map(|clip| {
-            clip.tracks.iter().find(|track| track.bone_crc == bone.crc).map(|track| track.offset)
-        }).collect();
+        bone.track_offsets = track_offsets(bone.crc, clips);
+    }
+}
+
+fn track_offsets(crc: u32, clips: &[Clip]) -> Vec<Option<usize>> {
+    clips.iter().map(|clip| {
+        clip.tracks.iter().find(|track| track.bone_crc == crc).map(|track| track.offset)
+    }).collect()
+}
+
+/// A mod's rig can leave out joints its bank keys the next bone under (its
+/// droideka arms lack `bone_shoulders`, and the weapon's mount the whole right
+/// arm). The bone's keys are in the nearest one's frame, so they are carried
+/// through all of them. A chain that is unclear leaves the bone as it is.
+fn bind_omitted(bones: &mut [Bone], joints: &[Value], clips: &[Clip]) {
+    let id = |joint: &Value, key: &str| joint[key].as_str().and_then(|s| parse_u32_hex(s, key).ok());
+    let joint = |crc: u32| {
+        let mut found = joints.iter().filter(|j| id(j, "crc") == Some(crc));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let read = |joint: &Value| {
+        let mut n = joint["position"].as_array()?.iter().chain(joint["rotation"].as_array()?).map(Value::as_f64);
+        let mut next = || n.next().flatten().filter(|v| v.is_finite());
+        let (place, mut turn) = (Vector3::new(next()?, next()?, next()?), Quaternion::new(next()?, next()?, next()?, next()?));
+        ((turn.length_sq() - 1.).abs() < 0.02).then(|| { turn.normalize(); (place, turn) })
+    };
+    for i in 0..bones.len() {
+        let Some(parent) = bones[i].parent.filter(|_| !bones[i].fixed_pivot) else { continue };
+        let parent = bones[parent].crc;
+        let chain = || {
+            let mut chain = Vec::new();
+            let mut up = id(joint(bones[i].crc)?, "parentCrc")?;
+            while bones.iter().all(|b| b.crc != up) {
+                let above = joint(up).filter(|_| chain.len() < MAX_BONES)?;
+                let (place, turn) = read(above)?;
+                chain.push(Omitted { track_offsets: track_offsets(up, clips), place, turn });
+                up = id(above, "parentCrc")?;
+            }
+            (up == parent).then_some(chain)
+        };
+        bones[i].omitted = chain().unwrap_or_default();
     }
 }
 
@@ -2162,8 +2214,7 @@ fn sample_clip(
     let f1 = (f0 + 1).min(clip.frames.saturating_sub(1));
     let frac = (f - f0 as f64).clamp(0.0, 1.0);
 
-    for (bone_idx, bone) in bones.iter().enumerate() {
-        let Some(offset) = bone.track_offsets[clip_index] else { continue };
+    let sample = |offset: usize| {
         let i0 = offset + f0 * 7;
         let i1 = offset + f1 * 7;
         let s0 = &anims[i0..i0 + 7];
@@ -2172,8 +2223,18 @@ fn sample_clip(
         let q1 = Quaternion::new(s1[0] as f64, s1[1] as f64, s1[2] as f64, s1[3] as f64);
         let p0 = Vector3::new(s0[4] as f64, s0[5] as f64, s0[6] as f64);
         let p1 = Vector3::new(s1[4] as f64, s1[5] as f64, s1[6] as f64);
-        out_rot[bone_idx] = slerp_q(q0, q1, frac);
-        out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { lerp_v3(p0, p1, frac) };
+        (lerp_v3(p0, p1, frac), slerp_q(q0, q1, frac))
+    };
+    for (bone_idx, bone) in bones.iter().enumerate() {
+        let Some(offset) = bone.track_offsets[clip_index] else { continue };
+        let (place, turn) = sample(offset);
+        out_rot[bone_idx] = turn;
+        out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { place };
+        for joint in &bone.omitted {
+            let (place, turn) = joint.track_offsets[clip_index].map_or((joint.place, joint.turn), sample);
+            out_pos[bone_idx].apply_quaternion(&turn).add(&place);
+            out_rot[bone_idx].premultiply(&turn);
+        }
     }
 }
 
@@ -2880,6 +2941,64 @@ mod tests {
             assert!((p[1].z - expected_z).abs() < 1e-6, "{bank_name}");
             assert!(q[1].x > 0.1, "{bank_name} wrist should still rotate");
         }
+    }
+
+    // The left arm and the weapon stand where the whole rig's do when a mod's
+    // rig leaves out the shoulders and the right arm, which the clip moves.
+    #[test]
+    fn arms_without_their_shoulders_stand_where_the_whole_rigs_do() {
+        let still = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let names = ["dummyroot", "bone_shoulders", "bone_l_forearm", "bone_r_forearm", "hp_weapons"];
+        let up = [names[0], names[0], names[1], names[1], names[3]];
+        let crc = |name: &str| format!("{:08x}", bfe_content::zero_hash::crc(name));
+        let joints: Vec<_> = (1..5).map(|n| json!({"crc":crc(names[n]), "parentCrc":crc(up[n]),
+            "position":[0, 0.3, 0], "rotation":[0, 0, 0, 1]})).collect();
+        let mut anims: Vec<f32> = Vec::new();
+        for n in [1f32, 2., 3., 4.] {
+            anims.extend([0.6, 0., 0., 0.8, 0.1 * n, -0.25, -0.12, 0., 0.6, 0., 0.8, n, 0.1, 0.4 * n]);
+        }
+        // One clip with all keys, one that does not key the shoulders.
+        let clips = [1, 2].map(|from| Clip { name: "idle".into(), frames: 2, fps: 30., duration: 1. / 30.,
+            tracks: (from..5).map(|n| ClipTrack { bone_crc: bfe_content::zero_hash::crc(names[n]), offset: (n - 1) * 14 }).collect() });
+        let place = |clip: usize, rig: &[(usize, i32)], joints: &[Value]| {
+            let bones: Vec<_> = rig.iter().map(|&(n, parent)| {
+                let mut at = still;
+                if n > 0 { at[13] = 0.3; }
+                json!({"name":names[n], "parent":parent, "matrix":at})
+            }).collect();
+            let mut bones = parse_rig(&json!({"bones":bones, "parts":[]}), &[], &[], &HashMap::new(), [0.; 3], "droidekafp").unwrap().bones;
+            bind_tracks(&mut bones, &clips);
+            bind_omitted(&mut bones, joints, &clips);
+            let mut p = [Vector3::default(); MAX_BONES];
+            let mut q = [Quaternion::default(); MAX_BONES];
+            for (i, bone) in bones.iter().enumerate() { (p[i], q[i]) = (bone.bind_pos, bone.bind_rot); }
+            sample_clip(clip, &clips[clip], &anims, 1. / 60., false, &bones, &mut p, &mut q);
+            let mut model: Vec<Matrix4> = Vec::new();
+            for (i, bone) in bones.iter().enumerate() {
+                let mut local = Matrix4::default();
+                local.compose(&p[i], &q[i], &bone.bind_scale);
+                let mut m = bone.parent.map_or_else(Matrix4::default, |p| model[p]);
+                m.multiply(&local);
+                model.push(m);
+            }
+            let omitted = bones.iter().map(|b| b.omitted.len()).sum::<usize>();
+            (omitted, ["bone_l_forearm", "hp_weapons"].map(|name| model[bones.iter().position(|b| b.name == name).unwrap()].elements))
+        };
+        let (whole, part) = ([(0, -1), (1, 0), (2, 1), (3, 1), (4, 3)], [(0, -1), (4, 0), (2, 0)]);
+        for clip in 0..2 {
+            let (none, a) = place(clip, &whole, &joints);
+            let (some, b) = place(clip, &part, &joints);
+            assert_eq!((none, some), (0, 3), "only the rig with gaps changes");
+            for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!((a - b).abs() < 1e-6, "clip {clip}: {a} {b}");
+            }
+        }
+        // A joint named twice, or a ring of them, leaves the rig as it is.
+        let twice: Vec<_> = joints.iter().chain(&joints[..1]).cloned().collect();
+        assert_eq!(place(0, &part, &twice).0, 0);
+        let mut ring = joints.clone();
+        ring[0]["parentCrc"] = ring[2]["crc"].clone();
+        assert_eq!(place(0, &part, &ring).0, 0);
     }
 
     #[test]
