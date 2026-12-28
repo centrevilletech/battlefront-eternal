@@ -488,6 +488,14 @@ impl Hero {
                 }, Some((self.class, effects)));
             }
         }
+        super::solid::Blow {
+            key: self.flight.current_pass_key(),
+            shared: 0,
+            packet,
+            owner,
+            history: &mut self.flight.hit_history,
+        }
+        .strike_met(w, sweep.curr, spec.damage_width);
     }
 }
 
@@ -791,6 +799,34 @@ mod tests {
             hero,
             weapon,
         }
+    }
+
+    /// A thrown blade cuts a vehicle in its way once on the way out and once on the way back.
+    #[test]
+    fn a_thrown_blade_strikes_a_hull_once_on_each_pass() {
+        let ThrowFixture { mut hero, mut weapon, .. } = invented_fixture(50.0, false);
+        let binding = weapon.offhand.as_mut().unwrap();
+        let spec = combo::SaberThrowDef { damage: 20., damage_scales: [1., 1., 1., 0.5, 1.], ..*binding.def.as_def() };
+        binding.def = ValidatedSaberThrowDef::try_new(spec).unwrap();
+        let (mut w, thrower, _, vehicle) = crate::battle::script::tests::seated_combat_scene(false);
+        let body = w.sim.store.vehicle.get(vehicle).unwrap().body;
+        crate::units::infantry::solid::tests::plate(&mut w, Some(body), 1., 0.5, bfe_content::collision::mask::EVERY);
+        let source = contact::identity(thrower, w.sim.store.unit.get(thrower).unwrap());
+        let across = |z| combo::BladeSegment { base: [0., 1., z], tip: [0., 1., z + 0.6] };
+        let mut lost = Vec::new();
+        for (phase, z) in [
+            (SaberThrowPhase::Outbound, 0.),
+            (SaberThrowPhase::Outbound, 0.7),
+            (SaberThrowPhase::Outbound, 0.8),
+            (SaberThrowPhase::Returning, 0.8),
+            (SaberThrowPhase::Returning, 0.7),
+        ] {
+            hero.flight.last_sweep_phase = phase;
+            let sweep = combo::BladeSweep { prev: across(z), curr: across(z), radius: 0. };
+            hero.throw_contacts(&mut w, thrower, source, binding, weapon.effects, &sweep, 1);
+            lost.push(100. - w.sim.store.vehicle.get(vehicle).unwrap().health);
+        }
+        assert_eq!(lost, [0., 10., 10., 20., 20.]);
     }
 
     impl ThrowFixture {

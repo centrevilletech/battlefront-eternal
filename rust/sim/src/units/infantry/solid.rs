@@ -1,13 +1,15 @@
 //! Clip each posed edge to the collision world before testing the swept volume.
 use crate::{
+    collision::spheres::blade_meets_body,
     combat::{
         combo::{
+            sweep::{HitLists, MAX_TARGETS_PER_ATTACK},
             AttackDef, BladeSegment, BladeSweep, DamageSample, HitHistory, TargetId, MAX_DAMAGE_SAMPLES,
         },
         impacts::HitPacket,
     },
     gen::{Body, OrdnanceOwner, Unit},
-    ordnance::world::Hit,
+    ordnance::{math as om, world::Hit},
     store::Ref,
     units::{f3, native, shapes::HitShape},
     world::owner::World,
@@ -52,12 +54,14 @@ impl Path {
         };
         for (out, sample) in path.segments.iter_mut().zip(samples) {
             let mut blade = sample.to_segment(attack.damage_length);
+            let mut blow = Blow { key: attack.attack_key, shared: attack.shared_id, packet, owner, history: &mut *history };
+            blow.strike_met(w, blade, attack.damage_width);
             let shoulder = [root[0], blade.base[1], root[2]];
             let mount_hit = cast(w, shoulder, blade.base);
             let contact = mount_hit.or_else(|| cast(w, blade.base, blade.tip));
             if let Some(hit) = contact {
                 if let Some(body) = hit.body {
-                    strike_body(w, body, attack, history, packet, owner);
+                    blow.strike(w, body);
                 }
                 if mount_hit.is_some() {
                     continue;
@@ -98,37 +102,69 @@ pub(super) fn visible(w: &mut World, from: [f64; 3], center: [f64; 3]) -> bool {
     cast(w, from, center).is_none()
 }
 
-fn strike_body(
-    w: &mut World,
-    body: Ref<Body>,
-    attack: &AttackDef,
-    history: &mut HitHistory,
-    packet: HitPacket,
-    owner: Ref<Unit>,
-) {
-    let object = if let Some(root) = crate::units::f3_props::damage_body_in(&w.units, body) {
-        root
-    } else if crate::units::f3_hulls::hull_of_in(w, body).is_some() {
-        body
-    } else {
-        return;
-    };
-    let id = body_target(object);
-    if !history.record(attack.attack_key, attack.shared_id, 0., id) {
-        return;
+/// How far behind its hilt a blade begins to meet vehicles and buildings, in metres.
+const HILT_REACH: f64 = 0.2;
+
+/// One attack of a blade in the hand, or one pass of a thrown one, as the vehicles and buildings it
+/// meets take it: each of them once.
+pub(super) struct Blow<'a, const N: usize> {
+    pub key: u32,
+    pub shared: u32,
+    pub packet: HitPacket,
+    pub owner: Ref<Unit>,
+    pub history: &'a mut HitLists<N>,
+}
+
+impl<const N: usize> Blow<'_, N> {
+    /// Strikes every vehicle and building `blade` meets. Each is tried by itself, so nothing in front of
+    /// one shields it. The authored `width` widens the blade against a hull's spheres, cylinders and
+    /// boxes. Against a mesh only the blade's line counts.
+    pub(super) fn strike_met(&mut self, w: &mut World, blade: BladeSegment, width: f64) {
+        for body in met_bodies(w, blade, width).into_iter().flatten() {
+            self.strike(w, body);
+        }
     }
-    f3::with_services_in(w, |w, svc| {
-        let Some(svc) = svc else { return };
-        crate::combat::live::hit_body_packet_in(
-            w,
-            body,
-            packet,
-            OrdnanceOwner::Unit(owner),
-            None,
-            None,
-            svc,
-        );
-    });
+
+    fn strike(&mut self, w: &mut World, body: Ref<Body>) {
+        let Some(object) = damageable(w, body) else { return };
+        if !self.history.record(self.key, self.shared, 0., body_target(object)) {
+            return;
+        }
+        let (packet, owner) = (self.packet, OrdnanceOwner::Unit(self.owner));
+        f3::with_services_in(w, |w, svc| {
+            let Some(svc) = svc else { return };
+            crate::combat::live::hit_body_packet_in(w, body, packet, owner, None, None, svc);
+        });
+    }
+}
+
+/// The body that stands for the vehicle or building `body` belongs to, if it takes damage.
+fn damageable(w: &mut World, body: Ref<Body>) -> Option<Ref<Body>> {
+    crate::units::f3_props::damage_body_in(&w.units, body)
+        .or_else(|| crate::units::f3_hulls::hull_of_in(w, body).map(|_| body))
+}
+
+fn met_bodies(w: &mut World, blade: BladeSegment, width: f64) -> [Option<Ref<Body>>; MAX_TARGETS_PER_ATTACK] {
+    let mut met = [None; MAX_TARGETS_PER_ATTACK];
+    let mut count = 0;
+    let along = om::normalize(om::sub(blade.tip, blade.base));
+    let from = om::add_scaled(blade.base, along, -HILT_REACH);
+    let world = f3::collision_world_in(&w.units);
+    for place in 0..w.collision.state.worlds[world].order.len() {
+        if count == met.len() {
+            break;
+        }
+        let kernel = w.collision.state.worlds[world].order[place] as usize;
+        if w.movement.flags()[place] == 0 || !blade_meets_body(&w.collision.state, kernel, from, blade.tip, width) {
+            continue;
+        }
+        let body = w.fleet.collision.as_ref().and_then(|c| c.kernel_reference(kernel));
+        if let Some(body) = body.filter(|&body| damageable(w, body).is_some()) {
+            met[count] = Some(body);
+            count += 1;
+        }
+    }
+    met
 }
 
 /// Body slots are bounded by collision admission. A body is its own kind of target, distinct
@@ -139,13 +175,17 @@ fn body_target(body: Ref<Body>) -> TargetId {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::combat::{
         combo::{self, AttackGroupId, DamageWindow, MeleeHitOutcome, MeleeTarget, WeaponMeleeSpec},
         impacts::HealthScale,
     };
     use crate::units::shapes::{Half, ShapePart, ShapeType};
+
+    fn blow<'a>(attack: &AttackDef, history: &'a mut HitHistory, packet: HitPacket, owner: Ref<Unit>) -> Blow<'a, { combo::sweep::MAX_ACTIVE_HIT_LISTS }> {
+        Blow { key: attack.attack_key, shared: attack.shared_id, packet, owner, history }
+    }
 
     #[test]
     #[ignore = "requires prepared ground and space battles"]
@@ -186,7 +226,7 @@ mod tests {
                 }
                 let mut history = HitHistory::new();
                 let before = prop.health;
-                strike_body(&mut w, body, &attack, &mut history, packet, owner);
+                blow(&attack, &mut history, packet, owner).strike(&mut w, body);
                 let after = f3_props::wire_building_in(&w.units, &w.battle, i)
                     .unwrap()
                     .health;
@@ -194,7 +234,7 @@ mod tests {
                     continue;
                 }
                 assert_eq!(before - after, 4.);
-                strike_body(&mut w, body, &attack, &mut history, packet, owner);
+                blow(&attack, &mut history, packet, owner).strike(&mut w, body);
                 assert_eq!(
                     f3_props::wire_building_in(&w.units, &w.battle, i)
                         .unwrap()
@@ -239,13 +279,79 @@ mod tests {
         };
         let mut history = HitHistory::new();
         for _ in 0..2 {
-            strike_body(&mut world, body, &attack, &mut history, packet, attacker);
+            blow(&attack, &mut history, packet, attacker).strike(&mut world, body);
         }
         assert_eq!(
             world.sim.store.vehicle.get(vehicle).unwrap().health,
             before - 8.
         );
         assert_eq!(world.sim.store.unit.get(rider).unwrap().combat.health, 100.);
+    }
+
+    /// A square plate across the +z axis at `z`, a metre high from `bottom`, as a body of the battle: the
+    /// hull `body` when there is one, else a solid nobody owns. Its triangles carry `mask`.
+    pub(in crate::units::infantry) fn plate(w: &mut World, body: Option<Ref<Body>>, z: f64, bottom: f64, mask: u8) {
+        use bfe_content::{bvh, install::CollisionKernel};
+        let (z, low, high) = (z as f32, bottom as f32, bottom as f32 + 1.);
+        let corners = [-1., low, z, 1., low, z, 1., high, z, -1., high, z];
+        let faces = [0, 1, 2, 0, 2, 3];
+        let built = bvh::build(bvh::Positions::F32(&corners), &faces);
+        let positions = w.collision.positions(&corners);
+        let tree = w.collision.tree(positions, &faces, &built);
+        w.collision.set_tree_masks(tree, &[mask; 2]);
+        let kernel = w.collision.body_new(tree, 0) as u32;
+        let placed = &mut w.collision.state.bodies[kernel as usize];
+        placed.moving = body.is_some();
+        placed.bounds = [-1., bottom, f64::from(z), 1., bottom + 1., f64::from(z)];
+        placed.matrix = three::Matrix4::default().elements;
+        placed.inverse = placed.matrix;
+        let world = f3::collision_world_in(&w.units);
+        let world = &mut w.collision.state.worlds[world];
+        world.order.push(kernel);
+        world.version += 1;
+        let place = world.order.len() - 1;
+        w.movement.flags_mut()[place] = 1;
+        if let Some(body) = body {
+            assert!(w.fleet.collision.as_mut().unwrap().bind_body(body, kernel));
+        }
+    }
+
+    /// The width a blade is given reaches a hull's spheres, cylinders and boxes. A mesh is met by the
+    /// blade's line alone, and a solid in front of the hull does not shield it.
+    #[test]
+    fn a_blade_meets_a_hulls_volumes_with_its_width_and_its_mesh_with_its_line() {
+        use bfe_content::collision::mask::{EVERY, VOLUME};
+        for (mask, bottom, shielded, met) in [
+            (EVERY | VOLUME, 1.5, false, true),
+            (EVERY | VOLUME, 1.9, false, false),
+            (EVERY, 1.5, false, false),
+            (EVERY, 0.5, false, true),
+            (EVERY, 0.5, true, true),
+        ] {
+            let (mut w, attacker, _, vehicle) = crate::battle::script::tests::seated_combat_scene(false);
+            let body = w.sim.store.vehicle.get(vehicle).unwrap().body;
+            plate(&mut w, Some(body), 1., bottom, mask);
+            if shielded {
+                plate(&mut w, None, 0.5, 0.5, EVERY);
+            }
+            let attack = AttackDef {
+                attack_group: AttackGroupId(0),
+                attack_key: 4,
+                shared_id: 0,
+                edge: 0,
+                window: DamageWindow::Seconds { start: 0., end: 1. },
+                damage_length: 1.5,
+                damage_width: 0.75,
+                damage: 16.,
+                push: 0.,
+            };
+            let packet = HitPacket { damage: 16., scales: [1., 1., 1., 0.5, 1.], shield: 1. };
+            let sample = DamageSample { time: 0., position: [0., 1., 0.], direction: [0., 0., 1.] };
+            let mut history = HitHistory::new();
+            Path::new(&mut w, [0.; 3], &[sample; 3], &attack, &mut history, packet, attacker);
+            let lost = 100. - w.sim.store.vehicle.get(vehicle).unwrap().health;
+            assert_eq!(lost, if met { 8. } else { 0. }, "mask {mask} bottom {bottom} shielded {shielded}");
+        }
     }
 
     #[test]
