@@ -547,3 +547,80 @@ fn a_rig_reused_after_a_walkers_death_has_its_guns_at_rest_until_they_are_aimed(
         v.unbind_rig(r);
     }
 }
+
+#[test]
+fn barrel_recoil_travels_authored_distance_over_quarter_second_and_resets_on_unbind() {
+    let mut v = Vehicles::new();
+    let c = clip(&mut v);
+    let mut d: RigInput = serde_json::from_value(rig(false, c)).unwrap();
+    d.wheels.clear();
+    let r = v.add_rig(d);
+    let barrel_pos = |v: &Vehicles, node: usize| -> [f64; 3] {
+        let nodes = v.slot_nodes(r, 0).unwrap();
+        let w = &nodes[node * vn::STRIDE + vn::WORLD..][..16];
+        [w[12], w[13], w[14]]
+    };
+    let barrel_fwd = |v: &Vehicles, node: usize| -> [f64; 3] {
+        let nodes = v.slot_nodes(r, 0).unwrap();
+        let w = &nodes[node * vn::STRIDE + vn::WORLD..][..16];
+        [w[8], w[9], w[10]]
+    };
+    let pose_at = |v: &mut Vehicles, now: f64| {
+        entry(v, 0, r, mode::ALIVE, 1.0 / 60.0);
+        v.input[vf::STRIDE + ve::NOW] = now;
+        frame(v, 1);
+    };
+    // Before any shot, even at NOW = 0.0, the barrel rests at its authored position.
+    pose_at(&mut v, 0.0);
+    let rest_barrel = barrel_pos(&v, 3);
+    let rest_marker = barrel_pos(&v, 4);
+    let fwd = barrel_fwd(&v, 3);
+    // Check that NOW = 0.0 did not falsely kick the barrel.
+    pose_at(&mut v, 5.0);
+    assert_eq!(barrel_pos(&v, 3), rest_barrel, "barrel must rest before firing at NOW = 0");
+    assert_eq!(barrel_pos(&v, 4), rest_marker, "fire marker must rest before firing at NOW = 0");
+
+    // Stamp a shot at t0 = 5.0 and measure barrel travel along -forward over 0.30 s
+    // against authored BarrelRecoil = 0.3 and 0.25 s decay time.
+    let kicks = v.slot_kicks(r, 0);
+    v.stream_in[kicks] = 5.0;
+    let travel = |p: [f64; 3]| -> f64 {
+        -((p[0] - rest_barrel[0]) * fwd[0] + (p[1] - rest_barrel[1]) * fwd[1] + (p[2] - rest_barrel[2]) * fwd[2])
+    };
+    // A future kick (now < at) must not over-recoil or move early.
+    pose_at(&mut v, 4.95);
+    assert!(travel(barrel_pos(&v, 3)).abs() < 1e-12, "future kick must not move early");
+
+    for (dt, expected) in [
+        (0.0, 0.3),
+        (0.05, 0.3 * 0.8),
+        (0.125, 0.3 * 0.5),
+        (0.20, 0.3 * 0.2),
+        (0.25, 0.0),
+        (0.30, 0.0),
+    ] {
+        pose_at(&mut v, 5.0 + dt);
+        let got = travel(barrel_pos(&v, 3));
+        assert!((got - expected).abs() < 1e-9, "dt={dt}: got {got}, expected {expected}");
+        // Child fire marker travels with the barrel.
+        let m = barrel_pos(&v, 4);
+        let marker_travel = -((m[0] - rest_marker[0]) * fwd[0] + (m[1] - rest_marker[1]) * fwd[1] + (m[2] - rest_marker[2]) * fwd[2]);
+        assert!((marker_travel - expected).abs() < 1e-9, "marker dt={dt}: got {marker_travel}, expected {expected}");
+    }
+
+    // recoil_slot updates an already-posed rig with zero heap allocations.
+    pose_at(&mut v, 10.0);
+    assert!(travel(barrel_pos(&v, 3)).abs() < 1e-12);
+    v.stream_in[kicks] = 10.0;
+    ALLOCS.with(|n| n.set(0));
+    TRACK.with(|t| t.set(true));
+    v.recoil_slot(r, 0, 10.0);
+    TRACK.with(|t| t.set(false));
+    assert_eq!(ALLOCS.with(Cell::get), 0, "recoil_slot must not allocate");
+    assert!((travel(barrel_pos(&v, 3)) - 0.3).abs() < 1e-9);
+
+    // Unbinding resets kicks so a newly bound hull starts at rest.
+    v.unbind_rig(r);
+    pose_at(&mut v, 10.0);
+    assert!(travel(barrel_pos(&v, 3)).abs() < 1e-12, "unbind_rig must clear kicks");
+}

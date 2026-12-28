@@ -247,18 +247,33 @@ impl Cockpit<'_> {
 /// The rig's full node ids include the root, static bone and muzzle markers.
 /// Recoil only names a subset of these nodes, and can omit whole weapons.
 struct SeatGun {
-    muzzles: Vec<(usize, Option<usize>)>,
+    /// `(fire_node, source_aimer, kick_index)` per muzzle of this weapon.
+    muzzles: Vec<(usize, Option<usize>, Option<usize>)>,
     fallback: Option<usize>,
     aimers: Vec<Option<GunAimer>>,
+    channel: usize,
+    weapon_id: usize,
 }
 struct GunAimer {
     direction_node: usize,
     fire_outside: bool,
 }
 impl SeatGun {
-    fn from_rig(weapon: &Value, source: Option<&bfe_content::Value>, settings: Option<&bfe_content::Value>, nodes: &[Value]) -> Self {
-        let muzzles = weapon["muzzles"].as_array().into_iter().flatten()
-            .filter_map(|m| Some((m["fireNode"].as_u64()? as usize, m["sourceAimer"].as_u64().map(|id| id as usize))))
+    fn from_rig(
+        weapon: &Value,
+        source: Option<&bfe_content::Value>,
+        settings: Option<&bfe_content::Value>,
+        nodes: &[Value],
+        kicks: &[Option<usize>],
+        channel: usize,
+        weapon_id: usize,
+    ) -> Self {
+        let muzzles = weapon["muzzles"].as_array().into_iter().flatten().enumerate()
+            .filter_map(|(i, m)| Some((
+                m["fireNode"].as_u64()? as usize,
+                m["sourceAimer"].as_u64().map(|id| id as usize),
+                kicks.get(i).copied().flatten(),
+            )))
             .collect();
         // Match firing_birth's bone table and fallback order. A muzzle
         // marker can be offset from the bone that supplies its direction.
@@ -283,7 +298,10 @@ impl SeatGun {
                 .unwrap_or(bone);
             Some(GunAimer { direction_node, fire_outside: outside.is_finite() && outside != 0. })
         }).collect();
-        Self { muzzles, fallback, aimers }
+        Self { muzzles, fallback, aimers, channel, weapon_id }
+    }
+    fn has_kicks(&self) -> bool {
+        self.muzzles.iter().any(|m| m.2.is_some())
     }
     fn aimer(&self, barrel: usize) -> Option<(usize, &GunAimer)> {
         let index = match barrel.checked_rem(self.muzzles.len()) {
@@ -385,6 +403,8 @@ struct Model {
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
     guns: Vec<Vec<SeatGun>>,
+    kick_count: usize,
+    weapon_count: usize,
     rows: Vec<[f64; draw::REC_STRIDE]>,
     inverses: Vec<Matrix4>,
     walk_length: f64,
@@ -408,6 +428,17 @@ struct Model {
     // StompEffect group and each foot's bone.
     feet: Option<(Value, Option<usize>, Vec<usize>)>,
 }
+/// A replicated mounted shot waiting for the playout clock to reach its tick.
+#[derive(Clone, Copy)]
+struct PendingKick {
+    seat: usize,
+    weapon_id: usize,
+    channel: usize,
+    position: Option<[f64; 3]>,
+    at: f64,
+}
+const PENDING_KICKS: usize = 32;
+
 struct Slot {
     rig: usize,
     model: usize,
@@ -419,6 +450,13 @@ struct Slot {
     flight_frame: [f64; 4],
     health: f64,
     boosting: bool,
+    // Each recoiling barrel's latest kick time (s, NaN for none), replicated
+    // shots queued ahead of the playout clock, fallback barrel counters per
+    // weapon, and whether this life has been posed at least once.
+    kicks: Vec<f64>,
+    pending_kicks: Vec<PendingKick>,
+    next_barrels: Vec<usize>,
+    posed: bool,
     // Its body among the foot detectors (first foot), and this frame's walk
     // phase and blend as drawn.
     feet: Option<usize>,
@@ -430,6 +468,10 @@ impl Slot {
     fn bind(&mut self, identity: (u32, u32)) {
         self.identity = Some(identity);
         self.dying = false;
+        self.kicks.fill(f64::NAN);
+        self.pending_kicks.clear();
+        self.next_barrels.fill(0);
+        self.posed = false;
         // Network generations are per identity. A different hull can take
         // this same rig with the same generation, even within one frame.
         self.foot_generation = self.foot_generation.wrapping_add(1);
@@ -472,6 +514,7 @@ pub struct Hulls {
     /// updateTurrets): unit, a stable id, manned, aim yaw and pitch, top turn
     /// rate, and where it is.
     pub sound_turrets: Vec<((u32, u32), usize, bool, f64, f64, f64, [f64; 3])>,
+    mounted_feedback: super::mounted_feedback::MountedFeedback,
     water: Option<bfe_sim::units::water::WaterState>,
 }
 impl Hulls {
@@ -571,10 +614,13 @@ impl Hulls {
                 .is_some_and(|s| s.eq_ignore_ascii_case("animal"));
             let mut seats = Vec::new();
             let mut rider = Vec::new();
+            let mut kick_cursor = 0usize;
+            let mut seat_kicks = Vec::new();
             for s in records["seats"].as_array().ok_or("invalid vehicle seats")? {
                 let v = &s["view"];
                 let mut weapons = Vec::new();
                 let mut muzzles = Vec::new();
+                let mut weapon_kicks = Vec::new();
                 for w in s["weapons"].as_array().unwrap() {
                     let mut a = w["aimers"].as_array().unwrap().clone();
                     for a in &mut a {
@@ -583,14 +629,28 @@ impl Hulls {
                         a["pitch"] = json!(0);
                     }
                     weapons.push(a);
+                    let mut mk = Vec::new();
                     for m in w["muzzles"].as_array().unwrap() {
-                        if !m["rest"].is_null() && !m["barrel"].is_null() {
-                            let mut m = m.clone();
-                            m["barrel"] = json!(m["barrel"].as_i64().unwrap_or(0) - 1);
-                            muzzles.push(m);
-                        }
+                        let kick = if !m["rest"].is_null() && !m["barrel"].is_null() {
+                            let barrel = m["barrel"].as_i64().unwrap_or(0) - 1;
+                            if barrel >= 0 && (barrel as usize) < bone_count {
+                                let mut m = m.clone();
+                                m["barrel"] = json!(barrel);
+                                muzzles.push(m);
+                                let idx = kick_cursor;
+                                kick_cursor += 1;
+                                Some(idx)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        mk.push(kick);
                     }
+                    weapon_kicks.push(mk);
                 }
+                seat_kicks.push(weapon_kicks);
                 rider.push(Rider::new(&v["rider"]));
                 seats.push(json!({"turret":v["turret"].as_i64().unwrap_or(0)-1,"up":v["up"],"yawFactor":v["yawFactor"],"pitchFactor":v["pitchFactor"],"weapons":weapons,"muzzles":muzzles,"rider":{"node":v["rider"]["node"].as_i64().unwrap_or(-1),"turnRate":v["turnRate"],"pitchLimits":v["pitchLimits"],"yawLimits":v["yawLimits"],"wrap":v["wrapYaw"]}}));
             }
@@ -698,16 +758,31 @@ impl Hulls {
             {
                 if let Some(fx) = fx.as_mut() { fx.body_carrier(node, Matrix4 { elements: inverse }); }
             }
+            let guns: Vec<Vec<SeatGun>> = records["seats"].as_array().unwrap().iter().enumerate().map(|(i, s)| {
+                let seat = class.seats.get(i);
+                let settings = seat.and_then(|s| s.record.get("settings"));
+                s["weapons"].as_array().unwrap().iter().enumerate()
+                    .map(|(j, w)| {
+                        let source = seat.and_then(|s| s.weapons.get(j));
+                        let channel = source
+                            .and_then(|w| w.get("def").and_then(|d| d.get("channel")).or_else(|| w.get("channel")))
+                            .and_then(bfe_content::Value::as_f64)
+                            .map_or(j, |c| c as usize);
+                        let weapon_id = seat
+                            .and_then(|s| s.weapon_ids.get(j).copied().flatten())
+                            .map_or(0, usize::from);
+                        let kicks = seat_kicks.get(i).and_then(|sw| sw.get(j)).map_or(&[][..], Vec::as_slice);
+                        SeatGun::from_rig(w, source, settings, &nodes[..=bone_count], kicks, channel, weapon_id)
+                    })
+                    .collect()
+            }).collect();
+            let weapon_count = guns.iter().map(Vec::len).sum();
             descriptors.push(descriptor);
             models.push(Model {
                 class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
-                guns: records["seats"].as_array().unwrap().iter().enumerate().map(|(i, s)| {
-                    let seat = class.seats.get(i);
-                    let settings = seat.and_then(|s| s.record.get("settings"));
-                    s["weapons"].as_array().unwrap().iter().enumerate()
-                        .map(|(j, w)| SeatGun::from_rig(w, seat.and_then(|s| s.weapons.get(j)), settings, &nodes[..=bone_count]))
-                        .collect()
-                }).collect(),
+                guns,
+                kick_count: kick_cursor,
+                weapon_count,
                 turret_seats: records["seats"].as_array().unwrap().iter()
                     .map(|s| (s["view"]["turret"].as_u64().map(|n| n as usize), s["view"]["turnRate"].as_f64().unwrap_or(2.)))
                     .collect(),
@@ -769,6 +844,10 @@ impl Hulls {
                     flight_frame: [0., 0., 0., 1.],
                     health: 0.,
                     boosting: false,
+                    kicks: vec![f64::NAN; m.kick_count],
+                    pending_kicks: Vec::with_capacity(PENDING_KICKS),
+                    next_barrels: vec![0; m.weapon_count],
+                    posed: false,
                     feet: foot,
                     foot_generation: 0,
                     walk: [0.; 2],
@@ -798,6 +877,7 @@ impl Hulls {
             bodies: Vec::with_capacity(POOL),
             feet,
             sound_turrets: Vec::with_capacity(POOL),
+            mounted_feedback: Default::default(),
             water: super::water::new(content),
         })
         .inspect(|hulls: &Self| {
@@ -1010,7 +1090,12 @@ impl Hulls {
         if self.epoch != receiver.epoch {
             self.mounts.reset();
             self.bodies.clear();
+            self.mounted_feedback = Default::default();
             for slot in &mut self.slots {
+                slot.kicks.fill(f64::NAN);
+                slot.pending_kicks.clear();
+                slot.next_barrels.fill(0);
+                slot.posed = false;
                 slot.foot_generation = slot.foot_generation.wrapping_add(1);
                 if let Some(cable) = &mut slot.cable { cable.state = None; }
             }
@@ -1260,6 +1345,8 @@ impl Hulls {
             }
             self.visible += 1;
         }
+        self.receive_shots(receiver);
+        self.apply_kicks(tick / 60.);
         self.owner.input[f::VERSION] = VERSION as f64;
         self.owner.input[f::ENTRIES] = self.visible as f64;
         // Vehicles.place publishes the complete collision request batch.
@@ -1298,38 +1385,194 @@ impl Hulls {
         self.owner.pose();
         // Skeleton.update writes f32 skin matrices after the native pose. The
         // immutable inverse binds were captured before placing this hull.
-        for s in &mut self.slots {
-            if !s.active {
+        for slot_idx in 0..self.slots.len() {
+            if !self.slots[slot_idx].active {
                 continue;
             }
             // Prediction and pose interpolation can replace the input gait.
             // Feet must follow the phase actually sampled into these bones.
-            let output = self.owner.slot_output(s.rig, 0);
-            s.walk = [self.owner.stream_out[output + o::SHOWN_PHASE], self.owner.stream_out[output + o::SHOWN_BLEND]];
-            let m = &self.models[s.model];
-            if m.flying {
-                s.flight_frame.copy_from_slice(&self.owner.stream_out[output + o::FRAME..output + o::FRAME + 4]);
+            let rig = self.slots[slot_idx].rig;
+            let model = self.slots[slot_idx].model;
+            let output = self.owner.slot_output(rig, 0);
+            self.slots[slot_idx].walk = [
+                self.owner.stream_out[output + o::SHOWN_PHASE],
+                self.owner.stream_out[output + o::SHOWN_BLEND],
+            ];
+            if self.models[model].flying {
+                self.slots[slot_idx].flight_frame.copy_from_slice(&self.owner.stream_out[output + o::FRAME..output + o::FRAME + 4]);
             }
-            // Walkers publish leg-side values before aimers and nodes. The
-            // pose owner supplies the node block instead of host offset math.
-            let Some(nodes) = self.owner.slot_nodes(s.rig, 0) else {
-                continue;
-            };
-            for (i, inverse) in m.inverses.iter().enumerate() {
-                let node = if i + 1 < m.inverses.len() { i + 1 } else { m.inverses.len() };
-                let at = node * n::STRIDE + n::WORLD;
-                let mut world = Matrix4::default();
-                world.elements.copy_from_slice(&nodes[at..at + 16]);
-                let mut skin = Matrix4::default();
-                skin.multiply_matrices(&world, inverse);
-                for (k, v) in skin.elements.iter().enumerate() {
-                    s.skin[i * 16 + k] = *v as f32;
-                }
+            if self.update_skin(slot_idx) {
+                self.slots[slot_idx].posed = true;
             }
         }
         self.effects(receiver, dt, fx);
         self.turret_seats();
         self.stomp(dt, fx);
+    }
+
+    fn update_skin(&mut self, slot_idx: usize) -> bool {
+        let s = &mut self.slots[slot_idx];
+        let m = &self.models[s.model];
+        // Walkers publish leg-side values before aimers and nodes. The
+        // pose owner supplies the node block instead of host offset math.
+        let Some(nodes) = self.owner.slot_nodes(s.rig, 0) else {
+            return false;
+        };
+        for (i, inverse) in m.inverses.iter().enumerate() {
+            let node = if i + 1 < m.inverses.len() { i + 1 } else { m.inverses.len() };
+            let at = node * n::STRIDE + n::WORLD;
+            let mut world = Matrix4::default();
+            world.elements.copy_from_slice(&nodes[at..at + 16]);
+            let mut skin = Matrix4::default();
+            skin.multiply_matrices(&world, inverse);
+            for (k, v) in skin.elements.iter().enumerate() {
+                s.skin[i * 16 + k] = *v as f32;
+            }
+        }
+        true
+    }
+
+    fn receive_shots(&mut self, receiver: &Receiver) {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ShotEvent<'a> {
+            kind: &'a str,
+            #[serde(default)]
+            owner_id: u32,
+            #[serde(default)]
+            owner_generation: u32,
+            #[serde(default)]
+            mount_id: u32,
+            #[serde(default)]
+            mount_generation: u32,
+            #[serde(default)]
+            seat: usize,
+            #[serde(default)]
+            channel: usize,
+            #[serde(default)]
+            weapon_id: usize,
+            #[serde(default)]
+            position: Option<[f64; 3]>,
+            #[serde(default)]
+            repair: bool,
+        }
+        for field in receiver.publications.iter() {
+            if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
+                continue;
+            }
+            let Ok(event) = serde_json::from_slice::<ShotEvent>(&field.bytes[..field.length]) else {
+                continue;
+            };
+            if event.kind != "shot" || event.mount_id == 0 || event.repair {
+                continue;
+            }
+            let own = event.owner_id as f64 == receiver.own.id
+                && event.owner_generation as f64 == receiver.own.generation;
+            if own && self.mounted_feedback.claim(
+                event.owner_generation,
+                (event.mount_id, event.mount_generation, event.seat),
+                event.weapon_id,
+                event.channel,
+                field.row[r::TICK],
+            ) {
+                continue;
+            }
+            let Some(&slot_idx) = self.bound.get(&(event.mount_id, event.mount_generation)) else {
+                continue;
+            };
+            let slot = &mut self.slots[slot_idx];
+            if !slot.active || slot.kicks.is_empty() {
+                continue;
+            }
+            if slot.pending_kicks.len() == PENDING_KICKS {
+                slot.pending_kicks.remove(0);
+            }
+            slot.pending_kicks.push(PendingKick {
+                seat: event.seat,
+                weapon_id: event.weapon_id,
+                channel: event.channel,
+                position: event.position,
+                at: field.row[r::TICK] / 60.,
+            });
+        }
+    }
+
+    fn apply_kicks(&mut self, now: f64) {
+        for slot in &mut self.slots {
+            if !slot.active || slot.kicks.is_empty() {
+                continue;
+            }
+            let model = &self.models[slot.model];
+            let nodes = slot.posed.then(|| self.owner.slot_nodes(slot.rig, 0)).flatten();
+            slot.pending_kicks.retain(|&pk| {
+                if pk.at > now {
+                    return true;
+                }
+                if let Some((w_idx, gun)) = match_seat_gun(&model.guns, pk.seat, pk.weapon_id, pk.channel)
+                    .filter(|(_, gun)| gun.has_kicks())
+                {
+                    let flat = weapon_flat_index(&model.guns, pk.seat, w_idx);
+                    let m_idx = pick_muzzle(gun, pk.position, nodes, &mut slot.next_barrels[flat]);
+                    if let Some(kick_idx) = gun.muzzles[m_idx].2
+                        .filter(|&kick_idx| slot.kicks[kick_idx].is_nan() || pk.at >= slot.kicks[kick_idx])
+                    {
+                        slot.kicks[kick_idx] = pk.at;
+                    }
+                }
+                false
+            });
+            let start = self.owner.slot_kicks(slot.rig, 0);
+            self.owner.stream_in[start..start + slot.kicks.len()].copy_from_slice(&slot.kicks);
+        }
+    }
+
+    /// Record a locally predicted mounted shot so the player's own vehicle
+    /// recoils immediately, and remember it to suppress the returning server copy.
+    pub(super) fn kick_predicted(
+        &mut self,
+        gun: super::replay::MountedGun,
+        own_generation: u32,
+        weapon_id: usize,
+        channel: usize,
+        shot_tick: f64,
+        shown_tick: f64,
+    ) -> Option<usize> {
+        if gun.kind != k::VEHICLE {
+            return None;
+        }
+        let &slot_idx = self.bound.get(&gun.identity)?;
+        let slot = &mut self.slots[slot_idx];
+        if !slot.active || slot.kicks.is_empty() {
+            return None;
+        }
+        let model = &self.models[slot.model];
+        let seat_gun = model.guns.get(gun.seat)?.get(gun.slot)?;
+        let m_idx = gun.barrel.checked_rem(seat_gun.muzzles.len())?;
+        let kick_idx = seat_gun.muzzles[m_idx].2?;
+        self.mounted_feedback.remember(
+            own_generation,
+            (gun.identity.0, gun.identity.1, gun.seat),
+            weapon_id,
+            channel,
+            shot_tick,
+        );
+        let now = shown_tick / 60.;
+        slot.kicks[kick_idx] = now;
+        let flat = weapon_flat_index(&model.guns, gun.seat, gun.slot);
+        slot.next_barrels[flat] = (m_idx + 1) % seat_gun.muzzles.len();
+        let start = self.owner.slot_kicks(slot.rig, 0);
+        self.owner.stream_in[start + kick_idx] = now;
+        Some(slot_idx)
+    }
+
+    /// Re-pose barrel recoil and skin matrices for a slot kicked by local prediction.
+    pub(super) fn refresh_recoil(&mut self, slot_idx: usize, shown_tick: f64) {
+        let Some(slot) = self.slots.get(slot_idx) else { return };
+        if !slot.active {
+            return;
+        }
+        self.owner.recoil_slot(slot.rig, 0, shown_tick / 60.);
+        self.update_skin(slot_idx);
     }
     // VehicleEffects.updateStomp: where a walker's foot comes down this
     // frame (by its walk cycle's phase as drawn), its StompEffect, level
@@ -1551,6 +1794,53 @@ impl Hulls {
     }
 }
 
+fn weapon_flat_index(guns: &[Vec<SeatGun>], seat: usize, weapon: usize) -> usize {
+    guns[..seat].iter().map(Vec::len).sum::<usize>() + weapon
+}
+
+fn match_seat_gun(guns: &[Vec<SeatGun>], seat: usize, weapon_id: usize, channel: usize) -> Option<(usize, &SeatGun)> {
+    let weapons = guns.get(seat)?;
+    if weapon_id != 0 {
+        if let Some(found) = weapons.iter().enumerate().find(|(_, g)| g.weapon_id == weapon_id && g.channel == channel) {
+            return Some(found);
+        }
+        if let Some(found) = weapons.iter().enumerate().find(|(_, g)| g.weapon_id == weapon_id) {
+            return Some(found);
+        }
+    }
+    if let Some(found) = weapons.iter().enumerate().find(|(_, g)| g.channel == channel) {
+        return Some(found);
+    }
+    (weapons.len() == 1).then(|| (0, &weapons[0]))
+}
+
+fn pick_muzzle(gun: &SeatGun, position: Option<[f64; 3]>, nodes: Option<&[f64]>, next_barrel: &mut usize) -> usize {
+    let count = gun.muzzles.len();
+    if count <= 1 {
+        return 0;
+    }
+    if let (Some(pos), Some(nodes)) = (position, nodes) {
+        let mut best = None;
+        let mut best_sq = f64::INFINITY;
+        for (i, &(fire_node, _, _)) in gun.muzzles.iter().enumerate() {
+            let at = fire_node * n::STRIDE + n::WORLD + 12;
+            let Some(m) = nodes.get(at..at + 3) else { continue };
+            let d_sq = (m[0] - pos[0]).powi(2) + (m[1] - pos[1]).powi(2) + (m[2] - pos[2]).powi(2);
+            if d_sq < best_sq {
+                best_sq = d_sq;
+                best = Some(i);
+            }
+        }
+        if let Some(i) = best {
+            *next_barrel = (i + 1) % count;
+            return i;
+        }
+    }
+    let i = *next_barrel % count;
+    *next_barrel = (i + 1) % count;
+    i
+}
+
 // gait() and Footfalls' content for a walker: its bones
 // as bound, its two walk clips, each foot primitive's bone and the point it
 // meets the ground at, and the class's stomp rules.
@@ -1680,7 +1970,7 @@ mod heading_tests {
             {"FireOutsideLimits":null}
         ]}"#).unwrap();
         let seat = bfe_content::json::parse(r#"{"FireOutsideLimits":"1.0 // allowed"}"#).unwrap();
-        let gun = SeatGun::from_rig(&weapon, Some(&source), Some(&seat), &nodes);
+        let gun = SeatGun::from_rig(&weapon, Some(&source), Some(&seat), &nodes, &[], 0, 0);
         assert_eq!(gun.fallback, Some(3));
         let (index, first) = gun.aimer(0).unwrap();
         assert_eq!((index, first.direction_node, first.fire_outside), (1, 2, true));
@@ -1756,7 +2046,7 @@ mod heading_tests {
 
     #[test]
     fn mounted_gun_follows_current_marker_even_without_recoil_and_wraps_barrels() {
-        let gun = SeatGun::from_rig(&json!({"muzzles":[{"fireNode": 2}, {"fireNode": 4}], "fire": 3}), None, None, &[]);
+        let gun = SeatGun::from_rig(&json!({"muzzles":[{"fireNode": 2}, {"fireNode": 4}], "fire": 3}), None, None, &[], &[], 0, 0);
         let mut nodes = vec![0.; 5 * n::STRIDE];
         for index in 0..5 {
             let at = index * n::STRIDE + n::WORLD;
@@ -1767,7 +2057,7 @@ mod heading_tests {
         assert_eq!(gun.point(3, Some(1), [0.; 6], &nodes), Some([14., 0., 0.]));
         nodes[4 * n::STRIDE + n::WORLD + 13] = 26.;
         assert_eq!(gun.point(5, Some(1), [0.; 6], &nodes), Some([14., 26., 0.]));
-        let plain = SeatGun::from_rig(&json!({"muzzles":[]}), None, None, &[]);
+        let plain = SeatGun::from_rig(&json!({"muzzles":[]}), None, None, &[], &[], 0, 0);
         assert_eq!(plain.point(5, Some(1), [0.; 6], &nodes), Some([11., 0., 0.]));
         assert_eq!(plain.point(5, None, [-1., 0., -2., 1., 4., 5.], &nodes), Some([10., 2.5, 5.]));
     }
@@ -1858,6 +2148,7 @@ mod heading_tests {
         Slot {
             rig: 0, model: 0, identity: None, active: true, skin: Vec::new(), dying: false,
             velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 1., boosting: false,
+            kicks: Vec::new(), pending_kicks: Vec::new(), next_barrels: Vec::new(), posed: false,
             feet: Some(0), foot_generation: 0, walk: [0.; 2], cable: None,
         }
     }
@@ -2139,5 +2430,555 @@ mod cockpit_tests {
                 assert!(!Cockpit::default().hides(gunner), "chase view on the same snapshot");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod recoil_tests {
+    use super::*;
+    use crate::online::hull_effects::HullEffects;
+    use crate::online::hull_replay::Fleet;
+    use crate::online::replay::{History, MountedGun};
+    use crate::online::replicas::MountedSight;
+    use bfe_content::install::CollisionKernel;
+    use bfe_sim::collision::CollisionOwner;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn test_collision() -> (Rc<RefCell<Box<CollisionOwner>>>, u32) {
+        let mut owner = Box::new(CollisionOwner::new());
+        let verts = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let idx = [0u32, 1, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &idx);
+        let pos = owner.positions(&verts);
+        let tree = owner.tree(pos, &idx, &bvh);
+        let world = owner.world(tree, -1, -1);
+        (Rc::new(RefCell::new(owner)), world)
+    }
+
+    /// Build a two-seat vehicle hull with:
+    /// - seat 0 weapon 0 (channel 0, weapon_id 11): twin barrels at x = -1.5 (recoil 0.25) and x = +1.5 (recoil 0.50)
+    /// - seat 1 weapon 0 (channel 0, weapon_id 12): turret cannon at y = 2.0 (recoil 0.75)
+    fn test_hulls(slots_count: usize) -> (Hulls, Rc<RefCell<Box<CollisionOwner>>>, u32) {
+        let (collision, world) = test_collision();
+
+        let bone = |parent: i32, p: [f64; 3]| json!({
+            "parent": parent, "position": p, "quaternion": [0., 0., 0., 1.], "scale": [1., 1., 1.],
+            "bind": [0., 0., 0., 1., p[0], p[1], p[2]]
+        });
+        // Bones: 0=body, 1=left_barrel (-1.5,1,0), 2=right_barrel (1.5,1,0), 3=turret (0,1.5,0), 4=cannon (0,0.5,0)
+        // Nodes: 0=root, 1..=5=bones, 6=fp_left (parent 2, z=2), 7=fp_right (parent 3, z=2), 8=fp_cannon (parent 5, z=3)
+        let desc = json!({
+            "bones": [
+                bone(-1, [0., 0., 0.]),
+                bone(0, [-1.5, 1.0, 0.0]),
+                bone(0, [1.5, 1.0, 0.0]),
+                bone(0, [0.0, 1.5, 0.0]),
+                bone(3, [0.0, 0.5, 0.0]),
+            ],
+            "yxz": true, "hasPose": false, "poseRoot": -1, "flying": false, "creature": false,
+            "idle": null, "left": null, "right": null, "liftLeft": null, "liftRight": null,
+            "death": null, "takeoff": null, "gearRoot": -1, "flight": null, "legs": null,
+            "seats": [
+                {
+                    "turret": -1, "up": [0., 1., 0.], "yawFactor": 1., "pitchFactor": 1.,
+                    "weapons": [[]],
+                    "muzzles": [
+                        { "barrel": 1, "rest": [-1.5, 1.0, 0.0], "recoil": 0.25 },
+                        { "barrel": 2, "rest": [1.5, 1.0, 0.0], "recoil": 0.50 },
+                    ]
+                },
+                {
+                    "turret": 3, "up": [0., 1., 0.], "yawFactor": 1., "pitchFactor": 1.,
+                    "weapons": [[]],
+                    "muzzles": [
+                        { "barrel": 4, "rest": [0.0, 0.5, 0.0], "recoil": 0.75 },
+                    ]
+                }
+            ],
+            "wheels": [],
+            "nodes": [
+                { "parent": 2, "position": [0., 0., 2.], "quaternion": [0., 0., 0., 1.], "scale": [1., 1., 1.], "skinned": false },
+                { "parent": 3, "position": [0., 0., 2.], "quaternion": [0., 0., 0., 1.], "scale": [1., 1., 1.], "skinned": false },
+                { "parent": 5, "position": [0., 0., 3.], "quaternion": [0., 0., 0., 1.], "scale": [1., 1., 1.], "skinned": false },
+            ],
+            "deathSpan": 0.0
+        });
+        let mut owner = Box::new(Vehicles::new());
+        // Inverse bind matrices for the 5 bones (undoing their bind translations).
+        let bind_world = [[0., 0., 0.], [-1.5, 1.0, 0.0], [1.5, 1.0, 0.0], [0.0, 1.5, 0.0], [0.0, 2.0, 0.0]];
+        let inverses: Vec<Matrix4> = bind_world.iter().map(|p| {
+            let mut m = Matrix4::default();
+            m.elements[12] = -p[0];
+            m.elements[13] = -p[1];
+            m.elements[14] = -p[2];
+            m
+        }).collect();
+        let guns = vec![
+            vec![SeatGun {
+                muzzles: vec![(6, None, Some(0)), (7, None, Some(1))],
+                fallback: Some(6),
+                aimers: vec![],
+                channel: 0,
+                weapon_id: 11,
+            }],
+            vec![SeatGun {
+                muzzles: vec![(8, None, Some(2))],
+                fallback: Some(8),
+                aimers: vec![],
+                channel: 0,
+                weapon_id: 12,
+            }],
+        ];
+        let model = Model {
+            class_hash: 1,
+            turret_seats: vec![(None, 2.), (Some(4), 2.)],
+            guns,
+            kick_count: 3,
+            weapon_count: 2,
+            rows: Vec::new(),
+            inverses,
+            walk_length: 0.,
+            views: Vec::new(),
+            bounds: [-2., 0., -2., 2., 3., 2.],
+            contact: None,
+            flying: false,
+            walking: false,
+            bike: false,
+            max_speed: 10.,
+            camera_blend: 0.,
+            seats: 2,
+            tow_node: None,
+            has_tow: false,
+            rider: Vec::new(),
+            hover: 0.,
+            death_span: 0.,
+            fx: None,
+            feet: None,
+        };
+        let mut slots = Vec::new();
+        for _ in 0..slots_count {
+            let rig = owner.add_rig(array(&desc).unwrap());
+            slots.push(Slot {
+                rig, model: 0, identity: None, active: false, skin: vec![0.; 5 * 16], dying: false,
+                velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
+                kicks: vec![f64::NAN; 3], pending_kicks: Vec::with_capacity(PENDING_KICKS),
+                next_barrels: vec![0; 2], posed: false, feet: None, foot_generation: 0, walk: [0.; 2], cable: None,
+            });
+        }
+        let hulls = Hulls {
+            owner,
+            hidden: None,
+            mounts: Box::default(),
+            preview: Box::default(),
+            seat_yaw: None,
+            epoch: 0.,
+            models: vec![model],
+            classes: vec![None, Some(0)],
+            slots,
+            bound: Index::new(16),
+            visible: 0,
+            refused: 0,
+            census: false,
+            census_tick: 0,
+            collision: collision.clone(),
+            world,
+            bodies: Vec::new(),
+            feet: bfe_presentation::feet::Feet::default(),
+            sound_turrets: Vec::new(),
+            mounted_feedback: Default::default(),
+            water: None,
+        };
+        (hulls, collision, world)
+    }
+
+    fn vehicle_row(id: u32, generation: u32, pos: [f64; 3], seat1_yaw: f64) -> [f64; r::STRIDE] {
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::VEHICLE as f64;
+        row[r::ID] = id as f64;
+        row[r::GENERATION] = generation as f64;
+        row[r::CLASS_ID] = 1.;
+        row[r::HEALTH] = 100.;
+        row[r::POSITION..r::POSITION + 3].copy_from_slice(&pos);
+        row[r::QUATERNION + 3] = 1.;
+        row[r::SEAT_COUNT] = 2.;
+        // Seat 1 aim yaw encoded as signed wire code.
+        row[r::SEAT_ANGLES + 2] = seat1_yaw * 32767. / std::f64::consts::PI;
+        row
+    }
+
+    fn push_shot(receiver: &mut Receiver, serial: u32, tick: f64, payload: Value) {
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::COMBAT as f64;
+        row[r::ID] = serial as f64;
+        row[r::GENERATION] = 1.;
+        row[r::TICK] = tick;
+        row[r::SCHEMA] = 8.;
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        receiver.publications.push(&row, &bytes);
+    }
+
+    #[test]
+    fn recoil_travels_authored_distance_and_time_for_own_remote_and_online_vehicles() {
+        let (mut hulls, collision, world) = test_hulls(2);
+        let mut receiver = Receiver::new(Value::Null);
+        receiver.own.id = 10.;
+        receiver.own.generation = 1.;
+        let own_key = (20u32, 1u32);
+        let other_key = (21u32, 1u32);
+        let own_pos = [0., 0., 0.];
+        let other_pos = [30., 0., 0.];
+        let fleet = Fleet::empty_for_test(&mut collision.borrow_mut(), world);
+        let mut fx = HullEffects::default();
+        let history = History::default();
+        let targets = Vec::new();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &targets);
+        let mut step = |hulls: &mut Hulls, receiver: &mut Receiver, tick: f64, seat1_yaw: f64| {
+            receiver.set_test_row(0, vehicle_row(own_key.0, own_key.1, own_pos, 0.));
+            receiver.set_test_row(1, vehicle_row(other_key.0, other_key.1, other_pos, seat1_yaw));
+            hulls.frame(receiver, tick, 1. / 60., &fleet, &mut fx, &sight);
+            receiver.publications.clear();
+        };
+        // Skin matrix translation for bone `bone` relative to root at rest gives exact barrel offset
+        // sent to both OpenGL and wgpu (`bridge.r.core.bones`).
+        let skin_offset = |hulls: &Hulls, key: (u32, u32), bone: usize| -> [f64; 3] {
+            let slot = &hulls.slots[*hulls.bound.get(&key).unwrap()];
+            let base = bone * 16;
+            [slot.skin[base + 12] as f64, slot.skin[base + 13] as f64, slot.skin[base + 14] as f64]
+        };
+        let world_pos = |hulls: &Hulls, key: (u32, u32), node: usize| -> [f64; 3] {
+            let slot = &hulls.slots[*hulls.bound.get(&key).unwrap()];
+            let nodes = hulls.owner.slot_nodes(slot.rig, 0).unwrap();
+            let at = node * n::STRIDE + n::WORLD + 12;
+            [nodes[at], nodes[at + 1], nodes[at + 2]]
+        };
+
+        // Before firing (including tick 0): all barrels at exact rest in skin matrices.
+        step(&mut hulls, &mut receiver, 0., 0.);
+        for key in [own_key, other_key] {
+            let root = world_pos(&hulls, key, 0);
+            for bone in [1, 2, 4] {
+                let off = skin_offset(&hulls, key, bone);
+                for (a, b) in off.iter().zip(root) {
+                    assert!((a - b).abs() < 1e-5, "tick 0 rest {key:?} bone {bone}: {off:?} vs {root:?}");
+                }
+            }
+        }
+
+        // 1. Own vehicle fires barrel 0 (BarrelRecoil = 0.25) via local prediction on tick 120.
+        step(&mut hulls, &mut receiver, 120., 0.);
+        let gun0 = MountedGun { kind: k::VEHICLE, identity: own_key, seat: 0, slot: 0, barrel: 0 };
+        let kicked = hulls.kick_predicted(gun0, 1, 11, 0, 124., 120.).expect("own barrel 0 kicked");
+        hulls.refresh_recoil(kicked, 120.);
+        // Immediate full authored travel on firing frame; barrel 1 untouched.
+        assert!((skin_offset(&hulls, own_key, 1)[2] - (-0.25)).abs() < 1e-5);
+        assert!(skin_offset(&hulls, own_key, 2)[2].abs() < 1e-5);
+
+        // Authoritative returning shot arrives 4 ticks later (simulating online RTT): must not double-kick.
+        for t in 121..=138 {
+            if t == 124 {
+                push_shot(&mut receiver, 1001, 124., json!({
+                    "kind": "shot", "ownerId": 10, "ownerGeneration": 1,
+                    "mountId": own_key.0, "mountGeneration": own_key.1,
+                    "seat": 0, "channel": 0, "weaponId": 11, "position": [-1.5, 1.0, 2.0]
+                }));
+            }
+            step(&mut hulls, &mut receiver, t as f64, 0.);
+            let dt = (t - 120) as f64 / 60.;
+            let expected = -0.25 * (1.0 - 4.0 * dt).max(0.0);
+            let got = skin_offset(&hulls, own_key, 1)[2];
+            assert!((got - expected).abs() < 1e-5, "own barrel 0 tick {t} (dt={dt:.4}): got {got}, expected {expected}");
+            assert!(skin_offset(&hulls, own_key, 2)[2].abs() < 1e-5, "own barrel 1 must stay at rest");
+        }
+
+        // 2. Other player's vehicle fires twin side guns (spatial match picks right barrel: BarrelRecoil = 0.50)
+        // AND turret cannon (BarrelRecoil = 0.75) with online playout delay: shot at server tick 186 arrives at shown tick 180.
+        step(&mut hulls, &mut receiver, 179., 0.);
+        push_shot(&mut receiver, 2001, 186., json!({
+            "kind": "shot", "ownerId": 99, "ownerGeneration": 1,
+            "mountId": other_key.0, "mountGeneration": other_key.1,
+            "seat": 0, "channel": 0, "weaponId": 11, "position": [31.5, 1.0, 2.0]
+        }));
+        push_shot(&mut receiver, 2002, 186., json!({
+            "kind": "shot", "ownerId": 98, "ownerGeneration": 1,
+            "mountId": other_key.0, "mountGeneration": other_key.1,
+            "seat": 1, "channel": 0, "weaponId": 12, "position": [30.0, 2.0, 3.0]
+        }));
+        for t in 180..=212 {
+            // While cannon is mid-recoil at tick 190, a second shot for tick 195 arrives ahead of playout.
+            if t == 190 {
+                push_shot(&mut receiver, 2003, 195., json!({
+                    "kind": "shot", "ownerId": 98, "ownerGeneration": 1,
+                    "mountId": other_key.0, "mountGeneration": other_key.1,
+                    "seat": 1, "channel": 0, "weaponId": 12, "position": [30.0, 2.0, 3.0]
+                }));
+            }
+            step(&mut hulls, &mut receiver, t as f64, 0.);
+            // Left barrel never fired -> stays at rest.
+            assert!(skin_offset(&hulls, other_key, 1)[2].abs() < 1e-5, "remote left barrel tick {t}");
+            // Right barrel fired at tick 186 (recoil 0.50 over 0.25 s).
+            let exp_right = if t < 186 { 0.0 } else { -0.50 * (1.0 - 4.0 * ((t - 186) as f64 / 60.)).max(0.0) };
+            let got_right = skin_offset(&hulls, other_key, 2)[2];
+            assert!((got_right - exp_right).abs() < 1e-5, "remote right barrel tick {t}: got {got_right}, expected {exp_right}");
+            // Turret cannon fired at tick 186 and again at tick 195 (recoil 0.75 over 0.25 s);
+            // the queued 195 shot must NOT cancel the 186 recoil during ticks 190..194.
+            let exp_cannon = if t < 186 {
+                0.0
+            } else if t < 195 {
+                -0.75 * (1.0 - 4.0 * ((t - 186) as f64 / 60.)).max(0.0)
+            } else {
+                -0.75 * (1.0 - 4.0 * ((t - 195) as f64 / 60.)).max(0.0)
+            };
+            let got_cannon = skin_offset(&hulls, other_key, 4)[2];
+            assert!((got_cannon - exp_cannon).abs() < 1e-5, "remote cannon tick {t}: got {got_cannon}, expected {exp_cannon}");
+        }
+
+        // 3. Turned turret (seat 1 held and rotated 0.8 rad): recoil travels along the barrel's aimed -Z axis.
+        let turn = 0.8_f64;
+        // Seat 1 is held on other_key by giving it a valid seat lease; step once at rest to capture rest pose.
+        receiver.set_test_row(2, {
+            let mut s = [0.; r::STRIDE];
+            s[r::KIND] = k::SOLDIER as f64;
+            s[r::ID] = 98.;
+            s[r::GENERATION] = 1.;
+            s[r::SEAT_PRESENT] = 1.;
+            s[r::SEAT_VEHICLE_ID] = other_key.0 as f64;
+            s[r::SEAT_VEHICLE_GENERATION] = other_key.1 as f64;
+            s[r::SEAT_INDEX] = 1.;
+            s
+        });
+        step(&mut hulls, &mut receiver, 240., turn);
+        let rest_world = world_pos(&hulls, other_key, 5);
+        let cannon_fwd = {
+            let slot = &hulls.slots[*hulls.bound.get(&other_key).unwrap()];
+            let nodes = hulls.owner.slot_nodes(slot.rig, 0).unwrap();
+            let w = &nodes[5 * n::STRIDE + n::WORLD..];
+            [w[8], w[9], w[10]]
+        };
+        assert!((cannon_fwd[0] - turn.sin()).abs() < 1e-5 && (cannon_fwd[2] - turn.cos()).abs() < 1e-5,
+            "turret barrel must aim along turn={turn}: fwd={cannon_fwd:?}");
+        push_shot(&mut receiver, 2004, 241., json!({
+            "kind": "shot", "ownerId": 98, "ownerGeneration": 1,
+            "mountId": other_key.0, "mountGeneration": other_key.1,
+            "seat": 1, "channel": 0, "weaponId": 12
+        }));
+        for (dt_ticks, frac) in [(0, 1.0), (5, 2.0 / 3.0), (10, 1.0 / 3.0), (15, 0.0)] {
+            step(&mut hulls, &mut receiver, (241 + dt_ticks) as f64, turn);
+            let now_world = world_pos(&hulls, other_key, 5);
+            let travel = -((now_world[0] - rest_world[0]) * cannon_fwd[0]
+                + (now_world[1] - rest_world[1]) * cannon_fwd[1]
+                + (now_world[2] - rest_world[2]) * cannon_fwd[2]);
+            let expected = 0.75 * frac;
+            assert!((travel - expected).abs() < 1e-5, "turned turret dt={dt_ticks}: got {travel}, expected {expected}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires prepared Battlefront (2004) in BFE_SWBF1_PREPARED and Battlefront II (2005) in BFE_SWBF2_PREPARED"]
+    fn prepared_bf1_and_bf2_vehicle_barrels_recoil_to_authored_distance_and_time() {
+        use bfe_content_native::BattleContent;
+        use crate::scene::{Scene, TextureOptions};
+        let textures = TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let bf1_root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF1_PREPARED").expect("BFE_SWBF1_PREPARED"));
+        let bf2_root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+
+        let check_content = |label: &str, content: &BattleContent, want_class: &str| {
+            let defs = content.defs().expect("defs");
+            let class = defs.vehicles.iter()
+                .find(|c| defs.names.text(c.name).eq_ignore_ascii_case(want_class))
+                .unwrap_or_else(|| panic!("{label}: missing vehicle {want_class}"));
+            let t = &content.content.vehicle_templates[class.template.expect("template")];
+            let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
+            let mut class_json = authored_json(&class.record);
+            if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
+                overlay_swbf2_walker_cameras(&pairs, &mut class_json);
+            }
+            let records = rig_records(t, class, class_json).expect("rig_records");
+            let nodes = records["nodes"].as_array().unwrap();
+            let bones: Vec<_> = nodes[1..1 + bone_count].iter().map(|node| {
+                let p = node["pose"].as_array().unwrap();
+                json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})
+            }).collect();
+            let mut seats = Vec::new();
+            let mut seat_kicks = Vec::new();
+            let mut kick_cursor = 0usize;
+            // (seat_idx, weapon_idx, muzzle_idx, kick_idx, bone_idx, recoil)
+            let mut authored = Vec::new();
+            for (si, s) in records["seats"].as_array().unwrap().iter().enumerate() {
+                let v = &s["view"];
+                let mut weapons = Vec::new();
+                let mut muzzles = Vec::new();
+                let mut weapon_kicks = Vec::new();
+                for (wi, w) in s["weapons"].as_array().unwrap().iter().enumerate() {
+                    let mut a = w["aimers"].as_array().unwrap().clone();
+                    for a in &mut a {
+                        a["bone"] = json!(a["bone"].as_i64().unwrap_or(0) - 1);
+                        a["yaw"] = json!(0);
+                        a["pitch"] = json!(0);
+                    }
+                    weapons.push(a);
+                    let mut mk = Vec::new();
+                    for (mi, m) in w["muzzles"].as_array().unwrap().iter().enumerate() {
+                        let kick = if !m["rest"].is_null() && !m["barrel"].is_null() {
+                            let b = m["barrel"].as_i64().unwrap_or(0) - 1;
+                            if b >= 0 && (b as usize) < bone_count {
+                                let mut m = m.clone();
+                                m["barrel"] = json!(b);
+                                let recoil = m["recoil"].as_f64().unwrap_or(0.);
+                                let idx = kick_cursor;
+                                kick_cursor += 1;
+                                authored.push((si, wi, mi, idx, b as usize, recoil));
+                                muzzles.push(m);
+                                Some(idx)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        mk.push(kick);
+                    }
+                    weapon_kicks.push(mk);
+                }
+                seat_kicks.push(weapon_kicks);
+                seats.push(json!({"turret":v["turret"].as_i64().unwrap_or(0)-1,"up":v["up"],"yawFactor":v["yawFactor"],"pitchFactor":v["pitchFactor"],"weapons":weapons,"muzzles":muzzles,"rider":{"node":v["rider"]["node"].as_i64().unwrap_or(-1),"turnRate":v["turnRate"],"pitchLimits":v["pitchLimits"],"yawLimits":v["yawLimits"],"wrap":v["wrapYaw"]}}));
+            }
+            assert!(authored.iter().any(|&(_, _, _, _, _, r)| r > 0.0), "{label}/{want_class}: expected recoiling barrels");
+            let rest_nodes: Vec<_> = nodes[1 + bone_count..].iter().map(|node| {
+                let p = node["pose"].as_array().unwrap();
+                json!({"parent":node["parent"],"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"skinned":false})
+            }).collect();
+            let descriptor = json!({"bones":bones,"yxz":true,"hasPose":false,"poseRoot":-1,"flying":false,"creature":false,"gearRoot":-1,"flight":null,"legs":null,"seats":seats,"wheels":[],"nodes":rest_nodes,"deathSpan":0,"sourceHeight":1.0,"sourceAnimal":false});
+            let inverses: Vec<[f64; 16]> = array(&records["inverses"]).unwrap();
+            let guns: Vec<Vec<SeatGun>> = records["seats"].as_array().unwrap().iter().enumerate().map(|(i, s)| {
+                let seat = class.seats.get(i);
+                let settings = seat.and_then(|s| s.record.get("settings"));
+                s["weapons"].as_array().unwrap().iter().enumerate().map(|(j, w)| {
+                    let source = seat.and_then(|s| s.weapons.get(j));
+                    let channel = source
+                        .and_then(|w| w.get("def").and_then(|d| d.get("channel")).or_else(|| w.get("channel")))
+                        .and_then(bfe_content::Value::as_f64)
+                        .map_or(j, |c| c as usize);
+                    let weapon_id = seat
+                        .and_then(|s| s.weapon_ids.get(j).copied().flatten())
+                        .map_or(0, usize::from);
+                    SeatGun::from_rig(w, source, settings, &nodes[..=bone_count], &seat_kicks[i][j], channel, weapon_id)
+                }).collect()
+            }).collect();
+            let weapon_count = guns.iter().map(Vec::len).sum();
+            let (collision, world) = test_collision();
+            let mut owner = Box::new(Vehicles::new());
+            let rig = owner.add_rig(array(&descriptor).unwrap());
+            let model = Model {
+                class_hash: 1, turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
+                weapon_count, rows: Vec::new(),
+                inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
+                walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
+                flying: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
+                seats: seats.len(), tow_node: None, has_tow: false, rider: Vec::new(), hover: 0.,
+                death_span: 0., fx: None, feet: None,
+            };
+            let inv_count = model.inverses.len();
+            let mut hulls = Hulls {
+                owner, hidden: None, mounts: Box::default(), preview: Box::default(), seat_yaw: None,
+                epoch: 0., models: vec![model], classes: vec![None, Some(0)],
+                slots: vec![Slot {
+                    rig, model: 0, identity: None, active: false, skin: vec![0.; inv_count * 16], dying: false,
+                    velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
+                    kicks: vec![f64::NAN; kick_cursor], pending_kicks: Vec::with_capacity(PENDING_KICKS),
+                    next_barrels: vec![0; weapon_count], posed: false, feet: None, foot_generation: 0,
+                    walk: [0.; 2], cable: None,
+                }],
+                bound: Index::new(8), visible: 0, refused: 0, census: false, census_tick: 0,
+                collision: collision.clone(), world, bodies: Vec::new(),
+                feet: bfe_presentation::feet::Feet::default(), sound_turrets: Vec::new(),
+                mounted_feedback: Default::default(), water: None,
+            };
+            let fleet = Fleet::empty_for_test(&mut collision.borrow_mut(), world);
+            let mut fx = HullEffects::default();
+            let history = History::default();
+            let targets = Vec::new();
+            let sight = MountedSight::for_test(&history, &collision, world, 10, &targets);
+            let mut receiver = Receiver::new(Value::Null);
+            receiver.own.id = 10.;
+            receiver.own.generation = 1.;
+            let key = (50u32, 1u32);
+            let mut step = |hulls: &mut Hulls, receiver: &mut Receiver, tick: f64| {
+                receiver.set_test_row(0, vehicle_row(key.0, key.1, [0.; 3], 0.));
+                hulls.frame(receiver, tick, 1. / 60., &fleet, &mut fx, &sight);
+                receiver.publications.clear();
+            };
+            let skin_delta = |hulls: &Hulls, bone: usize, rest_skin: [f64; 3], fwd: [f64; 3]| -> f64 {
+                let s = &hulls.slots[0].skin[bone * 16..];
+                -((s[12] as f64 - rest_skin[0]) * fwd[0]
+                    + (s[13] as f64 - rest_skin[1]) * fwd[1]
+                    + (s[14] as f64 - rest_skin[2]) * fwd[2])
+            };
+            let mut tick = 60.0;
+            let mut serial = 1u32;
+            let mut verified = 0usize;
+            for &(si, wi, mi, _kick_idx, bone, recoil) in &authored {
+                if recoil <= 0.0 {
+                    continue;
+                }
+                step(&mut hulls, &mut receiver, tick);
+                let (rest_skin, fwd, fire_pos, weapon_id, channel) = {
+                    let nodes = hulls.owner.slot_nodes(rig, 0).unwrap();
+                    let w = &nodes[(bone + 1) * n::STRIDE + n::WORLD..][..16];
+                    let s = &hulls.slots[0].skin[bone * 16..];
+                    let g = &hulls.models[0].guns[si][wi];
+                    let fp = g.muzzles[mi].0;
+                    let fpw = &nodes[fp * n::STRIDE + n::WORLD..][..16];
+                    (
+                        [s[12] as f64, s[13] as f64, s[14] as f64],
+                        [w[8], w[9], w[10]],
+                        [fpw[12], fpw[13], fpw[14]],
+                        g.weapon_id,
+                        g.channel,
+                    )
+                };
+                // Fire through authoritative replicated shot event (remote / online path) and measure
+                // skin matrix travel over 0.30 s against authored BarrelRecoil and 0.25 s decay.
+                tick += 1.0;
+                serial += 1;
+                push_shot(&mut receiver, serial, tick, json!({
+                    "kind": "shot", "ownerId": 99, "ownerGeneration": 1,
+                    "mountId": key.0, "mountGeneration": key.1,
+                    "seat": si, "channel": channel, "weaponId": weapon_id, "position": fire_pos
+                }));
+                for step_i in [0, 3, 6, 9, 12, 15, 18] {
+                    let dt = step_i as f64 / 60.;
+                    step(&mut hulls, &mut receiver, tick + step_i as f64);
+                    let travel = skin_delta(&hulls, bone, rest_skin, fwd);
+                    let expected = recoil * (1.0 - 4.0 * dt).max(0.0);
+                    assert!(
+                        (travel - expected).abs() < 1e-4,
+                        "{label}/{want_class} s{si}w{wi}m{mi} (recoil={recoil}) dt={dt:.4}: got {travel:.6}, expected {expected:.6}"
+                    );
+                }
+                tick += 30.0;
+                verified += 1;
+            }
+            println!("RECOIL {label} {want_class}: verified {verified} recoiling barrels through Hulls::frame skin matrices (authored BarrelRecoil, 0.25s decay)");
+            assert!(verified > 0);
+        };
+
+        let load_bf1 = |map: &str, query: &str| {
+            let (mut loader, id) = bfe_content_native::Loader::for_map(&bf1_root, map);
+            loader.compressed = false;
+            loader.load(id, query).unwrap_or_else(|e| panic!("bf1 {map}: {e}"))
+        };
+        let bf1 = load_bf1("nab2", "map=nab2&era=cw&mode=con&seed=1");
+        check_content("BF1", &bf1, "cis_hover_aat");
+        check_content("BF1", &bf1, "rep_hover_fightertank");
+        let bf1_hoth = load_bf1("hot1", "map=hot1&era=gcw&mode=con&seed=1");
+        check_content("BF1", &bf1_hoth, "imp_walk_atst_snow");
+        check_content("BF1", &bf1_hoth, "imp_walk_atat");
+        let bf2 = Scene::online_content_swbf2(&bf2_root, "myg1", "?map=myg1&era=cw&mode=con&seed=1", textures, None).expect("bf2 myg1");
+        check_content("BF2", &bf2, "cis_hover_aat");
+        check_content("BF2", &bf2, "rep_hover_fightertank");
+        let bf2_hoth = Scene::online_content_swbf2(&bf2_root, "hot1", "?map=hot1&era=gcw&mode=con&seed=1", textures, None).expect("bf2 hot1");
+        check_content("BF2", &bf2_hoth, "imp_walk_atst_snow");
+        check_content("BF2", &bf2_hoth, "imp_walk_atat");
     }
 }
