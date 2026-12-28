@@ -1052,10 +1052,32 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         assert!(behind > 3., "frame {frame}: eye only {behind} m behind the soldier");
     }
 
-    // Only the bottom corners meet the lip, only the top corners meet the roof.
-    input.posture = 2;
     input.feet = Vector3::default();
     input.yaw = 0.;
+    // Terrain triangles can be hit from either side. On a cross-slope even
+    // a ray starting beside the pivot at the same height can be underground.
+    struct Slope(f64, f64);
+    impl Cast for Slope {
+        fn cast(&mut self, p: Vector3, d: Vector3, far: f64, _: bool) -> Option<f64> {
+            let height = |v: Vector3| v.y - self.0 * v.x - self.1 * v.z;
+            let t = -height(p) / height(d);
+            (0.0..=far).contains(&t).then_some(t)
+        }
+    }
+    for (x, z, hz) in [(0.52, 0.24, 60.), (0., 0.15, 144.), (0., 0., 360.)] {
+        let mut slope = Slope(x, z);
+        camera.reset(&def);
+        // Start fully prone. The pivot takes several frames to rise after the
+        // posture switches, especially at high frame rates.
+        for frame in 0..60 {
+            input.posture = if frame == 0 { 2 } else { 0 };
+            camera.frame::<V8, _>(1. / hz, &input, &def, &motion, &mut cam, &mut slope);
+            assert!(cam.p.z < -3., "{hz} Hz frame {frame}: eye z={}", cam.p.z);
+        }
+    }
+
+    // Only the bottom corners meet the lip, only the top corners meet the roof.
+    input.posture = 2;
     for obstacle in [
         ([-1., 0., -1.6], [1., 0.55, -1.5]),
         ([-1., 1., -3.], [1., 2., -0.1]),

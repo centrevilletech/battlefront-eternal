@@ -257,11 +257,17 @@ impl Soldier {
             // The soldier's own chase camera: a droideka's tracker (a
             // following camera) keeps its own solver.
             let chase = self.chase.filter(|_| input.follow <= 0.0);
+            let mut fan_lower = false;
             if let Some(scale) = chase {
                 cam.near = CHASE_NEAR;
-                let want = v(chase_pivots(scale, self.near_clearance)[input.posture.min(2)]);
+                let pivots = chase_pivots(scale, self.near_clearance);
+                let want = v(pivots[input.posture.min(2)]);
                 let k = 1.0 - M::exp(-15.0 * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
                 self.inner = if fresh { want } else { mix(self.inner, want, k) };
+                // Stand and crouch share a forward offset. As the pivot rises,
+                // keep the prone rays until it is closer to that offset.
+                let still_prone = (self.inner.z - pivots[2][2]).abs() < (self.inner.z - pivots[1][2]).abs();
+                fan_lower = !self.near_clearance && input.zoom <= 1.0 && (input.posture == 2 || still_prone);
             }
             let pivot = pivot::<M>(input.feet, input.yaw, self.center);
             cam.q = euler::<M>(input.pitch - section.tilt, input.yaw + PI, 0.0, false);
@@ -304,8 +310,7 @@ impl Soldier {
                     Some(_) => sub(plus(followed, boom, 1.0), from),
                     None => boom,
                 };
-                let prone = !self.near_clearance && input.posture == 2 && input.zoom <= 1.0;
-                self.reach = self.pull(world, from, rail, cam, dt, prone);
+                self.reach = self.pull(world, from, rail, cam, dt, fan_lower);
                 cam.p = plus(from, rail, self.reach);
                 if chase.is_none() {
                     // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
@@ -497,7 +502,7 @@ impl Soldier {
     ///   to `from` than the near distance.
     ///
     /// A boom shorter than 1 cm has no pullback. No heap allocation.
-    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, prone: bool) -> f64 {
+    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, fan_lower: bool) -> f64 {
         let len = boom.length();
         if len * len <= 1e-4 {
             return 1.0;
@@ -511,15 +516,14 @@ impl Soldier {
         for _ in 0..if self.near_clearance { 1 } else { 5 } {
             let slot = usize::from(self.clear_slot % 5);
             let (ox, oy) = RAY_OFFSETS[slot];
-            let side = plus(from, right, ox);
-            // The prone pivot is lower than the corner offset. A parallel
-            // bottom ray can start underground and hit the floor on its way
-            // out. Start level with the pivot but keep the same far corner.
-            let (start, direction, reach) = if prone && oy < 0.0 && seg > 0.0 {
-                let ray = plus(scale(dir, seg), up, oy);
-                (side, norm(ray), ray.length())
+            // The prone pivot is lower than the corner offset. Even a sideways
+            // offset can start underground on a slope and hit the floor on exit.
+            // Fan from the pivot to the same two lower corners.
+            let (start, direction, reach) = if fan_lower && oy < 0.0 && seg > 0.0 {
+                let ray = plus(plus(scale(dir, seg), right, ox), up, oy);
+                (from, norm(ray), ray.length())
             } else {
-                (plus(side, up, oy), scale(dir, seg.signum()), seg.abs())
+                (plus(plus(from, right, ox), up, oy), scale(dir, seg.signum()), seg.abs())
             };
             let frac = if reach <= 0.0 {
                 1.0
