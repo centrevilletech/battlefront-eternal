@@ -1882,6 +1882,15 @@ fn prepared_world(mission: FlatMission, seed: u32, bots: u32) -> (Box<Root>,crat
     prepared_world_at(prepared_root(), mission, seed, bots)
 }
 
+/// A prepared 2005 conquest battle at its first tick.
+pub(crate) fn prepared_battle(map: &str, era: &str) -> Box<Root> {
+    let entry = format!("{map}{}_con", if era == "cw" { "c" } else { "g" });
+    let (mut world, admitted, _) = prepared_world(FlatMission { map, era, mode: "con", entry: &entry, prepared: true }, 31, 8);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    flat_step(&mut world, admitted.units, &mut clock, 1);
+    world
+}
+
 fn prepared_world_at(root: PathBuf, mission: FlatMission, seed: u32, bots: u32)
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     let files = bfe_content::files::DirFiles::from_resolved_root(root, bfe_family::GameFamily::Swbf2);

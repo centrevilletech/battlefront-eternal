@@ -5,6 +5,7 @@
 pub mod build;
 pub mod class;
 pub mod damage;
+pub mod feet;
 pub mod firing;
 pub mod hover;
 pub mod hull;

@@ -23,6 +23,8 @@ fn nullish(value: Option<&Value>, fallback: Value) -> Value {
 /// Seat weapons belong to the pack and firing owner, not HullClass's keys.
 pub fn class_keys(def: &Value) -> Value {
     object([
+        // Only a walker's class reads its kind (its driver's look arc); every other class's keys are unchanged.
+        ("base", def.get("base").filter(|b| matches!(b.as_str(), Some("walker" | "commandwalker"))).cloned()),
         ("settings", Some(nullish(def.get("settings"), Value::Null))),
         ("springs", Some(nullish(def.get("springs"), array([])))),
         ("fx", Some(nullish(def.get("fx"), Value::Null))),
