@@ -772,7 +772,11 @@ fn flight_weapons() -> (Screens, OwnedUiSurface, BattleView<'static>) {
                     {"name":"NumSegments","values":[5]},{"name":"AngleStart","values":[-100]},{"name":"AngleEnd","values":[200]},
                     {"name":"color","values":[190,60,20]},{"name":"EventValue","values":["player1.weapon2.refire"]},
                     {"name":"Segment","values":["Segment"],"children":[
-                        {"name":"Bitmap","values":["ember"]},{"name":"BitmapRect","values":[0.007,0.009,"Center","Center","Viewport"]}]}]}]}
+                        {"name":"Bitmap","values":["ember"]},{"name":"BitmapRect","values":[0.007,0.009,"Center","Center","Viewport"]}]}]}]},
+            {"name":"text","values":["warn"],"children":[
+                {"name":"position","values":[0.5,0.7,0,"Viewport"]},{"name":"TextAlignment","values":["Center","Top"]},
+                {"name":"text","values":["HOT!"]},{"name":"TextFont","values":["gamefont_medium"]},{"name":"color","values":[220,90,10]},
+                {"name":"ColorPulseRate","values":[0.6]},{"name":"EventEnable","values":["player1.weaponsOverheat"]}]}
         ]}"#.as_slice(),
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
     )
@@ -876,6 +880,25 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn flight_overheat_stays_centred_between_the_two_weapons_aimed_rings() {
+    use bfe_render::interface::Anchor;
+    let (mut screens, mut surface, mut v) = flight_weapons();
+    surface.batch.track_anchors = true;
+    surface.fonts[2].glyphs.get_mut(&u16::from(b'!')).unwrap().page = 914;
+    v.vehicle.as_mut().unwrap().slots[0].as_mut().unwrap().overheated = true;
+    v.aim.position = Some([0.625, 0.375]);
+    screens.draw(&mut surface, &v, [1920., 1017.], 0.5);
+    let batch = &surface.batch;
+    for (texture, expected) in [(911, [0.625, 0.375]), (914, [0.5, 0.5]), (913, [0.625, 0.375])] {
+        let quad = batch.draws.iter().find(|d| d.texture == texture).unwrap().first / 6;
+        let mut anchors = batch.anchors.iter().filter(|(range, _)| range.contains(&quad));
+        assert!(matches!(anchors.next(), Some((_, Anchor::Aim([x, y])))
+            if (x - expected[0]).abs() < 1e-6 && (y - expected[1]).abs() < 1e-6), "texture {texture}");
+        assert!(anchors.next().is_none());
     }
 }
 

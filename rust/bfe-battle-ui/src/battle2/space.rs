@@ -31,9 +31,7 @@ pub(super) fn flight(
     // Ground seats already drew their rings with the reticle in playing::draw.
     if seat.ground.is_none() {
         p.place(CENTRE);
-        let first = p.surface.batch_mut().count;
-        weapon_rings(p, &seat.slots, tick, f, offset, overheat);
-        p.surface.batch_mut().mark(first, bfe_render::interface::Anchor::Aim(pivot));
+        weapon_rings(p, &seat.slots, tick, f, offset, overheat, Some(pivot));
     }
     // Take-off, landing and seat-change texts are control hints (`super::tips`).
     if let Some(ground) = seat.ground {

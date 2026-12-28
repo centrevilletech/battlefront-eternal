@@ -88,12 +88,12 @@ pub(super) fn draw(
         );
         if v.vehicle.is_none() && !scoped {
             if let Some(body) = body {
-                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat);
+                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat, None);
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
         if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
-            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat);
+            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
         } else if flying {
             // The chase camera looks below the nose. Keep the projected aim for the
             // craft's rings, which draw after its equipment and use the same stereo pivot.
@@ -1315,7 +1315,11 @@ pub(super) fn weapon_rings(
     f: f32,
     offset: [f64; 2],
     overheat: &mut Pulse,
+    flight_pivot: Option<[f64; 2]>,
 ) {
+    // On foot and in ground seats the caller marks the whole reticle together.
+    // Flight draws the rings separately, either side of a fixed warning.
+    let mut first = p.surface.batch_mut().count;
     let layout = &p.catalog.layout;
     if let Some(primary) = slots[0] {
         if let Some(clip) = primary.clip {
@@ -1361,8 +1365,17 @@ pub(super) fn weapon_rings(
                 } else {
                     &w.text
                 };
+                if let Some(pivot) = flight_pivot {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
+                    first = p.surface.batch_mut().count;
+                }
                 p.place(w.pin);
                 p.game_label(w, w.at, col, Caption::Key(key));
+                if flight_pivot.is_some() {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
+                    first = p.surface.batch_mut().count;
+                    p.place(CENTRE);
+                }
             }
         }
     }
@@ -1375,6 +1388,9 @@ pub(super) fn weapon_rings(
                 }
             }
         }
+    }
+    if let Some(pivot) = flight_pivot {
+        p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
 }
 
