@@ -5,13 +5,23 @@
 //! and the desktop host (`DISCORD_APPLICATION_ID`).
 //!
 //! Speaks Discord's length-prefixed framing protocol (`[opcode: u32 LE][length: u32 LE][json]`)
-//! over Unix domain sockets on Linux/macOS and named pipes (`\\?\pipe\discord-ipc-N`)
-//! on Windows without any third-party native dependencies.
+//! over Unix domain sockets on Linux/macOS and named pipes (`\\.\pipe\discord-ipc-N`)
+//! on Windows.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io;
 use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    sync::watch,
+    time::{timeout, timeout_at, Instant},
+};
 
 use serde_json::{json, Value};
 
@@ -221,108 +231,282 @@ pub fn present_sockets(candidates: &[String]) -> Vec<String> {
 /// Mirrors the `SET_ACTIVITY` frame built in `DiscordPresence.pump` in
 /// the desktop host.
 pub fn build_set_activity_frame(pid: u32, activity: Option<&Value>, nonce: &str) -> Vec<u8> {
-    let payload = json!({
-        "cmd": "SET_ACTIVITY",
-        "args": {
-            "pid": pid,
-            "activity": activity,
-        },
-        "nonce": nonce,
-    });
+    let mut payload = json!({"cmd": "SET_ACTIVITY", "args": {"pid": pid}, "nonce": nonce});
+    if let Some(activity) = activity {
+        payload["args"]["activity"] = activity.clone();
+    }
     encode_frame(OP_FRAME, &payload)
 }
 
-/// Attempts a single synchronous handshake + `SET_ACTIVITY` exchange on a local
-/// Unix socket (or Windows named pipe) if Discord is running.
+/// A one-shot exchange for synchronous callers. The game uses [`DiscordPublisher`]
+/// to keep the session alive and keep IPC off the window thread.
 pub fn try_publish_discord_activity(
     client_id: &str,
     activity: Option<&Value>,
     platform: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<String, String> {
+    let paths = paths(platform, env);
+    runtime().map_err(|e| e.to_string())?.block_on(async {
+        let (mut stream, path) = connect(&paths, client_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        publish(&mut stream, activity, "bfe-presence-1")
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(path.to_owned())
+    })
+}
+
+fn paths(platform: &str, env: &BTreeMap<String, String>) -> Vec<String> {
     // SAFETY: `libc::getuid` is a thread-safe POSIX syscall that takes no arguments,
     // reads no user memory, and is always sound to call on Unix targets.
     #[cfg(unix)]
     let uid = Some(unsafe { libc::getuid() });
     #[cfg(not(unix))]
     let uid = None;
+    candidate_ipc_paths(platform, env, uid)
+}
 
-    let all = candidate_ipc_paths(platform, env, uid);
-    let candidates = if platform == "win32" || platform == "windows" {
-        all
-    } else {
-        present_sockets(&all)
-    };
-    for path in candidates {
-        if let Ok(()) = send_over_socket(&path, client_id, activity) {
-            return Ok(path);
+#[cfg(windows)]
+type Socket = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(unix)]
+type Socket = tokio::net::UnixStream;
+type Stream = BufReader<Socket>;
+
+const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(4);
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+}
+
+async fn open(path: &str) -> io::Result<Socket> {
+    #[cfg(windows)]
+    return tokio::net::windows::named_pipe::ClientOptions::new().open(path);
+    #[cfg(unix)]
+    Socket::connect(path).await
+}
+
+// Read precisely one frame. READY can be split across reads or share a read
+// with the next event. Never allocate based on an unchecked peer length.
+async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<DecodedDiscordFrame> {
+    let op = stream.read_u32_le().await?;
+    let len = stream.read_u32_le().await? as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).await?;
+    let data = serde_json::from_slice(&body)?;
+    Ok(DecodedDiscordFrame { op, data })
+}
+
+async fn receive(stream: &mut Stream) -> io::Result<Option<Value>> {
+    let DecodedDiscordFrame { op, data } = read_frame(stream).await?;
+    match op {
+        OP_PING => stream.write_all(&encode_frame(OP_PONG, &data)).await?,
+        OP_PONG => {}
+        OP_CLOSE if data["code"] == 4000 || data["code"] == 4004 => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Discord refused the application or protocol version",
+            ))
+        }
+        OP_FRAME if data["evt"] != "ERROR" => return Ok(Some(data)),
+        _ => return Err(io::ErrorKind::ConnectionAborted.into()),
+    }
+    Ok(None)
+}
+
+async fn handshake(path: &str, client_id: &str) -> io::Result<Stream> {
+    // An unusable candidate (including a Unix path too long for a socket)
+    // is not an explicit application refusal from Discord.
+    let socket = open(path).await.map_err(|_| io::ErrorKind::NotConnected)?;
+    let mut stream = BufReader::new(socket);
+    stream
+        .write_all(&encode_frame(
+            OP_HANDSHAKE,
+            &json!({"v": 1, "client_id": client_id}),
+        ))
+        .await?;
+    loop {
+        if let Some(event) = receive(&mut stream).await? {
+            if event["cmd"] == "DISPATCH" && event["evt"] == "READY" {
+                return Ok(stream);
+            }
+            return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    Err("No active Discord IPC socket responded.".to_string())
 }
 
-/// Connects to a Unix domain socket, performs the `OP_HANDSHAKE` exchange, verifies
-/// `READY`, and transmits the `SET_ACTIVITY` frame.
-#[cfg(unix)]
-fn send_over_socket(path: &str, client_id: &str, activity: Option<&Value>) -> Result<(), String> {
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
+async fn connect<'a>(paths: &'a [String], client_id: &str) -> io::Result<(Stream, &'a str)> {
+    for path in paths {
+        match timeout(IPC_TIMEOUT, handshake(path, client_id)).await {
+            Ok(Ok(stream)) => return Ok((stream, path)),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidInput => return Err(e),
+            _ => continue,
+        }
+    }
+    Err(io::ErrorKind::NotConnected.into())
+}
 
-    let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(750)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(750)));
+async fn publish(stream: &mut Stream, activity: Option<&Value>, nonce: &str) -> io::Result<()> {
+    timeout(IPC_TIMEOUT, async {
+        stream
+            .write_all(&build_set_activity_frame(
+                std::process::id(),
+                activity,
+                nonce,
+            ))
+            .await?;
+        loop {
+            if let Some(reply) = receive(stream).await? {
+                if reply["cmd"] == "SET_ACTIVITY" && reply["nonce"] == nonce {
+                    return Ok(());
+                }
+            }
+        }
+    })
+    .await?
+}
 
-    let handshake = encode_frame(
-        OP_HANDSHAKE,
-        &json!({
-            "v": 1,
-            "client_id": client_id,
-        }),
-    );
-    stream.write_all(&handshake).map_err(|e| e.to_string())?;
+/// The game replaces a single pending value on scene or preference changes.
+/// An idle connection still answers pings and notices a Discord restart.
+#[derive(Default)]
+pub struct DiscordPublisher {
+    sender: Option<watch::Sender<Option<Value>>>,
+    connected: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
 
-    let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
-    let decoded = decode_frames(&buf[..n])?;
-    let ready = decoded.frames.iter().any(|f| {
-        f.op == OP_FRAME
-            && f.data.get("cmd").and_then(|v| v.as_str()) == Some("DISPATCH")
-            && f.data.get("evt").and_then(|v| v.as_str()) == Some("READY")
-    });
-    if !ready {
-        return Err("Discord IPC did not return READY.".to_string());
+impl DiscordPublisher {
+    /// Queue the newest activity, or immediately request a clear when disabled.
+    pub fn set(&mut self, activity: Option<Value>) {
+        if let Some(sender) = &self.sender {
+            // Several menu screens can have exactly the same public activity.
+            if *sender.borrow() != activity {
+                let _ = sender.send(activity);
+            }
+        } else if activity.is_some() {
+            let (sender, updates) = watch::channel(activity);
+            let connected = self.connected.clone();
+            let worker = std::thread::Builder::new()
+                .name("bfe-discord".into())
+                .spawn(move || {
+                    let id = std::env::var("BFE_DISCORD_APP_ID")
+                        .unwrap_or_else(|_| DEFAULT_DISCORD_CLIENT_ID.into());
+                    if id.is_empty() {
+                        return;
+                    }
+                    let env = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+                        .into_iter()
+                        .filter_map(|key| std::env::var(key).ok().map(|value| (key.into(), value)))
+                        .collect();
+                    let paths = paths(std::env::consts::OS, &env);
+                    if let Ok(runtime) = runtime() {
+                        runtime.block_on(run(updates, &paths, &id, &connected));
+                    }
+                });
+            if let Ok(worker) = worker {
+                self.sender = Some(sender);
+                self.worker = Some(worker);
+            }
+        }
     }
 
-    let set_frame = build_set_activity_frame(std::process::id(), activity, "bfe-presence-1");
-    stream.write_all(&set_frame).map_err(|e| e.to_string())?;
-    Ok(())
+    /// True only after Discord has acknowledged an activity on this connection.
+    pub fn connected(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
+    }
 }
 
-/// Connects to a Windows named pipe (`\\.\pipe\discord-ipc-N`), sends `OP_HANDSHAKE`,
-/// and transmits the `SET_ACTIVITY` frame.
-#[cfg(not(unix))]
-fn send_over_socket(path: &str, client_id: &str, activity: Option<&Value>) -> Result<(), String> {
-    use std::fs::OpenOptions;
-    let mut pipe = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    let handshake = encode_frame(
-        OP_HANDSHAKE,
-        &json!({
-            "v": 1,
-            "client_id": client_id,
-        }),
-    );
-    pipe.write_all(&handshake).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 4096];
-    let n = pipe.read(&mut buf).map_err(|e| e.to_string())?;
-    let decoded = decode_frames(&buf[..n])?;
-    if decoded.frames.is_empty() {
-        return Err("Empty Discord IPC response".to_string());
+impl Drop for DiscordPublisher {
+    fn drop(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(None);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
-    let set_frame = build_set_activity_frame(std::process::id(), activity, "bfe-presence-1");
-    pipe.write_all(&set_frame).map_err(|e| e.to_string())?;
-    Ok(())
 }
+
+async fn run(
+    mut updates: watch::Receiver<Option<Value>>,
+    paths: &[String],
+    id: &str,
+    connected: &AtomicBool,
+) {
+    let mut retry = FIRST_RETRY;
+    while updates.wait_for(Option::is_some).await.is_ok() {
+        // Off cancels discovery, even during a stalled handshake or a long backoff.
+        let result = tokio::select! {
+            _ = updates.wait_for(Option::is_none) => continue,
+            result = connect(paths, id) => result,
+        };
+        match result {
+            Ok((mut stream, _)) => {
+                let cleared = session(&mut stream, &mut updates, connected).await.is_ok();
+                if connected.swap(false, Ordering::Relaxed) {
+                    retry = FIRST_RETRY;
+                }
+                if cleared {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return,
+            Err(_) => {}
+        }
+        if timeout(retry, updates.wait_for(Option::is_none))
+            .await
+            .is_ok()
+        {
+            retry = FIRST_RETRY;
+        } else {
+            retry = (retry * 2).min(Duration::from_secs(60));
+        }
+    }
+}
+
+async fn session(
+    stream: &mut Stream,
+    updates: &mut watch::Receiver<Option<Value>>,
+    connected: &AtomicBool,
+) -> io::Result<()> {
+    let mut sequence = 0u32;
+    loop {
+        let activity = updates.borrow_and_update().clone();
+        if activity.is_none() && sequence == 0 {
+            return Ok(());
+        }
+        sequence = sequence.wrapping_add(1);
+        let next = Instant::now() + UPDATE_INTERVAL;
+        publish(stream, activity.as_ref(), &format!("bfe-{sequence}")).await?;
+        if activity.is_none() {
+            return Ok(());
+        }
+        connected.store(true, Ordering::Relaxed);
+        loop {
+            tokio::select! {
+                result = updates.changed() => {
+                    if result.is_err() { return Ok(()); }
+                    // Coalesce fast menu changes. Never delay a clear.
+                    let _ = timeout_at(next, updates.wait_for(Option::is_none)).await;
+                    break;
+                }
+                ready = stream.fill_buf() => {
+                    if ready?.is_empty() { return Err(io::ErrorKind::UnexpectedEof.into()); }
+                    timeout(IPC_TIMEOUT, receive(stream)).await??;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

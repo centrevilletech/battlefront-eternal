@@ -11,8 +11,8 @@ The desktop client (`bfe-client`, through `rust/bfe-desktop/src/presence/` and
   the client raises it when a friend's app id changes, and every non-Steam
   game has app id 0 ([Limits](#limits)).
 - **Discord** shows "Playing Battlefront Eternal" with what the player is
-  doing: in the menus, an Instant Action battle (map, era, side), or an online,
-  LAN or hosted battle (map, server name, players), with the time since it
+  doing: in the menus, an Instant Action battle (map and era), or a network
+  battle (map and server name), with the time since it
   began. It is off until the player says yes: the main menu asks once
   ([What friends see](#what-friends-see)).
 
@@ -26,9 +26,9 @@ account.
 
 | Module | What it does |
 | --- | --- |
-| `rust/bfe-desktop/src/presence/discord.rs` | Discord's local IPC protocol: finding the client's socket, the handshake, `SET_ACTIVITY`, reconnecting |
+| `rust/bfe-desktop/src/presence/discord.rs` | Background Discord connection, handshake, rate limiting, `SET_ACTIVITY` and reconnects |
 | `rust/bfe-desktop/src/presence/activity.rs` | What friends see, from the active screen, map catalog, server and battle state |
-| `rust/bfe-desktop/src/presence/mod.rs` | Presence controller state, rate limiting, and the detail setting (`off`, `game`, `full`) |
+| `rust/bfe-client/src/app/presence.rs` | The player's choice (`off`, `game`, `full`), screen changes and battle details |
 | `rust/bfe-desktop/src/steam/vdf.rs` | Steam's binary KeyValues (`shortcuts.vdf`) and text KeyValues (`loginusers.vdf`, `registry.vdf`) |
 | `rust/bfe-desktop/src/steam/shortcut.rs` | The library entry: Steam's app id scheme, adding, updating and removing it, and what it runs on each platform and installation |
 | `rust/bfe-desktop/src/steam/client.rs` | Steam's installations, accounts, the running client, the `steam` command |
@@ -192,7 +192,7 @@ process's pid. It looks for the client:
 
 | Client | Where |
 | --- | --- |
-| Windows | `\\?\pipe\discord-ipc-0` to `9` |
+| Windows | `\\.\pipe\discord-ipc-0` to `9` |
 | Discord on Linux (deb, tar, Arch), Vesktop, Legcord, arRPC | `$XDG_RUNTIME_DIR/discord-ipc-N` (else `/run/user/<uid>`, `TMPDIR`, `/tmp`) |
 | Flatpak Discord | `app/com.discordapp.Discord/` and `.flatpak/com.discordapp.Discord/xdg-run/` under the runtime folder |
 | Snap Discord | `snap.discord/` |
@@ -206,6 +206,8 @@ in 20 seconds). An application id Discord does not know is not tried again.
 Clearing (detail OFF) sends an empty `SET_ACTIVITY` and closes once Discord
 has answered: while the game's process lives, Discord would otherwise keep
 the last activity of a closed socket. Quitting the game clears it too.
+The Discord row in Options reads CONNECTED once Discord acknowledges the
+activity. It updates while the page is open, including after Discord restarts.
 
 ### What friends see
 
@@ -225,21 +227,18 @@ applies on top.
 
 | Where | Details | State |
 | --- | --- | --- |
-| Loader | Preparing game data / Updating the game / Starting up | |
+| Loader | Preparing game data / Starting up / Loading a battle | |
 | Front end | In the menus | Choosing Instant Action maps / Looking for a server |
-| Instant Action | Instant Action: Naboo: Theed | Clone Wars, Republic |
-| Online | Online: Tatooine: Mos Eisley | the server's name, (12 of 64) |
+| Instant Action | Instant Action: Naboo: Theed | Clone Wars |
+| Online | Online: Tatooine: Mos Eisley | the server's name |
 | LAN | LAN: Naboo: Theed | the server's name |
-| Hosting | Hosting: Naboo: Theed | the server's name, (3 of 8) |
 
-The map names are the catalog's (`shell.json`, from the player's own game);
-the server's name and player limit are what the server list or the hosting
-dialog showed; the battle reports the player's side and how many players are
-in. The elapsed time runs from the battle's start (after loading). The one
-piece of free text is the server's name as its operator set it, cut to one
-printable line of 64 characters (no control or direction-changing
-characters); no address, identity or chat is shown. The party id is a hash
-salted per run, not the server's id.
+Map titles come from the selected game's catalog, with stock titles and
+then the map code as fallbacks. The elapsed time runs from the battle's
+start after loading. The client uses the public server name reported at
+join, limited to one line of 64 characters with control and direction-changing
+characters removed. An unnamed server shows the era when known. The client
+does not send connection addresses, server IDs, player identities or chat.
 
 ### Omarchy and other browser-only setups
 

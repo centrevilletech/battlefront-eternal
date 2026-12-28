@@ -1605,6 +1605,8 @@ pub enum BattleAuthority {
     Online {
         /// Multiplayer server launch descriptor.
         launch: MultiplayerLaunch,
+        /// Public display name from admission. The launch ID can be a private address.
+        server_name: Option<String>,
         /// The game the battle belongs to, as the server's reply named it.
         family: GameFamily,
         /// Mission map identifier reported by `/info`.
@@ -2492,6 +2494,7 @@ impl BattleController {
             root.as_ref(),
             BattleAuthority::Online {
                 launch,
+                server_name: bfe_desktop::presence::server_name(&server_info.name),
                 family: chosen.family,
                 map_id,
                 era: era.clone(),
