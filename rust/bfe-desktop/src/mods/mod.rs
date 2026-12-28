@@ -4460,7 +4460,7 @@ echo '@@{"event":"finished"}'
         record.prepared_generation = Some(earlier);
         write_mod_record(&dir, &record).unwrap();
         fs::rename(dir.join(format!("prepared/{generation}")), dir.join(format!("prepared/{earlier}"))).unwrap();
-        let receipt = dir.join(format!("prepared/{earlier}/swbf2/.prepare-mod.json"));
+        let receipt = dir.join(format!("prepared/{earlier}/swbf2/.content/.prepare-mod.json"));
         let text = fs::read_to_string(&receipt).unwrap();
         let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
         value["swbf2Version"] = earlier.into();
