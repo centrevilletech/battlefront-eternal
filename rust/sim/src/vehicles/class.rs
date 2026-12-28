@@ -10,6 +10,10 @@ use bfe_content::odf::{class_setting, num};
 use bfe_content::value::Value;
 use three::Vector3;
 
+/// Default hover collision damage rule (`CollisionThreshold`, `CollisionScale`).
+pub const HOVER_COLLISION_THRESHOLD: [f64; 3] = [7.5, 2.5, 0.0];
+pub const HOVER_COLLISION_SCALE: [f64; 3] = [1.0, 0.0, 0.0];
+
 /// A hull class's keys for the tick.
 #[derive(Clone, Debug, Default)]
 pub struct HullClass {
@@ -103,6 +107,8 @@ impl HullClass {
             omega_x_damp: n("OmegaXDamp", 0.0),
             omega_z_spring: n("OmegaZSpring", 0.0),
             omega_z_damp: n("OmegaZDamp", 0.0),
+            collision_threshold: crate::units::class::triple(class_setting(Some(def), "CollisionThreshold"), HOVER_COLLISION_THRESHOLD),
+            collision_scale: crate::units::class::triple(class_setting(Some(def), "CollisionScale"), HOVER_COLLISION_SCALE),
             springs: springs
                 .iter()
                 .take(super::hover::SPRINGS)
