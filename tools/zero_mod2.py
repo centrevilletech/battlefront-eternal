@@ -493,7 +493,7 @@ def read_path(spelling, own_root, game_lvl_pc):
     if spelling.startswith("dc:"):
         base = own_root
     elif spelling.startswith("addon:"):
-        name = spelling[6:].partition("/")[0]
+        name = zero_addon.addon_owner(spelling[6:].partition("/")[0])
         base = next((a.root for a in zero_addon.add_ons(game_lvl_pc) if a.name.lower() == name), None)
     else:
         base = game_lvl_pc
@@ -1259,6 +1259,7 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
                 if child(add_on.root, "side", f"{side}.lvl"):
                     new_calls.append({**call, "args": [f"dc:SIDE/{side}.lvl{tail}", *args[1:]]})
                 elif child(active_lvl_pc, "side", f"{side}.lvl"):
+                    problems.append(f"{manifest['script']}: using the game's SIDE/{side}.lvl instead of missing {raw_path}.")
                     new_calls.append({**call, "args": [f"SIDE/{side}.lvl{tail}", *args[1:]]})
                 else:
                     note = f"{add_on.name}: skipped missing optional archive {raw_path}"
@@ -1332,6 +1333,38 @@ def _check_rosters(base, rosters, problems):
                 if team in (1, 2):
                     unavailable.add((map_id, script))
     return unavailable
+
+
+def check_recorder_failure(error):
+    """A missing or terminated recorder cannot tell us a map is bad."""
+    if isinstance(error, OSError) and (not error.filename or Path(error.filename).suffix.lower() not in (".lvl", ".script")):
+        raise error
+    if isinstance(error, RuntimeError) and (
+            re.search(r"\(rc=(?:-\d+|\d{3,})\)", str(error)) or "timed out after" in str(error)):
+        raise error
+
+
+def report_missing_maps(expected, missions, problems):
+    """Keep the reason beside each lost map, before cosmetic notes. A map
+    with even one playable mode stays on the menu."""
+    playable = {row["map"] for row in missions if row["plays"]}
+    lost = []
+    for name in sorted(set(expected) - playable):
+        scripts = {row["script"] for row in missions if row["map"] == name}
+        reason = next((p for p in problems if p.startswith(f"{name}: skipped map ")), None)
+        if not reason:
+            reason = next((p for p in problems if "team " in p and any(
+                p.startswith(f"{script}:") or f"({script}):" in p for script in scripts)), None)
+        if not reason:
+            reason = next((p for p in problems if p.startswith(f"{name}: ")), None)
+        if reason:
+            problems.remove(reason)
+            detail = reason.removeprefix(f"{name}: ")
+        else:
+            detail = "No playable mission was found."
+        lost.append(f"Map left out: {name}. {detail}")
+    problems[:0] = lost
+    return bool(lost)
 
 
 def sound_problems(public, finished):
@@ -1492,7 +1525,7 @@ def post_effects_stamp(settings):
 
 
 def prepare_mod(args):
-    from prepare import STEP, Ran, cause, emit, needs, run_steps, run_tool, say, step, why
+    from prepare import STEP, Ran, addon_content_error, emit, needs, run_steps, run_tool, say, step, why
     from zero_hud2 import has_hud_files, write_hud_files
     from zero_load2 import write_loading_screen
     from zero_mission2 import data_files
@@ -1587,6 +1620,7 @@ def prepare_mod(args):
                                                  shell=active_shell, add_ons=add_ons,
                                                  game_files=visible_files)
             except (OSError, ValueError, RuntimeError) as error:
+                check_recorder_failure(error)
                 problems.append(f"{add_on.name}: its addme script could not be read ({error})")
                 continue
             rows.extend(row for row in found if row["script"] not in {r["script"] for r in rows})
@@ -1662,6 +1696,7 @@ def prepare_mod(args):
                 try:
                     manifest = setup(archive, row["script"], add_on)
                 except (OSError, ValueError, RuntimeError) as error:
+                    check_recorder_failure(error)
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
                 if add_on:
@@ -1701,6 +1736,7 @@ def prepare_mod(args):
                 try:
                     manifest = setup(active_mission_lvl, row["script"])
                 except (OSError, ValueError, RuntimeError) as error:
+                    check_recorder_failure(error)
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
                 replacements.append((row, manifest, None, active_mission_lvl))
@@ -1906,14 +1942,11 @@ def prepare_mod(args):
                     return Skipped(True)
                 work = Path(tempfile.mkdtemp(prefix="products-", dir=PUBLIC / ".locks"))
                 try:
-                    try:
-                        result = action(work)
-                    except (ValueError, KeyError, IndexError, RuntimeError) as error:
-                        result = Ran(False, [str(error)])
+                    result = action(work)
                     if result:
                         with install_lock:
                             products.append([STEP.item[0], install(work, PUBLIC)])
-                    elif optional and cause(result) != "computer":
+                    elif optional and addon_content_error(result):
                         return Skipped(True, [why(result)])
                     return result
                 except Exception as error:  # noqa: BLE001 - the step fails, the others go on
@@ -2206,6 +2239,8 @@ def prepare_mod(args):
     problems.extend(sound_problems(PUBLIC, finished))
     missing_effects = {key for key in skipped if key.startswith("effects:")}
     missions = menu_missions(recorded + added, finished | missing_effects, locl, unavailable)
+    if not failures:
+        report_missing_maps((moved.get(row["script"], row["map"]) for row in rows), missions, problems)
     shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "singleplayer", "prepared", "plays") if k in row}
                       for row in missions if "addOn" not in row]
     if shell_missions:

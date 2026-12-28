@@ -873,7 +873,7 @@ def addon_audio(public, map_id, mission, addon):
         path = public / "maps" / map_id / "sound-problems.json"
         notes = json.loads(path.read_bytes()) if path.is_file() else []
         notes.append(f"{map_id} ({mission}): skipped unreadable sound ({error})")
-        atomic_write(path, json.dumps(notes).encode(), "sound")
+        atomic_write(path, json.dumps(notes).encode(), "sound", sync=True)
 
 
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,

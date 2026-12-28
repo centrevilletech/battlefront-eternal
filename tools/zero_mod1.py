@@ -30,7 +30,7 @@ import zero_addon
 from zero_family import SWBF1, profile as zero_family_profile
 from zero_locl import languages as locl_languages
 from zero_lua import calls, data_path, load, mission_scripts, mission_setup
-from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, library_units, save, sound_problems
+from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, library_units, report_missing_maps, save, sound_problems
 from zero_mod_replace import (SCRATCH, bad_archives, step_error, build_virtual_game, extra_string_archives,
                               extract_replaced_streams, load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
@@ -246,7 +246,7 @@ def mod_maps(add_ons, stock, scripts, roots, game=GAME):
                 continue
             found = [p for p in map_problems(map_id, game, scripts, roots, add_on=True, optional=problems) if p]
             if found:
-                problems.append(f"{map_id}: {found[0]['message']}")
+                problems.insert(0, f"Map left out: {map_id}. {found[0]['message']}")
                 continue
             maps[map_id] = add_on.name
     return maps, problems
@@ -375,6 +375,10 @@ def check_battles(base, missions, problems):
         for team in ("1", "2"):
             roster = (mission.get("teams", {}).get(team) or {}).get("classes", [])
             names = [name.lower() for name, _ in roster]
+            if not names:
+                problems.append(f"{row['mapName']} ({script}): team {team} has no soldiers listed in mission.lvl.")
+                row["prepared"] = row["plays"] = False
+                continue
             missing = set(names) - available
             if missing and not available.isdisjoint(names):
                 # Both solo and network admission start with the first class.
@@ -435,7 +439,7 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
 
 
 def prepare_mod(args):
-    from prepare import MAP_IMPORT_VERSION, Ran, cause, emit, remove_map, run_steps, run_tool, say, step, unusable, why
+    from prepare import MAP_IMPORT_VERSION, Ran, addon_content_error, emit, remove_map, run_steps, run_tool, say, step, unusable, why
     from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
@@ -574,7 +578,7 @@ def prepare_mod(args):
             kind, _, name = key.partition(":")
             # Never publish a partial map or army. These steps are retried
             # on resume, and never hide a write failure or a bad replacement.
-            if not result and cause(result) != "computer" and (
+            if not result and addon_content_error(result) and (
                     (kind == "map" and name in maps) or (kind == "side" and name not in replaced_sides)
                     or (kind == "environment" and name in maps)):
                 if kind == "map":
@@ -585,7 +589,8 @@ def prepare_mod(args):
                     rmtree(PUBLIC / "maps" / name / "environment", ignore_errors=True)
                 skipped.add(key)
                 scope = f"SIDE/{name}.lvl" if kind == "side" else name
-                problems.append(f"{scope}: skipped {kind} during preparation. {error}")
+                fallback = f" Using the game's {scope} instead." if kind == "side" and name in have else ""
+                problems.append(f"{scope}: skipped {kind} during preparation. {error}{fallback}")
                 emit("step", key=key, status="done", phase=phase, label=label, weight=weight,
                      seconds=round(time.time() - started, 1))
                 return
@@ -641,6 +646,8 @@ def prepare_mod(args):
                 if side in wanted or (side not in own and side in have):
                     continue
                 if map_id in maps and not zero_addon.readable_archive(zero_addon.side_archive(side, active_lvl_pc), active_lvl_pc):
+                    if side in have:
+                        problems.append(f"{map_id}: using the game's SIDE/{side}.lvl instead of the add-on's unreadable army.")
                     continue
                 wanted.append(side)
         for side in replaced_sides:
@@ -724,7 +731,10 @@ def prepare_mod(args):
     addon_entries = map_entries(PUBLIC, maps) if maps else []
     missions = mission_rows(addon_entries, maps, finished)
     problems.extend(sound_problems(PUBLIC, finished))
-    check_battles(base, missions, problems)
+    lost = False
+    if not failures:
+        check_battles(base, missions, problems)
+        lost = report_missing_maps(maps, missions, problems)
     complete = not failures and all(s[0] in finished or s[0] in skipped for s in steps)
     nothing = complete and bool(add_ons) and not replaces and not any(row["plays"] for row in missions)
     if nothing:
@@ -739,6 +749,11 @@ def prepare_mod(args):
                 for era in entry["eras"].values():
                     era["extracted"] = era.get("mission") in playable
                 entry["extracted"] = any(era["extracted"] for era in entry["eras"].values())
+            # A cancelled install can resume even after the tools finish.
+            # Never use the filtered menu as the next run's list of inputs.
+            if skipped or lost or any(not row["plays"] for row in missions):
+                state["done"] = sorted(finished - {"catalog", "catalog-update"})
+                save(receipt_path, {**state, "missions": missions, "problems": problems})
             write_root_catalog(PUBLIC, base, [entry for entry in addon_entries if entry["extracted"]])
             write_root_sound_index(PUBLIC, base)
         say(f"mod: {drop_library_copies(PUBLIC, base) // (1024 * 1024)} MB the library already holds left to it")

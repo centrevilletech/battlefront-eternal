@@ -91,6 +91,16 @@ def mod_world(map_id):
 _REL_ADDON_RE = re.compile(r"^(?:\.\./)+addon/([^/]+)/data/_lvl_pc/(.+)$", re.IGNORECASE)
 
 
+def addon_owner(name):
+    """A single map installed at the import root has lost its original
+    folder name. Resolve its self-references locally without putting the
+    install id into the side names shared by client and server."""
+    raw = os.environ.get(MOD_ADDONS, "")
+    if raw and os.pathsep not in raw and Path(raw).name == "source":
+        return "source"
+    return name.lower()
+
+
 def normalize_addon_path(path):
     """Normalize a mission ReadDataFile path: turns `../../addon/<name>/data/_lvl_pc/<rest>`
     into `("dc:" + rest, <name>.lower())` and `dc:<rest>` into `("dc:" + rest, None)`.
@@ -98,7 +108,7 @@ def normalize_addon_path(path):
     raw = str(path).replace("\\", "/")
     match = _REL_ADDON_RE.match(raw)
     if match:
-        return "dc:" + match.group(2), match.group(1).lower()
+        return "dc:" + match.group(2), addon_owner(match.group(1))
     if raw[:3].lower() == "dc:":
         return "dc:" + raw[3:], None
     return raw, None
@@ -122,8 +132,7 @@ def mod_add_ons():
         # The installer accepts both Data/_LVL_PC and a bare _LVL_PC.
         root = root or child(entry, "_lvl_pc")
         if script and root:
-            name = os.environ.get("BFE_MOD_ROOT_ADDON") if entry.name == "source" else None
-            found.append(AddOn((name or entry.name).lower(), entry, root, script))
+            found.append(AddOn(entry.name.lower(), entry, root, script))
     return found
 
 

@@ -138,12 +138,17 @@ class MissionTests(unittest.TestCase):
             with mock.patch.object(extract, "PUBLIC", public), mock.patch.object(extract, "map_missions", return_value=missions), \
                     mock.patch("zero_addon.mod_add_ons", return_value=[SimpleNamespace(root=public)]), \
                     mock.patch("zero_addon.mission_root", return_value=public), \
-                    mock.patch.object(extract, "extract_audio", side_effect=[ValueError("bad bank"), None]) as audio:
+                    mock.patch.object(extract, "extract_audio") as audio:
+                for _ in range(2):
+                    audio.side_effect = [ValueError("bad bank"), None]
+                    extract.extract_map_audio("abc")
+                    note, = sound_problems(public, {"map:abc"})
+                    self.assertIn("abca", note)
+                    self.assertIn("bad bank", note)
+                self.assertEqual(audio.call_count, 4)
+                audio.side_effect = [None, None]
                 extract.extract_map_audio("abc")
-            self.assertEqual(audio.call_count, 2)
-            note, = sound_problems(public, {"map:abc"})
-            self.assertIn("abca", note)
-            self.assertIn("bad bank", note)
+                self.assertEqual(list(sound_problems(public, {"map:abc"})), [])
 
     def test_each_battle_keeps_its_sound_the_eras_own_last(self):
         found = {'nab2a': {'historical': False}, 'nab2c': {'historical': False}, 'nab2c_h': {'historical': True, 'world': 'nab2_h'},

@@ -233,6 +233,16 @@ class CheckTests(unittest.TestCase):
                             ("ccc1", "SIDE/other.lvl"), ("ccc1", "XXX/room.lvl")):
             self.assertTrue(any(name in note and piece in note for note in notes), notes)
 
+    def test_only_a_named_content_problem_can_skip_a_step(self):
+        for detail, status in [("", -9), ("Missing army model", -9), ("Missing army model", 127),
+                               ("FileNotFoundError: missing program", 1), ("NameError: missing vehicle", 1),
+                               ("TypeError: missing army", 1), ("AttributeError: missing effect", 1),
+                               ("ImportError: cannot read world.lvl", 1), ("Missing program", 1),
+                               ("ValueError: broken code", 1), ("Disk full", 1)]:
+            with self.subTest(detail=detail, status=status):
+                self.assertFalse(prepare.addon_content_error(prepare.Ran(False, [detail], status)))
+        self.assertTrue(prepare.addon_content_error(prepare.Ran(False, ["ValueError: unsupported terrain patch 1 layer list"], 1)))
+
     def test_mod_manager_publishes_only_playable_battles_after_a_partial_import(self):
         import zero_mod1
         from types import SimpleNamespace
@@ -243,6 +253,11 @@ class CheckTests(unittest.TestCase):
         write(base / "sides/rep/units.json", b'{"units":{"rep_guard":{}}}')
         write(base / "sides/cis/units.json", b'{"units":{"cis_guard":{}}}')
 
+        write(folders[0] / "Data/_LVL_PC/SIDE/rep.lvl", ARCHIVE)
+        write(folders[0] / "Data/_LVL_PC/mission.lvl",
+              scripts(aaa1r=battle("dc:AAA/aaa1.lvl", "dc:sound/aaa.lvl", "dc:SIDE/rep.lvl")))
+        broken = prepare.Ran(False, ["Could not read CCC/ccc1.lvl"], 1)
+
         def produce(tool, *args, **kwargs):
             if tool == "zero_shell.py":
                 entries = [{"id": key, "eras": {"cw": {"teams": ["rep", "cis"], "mission": key + "r",
@@ -251,9 +266,11 @@ class CheckTests(unittest.TestCase):
             elif tool == "extract.py":
                 key = args[0]
                 self.assertNotIn("aux", args)
-                if key == "ccc1":
+                if key == "--only":
+                    return prepare.Ran(False, ["Missing army model"], 1)
+                if key == "ccc1" and broken is not None:
                     write(out / "maps/ccc1/partial.bin")
-                    return prepare.Ran(False, ["Could not read CCC/ccc1.lvl"])
+                    return broken
                 team = "aux_guard" if key == "bbb1" else "cis_guard"
                 setup = {"sides": ["rep", "cis", "aux"], "teams": {
                     "1": {"classes": [["aux_guard", 1], ["rep_guard", 1]]}, "2": {"classes": [[team, 1]]}}}
@@ -268,17 +285,47 @@ class CheckTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod1, "GAME", self.game), \
                 mock.patch.object(zero_mod1, "PUBLIC", out), mock.patch.object(prepare, "PUBLIC", out), \
                 mock.patch("prepare.emit"), mock.patch("prepare.say"), mock.patch("prepare.run_tool", side_effect=produce):
-            status = zero_mod1.prepare_mod(SimpleNamespace(jobs=2))
-        receipt = json.loads((out / zero_mod1.RECEIPT).read_bytes())
+            def attempt():
+                status = zero_mod1.prepare_mod(SimpleNamespace(jobs=2))
+                return status, json.loads((out / zero_mod1.RECEIPT).read_bytes())
+
+            status, receipt = attempt()
+            self.assertFalse((out / "maps/ccc1").exists())
+            self.assertEqual([m["id"] for m in json.loads((out / "common/shell/shell.json").read_bytes())["maps"]], ["aaa1"])
+            self.assertTrue(any("game's SIDE/rep.lvl instead" in p for p in receipt["problems"]), receipt)
+            for run in (receipt, attempt()[1]):
+                self.assertTrue(all(p.startswith("Map left out: ") for p in run["problems"][:2]), run)
+                self.assertTrue(any("CCC/ccc1.lvl" in p for p in run["problems"][:2]), run)
+            for broken in (prepare.Ran(False, [], -9), prepare.Ran(False, ["NameError: unknown variable"], 1)):
+                code, failed = attempt()
+                self.assertEqual(code, 1)
+                self.assertFalse(failed["complete"] or failed["nothingToPrepare"])
+                self.assertEqual([e["id"] for e in failed["failures"]], ["map:ccc1"])
+            broken = None
+            code, recovered = attempt()
+            self.assertEqual(code, 0)
+            self.assertEqual([m["map"] for m in recovered["missions"] if m["plays"]], ["aaa1", "ccc1"])
+            self.assertFalse(any("CCC/ccc1.lvl" in p for p in recovered["problems"]))
         self.assertEqual(status, 0, receipt)
         self.assertEqual([m["map"] for m in receipt["missions"] if m["plays"]], ["aaa1"])
-        self.assertFalse((out / "maps/ccc1").exists())
         self.assertFalse((out / "maps/aaa1/environment").exists())
         ready = json.loads((out / "maps/aaa1/map.json").read_bytes())["missions"]["aaa1r"]["mission"]
         self.assertEqual(ready["teams"]["1"]["classes"], [["rep_guard", 1]])
-        self.assertEqual([m["id"] for m in json.loads((out / "common/shell/shell.json").read_bytes())["maps"]], ["aaa1"])
         for terms in (("bbb1r", "team 2", "SIDE/aux.lvl"), ("ccc1", "CCC/ccc1.lvl"), ("aaa1", "fire effect")):
             self.assertTrue(any(all(t in p for t in terms) for p in receipt["problems"]), receipt)
+
+    def test_a_primary_team_without_a_roster_cannot_start_a_2004_battle(self):
+        import zero_mod1
+        out = self.install.root / "out"
+        mission = {"teams": {"1": {"classes": []}, "2": {"classes": [["guard", 1]]}}, "sides": ["rep"]}
+        write(out / "maps/abc/map.json", json.dumps({"missions": {"abcr": {"mission": mission}}}).encode())
+        write(out / "sides/rep/units.json", b'{"units":{"guard":{}}}')
+        row = {"plays": True, "prepared": True, "script": "abcr", "map": "abc", "mapName": "Town"}
+        notes = []
+        with mock.patch.object(zero_mod1, "PUBLIC", out):
+            zero_mod1.check_battles(out, [row], notes)
+        self.assertFalse(row["plays"] or row["prepared"])
+        self.assertEqual(notes, ["Town (abcr): team 1 has no soldiers listed in mission.lvl."])
 
     def test_add_ons_are_reported_and_never_fail_the_check(self):
         self.install.add_on("Abc", "abc1", "ABC: GOOD", "abc")

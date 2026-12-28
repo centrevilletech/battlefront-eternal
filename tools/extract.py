@@ -2616,6 +2616,8 @@ def extract_map_audio(name):
     missions = {m: s for m, s in map_missions(name).items() if not s.get("world")}
     manifests = {}
     addons = {a.root for a in zero_addon.mod_add_ons()}
+    if addons:
+        (PUBLIC / "maps" / name / "sound-problems.json").unlink(missing_ok=True)
     for mission in sorted(missions, key=lambda m: not missions[m]["historical"]):
         with addon_audio(PUBLIC, name, mission, addons and zero_addon.mission_root(mission) in addons):
             extract_audio(name, mission=mission, manifest_writer=manifests.__setitem__)

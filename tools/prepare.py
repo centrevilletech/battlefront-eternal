@@ -361,6 +361,22 @@ def cause(result):
     return "program"
 
 
+def addon_content_error(result):
+    """Only a diagnostic identifying bad input may leave out an add-on
+    product. An unexpected tool exit, including a signal, fails the run."""
+    if getattr(result, "returncode", None) not in (None, 1) or cause(result) == "computer":
+        return False
+    message = why(result).lower().removeprefix("extraction failed: ").removeprefix("valueerror: ")
+    if message.startswith(("it came out empty: no world", "its army ", "no archive for side ",
+                            "no archive for map ", "nonfinite world position", "invalid treeline placement",
+                            "invalid model identifier", "invalid particle framesize", "expected a ucfb archive")):
+        return True
+    if message.startswith(("unsupported ", "invalid ", "incomplete ", "truncated ", "terrain patch ",
+                           "missing ", "unreadable ", "could not read ", "cannot read ")):
+        return bool(re.search(r"\.lvl\b|\b(terrain|model|army|archive|effect|geometry|vehicle|texture)\b", message))
+    return message.endswith(": not a valid ucfb map archive") and ".lvl" in message
+
+
 def plainly(error, during):
     """A failed run's message for the player: what it was doing, the file it was at (the game's from GameData on)
     and why, and what to do. Never empty and never a bare exception name alone."""

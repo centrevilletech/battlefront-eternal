@@ -140,6 +140,9 @@ pub struct InstalledMod {
     pub missing_parts: Vec<String>,
 }
 
+/// Preparation lists lost maps separately from missing optional pieces.
+pub const MAP_LEFT_OUT: &str = "Map left out: ";
+
 impl InstalledMod {
     /// Whether this mod has add-on maps, preparable replacements or a Shader Patch look whose
     /// prepared overlay for the current generation is not ready yet.
@@ -608,10 +611,16 @@ impl ModContext {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}{SKIPPED_FOR_NOW}"));
             } else if let Some(error) = overlay_error(&root) {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}"));
-            } else if prepared_ready && record.game == GameFamily::Swbf2 && !record.addon_dirs.is_empty()
-                && matches!(check, Ok(Some(..11)))
-            {
-                record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
+            } else if prepared_ready && !record.addon_dirs.is_empty() {
+                match (record.game, check) {
+                    (GameFamily::Swbf2, Ok(Some(..11))) => {
+                        record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
+                    }
+                    (GameFamily::Swbf1, Ok(Some(..4))) => {
+                        record.problems.push("Choose Prepare Again if soldiers are missing or the server reports different map content.".into());
+                    }
+                    _ => {}
+                }
             }
         }
         let picture_path = record.local_picture.as_ref().and_then(|rel| {
@@ -1448,17 +1457,12 @@ impl ModContext {
             env: base_env,
             platform: toolchain.platform.clone(),
         });
-        for key in ["BFE_PREPARE_LOCK", "BFE_SKIP_ADDONS", "BFE_MOD_ADDONS", "BFE_MOD_ROOT_ADDON", "BFE_MOD_REPLACES", "BFE_MOD_OPTIONS", "BFE_INTERFACE_ADDON_DIR", "BFE_MOD_SHADER_PATCH", "BFE_MOD_NAME"] {
+        for key in ["BFE_PREPARE_LOCK", "BFE_SKIP_ADDONS", "BFE_MOD_ADDONS", "BFE_MOD_REPLACES", "BFE_MOD_OPTIONS", "BFE_INTERFACE_ADDON_DIR", "BFE_MOD_SHADER_PATCH", "BFE_MOD_NAME"] {
             env.remove(key);
         }
         env.insert("BFE_CONTENT_DIR".into(), output.to_string_lossy().into_owned());
         env.insert("BFE_BASE_CONTENT".into(), base.to_string_lossy().into_owned());
         if !addons.is_empty() {
-            // A directly selected map lives in source/. Keep its identity for
-            // missions which address their own files by AddOn folder name.
-            if record.addon_dirs.iter().any(|dir| dir == ".") {
-                env.insert("BFE_MOD_ROOT_ADDON".into(), record.id.clone());
-            }
             env.insert("BFE_MOD_ADDONS".into(), addons.join(if is_win { ";" } else { ":" }));
         }
         if let Some(file) = &replaces_file {
@@ -4847,6 +4851,17 @@ exit 1
         assert_eq!(installed.record.missions[0].id, "swbf1/qq1:cw:conquest");
         let mod_root = installed.dir.join("prepared").join(&generation);
         assert!(mod_root.join("maps/qq1/map.json").is_file(), "a 2004 root is the prepared folder itself");
+        let path = mod_root.join(".prepare-mod.json");
+        let original = fs::read(&path).unwrap();
+        let mut receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        for version in [3, 4] {
+            receipt["version"] = version.into();
+            fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+            let listed = ctx.installed(installed.record.clone(), None);
+            assert!(listed.prepared_ready);
+            assert_eq!(listed.record.problems.iter().any(|p| p.contains("different map content")), version == 3);
+        }
+        fs::write(&path, original).unwrap();
         assert_eq!(fs::read(mod_root.join("common/shell/shell.json")).unwrap(), b"mod catalog", "its own menu catalog stays");
         assert_eq!(fs::read(mod_root.join("common/common.json")).unwrap(), b"library", "the library's files are linked in");
         assert_eq!(fs::read(mod_root.join("sides/rep/units.json")).unwrap(), b"library side");

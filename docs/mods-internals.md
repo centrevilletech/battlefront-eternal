@@ -411,12 +411,15 @@ catalog (`common/shell/shell.json`) listing only the mod's maps, a flyover only
 when its movie is listed, and the library's sound index with the mod's entries.
 
 For either game, select a single map folder, its zip, or the folder holding
-several maps. A map at the root of the import uses the installed mod id
-(`BFE_MOD_ROOT_ADDON`) for references to its own AddOn folder. Its archives
-can be in `Data/_LVL_PC` or directly in `_LVL_PC` beside `addme.script`.
+several maps. A map at the root of the import keeps the prepared name
+`source` so clients and servers agree even under different install IDs.
+A mission can still address the original AddOn folder by name. Only a
+single root map uses this fallback. Its archives can be in
+`Data/_LVL_PC` or directly in `_LVL_PC` beside `addme.script`.
 
 The Mod Manager records missing optional armies, sound and effects in the
 preparation notes. A failed add-on world leaves other maps available.
+Preparation retries omitted maps on resume. A tool crash fails the run.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
