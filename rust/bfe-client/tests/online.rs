@@ -457,3 +457,52 @@ fn online_space_receive_publish_and_predict_allocate_nothing() {
         "steady Space receive_field/receive_own/publish_snapshot/predict must allocate nothing"
     );
 }
+
+#[test]
+fn reading_who_sits_where_allocates_nothing_per_frame() {
+    use bfe_presentation::network_layout::net_kind as k;
+    use bfe_sim::{
+        gen::{WireOwn, WireRecord, WireRecordKind as Kind, WireRecordState},
+        store::Strings,
+        wire::{codec, records, PositionBounds},
+    };
+    let mut rows = Vec::new();
+    for hull in 100..120 {
+        for seat in 0..3 {
+            let id = f64::from((hull - 100) * 3 + seat + 1);
+            rows.push(WireRecord {
+                kind: Kind::Soldier, id, generation: 1., team: Some(2.), health: Some(1.), yaw: Some(0.), pitch: Some(0.),
+                state: WireRecordState::F64(0.), position: Some([0.; 3]), ..Default::default()
+            });
+            rows.push(WireRecord { kind: Kind::Seat, id, vehicle_id: Some(hull.into()), seat_index: Some(seat.into()), ..Default::default() });
+        }
+        rows.push(WireRecord {
+            kind: Kind::Vehicle, id: hull.into(), generation: 4., team: Some(1.), health: Some(1.), state: WireRecordState::F64(5.),
+            position: Some([0.; 3]), quaternion: Some([0., 0., 0., 1.]), ..Default::default()
+        });
+    }
+    let (bounds, mut slots) = (PositionBounds::LEGACY, Default::default());
+    let mut receiver = Receiver::new(serde_json::Value::Null);
+    (receiver.registry, receiver.welcomed) = (true, true);
+    // The seats of a whole tick, and then the live ones of a tick whose own part is still to come.
+    for tick in [6., 7.] {
+        let snapshot = records::snapshot_from_records(tick, 1., &rows, vec![], &mut slots, &bounds, None, &Strings::new()).unwrap();
+        for packet in codec::encode_entities(&snapshot, None, 1., bounds.width()).unwrap() {
+            receiver.message(false, &packet, 100. + tick);
+        }
+        if tick == 6. {
+            let own = codec::own_datagram(&WireOwn { tick, epoch: 1., interval: 1., own_parts: 1., ..Default::default() }).unwrap();
+            receiver.message(false, &own, 100. + tick);
+        }
+        assert_eq!(receiver.error(), None);
+        ALLOCS.with(|c| c.set(0));
+        TRACK.with(|t| t.set(true));
+        let mut pilots = 0;
+        for _ in 0..100 {
+            receiver.leases(|(_, life, seat), team, _, _| pilots += usize::from((life, seat, team) == (4, 0, 2)));
+        }
+        let whole = receiver.network.borrow().completed().filter(|whole| whole.vehicle(119, 4).is_some_and(|row| row[0] == f64::from(k::VEHICLE))).count();
+        TRACK.with(|t| t.set(false));
+        assert_eq!((pilots, whole, ALLOCS.with(Cell::get)), (2000, 1, 0), "tick {tick}");
+    }
+}

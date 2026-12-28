@@ -492,7 +492,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     let has_legs = def.get("fx").and_then(|f| f.get("legs")).is_some_and(|l| l.truthy());
     let mut pose = HullPose {
         work: Default::default(),
-        clips: super::pose::walk_clips(template),
+        clips: super::pose::walk_clips(template, def),
         leg_pairs: super::pose::leg_pairs(def),
         rig,
         visual: Vector3::default(),
@@ -535,6 +535,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
         hover_class: Some(class.hover.clone()),
         legs: if creature { None } else { class.legs.clone() },
         turn_speeds: class.turn_speeds,
+        walker_turn: class.walker_turn,
         steer_arc: class.steer_arc,
         side_bearing: class.side_bearing,
         body,

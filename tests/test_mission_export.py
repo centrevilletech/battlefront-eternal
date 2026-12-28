@@ -128,6 +128,28 @@ class MissionTests(unittest.TestCase):
             self.assertEqual(extract.pick_mission('tat1', 'des')[0], 'tat1r', 'a local side in both eras: the Clone Wars battle')
             self.assertEqual(extract.pick_mission('tat1', 'all')[0], 'tat1i')
 
+    def test_an_unreadable_addon_bank_keeps_the_other_mission_and_records_the_failure(self):
+        from types import SimpleNamespace
+        from zero_mod2 import sound_problems
+        with tempfile.TemporaryDirectory() as directory:
+            public = Path(directory)
+            (public / "maps/abc").mkdir(parents=True)
+            missions = {m: {"historical": False} for m in ("abca", "abcc")}
+            with mock.patch.object(extract, "PUBLIC", public), mock.patch.object(extract, "map_missions", return_value=missions), \
+                    mock.patch("zero_addon.mod_add_ons", return_value=[SimpleNamespace(root=public)]), \
+                    mock.patch("zero_addon.mission_root", return_value=public), \
+                    mock.patch.object(extract, "extract_audio") as audio:
+                for _ in range(2):
+                    audio.side_effect = [ValueError("bad bank"), None]
+                    extract.extract_map_audio("abc")
+                    note, = sound_problems(public, {"map:abc"})
+                    self.assertIn("abca", note)
+                    self.assertIn("bad bank", note)
+                self.assertEqual(audio.call_count, 4)
+                audio.side_effect = [None, None]
+                extract.extract_map_audio("abc")
+                self.assertEqual(list(sound_problems(public, {"map:abc"})), [])
+
     def test_each_battle_keeps_its_sound_the_eras_own_last(self):
         found = {'nab2a': {'historical': False}, 'nab2c': {'historical': False}, 'nab2c_h': {'historical': True, 'world': 'nab2_h'},
                  'nab2a_h': {'historical': True}}
@@ -193,6 +215,27 @@ class VehicleTests(unittest.TestCase):
                 {"name": "other", "classes": {"1": "old"}}]
         self.assertEqual(zero_vehicle.available_spawns(pads, {"fighter": {}}),
                          [{"name": "base", "classes": {"2": "fighter"}}])
+
+    def test_mod_vehicle_pack_skips_unknown_and_unmodelled_choices(self):
+        from test_addon_import import calls_chunk, ucfb
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            world = root / "world.lvl"
+            world.write_bytes(ucfb())
+            classes = {"old": {"base": "prop", "props": []}, "bare": {"base": "hover", "props": [("GeometryName", "bare")]}}
+            pads = [{"classes": {"1": "missing", "2": "old"}}, {"classes": {"1": "bare"}}]
+            with mock.patch.object(extract, "PUBLIC", root), mock.patch.object(extract, "map_archive", return_value=world), \
+                    mock.patch("zero_addon.mod_add_ons", return_value=[SimpleNamespace(root=root)]), \
+                    mock.patch("zero_addon.mission_packages", return_value=[({"abc1r": calls_chunk()}, root)]), \
+                    mock.patch("zero_addon.localization", return_value={}), \
+                    mock.patch.object(zero_vehicle, "vehicle_sources", return_value=(classes, {}, {}, {})), \
+                    mock.patch.object(zero_vehicle, "vehicle_spawns", return_value=pads):
+                pack = zero_vehicle.extract_vehicles("abc1", "abc1r", [], setup("rep", "cis"))
+            self.assertEqual(pack["spawns"], [])
+            self.assertEqual(len(pack["problems"]), 3)
+            for name in ("missing", "old", "bare"):
+                self.assertTrue(any(note.endswith(name) for note in pack["problems"]))
 
     def test_each_battle_has_a_pack_of_its_own(self):
         self.assertEqual(zero_vehicle.pack_file('nab2a'), 'vehicles/nab2a/vehicles.json')

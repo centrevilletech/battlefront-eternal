@@ -48,6 +48,10 @@ const WORLD_PRESENTATION: [&str; 10] = [
 /// Where a mesh lies in the drawing buffers moves with the meshes before it.
 const GROUND_PRESENTATION: [&str; 6] = ["axes", "rotations", "layerSlots", "terrainBounds", "vertexOffset", "indexOffset"];
 
+/// What a world's shared post settings hold only to draw: the hologram's logos and when it
+/// turns on. Map generation 18 corrected them on a map whose first objective has no hologram.
+const POST_PRESENTATION: [&str; 2] = ["holoTurnOnTime", "logos"];
+
 /// The parts of the battle a digest's files belong to, as a player is told
 /// which one differs: (key, files, the words).
 pub const PARTS: [(&str, &str); 5] = [
@@ -84,16 +88,23 @@ fn view(path: &str, value: &Value) -> Value {
     }
 }
 
-/// A world without its meshes, but for what its ground's say beyond drawing.
+/// A world without its meshes, but for what its ground's say beyond drawing, and without
+/// its posts' holograms.
 fn without_drawn_meshes(world: &Value) -> Value {
     let Value::Object(object) = world else { return world.clone() };
-    let Some(Value::Array(meshes)) = object.get("meshes") else { return world.clone() };
+    let none = Value::Array(Rc::new(Vec::new()));
+    let listed = object.get("meshes");
+    let Value::Array(meshes) = listed.unwrap_or(&none) else { return world.clone() };
     let ground = |mesh: &Value| mesh.get("terrain").is_some();
     let meshes = Value::Array(Rc::new(
         meshes.iter().filter(|m| ground(m)).map(|m| without_keys(m, &GROUND_PRESENTATION, false)).collect(),
     ));
     Value::Object(Rc::new(bfe_content::value::Object::from_written(
-        object.entries().map(|(key, v)| (Rc::from(key), if key == "meshes" { meshes.clone() } else { v.clone() })).collect(),
+        object.entries().map(|(key, v)| (Rc::from(key), match key {
+            "meshes" => meshes.clone(),
+            "commandPost" => without_keys(v, &POST_PRESENTATION, false),
+            _ => v.clone(),
+        })).collect(),
     )))
 }
 
@@ -258,6 +269,19 @@ mod tests {
         assert_ne!(super::super::hash(&newer, QUERY).unwrap(), super::super::hash(&older, QUERY).unwrap());
         let still = hash(&newer, QUERY).unwrap();
         assert_ne!(hash(&with(newer, "maps/dune/collision.bin", "another wall"), QUERY).unwrap(), still);
+    }
+
+    // A server whose copy was prepared before a map's post holograms were corrected admits a
+    // player whose copy has them; what a post's capture is played from still counts.
+    #[test]
+    fn corrected_post_holograms_play_the_same_digest() {
+        for meshes in ["", r#""meshes":[],"#] {
+            let world = |post: &str| with(english(), "maps/dune/map.json", &format!(r#"{{"name":"dune",{meshes}"commandPost":{{"neutralizeTime":12,{post}}},"spawns":[]}}"#));
+            let older = hash(&world(r#""captureTime":10,"holoTurnOnTime":2,"mapScale":1,"logos":{}"#), QUERY).unwrap();
+            let newer = world(r#""captureTime":10,"holoTurnOnTime":3.5,"mapScale":1,"logos":{"blue":"logo_blue"}"#);
+            assert_eq!(hash(&newer, QUERY).unwrap(), older);
+            assert_ne!(hash(&world(r#""captureTime":11,"holoTurnOnTime":2,"mapScale":1,"logos":{}"#), QUERY).unwrap(), older);
+        }
     }
 
     // What the battle is simulated from still counts, and the part it belongs to is the one that differs.

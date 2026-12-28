@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+
+// The thumb beside a view that overflows, and the narrow strip around it that takes the pointer.
+// The strip is as tall as the view. A drag keeps the pointer until it is released, wherever that
+// is, so no row it passes is lit or clicked. A press above or below the thumb brings it there.
+export component ScrollThumb inherits TouchArea {
+    in property <length> content-height;
+    in property <length> content-y;
+    // The thumb's place in the strip and its size.
+    in property <length> thumb-x: 2px;
+    in property <length> thumb-width: 4px;
+    in property <length> min-thumb: 16px;
+    in property <length> thumb-radius: 2px;
+    // The drag begins, before its first `scrolled`.
+    callback grabbed();
+    // Where the view's content-y goes. The view sets it: a two-way binding would stay on a
+    // Flickable's content-y, which drops its bindings when it is pressed.
+    callback scrolled(length);
+    property <length> hidden-height: max(0px, root.content-height - root.height);
+    property <length> travel: root.height - thumb.height;
+    // How far below the thumb's top the pointer holds it.
+    property <length> hold;
+    function follow() {
+        if (root.travel > 0px) {
+            root.scrolled(-clamp((root.mouse-y - root.hold) / root.travel, 0, 1) * root.hidden-height);
+        }
+    }
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            root.grabbed();
+            if (root.mouse-y >= thumb.y && root.mouse-y < thumb.y + thumb.height) {
+                root.hold = root.mouse-y - thumb.y;
+            } else {
+                root.hold = thumb.height / 2;
+                root.follow();
+            }
+        }
+    }
+    moved => { if (root.pressed) { root.follow(); } }
+
+    thumb := Rectangle {
+        x: root.thumb-x;
+        y: clamp(-root.content-y / max(1px, root.hidden-height), 0, 1) * (root.height - self.height);
+        width: root.thumb-width;
+        height: min(root.height, max(root.min-thumb, root.height * (root.height / max(1px, root.content-height))));
+        background: Theme.bfe-scroll;
+        border-radius: root.thumb-radius;
+    }
+}

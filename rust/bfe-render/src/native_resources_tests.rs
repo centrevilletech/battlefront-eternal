@@ -21,6 +21,8 @@ struct Device {
     framebuffer: u32,
     renderbuffer: u32,
     formats: HashMap<u32, u32>,
+    // Each texture's wrap across and down.
+    wraps: HashMap<u32, [i32; 2]>,
     colours: HashMap<u32, u32>,
     // What was asked of it: storage calls, each level given by itself (level,
     // format, width, compressed), multisampled buffers (samples, format),
@@ -74,7 +76,17 @@ unsafe extern "system" fn delete(n: i32, names: *const u32) {
 unsafe extern "system" fn bind(_: u32, name: u32) {
     DEVICE.with_borrow_mut(|d| d.texture = name);
 }
-unsafe extern "system" fn parameter(_: u32, _: u32, _: i32) {}
+unsafe extern "system" fn parameter(_: u32, name: u32, value: i32) {
+    DEVICE.with_borrow_mut(|d| {
+        let axis = match name {
+            glow::TEXTURE_WRAP_S => 0,
+            glow::TEXTURE_WRAP_T => 1,
+            _ => return,
+        };
+        let texture = d.texture;
+        d.wraps.entry(texture).or_default()[axis] = value;
+    });
+}
 unsafe extern "system" fn active(_: u32) {}
 unsafe extern "system" fn store(_: u32, _: i32) {}
 unsafe extern "system" fn storage(_: u32, _: i32, _: u32, _: i32, _: i32) {
@@ -229,6 +241,31 @@ fn shared_storage_retires_only_after_its_pinned_alias_and_reuses_physical_rows()
         assert_eq!(d.deleted, 1001);
         assert_eq!(d.double_delete, 0);
     });
+}
+#[test]
+fn a_clamped_copy_and_its_repeating_image_keep_their_own_edges() {
+    // As a 2004 scope is uploaded beside the image it is drawn from (bfe-client's scene).
+    let both = |wrap: u32, anisotropy: u32| {
+        serde_json::json!({"wrapS":wrap,"wrapT":wrap,"wrapR":1000,"min":1006,"mag":1006,"anisotropy":anisotropy,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}).to_string()
+    };
+    let mut r = owner();
+    let s = image(&mut r);
+    r.source_pixels(s, &[0; 4]).unwrap();
+    let samples = [1000, 1001].map(|wrap| {
+        let sample = r.sample(s, &both(wrap, 1)).unwrap();
+        r.upload(sample).unwrap();
+        sample
+    });
+    r.release_pixels(s).unwrap();
+    let edges = |r: &GpuResources| samples.map(|sample| DEVICE.with_borrow(|d| d.wraps[&r.texture(sample).unwrap().0.get()]));
+    let expected = [[glow::REPEAT as i32; 2], [glow::CLAMP_TO_EDGE as i32; 2]];
+    assert_ne!(r.texture(samples[0]).unwrap(), r.texture(samples[1]).unwrap());
+    assert_eq!(edges(&r), expected);
+    // The anisotropy setting changes both in place, once their pixels are gone.
+    for (sample, wrap) in samples.into_iter().zip([1000, 1001]) {
+        r.sampling(sample, &both(wrap, 8)).unwrap();
+    }
+    assert_eq!(edges(&r), expected);
 }
 #[test]
 fn sampler_merges_release_the_old_storage_and_sole_revisions_keep_their_name() {

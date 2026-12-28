@@ -501,13 +501,15 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
                 push(out, "vehicle", &name, "WaterDamageAmount", rule.amount, "as given");
                 push(out, "vehicle", &name, "WaterDamageInterval", rule.interval, "x ?? 1");
             }
-            for unread in [
-                "StoppedTurnSpeed",
-                "ForwardTurnSpeed",
-                "BoostTurnSpeed",
-                "PCMaxTurnSpeed",
-                "EnergyCostJump",
-            ] {
+            let stopped = class.as_ref().and_then(|c| c.turn_speeds.map(|t| t[0]).or(c.walker_turn.map(|t| t / 2.0)));
+            push(out, "vehicle", &name, "StoppedTurnSpeed", stopped.unwrap_or(f64::NAN), "x ?? 0.1, the hull turns at twice it");
+            for (at, key) in [(1, "ForwardTurnSpeed"), (2, "BoostTurnSpeed")] {
+                match class.as_ref().and_then(|c| c.turn_speeds) {
+                    Some(turn) => push(out, "vehicle", &name, key, turn[at], if at == 1 { "x ?? 0.1, the hull turns at twice it" } else { "x ?? 0.01, the hull turns at twice it" }),
+                    None => push(out, "vehicle", &name, key, f64::NAN, UNREAD),
+                }
+            }
+            for unread in ["PCMaxTurnSpeed", "EnergyCostJump"] {
                 push(out, "vehicle", &name, unread, f64::NAN, UNREAD);
             }
         } else {

@@ -15,6 +15,69 @@ use bfe_presentation::{
 use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
 use bfe_sim::{seats::turrets::TurretSide, units::shapes::{arr, v3}};
+
+/// The sight on a fixed gun. The client takes a fresh copy when the gunner
+/// changes. Neither the soldier's arsenal nor a pending command owns this lens.
+#[derive(Clone, Copy)]
+pub(super) struct Zoom {
+    min: f64,
+    max: f64,
+    rate: f64,
+    pub factor: f64,
+}
+
+impl Zoom {
+    pub fn read(family: bfe_family::GameFamily, building: &bfe_content::Value) -> Option<Self> {
+        use bfe_content::odf::num;
+        if family != bfe_family::GameFamily::Swbf2 {
+            return None;
+        }
+        let gun = building.get("weapon")?;
+        let min = num(gun.get("ZoomMin"), 1.);
+        let max = gun.get("ZoomMax").map_or(min, |v| num(Some(v), 0.));
+        let rate = gun.get("ZoomRate").map_or(0., |v| num(Some(v), -1.));
+        (min > 1. && max >= min && rate >= 0.).then_some(Self { min, max, rate, factor: 1. })
+    }
+
+    pub fn step(&mut self, toggle: bool, closer: bool, farther: bool) {
+        if toggle {
+            self.factor = if self.factor == 1. {
+                self.min
+            } else if self.rate == 0. && self.factor < self.max {
+                // As for a foot weapon, a zero rate gives discrete steps.
+                self.max
+            } else {
+                1.
+            };
+        }
+        if self.factor > 1. && closer != farther && self.rate > 0. {
+            let delta = self.rate * crate::host::STEP;
+            self.factor = (self.factor + if closer { delta } else { -delta }).clamp(self.min, self.max);
+        }
+    }
+
+    pub fn look(self, look: &mut crate::generated_input::ClientLook) {
+        look.x /= self.factor;
+        look.y /= self.factor;
+    }
+
+    /// Class-speed turrets add the digital turn to the stick, then clamp.
+    /// Send that same sum at sight speed on the existing fractional axes.
+    /// A server using the old servo only understands the original turn keys.
+    pub fn rates(self, command: &mut crate::generated_input::ClientCommand, flight: &mut crate::generated_input::ClientFlightCommand) {
+        use crate::generated_input::ClientHeld;
+        if self.factor == 1. {
+            return;
+        }
+        let right = 1 << ClientHeld::TurnRight as u8;
+        let left = 1 << ClientHeld::TurnLeft as u8;
+        let key = f64::from(command.held & right != 0) - f64::from(command.held & left != 0);
+        command.held &= !(right | left);
+        flight.pad_axes[0] = (key + flight.pad_axes[0]).clamp(-1., 1.) / self.factor;
+        flight.pad_axes[1] /= self.factor;
+    }
+}
+
 /// A turret's aim (yaw, pitch and the gun's own two angles) as the last few
 /// snapshots gave it. The drum and gun are drawn between those samples on
 /// the playout clock, as soldiers and vehicles are: taken straight from the
@@ -173,6 +236,7 @@ struct Turret {
     pub clip: Option<String>,
     pub nine: bool,
     camera: Vec<f64>,
+    zoom: Option<Zoom>,
     aim: super::seat_view::View,
     heard: AimHistory,
 }
@@ -556,6 +620,7 @@ impl Turrets {
                 clip,
                 nine,
                 camera,
+                zoom: Zoom::read(content.family, desc),
                 aim: {
                     // A 2005 turret turns by its class speeds (seats::turrets::Slew), as the world does.
                     let mut aim = super::seat_view::View::new(&view);
@@ -683,6 +748,8 @@ impl Turrets {
                                 .filter(|&(ask_tick, id, _)| ask_tick == receiver.own.tick && id == mount.id)
                                 .map_or([0.; 2], |(_, _, ask)| ask)
                         });
+                        // Keep the world's combat zoom here. The gun's sight
+                        // already scaled each command before it entered history.
                         gunner_shown(&mut self.preview, &turret.aim, facing, (mount.id as f64, mount.generation as f64), &mount.values[..mount.value_count],
                             rule, receiver.own.zoom, history)
                     };
@@ -765,6 +832,14 @@ impl Turrets {
     }
     pub fn turret_force_mode(&self, id: f64, generation: f64) -> u8 {
         self.source(id, generation).map_or(0, |i| self.rows[i].aim.force_mode)
+    }
+    pub(super) fn zoom(&self, index: usize, receiver: &Receiver) -> Option<Zoom> {
+        let turret = &self.rows[index];
+        let sight = turret.zoom?;
+        // A retained rig can outlive the last record for that building.
+        let row = receiver.record(k::TURRET, turret.id, turret.generation)?;
+        (receiver.own.alive && receiver.own.remote.is_none() && !receiver.space_mounted()
+            && row[r::STATE] == 1. && row[r::BUILDING] == turret.building? as f64).then_some(sight)
     }
     // Shadow storage covers the largest admitted rig, including models that
     // have not appeared in a snapshot yet.
@@ -860,6 +935,22 @@ mod gunner_tests {
     use super::gunner_shown;
     use crate::online::{replay::History, seat_view::View};
     use bfe_presentation::network::preview::Phase;
+
+    #[test]
+    fn fixed_and_stepped_turret_sights_ignore_directional_holds() {
+        for (gun, steps) in [
+            (r#"{"weapon":{"ZoomMin":2.25}}"#, &[2.25, 1.][..]),
+            (r#"{"weapon":{"ZoomMin":2.25,"ZoomMax":5,"ZoomRate":0}}"#, &[2.25, 5., 1.][..]),
+        ] {
+            let building = bfe_content::json::parse(gun).unwrap();
+            let mut zoom = super::Zoom::read(bfe_family::GameFamily::Swbf2, &building).unwrap();
+            for &expected in steps {
+                zoom.step(true, false, false);
+                zoom.step(false, true, false);
+                assert_eq!(zoom.factor, expected);
+            }
+        }
+    }
 
     #[test]
     fn unnumbered_space_placements_do_not_share_history_with_hulls_or_each_other() {

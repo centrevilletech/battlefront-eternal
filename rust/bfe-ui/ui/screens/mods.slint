@@ -13,6 +13,7 @@ import { InputField } from "../components/field.slint";
 import { OptionArrow } from "../components/option-row.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
+import { ScrollThumb } from "../components/scroll-thumb.slint";
 
 // One installed mod as its row shows it.
 export struct ModRowItem {
@@ -794,12 +795,18 @@ component ModDetail inherits Surface {
             }
         }
     }
-    if scroll.content-height > scroll.height + 6px: Rectangle {
-        x: scroll.x + scroll.width - 3px;
-        y: scroll.y + clamp(-scroll.content-y / max(1px, scroll.content-height - scroll.height), 0, 1) * (scroll.height - self.height);
-        width: 3px;
-        height: max(24px, scroll.height * scroll.height / max(1px, scroll.content-height));
-        background: Theme.bfe-scroll;
+    if scroll.content-height > scroll.height + 6px: ScrollThumb {
+        x: scroll.x + scroll.width - 6px;
+        y: scroll.y;
+        width: 9px;
+        height: scroll.height;
+        thumb-x: 3px;
+        thumb-width: 3px;
+        min-thumb: 24px;
+        thumb-radius: 0px;
+        content-height: scroll.content-height;
+        content-y: scroll.content-y;
+        scrolled(y) => { scroll.content-y = y; }
     }
     option-note-bar := Rectangle {
         visible: root.show-option-note;
@@ -1088,12 +1095,18 @@ component InstalledBody inherits Rectangle {
                 pointed-at(control) => { ModsModel.row-pointed(index, control); }
             }
         }
-        if rows-view.content-height > rows-view.height: Rectangle {
-            x: parent.width - 5px;
-            y: clamp(-rows-view.content-y / max(1px, rows-view.content-height - rows-view.height), 0, 1) * (rows-view.height - self.height);
-            width: 3px;
-            height: max(24px, rows-view.height * rows-view.height / max(1px, rows-view.content-height));
-            background: Theme.bfe-scroll;
+        if rows-view.content-height > rows-view.height: ScrollThumb {
+            x: parent.width - 8px;
+            y: 0px;
+            width: 8px;
+            height: rows-view.height;
+            thumb-x: 3px;
+            thumb-width: 3px;
+            min-thumb: 24px;
+            thumb-radius: 0px;
+            content-height: rows-view.content-height;
+            content-y: rows-view.content-y;
+            scrolled(y) => { rows-view.content-y = y; }
         }
     }
     if !root.narrow && ModsModel.rows.length > 0: ModDetail {
@@ -1182,12 +1195,18 @@ component FeaturedBody inherits Rectangle {
             pointer-entered => { ModsModel.card-selected(index); }
         }
     }
-    if grid.content-height > grid.height: Rectangle {
-        x: root.width - 4px;
-        y: grid.y + clamp(-grid.content-y / max(1px, grid.content-height - grid.height), 0, 1) * (grid.height - self.height);
-        width: 3px;
-        height: max(24px, grid.height * grid.height / max(1px, grid.content-height));
-        background: Theme.bfe-scroll;
+    if grid.content-height > grid.height: ScrollThumb {
+        x: root.width - 7px;
+        y: grid.y;
+        width: 9px;
+        height: grid.height;
+        thumb-x: 3px;
+        thumb-width: 3px;
+        min-thumb: 24px;
+        thumb-radius: 0px;
+        content-height: grid.content-height;
+        content-y: grid.content-y;
+        scrolled(y) => { grid.content-y = y; }
     }
     if ModsModel.card-detail-open: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height;

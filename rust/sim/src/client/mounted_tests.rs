@@ -147,3 +147,27 @@ fn correcting_a_held_guns_cadence_does_not_replay_an_already_drawn_interval() {
     assert_eq!(corrected.iter().map(|shot| shot.tick).collect::<Vec<_>>(), [108.]);
     assert_eq!(corrected[0].visual_gun.as_ref().unwrap().barrel, 4.);
 }
+
+#[test]
+fn a_delayed_mounted_shot_replays_the_fraction_held_at_release() {
+    let mut owner = session(GameFamily::Swbf2, None, 1.);
+    let fields = vec![
+        (Rc::from("base"), Js::Str("cannon".into())),
+        (Rc::from("MaxPressedTime"), Js::Num(0.2)),
+        (Rc::from("InitialSalvoDelay"), Js::Num(0.05)),
+        (Rc::from("ShotDelay"), Js::Num(0.25)),
+        (Rc::from("RoundsPerClip"), Js::Num(0.)),
+    ];
+    owner.arsenal.defs.set(DefId(1), weapons::Session::class(Rc::new(JsObj { fields, def: None })));
+    let pending = [
+        command(101., 1., PRIMARY, PRIMARY),
+        command(107., 2., 0, 0),
+        command(110., 3., 0, 0),
+    ];
+    assert!(replay(&mut owner, 100., 41., &pending[..2]).is_empty());
+    let shots = replay(&mut owner, 100., 41., &pending);
+    assert_eq!(shots.len(), 1);
+    assert_eq!(shots[0].tick, 110.);
+    assert!((shots[0].charge - 0.5).abs() < 1e-9);
+    assert!(replay(&mut owner, 100., 41., &pending).is_empty());
+}

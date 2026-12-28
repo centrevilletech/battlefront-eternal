@@ -285,7 +285,8 @@ impl World for NativeWorld<'_, '_> {
         }
         input
     }
-    // RemoteDroids.shoot takes both press edges only after fly survives.
+    // A 2005 radial self-destruct takes the press before movement, other
+    // droids take it only after surviving flight.
     // Holding secondary never starts another countdown. The finish pass
     // uses idle controls even if a seated owner's intent still has buttons.
     fn weapon_input(
@@ -381,6 +382,21 @@ impl World for NativeWorld<'_, '_> {
     }
     fn weapon_fault(&mut self, detail: &'static str) {
         self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
+    }
+    fn charge(&mut self, droid: Ref<ReconDroid>, pilot: &F3UnitKey, effect: crate::store::StrId, at: Vector3, seconds: f64) {
+        f3::push_swbf2_effect_id_in(self.w, effect, a(at), None, Some(seconds), Some((pilot.slot, pilot.life)), Some(droid));
+    }
+    fn detonate(&mut self, authority: &mut Authority, store: &mut Store, strike: u32, at: Vector3, owner: Ref<OwnerSnapshot>) {
+        let def = authority.defs.strikes[strike as usize];
+        let Some(emitter) = def.emitter else { return };
+        std::mem::swap(store, &mut self.w.sim.store);
+        let services = f3::WorldServices {
+            ai: self.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks),
+            recon: authority,
+            queries: self.queries,
+        };
+        emitter.fire(self.w, services, at, owner, DefId(def.ordnance));
+        std::mem::swap(store, &mut self.w.sim.store);
     }
     // RemoteDroids.onFired is a notification after the native fire returns.
     // Sample its position and class now, since subsequent movement or slot
@@ -535,6 +551,9 @@ pub fn f3_recon_class_in(world_ctx: &mut crate::world::owner::World) {
         }
         defs.droids[input.id as usize] =
             DroidDef::read(&def, input.loadout, input.explosion, input.muzzle);
+        if let Some(name) = def.get("DestructChargeEffect").str().filter(|s| !s.is_empty()) {
+            defs.droids[input.id as usize].destruct_charge = Some(world_ctx.sim.strings.intern_str(name));
+        }
         // This is content construction, before any flight tick. Share the
         // same prepared weapon values as ordinary combat, then reserve each
         // network slot's largest loadout before its first admitted launch.
@@ -578,13 +597,17 @@ pub fn f3_recon_strike_in(world_ctx: &mut crate::world::owner::World) {
     let (row, heap) = world_ctx.sim.calls.args();
     let input = F3ReconStrike::take(row, heap);
     let def = combat::read_js(&input.value, &mut 0, &world_ctx.sim.strings);
+    let mut strike = StrikeDef::read(&def, input.ordnance.0);
+    if let Some(emitter) = &mut strike.emitter {
+        emitter.bind_effects(def.get("strike"), &mut world_ctx.sim.strings);
+    }
     f3::with_services_in(world_ctx, |_world_ctx, authority| {
         let defs = &mut authority.unwrap().recon.defs;
         while defs.strikes.len() <= input.id as usize {
             defs.strikes
                 .push(StrikeDef::read(&crate::combat::defs::Js::Undefined, 0));
         }
-        defs.strikes[input.id as usize] = StrikeDef::read(&def, input.ordnance.0);
+        defs.strikes[input.id as usize] = strike;
     });
 }
 

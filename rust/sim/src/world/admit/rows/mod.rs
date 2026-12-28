@@ -175,6 +175,10 @@ pub struct Cx<'a> {
     /// combat for classes, weapons, explosions, ordnance and items; units
     /// for recon). The id tables key the same objects by path.
     pub definitions: Definitions,
+    /// Only while the factory is building a batch of bodies.
+    stock_bindings: Option<Box<combat::Bindings>>,
+    /// Consecutive soldiers of one class have identical constructor input.
+    pub(super) soldier_class: Option<(Value, Vec<u8>)>,
     /// Every body a rider can sit in, in F2Riders.ensure's order: live hulls,
     /// prepared hulls, then stationary turrets, each with its authored
     /// riders (producers: the fleet and live construction; consumer:
@@ -209,7 +213,7 @@ pub struct Cx<'a> {
 }
 impl<'a> Cx<'a> {
     pub fn new(content: &'a Content, defs: &'a Defs, files: &'a dyn Files, options: &'a Options, strings: Strings) -> Self {
-        Self { content, battle: &content.battle, defs, files, options, connection_capacity: 1, army_size: None, definitions: Definitions::default(), holders: Vec::new(),
+        Self { content, battle: &content.battle, defs, files, options, connection_capacity: 1, army_size: None, definitions: Definitions::default(), stock_bindings: None, soldier_class: None, holders: Vec::new(),
             player: super::session::PlayerBindings::default(), at: 1000.0, unix_ms: 1_700_000_001_000.0, strings, streams: battle::streams::Streams::default(), ids: Ids::default(), returned: Vec::new(), returned_rows: Vec::new() }
     }
     /// The world's table after a body interned on its own (the AI's voices,

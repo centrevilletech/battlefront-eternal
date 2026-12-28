@@ -118,6 +118,7 @@ impl FlightMap {
                 });
             } else {
                 contacts.push(Contact {
+                    yaw: None,
                     post_number: None,
                     icon_scale: 1.,
                     subject: id,

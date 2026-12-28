@@ -6,6 +6,8 @@ mod settings;
 mod sony;
 #[cfg(windows)]
 mod sony_hid;
+#[cfg(any(windows, test))]
+mod sony_scan;
 mod standard;
 #[cfg(any(windows, test))]
 mod xinput;
@@ -204,7 +206,7 @@ impl Devices {
             report_seat: false,
             direct,
             #[cfg(windows)]
-            reports: if direct { sony_hid::Hid::open() } else { None },
+            reports: if direct { sony_hid::Hid::open(ignore.clone(), except.clone()) } else { None },
             #[cfg(windows)]
             handed_back: Vec::new(),
             face: Face::Generic,
@@ -239,7 +241,7 @@ impl Devices {
         }
         self.direct = on;
         if on {
-            self.reports = sony_hid::Hid::open();
+            self.reports = sony_hid::Hid::open(self.ignore.clone(), self.except.clone());
             self.handed_back.clear();
             let seated = self.seat.zip(self.gilrs.as_ref()).map(|(id, pads)| pads.gamepad(id))
                 .map(|g| (g.vendor_id(), g.product_id()));
@@ -322,13 +324,16 @@ impl Devices {
     /// The PlayStation pad's reports, while no other pad holds the seat (Windows).
     #[cfg(windows)]
     fn next_report(&mut self) -> Option<Input> {
-        if self.seat.is_some() || self.on_xinput() {
-            return None;
-        }
-        let (ignore, except) = (self.ignore.clone(), self.except.clone());
-        let handed: Vec<(u16, u16)> = self.handed_back.iter().map(|&(v, p, _)| (v, p)).collect();
-        let skip = move |v, p| handed.contains(&(v, p)) || ignored(ignore.as_deref(), except.as_deref(), v, p);
-        match self.reports.as_mut()?.next(&skip)? {
+        let free = self.seat.is_none() && !self.on_xinput();
+        match self.reports.as_mut()?.next(free, &self.handed_back)? {
+            sony_hid::Event::Unavailable => {
+                self.reports = None;
+                if free {
+                    self.attach_any();
+                    return self.seat.is_some().then_some(Input::Attached);
+                }
+                None
+            }
             sony_hid::Event::Attached(name) => {
                 self.clear_ff();
                 eprintln!("Game controller connected: {name} (read directly)");

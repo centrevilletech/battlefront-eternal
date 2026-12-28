@@ -6,8 +6,8 @@ use wgpu::TextureView;
 
 enum Source {
     Pixels { image: Option<Image>, clamp: bool },
-    Material(usize),
-    Shared(TextureView),
+    Material { index: usize, clamp: bool },
+    Shared { view: TextureView, clamp: bool },
 }
 
 #[derive(Default)]
@@ -29,21 +29,22 @@ impl Images {
         }
     }
 
-    pub(crate) fn material(&mut self, handle: i32, index: usize) {
+    /// Borrows an uploaded map texture; `clamp` samples it to its edges instead of repeating.
+    pub(crate) fn material(&mut self, handle: i32, index: usize, clamp: bool) {
         if self.enabled && handle >= 0 {
-            self.register(handle, Source::Material(index));
+            self.register(handle, Source::Material { index, clamp });
             self.pending.push(handle);
         }
     }
 
     pub(super) fn resolve(&mut self, views: &[TextureView]) {
         for handle in self.pending.drain(..) {
-            let Some(source @ Source::Material(_)) = self.entries.get_mut(&handle) else {
+            let Some(source @ Source::Material { .. }) = self.entries.get_mut(&handle) else {
                 continue;
             };
-            if let Source::Material(index) = *source {
+            if let Source::Material { index, clamp } = *source {
                 if let Some(view) = views.get(index) {
-                    *source = Source::Shared(view.clone());
+                    *source = Source::Shared { view: view.clone(), clamp };
                 }
             }
         }
@@ -70,7 +71,7 @@ impl Images {
 
     pub(super) fn shared(&self, handle: i32) -> Option<&TextureView> {
         match self.entries.get(&handle)? {
-            Source::Shared(view) => Some(view),
+            Source::Shared { view, .. } => Some(view),
             _ => None,
         }
     }
@@ -78,7 +79,7 @@ impl Images {
     pub(super) fn clamp(&self, handle: i32) -> bool {
         matches!(
             self.entries.get(&handle),
-            Some(Source::Pixels { clamp: true, .. })
+            Some(Source::Pixels { clamp: true, .. } | Source::Material { clamp: true, .. } | Source::Shared { clamp: true, .. })
         )
     }
 
@@ -136,7 +137,7 @@ mod tests {
     fn classic_retains_no_images_and_native_consumes_each_upload_once() {
         let mut images = Images::default();
         images.insert(0, 1, 1, &[7; 4]);
-        images.material(1, 7);
+        images.material(1, 7, false);
         assert!(images.entries.is_empty() && images.pending.is_empty());
         images.enable();
         images.insert(0, 1, 1, &[11; 4]);
@@ -150,10 +151,24 @@ mod tests {
     }
 
     #[test]
+    fn one_map_image_can_repeat_for_one_handle_and_clamp_for_another() {
+        let mut images = Images::default();
+        images.enable();
+        images.material(4, 2, false);
+        images.material(5, 2, true);
+        assert_eq!([4, 5].map(|handle| images.clamp(handle)), [false, true]);
+        // Still loading: both wait for the same picture.
+        images.resolve(&[]);
+        assert!(images.shared(4).is_none() && images.shared(5).is_none());
+        images.insert(5, 1, 1, &[9; 4]);
+        assert!(!images.clamp(5), "a replacement brings its own edges");
+    }
+
+    #[test]
     fn replacement_wins_over_pending_map_and_invalid_data_forces_fallback() {
         let mut images = Images::default();
         images.enable();
-        images.material(3, 2);
+        images.material(3, 2, false);
         images.insert_clamped(3, 1, 1, &[18; 4]);
         images.resolve(&[]);
         assert_eq!(images.take(3).unwrap().base, [18; 4]);

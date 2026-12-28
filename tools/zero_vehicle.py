@@ -682,7 +682,7 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
         raise ValueError(f'{map_name} has no mission {mission}')
     teams = setup.get('teams', {})
     factions = {t: info['classes'][0][0].split('_')[0] for t, info in teams.items() if info.get('classes')}
-    from zero_addon import mission_packages, mod_add_ons
+    from zero_addon import mission_packages, mod_add_ons, readable_archive
     from zero_lua import calls, load
     from zero_sky import script_reads
     for scripts, root in mission_packages(GAME):
@@ -698,7 +698,7 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     out.mkdir(parents=True, exist_ok=True)
     wanted = {name for s in spawns for name in s['classes'].values()}
     reads = script_reads(chunk, root, GAME) if root and wanted else []
-    archives = [vehicle_archive(path) for path in vehicle_side_paths(wanted, reads, side_archive)]
+    archives = [vehicle_archive(path) for path in vehicle_side_paths(wanted, reads, side_archive) if readable_archive(path)]
     archives += [data, *shared]
     classes, models, skeletons, textures = {}, {}, {}, {}
     for archive in archives:
@@ -721,23 +721,38 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     used, wanted_fx, flying = set(), set(), set()
     problems = []
     addon = root is not None and any(root == entry.root for entry in mod_add_ons())
-    if addon:
-        missing = wanted.difference(classes)
-        if missing:
-            problems.append(f"{mission}: vehicle spawns omit missing classes: {', '.join(sorted(missing))}")
-            spawns = available_spawns(spawns, classes)
-            wanted -= missing
     for name in sorted(wanted):
         cls = classes.get(name)
         if not cls or cls['base'] not in ('hover', 'commandhover', 'walker', 'commandwalker', 'flyer'):
+            if addon:
+                problems.append(f"{mission}: skipped missing or unsupported vehicle {name}")
+                continue
             raise ValueError(f'Unsupported or missing vehicle: {name}')
         seats = sections(cls['props'])
+        if addon and not seats:
+            problems.append(f"{mission}: skipped vehicle without controls {name}")
+            continue
         settings = seats[0]['settings']
         model = settings.get('GeometryName', name).lower()
         if not models.get(model):
+            if addon:
+                problems.append(f"{mission}: skipped vehicle {name} with missing model {model}")
+                continue
             raise ValueError(f'Missing vehicle model: {model}')
         skeleton = skeletons.get(model)
         names = skeleton['names'] if skeleton else []
+        hull = vehicle_collision(model, cls, meshes, shapes, skeleton)
+        if addon and not hull['indices'] and (model in meshes or model in shapes):
+            # The class can retain primitive names from a replaced model.
+            hull = vehicle_collision(model, {'props': []}, meshes, shapes, skeleton)
+            if hull['indices']:
+                problems.append(f"{mission}: {name} uses its model's collision because its named shapes were missing.")
+        if not hull['indices']:
+            if addon:
+                problems.append(f"{mission}: skipped vehicle {name} with missing collision for {model}")
+                continue
+            raise ValueError(f'Missing vehicle collision: {model}')
+        collisions[model] = hull
         packed[model] = vehicle_parts(models[model], skeleton)
         rigs[model] = {'bones': [{'name': n, 'parent': names.index(p) if p in names and p != n else -1,
                                 'local': skeleton['local'][i]}
@@ -753,18 +768,13 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
         elif cls['base'] == 'flyer' and skeleton and settings.get('AnimationName'):
             # Only a class that names its bank has one.
             flyer_banks.setdefault(model, (settings['AnimationName'].lower(), names))
-        collisions[model] = vehicle_collision(model, cls, meshes, shapes, skeleton)
-        if addon and not collisions[model]['indices'] and (model in meshes or model in shapes):
-            # Add-on classes sometimes retain the original vehicle's primitive
-            # names after replacing its model. Use the new model's own hull.
-            collisions[model] = vehicle_collision(model, {'props': []}, meshes, shapes, skeleton)
-            problems.append(f"{mission}: {name} uses its model's collision because its named shapes were missing.")
-        if not collisions[model]['indices']:
-            raise ValueError(f'Missing vehicle collision: {model}')
         for seat in seats:
             for slot, w in enumerate(seat['weapons']):
                 resolved = weapon_chain(archives, w['class'])
                 if not valid_vehicle_weapon(resolved, slot, addon):
+                    if addon:
+                        problems.append(f"{mission}: {name} skipped missing weapon {w['class']}")
+                        continue
                     raise ValueError(f"Missing vehicle weapon: {w['class']}")
                 w['def'] = {**resolved, 'ammo': w.get('ammo', 0)}
                 w['aimers'] = w['aimers'] or seat.get('aimers', [])
@@ -778,6 +788,8 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
                         blast = o.get(k)
                         if isinstance(blast, dict):
                             wanted_fx.update(blast[e] for e in ('Effect', 'WaterEffect') if blast.get(e))
+            if addon:
+                seat['weapons'] = [weapon for weapon in seat['weapons'] if 'def' in weapon]
         # Flyers name their blast after the chunk sections (sections() stops
         # there), most of them as ExplosionDestruct.
         blast = settings.get('ExplosionName') or settings.get('Explosion') or next(
@@ -806,6 +818,8 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
             defs[name]['springs'] = hover_springs(cls['props'])
         if final_explosion:
             defs[name]['finalExplosion'] = final_explosion
+    if addon:
+        spawns = available_spawns(spawns, defs)
     # Flyers' clips go after every walker's, so a walker's clips keep the
     # offsets they had before flyers had any. They are only drawn, and the
     # content fingerprint leaves them out.

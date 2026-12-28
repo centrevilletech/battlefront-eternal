@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,12 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Awarded heroes in Battlefront II.** In `bfe-sim-62`, health packs and
+medical droids no longer extend a human player's time as an awarded hero.
+The hero leaves a health pack for others and can still take ammunition
+from a mixed pack. Hero Assault keeps ordinary healing. Update clients
+and servers together. Protocol 5 and the record layouts are unchanged.
 
 Simulation 19 carries exact sparse state for every own weapon slot, including
 reload, charge, switching, melee, and mounted/recon weapons. Remote weapon
@@ -323,16 +329,38 @@ recipient. A private `player-report` event uses the existing reliable JSON lane.
 The 2004 source traffic limit now matches 2005. A `bfe-sim-47` peer gets the
 update message. Update clients and dedicated servers together.
 
+**Walkers.** In `bfe-sim-62`, a walker moves only along its own heading, and
+a 2004 walker turns at twice its class's `StoppedTurnSpeed`. The driver's view
+turns with the hull on both ends. Update clients and servers together.
+Protocol 5 and the record layouts are unchanged.
+
+**Battlefront II spears.** In `bfe-sim-62`, a thrown spear stops at the
+first soldier, vehicle or building it hits before cover. It deals direct damage
+once using the appropriate health scale. Update clients and servers together.
+Protocol 5 and record layouts are unchanged.
+
 **Vehicle, bot and spawn fixes.** `bfe-sim-49` changes how bots
 approach vehicles and navigate around obstacles, how spawns are checked
 for clearance, how walkers turn out of wall contacts and how a soldier
 reaches a landed craft. Protocol 5 and the record layouts stay the same.
 Update clients and dedicated servers together.
 
+**Battlefront II recon droids.** In `bfe-sim-62`, a droid with a radial
+self-destruct charge stops when armed. Its pilot regains control of the
+soldier when the charge completes. The host applies the blast at the droid's
+position and publishes its effects. Update clients and servers together.
+
 **Aircraft and infantry fixes.** `bfe-sim-50` applies the 2004 aircraft
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Battlefront II winged flight.** In `bfe-sim-62`, the authority and the
+predicting client use 20 for any soldier class that omits `JetAcceleration`.
+An explicit value, including zero, takes precedence over that default.
+The required 2005 soldier body record advances
+to revision 2 for this prediction change. The byte layout is unchanged.
+Upgrade clients and servers together.
 
 **Walkers, mounted guns, flight bounds and bot paths.** Revision
 `bfe-sim-61` changes these results:
@@ -354,6 +382,13 @@ the same. Update clients and dedicated servers together.
 Update clients and servers together. Protocol 5, record layouts and prepared
 content stay the same.
 
+**Battlefront II charged turrets.** In `bfe-sim-62`, a stationary turret
+reads each bolt's `NextCharge` as a fraction of the maximum hold time.
+Direct damage blends linearly between steps. Each bolt keeps the damage
+set at release through any salvo delay and flight. The Hoth dish deals
+1,250 direct damage after one second and 1,800 after two, plus the same
+blast on impact. Update clients and servers together.
+
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,
 and moves a soldier closed inside a landed ship out of it. Battles set to
@@ -362,6 +397,14 @@ slowly and for three seconds at most. In both games the server also aims a
 player's vehicle guns from the view that player is using, so shots land where
 the reticle points. Bots aim as before. Update clients and servers together.
 Protocol 5 and the record layouts are unchanged.
+
+**Battlefront II launcher poses.** In `bfe-sim-62`, launchers that use throw
+timing but stay in hand (`HideOnFire` set to zero) publish a `shot` without
+the extra `weaponAction` that starts a hand throw. This shifts later combat
+record IDs and changes the publication digest. Hand throws keep their
+preparation event. Charge, release and ammunition use are unchanged.
+Update clients and servers together. Protocol 5 and the record layouts
+are unchanged.
 
 **Battlefront II knockdowns.** Revision `bfe-sim-59` lets a living soldier
 resume falling after sliding off a roof. The server and the predicting client
