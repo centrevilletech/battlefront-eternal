@@ -27,6 +27,10 @@ impl HudModel {
         }
         Some(state)
     }
+    /// Whether the last update showed a unit in full by a sensor or a rule, not by a shot or a fade.
+    pub fn sighted(&self, id: usize, generation: f64) -> bool {
+        self.radar.get(id).is_some_and(|state| state.generation == generation && state.sighted)
+    }
     // RadarUnits.shot retains overlapping flashes in a bounded ring. At the
     // game's maximum fire rate, 32 entries outlive every simultaneous shot.
     pub(super) fn shot(&mut self, id: usize, generation: f64, delay: f64) {
@@ -189,15 +193,12 @@ impl HudModel {
             // Otherwise a scan or shot flash supplies the immediate lower bound, while
             // previous discovery decays at 32/255 each second. Visual marker position is
             // never involved in this choice.
-            let alpha = if self.team_fact(self.input[o + U::TEAM], T::RELATION) > 0.
+            let sighted = revealed
+                || self.team_fact(self.input[o + U::TEAM], T::RELATION) > 0.
                 || self.input[H::EASY] != 0.
-                || self.team_fact(self.input[o + U::TEAM], T::TICKETS) <= living
-            {
-                1.
-            } else {
-                (if revealed { 1. } else { clamp(flash) }).max(clamp(previous - dt.max(0.) * 32. / 255.))
-            };
-            self.radar[id].alpha = alpha;
+                || self.team_fact(self.input[o + U::TEAM], T::TICKETS) <= living;
+            let alpha = if sighted { 1. } else { clamp(flash).max(clamp(previous - dt.max(0.) * 32. / 255.)) };
+            (self.radar[id].alpha, self.radar[id].sighted) = (alpha, sighted);
             if alpha <= 0. {
                 continue;
             }

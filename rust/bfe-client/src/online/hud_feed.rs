@@ -20,6 +20,10 @@ pub trait Sink {
     fn event(&mut self, kind: u32, a: f64, b: f64, c: f64, d: f64);
     /// An uppercase text handle (HudInput.text(value, true)).
     fn text(&mut self, value: &str) -> u32;
+    /// Whether a sensor, or a rule that shows it in full, had this unit on the map in the last frame.
+    fn sighted(&self, _unit: usize, _generation: f64) -> bool {
+        false
+    }
 }
 impl Sink for HudModel {
     fn event(&mut self, kind: u32, a: f64, b: f64, c: f64, d: f64) {
@@ -27,6 +31,9 @@ impl Sink for HudModel {
     }
     fn text(&mut self, value: &str) -> u32 {
         self.add_text(value, true)
+    }
+    fn sighted(&self, unit: usize, generation: f64) -> bool {
+        HudModel::sighted(self, unit, generation)
     }
 }
 
@@ -167,14 +174,18 @@ struct Hull {
     crew: Option<(usize, u8, f64)>,
     team: u8,
     // The latest evidence for the current holder, the latest tick of any
-    // previous holder, and when the hull was first seen empty since its crew.
+    // previous holder, the latest whole tick with nobody aboard, and when the
+    // hull was first seen empty since its crew.
     since: f64,
     before: f64,
+    vacant: f64,
     empty: Option<f64>,
-    // How often it has changed hands, as far as is known, and the tick the
-    // present holder is known from. One side can hold it twice running.
+    // How often another crew has had it, as far as is known, and the tick the
+    // present one is known from. One side's can follow another of the same.
     changes: u32,
     from: f64,
+    // The latest tick a shot or a sensor showed the present crew at.
+    shown: f64,
     // The first taken seat and its rider's team in the whole tick being read.
     then: Option<(usize, u8)>,
     seen: bool,
@@ -182,37 +193,45 @@ struct Hull {
     lost: bool,
 }
 impl Hull {
+    // Another crew has it, of the same side or not, known from this tick.
+    fn hand_over(&mut self, team: u8, tick: f64) {
+        // An exit can arrive before its tick is complete. Falling back to
+        // an older whole tick must not admit shots we already ruled out.
+        self.before = self.before.max(self.since);
+        (self.team, self.from) = (team, tick);
+        (self.since, self.shown) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        self.changes += 1;
+    }
     fn take(&mut self, team: u8, tick: f64) {
         if self.team != team {
-            // An exit can arrive before its tick is complete. Falling back to
-            // an older whole tick must not admit shots we already ruled out.
-            self.before = self.before.max(self.since);
-            self.team = team;
-            self.since = f64::NEG_INFINITY;
-            self.changes += 1;
-            self.from = tick;
+            self.hand_over(team, tick);
         }
         self.since = self.since.max(tick);
     }
 
-    // What a tick that has come whole says of who held it then, though no
-    // frame showed that tick and its holder may have changed since.
+    // What a tick that has come whole says of who was aboard then, though no
+    // frame showed that tick and it may be of long before.
     fn recall(&mut self, tick: f64) {
         let crew = self.then.map(|(_, team)| team);
-        if let Some(team) = crew.filter(|_| self.command && self.crew.is_none() && tick > self.since) {
+        // Whether someone else was aboard then, or nobody, or a crew on the hull that is empty now.
+        let other = if self.crew.is_some() { crew != Some(self.team) } else { crew.is_some() };
+        let from = self.empty.as_mut().unwrap_or(&mut self.from);
+        if other && tick > *from {
+            // It stood before that tick as it does now, so a crew came or went unseen.
+            // What was found of the hull later than that is still so.
+            *from = tick;
+            self.changes += u32::from(self.shown <= tick);
+        }
+        let Some(team) = crew else {
+            self.vacant = self.vacant.max(tick);
+            return;
+        };
+        if self.command && self.crew.is_none() && tick > self.since {
             // A crew boarded a post and left (or lost the hull) between frames.
             self.take(team, tick);
-            self.empty = self.empty.map(|empty| empty.max(tick));
-            return;
         }
-        let empty = (self.living && !self.command).then_some(self.spawned);
-        if crew.or(empty).is_some_and(|team| team != self.team) {
+        if team != self.team {
             self.before = self.before.max(tick);
-            if tick > self.from {
-                // Its present side held it before that tick too: this is another crew.
-                self.changes += 1;
-                self.from = tick;
-            }
         }
     }
 }
@@ -433,7 +452,8 @@ impl Feed {
             } else if living && self.hulls.len() < self.hulls.capacity() {
                 self.hulls.push(Hull {
                     key, class, command, spawned, aboard: 0, crew: None, team: spawned, since: f64::NEG_INFINITY,
-                    before: f64::NEG_INFINITY, empty: None, changes: 0, from: f64::NEG_INFINITY, then: None, seen: true, living, lost: false,
+                    before: f64::NEG_INFINITY, vacant: f64::NEG_INFINITY, empty: None, changes: 0, from: f64::NEG_INFINITY,
+                    shown: f64::NEG_INFINITY, then: None, seen: true, living, lost: false,
                 });
             }
         }
@@ -458,11 +478,22 @@ impl Feed {
             // That it stays someone's says nothing of a crew never seen.
             let left = if stays { (hull.team, f64::NEG_INFINITY) } else { (hull.spawned, whole) };
             let (team, tick) = hull.crew.map_or(left, |(_, team, tick)| (team, tick));
+            // Whoever boards an empty hull is another crew, of whatever side, and so is the first one seen.
+            if hull.crew.is_some() && (hull.empty.is_some() || hull.from == f64::NEG_INFINITY) {
+                hull.hand_over(team, tick);
+            }
             hull.take(team, tick);
             hull.empty = if hull.crew.is_some() { None } else { hull.empty.or(Some(receiver.latest)) };
         }
         if self.by_crew {
             self.catch_up(&receiver.network.borrow());
+        }
+    }
+
+    /// Notes that the last frame had this vehicle on the map in full, before `follow` reads on.
+    pub fn sighted(&mut self, id: u32, generation: u32) {
+        if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) {
+            hull.shown = hull.shown.max(hull.since);
         }
     }
 
@@ -503,7 +534,7 @@ impl Feed {
         self.hulls.iter().find(|hull| hull.key == (id, generation)).map(|hull| (hull.team, hull.crew.is_none() && !hull.command))
     }
 
-    /// How often a vehicle has changed hands, to the same side too.
+    /// How often another crew has had a vehicle, of the same side too.
     pub fn changes(&self, id: u32, generation: u32) -> u32 {
         self.hulls.iter().find(|hull| hull.key == (id, generation)).map_or(0, |hull| hull.changes)
     }
@@ -742,7 +773,8 @@ impl Feed {
         self.raise(hud, "kill", C::KILL, [kill_kind(killer, victim), killer_text as f64, victim_text as f64, color]);
     }
 
-    // Whether a shot is of the side that holds the 2004 vehicle it came from.
+    // Whether a shot is of the crew that holds the 2004 vehicle it came from,
+    // or while it stands empty, of the side whose it is.
     // One of a crew before them can come seconds late, and would show whoever
     // took it since; one from before the player changed sides would show him
     // his old side. It is asked again until it expires: the record of who
@@ -750,13 +782,14 @@ impl Feed {
     fn holders_shot(&self, shot: &Shot, mount: Unit, owner: Option<Unit>) -> bool {
         let hull = self.hulls.iter().find(|hull| self.by_crew && mount.kind == k::VEHICLE && hull.key == (mount.id, mount.generation));
         hull.is_none_or(|hull| self.viewer.is_none_or(|(_, joined)| shot.tick > joined)
-            && owner.is_none_or(|owner| owner.team == f64::from(hull.team)) && shot.tick > hull.before)
+            && owner.is_none_or(|owner| owner.team == f64::from(hull.team)) && shot.tick > hull.before
+            && (hull.crew.is_none() || shot.tick > hull.vacant))
     }
 
     // noteShot(mount || unit, weapon.def): the radar flashes the shooter's
     // icon for the weapon's ShotDelay. False while a named unit or its
     // weapon is not on this client yet, as presentEntityEvent returns it.
-    fn shot(&self, hud: &mut impl Sink, shot: &Shot, lookup: &dyn Fn(u32) -> Option<Unit>) -> bool {
+    fn shot(&mut self, hud: &mut impl Sink, shot: &Shot, lookup: &dyn Fn(u32) -> Option<Unit>) -> bool {
         let owner = lookup(shot.owner_id).filter(|unit| shot.owner_id != 0 && unit.generation == shot.owner_generation);
         if shot.owner_id != 0 && owner.is_none() {
             return false;
@@ -774,6 +807,9 @@ impl Feed {
         // A shot with neither a mount nor an owner flashes nothing.
         if let Some(unit) = mount.or(owner).filter(|unit| unit.radar != 0) {
             hud.event(C::SHOT, unit.radar as f64, unit.generation as f64, delay, 0.);
+            if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (unit.id, unit.generation)) {
+                hull.shown = hull.shown.max(shot.tick);
+            }
         }
         true
     }

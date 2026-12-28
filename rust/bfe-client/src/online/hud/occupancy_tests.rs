@@ -819,40 +819,94 @@ fn a_shot_of_a_crew_that_left_between_frames_does_not_show_the_next() {
     }
 }
 
+/// The rows of a hull that spawned for `side`, `x` metres away (a sensor reaches 50), with one of
+/// two enemies, 2 or 3, in its first seat, or nobody.
+fn crewed(class: f64, side: f64, x: f64, aboard: Option<u32>) -> Vec<Vec<WireRecord>> {
+    let seat = |id| (aboard == Some(id)).then_some((20, 0));
+    vec![rider(OWN, 1., None), rider(2, 2., seat(2)), rider(3, 2., seat(3)), hull(20, 1, class, side, x, 2)]
+}
+
 #[test]
 fn a_shot_already_drawn_does_not_show_the_next_crew_of_the_same_side() {
-    let rows = |gunner, driver| vec![rider(OWN, 1., None), rider(2, 2., gunner), rider(3, 2., driver), hull(20, 1, TANK, 1., 100., 2)];
-    let seat = Some((20, 0));
     // The gunner stays; or he leaves and another enemy boards before the next frame; or
-    // the tick in which our tank stood empty comes only after the other enemy was drawn.
-    for (left, late) in [(false, false), (true, false), (true, true)] {
-        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
-        world.tick(&mut receiver, false, &rows(seat, None));
-        let fired = receiver.latest;
-        shot(&mut receiver, fired, 2, 20);
-        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
-        let (between, after) = if left { (rows(None, None), rows(None, seat)) } else { (rows(seat, None), rows(seat, None)) };
-        let between = world.publish(&between);
-        receiver.publications.clear();
-        if late {
+    // the tick in which the hull stood empty comes only after the other enemy was drawn;
+    // or a frame shows it empty.
+    for (class, side) in [(TANK, 1.), (TANK, 2.), (WALKER, 1.), (WALKER, 2.)] {
+        for (left, late, seen) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+            let what = format!("class {class} of {side}, left: {left}, late: {late}, seen: {seen}");
+            let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+            world.tick(&mut receiver, false, &crewed(class, side, 100., Some(2)));
+            let fired = receiver.latest;
+            shot(&mut receiver, fired, 2, 20);
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+            let next = if left { 3 } else { 2 };
+            let after = crewed(class, side, 100., Some(next));
+            let between = world.publish(&crewed(class, side, 100., (!left).then_some(2)));
+            receiver.publications.clear();
+            if late {
+                world.tick(&mut receiver, false, &after);
+                assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "nothing says he left yet: {what}");
+            }
+            arrive(&mut receiver, between.tick, &between.parts);
+            arrive(&mut receiver, between.tick, &[between.own]);
+            if seen {
+                // Empty, it is what the player found; it is ours again if it was, and on the map as such.
+                assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+            }
+            if !late {
+                world.tick(&mut receiver, false, &after);
+            }
+            for _ in 0..3 {
+                assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), usize::from(!left), "{what}");
+            }
+            // Nor does another record of that shot, or one of the tick it stood empty.
+            if left {
+                for fired in [fired, between.tick] {
+                    shot(&mut receiver, fired, 2, 20);
+                }
+                assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+            }
+            // The one aboard shows by his own shot, and then fades as any contact does.
+            let now = receiver.latest;
             world.tick(&mut receiver, false, &after);
-            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "nothing says he left yet");
-        }
-        arrive(&mut receiver, between.tick, &between.parts);
-        arrive(&mut receiver, between.tick, &[between.own]);
-        if !late {
+            shot(&mut receiver, now, next, 20);
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
             world.tick(&mut receiver, false, &after);
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
         }
-        for _ in 0..3 {
-            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), usize::from(!left), "left: {left}, late: {late}");
+    }
+}
+
+#[test]
+fn a_late_empty_tick_leaves_what_was_found_of_the_crew_after_it() {
+    // The next crew is found by a shot of its own, by a sensor, or not at all.
+    for (class, side) in [(TANK, 1.), (TANK, 2.), (WALKER, 2.)] {
+        for (fires, near) in [(true, false), (false, true), (false, false)] {
+            let what = format!("class {class} of {side}, fires: {fires}, near: {near}");
+            let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+            world.tick(&mut receiver, false, &crewed(class, side, 100., Some(2)));
+            let fired = receiver.latest;
+            shot(&mut receiver, fired, 2, 20);
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+            // Nobody is aboard in the next tick, whose packets are held up, and then the other enemy is.
+            let late = world.publish(&crewed(class, side, 100., None));
+            world.tick(&mut receiver, false, &crewed(class, side, if near { 40. } else { 100. }, Some(3)));
+            if fires {
+                let now = receiver.latest;
+                shot(&mut receiver, now, 3, 20);
+            }
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+            // It is out of the sensor again.
+            world.tick(&mut receiver, false, &crewed(class, side, 100., Some(3)));
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+            arrive(&mut receiver, late.tick, &late.parts);
+            arrive(&mut receiver, late.tick, &[late.own]);
+            for _ in 0..3 {
+                let shown = draw(&mut hud, &mut model, &receiver).hulls;
+                assert_eq!(shown.len(), usize::from(fires || near), "{what}");
+                assert!(shown.iter().all(|color| color[3] < 1.), "it fades: {what}, {shown:?}");
+            }
         }
-        // The one aboard shows by his own shot, and then fades as any contact does.
-        let now = receiver.latest;
-        world.tick(&mut receiver, false, &after);
-        shot(&mut receiver, now, if left { 3 } else { 2 }, 20);
-        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
-        world.tick(&mut receiver, false, &after);
-        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
     }
 }
 

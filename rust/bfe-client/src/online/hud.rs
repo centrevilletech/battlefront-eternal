@@ -1693,8 +1693,14 @@ impl Hud {
     /// holds each vehicle, then the combat events, which ask that. Returns the command
     /// vehicles' posts lost.
     fn read_battle(&mut self, sink: &mut impl super::hud_feed::Sink, receiver: &Receiver) -> ([(u8, usize); super::hud_feed::LOST], usize) {
+        let by_crew = receiver.control_family == bfe_family::GameFamily::Swbf1;
+        for (slot, row) in receiver.active_slots().filter(|(_, row)| by_crew && row[r::KIND] == f64::from(k::VEHICLE)) {
+            if sink.sighted(slot + 1, row[r::GENERATION]) {
+                self.feed.sighted(row[r::ID] as u32, row[r::GENERATION] as u32);
+            }
+        }
         self.feed.follow(receiver);
-        if receiver.control_family == bfe_family::GameFamily::Swbf1 {
+        if by_crew {
             // A class without spawn points is never listed.
             self.feed.settle(receiver, |pad, class| self.posts.iter().find(|post| post.mobile.as_ref().is_some_and(|(slot, classes)| {
                 pad == *slot as f64 && classes.iter().any(|c| c.spawns && c.id == class)

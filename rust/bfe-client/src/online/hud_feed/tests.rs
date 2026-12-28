@@ -234,7 +234,7 @@ fn a_local_player_without_a_roster_name_is_player_one() {
 
 #[test]
 fn shots_flash_the_mount_or_the_shooter_for_that_weapon_s_delay() {
-    let (feed, mut hud) = (Feed::new(tables()), Recorder::default());
+    let (mut feed, mut hud) = (Feed::new(tables()), Recorder::default());
     let shot = |owner: u32, mount: u32, seat: usize, weapon: u32| Shot {
         owner_id: owner,
         owner_generation: 2,

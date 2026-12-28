@@ -207,10 +207,12 @@ struct RadarState {
     // change of any starts it anew.
     fresh: u32,
     sides: Option<[f64; 3]>,
+    // Whether the last update showed it in full by a sensor or a rule.
+    sighted: bool,
 }
 impl Default for RadarState {
     fn default() -> Self {
-        Self { generation: f64::NAN, alpha: 0., yaw: f64::NAN, shots: [(0., 0.); 32], fresh: 0, sides: None }
+        Self { generation: f64::NAN, alpha: 0., yaw: f64::NAN, shots: [(0., 0.); 32], fresh: 0, sides: None, sighted: false }
     }
 }
 
