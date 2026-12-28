@@ -919,12 +919,18 @@ feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant
 Action and network players.
 
-**Turn keys and the stick** (both games, no record). A change of the turn keys,
-or of the stick of a pilot or a 2005 gunner, is sent on its own tick, and its
-command goes in two packets beside the newest one. A held speed keeps the
-ordinary rate of one packet every second tick. Each command of a packet names
-the view context with its own axes, and equal contexts are written once. In a
-ship battle the pilot record above carries each command's stick.
+**A stick turn in a seat** (both games, no record). In a pilot's seat, and at a
+2005 gun, the stick turns by its speed, and a gun's sight sends its turn keys
+the same way. A command that starts, changes or ends such a turn goes on its own
+tick, and in two packets beside the newest one. A packet has room for eight
+commands: those never sent yet come before the ones it repeats. Each command
+names the view context with its own axes, and equal contexts are written once. A
+held speed keeps the ordinary rate of one packet every second tick. On foot, and
+in a seat where only keys or the mouse turn, none of this applies. In a ship
+battle the pilot record above carries each command's stick.
+
+A key change waiting for its receipt is repeated only in the seat it was made
+in. The server counts a stick off its centre as activity, as it does a held key.
 
 **Starfighters, seats and cockpit state** (kind 17, revision 1, required in
 Space matches). Two carriers:

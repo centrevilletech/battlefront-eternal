@@ -13,14 +13,16 @@ use bfe_server::world_worker::decode_entity_input_for;
 use bfe_sim::{gen::{ImEntry, ImField, ImInput, ImOperation}, input::owner::{view_flags, Mailbox}, store::{StrId, Strings}};
 use winit::keyboard::KeyCode;
 
-const TICKS: u32 = 24;
+const TICKS: u32 = 48;
 const TAP: u32 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Seat { Gun, Foot, Flight }
 
+/// `moving`: every tick of the turn asks for another speed, by the zoom keys
+/// at a gun and by the stick itself in flight.
 #[derive(Clone, Copy, Debug)]
-struct Case { family: GameFamily, seat: Seat, stick: bool, zoom: u32, frame: u32, hold: u32, lost: bool }
+struct Case { family: GameFamily, seat: Seat, stick: bool, zoom: u32, frame: u32, hold: u32, lost: bool, moving: bool }
 
 #[derive(Default)]
 struct Outcome {
@@ -79,7 +81,7 @@ impl Server {
 }
 
 fn play(case: Case) -> Outcome {
-    let Case { family, seat, stick, zoom, frame, hold, lost } = case;
+    let Case { family, seat, stick, zoom, frame, hold, lost, moving } = case;
     let inputs = WireInputs::new(family);
     let mut receiver = Receiver::new(serde_json::Value::Null);
     (receiver.welcomed, receiver.complete, receiver.corrections, receiver.epoch) = (true, true, 1, 1.);
@@ -93,7 +95,8 @@ fn play(case: Case) -> Outcome {
     match seat {
         Seat::Gun => {
             (receiver.own.mount, receiver.own.mount_kind) = (Some((7, 1, 0)), net_kind::TURRET);
-            let gun = bfe_content::json::parse(r#"{"weapon":{"ZoomMin":2,"ZoomMax":8,"ZoomRate":60}}"#).unwrap();
+            let gun = if moving { r#"{"weapon":{"ZoomMin":2,"ZoomMax":8,"ZoomRate":15}}"# } else { r#"{"weapon":{"ZoomMin":2,"ZoomMax":8,"ZoomRate":60}}"# };
+            let gun = bfe_content::json::parse(gun).unwrap();
             sight.select_turret_zoom(Zoom::read(Swbf2, &gun), true);
             sight.owner.output[o::MODE] = bfe_presentation::layout::camera_mode::TURRET as f64;
             // Zoom in with the player's own keys, one step a tick.
@@ -108,7 +111,7 @@ fn play(case: Case) -> Outcome {
             assert_eq!(sight.sight_zoom(), f64::from(zoom));
         }
         Seat::Foot => receiver.own.zoom = f64::from(zoom),
-        Seat::Flight => receiver.own.flight = Some(0),
+        Seat::Flight => (receiver.own.flight, receiver.own.mount, receiver.own.mount_kind) = (Some(0), Some((7, 1, 0)), net_kind::VEHICLE),
     }
     if stick {
         input.controller.occupy(family, context);
@@ -117,14 +120,17 @@ fn play(case: Case) -> Outcome {
     let mut sender = Sender::for_inputs(inputs);
     let mut server = Server::new(inputs);
     let mut out = Outcome::default();
+    let (mut start, mut taken) = (None, 0);
     for first in (0..TICKS).step_by(frame as usize) {
         let now = 1000. + f64::from(first) * (1000. / 60.);
         receiver.latest = 100. + f64::from(first);
         sender.feedback(&mut receiver);
         for at in first..first + frame {
             let down = (TAP..TAP + hold).contains(&at);
+            if moving && seat == Seat::Gun { input.key(KeyCode::KeyW, down); }
             if stick {
-                input.controller.axes = match (down, seat) { (false, _) => [0.; 4], (true, Seat::Flight) => [0.9, 0.5, 0., 0.], (true, _) => [0., 0., 0.9, 0.5] };
+                let push = if moving { 0.9 - 0.02 * (at - at.min(TAP)) as f32 } else { 0.9 };
+                input.controller.axes = match (down, seat) { (false, _) => [0.; 4], (true, Seat::Flight) => [push, 0.5, 0., 0.], (true, _) => [0., 0., 0.9, 0.5] };
             } else {
                 input.key(KeyCode::KeyD, down);
             }
@@ -152,6 +158,18 @@ fn play(case: Case) -> Outcome {
             Swbf1 => sender.released_send_with(now, &mut receiver, &mut take).unwrap(),
             Swbf2 => sender.swbf2_send_with(now, &mut receiver, &mut take).unwrap(),
         }
+        // The server's clock runs on: it takes this frame's ticks before the
+        // next packet, or a packet later when one was lost. The first frame's
+        // packet holds only its last, idle command.
+        if start.is_none() { start = Some(server.mailbox.state.queue[0].tick as u32 - (frame - 1)); }
+        let ready = if first + frame == TICKS { TICKS } else { (first + frame).saturating_sub(if lost { frame + 1 } else { 0 }) };
+        while taken < ready {
+            let (turn, looked) = server.take(start.unwrap() + taken);
+            out.server.push(turn);
+            out.looked[1][0] += looked[0];
+            out.looked[1][1] += looked[1];
+            taken += 1;
+        }
         // A redraw between ticks sends nothing.
         match family {
             Swbf1 => sender.released_send_with(now + 1., &mut receiver, |_, _, _| panic!("sent twice")).unwrap(),
@@ -166,15 +184,6 @@ fn play(case: Case) -> Outcome {
         row[0] = -command[c::RATE_TURN];
         row[1] = -command[c::RATE_PITCH];
     }
-    // The server's queue then runs tick by tick from the first command's own
-    // tick. The first frame's packet holds only its last, idle command.
-    let start = server.mailbox.state.queue[0].tick as u32 - (frame - 1);
-    for tick in start..start + TICKS {
-        let (turn, looked) = server.take(tick);
-        out.server.push(turn);
-        out.looked[1][0] += looked[0];
-        out.looked[1][1] += looked[1];
-    }
     out
 }
 
@@ -188,7 +197,10 @@ fn check(case: Case) -> Outcome {
 
 fn cases(family: GameFamily, seat: Seat, stick: bool, zooms: &[u32], mut each: impl FnMut(Case)) {
     for &zoom in zooms { for frame in [1, 2, 3, 4, 6, 8] { for hold in [1, 2, 3, 5] { for lost in [false, true] {
-        each(Case { family, seat, stick, zoom, frame, hold, lost });
+        // Keys that turn as keys keep one command a packet, as they had.
+        let by_key = !stick && (seat == Seat::Foot || zoom == 1);
+        if by_key && (lost || frame > 1) { continue; }
+        each(Case { family, seat, stick, zoom, frame, hold, lost, moving: false });
     } } } }
 }
 
@@ -222,14 +234,71 @@ fn a_pilots_short_push_of_the_stick_reaches_the_server_in_both_games() {
 #[test]
 fn a_turn_sends_no_more_packets_while_nothing_changes() {
     for zoom in [1, 8] { for stick in [false, true] {
-        let case = Case { family: Swbf2, seat: Seat::Gun, stick, zoom, frame: 1, hold: 7, lost: false };
+        let case = Case { family: Swbf2, seat: Seat::Gun, stick, zoom, frame: 1, hold: 7, lost: false, moving: false };
         let out = check(case);
         // Every second tick, but for the two on which the turn starts and ends.
-        let ticks: Vec<u32> = out.packets.iter().map(|(tick, _)| *tick).collect();
+        let ticks: Vec<u32> = out.packets.iter().map(|(tick, _)| *tick).take_while(|tick| *tick < 24).collect();
         assert_eq!(ticks, [0, 2, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 22], "{case:?}");
         // A change goes in two packets, then only the backup a held key always had.
         if zoom == 8 || stick {
-            assert_eq!(out.packets.iter().map(|(_, count)| *count).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1], "{case:?}");
+            assert_eq!(out.packets.iter().map(|(_, count)| *count).take(13).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1], "{case:?}");
         }
     } }
+}
+
+#[test]
+fn a_turn_that_changes_speed_on_every_tick_loses_none_of_them() {
+    for (family, seat, stick) in [(Swbf2, Seat::Gun, false), (Swbf2, Seat::Gun, true), (Swbf1, Seat::Flight, true), (Swbf2, Seat::Flight, true)] {
+        for frame in [1, 2, 3, 4, 6, 8] { for hold in [2, 8, 16, 23] { for lost in [false, true] {
+            // A packet has room for eight: a lost one of up to three goes again whole.
+            if lost && frame > 3 { continue; }
+            let out = check(Case { family, seat, stick, zoom: 2, frame, hold, lost, moving: true });
+            let speeds = &out.predicted[TAP as usize..][..hold as usize];
+            assert!(speeds.windows(2).all(|pair| pair[0] != pair[1]), "{speeds:?}");
+        } } }
+    }
+}
+
+#[test]
+fn a_command_waiting_for_its_receipt_never_follows_into_another_seat_or_life() {
+    let gun = (Some((7, 1, 0)), net_kind::TURRET);
+    let next = [
+        (Some((7, 1, 1)), net_kind::TURRET), (Some((7, 2, 0)), net_kind::TURRET), (Some((8, 1, 0)), net_kind::TURRET),
+        (Some((7, 1, 0)), net_kind::VEHICLE), (None, 0),
+    ];
+    let moves = next.into_iter().flat_map(|to| [(gun, to, 1.), (to, gun, 1.)]).chain([(gun, gun, 2.)]);
+    for (from, to, life) in moves { for family in [Swbf1, Swbf2] { for axes in [[0.; 4], [0.5, 0., 0., 0.]] {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        (receiver.welcomed, receiver.complete, receiver.corrections, receiver.epoch) = (true, true, 1, 1.);
+        (receiver.own.generation, receiver.own.alive, receiver.control_family) = (1., true, family);
+        let mut sender = Sender::for_inputs(WireInputs::new(family));
+        let mut packets = Vec::new();
+        for at in 0..8u32 {
+            let now = 1000. + f64::from(at) * (1000. / 60.);
+            receiver.latest = 100. + f64::from(at);
+            (receiver.own.mount, receiver.own.mount_kind) = if at < 5 { from } else { to };
+            if at >= 5 { receiver.own.generation = life; }
+            sender.feedback(&mut receiver);
+            // The turn starts two ticks before the seat changes, and nothing is acknowledged.
+            let held = if at >= 3 { 1 << ClientHeld::TurnRight as u32 } else { 0 };
+            let command = crate::generated_input::ClientCommand { held, ..Default::default() };
+            let flight = ClientFlightCommand { pad_axes: if at >= 3 { axes } else { [0.; 4] }, ..Default::default() };
+            sender.tick(&command, &Default::default(), &flight, &receiver, 85., now);
+            let mut take = |lane, text: bool, bytes: &[u8]| {
+                if lane == bfe_transport::connection::Lane::State && !text && bytes.starts_with(b"BNI1") {
+                    packets.push((at, decode_entity_input_for(bytes, family).unwrap()));
+                }
+                Ok(true)
+            };
+            match family {
+                Swbf1 => sender.released_send_with(now, &mut receiver, &mut take).unwrap(),
+                Swbf2 => sender.swbf2_send_with(now, &mut receiver, &mut take).unwrap(),
+            }
+        }
+        // One command a tick, so the sixth is the new seat's first.
+        assert!(packets.iter().any(|(at, _)| *at >= 5));
+        for (at, packet) in packets.iter().filter(|(at, _)| *at >= 5) {
+            assert!(packet.commands.iter().all(|c| c.sequence >= 6), "{family:?} {from:?} to {to:?} life {life} at {at}: {:?}", packet.commands);
+        }
+    } } }
 }

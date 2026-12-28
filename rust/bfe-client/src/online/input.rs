@@ -25,14 +25,12 @@ struct State {
     axes: [f64; 4],
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
+    seat: Seat,
 }
-impl State {
-    /// Whether the turn keys or the stick ask for another speed than in `before`.
-    fn turns_unlike(&self, before: Option<State>) -> bool {
-        const TURN: u32 = 1 << ClientHeld::TurnRight as u32 | 1 << ClientHeld::TurnLeft as u32;
-        let before = before.unwrap_or_default();
-        (self.held ^ before.held) & TURN != 0 || self.axes != before.axes
-    }
+/// The seat a command was made in: what it mounts, its generation, the place and the kind. None on foot.
+type Seat = Option<((u32, u32, usize), u32)>;
+fn seat(receiver: &Receiver) -> Seat {
+    receiver.own.mount.map(|mount| (mount, receiver.own.mount_kind))
 }
 /// Gives every command the view context at `start` with its own axes. The
 /// encoder writes equal contexts once. Returns the end of the contexts.
@@ -140,10 +138,10 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     last_sent: Option<LastInput>,
-    /// Commands that change the turn keys or the stick, and ship battle
-    /// commands with a press, oldest first, and the packets each went in:
-    /// every one goes with the newest command until it was in two, so neither
-    /// a slow frame's later commands nor one lost packet drop it.
+    /// Commands that change a seat's stick turn, and ship battle commands with
+    /// a press, oldest first, and the packets each went in: every one goes
+    /// with the newest command until it was in two, so neither a slow frame's
+    /// later commands nor one lost packet drop it.
     presses: Vec<(LastInput, u8)>,
     /// The lane each `entity-edge-ack` goes on: `events`, which every server reads. Clients up to
     /// Preview 395 sent it as text on `state`, which servers up to Preview 395 drop, so they re-sent
@@ -831,7 +829,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = if flying { flight.pad_axes.map(|a| a.clamp(-1., 1.)) } else { [0.; 4] };
-        self.owner.ask_axes(axes);
+        let turned = self.stick_turned(axes, held, receiver);
+        if turned { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -847,8 +846,9 @@ impl Sender {
             axes,
             revision: values[out::REVISION],
             pilot: None,
+            seat: seat(receiver),
         };
-        self.keep_turn(state, receiver);
+        if turned { self.keep(state, receiver, false); }
         if values[out::RESET] != 0. {
             self.latest = None;
             self.backup = None;
@@ -978,25 +978,36 @@ impl Sender {
         if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
         self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
     }
-    /// Keeps the command if it starts, changes or ends a turn by key or stick.
-    fn keep_turn(&mut self, state: State, receiver: &Receiver) {
-        if state.turns_unlike(self.latest) { self.keep(state, receiver, false); }
+    /// Whether the next command starts, changes or ends a stick turn in its
+    /// seat. On foot nothing turns by the stick's speed, and a ship battle's
+    /// pilot sends every command and its stick in his own controls.
+    fn stick_turned(&self, axes: [f64; 4], held: u32, receiver: &Receiver) -> bool {
+        const TURN: u32 = 1 << ClientHeld::TurnRight as u32 | 1 << ClientHeld::TurnLeft as u32;
+        let seat = seat(receiver);
+        if seat.is_none() || receiver.space_mounted() { return false; }
+        let before = self.latest.filter(|s| s.seat == seat).unwrap_or_default();
+        // The server adds the turn keys to the stick.
+        axes != before.axes || axes != [0.; 4] && (held ^ before.held) & TURN != 0
     }
-    /// The commands of the next packet, in order: the kept ones, the backup and the newest.
+    /// The held change not yet acknowledged. It never leaves the seat it was made in.
+    fn held_backup(&self, latest: State) -> Option<State> {
+        self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence && s.seat == latest.seat)
+    }
+    /// The commands of the next packet, in order. The server refuses a command
+    /// older than one it has, so the newest and those never sent go first,
+    /// then the backup and those sent once, as far as there is room.
     fn packet(&mut self, latest: State, backup: Option<State>, receiver: &Receiver, space: bool) -> ([State; PACKET_COMMANDS], usize) {
         self.presses.retain(|(press, sent)| *sent < 2 && (press.state.sequence == latest.sequence
             || press.previous(latest, receiver, space).is_some()));
+        let kept = |times: u8| self.presses.iter().rev().filter(move |(_, sent)| *sent == times).map(|(press, _)| press.state);
         let mut states = [latest; PACKET_COMMANDS];
-        let mut commands = 0;
-        // Room is kept for the backup and the newest command.
-        let presses = self.presses.iter().rev().take(PACKET_COMMANDS - 2).rev().map(|(press, _)| press.state);
-        for state in presses.chain(backup).chain([latest]) {
-            if !states[..commands].iter().any(|s| s.sequence == state.sequence) {
+        let mut commands = 1;
+        for state in kept(0).chain(backup).chain(kept(1)) {
+            if commands < PACKET_COMMANDS && !states[..commands].iter().any(|s| s.sequence == state.sequence) {
                 states[commands] = state;
                 commands += 1;
             }
         }
-        // The server takes a packet's commands in order.
         states[..commands].sort_unstable_by(|a, b| a.sequence.total_cmp(&b.sequence));
         (states, commands)
     }
@@ -1146,7 +1157,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = flight.pad_axes.map(|a| a.clamp(-1., 1.));
-        self.owner.ask_axes(axes);
+        let turned = self.stick_turned(axes, held, receiver);
+        if turned { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -1168,11 +1180,11 @@ impl Sender {
             axes,
             revision: values[out::REVISION],
             pilot: pilot_controls,
+            seat: seat(receiver),
         };
-        let space = receiver.space_mounted();
-        // A ship battle's pilot sends every command and its stick in his own controls.
-        if !space { self.keep_turn(state, receiver); }
+        if turned { self.keep(state, receiver, false); }
         if let Some(controls) = pilot_controls {
+            let space = receiver.space_mounted();
             let f = controls.flight;
             // In a seat a tap of a trigger or the lock is down in one command only.
             let was = self.latest.and_then(|s| s.pilot).unwrap_or_default().flight;
@@ -1741,7 +1753,7 @@ impl Sender {
             self.prepare_edges(receiver, latest.tick);
             // A held transition takes priority. During an active turn
             // carry the last unacknowledged look through one lost packet.
-            let backup = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence)
+            let backup = self.held_backup(latest)
                 .or_else(|| sent.filter(|_| turning).and_then(|last| last.previous(latest, receiver, false)));
             let (states, commands) = self.packet(latest, backup, receiver, false);
             let mut edges = self.edge_count;
@@ -1886,7 +1898,7 @@ impl Sender {
             // Space pilot controls always prefer the previous tick. On
             // ground maps preserve a held transition ahead of a turn backup.
             let previous = sent.and_then(|last| last.previous(latest, receiver, space_mounted));
-            let held = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence);
+            let held = self.held_backup(latest);
             let backup = if space_mounted { previous.or(held) } else { held.or(previous.filter(|_| turning)) };
             let (states, commands) = self.packet(latest, backup, receiver, space_mounted);
             let mut edges = self.edge_count;
@@ -1915,8 +1927,9 @@ impl Sender {
                     x[start + v::FLAGS] += flags;
                 }
                 let buttons = self.flight.as_ref().map_or(0., |flight| f64::from(flight.pad_buttons & 0xffff));
-                // A ship battle's pilot record carries each command's stick, so one context serves them all.
-                let contexts = if space_mounted { [latest; PACKET_COMMANDS] } else { states };
+                // A ship battle's pilot record carries each command's stick, and on foot nothing
+                // turns by it, so one context serves them all.
+                let contexts = if space_mounted || latest.seat.is_none() { [latest; PACKET_COMMANDS] } else { states };
                 at = put_contexts(&mut x, start, &contexts[..commands], buttons);
                 for (context, state) in states[..commands].iter().enumerate() {
                     for n in [1., state.sequence, state.tick, context as f64] {

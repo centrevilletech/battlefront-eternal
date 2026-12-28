@@ -8,13 +8,13 @@ pub struct Fire {pub button:u8,pub pressed:bool,pub held:bool}
 // Fixed event arrays admit the complete bounded action window at birth;
 // overflow increments a counter while the input loop continues processing.
 pub struct Outbound {
-    life: Option<[f64;2]>, axes:[f64;4], look:[f64;2], sent_look:[f64;2], sent_sequence:f64,
+    life: Option<[f64;2]>, look:[f64;2], sent_look:[f64;2], sent_sequence:f64,
     held:Option<([u16;4096],usize)>, transition:Option<[f64;2]>, acked:f64,
     revision:u64, sent_revision:u64, sent_tick:Option<f64>,
     fire_held:[bool;2],fires:[Fire;8192],fire_count:usize,actions:[u8;4096],action_count:usize,pub refused:u64,
 }
 impl Default for Outbound {
-    fn default()->Self{Self{life:None,axes:[0.;4],look:[0.;2],sent_look:[0.;2],sent_sequence:0.,held:None,transition:None,acked:0.,revision:0,sent_revision:0,sent_tick:None,
+    fn default()->Self{Self{life:None,look:[0.;2],sent_look:[0.;2],sent_sequence:0.,held:None,transition:None,acked:0.,revision:0,sent_revision:0,sent_tick:None,
         fire_held:[false;2],fires:[Fire::default();8192],fire_count:0,actions:[0;4096],action_count:0,refused:0}}
 }
 // Held names arrive as counted UTF-16 spans, without page sorting or JSON.
@@ -65,12 +65,9 @@ impl Outbound {
             if !emitted&&self.fire_held[button]{self.fire(button,true,true);}
         }
     }
-    /// The next command's stick axes. A change of speed is a new held
-    /// revision, as a key's is, so the cadence never skips a short push. An
-    /// unchanged speed keeps the ordinary rate.
-    pub fn ask_axes(&mut self,axes:[f64;4]) {
-        if axes!=self.axes {self.axes=axes;self.revision=self.revision.wrapping_add(1);}
-    }
+    /// The next command changes what is asked for as a held key's change does,
+    /// so it goes on its own tick instead of waiting for the ordinary cadence.
+    pub fn revise(&mut self) {self.revision=self.revision.wrapping_add(1);}
     // EntityInputSender's cadence uses the most recently delivered held
     // revision. A failed transport leaves that revision and clock unchanged.
     pub fn allow(&self,tick:f64,edges:usize,interval:usize)->bool {
@@ -132,7 +129,7 @@ impl Outbound {
                 let reset=self.life!=Some(life);
                 // A new life starts with both triggers released, including
                 // a reconnect whose first sample already holds a fire key.
-                if reset {*self=Self{life:Some(life),axes:self.axes,..Self::default()};}
+                if reset {*self=Self::default();self.life=Some(life);}
                 // Add individual samples in source order. A client-side sum
                 // would change floating-point cancellation across commands.
                 for look in looks.as_chunks::<2>().0{self.look[0]+=look[0];self.look[1]+=look[1];}
