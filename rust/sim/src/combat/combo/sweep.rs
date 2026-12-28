@@ -891,6 +891,11 @@ fn segment_intersects_triangle(s0: V3, s1: V3, a: V3, b: V3, c: V3) -> Option<V3
     }
 }
 
+/// How near segment `(s0, s1)` comes to triangle `(a, b, c)`, squared.
+pub(crate) fn segment_triangle_distance_sq(s0: V3, s1: V3, a: V3, b: V3, c: V3) -> f64 {
+    closest_segment_triangle(s0, s1, a, b, c).2
+}
+
 /// Exact minimum squared distance between segment `(s0, s1)` and triangle `(a, b, c)`.
 fn closest_segment_triangle(s0: V3, s1: V3, a: V3, b: V3, c: V3) -> (V3, V3, f64) {
     if let Some(hit) = segment_intersects_triangle(s0, s1, a, b, c) {

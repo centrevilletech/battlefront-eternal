@@ -947,7 +947,7 @@ impl SaberThrowState {
     }
 
     #[inline]
-    fn current_pass_key(&self) -> u32 {
+    pub(crate) fn current_pass_key(&self) -> u32 {
         if PROVISIONAL_SABER_THROW_SINGLE_HIT_PER_PASS
             && self.last_sweep_phase == SaberThrowPhase::Returning
         {

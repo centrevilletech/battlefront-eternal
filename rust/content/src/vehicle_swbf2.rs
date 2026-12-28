@@ -9,6 +9,7 @@
 //! pipeline for both games.
 
 use crate::battle::{Battle, VehicleBufs};
+use crate::collision::mask;
 use crate::clips::{load_clips_by_crc, Clips};
 use crate::odf::fnv;
 use crate::value::{Object, Value};
@@ -1169,10 +1170,13 @@ fn collision(pack: &Swbf2VehiclePack, class: &str) -> Option<Value> {
         }
         geometry.positions = source.positions;
     }
+    // The meshes come first, then the primitives.
+    let masks = (0..geometry.indices.len() / 3).map(|t| f64::from(mask::EVERY | if t < geometry.mesh_triangles { 0 } else { mask::VOLUME }));
     Some(obj(vec![
         ("positions", numbers(geometry.positions.iter().map(|&p| f64::from(p)))),
         ("indices", numbers(geometry.indices.iter().map(|&i| f64::from(i)))),
         ("polygons", numbers(geometry.polygons.iter().map(|&p| f64::from(p)))),
+        ("masks", numbers(masks)),
     ]))
 }
 
@@ -1343,6 +1347,21 @@ mod tests {
         assert!(shape.indices.is_empty());
         assert!(shape.polygons.is_empty());
         assert!(collision(&pack, "absent").is_none());
+    }
+
+    #[test]
+    fn a_hulls_primitives_are_marked_as_volumes_and_its_meshes_are_not() {
+        let doc = crate::json::parse(r#"{"version":1,"models":{"tank":{
+            "meshes":[{"mask":16,"positions":[[0,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2]}],
+            "primitives":[{"name":"plate","mask":16,"kind":4,"positions":[[-2,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2,0,2,1]}]}},
+            "classes":{"sled":{"model":"tank"}}}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&doc, "test").unwrap();
+        let shape = crate::collision::json_shape(&collision(&pack, "sled").unwrap());
+        assert_eq!(shape.masks, [mask::EVERY, mask::EVERY | mask::VOLUME, mask::EVERY | mask::VOLUME]);
+        // The mark hides no triangle from any query.
+        for category in [mask::ALL, mask::SOLDIER, mask::VEHICLE, mask::BUILDING, mask::TERRAIN, mask::ORDNANCE, mask::FLYER] {
+            assert!(shape.masks.iter().all(|&m| category == mask::ALL || mask::matches(m, category)));
+        }
     }
 
     #[test]
