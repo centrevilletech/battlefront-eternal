@@ -2,7 +2,7 @@
 //! there, completed again without a preparation.
 
 use super::{
-    classify, confirm_lock, importable, io_failure, locate_with, lock_existing, lock_new, strings, write_origin, Checked, Ops,
+    classify, confirm_lock, importable, io_failure, locate_with, lock_existing, lock_new, read_object, strings, write_origin, Checked, Ops,
     Origin, Problem, StartError, Swbf2Tools, RECORD_TEMP,
 };
 use bfe_content::layout::SWBF2_PREPARE_STATE_FILE;
@@ -11,6 +11,8 @@ use std::path::Path;
 
 /// The step every map and army shares: its animations, the loading screens and the HUD.
 const SHARED_STEP: &str = "common";
+/// The generation that makes the shared step's weapon pictures again, and what its HUD then says of them.
+const WEAPON_PICTURES: (u32, i64) = (24, 4);
 
 /// Completes again the record of the 2005 tree in `content_root` when its shared step alone
 /// is unfinished and every file that step's last finished run listed is still there. Returns
@@ -29,8 +31,9 @@ const SHARED_STEP: &str = "common";
 /// as [`Complete`](super::Swbf2Record::Complete), or for an older generation this build plays
 /// [`Upgradable`](super::Swbf2Record::Upgradable), by the check every start uses (each listed
 /// file there at its size and hash, nothing unlisted, the interface and first person files whole), and only
-/// under the tree's lock, which a running preparation holds. The shared step is one no
-/// later generation rebuilds, so files that are whole are current.
+/// under the tree's lock, which a running preparation holds. Only one
+/// later generation rebuilds the shared step, for its weapon pictures, so files that are whole
+/// and have those are current.
 pub fn restore_shared_step(content_root: &Path, tools: &Swbf2Tools) -> Result<bool, String> {
     restore_shared_step_with(&Ops::REAL, content_root, tools).map_err(|error| error.message().to_string())
 }
@@ -75,8 +78,8 @@ fn restorable(ops: &Ops, dir: &Path, tools: &Swbf2Tools) -> Checked<Option<serde
         Ok(_) | Err(Problem::Found(_)) => return Ok(None),
         Err(failure) => return Err(failure),
     };
-    // A tree of an older generation this build plays is healed the same way (the shared step is one no later
-    // generation rebuilds): healed, it plays, and its own update to this generation comes after.
+    // A tree of an older generation this build plays is healed the same way: healed, it plays, and its own update
+    // to this generation comes after.
     if !importable(generation, tools.generation) || fields.get("complete") != Some(&Value::Bool(false)) {
         return Ok(None);
     }
@@ -85,6 +88,14 @@ fn restorable(ops: &Ops, dir: &Path, tools: &Swbf2Tools) -> Checked<Option<serde
     let (Some(plan), Some(mut done)) = (owned(fields.get("plan")), owned(fields.get("done"))) else {
         return Ok(None);
     };
+    // An update stopped before this step: its record has the new generation, its pictures are still the old ones.
+    let (since, pictures) = WEAPON_PICTURES;
+    if generation >= since {
+        let hud = read_object(ops, &dir.join("common/hud/presentation.json"))?;
+        if hud.and_then(|hud| hud.get("equipmentArt")?.as_i64()).is_none_or(|made| made < pictures) {
+            return Ok(None);
+        }
+    }
     // Every other planned step finished; nothing else failed and nothing was skipped.
     if !plan.iter().any(|step| step == SHARED_STEP)
         || done.iter().any(|step| step == SHARED_STEP)
