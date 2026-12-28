@@ -239,6 +239,7 @@ fn shots_flash_the_mount_or_the_shooter_for_that_weapon_s_delay() {
         mount_generation: 2,
         seat,
         weapon_id: weapon,
+        tick: 0.,
     };
     // On foot: his own weapon of that name.
     assert!(feed.shot(&mut hud, &shot(8, 0, 0, 5), &world));

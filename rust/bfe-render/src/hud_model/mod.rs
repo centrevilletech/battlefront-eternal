@@ -202,14 +202,15 @@ struct RadarState {
     alpha: f64,
     yaw: f64,
     shots: [(f64, f64); 32],
-    // The shots since the last update, one bit a slot, and the team the
-    // discovery is of. A hull that changes hands is discovered anew.
+    // The shots since the last update, one bit a slot, and the hull's team and
+    // the viewer's the discovery was made between. A change of either starts it
+    // anew.
     fresh: u32,
-    team: f64,
+    sides: Option<[f64; 2]>,
 }
 impl Default for RadarState {
     fn default() -> Self {
-        Self { generation: f64::NAN, alpha: 0., yaw: f64::NAN, shots: [(0., 0.); 32], fresh: 0, team: f64::NAN }
+        Self { generation: f64::NAN, alpha: 0., yaw: f64::NAN, shots: [(0., 0.); 32], fresh: 0, sides: None }
     }
 }
 

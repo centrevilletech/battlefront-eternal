@@ -188,11 +188,17 @@ pub struct HudOwnSummary {
     pub class_count: usize,
     pub classes: [u16; 32],
     pub slot: u8,
-    /// The battle and tick the authority wrote it at.
+    /// The battle and tick of the datagram it came in. The authority may have
+    /// written it up to five ticks before.
     pub written: (f64, f64),
 }
 
 impl HudOwnSummary {
+    /// The summary a datagram of this battle and tick carried.
+    pub(crate) fn receive(&mut self, epoch: f64, tick: f64, bytes: &[u8]) {
+        self.read(bytes);
+        self.written = (epoch, tick);
+    }
     /// The schema 3 summary has a 24-byte header followed by optional
     /// pending requests, the player's eligible posts and classes, and slot.
     pub(crate) fn read(&mut self, bytes: &[u8]) {
@@ -1696,6 +1702,7 @@ impl Hud {
     fn refresh_mobile_posts(&mut self, receiver: &Receiver, mut text: impl FnMut(&str) -> f64) {
         let first = receiver.control_family == bfe_family::GameFamily::Swbf1;
         let own = &self.own_summary;
+        let whole = super::hud_feed::whole(receiver);
         // The list is empty once the battle is decided, whoever holds what.
         let listed = own.listed_posts(own.team).filter(|_| first && !own.ended && own.written.0 == receiver.epoch);
         for (i, post) in self.posts.iter_mut().enumerate() {
@@ -1708,7 +1715,7 @@ impl Hud {
                     let class = classes.iter().find(|class| class.id == hull[r::CLASS_ID] as usize).unwrap();
                     let (id, generation) = (hull[r::ID] as u32, hull[r::GENERATION] as u32);
                     if let Some(listed) = listed.filter(|_| class.spawns) {
-                        self.feed.settle_owner(id, generation, own.team, listed.contains(&(post.id as u16)), own.written.1);
+                        self.feed.settle_owner(id, generation, own.team, listed.contains(&(post.id as u16)), own.written.1, whole);
                     }
                     post.row[P::TEAM] = self.feed.post_owner(id, generation).map_or(hull[r::TEAM], f64::from);
                     post.row[P::X] = hull[r::POSITION];
@@ -2187,8 +2194,7 @@ impl Hud {
                     }
                 }
             } else if field.row[r::SCHEMA] == 3. {
-                self.own_summary.read(bytes);
-                self.own_summary.written = (receiver.epoch, field.row[r::TICK]);
+                self.own_summary.receive(receiver.epoch, field.row[r::TICK], bytes);
             }
         }
         self.refresh_mobile_posts(receiver, |label| bridge.hud_model_text(label, true) as f64);

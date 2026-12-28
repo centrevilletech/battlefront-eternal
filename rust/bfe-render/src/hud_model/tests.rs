@@ -273,11 +273,38 @@ fn a_hull_that_changes_hands_is_discovered_anew() {
     taken(&mut h);
     frame(&mut h);
     assert!(h.radar_icons.is_empty());
-    // A 2005 hull whose mission gives it to another team keeps its discovery.
-    let mut h = ours(0.);
-    taken(&mut h);
-    frame(&mut h);
-    close(h.radar[1].alpha, 1. - fade);
+    // It stays ours, but the player goes over to the enemy: what he saw as its
+    // friend is gone, and few tickets, a sensor or a shot show it as any enemy's.
+    let leaves = |h: &mut HudModel| {
+        h.input[H::VIEWER_TEAM] = 2.;
+        h.input[TEAMS + T::WORDS + T::RELATION] = -1.;
+        h.input[TEAMS + 2 * T::WORDS + T::RELATION] = 1.;
+    };
+    for rule in 0..4 {
+        let mut h = ours(1.);
+        h.input[UNITS + U::VACANT] = 0.;
+        h.shot(1, 1., 5.);
+        frame(&mut h);
+        leaves(&mut h);
+        match rule {
+            0 => {}
+            1 => h.input[UNITS + U::X] = 5.,
+            2 => h.input[TEAMS + T::WORDS + T::TICKETS] = 0.,
+            _ => h.shot(1, 1., 0.2),
+        }
+        for frames in 0..2 {
+            frame(&mut h);
+            assert_eq!(h.radar_icons.len(), usize::from(rule != 0), "rule {rule}, {frames}");
+        }
+    }
+    // A 2005 hull whose mission gives it to another team keeps its discovery,
+    // and so does one whose viewer changes sides.
+    for change in [&taken as &dyn Fn(&mut HudModel), &leaves] {
+        let mut h = ours(0.);
+        change(&mut h);
+        frame(&mut h);
+        close(h.radar[1].alpha, 1. - fade);
+    }
 }
 #[test]
 fn rendered_heading_does_not_change_sensor_discovery_and_poles_retain_yaw() {

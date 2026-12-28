@@ -143,16 +143,17 @@ impl HudModel {
             }
             let id = self.input[o + U::ID] as usize;
             let generation = self.input[o + U::GENERATION];
-            let held_by = self.input[o + U::TEAM];
+            let sides = [self.input[o + U::TEAM], self.input[H::VIEWER_TEAM]];
             let by_crew = self.input[o + U::TEAM_BY_CREW] != 0.;
             let Some(state) = self.radar_state(id, generation) else {
                 continue;
             };
             // What showed a hull while one side held it says nothing of the
             // next: our own hull is always on the map, and fading out from that
-            // would give away an enemy who takes it unseen. Only a shot of this
-            // frame, a sensor or the rules below show it to its new side.
-            if by_crew && state.team != held_by && !state.team.is_nan() {
+            // would give away an enemy who takes it unseen, or our old side to a
+            // player who has just left it. Only a shot of this frame, a sensor
+            // or the rules below show it now.
+            if by_crew && state.sides.is_some_and(|known| known != sides) {
                 for (slot, shot) in state.shots.iter_mut().enumerate() {
                     if state.fresh & (1 << slot) == 0 {
                         *shot = (0., 0.);
@@ -160,7 +161,7 @@ impl HudModel {
                 }
                 state.alpha = if state.fresh != 0 { 1. } else { 0. };
             }
-            state.team = held_by;
+            state.sides = Some(sides);
             state.fresh = 0;
             let mut flash: f64 = 0.;
             for &(until, duration) in &state.shots {

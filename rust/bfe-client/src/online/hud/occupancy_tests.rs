@@ -11,7 +11,7 @@ use bfe_render::{
 };
 use bfe_sim::{
     gen::{
-        WireOwn, WirePublicationOutput, WirePublishedGroup, WirePublishedOwn, WireRecord, WireRecordKind as Kind,
+        WireField, WireOwn, WirePublicationOutput, WirePublishedGroup, WirePublishedOwn, WireRecord, WireRecordKind as Kind,
         WireRecordState, WireSeatAngles, WireSnapshot, WireSpan,
     },
     store::{block::Block, Strings},
@@ -32,6 +32,11 @@ const OWN: u32 = 1;
 struct Authority {
     slots: records::SnapshotSlotTable,
     last: Option<WireSnapshot>,
+    /// Whether the battle is decided and the posts the player may spawn at, as they stand.
+    posts: Option<(bool, Vec<usize>)>,
+    /// The player's own summary of them and the tick it was last written at: the publisher
+    /// sends one for six ticks (`summaries_due`), each time under the datagram's own tick.
+    list: Option<(f64, Vec<u8>)>,
 }
 
 fn rider(id: u32, team: f64, seat: Option<(u32, usize)>) -> Vec<WireRecord> {
@@ -66,17 +71,8 @@ fn retire(id: u32) -> Vec<WireRecord> {
 impl Authority {
     /// Publishes one tick of these rows and hands it to the client.
     fn tick(&mut self, receiver: &mut Receiver, local: bool, rows: &[Vec<WireRecord>]) {
-        let bounds = PositionBounds::LEGACY;
-        let tick = self.last.as_ref().map_or(6., |last| last.tick + 1.);
-        let snapshot = records::snapshot_from_records(
-            tick, 1., &rows.concat(), vec![], &mut self.slots, &bounds, self.last.as_ref(), &Strings::new(),
-        ).unwrap();
-        let packets = codec::encode_entities(&snapshot, self.last.as_ref(), 1., bounds.width()).unwrap();
-        let own = codec::own_datagram(&WireOwn {
-            tick, epoch: 1., interval: 1., own_parts: 1., baseline_tick: self.last.as_ref().map_or(0., |last| last.tick),
-            ..Default::default()
-        }).unwrap();
-        let now = 100. + tick * 1000. / 60.;
+        let (tick, packets, own) = self.publish(rows);
+        receiver.publications.clear();
         if local {
             let mut bytes = Vec::new();
             let mut append = |part: &[u8]| {
@@ -92,17 +88,88 @@ impl Authority {
                 byte_length: bytes.len() as u32, ..Default::default()
             };
             let mut block = Block::new();
-            Publication::from_welcome(&output, &bytes, &mut block).unwrap().deliver(1, receiver, now).unwrap();
+            Publication::from_welcome(&output, &bytes, &mut block).unwrap().deliver(1, receiver, arrival(tick)).unwrap();
         } else {
             for packet in &packets {
-                receiver.message(false, packet, now);
+                receiver.message(false, packet, arrival(tick));
             }
-            receiver.message(false, &own, now);
+            receiver.message(false, &own, arrival(tick));
         }
         assert_eq!(receiver.error(), None);
         assert_eq!(Publication::acknowledgement(receiver), [1., tick], "the client applied the whole tick");
-        self.last = Some(snapshot);
     }
+    /// Publishes one tick whose own datagram comes first. The shared part is returned, to `arrive` later.
+    fn own_first(&mut self, receiver: &mut Receiver, rows: &[Vec<WireRecord>]) -> Late {
+        let (tick, packets, own) = self.publish(rows);
+        receiver.publications.clear();
+        receiver.message(false, &own, arrival(tick));
+        assert_eq!((receiver.error(), receiver.latest), (None, tick));
+        assert!(Publication::acknowledgement(receiver)[1] < tick);
+        Late { tick, packets }
+    }
+    fn publish(&mut self, rows: &[Vec<WireRecord>]) -> (f64, Vec<Vec<u8>>, Vec<u8>) {
+        let bounds = PositionBounds::LEGACY;
+        let tick = self.next();
+        let snapshot = records::snapshot_from_records(
+            tick, 1., &rows.concat(), vec![], &mut self.slots, &bounds, self.last.as_ref(), &Strings::new(),
+        ).unwrap();
+        let packets = codec::encode_entities(&snapshot, self.last.as_ref(), 1., bounds.width()).unwrap();
+        if self.lists_anew() {
+            self.list = self.posts.as_ref().map(|(ended, posts)| (tick, summary(*ended, posts)));
+        }
+        let summaries = self.list.iter().map(|(_, payload)| WireField { id: 65536., schema: 3., generation: 1., payload: payload.clone() });
+        let own = codec::own_datagram(&WireOwn {
+            tick, epoch: 1., interval: 1., own_parts: 1., baseline_tick: self.last.as_ref().map_or(0., |last| last.tick),
+            summaries: Some(summaries.collect()), ..Default::default()
+        }).unwrap();
+        self.last = Some(snapshot);
+        (tick, packets, own)
+    }
+    fn next(&self) -> f64 {
+        self.last.as_ref().map_or(6., |last| last.tick + 1.)
+    }
+    /// Whether the next tick's own datagram carries a new list.
+    fn lists_anew(&self) -> bool {
+        self.list.as_ref().is_none_or(|(written, _)| self.next() >= written + 6.)
+    }
+}
+struct Late {
+    tick: f64,
+    packets: Vec<Vec<u8>>,
+}
+impl Late {
+    fn arrive(self, receiver: &mut Receiver) {
+        receiver.publications.clear();
+        for packet in &self.packets {
+            receiver.message(false, packet, arrival(self.tick));
+        }
+        assert_eq!(receiver.error(), None);
+        assert_eq!(Publication::acknowledgement(receiver), [1., self.tick]);
+    }
+}
+fn arrival(tick: f64) -> f64 {
+    100. + tick * 1000. / 60.
+}
+/// The server's own summary for a player of team 1.
+fn summary(ended: bool, posts: &[usize]) -> Vec<u8> {
+    let mut bytes = vec![0; 24];
+    bytes[8] = 1;
+    bytes[15] = ended.into();
+    bytes.extend([0, 0, posts.len() as u8]);
+    bytes.extend(posts.iter().flat_map(|post| (*post as u16).to_le_bytes()));
+    bytes.extend([0, 0]);
+    bytes
+}
+/// The record of a shot fired from the hull's first seat at `tick`, whenever it arrives.
+fn shot(receiver: &mut Receiver, tick: f64, owner: u32, hull: u32) {
+    let mut row = [0.; r::STRIDE];
+    row[r::KIND] = k::COMBAT.into();
+    row[r::ID] = 9000. + tick;
+    row[r::GENERATION] = 1.;
+    row[r::TICK] = tick;
+    row[r::SCHEMA] = 8.;
+    let event = format!(r#"{{"kind":"shot","ownerId":{owner},"ownerGeneration":1,"mountId":{hull},"mountGeneration":1,"seat":0,"weaponId":5}}"#);
+    receiver.publications.push(&row, event.as_bytes());
 }
 
 fn client(local: bool) -> Receiver {
@@ -157,17 +224,6 @@ fn hud() -> Hud {
 }
 /// The registry id of the first pad's post.
 const PAD: usize = 30;
-/// The server's own summary for a player of team 1: the posts he may spawn at, as of a tick.
-fn list(hud: &mut Hud, receiver: &Receiver, tick: f64, ended: bool, posts: &[usize]) {
-    let mut bytes = vec![0; 24];
-    bytes[8] = 1;
-    bytes[15] = ended.into();
-    bytes.extend([0, 0, posts.len() as u8]);
-    bytes.extend(posts.iter().flat_map(|post| (*post as u16).to_le_bytes()));
-    bytes.extend([0, 0]);
-    hud.own_summary.read(&bytes);
-    hud.own_summary.written = (receiver.epoch, tick);
-}
 fn screen() -> HudModel {
     let mut model = HudModel::new();
     for (i, asset) in model.assets.iter_mut().enumerate() {
@@ -201,7 +257,11 @@ fn draw(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> Shown {
 }
 /// One frame of the HUD: the command vehicles' posts lost in it, and what it draws.
 fn frame(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> (Vec<(u8, usize)>, Shown) {
+    hud.feed.frame(model, receiver, &hud.radar);
     let (lost, count) = hud.feed.lost_posts(receiver);
+    for field in receiver.publications.iter().filter(|field| field.row[r::KIND] == f64::from(k::SUMMARY) && field.row[r::SCHEMA] == 3.) {
+        hud.own_summary.receive(receiver.epoch, field.row[r::TICK], &field.bytes[..field.length]);
+    }
     hud.refresh_mobile_posts(receiver, |_| 0.);
     let mount = receiver.own.mount.and_then(|(id, life, _)| receiver.record(k::VEHICLE, id.into(), life.into()));
     let x = &mut model.input;
@@ -390,57 +450,181 @@ fn a_captured_command_vehicle_stays_its_captors_until_it_is_replaced() {
     }
 }
 
+/// The rows of two walkers, ours at 20 m and the enemy's at 40 m, with a man of each side to board them.
+fn walkers(crews: [Option<(u32, usize)>; 2], ours: f64) -> Vec<Vec<WireRecord>> {
+    let mut near = hull(20, 1, WALKER, 1., 20., 3);
+    near[0].state = WireRecordState::F64(ours);
+    vec![rider(OWN, 1., None), rider(2, 2., crews[0]), rider(3, 1., crews[1]), near, hull(21, 1, WALKER, 2., 40., 3)]
+}
+const STANDING: f64 = 5.;
+const BURNING: f64 = 6.;
+fn owners(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> [u8; 2] {
+    draw(hud, model, receiver);
+    [hud.post_meta[0].team, hud.post_meta[1].team]
+}
+
 #[test]
 fn a_late_joiner_learns_who_holds_an_empty_command_vehicle_from_his_spawn_list() {
-    let crews = [None; 2];
-    let both = |hud: &mut Hud, model: &mut HudModel, receiver: &Receiver| {
-        let shown = draw(hud, model, receiver);
-        (shown.hulls, [hud.post_meta[0].team, hud.post_meta[1].team])
-    };
-    let tick = |world: &mut Authority, receiver: &mut Receiver, crews: [Option<(u32, usize)>; 2]| {
-        world.tick(receiver, false, &[
-            rider(OWN, 1., None), rider(2, 2., crews[0]), rider(3, 1., crews[1]),
-            hull(20, 1, WALKER, 1., 20., 3), hull(21, 1, WALKER, 2., 40., 3),
-        ]);
-    };
-    let start = || {
-        let (mut world, mut receiver) = (Authority::default(), client(false));
-        tick(&mut world, &mut receiver, crews);
-        (hud(), screen(), world, receiver)
-    };
-    // Before a list, the team each spawned for is all there is to go by.
-    let (mut hud, mut model, mut world, mut receiver) = start();
-    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
     // Both were captured before he came: only the enemy's old one is his to spawn at.
-    let now = receiver.latest;
-    list(&mut hud, &receiver, now, false, &[5, PAD + 1]);
-    let (hulls, owners) = both(&mut hud, &mut model, &receiver);
-    same(&Shown { slots: 0, lit: vec![], hulls }, 0, &[], &[GREEN, RED], "listed");
-    assert_eq!(owners, [2, 1]);
-    // A crew he sees is newer than that list, and still is when it has left.
-    tick(&mut world, &mut receiver, [Some((21, 0)), Some((20, 0))]);
-    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
-    tick(&mut world, &mut receiver, crews);
-    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
-    // A boarding he never saw shows in the next list.
-    tick(&mut world, &mut receiver, crews);
-    let now = receiver.latest;
-    list(&mut hud, &receiver, now, false, &[PAD, PAD + 1]);
-    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 1]);
-
-    // A list that says nothing of who holds them changes nothing.
-    for case in ["ended", "no spawn points", "older", "another battle", "2005"] {
-        let (mut hud, mut model, _, mut receiver) = start();
-        let now = receiver.latest;
-        list(&mut hud, &receiver, now, case == "ended", &[]);
+    let captured = || Authority { posts: Some((false, vec![5, PAD + 1])), ..Default::default() };
+    for local in [true, false] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), captured(), client(local));
+        let mut waited = 0;
+        // Until a list written since he saw them empty, the team each spawned for is all there is to go by.
+        loop {
+            world.tick(&mut receiver, local, &walkers([None; 2], STANDING));
+            let owners = owners(&mut hud, &mut model, &receiver);
+            if owners == [2, 1] {
+                break;
+            }
+            assert_eq!(owners, [1, 2], "one list settles both");
+            waited += 1;
+            assert!(waited <= 12);
+        }
+        same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GREEN, RED], "listed");
+        // A boarding he never saw shows in a later list.
+        world.posts = Some((false, vec![PAD, PAD + 1]));
+        for _ in 0..12 {
+            world.tick(&mut receiver, local, &walkers([None; 2], STANDING));
+            owners(&mut hud, &mut model, &receiver);
+        }
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 1]);
+    }
+    // A list that says nothing of who holds them changes nothing, however often it comes.
+    for case in ["ended", "no spawn points", "another battle", "2005"] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), captured(), client(false));
         match case {
+            "ended" => world.posts = Some((true, vec![])),
             "no spawn points" => hud.posts.iter_mut().for_each(|post| post.mobile.as_mut().unwrap().1[0].spawns = false),
-            "older" => hud.own_summary.written.1 -= 1.,
-            "another battle" => hud.own_summary.written.0 += 1.,
             "2005" => receiver.control_family = Swbf2,
             _ => {}
         }
-        assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2], "{case}");
+        for _ in 0..20 {
+            if case == "another battle" {
+                // The last battle's list, until this one's comes.
+                world.posts = None;
+                hud.own_summary.receive(0., 1000., &summary(false, &[]));
+            }
+            world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+            assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 2], "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_list_written_before_the_last_crew_left_does_not_undo_their_capture() {
+    let (mut hud, mut model, mut receiver) = (hud(), screen(), client(false));
+    let mut world = Authority { posts: Some((false, vec![PAD])), ..Default::default() };
+    let mut tick = |world: &mut Authority, crews| {
+        world.tick(&mut receiver, false, &walkers(crews, STANDING));
+        owners(&mut hud, &mut model, &receiver)
+    };
+    for _ in 0..12 {
+        assert_eq!(tick(&mut world, [None; 2]), [1, 2]);
+    }
+    while !world.lists_anew() {
+        tick(&mut world, [None; 2]);
+    }
+    // The list is written, and then one of ours takes the enemy's and gets out. It is still sent for five ticks.
+    tick(&mut world, [None; 2]);
+    world.posts = Some((false, vec![PAD, PAD + 1]));
+    assert_eq!(tick(&mut world, [None, Some((21, 0))]), [1, 1]);
+    for _ in 0..20 {
+        assert_eq!(tick(&mut world, [None; 2]), [1, 1]);
+    }
+}
+
+#[test]
+fn a_destroyed_command_vehicle_is_its_holders_loss_whichever_part_of_the_tick_comes_first() {
+    let (mut hud, mut model, mut receiver) = (hud(), screen(), client(false));
+    let mut world = Authority { posts: Some((false, vec![5, PAD])), ..Default::default() };
+    let mut ticks = 0;
+    while ticks < 14 || !world.lists_anew() {
+        world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 2]);
+        ticks += 1;
+    }
+    // Ours is destroyed. The list that leaves it out comes before the record that says why.
+    world.posts = Some((false, vec![5]));
+    let late = world.own_first(&mut receiver, &walkers([None; 2], BURNING));
+    for _ in 0..3 {
+        let (lost, _) = frame(&mut hud, &mut model, &receiver);
+        assert_eq!((lost, hud.post_meta[0].team), (vec![], 1));
+    }
+    late.arrive(&mut receiver);
+    assert_eq!(frame(&mut hud, &mut model, &receiver).0, [(1, WALKER as usize)]);
+}
+
+#[test]
+fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
+    // Our tank is at 100 m, out of sensor range. Our gunner fires and gets out, and the enemy takes it.
+    let rows = |crew: Option<f64>| match crew {
+        Some(1.) => vec![rider(OWN, 1., None), rider(2, 2., None), rider(3, 1., Some((20, 0))), hull(20, 1, TANK, 1., 100., 2)],
+        Some(_) => vec![rider(OWN, 1., None), rider(2, 2., Some((20, 0))), rider(3, 1., None), hull(20, 1, TANK, 1., 100., 2)],
+        None => vec![rider(OWN, 1., None), rider(2, 2., None), rider(3, 1., None), hull(20, 1, TANK, 1., 100., 2)],
+    };
+    let (ours, enemy) = (Some(1.), Some(2.));
+    for wait in 0..3 {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        let mut tick = |crew, shots: &[(f64, u32)]| {
+            world.tick(&mut receiver, false, &rows(crew));
+            for &(fired, owner) in shots {
+                shot(&mut receiver, fired, owner, 20);
+            }
+            (receiver.latest, draw(&mut hud, &mut model, &receiver).hulls.len())
+        };
+        let (fired, _) = tick(ours, &[]);
+        assert_eq!(tick(None, &[]).1, 1);
+        for _ in 0..wait {
+            assert_eq!(tick(enemy, &[]).1, 0);
+        }
+        // It arrives with the takeover or after it.
+        assert_eq!(tick(enemy, &[(fired, 3)]).1, 0, "{wait} ticks after");
+        assert_eq!(tick(enemy, &[]).1, 0);
+        // The new crew's own shot shows them.
+        let now = tick(enemy, &[]).0;
+        assert_eq!(tick(enemy, &[(now, 2)]).1, 1);
+        // Ours take it back, and lose it again: a late shot of the enemy who had it before is not of this crew.
+        for _ in 0..3 {
+            assert_eq!(tick(ours, &[]).1, 1);
+        }
+        assert_eq!(tick(enemy, &[(now - 1., 2)]).1, 0, "an earlier crew of the same side");
+        assert_eq!(tick(enemy, &[]).1, 0);
+    }
+    // A shot that outruns the record of who boarded waits for it, and then shows them.
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    for _ in 0..3 {
+        world.tick(&mut receiver, false, &rows(None));
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+    }
+    let late = world.own_first(&mut receiver, &rows(enemy));
+    let now = receiver.latest;
+    shot(&mut receiver, now, 2, 20);
+    same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GRAY], "before the record");
+    late.arrive(&mut receiver);
+    let shown = draw(&mut hud, &mut model, &receiver).hulls;
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0][0] > shown[0][1], "{shown:?}");
+}
+
+#[test]
+fn a_player_who_changes_sides_does_not_still_see_his_old_sides_vehicles() {
+    for (class, crew) in [(TANK, Some((20, 0))), (TANK, None), (WALKER, None)] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        let mut tick = |team: u8, x: f64| {
+            world.tick(&mut receiver, false, &[rider(OWN, team.into(), None), rider(3, 1., crew), hull(20, 1, class, 1., x, 2)]);
+            receiver.own.team = team;
+            draw(&mut hud, &mut model, &receiver).hulls.len()
+        };
+        for _ in 0..3 {
+            assert_eq!(tick(1, 100.), 1);
+        }
+        for _ in 0..3 {
+            assert_eq!(tick(2, 100.), 0, "class {class}");
+        }
+        // Then it is found, and lost, as any enemy's.
+        assert_eq!([tick(2, 40.), tick(2, 100.)], [1, 1]);
+        assert_eq!(tick(1, 100.), 1);
     }
 }
 
