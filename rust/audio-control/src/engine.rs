@@ -371,6 +371,9 @@ impl Engine {
         for target in &mut voice.position_target { target.hold(0.0); }
         voice.pan_target.hold(0.0); voice.send_target.hold(0.0);
         self.voices[id] = voice;
+        // The 2004 pool ranks every sound alike: left at zero until the frame's measurement,
+        // a new voice would lose its place to any later request in a full pool.
+        if !self.swbf2_voice_scoring { self.measure_level(id, followed); }
         // A stop may have left an old occurrence in the ordered list. The
         // frame sweep removes it before a slot is reused, preserving ties.
         if self.order_len < CAPACITY { self.order[self.order_len] = id; self.order_len += 1; }
@@ -399,7 +402,7 @@ impl Engine {
         }
     }
     /// Score a voice without advancing its clock or sampling its motion.
-    pub(crate) fn measure_level(&mut self, id: usize, followed: Option<Point>) {
+    fn measure_level(&mut self, id: usize, followed: Option<Point>) {
         let bus_gain = self.bus_gain(self.voices[id].bus); let v = &mut self.voices[id];
         if let Some(p) = followed { v.position = Some(p); }
         let mut gain = (v.gain * bus_gain).min(1.0) * v.gain_scale;

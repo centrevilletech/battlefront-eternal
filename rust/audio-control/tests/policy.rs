@@ -1,7 +1,7 @@
 //! Synthetic phase regressions preserve the event rules formerly checked by
 //! the deleted JS policy tests. No comparison implementation is kept alive.
 use audio_control::{Collision, Hit, Point};
-use audio_control::engine::{Ask, Entry, Sample, Sound, NONE, SILENT, EFFECTS};
+use audio_control::engine::{Ask, Entry, Sample, Sound, CAPACITY, NONE, SILENT, EFFECTS};
 use audio_control::layout::*;
 use audio_control::phase::Phase;
 
@@ -100,12 +100,8 @@ fn swbf1_local_fire_reaches_the_mixer_when_a_distant_shot_follows_in_a_full_fram
             weapon(&mut p, 2, 1);
 
             // Fill the virtual pool with audible but quieter effects.
-            let mut background = Ask::new(0, EFFECTS);
-            background.position = Some([0., 0., -200.]);
-            for _ in 0..p.engine.virtual_voices {
-                assert_ne!(p.play(background), SILENT);
-            }
-            tick(&mut p, 0.02, &[]);
+            let count = p.engine.virtual_voices;
+            background(&mut p, count);
             let shots = [event(event_kind::FIRE, 0, channel), event(event_kind::ACTOR_FIRE, 1, 2)];
             let (_, allocations) = bfe_test_alloc::measure_thread(|| tick(&mut p, 0.02, &shots));
             assert_eq!(allocations, 0);
@@ -126,6 +122,77 @@ fn swbf1_local_fire_reaches_the_mixer_when_a_distant_shot_follows_in_a_full_fram
             assert_eq!(starts, 1);
             assert_eq!(p.engine.voices.iter().filter(|v| v.real).count(), p.engine.max_voices);
             assert_eq!(p.engine.order_len(), p.engine.virtual_voices);
+        }
+    }
+}
+
+/// Fill the virtual pool up to `count` with effects 200 m ahead and let one frame measure them.
+fn background(p: &mut Phase, count: usize) {
+    let mut ask = Ask::new(0, EFFECTS);
+    ask.position = Some([0., 0., -200.]);
+    for _ in 0..count {
+        assert_ne!(p.play(ask), SILENT);
+    }
+    tick(p, 0.02, &[]);
+}
+/// Whether this shot has a voice that is really playing.
+fn heard(p: &Phase, handle: u64) -> bool {
+    p.playing(handle) && p.engine.voices[(handle % CAPACITY as u64) as usize].real
+}
+
+#[test]
+fn swbf1_nearest_shots_are_heard_whoever_fires_them() {
+    for enhanced in [false, true] {
+        let mut p = phase();
+        p.frame[frame::ENHANCED] = enhanced as u8 as f64;
+        p.frame[frame::OWN] = 0.;
+        p.classes[0][class::FIRE] = 1.;
+        for (id, z) in [-8., -3., -350.].into_iter().enumerate() {
+            actor(&mut p, id, emitter_kind::SOLDIER);
+            p.emitters[id][emitter::Z] = z;
+            weapon(&mut p, id, id);
+        }
+        background(&mut p, 62);
+        // The player's shot and the next soldier's take the last two voices;
+        // the third, far away, must take a background effect's.
+        let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1), event(event_kind::ACTOR_FIRE, 2, 2)];
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| tick(&mut p, 0.02, &shots));
+        assert_eq!(allocations, 0);
+        assert!(heard(&p, p.player_weapon_state[0].v1), "the player's shot was lost");
+        assert!(heard(&p, p.weapon_state[1].v1), "the closest soldier's shot was lost");
+        assert_eq!(live(&p, 0), 61);
+        assert_eq!(p.engine.voices.iter().filter(|v| v.real).count(), 32);
+        assert_eq!(p.engine.order_len(), 64);
+    }
+}
+
+#[test]
+fn swbf1_shots_after_a_camera_change_are_scored_from_the_new_place() {
+    for enhanced in [false, true] {
+        // The new seat is out of earshot of the old one, or within it.
+        for seat in [1000., 400.] {
+            let mut p = phase();
+            p.frame[frame::ENHANCED] = enhanced as u8 as f64;
+            p.frame[frame::OWN] = 0.;
+            p.classes[0][class::FIRE] = 1.;
+            for (id, x) in [seat, seat, 0.].into_iter().enumerate() {
+                actor(&mut p, id, emitter_kind::SOLDIER);
+                p.emitters[id][emitter::X] = x;
+                weapon(&mut p, id, id);
+            }
+            p.emitters[0][emitter::MOUNTED] = 1.;
+            p.emitters[0][emitter::Z] = -8.;
+            background(&mut p, 64);
+            // The third shot is beside the old camera: near it, but no longer near the player.
+            p.frame[frame::PX] = seat;
+            let shots = [event(event_kind::FIRE, 0, 0), event(event_kind::ACTOR_FIRE, 1, 1), event(event_kind::ACTOR_FIRE, 2, 2)];
+            tick(&mut p, 0.02, &shots);
+            let near = p.player_weapon_state[0].v1;
+            assert!(heard(&p, near), "the player's shot was lost");
+            assert!(heard(&p, p.weapon_state[1].v1), "the next seat's shot was lost");
+            // Culled where it is asked for once the old place is out of earshot.
+            assert_eq!(p.weapon_state[2].v1 == SILENT, seat == 1000.);
+            assert_eq!(p.engine.order_len(), 64);
         }
     }
 }

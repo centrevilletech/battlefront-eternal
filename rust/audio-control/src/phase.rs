@@ -340,13 +340,6 @@ impl Phase {
             ask.protected = protect;
             if let Some(point) = at { ask.emitter = NONE; ask.position = Some(point); }
             state.v1 = self.play(ask);
-            // In a full 2004 pool a later effect could steal this shot at its
-            // default score of zero before the first measurement or mixer start.
-            if own && self.family == bfe_family::GameFamily::Swbf1 {
-                if let Some(id) = self.engine.resolve(state.v1) {
-                    self.engine.measure_level(id, self.position(ask.emitter));
-                }
-            }
         }
         if own { self.player_weapon_state[id] = state; } else { self.weapon_state[id] = state; }
     }
@@ -445,9 +438,10 @@ impl Phase {
         self.engine.running = self.frame[f::RUNNING] != 0.0; self.engine.max_voices = self.frame[f::MAX_VOICES] as usize; self.engine.virtual_voices = self.frame[f::VIRTUAL_VOICES] as usize;
         for category in 0..8 { self.engine.volumes[category] = self.frame[match category { crate::engine::AMBIENCE => f::AMBIENCE_VOLUME, crate::engine::MUSIC => f::MUSIC_VOLUME, VOICE => f::VOICE_VOLUME, INTERFACE => f::INTERFACE_VOLUME, _ => f::EFFECTS_VOLUME }]; }
         self.engine.reclaim(); self.diagnostic.update(&mut self.engine, &mut self.streams);
+        // Before the events: a shot right after a seat or camera change is culled and scored from the new place.
+        self.engine.listener.set([self.frame[f::PX], self.frame[f::PY], self.frame[f::PZ]], [self.frame[f::FX], self.frame[f::FY], self.frame[f::FZ]], [self.frame[f::UX], self.frame[f::UY], self.frame[f::UZ]]);
         for event in events { self.event(event); }
         if !self.started { return; }
-        self.engine.listener.set([self.frame[f::PX], self.frame[f::PY], self.frame[f::PZ]], [self.frame[f::FX], self.frame[f::FY], self.frame[f::FZ]], [self.frame[f::UX], self.frame[f::UY], self.frame[f::UZ]]);
         let dt = self.frame[f::DT]; let game_dt = if self.paused { 0.0 } else { dt }; let own = index(self.frame[f::OWN]);
         // The camera's own velocity (a jump of more than 20 m, a respawn or a seat change, starts it again).
         let at = [self.frame[f::PX], self.frame[f::PY], self.frame[f::PZ]];
