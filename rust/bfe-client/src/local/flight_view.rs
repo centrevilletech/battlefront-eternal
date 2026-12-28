@@ -12,7 +12,7 @@ use bfe_content_native::BattleContent;
 use bfe_presentation::cameras::{
     lens::{Group, Lens},
     math::{
-        add, axis, look_basis, mix, mul, norm, plus, rotate, scale, slerp, sub, transformed,
+        add, axis, inv, look_basis, mix, mul, norm, plus, rotate, scale, slerp, sub, transformed,
         Math, DEG, PI, UP, V8,
     },
     Cast,
@@ -446,6 +446,9 @@ pub(crate) struct ChaseSolver {
     rotation: Quaternion,
     /// Where the eased camera was going in the last frame.
     place: Option<Vector3>,
+    /// From hull to chase eye in camera axes. During an Immelmann this is
+    /// the full boom, before a wall pulls the eye in.
+    boom: Vector3,
     hfov: f64,
     /// The filtered clear fraction of the boom, and the last five rays'.
     kept: f64,
@@ -620,6 +623,7 @@ impl ChaseSolver {
             None => transformed(sec.track_center, &unbanked_mat),
         };
         let jump = snap || self.position.distance_to(&pivot) > CHASE_SNAP_DISTANCE;
+        let orbit = seat == 0 && trick == SpaceTrick::Immelmann && spec.trick_flip_detach > 0.0;
         let (aim_dir, project_x, offset) = if seat == 0 {
             let trick_detaches = match trick {
                 SpaceTrick::Loop | SpaceTrick::Immelmann => spec.trick_flip_detach > 0.0,
@@ -634,7 +638,10 @@ impl ChaseSolver {
                 self.detach = (self.detach - TRICK_DETACH_DECAY_RATE * dt).max(0.0);
             }
 
-            let look_dir = if !jump && self.detach > 0.0 {
+            // In a fast reversal the line from the trailing eye to the nose
+            // crosses hull up, flipping the look basis. Turn with the eased
+            // flight frame instead and carry the eye around the hull with it.
+            let look_dir = if !jump && self.detach > 0.0 && !orbit {
                 let ahead = transformed(Vector3::new(0.0, 0.0, 5.0), &unbanked_mat);
                 let to_ahead = sub(ahead, self.position);
                 if to_ahead.length_sq() > 1e-8 {
@@ -658,11 +665,23 @@ impl ChaseSolver {
             if !jump && self.detach > 0.0 {
                 let k = 1.0 - V8::exp(-detached_aim_tension(self.detach) * dt);
                 self.rotation = slerp::<V8>(self.rotation, want_q, k);
+                if orbit {
+                    self.boom = mix(self.boom, Vector3::new(0.0, 0.0, self.boom.length()), k);
+                }
             } else {
                 self.rotation = want_q;
             }
 
-            let offset = if let Some(min_off) = spec.min_cam_offset_3rd {
+            let offset = if orbit {
+                if jump || fresh {
+                    // Switching from the cockpit mid-flip has no chase trail
+                    // to carry. Start at the craft's resting chase distance.
+                    let rest = spec.min_cam_offset_3rd.unwrap_or(sec.track_offset);
+                    let eye = add(pivot, rotate(rest, self.rotation));
+                    self.boom = Vector3::new(0.0, 0.0, eye.distance_to(&unbanked_pos));
+                }
+                self.boom
+            } else if let Some(min_off) = spec.min_cam_offset_3rd {
                 if fwd_speed > 0.0 && spec.fov_effect_3rd > 0.0 {
                     let max_off = spec.max_cam_offset_3rd.unwrap_or(min_off);
                     mix(min_off, max_off, speed_frac)
@@ -685,7 +704,7 @@ impl ChaseSolver {
             (aim, true, sec.track_offset)
         };
 
-        let target = add(pivot, rotate(offset, self.rotation));
+        let target = add(if orbit { unbanked_pos } else { pivot }, rotate(offset, self.rotation));
         let origin = transformed(Vector3::new(0.0, 1.5, 0.0), &unbanked_mat);
         if jump || fresh {
             self.place = None;
@@ -695,14 +714,19 @@ impl ChaseSolver {
         }
         let obstructed = self.obstruct(world, origin, target, dt);
 
-        if jump {
+        if jump || orbit {
             self.position = obstructed;
         } else {
             let moved = self.place.map_or(Vector3::default(), |last| sub(obstructed, last));
             self.position = ease_axes::<V8>(self.position, self.rotation, obstructed, moved, sec.move_tension, dt);
         }
 
-        self.place = Some(obstructed);
+        // The orbit has already eased in camera space. Its last point is
+        // not the previous target of the ordinary world-space chase.
+        self.place = (!orbit).then_some(obstructed);
+        if !orbit && seat == 0 && spec.trick_flip_detach > 0.0 {
+            self.boom = rotate(sub(self.position, unbanked_pos), inv(self.rotation));
+        }
         self.mount = Some(mount_key);
         self.first_person = false;
         self.aim = Some((aim_dir, project_x));
@@ -2091,6 +2115,81 @@ mod tests {
             let horizontal = norm(Vector3::new(cam_fwd.x, 0.0, cam_fwd.z));
             assert!(horizontal.distance_to(&nose) < 1e-9, "camera {cam_fwd:?} hull {nose:?}");
         }
+    }
+
+    #[test]
+    fn an_immelmann_keeps_the_hull_in_frame_through_the_pitch_roll_and_recovery() {
+        let spec = parse_craft_camera(Some(&synthetic_fighter_def()), [0.0; 3], [0.0; 3]);
+        let lens = Lens::player(1.0, 1.0, 1.0);
+        for hz in [30, 60, 144] {
+            let dt = 1.0 / f64::from(hz);
+            let mut solver = ChaseSolver::default();
+            let mut at = Vector3::default();
+            let mut last = None;
+            let half = hz / 3;
+            // From steady flight, pitch through a half loop, roll upright and fly away.
+            for frame in -3 * hz..=2 * half + 3 * hz {
+                let angle = |i: i32| PI * f64::from(i.clamp(0, half)) / f64::from(half);
+                let pitch = axis::<V8>(Vector3::new(1.0, 0.0, 0.0), -angle(frame));
+                let roll = axis::<V8>(Vector3::new(0.0, 0.0, 1.0), angle(frame - half));
+                let q = mul(pitch, roll);
+                let velocity = rotate(Vector3::new(0.0, 0.0, 72.0), q);
+                at = plus(at, velocity, dt);
+                let trick = if (0..2 * half).contains(&frame) { SpaceTrick::Immelmann } else { SpaceTrick::None };
+                let out = solver.step(
+                    &spec, 0, at, q, q, velocity, 80.0, 120.0, trick, None, false, (1, 1, 0), dt, &mut ClearSpace,
+                );
+                let prior = last.replace(out.rotation);
+                if frame < 0 {
+                    continue;
+                }
+                let p = projection_from_hfov(&lens, out.hfov, 16.0 / 9.0, out.near, 1000.0);
+                // Check the corners of a synthetic hull.
+                for x in [-3.0, 3.0] {
+                    for y in [-2.0, 2.0] {
+                        for z in [-4.0, 4.0] {
+                            let point = add(at, rotate(Vector3::new(x, y, z), q));
+                            let eye = rotate(sub(point, out.position), inv(out.rotation));
+                            assert!(
+                                -eye.z > out.near && (eye.x * p[0]).abs() < -eye.z && (eye.y * p[5]).abs() < -eye.z,
+                                "{hz} Hz frame {frame}: clipped at {eye:?}"
+                            );
+                        }
+                    }
+                }
+                let step = out.rotation.angle_to(&prior.unwrap());
+                assert!(step < 1.5 * angle(1), "{hz} Hz frame {frame}: camera turned {step} radians");
+            }
+            assert!(solver.position.z > at.z, "behind the new heading");
+            assert!(rotate(Vector3::new(0.0, 0.0, -1.0), solver.rotation).z < -0.99);
+        }
+    }
+
+    #[test]
+    fn switching_to_chase_during_an_immelmann_starts_clear_and_still_respects_a_wall() {
+        let spec = parse_craft_camera(Some(&synthetic_fighter_def()), [0.0; 3], [0.0; 3]);
+        let mut solver = ChaseSolver::default();
+        let at = Vector3::default();
+        let q = axis::<V8>(Vector3::new(1.0, 0.0, 0.0), -PI);
+        let velocity = rotate(Vector3::new(0.0, 0.0, 120.0), q);
+        let mut step = |first, share| {
+            solver.step(
+                &spec, 0, at, q, q, velocity, 80.0, 120.0, SpaceTrick::Immelmann,
+                None, first, (1, 1, 0), 1.0 / 60.0, &mut Share(share),
+            )
+        };
+        let cockpit = step(true, 1.0);
+        assert_eq!(cockpit.position, rotate(spec.body.eye, q));
+        let chase = step(false, 1.0);
+        assert!(chase.position.z > 8.0, "behind the inverted hull: {:?}", chase.position);
+        let wall = step(false, 0.5);
+        assert!(wall.position.z < 0.6 * chase.position.z);
+        let held = step(false, 0.5);
+        assert!(held.position.distance_to(&wall.position) < 1e-6, "the boom must not shorten twice");
+        for _ in 0..100 {
+            step(false, 1.0);
+        }
+        assert!(step(false, 1.0).position.distance_to(&chase.position) < 1e-6);
     }
 
     #[test]
