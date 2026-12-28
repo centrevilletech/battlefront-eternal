@@ -2493,9 +2493,14 @@ impl ApplicationHandler for StandaloneWindowApp {
             | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
             self.pad_keyboard_mouse();
         }
-        // F11 is reserved even in text fields and binding prompts. Consume both
-        // edges before Slint, setup or combat input can act on the same key.
         if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
+            if matches!(self.state, AppState::Shell)
+                && self.shell.as_ref().is_some_and(|s| shell::ignore_join_repeat(&s.app, key.repeat))
+            {
+                return;
+            }
+            // F11 is reserved even in text fields and binding prompts. Consume both
+            // edges before Slint, setup or combat input can act on the same key.
             if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
                 if key.state == ElementState::Pressed && !key.repeat && !*is_synthetic {
                     self.toggle_fullscreen();

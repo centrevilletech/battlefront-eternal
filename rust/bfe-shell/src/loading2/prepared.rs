@@ -158,8 +158,6 @@ struct Catalog {
 /// One world and language after validation. The map's duration travels
 /// separately from the local art choices.
 pub struct PreparedBackdrop {
-    /// A server announced a world before its add-on catalogue was available.
-    pub generic: bool,
     pub duration: MapLoadTicks,
     pub tip_ticks: NonZeroU32,
     pub pictures: Vec<String>,
@@ -328,7 +326,6 @@ impl PreparedBackdrop {
             .map(|entry| entry.pictures.clone())
             .unwrap_or_default();
         Ok(Self {
-            generic: !catalog.maps.contains_key(world) && online_title.is_some(),
             duration: MapLoadTicks::new(duration_ticks).ok_or("invalid map duration")?,
             tip_ticks: MapLoadTicks::new(display.tip_ticks)
                 .ok_or("invalid tip interval")?
@@ -457,13 +454,12 @@ mod tests {
         let base = book.to_string();
         assert!(PreparedBackdrop::read(base.as_bytes(), "new", None).is_err());
         let early = PreparedBackdrop::read_online(base.as_bytes(), "new", None, "Harbour").unwrap();
-        assert!(early.generic && early.pictures.is_empty());
+        assert!(early.pictures.is_empty());
         assert_eq!(early.fallback.as_deref(), Some("load/plain.png"));
         assert_eq!(early.duration.get(), 12 * TICKS_PER_SECOND);
         assert_eq!(early.title, "Harbour");
         book["maps"]["new"] = json!({"pictures":["load/new.png"], "tipsPrefix":"notes", "durationTicks":600});
         let resolved = PreparedBackdrop::read_online(book.to_string().as_bytes(), "new", None, "Harbour").unwrap();
-        assert!(!resolved.generic);
         assert_eq!(resolved.pictures, ["load/new.png"]);
         assert_eq!(resolved.duration.get(), 600);
     }

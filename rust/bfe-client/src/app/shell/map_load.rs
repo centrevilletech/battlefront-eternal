@@ -37,6 +37,55 @@ fn loading_uses_the_prepared_entry_not_a_script_guessed_from_the_map() {
     assert_eq!(loading_script(&lib, "bay2", "gcw", "con"), None);
 }
 
+enum OnlineBackdrop<'a> {
+    Keep,
+    Base,
+    Selected { root: &'a Path, keep_clock: bool },
+}
+
+/// An announcement can repeat during a rotation. The selected folder,
+/// however, can replace even a stock map's picture, tips and title.
+fn online_picture<'a>(current: Option<&PreparedBackdrop>, root: Option<&'a Path>) -> OnlineBackdrop<'a> {
+    match root {
+        Some(root) => OnlineBackdrop::Selected { root, keep_clock: current.is_some() },
+        None if current.is_some() => OnlineBackdrop::Keep,
+        None => OnlineBackdrop::Base,
+    }
+}
+
+#[test]
+fn admission_replaces_a_stock_maps_picture_without_restarting_its_clock() {
+    let base = tempfile::tempdir().unwrap();
+    let selected = tempfile::tempdir().unwrap();
+    for (dir, picture) in [(base.path(), "load/base.png"), (selected.path(), "load/replacement.png")] {
+        let book = serde_json::json!({
+            "language":"english", "languages":{"english":{"titles":{}, "tips":{}}},
+            "maps":{"bay":{"pictures":[picture], "tipsPrefix":"notes", "durationTicks":190}},
+            "display":{"progressBar":{"numLeds":4, "ledWidth":11, "ledHeight":8, "ledSpacing":1,
+                "ledMinIntensity":[0.25]}, "tipsBox":{}, "tipTicks":70, "loadingTextBlinkRate":0, "maxTipLines":1}
+        });
+        std::fs::create_dir_all(dir.join("common/shell")).unwrap();
+        std::fs::write(dir.join("common/shell/load2.json"), book.to_string()).unwrap();
+    }
+    let read = |root: &Path| {
+        let file = std::fs::File::open(root.join("common/shell/load2.json")).unwrap();
+        PreparedBackdrop::read_online(file, "bay", None, "Bay").unwrap()
+    };
+    assert!(matches!(online_picture(None, None), OnlineBackdrop::Base));
+    assert!(matches!(
+        online_picture(None, Some(selected.path())),
+        OnlineBackdrop::Selected { keep_clock: false, .. }
+    ));
+    let first = read(base.path());
+    assert_eq!(first.pictures, ["load/base.png"]);
+    assert!(matches!(online_picture(Some(&first), None), OnlineBackdrop::Keep));
+    let OnlineBackdrop::Selected { root, keep_clock } = online_picture(Some(&first), Some(selected.path())) else {
+        panic!("admission must replace the base picture");
+    };
+    assert!(keep_clock);
+    assert_eq!(read(root).pictures, ["load/replacement.png"]);
+}
+
 pub(super) struct MapLoad {
     data: PreparedBackdrop,
     sequence: MapLoadSequence,
@@ -283,22 +332,22 @@ impl ShellHost {
         self.upload_and_draw_batch();
     }
 
-    /// Replace a provisional picture with the add-on's own art. The
-    /// announcement may have started the clock many frames earlier.
+    /// The announcement may have started the clock many frames earlier.
     pub(super) fn online_backdrop(
         &mut self, map: &str, root: Option<&Path>, audio: &SharedAudioRouter,
     ) -> Result<(), String> {
-        let same = self.loading_map.as_deref() == Some(map) && self.map_load.is_some();
-        if same && (root.is_none() || self.map_load.as_ref().is_some_and(|load| !load.data.generic)) {
-            return Ok(());
-        }
-        // Both messages can arrive in the same frame. If the add-on's
-        // catalogue is damaged, still give the base display a chance.
-        if let Some(root) = root {
-            match self.start_backdrop(root, map, None, audio, same) {
-                Ok(()) => return Ok(()),
-                Err(error) if same => return Err(error),
-                Err(error) => eprintln!("battle loading: add-on pictures unavailable ({error})"),
+        let current = self.map_load.as_ref().filter(|_| self.loading_map.as_deref() == Some(map));
+        match online_picture(current.map(|load| &load.data), root) {
+            OnlineBackdrop::Keep => return Ok(()),
+            OnlineBackdrop::Base => {}
+            OnlineBackdrop::Selected { root, keep_clock } => {
+                // Both messages can arrive in the same frame. If the selected
+                // catalogue is damaged, still give the base display a chance.
+                match self.start_backdrop(root, map, None, audio, keep_clock) {
+                    Ok(()) => return Ok(()),
+                    Err(error) if keep_clock => return Err(error),
+                    Err(error) => eprintln!("battle loading: selected pictures unavailable ({error})"),
+                }
             }
         }
         self.prepare_family_loading(GameFamily::Swbf2, map, audio)

@@ -792,6 +792,11 @@ fn pending_join(app: &ShellApp) -> bool {
     matches!(&app.pending_action, Some(ShellAction::LaunchMultiplayer(mp)) if !local_host(mp))
 }
 
+/// Holding the key that submitted the password must not activate Back.
+pub(super) fn ignore_join_repeat(app: &ShellApp, repeat: bool) -> bool {
+    repeat && pending_join(app)
+}
+
 impl ModMaps {
     fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -4056,11 +4061,14 @@ mod multiplayer_form_tests {
                 maps.active = Some((maps.generation, rx));
                 assert!(maps.take_action(&mut app).is_none());
                 assert!(pending_join(&app));
+                assert!(ignore_join_repeat(&app, true));
+                assert!(!ignore_join_repeat(&app, false));
                 drop(tx);
                 assert!(maps.take_update().is_none());
             }
             assert!(maps.failed);
             let action = maps.take_action(&mut app).expect("original join");
+            assert!(!ignore_join_repeat(&app, true));
             assert!(!maps.blocks_launch(&action));
             let ShellAction::LaunchMultiplayer(join) = action else { panic!() };
             assert_eq!(join.server_id, remote.server_id);

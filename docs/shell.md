@@ -357,11 +357,12 @@ The original's screen behaves like this:
 - **The load** runs beside the screen (`rust/bfe-client` `app/loading.rs`).
   A worker resolves the map files while the window shows a moving loading
   label. Instant Action keeps that folder for the loading art and battle.
-  Online joins start with the base game’s loading art. For a Battlefront II
-  add-on absent from the catalogue, the game shows its fallback picture
-  and the map name. The battle worker sends the folder it chose using the
-  server’s mod rules. In both games the add-on’s pictures can then replace
-  the temporary art without restarting the clock or replaying sounds.
+  When hosting or joining online, the base game supplies the first picture
+  until the battle worker selects a folder under the server's mod rules.
+  Battlefront II shows a fallback picture and the map name for an add-on
+  absent from the base catalogue. In both games the selected folder supplies
+  pictures for add-on maps and replacements for stock maps. Changing pictures
+  keeps the clock running and does not replay the opening sounds.
   A background thread reads the battle's content and admits the world (or,
   online, joins the server); the window thread keeps drawing the screen
   every frame and spends what is left of each 60 Hz frame on the GPU work
