@@ -340,6 +340,11 @@ for clearance, how walkers turn out of wall contacts and how a soldier
 reaches a landed craft. Protocol 5 and the record layouts stay the same.
 Update clients and dedicated servers together.
 
+**Battlefront II recon droids.** In `bfe-sim-62`, a droid with a radial
+self-destruct charge stops when armed. Its pilot regains control of the
+soldier when the charge completes. The host applies the blast at the droid's
+position and publishes its effects. Update clients and servers together.
+
 **Aircraft and infantry fixes.** `bfe-sim-50` applies the 2004 aircraft
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay

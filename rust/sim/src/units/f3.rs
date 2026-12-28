@@ -353,6 +353,7 @@ pub(crate) struct Swbf2Effect {
     pub forward: Option<[f64; 3]>,
     pub duration: Option<f64>,
     pub owner: Option<(u32, f64)>,
+    pub remote: Option<Ref<ReconDroid>>,
 }
 
 pub(crate) fn push_swbf2_effect_in(
@@ -367,7 +368,7 @@ pub(crate) fn push_swbf2_effect_in(
         return;
     }
     let id = world_ctx.sim.strings.intern_str(name);
-    push_swbf2_effect_id_in(world_ctx, id, position, forward, duration, owner);
+    push_swbf2_effect_id_in(world_ctx, id, position, forward, duration, owner, None);
 }
 
 pub(crate) fn push_swbf2_effect_id_in(
@@ -377,6 +378,7 @@ pub(crate) fn push_swbf2_effect_id_in(
     forward: Option<[f64; 3]>,
     duration: Option<f64>,
     owner: Option<(u32, f64)>,
+    remote: Option<Ref<ReconDroid>>,
 ) {
     if world_ctx.movement.family() != bfe_family::GameFamily::Swbf2 {
         return;
@@ -388,6 +390,7 @@ pub(crate) fn push_swbf2_effect_id_in(
             forward,
             duration,
             owner,
+            remote,
         });
     }
 }
