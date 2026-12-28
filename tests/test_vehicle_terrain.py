@@ -121,8 +121,15 @@ class TerrainPaint(unittest.TestCase):
             self.assertEqual(meshes[1]["axes"], [3, 0])
             self.assertEqual(rows, bytes([0, 255, 0, 0, 0, 0, 0, 0]) * 4)
 
+    def test_unpainted_patch_keeps_geometry_and_uses_slot_zero(self):
+        data = painted_terrain([patch([]), patch([9])])
+        ground = parse_terrain(data, 0, len(data))
+        self.assertEqual(len(ground["indices"]), 12)
+        self.assertEqual(ground["weights"], (bytes([255]) + bytes(9)) * 4 + (bytes(9) + bytes([255])) * 4)
+        self.assertEqual(next(terrain_batches(ground))["layerSlots"], [0, 9])
+
     def test_invalid_lists_do_not_silently_paint_defaults(self):
-        for ids in ([], [0, 1, 2, 3, 4], [0, 10], [0, 1, 2, 3]):
+        for ids in ([0, 1, 2, 3, 4], [0, 10], [0, 1, 2, 3]):
             data = painted_terrain([patch(ids, overlays=False)])
             with self.subTest(ids=ids), self.assertRaises(ValueError):
                 parse_terrain(data, 0, len(data))

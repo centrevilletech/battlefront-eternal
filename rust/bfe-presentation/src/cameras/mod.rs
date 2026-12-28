@@ -64,6 +64,7 @@ pub struct Phase {
     motion: motion::Motion,
     vehicle: vehicle::Vehicle,
     turret: vehicle::Turret,
+    turret_zoom: Option<f64>,
     death: death::Death,
     shake: shake::Shake,
     last_turret: f64,
@@ -173,6 +174,7 @@ impl Phase {
             motion: motion::Motion::new(),
             vehicle: vehicle::Vehicle::new(),
             turret: vehicle::Turret::new(),
+            turret_zoom: None,
             death: death::Death::default(),
             shake: shake::Shake::default(),
             last_turret: -1.0,
@@ -230,6 +232,14 @@ impl Phase {
     pub fn set_responsive_remote(&mut self, enabled: bool) {
         self.responsive_remote = enabled;
     }
+    /// The displayed 2005 gunner's own sight. Changing gun or gunner drops
+    /// the previous lens even if the new emplacement has the same numeric id.
+    pub fn set_turret_zoom(&mut self, zoom: Option<f64>, reset: bool) {
+        if reset {
+            self.turret.fov = None;
+        }
+        self.turret_zoom = zoom;
+    }
     /// Enable or disable the 2005 game's authored `TrackCenter` / `TrackOffset`
     /// / `TiltValue` chase camera for ground vehicle pilots (hover, tread, and
     /// speeder hulls). Defaults to `false` so 2004 ground vehicle chase framing
@@ -237,6 +247,11 @@ impl Phase {
     pub fn set_authored_pilot_chase(&mut self, enabled: bool) {
         self.authored_pilot_chase = enabled;
         self.vehicle.authored_pilot_chase = enabled;
+    }
+    /// The 2005 side roll last shown, which this frame's `DIVE` belongs to.
+    /// Defaults to `None`: a 2004 dive runs on the frame's time.
+    pub fn set_roll_clock(&mut self, roll: Option<motion::RollClock>) {
+        self.motion.roll = roll;
     }
     // Cold preview/test lifecycle reset, with all linear buffers retained.
     // This mirrors recreating the old camera controllers on a fresh scene.
@@ -251,6 +266,7 @@ impl Phase {
         self.vehicle = vehicle::Vehicle::new();
         self.vehicle.authored_pilot_chase = self.authored_pilot_chase;
         self.turret = vehicle::Turret::new();
+        self.turret_zoom = None;
         self.death = death::Death::default();
         self.shake = shake::Shake::default();
         self.last_turret = -1.0;
@@ -720,7 +736,8 @@ impl Phase {
                 &look_basis(direction, up),
                 &Vector3::new(1.0, 1.0, 1.0),
             );
-            let view = seat(
+            let first = flag(a, f::FIRST_PERSON);
+            let mut view = seat(
                 a,
                 f::TURRET_EYE,
                 f::TURRET_CENTER,
@@ -731,6 +748,12 @@ impl Phase {
                 f::TURRET_RATES,
                 f::TURRET_AIM,
             );
+            // The 2004 TurretCamera takes its zoom base from firstFov,
+            // even in chase. A 2005 gun's sight magnifies the active view:
+            // give that slot the chase angle when the gunner stays outside.
+            if self.turret_zoom.is_some() && !first {
+                view.first = view.third;
+            }
             let eye = if flag(a, f::TURRET_CANONICAL_EYE) {
                 vector(a, f::TURRET_EYE)
             } else {
@@ -756,10 +779,21 @@ impl Phase {
                 up,
                 direction,
                 eye,
-                flag(a, f::FIRST_PERSON),
-                1.0,
+                first,
+                self.turret_zoom.unwrap_or(1.0),
                 world,
             );
+            // A tilted chase camera looks below the gun's line. Keep that
+            // line at its original screen height as the lens eases in and out,
+            // or it leaves the picture at high power. Rotate only the view,
+            // after placing the camera at the authored rest and testing walls.
+            if self.turret_zoom.is_some() && !first && view.tilt != 0.0 {
+                if let Some(fov) = self.turret.fov.filter(|&fov| fov < view.third) {
+                    let scale = T::tan(fov / 2.0) / T::tan(view.third / 2.0);
+                    let tilt = T::atan(T::tan(view.tilt) * scale);
+                    cam.q = mul(cam.q, axis::<T>(Vector3::new(1., 0., 0.), view.tilt - tilt));
+                }
+            }
         } else {
             mode = modes::SOLDIER as f64;
             self.soldier.chase = self.chase.get(id).copied().flatten();

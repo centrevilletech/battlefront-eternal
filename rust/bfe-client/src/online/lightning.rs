@@ -152,8 +152,8 @@ pub struct Guns {
     pub shooters: Vec<Vec<(usize, usize)>>,
     /// The weapons whose shot the player's own client shows at the trigger
     /// press (PredictedShots.fire: any that fires a round or grenade, but for
-    /// emitter lightning), and each weapon's registry id and thrown-weapon
-    /// kind (`Some(true)` grenade, `Some(false)` dispenser/detonator/remote)
+    /// emitter lightning), and each weapon's registry id and hand-throw
+    /// pose (`Some(true)` grenade, `Some(false)` dispenser/detonator/remote)
     /// by its place in the battle's weapon list.
     pub ahead: Vec<bool>,
     pub ids: Vec<usize>,
@@ -165,7 +165,12 @@ pub struct Guns {
 pub(crate) fn predicts_ahead(ordnance_base: Option<&str>) -> bool {
     ordnance_base.is_some_and(|base| base != "emitterordnance")
 }
-pub(crate) fn thrown_weapon_kind(weapon_base: Option<&str>) -> Option<bool> {
+/// A weapon can use the grenade or remote timer and still fire from the
+/// shoulder. Only an explicit HideOnFire zero keeps it in the hand on release.
+pub(crate) fn thrown_weapon_kind(weapon_base: Option<&str>, hide_on_fire: Option<f64>) -> Option<bool> {
+    if hide_on_fire == Some(0.) {
+        return None;
+    }
     match weapon_base? {
         "grenade" => Some(true),
         "dispenser" | "detonator" | "remote" => Some(false),
@@ -301,7 +306,15 @@ impl Guns {
             thrown: defs
                 .weapons
                 .iter()
-                .map(|weapon| thrown_weapon_kind(weapon.record.get("base").and_then(Value::as_str)))
+                .map(|weapon| {
+                    let base = weapon.record.get("base").and_then(Value::as_str);
+                    let hide = if swbf2 {
+                        weapon.record.get("HideOnFire").and_then(Value::as_f64)
+                    } else {
+                        None
+                    };
+                    thrown_weapon_kind(base, hide)
+                })
                 .collect(),
         };
         for weapon in &defs.weapons {

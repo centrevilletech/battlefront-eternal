@@ -180,8 +180,8 @@ fn swbf2_unit_pairs(content: &BattleContent, class_name: &str) -> Option<Vec<(St
     Some(bfe_content::map::read_property_pairs(unit.get("properties")))
 }
 /// The rig bones a vehicle's clips move.
-fn animated_bones(t: &bfe_content::content::VehicleTemplate) -> Vec<usize> {
-    t.clips.as_ref().map_or(vec![], |c| {
+fn animated_bones(clips: Option<&bfe_content::clips::Clips>) -> Vec<usize> {
+    clips.map_or(vec![], |c| {
         c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
     })
 }
@@ -191,7 +191,7 @@ pub(super) fn rig_records(
 ) -> Result<Value, String> {
     let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
     let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
-    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t),
+    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t.clips_of(&class.record).as_ref()),
         "hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]});
     let bytes = bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(row)).map_err(|e| e.to_string())?)?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
@@ -422,8 +422,26 @@ struct Slot {
     // Its body among the foot detectors (first foot), and this frame's walk
     // phase and blend as drawn.
     feet: Option<usize>,
+    foot_generation: u32,
     walk: [f64; 2],
     cable: Option<tethers::Cable>,
+}
+impl Slot {
+    fn bind(&mut self, identity: (u32, u32)) {
+        self.identity = Some(identity);
+        self.dying = false;
+        // Network generations are per identity. A different hull can take
+        // this same rig with the same generation, even within one frame.
+        self.foot_generation = self.foot_generation.wrapping_add(1);
+    }
+
+    fn foot_motion(&self, row: &mut [f64]) {
+        use bfe_presentation::layout::foot_input as fi;
+        row[fi::PRESENT] = (self.identity.is_some() && !self.dying) as u8 as f64;
+        row[fi::GENERATION] = self.foot_generation as f64;
+        row[fi::PHASE] = self.walk[0];
+        row[fi::BLEND] = self.walk[1];
+    }
 }
 pub struct Hulls {
     pub owner: Box<Vehicles>,
@@ -479,6 +497,7 @@ impl Hulls {
                 continue;
             };
             let t = &content.content.vehicle_templates[template];
+            let clips = t.clips_of(&class.record);
             let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
@@ -641,7 +660,7 @@ impl Hulls {
                 ("death01", "death"),
                 ("takeoff", "takeoff"),
             ] {
-                descriptor[key] = if let Some(c) = t.clips.as_ref().and_then(|c| c.get(name)) {
+                descriptor[key] = if let Some(c) = clips.as_ref().and_then(|c| c.get(name)) {
                     let handle = owner.load_clip(
                         c.frames_f64() as usize,
                         c.fps,
@@ -717,7 +736,7 @@ impl Hulls {
                 rider,
                 hover,
                 death_span,
-                feet: walker_feet(&class.record, &records, &bones, t.clips.as_ref(), walk_length, &effect),
+                feet: walker_feet(&class.record, &records, &bones, clips.as_ref(), walk_length, &effect),
                 fx,
             });
         }
@@ -751,6 +770,7 @@ impl Hulls {
                     health: 0.,
                     boosting: false,
                     feet: foot,
+                    foot_generation: 0,
                     walk: [0.; 2],
                     cable: if m.has_tow {
                         Some(tethers::Cable::new(bridge, tow_program.unwrap())?)
@@ -991,6 +1011,7 @@ impl Hulls {
             self.mounts.reset();
             self.bodies.clear();
             for slot in &mut self.slots {
+                slot.foot_generation = slot.foot_generation.wrapping_add(1);
                 if let Some(cable) = &mut slot.cable { cable.state = None; }
             }
             self.epoch = receiver.epoch;
@@ -1082,8 +1103,7 @@ impl Hulls {
                     self.refused += 1;
                     continue;
                 };
-                self.slots[i].identity = Some(key);
-                self.slots[i].dying = false;
+                self.slots[i].bind(key);
                 self.bound.insert(key, i);
                 i
             };
@@ -1190,26 +1210,10 @@ impl Hulls {
                 [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
-                let mut aim = prediction.aim;
-                // A ground pilot's look is his seat's aim, and the replay has
-                // taken every command's: the counts no command has yet turn
-                // the shown aim the same way (a craft's stick has no preview).
-                if let (Some(view), Some(hull), false) = (m.views.first(), &prediction.state, m.flying) {
-                    use bfe_presentation::network_layout::{net_preview_frame as p, net_preview_output as po};
-                    let a = &mut self.preview.frame;
-                    a.fill(0.);
-                    a[p::ENABLED] = 1.;
-                    a[p::PREDICTED] = 1.;
-                    a[p::ZOOM] = 1.;
-                    a[p::VEHICLE_ACTIVE] = 1.;
-                    a[p::HULL_YAW] = hull.yaw;
-                    a[p::SEAT_YAW] = aim[0];
-                    a[p::SEAT_PITCH] = aim[1];
-                    view.preview(a, false);
-                    history.preview_loose(&mut self.preview);
-                    self.preview.present();
-                    aim = [self.preview.output[po::VEHICLE_YAW], self.preview.output[po::VEHICLE_PITCH]];
-                }
+                let aim = match m.views.first() {
+                    Some(view) => prediction.shown_aim(view, history, &mut self.preview),
+                    None => prediction.aim,
+                };
                 self.seat_yaw = Some(aim[0]);
                 let x = &mut self.owner.stream_in[start..][..seat::STRIDE];
                 x[seat::AIM_YAW] = aim[0];
@@ -1347,10 +1351,7 @@ impl Hulls {
                     x[fi::PRESENT] = 0.;
                     continue;
                 };
-                x[fi::PRESENT] = (s.identity.is_some() && !s.dying) as u8 as f64;
-                x[fi::GENERATION] = s.identity.map_or(0., |i| i.1 as f64);
-                x[fi::PHASE] = s.walk[0];
-                x[fi::BLEND] = s.walk[1];
+                s.foot_motion(x);
                 x[fi::ROOT_Y] = nodes[n::WORLD + 13];
                 let at = (bone + 1) * n::STRIDE + n::WORLD;
                 x[fi::MATRIX..fi::MATRIX + 16].copy_from_slice(&nodes[at..at + 16]);
@@ -1561,10 +1562,18 @@ fn walker_feet(
     length: f64,
     effect: &dyn Fn(&str) -> Option<usize>,
 ) -> Option<(Value, Option<usize>, Vec<usize>)> {
-    let fx = authored_json(record.get("fx")?);
+    let footfalls = record.get("footfalls");
+    let fx = authored_json(footfalls.or_else(|| record.get("fx"))?);
     let group = fx["stomp"]["effect"].as_str().and_then(effect);
     let feet = fx["feet"].as_array().filter(|f| !f.is_empty())?;
     let clips = clips?;
+    let rate = bfe_content::odf::num(record.get("settings").and_then(|s| s.get("AnimationSpeed")), 1.);
+    let rate = if rate > 0. { rate } else { 1. };
+    // Foot::new samples 16 times per 60 Hz tick for every foot, direction
+    // and replica. Skip an excessively slow 2005 cycle before admission.
+    if footfalls.is_some() && length / rate > 30. {
+        return None;
+    }
     let walk: Vec<Value> = ["walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot"]
         .iter()
         .map(|name| clips.get(name).map(|c| json!({"frames":c.frames_f64() as usize,"fps":c.fps,"rootMotion":c.root_motion,"tracks":c.tracks.iter().map(|t| *t as i32).collect::<Vec<_>>(),"data":c.data()})))
@@ -1579,7 +1588,6 @@ fn walker_feet(
         foot_bones.push(bone.unwrap_or(0));
     }
     let rules = &fx["stomp"];
-    let rate = bfe_content::odf::num(record.get("settings").and_then(|s| s.get("AnimationSpeed")), 1.);
     let content = integers(json!({
         "bones": bones,
         "root": records["poseRoot"].as_i64().unwrap_or(-1),
@@ -1590,7 +1598,7 @@ fn walker_feet(
         "threshold": rules["threshold"].as_f64().unwrap_or(0.15),
         "hydraulic": rules["hydraulic"].as_f64().unwrap_or(1.),
         "centred": !feet.iter().any(|f| f["bottom"].is_array()),
-        "rate": if rate > 0. { rate } else { 1. },
+        "rate": rate,
     }));
     (length > 0.).then_some((content, group, foot_bones))
 }
@@ -1817,6 +1825,98 @@ mod heading_tests {
         let q = three::Quaternion::new(0., (yaw * 0.5).sin(), 0., (yaw * 0.5).cos());
         assert!((camera_angles(&q, false).y - yaw).abs() < 1e-12);
         assert!((camera_angles(&q, true).y - (std::f64::consts::PI - yaw)).abs() < 1e-12);
+    }
+
+    fn synthetic_walker_feet(count: usize, rate: &str) -> Option<bfe_presentation::feet::Content> {
+        let feet: Vec<_> = (0..count).map(|i| json!({"bone":"ankle","bottom":[i,-1,0]})).collect();
+        let class = bfe_content::json::parse(&json!({
+            "settings":{"AnimationSpeed":rate}, "fx":{},
+            "footfalls":{"feet":feet,"stomp":{"detection":1,"hydraulic":0.5}}
+        }).to_string()).unwrap();
+        let records = json!({"nodes":[{},{"name":"Ankle"}],"poseRoot":-1});
+        let bones = [json!({"parent":-1,"position":[0,1,0],"quaternion":[0,0,0,1],"scale":[1,1,1]})];
+        let meta = bfe_content::json::parse(r#"{"fps":6,"clips":{
+            "walk_leftfoot_rightfoot":{"frames":4,"tracks":[0],"offset":0,"travel":[1,0,0]},
+            "walk_rightfoot_leftfoot":{"frames":4,"tracks":[0],"offset":28,"travel":[1,0,0]}
+        }}"#).unwrap();
+        let keys: Vec<_> = [1., 1., 3., 3., 3., 3., 1., 1.].into_iter()
+            .flat_map(|y| [0., 0., 0., 1., 0., y, 0.]).collect();
+        let clips = bfe_content::clips::load_clips(&meta, &keys.into(), None).unwrap();
+        let (data, group, nodes) = walker_feet(&class, &records, &bones, Some(&clips), 1., &|_| None)?;
+        assert_eq!(group, None);
+        assert_eq!(nodes, vec![0; count]);
+        Some(array(&data).unwrap())
+    }
+
+    #[test]
+    fn walker_footfalls_refuse_an_unbounded_schedule_before_registration() {
+        assert!(synthetic_walker_feet(4, "0.000001").is_none());
+        assert!(synthetic_walker_feet(4, "0.5").is_some());
+    }
+
+    fn walker_slot() -> Slot {
+        Slot {
+            rig: 0, model: 0, identity: None, active: true, skin: Vec::new(), dying: false,
+            velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 1., boosting: false,
+            feet: Some(0), foot_generation: 0, walk: [0.; 2], cable: None,
+        }
+    }
+
+    fn show_feet(feet: &mut bfe_presentation::feet::Feet, slot: &Slot) {
+        use bfe_presentation::layout::{foot_frame as ff, foot_input as fi};
+        feet.input[ff::DT] = 1. / 60.;
+        for row in feet.input[ff::STRIDE..].as_chunks_mut::<{ fi::STRIDE }>().0 {
+            slot.foot_motion(row);
+            row[fi::MATRIX..fi::MATRIX + 16].copy_from_slice(&Matrix4::default().elements);
+        }
+        feet.frame();
+    }
+
+    #[test]
+    fn walker_footfalls_follow_the_shown_cycle_without_a_dust_effect() {
+        use bfe_presentation::layout::foot_event as fe;
+
+        for count in [4, 6] {
+            let mut feet = bfe_presentation::feet::Feet::default();
+            feet.add(synthetic_walker_feet(count, "1").unwrap());
+            let mut slot = walker_slot();
+            slot.bind((1, 1));
+            let mut events = vec![Vec::new(); count];
+            for tick in 0..=150 {
+                slot.walk = [(tick % 60) as f64 / 60., (1..=120).contains(&tick) as u8 as f64];
+                show_feet(&mut feet, &slot);
+                for (i, foot) in feet.output.as_chunks::<{ fe::STRIDE }>().0.iter().enumerate() {
+                    assert_eq!(foot[fe::POSITION], i as f64);
+                    let counts = (foot[fe::COUNT], foot[fe::LIFTS]);
+                    if counts != (0., 0.) {
+                        events[i].push(counts);
+                    }
+                }
+            }
+            // Each type 1 foot plants on setting off, then lifts and plants once per stride.
+            for foot in events {
+                assert_eq!(foot, [(1., 0.), (0., 1.), (1., 0.), (0., 1.), (1., 0.)]);
+            }
+        }
+    }
+
+    #[test]
+    fn walker_footfalls_reset_when_another_identity_reuses_the_same_generation() {
+        use bfe_presentation::layout::foot_event as fe;
+
+        let mut feet = bfe_presentation::feet::Feet::default();
+        feet.add(synthetic_walker_feet(1, "1").unwrap());
+        let mut slot = walker_slot();
+        slot.bind((1, 7));
+        show_feet(&mut feet, &slot);
+        // The replacement is already moving. It did not set off from the previous hull's standstill.
+        slot.bind((2, 7));
+        slot.walk = [0.1, 1.];
+        show_feet(&mut feet, &slot);
+        assert_eq!((feet.output[fe::COUNT], feet.output[fe::LIFTS]), (0., 0.));
+        slot.walk = [0.3, 1.];
+        show_feet(&mut feet, &slot);
+        assert_eq!(feet.output[fe::LIFTS], 1.);
     }
 
     #[test]

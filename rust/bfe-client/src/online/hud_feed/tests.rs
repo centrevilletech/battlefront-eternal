@@ -168,8 +168,11 @@ fn a_new_battle_reusing_unit_ids_must_publish_its_own_roster_slots() {
     feed.sync_epoch(1.);
     assert_eq!(feed.unit_slot(7, 3), Some(2));
     assert_eq!(feed.unit_slot(7, 4), None);
+    let shot = Shot { owner_id: 7, owner_generation: 3, mount_id: 0, mount_generation: 0, seat: 0, weapon_id: 5, tick: 1. };
+    feed.waiting.push((121., shot));
     feed.sync_epoch(2.);
     assert_eq!(feed.unit_slot(7, 3), None);
+    assert!(feed.waiting.is_empty(), "nor is a shot of the last battle still waiting for them");
 }
 
 #[test]
@@ -231,7 +234,7 @@ fn a_local_player_without_a_roster_name_is_player_one() {
 
 #[test]
 fn shots_flash_the_mount_or_the_shooter_for_that_weapon_s_delay() {
-    let (feed, mut hud) = (Feed::new(tables()), Recorder::default());
+    let (mut feed, mut hud) = (Feed::new(tables()), Recorder::default());
     let shot = |owner: u32, mount: u32, seat: usize, weapon: u32| Shot {
         owner_id: owner,
         owner_generation: 2,
@@ -239,6 +242,7 @@ fn shots_flash_the_mount_or_the_shooter_for_that_weapon_s_delay() {
         mount_generation: 2,
         seat,
         weapon_id: weapon,
+        tick: 0.,
     };
     // On foot: his own weapon of that name.
     assert!(feed.shot(&mut hud, &shot(8, 0, 0, 5), &world));
@@ -322,6 +326,14 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
     push(3., r#"{"kind":"squad","ownerId":7,"ownerGeneration":1,"label":"hold"}"#);
     feed.frame(&mut hud, &receiver, &teams());
     assert_eq!(hud.events[2..], [[C::SQUAD as f64, 2., 0., 0., 0.]]);
+}
+
+impl Feed {
+    // Run the two steps of a HUD frame that track command vehicles.
+    fn lost_posts(&mut self, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
+        self.follow(receiver);
+        self.take_lost_posts()
+    }
 }
 
 #[test]

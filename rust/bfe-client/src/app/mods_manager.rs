@@ -1520,6 +1520,12 @@ impl ModsManager {
                             } else {
                                 format!("{name} is installed and on.")
                             };
+                            let lost = current.record.problems.iter().filter(|p| p.starts_with(bfe_desktop::mods::MAP_LEFT_OUT)).count();
+                            match lost {
+                                0 => {}
+                                1 => p.detail.push_str(" 1 map was left out. See NOTES."),
+                                _ => p.detail.push_str(&format!(" {lost} maps were left out. See NOTES.")),
+                            }
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
                         }
@@ -3299,6 +3305,21 @@ mod tests {
             manager.job_event(JobEvent::Installed(Err("The add-on scripts have no game data to prepare.".into())));
             assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.outcome.as_ref().is_some_and(|o| o.as_ref().is_err_and(|text| text.contains(says)))));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_install_names_the_loss_on_the_finished_sheet() {
+        let dir = temp_profile("partial-install");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut pack = record("ridge", "Ridge", GameFamily::Swbf2, &[]);
+        pack.problems = vec!["Missing optional sound".into(), "Map left out: lake. Missing lake.lvl".into()];
+        install_record(&ctx, &pack);
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let installed = manager.installed[0].clone();
+        manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ridge".into(), false)));
+        manager.job_event(JobEvent::Installed(Ok(Box::new(installed))));
+        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.ends_with("1 map was left out. See NOTES.")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

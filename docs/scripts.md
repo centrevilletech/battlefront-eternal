@@ -144,6 +144,9 @@ movement inputs. Spawned soldiers use the mission ceiling.
 An ordinary Hero Assault class keeps its health while idle. A human in a
 designated hero slot loses ten health per second. An early credited enemy
 soldier kill restores up to 150 health, capped at the class maximum.
+Health packs and medical droids cannot extend that time. The hero can
+still take ammunition from a mixed pack and leaves a health-only pack
+available to other soldiers.
 Hero Assault rosters use ordinary class slots for both teams. The mission
 starts with an empty goal table and publishes ordered goals after setup.
 The world supplies the handle allocator before the entry chunk runs.

@@ -148,7 +148,7 @@ fn pivot(value: Option<&Value>) -> Vector3 {
 /// The rig's inputs for a vehicle class: its definition in the battle's
 /// vehicle file (`data.classes[name]`) and its model's template.
 pub fn hull_desc(class: &Value, template: &VehicleTemplate) -> HullDesc {
-    let (animated, has_clips) = clips_animated(template.clips.as_ref());
+    let (animated, has_clips) = clips_animated(template.clips_of(class).as_ref());
     hull_records(class, &template.rig, &template.muzzle_tips, animated, has_clips)
 }
 

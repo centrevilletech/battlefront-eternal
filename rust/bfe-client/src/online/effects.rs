@@ -107,6 +107,15 @@ impl Spawner {
     pub fn playing(&self, handle: u32) -> bool {
         self.live(handle).is_some()
     }
+    /// Draws refer to the frame's output row, not the slot number. A live
+    /// combat effect always precedes any separately mounted effects.
+    pub(super) fn model_drawn(&self, handle: u32, owners: &[usize]) -> bool {
+        let Some(id) = self.live(handle) else { return false };
+        self.owner.effect_output.as_chunks::<{ eo::STRIDE }>().0.iter()
+            .take(self.owner.header[h::EFFECTS] as usize)
+            .position(|row| row[eo::ID] == id as f64 && row[eo::GENERATION] == self.generation[id] as f64)
+            .is_some_and(|index| owners.contains(&index))
+    }
     /// Effect.move: the effect follows its owner. Without a turn or a
     /// velocity it keeps the one it had.
     pub fn sync(&mut self, handle: u32, position: [f64; 3], turn: Option<[f64; 4]>, velocity: Option<[f64; 3]>) {

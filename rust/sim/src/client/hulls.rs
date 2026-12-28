@@ -255,9 +255,11 @@ impl Session {
                     seat_look_with(&mut Look(&mut self.hull), look.x, look.y, &scales).unwrap();
                 }
             }
+            let mut looked = 0.0;
             if !self.hull.flying {
                 let s = &mut self.hull.seats[0]; s.aim_yaw = s.look_yaw.unwrap_or(s.aim_yaw); s.pitch = s.look_pitch.unwrap_or(s.pitch);
                 self.hull.clamp_aim(0);
+                looked = self.hull.driver_view();
             }
             let mut world = World { collision: &mut self.collision, state, map: &self.map, environment: &self.environment,
                 tunings: self.tunings, members: &self.members, teams: &self.teams, relations, body: self.hull.body };
@@ -282,6 +284,8 @@ impl Session {
                     // A 2005 driver's boost request: the sprint hold his gesture latch keeps down.
                     boost: self.hull.boost.is_some() && self.held & (1 << crate::gen::ClientHeld::Sprint as u8) != 0, boost_free: false };
                 self.hull.tick(&mut world, SUBSTEP, &input); self.hull.tick(&mut world, SUBSTEP, &input);
+                // Of a soldier this is the turn his own look gave; of a driver, what the tick turned his view besides it.
+                result.look_yaw = crate::vehicles::hull::angle(self.hull.seats[0].aim_yaw - looked);
             }
             let pose = self.hull.pose.as_ref().unwrap(); self.from_walk = [pose.walk_phase, pose.walk_blend];
             self.hull.walk(STEP); self.store(); self.tick = tick;

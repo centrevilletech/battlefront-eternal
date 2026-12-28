@@ -209,6 +209,12 @@ On the **INSTALLED** tab you can:
   its saved source without downloading it again. Keep the audio folder
   intact because it also contains the original sounds.
 
+If a map pack has missing files, the Mod Manager keeps the playable maps.
+The finished screen tells you how many maps were left out. Open **NOTES**
+on the installed mod to see their names and the missing files. If an older
+Battlefront (2004) add-on has missing soldiers or a server reports different
+map content, choose **Prepare Again**.
+
 Options that only affect audio, interface or visual unit appearances remain
 each player's own choice even when playing online. Options that affect scripts,
 hero collision scale, vehicle flight rules or battle rules follow the server
@@ -429,7 +435,8 @@ bfeserver mods remove some-mod
   `$BFE_GAME_DIR`), read only.
 - Only `modsDir` and the overlay cache under it are written: the prepared
   game data may sit in a read-only shared folder.
-- `list` shows each mod's version, size, state and what it does online;
+- `list` shows each mod's version, size, state and what it does online.
+  It names omitted maps before other preparation notes.
   `check` measures again which of the game's missions it plays as the game
   does (done after every preparation).
 - Changes take effect from the server's next battle.

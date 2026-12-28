@@ -107,9 +107,11 @@ def parse_terrain(data, body, end):
         overlays = []
         for t, b, e in chunks(data, pb, pe):
             if t == b"INFO":
-                if e <= b or not 1 <= data[b] <= 4 or e - b < 1 + data[b]:
+                if e <= b or data[b] > 4 or e - b < 1 + data[b]:
                     raise ValueError(f"unsupported terrain patch {i} layer list")
-                painted = list(data[b + 1:b + 1 + data[b]])
+                # A zero count still draws one pass with the default
+                # texture index. Keep the patch and its collision intact.
+                painted = list(data[b + 1:b + 1 + data[b]]) or [0]
                 if max(painted) >= len(layers):
                     raise ValueError(f"terrain patch {i} layer outside LTEX")
             elif t == b"VBUF" and e - b >= 12:

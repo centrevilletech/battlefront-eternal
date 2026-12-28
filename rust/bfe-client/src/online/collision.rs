@@ -39,6 +39,7 @@ fn hull_rotation(fact: &[f64], leans: bool) -> Quaternion {
 }
 pub struct Bodies {
     rows: Vec<Body>,
+    kernels: Box<[u32]>,
     bound: Index,
     pub flags: Vec<f64>,
     pub refused: u64,
@@ -57,7 +58,9 @@ impl Bodies {
             }
         }
         let flags = vec![0.; collision.state.worlds[world as usize].order.len()];
-        Self { rows, bound: Index::new(128), flags, refused: 0 }
+        // Only the occupants change. Reuse this list for every 2004 reticle sight line.
+        let kernels = rows.iter().map(|row| row.kernel).collect();
+        Self { rows, kernels, bound: Index::new(128), flags, refused: 0 }
     }
     /// A hull this client has a body for: the body's slot in the collision
     /// world and the class's collision box in the hull's own frame.
@@ -66,8 +69,8 @@ impl Bodies {
         Some((row.kernel, row.bounds))
     }
     /// Every hull's body.
-    pub fn kernels(&self) -> Vec<u32> {
-        self.rows.iter().map(|row| row.kernel).collect()
+    pub fn kernels(&self) -> &[u32] {
+        &self.kernels
     }
     pub fn colliders(&self) -> impl Iterator<Item = (u32, Collider)> + '_ {
         self.rows.iter().map(|row| (row.body, Collider { kernel: row.kernel, local_bounds: row.bounds, walls: vec![], springs: vec![] }))
