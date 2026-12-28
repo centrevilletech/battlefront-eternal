@@ -804,7 +804,8 @@ pub struct Scene {
     frame: Option<SceneFrame>,
     // Graphics.textures: the content's images, which follow the anisotropy
     // setting, and the value they were last given.
-    filtered: Vec<(u32,bool)>,
+    // Each with whether it is compressed and whether it is clamped (image_sampling).
+    filtered: Vec<(u32,bool,bool)>,
     anisotropy: f64,
     water: Option<crate::water_host::WaterHost>,
     water_data: usize,
@@ -1070,6 +1071,18 @@ fn content_sampling(anisotropy: f64) -> String {
     format!(
         r#"{{"wrapS":1000,"wrapT":1000,"wrapR":1000,"min":1008,"mag":1006,"anisotropy":{anisotropy},"flip":false,"premultiply":false,"alignment":1,"mipmaps":true,"compare":null}}"#
     )
+}
+/// [`content_sampling`] for one image: a compressed one brings its own mips, and a clamped
+/// one ends at its edges instead of repeating, with the same filtering.
+pub(crate) fn image_sampling(anisotropy: f64, compressed: bool, clamped: bool) -> String {
+    let mut sampling = content_sampling(anisotropy);
+    if compressed {
+        sampling = sampling.replace("\"mipmaps\":true", "\"mipmaps\":false");
+    }
+    if clamped {
+        sampling = sampling.replace("\"wrapS\":1000,\"wrapT\":1000", "\"wrapS\":1001,\"wrapT\":1001");
+    }
+    sampling
 }
 /// Frees what a battle's opening read once its scene is built: the largest
 /// parts one at a time and the map's description a few thousand values at a
@@ -1790,7 +1803,7 @@ impl Scene {
             features,
             prepared_views,
             prepared_particles,
-            prepared_hud,
+            mut prepared_hud,
             prepared_sound,
             prop_bumps,
             sky_modes,
@@ -1845,7 +1858,7 @@ impl Scene {
         bridge.r.core.canvas_framebuffer = Some(canvas.framebuffer);
         let shadow_count=features[L::FEATURES_SHADOWS] as usize;
         bridge.r.cameras.input[bfe_render::cameras::layout::input::CASCADE_COUNT]=shadow_count as f64;
-        let sampling = &content_sampling(1.);
+        let scopes = prepared_hud.as_ref().filter(|_| !is_swbf2).map(|hud| hud.scope_images()).unwrap_or_default();
         let mut textures = vec![u32::MAX; content.textures.images.len()];
         // A seamed dome's picture also sampled mirrored across its width, for Enhanced.
         let mut mirrored = vec![u32::MAX; content.textures.images.len()];
@@ -1866,7 +1879,7 @@ impl Scene {
                 let mips=image.mips.iter().map(|m|serde_json::json!({"width":m.width,"height":m.height,"offset":m.offset,"length":m.length})).collect::<Vec<_>>();
                 resources.source_blocks(source,&image.data,&serde_json::to_string(&mips).map_err(|e|e.to_string())?)?;
             }else{resources.source_pixels(source,grey.as_deref().unwrap_or(&image.data))?;}
-            let sampling=if compressed{sampling.replace("\"mipmaps\":true","\"mipmaps\":false")}else{sampling.clone()};
+            let sampling = image_sampling(1., compressed, false);
             let sample = resources.sample(source, &sampling)?;
             resources.upload(sample)?;
             if sky_seams[i] {
@@ -1875,10 +1888,17 @@ impl Scene {
                 resources.upload(sample)?;
                 mirrored[i] = bridge.r.core.add_texture(resources.texture(sample)?);
             }
+            if let Some(hud) = prepared_hud.as_mut().filter(|_| scopes.contains(&i)) {
+                // The HUD's own copy, so anything else that shows this image still repeats it.
+                let sample = resources.sample(source, &image_sampling(1., compressed, true))?;
+                resources.upload(sample)?;
+                filtered.push((sample, compressed, true));
+                hud.set_scope_texture(i, bridge.r.core.add_texture(resources.texture(sample)?));
+            }
             // The texture is the only copy kept: anisotropy changes it in
             // place and compression applies at the next map load.
             resources.release_pixels(source)?;
-            filtered.push((sample,compressed));
+            filtered.push((sample, compressed, false));
             textures[i] = bridge.r.core.add_texture(resources.texture(sample)?);
             if budget.tick().await {
                 bridge.r.core.state.reset();
@@ -3361,10 +3381,8 @@ impl Scene {
             return Ok(());
         }
         self.anisotropy = value;
-        let sampling = content_sampling(value);
-        for &(sample,compressed) in &self.filtered {
-            let sampling=if compressed{sampling.replace("\"mipmaps\":true","\"mipmaps\":false")}else{sampling.clone()};
-            self.resources.sampling(sample, &sampling)?;
+        for &(sample, compressed, clamped) in &self.filtered {
+            self.resources.sampling(sample, &image_sampling(value, compressed, clamped))?;
         }
         self.bridge.r.core.state.reset();
         Ok(())
