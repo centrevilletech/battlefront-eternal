@@ -534,11 +534,17 @@ def command_posts(records, classes, skeletons, world_regions, world_name, locl):
     by_region = {r["name"].lower(): r for r in world_regions}
     posts = []
     post_class = None
+    holo_post = None
     for record in records:
         cls = classes.get(record["class"])
         if not cls or (cls["base"] or "").lower() != "commandpost":
             continue
         post_class = post_class or cls
+        # A destructible objective can come first. Keep the first post's
+        # capture rules and map scale, but take the shared visuals from
+        # the first post that actually references a hologram.
+        if holo_post is None and class_prop(cls, "HoloOdf"):
+            holo_post = cls
         props = dict(record["props"])
         matrix = mat4(record["xfrm"])
         skeleton = skeletons.get(class_prop(cls, "GeometryName", record["class"]))
@@ -573,7 +579,18 @@ def command_posts(records, classes, skeletons, world_regions, world_name, locl):
             kill = by_region.get(props.get("KillRegion", "").lower())
             posts[-1]["maxHealth"] = float(class_prop(cls, "MaxHealth"))
             posts[-1]["killRegion"] = {k: kill[k] for k in ("name", "type", "matrix", "size")} if kill else None
-    return posts, post_class
+    if not post_class:
+        return posts, None, None
+    holo_post = holo_post or post_class
+    settings = {
+        "neutralizeTime": float(class_prop(post_class, "NeutralizeTime", 12)),
+        "captureTime": float(class_prop(post_class, "CaptureTime", 10)),
+        "holoTurnOnTime": float(class_prop(holo_post, "HoloTurnOnTime", 2)),
+        "mapScale": float(class_prop(post_class, "MapScale", 1)),
+        # Side name -> hologram logo model.
+        "logos": {v.split()[0].lower(): v.split()[1].lower() for v in class_props(holo_post, "HoloImageGeometry") if len(v.split()) == 2},
+    }
+    return posts, settings, classes.get(class_prop(holo_post, "HoloOdf", ""))
 
 
 FOLIAGE_BASES = ("grasspatch", "leafpatch")
@@ -1618,10 +1635,9 @@ def extract_map(name, shared, sides):
     skeletons = {}
     for archive in [data, *shared]:
         collect_models(archive, {}, skeletons)
-    posts, post_class = command_posts(records, classes, skeletons, world_regions, world_name, locl)
+    posts, post_settings, holo_class = command_posts(records, classes, skeletons, world_regions, world_name, locl)
     spawns = command_post_paths(spawn_paths(data), posts)
     print(f"  spawn paths {list(spawns)} death regions {len(deaths)}", flush=True)
-    holo_class = classes.get(class_prop(post_class, "HoloOdf", "")) if post_class else None
     battles = {}
     for mission, setup in map_missions(name).items():
         own = zero_addon.mod_sides()
@@ -1659,14 +1675,7 @@ def extract_map(name, shared, sides):
         # own once a battle picks it.
         "missions": battles,
         "commandPosts": posts,
-        "commandPost": {
-            "neutralizeTime": float(class_prop(post_class, "NeutralizeTime", 12)),
-            "captureTime": float(class_prop(post_class, "CaptureTime", 10)),
-            "holoTurnOnTime": float(class_prop(post_class, "HoloTurnOnTime", 2)),
-            "mapScale": float(class_prop(post_class, "MapScale", 1)),
-            # Side name -> hologram logo model.
-            "logos": {v.split()[0].lower(): v.split()[1].lower() for v in class_props(post_class, "HoloImageGeometry") if len(v.split()) == 2},
-        } if post_class else None,
+        "commandPost": post_settings,
         "hologram": {
             "neutral": floats(class_prop(holo_class, "NeutralColor", "255 255 255")),
             "friendly": floats(class_prop(holo_class, "FriendlyColor", "30 220 30")),
