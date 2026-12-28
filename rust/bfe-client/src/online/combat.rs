@@ -701,6 +701,38 @@ const BOLT_LOOK: &[&str] = &[
     "base", "LaserTexture", "LaserGlowColor", "LightColor", "LaserWidth", "LaserLength", "GlowLength", "BlurLength",
     "FadeOutTime", "LightRadius",
 ];
+
+/// In 2004 the weapon is embedded in a unit or vehicle. The mod manifest
+/// records the enclosing entry, not a separate ordnance class. Use the same
+/// path the combat registry walked and only the pack selected for this battle.
+fn replaced_owner(
+    changes: &bfe_content::mods_changes::ModChanges,
+    path: &str,
+    vehicle_dir: &str,
+) -> bool {
+    if changes.is_empty() {
+        return false;
+    }
+    let Ok(keys) = serde_json::from_str::<Vec<String>>(path) else { return false };
+    match keys.as_slice() {
+        [root, section, owner, ..] if root == "vehicles" && section == "classes" => {
+            changes.entry(&format!("{vehicle_dir}/vehicles.json"), section, owner)
+        }
+        [root, side, section, owner, ..] if root == "sides" => {
+            changes.entry(&format!("sides/{side}/units.json"), section, owner)
+        }
+        _ => false,
+    }
+}
+
+/// A shared image needs a second handle when it is both a core and a
+/// beam, glow or modded bolt. Fall back to the original one-handle-per-image
+/// mapping if splitting would crowd out any later style.
+fn quad_handles_fit(mut layers: impl Iterator<Item = (usize, bool)>) -> bool {
+    let mut handles = std::collections::BTreeSet::new();
+    layers.all(|layer| !handles.insert(layer) || handles.len() <= limits::HANDLES)
+}
+
 /// A combat definition's own class name (the registry names each by its path).
 pub(super) fn class_name<'a>(path: &'a str, def: &'a bfe_content::Value) -> &'a str {
     def.get("class").and_then(bfe_content::Value::as_str).unwrap_or_else(|| path.rsplit(['.', '/']).next().unwrap_or(path))
@@ -890,6 +922,21 @@ impl Combat {
         let mut definitions = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
+        let changes = &content.mod_changes;
+        let core = |path: &str, def: &bfe_content::Value, laser: &str| {
+            def.get("base").and_then(bfe_content::Value::as_str) == Some("bolt")
+                && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
+                && !changes.picture(laser)
+                && !changes.picture("lightglow")
+                && !replaced_owner(changes, path, &content.content.battle.vehicle_dir)
+        };
+        let split = !swbf2 && quad_handles_fit(
+            prepared.textures.get("lightglow").map(|&image| (image, false)).into_iter()
+                .chain(defs.registry.definitions().filter_map(|(path, def)| {
+                    let name = def.get("LaserTexture")?.as_str()?;
+                    Some((*prepared.textures.get(name)?, core(path, def, name)))
+                })),
+        );
         // Ordnance's bounded quad handles map to renderer batches. Effects may
         // already own other batches, so renderer ids are never used as slots.
         let mut quad = |batch: Option<usize>| -> f64 {
@@ -927,15 +974,12 @@ impl Combat {
             let row = &mut ordnance.style_input[..s::STRIDE];
             row.fill(0.);
             let laser = def.get("LaserTexture").and_then(bfe_content::Value::as_str).unwrap_or("");
-            let section = if base == "explosion" { "expc" } else { "ordc" };
-            let changes = &content.mod_changes;
-            let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
             // The 2004 Classic bolt already has two additive glow layers.
             // Composite its coloured core over the scene so bright ground
             // cannot add through it. Keep mod-supplied looks as authored.
             row[s::CORE_BATCH] = if laser.is_empty() {
                 -1.
-            } else if base == "bolt" && !swbf2 && !modded {
+            } else if split && core(path, def, laser) {
                 quad(prepared.bolt_core(laser))
             } else {
                 quad(prepared.ordnance(laser))
@@ -1004,6 +1048,8 @@ impl Combat {
             }
             // A class whose look an enabled mod changed (its laser's numbers or picture) keeps it:
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
+            let section = if base == "explosion" { "expc" } else { "ordc" };
+            let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
             if swbf2 || modded {
                 row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC);
             }
@@ -3094,6 +3140,32 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_a_shared_beam_cannot_displace_the_last_ordnance_image() {
+        let layers = |count| (0..count).map(|image| (image, false)).chain([(1, true), (1, true)]);
+        assert!(quad_handles_fit(layers(limits::HANDLES - 1)));
+        assert!(!quad_handles_fit(layers(limits::HANDLES)));
+        assert!(quad_handles_fit((0..limits::HANDLES).map(|image| (image, false))));
+    }
+
+    #[test]
+    fn embedded_weapon_overrides_follow_the_selected_2004_owner() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let dir = "/maps/test/vehicles/one";
+        for (file, section, owner) in [
+            ("maps/test/vehicles/one/vehicles.json", "classes", "rig"),
+            ("sides/army/units.json", "units", "pilot"),
+        ] {
+            changes.files.insert(file.into());
+            changes.keys.entry(file.into()).or_default().insert(section.into(), Some([owner.into()].into()));
+        }
+        let vehicle = r#"["vehicles","classes","rig","seats","0","weapons","0","def","ordnance"]"#;
+        assert!(replaced_owner(&changes, vehicle, dir));
+        assert!(!replaced_owner(&changes, vehicle, "/maps/test/vehicles/two"));
+        assert!(replaced_owner(&changes, r#"["sides","army","units","pilot","weapons","0","ordnance"]"#, dir));
+        assert!(!replaced_owner(&changes, r#"["sides","army","units","scout","weapons","0","ordnance"]"#, dir));
+    }
 
     fn charge_player() -> crate::online::effects::Spawner {
         use bfe_presentation::layout::frame as f;
