@@ -734,6 +734,33 @@ mod waiting_press_tests {
         assert_eq!(landed(&mut launcher(true), 4), None);
     }
 
+    // The Bothan Spy's two primaries as the stock data gives them: the
+    // Incinerator and, second on the same channel, the stealth field
+    // (HeatPerShot 5.0 against a 0.01 threshold: one predicted round would
+    // fill its heat gauge and overheat it at once). With the field in hand
+    // a press is the soldier's toggle, never the arsenal's: the prediction
+    // fires nothing and the device stays cold.
+    #[test]
+    fn a_2005_spy_pressing_his_stealth_field_fires_nothing_and_never_heats_it() {
+        let class = |fields: Vec<(&str, Js)>| Session::class(Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None }));
+        let mut session = Session { soldier_abilities: true, ..Session::default() };
+        session.defs.set(DefId(0), class(vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(0.)),
+            ("RoundsPerClip", Js::Num(10.)), ("ammo", Js::Num(10.)), ("ShotDelay", Js::Num(0.1))]));
+        session.defs.set(DefId(1), class(vec![("base", Js::Str("invisibility".into())), ("channel", Js::Num(0.)),
+            ("TriggerSingle", Js::Num(1.)), ("InitialSalvoDelay", Js::Num(0.3)), ("ReloadTime", Js::Num(0.)),
+            ("HeatPerShot", Js::Num(5.)), ("HeatRecoverRate", Js::Num(1.)), ("HeatThreshold", Js::Num(0.01)),
+            ("InitialEnergyDrain", Js::Num(40.)), ("EnergyDrain", Js::Num(18.))]));
+        session.weapons = vec![Weapon::create(DefId(0), &session.defs, true), Weapon::create(DefId(1), &session.defs, true)];
+        session.selected = [1., 0.];
+        let mut shots = 0;
+        for tick in 0..180 {
+            if step(&mut session, tick == 0, tick < 10, false) { shots += 1; }
+            assert_eq!(session.weapons[1].heat, 0., "tick {tick}: the stealth field heated");
+            assert!(!session.weapons[1].overheated, "tick {tick}: the stealth field overheated");
+        }
+        assert_eq!(shots, 0, "the toggle press was predicted as shots");
+    }
+
     // A press made in the launcher's reload and kept down fires when the reload ends, the
     // wind-up starting that tick; let go before then, it is gone.
     #[test]

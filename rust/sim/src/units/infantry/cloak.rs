@@ -40,9 +40,9 @@ pub(crate) struct CloakDef {
     pub persist_time: f64,
     /// Invisibility level at or above which the soldier is hidden from opponents/AI.
     pub trigger_threshold: f64,
-    /// Horizontal speed (m/s) corresponding to `invisibility_min`.
+    /// Speed (m/s) corresponding to `invisibility_min`.
     pub speed_for_min: f64,
-    /// Horizontal speed (m/s) corresponding to `invisibility_max`.
+    /// Speed (m/s) corresponding to `invisibility_max`.
     pub speed_for_max: f64,
     /// Time from toggling the device to the first change in opacity.
     initial_delay: f64,
@@ -52,6 +52,12 @@ pub(crate) struct CloakDef {
     pub energy_drain_rate: f64,
     /// Minimum stamina required to activate (`EnergyOverheat`).
     pub energy_overheat: f64,
+    /// How much invisibility a flicker drops (`FlickerAmplitude`, `0..=1`).
+    pub flicker_amplitude: f64,
+    /// Shortest time between flickers (`FlickerTimeMin`, seconds).
+    pub flicker_time_min: f64,
+    /// Longest time between flickers (`FlickerTimeMax`, seconds).
+    pub flicker_time_max: f64,
 }
 
 fn read_number(record: &Value, key: &str) -> Option<f64> {
@@ -131,6 +137,9 @@ impl CloakDef {
             (None, None, None) => (0.0, 0.0),
         };
         let energy_overheat = nonneg(read_number(w, "EnergyOverheat"), 0.0);
+        let flicker_amplitude = read_number(w, "FlickerAmplitude").map(clamp01).unwrap_or(0.0);
+        let flicker_time_min = nonneg(read_number(w, "FlickerTimeMin"), 10.0);
+        let flicker_time_max = nonneg(read_number(w, "FlickerTimeMax"), 10.0);
 
         Self {
             arsenal_index,
@@ -146,17 +155,22 @@ impl CloakDef {
             initial_energy_drain,
             energy_drain_rate,
             energy_overheat,
+            flicker_amplitude,
+            flicker_time_min,
+            flicker_time_max,
         }
     }
 
-    /// Target invisibility for horizontal ground speed `speed` (m/s).
+    /// Target invisibility for speed `speed` (m/s): full at or below
+    /// `speed_for_max`, the minimum at or above `speed_for_min`, and between
+    /// them the share of squared speed, itself squared.
     pub(crate) fn target_for_speed(&self, speed: f64) -> f64 {
-        let span = self.speed_for_min - self.speed_for_max;
-        if v8math::abs(span) <= 1e-6 {
+        let span = self.speed_for_min * self.speed_for_min - self.speed_for_max * self.speed_for_max;
+        if span <= 1e-6 {
             return self.invisibility_max;
         }
-        let t = clamp01((speed - self.speed_for_max) / span);
-        clamp01(self.invisibility_max + (self.invisibility_min - self.invisibility_max) * t)
+        let t = clamp01((self.speed_for_min * self.speed_for_min - speed * speed) / span);
+        clamp01(self.invisibility_min + (self.invisibility_max - self.invisibility_min) * t * t)
     }
 }
 
@@ -186,6 +200,10 @@ pub(crate) struct CloakState {
     pub stealthed: bool,
     /// Remaining damage-reveal suppression timer (seconds).
     pub reveal_left: f64,
+    /// Remaining time to the next flicker (seconds), while active.
+    pub flicker_left: f64,
+    /// Per-life draw state for flicker intervals (0 until the pass seeds it).
+    pub flicker_seed: u32,
     /// Latched trigger press edge for the stealth weapon on this tick.
     pub toggle_requested: bool,
     /// Latched decloak request from firing/throwing/attacking/casting on this tick.
@@ -231,8 +249,23 @@ impl CloakState {
         self.level = 0.0;
         self.stealthed = false;
         self.reveal_left = 0.0;
+        self.flicker_left = 0.0;
         self.toggle_requested = false;
         self.break_requested = false;
+    }
+
+    /// The next flicker interval: the authored minimum, plus a drawn share
+    /// of the authored span when the maximum is the longer.
+    fn draw_flicker(&mut self, def: &CloakDef) -> f64 {
+        if def.flicker_time_max <= def.flicker_time_min {
+            return def.flicker_time_min;
+        }
+        if self.flicker_seed == 0 {
+            self.flicker_seed = 0x2545_f491;
+        }
+        self.flicker_seed = self.flicker_seed.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+        let share = f64::from((self.flicker_seed >> 9) & 0x7f_ffff) / 8_388_608.0;
+        def.flicker_time_min + (def.flicker_time_max - def.flicker_time_min) * share
     }
 
     /// Advance one fixed tick (`dt` seconds). Returns `true` if `energy_state`
@@ -258,6 +291,7 @@ impl CloakState {
             self.level = 0.0;
             self.stealthed = false;
             self.reveal_left = 0.0;
+            self.flicker_left = 0.0;
             self.last_health = f64::NAN;
             return false;
         }
@@ -298,6 +332,7 @@ impl CloakState {
                     }
                     self.active = true;
                     self.reveal_left = def.initial_delay;
+                    self.flicker_left = self.draw_flicker(def);
                 }
             }
         }
@@ -320,6 +355,16 @@ impl CloakState {
             self.level = js_min(target, self.level + def.inc_rate * dt);
         } else if self.level > target {
             self.level = js_max(target, self.level - def.dec_rate * dt);
+        }
+
+        // The field flickers: on its drawn interval it drops by the authored
+        // amplitude and ramps back at the rise rate, without switching off.
+        if self.active && def.flicker_amplitude > 0.0 {
+            self.flicker_left -= dt;
+            if self.flicker_left <= 0.0 {
+                self.level = js_max(0.0, self.level - def.flicker_amplitude);
+                self.flicker_left = self.draw_flicker(def);
+            }
         }
 
         self.stealthed = self.level > 0.0 && self.level >= def.trigger_threshold;
@@ -407,7 +452,17 @@ pub(crate) fn pass(w: &mut World, dt: f64) {
             && unit.seat.is_none() && unit.remotes_active != Some(true)
             && s.air != Some(Air::Thrown) && life.movement.tumble.is_none()
             && w.combat.power_effects.held(key).is_none();
-        let speed = v8math::sqrt(s.velocity[0] * s.velocity[0] + s.velocity[2] * s.velocity[2]);
+        let speed = v8math::sqrt(
+            s.velocity[0] * s.velocity[0] + s.velocity[1] * s.velocity[1] + s.velocity[2] * s.velocity[2],
+        );
+        if life.cloak.flicker_seed == 0 {
+            life.cloak.flicker_seed = 0x2545_f491
+                ^ r.slot.wrapping_mul(0x9e37_79b9)
+                ^ (key.life as u32).wrapping_mul(0x85eb_ca6b);
+            if life.cloak.flicker_seed == 0 {
+                life.cloak.flicker_seed = 0x2545_f491;
+            }
+        }
         let overheated = unit.combat.weapons.get(def.arsenal_index).is_some_and(|wp| wp.overheated);
         if life.cloak.step(
             def, dt, speed, can_cloak, unit.combat.health, overheated, life.energy_before,
@@ -515,12 +570,112 @@ mod tests {
         assert_eq!(def.trigger_threshold, 0.6);
         assert_eq!(def.speed_for_min, 8.0);
         assert_eq!(def.speed_for_max, 2.0);
-        // Speed modulation: full invisibility at <= 2 m/s, linearly down to 0.4 at >= 8 m/s.
+        // Speed modulation: full invisibility at <= 2 m/s, down to 0.4 at
+        // >= 8 m/s, the squared-speed share itself squared between them.
         assert_eq!(def.target_for_speed(0.0), 1.0);
         assert_eq!(def.target_for_speed(2.0), 1.0);
-        assert!((def.target_for_speed(5.0) - 0.7).abs() < 1e-9);
+        let t = (64.0 - 25.0) / (64.0 - 4.0);
+        assert!((def.target_for_speed(5.0) - (0.4 + 0.6 * t * t)).abs() < 1e-9);
         assert_eq!(def.target_for_speed(8.0), 0.4);
         assert_eq!(def.target_for_speed(12.0), 0.4);
+    }
+
+    fn stock_bothan_class() -> Value {
+        // The stock `all_weap_inf_invisibility` record as admission flattens
+        // it, `InvisibilityTrigger` the authored mode word included.
+        json::parse(
+            r#"{
+                "class": "all_inf_officer",
+                "base": "soldier",
+                "weapons": [
+                    {"class": "all_weap_inf_incinerator", "base": "cannon", "channel": 0},
+                    {
+                        "class": "all_weap_inf_invisibility",
+                        "base": "invisibility",
+                        "channel": 0,
+                        "TriggerSingle": "1",
+                        "InitialSalvoDelay": "0.3",
+                        "ReloadTime": "0.0",
+                        "HeatPerShot": "5.0",
+                        "HeatRecoverRate": "1.0",
+                        "HeatThreshold": "0.01",
+                        "InitialEnergyDrain": "40.0",
+                        "EnergyDrain": "18.0",
+                        "InvisibilityTrigger": "Toggle",
+                        "InvisibilityPersistTime": "1.0",
+                        "InvisibilityMax": "1.0",
+                        "InvisibilityMin": "0.3",
+                        "SpeedForInvisibilityMax": "6.5",
+                        "SpeedForInvisibilityMin": "9.5",
+                        "InvisibilityIncRate": "0.6",
+                        "InvisibilityDecRate": "0.9",
+                        "FlickerAmplitude": "0.6",
+                        "FlickerTimeMin": "5.0",
+                        "FlickerTimeMax": "10.0"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_the_stock_bothan_field_with_its_flicker() {
+        let def = CloakDef::from_class(&stock_bothan_class()).expect("stock stealth def");
+        assert_eq!(def.arsenal_index, 1);
+        assert_eq!(def.initial_energy_drain, 40.0);
+        assert_eq!(def.energy_drain_rate, 18.0);
+        assert_eq!(def.energy_overheat, 0.0);
+        assert_eq!(def.invisibility_min, 0.3);
+        assert_eq!(def.invisibility_max, 1.0);
+        assert_eq!(def.inc_rate, 0.6);
+        assert_eq!(def.dec_rate, 0.9);
+        assert_eq!(def.persist_time, 1.0);
+        assert_eq!(def.speed_for_min, 9.5);
+        assert_eq!(def.speed_for_max, 6.5);
+        assert_eq!(def.flicker_amplitude, 0.6);
+        assert_eq!(def.flicker_time_min, 5.0);
+        assert_eq!(def.flicker_time_max, 10.0);
+        // The speed blend is the original's: squared speed between the two
+        // authored speeds, the share itself squared.
+        assert_eq!(def.target_for_speed(6.5), 1.0);
+        assert_eq!(def.target_for_speed(9.5), 0.3);
+        let t = (9.5 * 9.5 - 8.0 * 8.0) / (9.5 * 9.5 - 6.5 * 6.5);
+        assert!((def.target_for_speed(8.0) - (0.3 + 0.7 * t * t)).abs() < 1e-9,
+            "at 8 m/s: {}", def.target_for_speed(8.0));
+    }
+
+    #[test]
+    fn an_active_field_flickers_down_and_ramps_back() {
+        let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
+        let tuning = test_tuning();
+        let mut energy = State::new(&tuning);
+        let mut cloak = CloakState::new();
+        let dt = 1.0 / 60.0;
+        cloak.toggle_requested = true;
+        // Past the wind-up and the 0.6/s ramp: fully cloaked.
+        for _ in 0..180 {
+            cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
+        }
+        assert!(cloak.active && cloak.stealthed && cloak.level >= 0.99, "level {}", cloak.level);
+        // Within the authored 5 to 10 second window the field dips by its
+        // amplitude (0.6), briefly unstealthing the spy, then ramps back.
+        let mut dipped = false;
+        let mut recovered = false;
+        for _ in 0..660 {
+            energy.energy = tuning.energy_capacity;
+            cloak.step(&def, dt, 0.0, true, 300.0, false, energy.energy, &mut energy, &tuning);
+            if cloak.level <= 0.45 && !cloak.stealthed {
+                dipped = true;
+            }
+            if dipped && cloak.stealthed && cloak.level >= def.trigger_threshold {
+                recovered = true;
+                break;
+            }
+        }
+        assert!(dipped, "the field flickered within its window");
+        assert!(recovered, "and ramped back into stealth");
+        assert!(cloak.active, "a flicker never switches the field off");
     }
 
     #[test]
