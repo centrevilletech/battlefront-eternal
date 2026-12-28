@@ -22,6 +22,7 @@ mod hull_state;
 mod hull_correction;
 mod melee;
 pub use melee::{PredictedMelee, Swbf2MeleeAuthority};
+pub use recon::ReconShot;
 #[cfg(test)]
 mod swbf2_tests;
 #[cfg(test)]
@@ -301,6 +302,16 @@ impl ClientPrediction {
         self.configured = true;
         self.output.reserve(4096);
         Ok(())
+    }
+
+    /// Shots fired during the last `ClientMode::Recon` replay.
+    pub fn recon_shots(&self) -> &[ReconShot] {
+        self.recon.as_ref().map_or(&[], recon::Session::shots)
+    }
+
+    /// Initial weapon state for one of the configured recon droid's weapons.
+    pub fn recon_initial_weapon(&self, id: crate::store::DefId) -> Option<crate::gen::Weapon> {
+        self.recon.as_ref()?.initial_weapon(id)
     }
 
     /// replayPrediction: continuation selection, correction restore,

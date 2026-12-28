@@ -18,6 +18,19 @@ use three::{Triangle, Vector3};
 
 const STEP: f64 = 1.0 / 60.0;
 const WEAPONS: usize = 32;
+const MAX_SHOTS: usize = 16;
+
+/// A shot fired during client-side recon droid prediction: tick, weapon slot,
+/// charge level, trigger channel, muzzle world origin and fired direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReconShot {
+    pub tick: f64,
+    pub weapon: u32,
+    pub level: u32,
+    pub channel: u32,
+    pub origin: [f64; 3],
+    pub direction: [f64; 3],
+}
 // F3 reserves these gather bounds before launch as well. Overflow keeps the
 // bounded prefix rather than growing a paused or malformed display frame.
 // Gather caps match the authoritative recon solver's scratch reservation.
@@ -45,8 +58,19 @@ pub(super) struct Session {
     flags: Vec<u8>,
     enabled: Vec<u8>,
     map: MapRules,
+    channels: [u32; WEAPONS],
+    shots: Vec<ReconShot>,
 }
 impl Session {
+    pub(super) fn shots(&self) -> &[ReconShot] {
+        &self.shots
+    }
+    pub(super) fn initial_weapon(&self, id: DefId) -> Option<Weapon> {
+        if !self.authority.defs.weapons.has(id) {
+            return None;
+        }
+        Some(Weapon::create(id, &self.authority.defs.weapons, true))
+    }
     // RemotePredictionContext resolves loadout and geometry only when the
     // physical droid or definition changes. No authored object enters replay.
     pub(super) fn new(words: &[f64]) -> Result<Self, &'static str> {
@@ -67,6 +91,7 @@ impl Session {
         // No frame traverses or serializes the authored property tree.
         let mut defs = Definitions::default();
         let mut loadout = Vec::with_capacity(ids.len());
+        let mut channels = [0u32; WEAPONS];
         for (i, &id) in ids.iter().enumerate() {
             let id = DefId(id as u32);
             if id.0 > 65535 {
@@ -76,6 +101,7 @@ impl Session {
                 return Err(INVALID);
             };
             let class = WeaponClass::new(value.clone());
+            channels[i] = if authored.get("weapons").at(i).get("channel").num() == 1.0 { 1 } else { 0 };
             let count = class.levels.len();
             let index = id.0 as usize;
             if defs.levels.len() <= index {
@@ -156,6 +182,8 @@ impl Session {
             candidates: vec![0; collision::MAX_BODIES],
             flags: Vec::with_capacity(collision::MAX_BODIES),
             enabled: vec![0; collision::MAX_BODIES],
+            channels,
+            shots: Vec::with_capacity(MAX_SHOTS),
         })
     }
 
@@ -276,6 +304,11 @@ impl Session {
         let mut at = 0;
         let mut tick = from;
         let mut ticks = 0;
+        self.shots.clear();
+        let mut check_found = frame.check_tick > 0. && from == frame.check_tick;
+        let mut check_position = row.position;
+        let mut before: Option<ClientReconState> = None;
+        let channels = self.channels;
         let mut world = Environment {
             collision,
             world: frame.world as usize,
@@ -285,6 +318,10 @@ impl Session {
             enabled: &mut self.enabled,
             map: &self.map,
             weapon_faults: 0,
+            tick,
+            channels,
+            last_fire: None,
+            shots: &mut self.shots,
         };
         // The own wire envelope carries position and angles, not eye/target
         // vectors. Restore their derived authority pose before replay, then
@@ -297,8 +334,23 @@ impl Session {
         }
         let source=row.clone();
         while mine && tick < last && ticks < 120 {
+            if tick + 1. >= last || ticks + 1 >= 120 {
+                let d = self.store.recon_droid.get(self.droid).unwrap();
+                let c = self.store.recon_context.get(self.context).unwrap();
+                let mut snap = row.clone();
+                snap.position = d.position;
+                snap.velocity = d.velocity;
+                snap.yaw = d.yaw;
+                snap.pitch = d.pitch;
+                snap.zoom = c.zoom;
+                snap.piloted = c.piloted == Some(self.droid);
+                snap.dead = d.dead;
+                before = Some(snap);
+            }
             tick += 1.;
             ticks += 1;
+            world.tick = tick;
+            world.last_fire = None;
             let mut actions = 0;
             while at < commands.len() {
                 let c = ClientCommand::take(&commands[at..], &[]);
@@ -380,6 +432,10 @@ impl Session {
             if world.weapon_faults > 0 {
                 return Err(INVALID);
             }
+            if frame.check_tick > 0. && tick == frame.check_tick {
+                check_found = true;
+                check_position = self.store.recon_droid.get(self.droid).unwrap().position;
+            }
         }
         let d = self.store.recon_droid.get(self.droid).unwrap();
         let c = self.store.recon_context.get(self.context).unwrap();
@@ -408,10 +464,13 @@ impl Session {
         row.has_camera = row.piloted;
         output.clear();
         output.resize(ClientResult::WORDS, 0.);
-        let mut result = ClientResult { tick, ticks, ..Default::default() };
+        let mut result = ClientResult { tick, ticks, check_found, check_position, ..Default::default() };
         result.recon_source_at=append_record(output,ClientReconState::WORDS,&source,ClientReconState::put);
         result.recon_at = append_record(output, ClientReconState::WORDS, &row, ClientReconState::put);
         result.recon_words = ClientReconState::WORDS as u32;
+        if let Some(before) = &before {
+            result.before_at = append_record(output, ClientReconState::WORDS, before, ClientReconState::put);
+        }
         result.weapons_at =
             append_record(output, ClientWeapons::WORDS, &ClientWeapons { count: d.weapons.len() as u32 }, ClientWeapons::put);
         for weapon in &d.weapons {
@@ -447,6 +506,10 @@ struct Environment<'a> {
     candidates: &'a mut [u32],
     map: &'a MapRules,
     weapon_faults: u32,
+    tick: f64,
+    channels: [u32; WEAPONS],
+    last_fire: Option<Vector3>,
+    shots: &'a mut Vec<ReconShot>,
 }
 impl World for Environment<'_> {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
@@ -521,10 +584,183 @@ impl World for Environment<'_> {
     fn capture_owner(&mut self, _: &mut Store, _: &F3UnitKey) -> Ref<OwnerSnapshot> {
         Ref::default()
     }
-    fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
-    fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+    fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, direction: Vector3, _: Ref<OwnerSnapshot>) {
+        self.last_fire = Some(direction);
+    }
+    fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3) {
+        let Some(direction) = self.last_fire.take() else {
+            return;
+        };
+        if self.shots.len() >= MAX_SHOTS {
+            return;
+        }
+        let d = store.recon_droid.get(droid).unwrap();
+        let slot = shot.weapon as usize;
+        let level = d.weapons.get(slot).map_or(0, |w| w.level as u32);
+        let channel = self.channels.get(slot).copied().unwrap_or(0);
+        self.shots.push(ReconShot {
+            tick: self.tick,
+            weapon: shot.weapon,
+            level,
+            channel,
+            origin: [at.x, at.y, at.z],
+            direction: [direction.x, direction.y, direction.z],
+        });
+    }
     fn explode(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Ref<OwnerSnapshot>) {}
     fn weapon_fault(&mut self, _: &'static str) {
         self.weapon_faults = self.weapon_faults.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gen::ClientValueKind as Tag;
+
+    fn str_words(s: &str, out: &mut Vec<f64>) {
+        out.push(s.encode_utf16().count() as f64);
+        out.extend(s.encode_utf16().map(|c| c as f64));
+    }
+    fn json_words(v: &serde_json::Value, out: &mut Vec<f64>) {
+        match v {
+            serde_json::Value::Null => out.push(Tag::Null as u8 as f64),
+            serde_json::Value::Bool(b) => out.push(if *b { Tag::True } else { Tag::False } as u8 as f64),
+            serde_json::Value::Number(n) => out.extend([Tag::Number as u8 as f64, n.as_f64().unwrap()]),
+            serde_json::Value::String(s) => { out.push(Tag::String as u8 as f64); str_words(s, out); }
+            serde_json::Value::Array(a) => {
+                out.extend([Tag::Array as u8 as f64, a.len() as f64]);
+                for item in a { json_words(item, out); }
+            }
+            serde_json::Value::Object(m) => {
+                out.extend([Tag::Object as u8 as f64, m.len() as f64]);
+                for (k, val) in m { str_words(k, out); json_words(val, out); }
+            }
+        }
+    }
+
+    #[test]
+    fn recon_replay_records_before_state_check_position_and_fired_shots() {
+        let def = serde_json::json!({
+            "droid": {
+                "Acceleraton": 70.0,
+                "MaxSpeed": 9.0,
+                "MaxStrafeSpeed": 7.0,
+                "MaxTurnSpeed": 2.0,
+                "SetAltitude": 1.75,
+                "LiftSpring": 10.0,
+                "LiftDamp": 3.0,
+                "weapons": [{
+                    "channel": 0.0,
+                    "ShotDelay": 0.2,
+                    "TriggerSingle": 1.0,
+                    "RoundsPerClip": 0.0,
+                    "ordnance": { "base": "bolt", "Velocity": 150.0, "LifeSpan": 0.8 }
+                }]
+            }
+        });
+        let mut cfg = vec![0.; ClientReconClass::WORDS];
+        let ids_at = cfg.len() as u32;
+        cfg.push(1.0);
+        let definition_at = cfg.len() as u32;
+        json_words(&def, &mut cfg);
+        ClientReconClass { count: 1, ids_at, definition_at, muzzle: [0., 0.2, 0.3] }
+            .put(&mut cfg[..ClientReconClass::WORDS], &mut Vec::new());
+
+        let mut session = Session::new(&cfg).expect("configure recon");
+        let initial_weapon = session.initial_weapon(DefId(1)).expect("initial weapon");
+
+        // Flat floor triangle at y = 0.
+        use bfe_content::install::CollisionKernel;
+        let mut collision = collision::CollisionOwner::new();
+        let verts = [-100.0f32, 0., -100., 100., 0., -100., 100., 0., 100., -100., 0., 100.];
+        let idx = [0u32, 2, 1, 0, 3, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &idx);
+        let pos_id = collision.positions(&verts);
+        let tree = collision.tree(pos_id, &idx, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let statics = collision.set_new(tree, 2, 0.0);
+        collision.world_statics(world, statics);
+
+        let state = ClientReconState {
+            position: [0., 1.75, 0.],
+            health: 40.,
+            countdown: -1.,
+            team: 1.,
+            piloted: true,
+            seed: 42,
+            aspect: 16. / 9.,
+            needs_aim: true,
+            ..Default::default()
+        };
+        let mut words = vec![0.; ClientFrame::WORDS];
+        let recon_at = words.len() as u32;
+        words.resize(words.len() + ClientReconState::WORDS, 0.);
+        state.put(&mut words[recon_at as usize..], &mut Vec::new());
+        let weapons_at = words.len() as u32;
+        words.resize(words.len() + ClientWeapons::WORDS, 0.);
+        ClientWeapons { count: 1 }.put(&mut words[weapons_at as usize..], &mut Vec::new());
+        let w_at = words.len();
+        words.resize(w_at + Weapon::WORDS, 0.);
+        initial_weapon.put(&mut words[w_at..], &mut Vec::new());
+        let tail_at = words.len();
+        words.resize(tail_at + ClientArsenalTail::WORDS, 0.);
+        ClientArsenalTail { primary: 0., secondary: 0., zoom_step: 0., barrels_count: 0 }
+            .put(&mut words[tail_at..], &mut Vec::new());
+        let weapons_words = words.len() as u32 - weapons_at;
+
+        // Two commands: tick 11 presses W + FirePrimary, tick 12 keeps W held.
+        let commands_at = words.len() as u32;
+        for (tick, actions) in [(11., 1u32 << ClientAction::FirePrimary as u8), (12., 0u32)] {
+            let at = words.len();
+            words.resize(at + ClientCommand::WORDS, 0.);
+            ClientCommand {
+                tick,
+                generation: 1.,
+                sequence: tick,
+                sent: true,
+                held: FORWARD,
+                actions,
+                ..Default::default()
+            }
+            .put(&mut words[at..], &mut Vec::new());
+        }
+        let flags_at = words.len() as u32;
+        let flags_count = collision.state.worlds[world as usize].order.len() as u32;
+        words.resize(words.len() + flags_count as usize, 1.0);
+
+        let frame = ClientFrame {
+            mode: crate::gen::ClientMode::Recon,
+            generation: 1.,
+            authority_tick: 10.,
+            world,
+            recon_at,
+            weapons_at,
+            weapons_words,
+            commands_at,
+            commands_count: 2,
+            flags_at,
+            flags_count,
+            check_tick: 11.,
+            mouse_scale: 1.,
+            ..Default::default()
+        };
+        frame.put(&mut words[..ClientFrame::WORDS], &mut Vec::new());
+
+        let mut output = Vec::new();
+        session.predict(&frame, &words, &words[commands_at as usize..commands_at as usize + 2 * ClientCommand::WORDS], &mut collision.state, &mut output).unwrap();
+        let res = ClientResult::take(&output, &[]);
+        assert_eq!(res.tick, 12.);
+        assert_eq!(res.ticks, 2);
+        assert!(res.check_found);
+        assert_ne!(res.before_at, 0);
+        let before = ClientReconState::take(&output[res.before_at as usize..], &[]);
+        let current = ClientReconState::take(&output[res.recon_at as usize..], &[]);
+        assert_eq!(before.position, res.check_position);
+        assert!(before.position[2] > 0.01, "moved on tick 11: {:?}", before.position);
+        assert!(current.position[2] > before.position[2] + 0.02, "accelerated on tick 12: {:?}", current.position);
+        assert_eq!(session.shots().len(), 1);
+        assert_eq!(session.shots()[0].tick, 11.);
+        assert_eq!(session.shots()[0].channel, 0);
     }
 }
