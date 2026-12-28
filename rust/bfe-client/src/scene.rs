@@ -1084,6 +1084,12 @@ pub(crate) fn image_sampling(anisotropy: f64, compressed: bool, clamped: bool) -
     }
     sampling
 }
+
+// Build the four settings once per load or filtering change, independent of map size.
+fn image_sampling_modes(anisotropy: f64) -> [[String; 2]; 2] {
+    [false, true].map(|compressed| [false, true].map(|clamped| image_sampling(anisotropy, compressed, clamped)))
+}
+
 /// Frees what a battle's opening read once its scene is built: the largest
 /// parts one at a time and the map's description a few thousand values at a
 /// time, each part a loading step when the frame's time is used up, instead
@@ -1859,6 +1865,7 @@ impl Scene {
         let shadow_count=features[L::FEATURES_SHADOWS] as usize;
         bridge.r.cameras.input[bfe_render::cameras::layout::input::CASCADE_COUNT]=shadow_count as f64;
         let scopes = prepared_hud.as_ref().filter(|_| !is_swbf2).map(|hud| hud.scope_images()).unwrap_or_default();
+        let samplers = image_sampling_modes(1.);
         let mut textures = vec![u32::MAX; content.textures.images.len()];
         // A seamed dome's picture also sampled mirrored across its width, for Enhanced.
         let mut mirrored = vec![u32::MAX; content.textures.images.len()];
@@ -1879,8 +1886,8 @@ impl Scene {
                 let mips=image.mips.iter().map(|m|serde_json::json!({"width":m.width,"height":m.height,"offset":m.offset,"length":m.length})).collect::<Vec<_>>();
                 resources.source_blocks(source,&image.data,&serde_json::to_string(&mips).map_err(|e|e.to_string())?)?;
             }else{resources.source_pixels(source,grey.as_deref().unwrap_or(&image.data))?;}
-            let sampling = image_sampling(1., compressed, false);
-            let sample = resources.sample(source, &sampling)?;
+            let [sampling, clamped] = &samplers[usize::from(compressed)];
+            let sample = resources.sample(source, sampling)?;
             resources.upload(sample)?;
             if sky_seams[i] {
                 // MirroredRepeat across the width (1002), before the pixels go.
@@ -1890,7 +1897,7 @@ impl Scene {
             }
             if let Some(hud) = prepared_hud.as_mut().filter(|_| scopes.contains(&i)) {
                 // The HUD's own copy, so anything else that shows this image still repeats it.
-                let sample = resources.sample(source, &image_sampling(1., compressed, true))?;
+                let sample = resources.sample(source, clamped)?;
                 resources.upload(sample)?;
                 filtered.push((sample, compressed, true));
                 hud.set_scope_texture(i, bridge.r.core.add_texture(resources.texture(sample)?));
@@ -3381,8 +3388,9 @@ impl Scene {
             return Ok(());
         }
         self.anisotropy = value;
+        let samplers = image_sampling_modes(value);
         for &(sample, compressed, clamped) in &self.filtered {
-            self.resources.sampling(sample, &image_sampling(value, compressed, clamped))?;
+            self.resources.sampling(sample, &samplers[usize::from(compressed)][usize::from(clamped)])?;
         }
         self.bridge.r.core.state.reset();
         Ok(())

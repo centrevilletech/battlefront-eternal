@@ -1379,6 +1379,9 @@ impl Prepared {
         if let Some(reticles) = result.sharp.as_mut() {
             reticles.trace(&content.textures);
         }
+        if family == bfe_family::GameFamily::Swbf1 {
+            separate_scope_assets(&mut result.weapons, &mut result.assets);
+        }
         Ok(result)
     }
     /// The content images the weapons' scopes are drawn from. A scope picture is one quarter,
@@ -2706,6 +2709,22 @@ pub(crate) struct BuildingTarget {
     pub shielded: bool,
 }
 
+/// A mod can use the same picture for a scope, an icon and a reticle. Give only the
+/// scope a separate HUD handle, leaving the original name and all other uses alone.
+fn separate_scope_assets(weapons: &mut [Weapon], assets: &mut Vec<Asset>) {
+    let mut scopes = BTreeMap::new();
+    for weapon in weapons.iter_mut().filter(|w| w.scope != 0) {
+        let source = &assets[weapon.scope as usize];
+        let Some(image) = source.image else { continue };
+        let (width, height) = (source.width, source.height);
+        weapon.scope = *scopes.entry(image).or_insert_with(|| {
+            let id = assets.len() as u32;
+            assets.push(Asset { image: Some(image), width, height });
+            id
+        });
+    }
+}
+
 /// The HUD assets the weapons name as their scope (0: none).
 fn scope_assets(weapons: &[Weapon]) -> BTreeSet<u32> {
     weapons.iter().map(|weapon| weapon.scope).filter(|&id| id != 0).collect()
@@ -3249,6 +3268,26 @@ mod tests {
         assert_eq!(swbf1_lock_ring(&row), 0.);
         row[W::RETICLE] = 3.;
         assert_eq!(swbf1_lock_ring(&row), 10.);
+    }
+
+    #[test]
+    fn a_scope_sharing_its_name_with_an_icon_and_reticle_has_its_own_handle() {
+        let mut assets = vec![
+            super::Asset { image: None, width: 0., height: 0. },
+            super::Asset { image: Some(7), width: 512., height: 512. },
+        ];
+        let mut weapons = [1, 1, 0].map(|scope| {
+            let mut row = [0.; W::WORDS];
+            row[W::ICON] = 1.;
+            row[W::RETICLE] = 1.;
+            super::Weapon { row, channel: 0, scope, scope_name: String::new(), sniper_scope: false, zoom_first_person: false }
+        });
+        super::separate_scope_assets(&mut weapons, &mut assets);
+        assert_eq!(assets.len(), 3);
+        assert_eq!(assets[1].image, assets[2].image);
+        assert_eq!(weapons.each_ref().map(|w| w.scope), [2, 2, 0]);
+        assert!(weapons.iter().all(|w| w.row[W::ICON] == 1. && w.row[W::RETICLE] == 1.));
+        assert_eq!(super::scope_assets(&weapons).into_iter().collect::<Vec<_>>(), [2]);
     }
 
     #[test]
