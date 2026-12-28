@@ -1214,6 +1214,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 }
             }
             self.bounce(r);
+            if self.grenade(r).gone == Some(true) {
+                return;
+            }
             let g = self.grenade(r);
             g.quaternion = multiply(g.quaternion, axis_angle(g.spin, math::length(g.velocity) * dt * 2.0));
         }
@@ -1232,6 +1235,32 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
     }
 
+    /// A spear carries direct damage and no blast. Test only its initial flight:
+    /// a grenade that has bounced or is sinking keeps the ordinary fuse rules.
+    fn direct_throw_hit(&mut self, r: Ref<Grenade>, origin: Vec3, ray: Vec3, far: f64) -> bool {
+        if self.w.battle_family() != bfe_family::GameFamily::Swbf2 {
+            return false;
+        }
+        let g = self.grenade(r);
+        if g.touched == Some(true) || g.sinking == Some(true) {
+            return false;
+        }
+        let (def, owner, age) = (g.def, g.owner, g.flight);
+        let d = self.ord(def);
+        if !d.base.is("sticky") || !d.damage.positive() || d.explosion_impact.truthy() || d.explosion_expire.truthy() {
+            return false;
+        }
+        let Some(hit) = self.cast_units(origin, ray, far, owner, None, None, None, true) else { return false };
+        let g = self.grenade(r);
+        g.position = hit.point;
+        g.gone = Some(true);
+        let surface = if self.w.is_droid(hit.unit) { 3.0 } else { 2.0 };
+        self.w.impact(Shot::Grenade(r), &ImpactInfo::Plain { point: hit.point, normal: hit.normal, surface });
+        let damage = self.scaled_def(def, age);
+        self.w.hit_unit(hit.unit, damage, Point::UnitHit(hit.point), owner, hit.part, ray);
+        true
+    }
+
     /// bounce: sweep from just behind where the grenade was to
     /// just past where it is.
     fn bounce(&mut self, r: Ref<Grenade>) {
@@ -1247,7 +1276,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let ray = divide(ray, length);
         let start = add_scaled(previous, ray, -0.1);
         self.s().ordnance.start = start;
-        let Some(hit) = self.w.cast(start, ray, length + 0.3, Out::Hit, Nullable::Undefined, None) else { return };
+        let hit = self.w.cast(start, ray, length + 0.3, Out::Hit, Nullable::Undefined, None);
+        // The scenery sweep starts 10 cm behind the grenade. Start the unit
+        // ray at the grenade itself and stop at any surface about to turn it.
+        if self.direct_throw_hit(r, previous, ray, hit.map_or(length, |h| h.distance - 0.1)) {
+            return;
+        }
+        let Some(hit) = hit else { return };
         let n = hit.normal;
         let v = self.grenade(r).velocity;
         let d = dot(v, n);
@@ -1391,6 +1426,9 @@ pub fn blast_distance(position: Vec3, center: Vec3, radius: f64) -> f64 {
 pub(crate) mod trace;
 
 #[cfg(test)]
+mod direct_hit;
+
+#[cfg(test)]
 mod beam_tests {
     use super::*;
     use crate::ordnance::defs::Swbf2OrdnanceTuning;
@@ -1523,6 +1561,37 @@ mod beam_tests {
         // 0.05 / 0.20 of 120 = 30 damage per pierced target on this tick.
         assert!((world.damaged[0].1 - 30.0).abs() < 1e-9);
         assert!((world.damaged[1].1 - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_a_non_explosive_2005_sticky_round_can_deal_a_direct_hit() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        for (family, base, damage, blast) in [
+            (Swbf1, "sticky", 11., ""),
+            (Swbf2, "grenade", 11., ""),
+            (Swbf2, "sticky", 0., ""),
+            (Swbf2, "sticky", 11., "ExplosionImpact"),
+            (Swbf2, "sticky", 11., "ExplosionExpire"),
+        ] {
+            let mut defs = Defs::default();
+            defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                "base" => Field::Str(base.into()),
+                "Damage" => Field::Num(damage),
+                "Velocity" => Field::Num(36.),
+                k if k == blast => Field::Explosion(DefId(0)),
+                _ => Field::Undefined,
+            }));
+            let hit = UnitHit { unit: Ref::new(1, 1), distance: 0.4, point: [0., 1., 0.3],
+                normal: [0., 0., -1.], part: Nullable::Value(HitPart::Body) };
+            let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                static_hit: None, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(family),
+                hull: None, building: None, water: None, blasts: Vec::new() };
+            let mut cx = Cx::new(&mut world);
+            cx.fire_round(DefId(0), [0., 1., 0.], [0., 0., 1.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+            cx.update(1. / 60.);
+            assert!(world.damaged.is_empty() && world.blasts.is_empty());
+            assert_eq!(world.store.ordnance.grenades.len(), 1);
+        }
     }
 
     /// A thermal detonator thrown straight down onto a floor at y 0 (the fake world's static hit: the terrain
