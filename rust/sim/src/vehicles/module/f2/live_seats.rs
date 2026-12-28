@@ -31,8 +31,7 @@ struct TurretWeapon {
 }
 
 fn turret_bolt(ordinary: Option<DefId>, tiers: &[(f64, DefId)], charge: f64) -> Option<DefId> {
-    // A whole number of fixed steps can land just below a boundary.
-    tiers.iter().find(|(end, _)| charge + crate::combat::weapons::EPSILON < *end)
+    tiers.iter().find(|(end, _)| charge < *end)
         .map(|&(_, id)| id).or(ordinary)
 }
 
@@ -1816,7 +1815,7 @@ mod native_banks {
     fn turret_charge_selection_allocates_nothing_and_preserves_plain_rounds() {
         use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
         let full = Some(DefId(7));
-        let tiers = [(1.0, DefId(8))];
+        let tiers = [(1.0 - crate::combat::weapons::EPSILON, DefId(8))];
         assert_eq!(turret_bolt(full, &tiers, 0.0), Some(DefId(8)));
         ALLOCATIONS.with(|n| n.set(0));
         COUNTING.with(|on| on.set(true));

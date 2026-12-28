@@ -1018,7 +1018,8 @@ fn turret_charge_bolts(cx: &mut Cx, def: &Value, limit: f64, calls: &mut super::
                 if !damage.is_finite() || !seconds.is_finite() || seconds <= previous { return Ok(Vec::new()); }
                 // Ordnance boundaries are in seconds. The shot carries the
                 // fraction held at release, even after an initial salvo delay.
-                tiers.push((seconds / limit, damage));
+                // Keep the fixed-step tolerance in seconds, independent of the hold limit.
+                tiers.push(((seconds - crate::combat::weapons::EPSILON) / limit, damage));
                 previous = seconds;
             }
             _ => {}
