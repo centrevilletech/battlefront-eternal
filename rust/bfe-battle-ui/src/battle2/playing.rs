@@ -1701,11 +1701,20 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         (dx.hypot(dy) * r <= r - half).then_some((c, r * dx, r * dy, half))
     });
     for (c, dx, dy, half) in visible.take(128) {
+        let color = team_color(c.team == v.team);
+        let texture = p.art(c.icon);
+        if let Some(yaw) = c.yaw.filter(|_| texture != 0) {
+            // The arrow points up at rest. Turn it on the chart, which already
+            // follows the viewer on the small map and stays north-up on the large one.
+            let angle = std::f64::consts::PI - f64::from(yaw.angle_at(f));
+            let face = rotate_z(translate(local, dx, dy, 0.), angle);
+            p.projected_image(face, [-half, -half, half, half], texture, UV, color, 0);
+            continue;
+        }
         let [dx, dy] = rotate(dx, dy);
         let (u, w) = (x + dx, y + dy);
-        let color = team_color(c.team == v.team);
-        if p.art(c.icon) != 0 {
-            p.icon([u - half, w - half, 2. * half, 2. * half], c.icon, color);
+        if texture != 0 {
+            p.image([u - half, w - half, 2. * half, 2. * half], texture, UV, color, 0);
         } else {
             p.solid([u - 2., w - 2., 4., 4.], color);
         }

@@ -75,6 +75,7 @@ fn main() {
 
     // These arrays stand in for the adapter's retained buffers. It updates them once per tick.
     let contacts = [Contact {
+        yaw: None,
         post_number: None,
         icon_scale: 1.,
         subject: Subject {
