@@ -154,7 +154,7 @@ shared framing changes.
 | Kind | Number | Writer | This build | Required | Carrier |
 | --- | ---: | --- | --- | --- | --- |
 | Input tables | 1 | client | revision 1 | yes | input packet actions and held codes |
-| Soldier own body | 2 | server | revision 1 | yes | own correction body `0x82` |
+| Soldier own body | 2 | server | revision 2 | yes | own correction body `0x82` |
 | Soldier display | 3 | server | revision 2 | no | world field `0x0203` |
 | Combat checkpoint | 4 | server | draft | | checkpoint parts |
 | Combat display | 5 | server | revision 2 | no | world field `0x0205` |
@@ -191,7 +191,7 @@ The server hello of a 2005 match keeps the released keys (`protocol`,
 ```json
 "battle": {"family": "swbf2", "mode": "eli", "map": "swbf2/kam9",
            "match": "5eed0123456789abcdef0123456789ab",
-           "records": "AQEAAQIBAAEDAQAAEgEAABgBAAEZAQAAGgEAARsBAAAcAQAB"}
+           "records": "AQEAAQICAAEDAQAAEgEAABgBAAEZAQAAGgEAARsBAAAcAQAB"}
 ```
 
 with exactly those five keys: `mode` a playlist token of 1 to 32 lowercase
@@ -470,12 +470,18 @@ The 2005 mover reports after each tick whether that tick lets a firearm fire
 (not while sprinting or rolling). The authority's combat and the client's
 replayed weapons both apply the same answer for the same tick.
 
-## Soldier records (revision 1)
+## Soldier records
 
 **Soldier body `0x82`** (kind 2) is a 2005 soldier's own-body correction
-inside the own correction envelope (schema 11): the revision (u16, 1), the
-compact soldier body of schema 6, unchanged, then a suffix of exact
-little-endian values:
+inside the own correction envelope (schema 11). Ground and Space matches
+require revision 2. It changes how a winged hover soldier accelerates
+horizontally when his class omits `JetAcceleration`. A peer using revision 1
+would replay the same correction differently, so either side refuses a
+mismatch at the hello.
+
+Only the leading revision (`u16`, little-endian, 2) changes on the wire.
+The compact soldier body of schema 6 and the suffix keep their layout.
+The suffix stores the following values in little-endian order.
 
 - `energy:f64`, signed, within the class's energy floor and capacity;
 - `moves:u8`: bit 0 sprint, bits 1 and 2 the roll (0 none, 1 forward, 2
@@ -766,7 +772,7 @@ indices, finite clocks, deflect masks, target lives) before either the combo
 or the throw is restored. The soldier body's bits 3 and 4, once meant to say
 that a correction has a checkpoint (combo, thrown saber), carry the waiting
 trigger presses from `bfe-sim-41`: the checkpoint's presence needs another
-home (a byte of its own) in the next revision of kind 2.
+home (a byte of its own) in a future revision of kind 2.
 
 The authority applies a hero's block and its other durable edges one an
 application tick, in the order they were sent, within the life they were

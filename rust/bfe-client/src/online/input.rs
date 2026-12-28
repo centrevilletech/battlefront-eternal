@@ -3441,9 +3441,10 @@ mod tests {
 
     // A 2005 battle's receiver and sender: its text handler is the 2005 one.
     fn pair_2005() -> (Sender, Receiver) {
+        use bfe_sim::movement::soldier::swbf2::body::REVISION as SOLDIER_REVISION;
         use bfe_sim::wire::revisions::{Plan, Use, INPUT, SOLDIER};
         let mut receiver = Receiver::new(serde_json::Value::Null);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION))] });
         (Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2)), receiver)
     }
 

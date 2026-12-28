@@ -4,7 +4,10 @@
 //! little-endian doubles, so a client restores the same bits the authority
 //! stepped and replays from them.
 //!
-//! Suffix (revision 1): `energy:f64` (from the class's floor to its capacity),
+//! Revision 2 changes prediction for winged hover soldiers without JetAcceleration.
+//! The bytes after the revision are unchanged.
+//!
+//! Suffix: `energy:f64` (from the class's floor to its capacity),
 //! `moves:u8` (bit 0 sprint, bits 1-2 roll direction, bits 3 and 4 a press of
 //! the primary and of the secondary trigger still waiting to be spent, from
 //! bfe-sim-41, bit 5 exhausted, bit 6 tumbling, bit 7 unsupported),
@@ -21,7 +24,7 @@ use crate::prediction::corrections::CompactSoldierState;
 /// The own-correction body schema of a 2005 soldier: record kind 2.
 pub const SCHEMA: u8 = crate::wire::revisions::body_schema(crate::wire::revisions::SOLDIER);
 /// The predicted soldier body revision is independent of its optional display field.
-pub const REVISION: u16 = 1;
+pub const REVISION: u16 = 2;
 
 /// The compact body and suffix of a soldier body, after its revision, which
 /// must be this build's.
