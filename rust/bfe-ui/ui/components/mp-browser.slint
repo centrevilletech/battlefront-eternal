@@ -452,7 +452,8 @@ export component BrowserServerRow inherits Interaction {
             spacing: 7px;
             alignment: start;
 
-            PingSignalBars {
+            // Words (no answer, off) take the meter's room.
+            if root.item.ping-bars > 0: PingSignalBars {
                 y: (parent.height - self.height) / 2;
                 bars: root.item.ping-bars;
             }
@@ -460,7 +461,7 @@ export component BrowserServerRow inherits Interaction {
             Text {
                 text: root.item.ping-text.to-uppercase();
                 font-family: Theme.font-family;
-                font-size: root.cell-font;
+                font-size: root.item.ping-bars > 0 ? root.cell-font : min(root.cell-font, root.w-ping / 10);
                 font-weight: 700;
                 letter-spacing: 0.06 * self.font-size;
                 color: root.text-ink;

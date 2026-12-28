@@ -568,6 +568,14 @@ pub fn prepare_for_role(address:&str,root:&Path,path:&Path,name:&str,password:Op
     }
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;
+    // A TCP /info reply alone cannot carry the game. Check UDP before loading
+    // content or asking for a password check, so an unforwarded game port can
+    // still be reached through signalling. A lost first probe gets a retry.
+    if let Some(path) = expected.and_then(|_| address.parse().ok()) {
+        if [600, 1_400].into_iter().all(|ms| bfe_online::relay_ping::game_ping(path, Duration::from_millis(ms)).is_none()) {
+            return Err(PrepareError::Failed("cannot reach server game port".into()));
+        }
+    }
     // Held while the hello is read from it.
     let held=session_root_held(root,&server,&selection);
     let root=&held.root;
@@ -992,33 +1000,39 @@ fn open_player_relay(credentials: Result<bfe_online::master::RelayCredentials, S
 }
 
 pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
-    prepare_listed_for_role(server_id,root,path,name,password,false,gate,on_battle)
+    prepare_listed_for_role(server_id,root,path,name,password,false,gate,Default::default(),on_battle)
 }
 
-pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,spectate:bool,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
+pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,spectate:bool,gate:bfe_family::Gate,cancelled:std::sync::Arc<std::sync::atomic::AtomicBool>,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
     use bfe_online::rendezvous::{self as rv,Candidate,Signalling};
     use std::net::{SocketAddr,UdpSocket};
+    let check = || if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        Err("The join was cancelled.".to_string())
+    } else { Ok(()) };
+    check()?;
     // The game identity first: it creates the key file in the game's format.
     let transport=identity(path)?;
     let player=bfe_online::identity::PlayerIdentity::load_or_create(path)?;
-    let master=bfe_online::master::MasterClient::new(bfe_online::master::resolve_master_url(),player);
+    let master=bfe_online::master::MasterClient::with_options(bfe_online::master::resolve_master_url(),player,
+        Duration::from_secs(3),Duration::from_millis(250),bfe_online::MasterIpFamily::Any);
     let (mut server,listing)=listed_server(&master,server_id)?;
+    check()?;
     if let Some(words)=asks_first(&server,password){return Err(words.to_string());}
     let id=listing.id.to_ascii_lowercase();
     if id.len()!=64||!id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid server identity".into());}
     let relay_only=bfe_online::relay_ping::always_relay();
-    if listing.relay_policy.as_deref()==Some("never"){
-        return Err(if relay_only {
-            "This server only accepts direct connections. Always Use Relay is on."
-        } else {
-            "This server is listed without an address. Refresh the list."
-        }.into());
+    // A direct-only server answers an offer and opens its router for this player as the others
+    // do; it never adds a relay, and the directory gives none for it.
+    let direct_only=listing.relay_policy.as_deref()==Some("never");
+    if direct_only&&relay_only{
+        return Err("This server only accepts direct connections. Always Use Relay is on.".into());
     }
     // A rotation or query in the directory can predate the current battle. Only a game this
     // build does not know, or two games, end the join here: a 2005 battle is played or sat
     // out once the server names it, as the gate decides.
     if !matches!(listing.family_reading(),bfe_online::browser::FamilyReading::Known(_)){listing.declared_family()?;}
-    let credentials=master.relay_credentials(Some(&id));
+    let credentials=if direct_only{Err("this server is direct only".to_string())}else{master.relay_credentials(Some(&id))};
+    check()?;
     let (sockets, offered, relay) = if relay_only {
         // A relay-only join never discovers or advertises a local or
         // reflexive address. Failure is final and cannot enter the direct arm.
@@ -1026,8 +1040,9 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         let offered = vec![Candidate { address: relay.address(), kind: "relay" }];
         (Vec::new(), offered, Some(relay))
     } else {
-        if let Err(error)=&credentials{eprintln!("online join: no relay credentials ({error}); trying without them");}
-        let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls)).unwrap_or_else(||rv::DEFAULT_STUN.to_string());
+        if let (false,Err(error))=(direct_only,&credentials){eprintln!("online join: no relay credentials ({error}); trying without them");}
+        let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls))
+            .or_else(||if direct_only{rv::default_stun(&master)}else{Some(rv::DEFAULT_STUN.to_string())}).unwrap_or_default();
         let stun=bfe_transport::resolve::address(&stun_host,Instant::now()+Duration::from_secs(3)).ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
         let v4=UdpSocket::bind("0.0.0.0:0").map_err(|e|format!("cannot open UDP socket: {e}"))?;
         let mut offered=Vec::with_capacity(4);
@@ -1051,7 +1066,9 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let relay_keep = relay.as_ref().map(|r| r.keepalive()).transpose().map_err(|e| e.to_string())?;
     let mut last_refresh = Instant::now();
     eprintln!("online join: offering {} candidates to {}",offered.len(),&id[..12]);
+    check()?;
     let mut signalling=Signalling::open(&master).map_err(|e|format!("Cannot reach the online service to contact this server: {e}"))?;
+    check()?;
     let nonce=rv::new_nonce()?;
     signalling.send(&id,"offer",&rv::offer_payload(&nonce,&offered))?;
     let mut nonces=vec![nonce];
@@ -1064,6 +1081,7 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let mut deadline=Instant::now()+Duration::from_secs(10);let mut first=None;let mut resend=Instant::now()+Duration::from_millis(2500);
     let mut between:Option<Instant>=None;
     while first.is_none()&&Instant::now()<deadline{
+        check()?;
         if let Some(refresh) = &relay_keep {
             if last_refresh.elapsed() >= Duration::from_secs(10) {
                 refresh();
@@ -1109,14 +1127,24 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         }
         if lost{
             std::thread::sleep(Duration::from_millis(500));
+            check()?;
             if let Ok(again)=Signalling::open(&master){signalling=again;resend=Instant::now();}
         }
     }
+    check()?;
     let Some(first)=first else{signalling.close();return Err("The server did not answer through the online service. It may have stopped or be busy; refresh the list and try again.".into());};
     // The battle the server answered with, before the keepalive, the content or the endpoint.
     let mut selection=match server.selection(){Ok(selection)=>selection,Err(error)=>{signalling.close();return Err(error);}};
     eprintln!("online join: answer with {} candidates",first.len());
     let (found,candidates)=std::sync::mpsc::channel();let (start,started)=std::sync::mpsc::channel();
+    // The listed ports too: one may be forwarded for the game (UDP) and not for /info (TCP).
+    let mut first=first;
+    if direct_only{
+        for path in listing.endpoints.iter().take(4).filter(|e|e.transport.as_deref().is_none_or(|t|t=="udp"))
+            .filter_map(|e|Some(SocketAddr::new(bfe_online::direct::strip_host_brackets(&e.address).parse().ok()?,e.port))){
+            if path.port()!=0&&!first.contains(&path){first.push(path);}
+        }
+    }
     for path in &first{let _=found.send(*path);}
     let alive=std::sync::Arc::new(());let watch=std::sync::Arc::downgrade(&alive);
     let keep=sockets.first().map(UdpSocket::try_clone).transpose().map_err(|e|e.to_string())?;
@@ -1126,7 +1154,7 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         // player's router mapping open toward the server's addresses; then
         // offer again so the server punches again, and pass on what follows.
         let mut known:Vec<SocketAddr>=first;let begun=Instant::now();let mut next_keep=Instant::now();let mut renewed=false;
-        while watch.upgrade().is_some()&&begun.elapsed()<Duration::from_secs(300){
+        while !cancelled.load(std::sync::atomic::Ordering::Acquire)&&watch.upgrade().is_some()&&begun.elapsed()<Duration::from_secs(300){
             if !renewed&&started.try_recv().is_ok(){
                 renewed=true;
                 if let Ok(nonce)=rv::new_nonce(){if signalling.send(&id,"offer",&rv::offer_payload(&nonce,&hello_offered)).is_ok(){nonces.push(nonce);}}

@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II lightsabers and explosions hurt tanks, turrets and ships, and saber hits show sparks.
-New: The Battlefront II AT-ST gunner can steer his rocket, and launchers show their sight in first person.
-New: In Battlefront (2004), squad orders work from every vehicle seat, with the original menu and voices.
-New: Distant terrain keeps its detail in flight with Enhanced on. Built by Dylan (nalyDzzz).
-Fixed: Remaster droidekas aim ahead, and menus stay quick while large mods are checked (thanks Rustybacon54).
-Fixed: Homing missiles hit walkers instead of flying between their legs, and Neuro Poison shows on its victims (thanks Sheogorath).
-Fixed: Battlefront (2004) lightsabers glow along their whole length, and Enhanced heroes no longer stand still at command posts.
-Fixed: Battlefront II rifle bolts scatter under held fire, speeder bikes take crash damage, and no setup button is cut off (thanks davidshort3266).
+New: Utilities keys for screenshots, pause and stats in Control Options. F12 saves a picture without pausing. Built by Dylan (nalyDzzz).
+New: Servers show their ping through a relay or a closed port too, and more of them can be joined once their host updates.
+New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004), and blasts in the water float dead ones up.
+New: Mac setup helps you download either classic Battlefront from Steam.
+Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
+Fixed: Your walker's bolts stay visible for their whole flight, and bolts and sabers keep their color over sand. Color by Dylan (nalyDzzz), thanks davidshort3266.
+Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and engines stop when a vehicle is destroyed.
+Fixed: The Bothan Spy's cloak flickers as in the original game and hides him from bots (thanks ArthurClayKingOfTheBritons).
