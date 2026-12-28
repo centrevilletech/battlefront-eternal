@@ -7,6 +7,57 @@ use super::{
 };
 
 impl Scene {
+    /// The pause screenshot shows the output. Sample the same horizontal
+    /// line before and after temporal reconstruction to locate a dark frame.
+    pub(crate) fn frame_report(&self) -> String {
+        use crate::graphics::diagnostics::sample_row;
+        use bfe_render::{
+            frame_plan::layout::{role, stats},
+            post_chain::layout::{facts as f, resource as r, state},
+        };
+        let Some(frame) = self.frame.as_ref().filter(|_| self.modern.is_none()) else {
+            return String::new();
+        };
+        let renderer = &self.bridge.r;
+        let gl = &renderer.core.gl;
+        let chain = &renderer.post_chain;
+        let near = &renderer.frames.stats[role::NEAR * stats::LEN..];
+        let temporal = chain.state[state::TEMPORAL] != 0.;
+        let mut report = format!(
+            "GL error {:#x}, scene {}x{} {} samples {}, shadow cascades {}, lamps enabled {} sources {}, world draws {}, instances {}, post steps {}, bloom {}, temporal {temporal}",
+            crate::headless::gl_error(gl), self.render_size[0], self.render_size[1],
+            if frame.wide { "RGBA16F" } else { "RGBA8" }, frame.samples,
+            self.features[L::FEATURES_SHADOWS], self.lamps.enabled, self.lamps.emitters().len(),
+            near[stats::WORLD_DRAWS], near[stats::INSTANCES], chain.state[state::STEPS], chain.input[f::BLOOM] != 0.,
+        );
+        if temporal {
+            report.push_str(&format!(", eye {:.2?}, look {:.3?}",
+                &chain.state[state::LAST_EYE..][..3], &chain.state[state::LAST_LOOK..][..3]));
+        }
+        let scene = self.resources.framebuffer(frame.target, false, 0)
+            .map(|target| sample_row(gl, target, self.render_size, frame.wide))
+            .unwrap_or_else(|error| error);
+        report.push_str(&format!(", center row scene {scene}"));
+        if temporal {
+            let read = r::HISTORY0 + chain.state[state::READ] as usize;
+            for (name, slot, wide) in [("composite", r::POST, false), ("resolve", read, true)] {
+                if slot == read && chain.state[state::VALID] == 0. {
+                    report.push_str(", history invalid");
+                    break;
+                }
+                let image = &chain.input[f::RESOURCES + slot * r::STRIDE..];
+                let size = [image[r::WIDTH] as i32, image[r::HEIGHT] as i32];
+                let target = image[r::TARGET];
+                let Some(fb) = renderer.post.framebuffer(target as usize).filter(|_| target >= 0.) else {
+                    report.push_str(&format!(", {name} unavailable"));
+                    continue;
+                };
+                report.push_str(&format!(", {name} {}", sample_row(gl, fb, size, wide)));
+            }
+        }
+        report
+    }
+
     /// Only the OpenGL draw path uses these layouts. Warming them during
     /// wgpu admission would create another context and wait on a GL fence
     /// for shaders that never run.
@@ -159,7 +210,7 @@ mod tests {
     use super::{frame_image, frame_target};
     use crate::{
         canvas::Canvas,
-        graphics::diagnostics::{read_rgba8, Target},
+        graphics::diagnostics::{read_rgba8, sample_row, Target},
         headless,
         resources::{Ranges, Resources},
     };
@@ -187,6 +238,7 @@ mod tests {
         let size = [4, 4];
         let canvas = Canvas::new(ctx.gl(), size)?;
         let mut targets = Resources::new(ctx.gl());
+        let half_float = targets.ask_driver().half_float;
         targets.canvas = Some(canvas.framebuffer);
         let mut renderer = Renderer::new(ctx.gl(), Ranges::new(ctx.gl()));
         renderer.core.canvas_framebuffer = targets.canvas;
@@ -197,6 +249,8 @@ mod tests {
         let target = targets.target(&frame_target(size, sample, true, 0))?;
         targets.bind(target as i32, 0, 0, 0, 0, 4, 4, 0, 0, 4, 4, false)?;
         post::clear(&mut renderer.core, &[32. / 255., 128. / 255., 224. / 255., 1.]);
+        let fb = targets.framebuffer(target, false, 0)?;
+        assert_eq!(sample_row(&renderer.core.gl, fb, size, false), "mean 128.0, dark 0/4, nonfinite 0");
         renderer.frames.plan.facts[frame::facts::MAIN] = 1.;
         renderer.frames.bindings[frame::role::NEAR * frame::binding::LEN + frame::binding::TARGET] = f64::from(target);
         let input = &mut renderer.post_chain.input;
@@ -246,6 +300,14 @@ mod tests {
             renderer.battle_frame(&mut targets)?;
             let pixels = read_rgba8(&renderer.core.gl, canvas.framebuffer, size, Target::Scene)?;
             assert_eq!(pixels, expected.repeat(16));
+        }
+        if half_float {
+            targets.source_desc(source, &super::scene_image(size, true))?;
+            targets.resize_target(target, &frame_target(size, sample, true, 0))?;
+            targets.bind(target as i32, 0, 0, 0, 0, 4, 4, 0, 0, 4, 4, false)?;
+            post::clear(&mut renderer.core, &[0., 0.5, 1., 1.]);
+            let fb = targets.framebuffer(target, false, 0)?;
+            assert_eq!(sample_row(&renderer.core.gl, fb, size, true), "mean 127.5, dark 0/4, nonfinite 0");
         }
         Ok(())
     }

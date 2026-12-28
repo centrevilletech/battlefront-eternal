@@ -266,6 +266,11 @@ impl<C: HasContext> PostPass<C> {
         }
     }
 
+    /// The live attachment for a post-chain image, for diagnostic readback.
+    pub fn framebuffer(&self, target: usize) -> Option<C::Framebuffer> {
+        self.targets.get(target)?.map(|(_, fb)| fb)
+    }
+
     // The scene dropped this texture: its framebuffer goes with it, freeing the slot.
     pub fn forget_texture<M: MultiDraw>(&mut self, core: &Core<C, M>, texture: u32) {
         for slot in &mut self.targets {
@@ -454,6 +459,7 @@ mod target_tests {
             let target = post.add_target(&mut core, texture);
             if round < 3 {
                 assert_eq!(target, Ok(0));
+                assert!(post.framebuffer(0).is_some());
             } else {
                 let refused = target.unwrap_err();
                 assert!(refused.starts_with("incomplete post target"), "{refused}");
@@ -461,6 +467,7 @@ mod target_tests {
             }
             core.forget_texture(texture);
             post.forget_texture(&core, texture);
+            assert!(post.framebuffer(0).is_none());
             assert_eq!(live_framebuffers(), 0);
         }
         REFUSED.set(false);
