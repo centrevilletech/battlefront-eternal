@@ -15,8 +15,10 @@ const STRIKE_SPEED: f64 = 1.0;
 const STANDING: f64 = 0.7;
 /// A hull is looked at along its tick's way at most this far apart (m), under the smallest part of a soldier.
 const SWEEP: f64 = 0.25;
-/// A soldier a hull has hurt can be hurt by it again only once they are this far apart (m).
+/// A soldier a hull has hurt can be hurt by it again only once they are this far apart (m), for so long
+/// (s): between two parts of one hull he is not clear of it.
 const APART: f64 = 0.1;
+const CLEAR: f64 = 0.5;
 /// A hull holds a soldier up only while it is this close under him (m); above that he is falling onto it.
 const RESTING: f64 = 0.01;
 
@@ -26,8 +28,8 @@ pub(in crate::vehicles::module) struct Strikes {
     polygons: Gathered,
     soldiers: Vec<Ref<Unit>>,
     treads: Vec<crate::vehicles::feet::Tread>,
-    /// The soldiers each hull has hurt and still touches.
-    struck: Vec<(Ref<Vehicle>, Ref<Unit>)>,
+    /// The soldiers each hull has hurt and is not clear of yet, and for how long they have been apart.
+    struck: Vec<(Ref<Vehicle>, Ref<Unit>, f64)>,
 }
 
 pub(super) fn step_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut services: f3::WorldServices<'_>) {
@@ -37,7 +39,7 @@ pub(super) fn step_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut s
     let mut own = world_ctx.fleet.strikes.take().unwrap_or_default();
     // A hull or soldier that is gone leaves no contact behind for the next one in its place.
     let store = &world_ctx.sim.store;
-    own.struck.retain(|&(hull, unit)| store.vehicle.contains(hull) && store.unit.contains(unit));
+    own.struck.retain(|&(hull, unit, _)| store.vehicle.contains(hull) && store.unit.contains(unit));
     for i in 0..world_ctx.sim.store.vehicles.vehicles.len() {
         let r = world_ctx.sim.store.vehicles.vehicles[i];
         hull_in(world_ctx, &mut own, r, dt, &mut services);
@@ -65,9 +67,9 @@ fn hull_in(world_ctx: &mut crate::world::owner::World, own: &mut Strikes, r: Ref
             }
         }
     }
-    let touching = own.struck.iter().any(|&(hull, _)| hull == r);
+    let touching = own.struck.iter().any(|&(hull, ..)| hull == r);
     let Some(kernel) = kernel.filter(|_| v.alive && (moving || striding.is_some() || touching)) else {
-        own.struck.retain(|&(hull, _)| hull != r);
+        own.struck.retain(|&(hull, ..)| hull != r);
         return;
     };
     // The soldiers on foot by it, before any of them dies and changes the rest.
@@ -82,7 +84,7 @@ fn hull_in(world_ctx: &mut crate::world::owner::World, own: &mut Strikes, r: Ref
         }
     }
     let soldiers = &own.soldiers;
-    own.struck.retain(|(hull, unit)| *hull != r || soldiers.contains(unit));
+    own.struck.retain(|(hull, unit, _)| *hull != r || soldiers.contains(unit));
     if own.soldiers.is_empty() {
         return;
     }
@@ -116,11 +118,17 @@ fn hull_in(world_ctx: &mut crate::world::owner::World, own: &mut Strikes, r: Ref
                     contact_damage(&s.collision_rule.threshold, &s.collision_rule.scale, into, n[1], ahead[0] * n[0] + ahead[1] * n[2])
                 });
             }
-            let already = own.struck.iter().position(|&entry| entry == (r, unit));
+            let already = own.struck.iter().position(|&(hull, him, _)| (hull, him) == (r, unit));
             match already {
-                Some(at) if !met.near => { own.struck.swap_remove(at); }
+                Some(at) => {
+                    let apart = if met.near { 0.0 } else { own.struck[at].2 + dt };
+                    own.struck[at].2 = apart;
+                    if apart >= CLEAR {
+                        own.struck.swap_remove(at);
+                    }
+                }
                 None if met.hurt > 0.0 => {
-                    own.struck.push((r, unit));
+                    own.struck.push((r, unit, 0.0));
                     // In 2005 the vehicle he stands on does not hurt him.
                     struck = if swbf2 && met.standing { 0.0 } else { met.hurt * inflict };
                 }
