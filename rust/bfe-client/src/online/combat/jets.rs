@@ -29,8 +29,10 @@ impl JetEffects {
         Self { entries: Vec::with_capacity(16), started: 0 }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
+    pub(super) fn clear(&mut self, effects: &mut Spawner) {
+        for handle in self.entries.drain(..).filter_map(|jet| jet.handle) {
+            effects.kill(handle);
+        }
     }
 
     pub(super) fn request(&mut self, kind: Attachment, unit: (u32, u32), group: usize, position: [f64; 3], velocity: [f64; 3], turn: [f64; 4]) {
@@ -179,4 +181,11 @@ fn only_a_published_model_of_this_flyer_replaces_its_folded_wings() {
     assert!(!jets.wings_drawn((3, 1), &fx, &owners[..2]));
     assert!(jets.wings_drawn((3, 1), &fx, &owners));
     assert!(!jets.wings_drawn((1, 1), &fx, &owners));
+
+    // A new battle can reuse every unit id and generation.
+    fx.owner.input[f::COMMANDS] = 0.;
+    fx.owner.input[f::EPOCH] += 1.;
+    jets.clear(&mut fx);
+    jets.publish(&mut fx);
+    assert_eq!(fx.owner.header[h::DRAWS], 0., "no attachment survives its battle");
 }

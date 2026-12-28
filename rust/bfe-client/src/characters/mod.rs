@@ -1958,10 +1958,12 @@ impl Characters {
         jets: &crate::online::jetpacks::Jetpacks,
         combat: &mut crate::online::combat::Combat,
     ) {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            let Some(id) = slot.id else { continue };
-            let model = &self.models[slot.model];
+        for i in 0..self.slots.len() {
+            let Some(id) = self.slots[i].id else { continue };
+            let model = &self.models[self.slots[i].model];
             let Some(group) = jets.wing_group(model.registry) else { continue };
+            if self.body_hidden(id) { continue; }
+            let slot = &mut self.slots[i];
             let Some(chest) = model.bone_ribcage else { continue };
             let shown = clock_of(self.ahead, self.shown, slot.id);
             let state = slot.actor.state_at(shown);

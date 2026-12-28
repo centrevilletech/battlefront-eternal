@@ -1665,7 +1665,12 @@ impl Combat {
         self.effects.owner.input[ef::DT] = dt;
         self.effects.owner.input[ef::PRESENT] = 1.;
         self.effects.owner.input[ef::COMMANDS] = 0.;
-        self.jets.step(Attachment::Exhaust, &mut self.effects);
+        if self.epoch != receiver.epoch {
+            // Retire the old attachments before any new commands can fill the batch.
+            self.jets.clear(&mut self.effects);
+        } else {
+            self.jets.step(Attachment::Exhaust, &mut self.effects);
+        }
         let mut ti = 0;
         while ti < self.timed_effects.len() {
             if self.clock >= self.timed_effects[ti].stop_at || !self.effects.playing(self.timed_effects[ti].handle) {
@@ -1690,7 +1695,6 @@ impl Combat {
             self.cosmetics.clear();
             self.rockets.clear();
             self.own_ends.clear();
-            self.jets.clear();
             for timed in self.timed_effects.drain(..) {
                 self.effects.stop(timed.handle);
             }
