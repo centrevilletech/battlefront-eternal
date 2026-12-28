@@ -855,7 +855,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             o.target_id = Some(id);
             return;
         }
-        match self.w.missile_target(target_id.unwrap_or(f64::NAN), target_generation.unwrap_or(f64::NAN)) {
+        let heading = self.round(r).velocity;
+        match self.w.missile_target(target_id.unwrap_or(f64::NAN), target_generation.unwrap_or(f64::NAN), position, heading) {
             Some(aim) => {
                 let o = self.round(r);
                 o.desired = normalize(sub(aim, o.position));
@@ -1527,7 +1528,7 @@ mod beam_tests {
         fn shot_tick(&mut self, _: OrdnanceOwner, _: f64) -> Nullable<f64> { Nullable::Null }
         fn history_tick(&mut self) -> f64 { 0.0 }
         fn shooter(&mut self, _: OrdnanceOwner, _: f64) -> Shooter { Shooter { fire_id: 0.0, unit: 0.0, generation: 0.0 } }
-        fn missile_target(&mut self, _: f64, _: f64) -> Option<Vec3> { None }
+        fn missile_target(&mut self, _: f64, _: f64, _: Vec3, _: Vec3) -> Option<Vec3> { None }
         fn navigate_missile(&mut self, _: Vec3, _: &mut Vec3, _: Option<StrId>, _: f64, _: f64, _: f64) -> f64 { -1.0 }
         fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { self.water }
         fn waver(&mut self) -> f64 { 0.0 }
@@ -2002,7 +2003,7 @@ mod beam_tests {
             fn shot_tick(&mut self, _: OrdnanceOwner, _: f64) -> Nullable<f64> { Nullable::Null }
             fn history_tick(&mut self) -> f64 { 0.0 }
             fn shooter(&mut self, _: OrdnanceOwner, _: f64) -> Shooter { Shooter { fire_id: 0.0, unit: 0.0, generation: 0.0 } }
-            fn missile_target(&mut self, _: f64, _: f64) -> Option<Vec3> { None }
+            fn missile_target(&mut self, _: f64, _: f64, _: Vec3, _: Vec3) -> Option<Vec3> { None }
             fn navigate_missile(&mut self, _: Vec3, _: &mut Vec3, _: Option<StrId>, _: f64, _: f64, _: f64) -> f64 { -1.0 }
             fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { None }
             fn waver(&mut self) -> f64 { 0.0 }

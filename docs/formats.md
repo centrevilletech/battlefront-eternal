@@ -46,7 +46,7 @@ Placed classes the engine draws without a model of their own, which the extracto
 | File | Contents |
 | --- | --- |
 | `maps/<map>/map.json`, `geom.bin`, `index.bin`, `textures/` | World meshes (near and far scene), terrain, the sky dome, lights, distances, spawn paths, regions, command posts; and `missions`, every battle fought in the world by mission name: its `mission` (teams, sides, attacker, `era`, `historical`), `spawnScreen` and `vehicles` pack. The runtime plays one (`rust/content` (`mission`)) |
-| `maps/<map>/vehicles/<mission>/vehicles.json`, `models.bin`, `extras.bin`, `animations.bin`, `textures/` | Each battle's vehicle pack: its pads with the classes its teams take, and those classes' rigs, collision, seats, weapons and effects |
+| `maps/<map>/vehicles/<mission>/vehicles.json`, `models.bin`, `extras.bin`, `animations.bin`, `textures/` | Each battle's vehicle pack: its pads with the classes its teams take, and those classes' rigs, collision, seats, weapons and effects. A class's `targets` are the middles, in its model, of the collision parts missiles steer for |
 | `maps/<map>/lumi.bin` | The terrain's 256 x 256 soldier light map |
 | `maps/<map>/collision.bin`, `collision_index.bin`, `collision_poly.bin` | Building and prop collision in world space: triangles, and the polygon each triangle belongs to |
 | `maps/<map>/terrain_collision.bin`, `terrain_collision_index.bin` | The terrain under the city, kept apart because soldiers test it as a height field |

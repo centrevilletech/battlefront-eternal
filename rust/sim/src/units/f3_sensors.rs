@@ -927,19 +927,22 @@ fn craft_homing_in(world_ctx: &crate::world::owner::World, craft: &crate::space:
 }
 
 /// missileTarget uses aimPoint: a Unit observes its lazy
-/// sphere here. Prop aim points are already facts from the phase boundary.
-pub(crate) fn missile_target_in(world_ctx: &mut crate::world::owner::World, id: f64, generation: f64) -> Option<[f64;3]> {
+/// sphere here. Prop aim points are already facts from the phase boundary. A hull
+/// whose class marks parts for it draws the missile to one of them.
+pub(crate) fn missile_target_in(world_ctx: &mut crate::world::owner::World, id: f64, generation: f64, position: [f64;3], heading: [f64;3]) -> Option<[f64;3]> {
     if let Some(craft) = super::target_lock::craft_in(world_ctx, id, generation) {
         return Some(craft_homing_in(world_ctx, craft));
     }
     let member = missile_member_in(world_ctx, id,generation)?;
     Some(match member {
         Member::Unit(_) => a3((Sensors { w: world_ctx }).volume(member).center),
-        _ => f3::target_in(world_ctx, registry::target_id(member)).unwrap().aim,
+        _ => super::f3_hulls::target_part_in(world_ctx, member, position, heading)
+            .unwrap_or_else(|| f3::target_in(world_ctx, registry::target_id(member)).unwrap().aim),
     })
 }
 
-/// navigateMissile uses target.position, not aimPoint.
+/// navigateMissile uses target.position, not aimPoint, but for a hull: that is its feet,
+/// and a walker's feet have a gap between them.
 /// It does not refresh shapes. An invalid life retains its target id; only
 /// the seeker's cone or a flyer's roll break changes it to minus one.
 pub(crate) fn navigate_missile_in(world_ctx: &mut crate::world::owner::World,
@@ -960,9 +963,11 @@ pub(crate) fn navigate_missile_in(world_ctx: &mut crate::world::owner::World,
             }
         }
         Some(member) => {
+            let part = super::f3_hulls::target_part_in(world_ctx, member, position, *velocity);
+            let hull = super::f3_hulls::for_member_in(world_ctx, member).is_some();
             let fact = f3::target_in(world_ctx, registry::target_id(member)).unwrap();
             crate::flight::targeting::MissileTarget {
-                position:v3(fact.position), velocity:Some(v3(fact.velocity)), roll_rate:fact.roll_rate,
+                position:v3(part.unwrap_or(if hull { fact.aim } else { fact.position })), velocity:Some(v3(fact.velocity)), roll_rate:fact.roll_rate,
             }
         }
     };

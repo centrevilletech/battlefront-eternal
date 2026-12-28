@@ -793,8 +793,8 @@ impl World for JsWorld<'_, '_> {
         Shooter { fire_id: a.fire_id, unit: a.unit, generation: a.generation }
     }
 
-    fn missile_target(&mut self, target_id: f64, target_generation: f64) -> Option<Vec3> {
-        if crate::units::f3::active_in(&self.w.units) { return crate::units::f3_sensors::missile_target_in(self.w, target_id,target_generation); }
+    fn missile_target(&mut self, target_id: f64, target_generation: f64, position: Vec3, heading: Vec3) -> Option<Vec3> {
+        if crate::units::f3::active_in(&self.w.units) { return crate::units::f3_sensors::missile_target_in(self.w, target_id,target_generation, position, heading); }
         point_of(import_missile_target(&TargetArgs { target_id, target_generation }))
     }
 
