@@ -9,7 +9,7 @@ use crate::{
 use bfe_render::{
     cameras::layout::shader_frame as F,
     effects as render,
-    transparent::{Item, Source, View},
+    transparent::{draw_segment, Item, Source, View},
 };
 use glow::HasContext;
 use glutin::{
@@ -808,6 +808,109 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     let (before, after) = frame(&mut particles, [0.0, 0.0, 5.0]);
     assert!(!particles.haze_drawn(), "{label}: hot air out of view still draws haze");
     assert!(before == after, "{label}: hot air out of view changed the frame");
+}
+
+/// Bolts keep fading against the scene's depth when the water's reflection is drawn just before
+/// them: the reflection's own textures take the unit the scene's depth is on, and on Kashyyyk
+/// Docks every bolt fired over the shallows went out against its ripples wherever nothing else
+/// blended was drawn in between.
+#[test]
+fn bolts_drawn_after_the_water_keep_the_scene_depth() {
+    let _guard = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "bolts_drawn_after_the_water_keep_the_scene_depth";
+    for api in [ContextApi::OpenGl(Some(Version::new(3, 3))), ContextApi::Gles(Some(Version::new(3, 0)))] {
+        let Some(mut ctx) = HeadlessRender::open_api_or_skip(name, &[api]) else {
+            continue;
+        };
+        bolts_after_water(&mut ctx, &format!("{api:?}"));
+    }
+}
+
+fn bolts_after_water(ctx: &mut HeadlessRender, label: &str) {
+    use bfe_render::{effect_layout as kinds, water_resources as water};
+    const WATER_AT: usize = 64;
+    let white = ctx.add_rgba8_texture(1, 1, &[255, 255, 255, 255], false).unwrap();
+    let ripples = ctx.add_rgba8_texture(1, 1, &[128, 128, 255, 255], false).unwrap();
+    // Nothing solid in view: the depth is the far plane's.
+    let scene_depth = ctx.add_rgba32f_texture(1, 1, &[1.0, 0.0, 0.0, 1.0]).unwrap();
+
+    let enhanced = ctx.bridge.effect_batch(kinds::BLASTER as u32, 0, false, -1, 1, -1, &[]).unwrap();
+    let classic = ctx.bridge.effect_batch(kinds::CPU as u32, 2, false, white as i32, 1, -1, &[]).unwrap();
+    // One 8 m cell of water, 2 m below the eye and 8 to 16 m off: under the bolts on the screen.
+    let pool = json!({ "scale": 1, "cell": 8, "height": -2, "offset": [4, 16], "cells": [[0, 0]], "look": {} });
+    let pool = ctx.bridge.water_source(&pool.to_string(), false).unwrap()[0] as u32;
+    let facts = ctx.bridge.effect_water(pool, kinds::WATER_REFLECTION as u32, false, false, 0, 1).unwrap();
+    let mut values: Vec<f32> = facts[4..].iter().map(|v| *v as f32).collect();
+    let fields = water::fields(kinds::WATER_REFLECTION).unwrap();
+    let camera: Vec<f32> = ctx.bridge.r.core.input[F::PROJECTION..F::PROJECTION + 16]
+        .iter()
+        .chain(&ctx.bridge.r.core.input[F::VIEW..F::VIEW + 16])
+        .map(|v| *v as f32)
+        .collect();
+    for (field, value) in [
+        ("projectionMatrix", &camera[..16]),
+        ("viewMatrix", &camera[16..]),
+        ("cameraRange", &[0.1, 100.0][..]),
+        ("reflection", &[white as f32][..]),
+        ("normalA", &[ripples as f32][..]),
+        ("normalB", &[ripples as f32][..]),
+    ] {
+        let (at, size) = water::field(fields, field).unwrap();
+        values[at..at + size].copy_from_slice(value);
+    }
+
+    let effects = &mut ctx.bridge.r.effects;
+    effects.data[WATER_AT..WATER_AT + values.len()].copy_from_slice(&values);
+    for (k, v) in effects.matrices[..16].iter_mut().enumerate() {
+        *v = f64::from(u8::from(k % 5 == 0));
+    }
+    effects.input[render::IN_OWNERS] = 0.0;
+    effects.input[render::IN_SOFT..render::IN_SOFT + 6]
+        .copy_from_slice(&[1.0, SIZE as f64, SIZE as f64, 0.1, 100.0, scene_depth as f64]);
+
+    // A bolt across the view 10 m off and 3 m up, as each kind's row holds it.
+    let capsule = [
+        -3.0, 3.0, -10.0, 3.0, 3.0, -10.0, // head, tail
+        0.2, 0.4, 1.0, 1.0, // colour
+        0.3, 0.8, 0.0, 1.0, // core, glow, seed, taper
+        0.002, // pixelAngle
+    ];
+    let sprite = cpu_row([0.0, 3.0, -10.0], [0.2, 0.4, 1.0, 1.0], 2.0, 0.0);
+    for (kind, bolt, row) in [("Enhanced", enhanced, &capsule[..]), ("Classic", classic, &sprite[..])] {
+        let mut frame = |with_water: bool| -> Vec<u8> {
+            // The target bound and cleared, with nothing in it.
+            ctx.bridge.r.effects.draw_into(&mut ctx.bridge.r.core, bolt as usize, ctx.target_tex, SIZE, SIZE, 0, 0, 1);
+            let r = &mut ctx.bridge.r;
+            r.effects.data[..row.len()].copy_from_slice(row);
+            let model = [render::KIND_MODEL as f64, facts[0], 0.0, WATER_AT as f64, 0.0, 0.0];
+            let batch = [render::KIND_BATCH as f64, bolt as f64, 1.0, 0.0, 0.0, 1.0];
+            let draws = if with_water { vec![(model, -19.0), (batch, 11.0)] } else { vec![(batch, 11.0)] };
+            for (d, (entry, order)) in draws.iter().enumerate() {
+                let to = &mut r.effects.input[render::DRAW_AT + d * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
+                to.fill(0.0);
+                to[..6].copy_from_slice(entry);
+                to[render::DRAW_KEY + 1] = *order;
+            }
+            r.effects.input[render::IN_DRAWS] = draws.len() as f64;
+            let view = View { camera: r.core.camera(), view_projection: [0.0; 16] };
+            let mut items: Vec<Item> = Vec::new();
+            Source::emit(&mut r.effects, &mut r.core, &view, 0, &mut items);
+            assert_eq!(items.len(), draws.len(), "{label}, {kind}");
+            items.sort_by(|a, b| a.render_order.total_cmp(&b.render_order));
+            draw_segment(&mut r.core, &view, &items, &mut [&mut r.effects]);
+            assert_eq!(r.core.fault.take(), None, "{label}, {kind}");
+            assert_eq!(gl_error(&r.core.gl), glow::NO_ERROR, "{label}, {kind}");
+            read_rgba(&r.core.gl)
+        };
+        let alone = frame(false);
+        let over_water = frame(true);
+        assert!(pixel_at(&alone, 32, 41)[2] > 100, "{label}, {kind}: no bolt to lose ({:?})", pixel_at(&alone, 32, 41));
+        assert_eq!(pixel_at(&alone, 32, 26), [0; 4], "{label}, {kind}: the bolt is clear of the water");
+        assert_ne!(pixel_at(&over_water, 32, 26), [0; 4], "{label}, {kind}: no water drawn");
+        let sky = (SIZE * SIZE / 2 * 4) as usize;
+        assert_eq!(pixel_at(&over_water, 32, 41), pixel_at(&alone, 32, 41), "{label}, {kind}: the bolt after the water");
+        assert!(over_water[sky..] == alone[sky..], "{label}, {kind}: the water changed the bolt above it");
+    }
 }
 
 /// Exercise both warm-up paths and the more severe case of an entirely
