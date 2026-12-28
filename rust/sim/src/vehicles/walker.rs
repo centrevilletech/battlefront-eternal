@@ -104,7 +104,7 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
     w.enable_body(v.body, false);
     v.quaternion.set_from_axis_angle(&UP, v.yaw);
     let q = v.quaternion;
-    v.push_walls(w, old_yaw, &q, false);
+    v.push_walls(w, old_yaw, &q, false, None);
     if let Some(legs) = legs {
         if legs.swbf2 && legs.pairs.len() == 1 {
             feel_terrain_ahead(v, w, &legs);

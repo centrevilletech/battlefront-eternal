@@ -47,7 +47,7 @@ impl VehicleWorld for PlaneWorld {
         }
         None
     }
-    fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+    fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool, _: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { (false, 0.0) }
     fn ground(&mut self, _x: f64, _z: f64, _top: f64) -> Option<Ground> {
         Some(Ground { height: 0.0, normal: Vector3::new(0.0, 1.0, 0.0) })
     }

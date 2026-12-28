@@ -789,14 +789,14 @@ impl VehicleWorld for JsWorld<'_, '_> {
         )?
     }
 
-    fn push_walls(&mut self, hull: usize, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> bool { let world_ctx = &mut *self.world_ctx;
+    fn push_walls(&mut self, hull: usize, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { let world_ctx = &mut *self.world_ctx;
         // VehiclesWorld.pushWalls can outlive a retired hull's registration.
-        let Some(&reference) = world_ctx.sim.store.vehicles.vehicles.get(hull) else { return false };
-        let Some(vehicle) = world_ctx.sim.store.vehicle.get(reference) else { return false };
-        let Some(collision) = world_ctx.fleet.collision.as_mut() else { return false };
-        let Some(undo) = collision.push_walls_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), Some(&mut world_ctx.collision.gathers.caches), vehicle.body.slot,
-            probes, radius, q, own, previous, position, velocity, terrain) else { return false };
-        undo
+        let Some(&reference) = world_ctx.sim.store.vehicles.vehicles.get(hull) else { return (false, 0.0) };
+        let Some(vehicle) = world_ctx.sim.store.vehicle.get(reference) else { return (false, 0.0) };
+        let Some(collision_world) = world_ctx.fleet.collision.as_mut() else { return (false, 0.0) };
+        let Some(result) = collision_world.push_walls_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), Some(&mut world_ctx.collision.gathers.caches), vehicle.body.slot,
+            probes, radius, q, own, previous, position, velocity, terrain, collision) else { return (false, 0.0) };
+        result
     }
 
     fn ground(&mut self, x: f64, z: f64, top: f64) -> Option<Ground> { let world_ctx = &mut *self.world_ctx;
@@ -1228,6 +1228,8 @@ impl Fleet {
 #[cfg(test)]
 mod edge_tests;
 #[cfg(test)]
+mod tree_impact_tests;
+#[cfg(test)]
 mod robustness_tests {
     use super::*;
 
@@ -1338,8 +1340,8 @@ mod robustness_tests {
         let mut world = JsWorld::new_in(&mut owner, 0);
         let mut position = Vector3::new(1.0, 2.0, 3.0);
         let mut velocity = Vector3::new(4.0, 5.0, 6.0);
-        assert!(!world.push_walls(0, &[], 1.0, &Quaternion::default(), None,
-            &Vector3::default(), &mut position, &mut velocity, false));
+        assert_eq!(world.push_walls(0, &[], 1.0, &Quaternion::default(), None,
+            &Vector3::default(), &mut position, &mut velocity, false, None), (false, 0.0));
         assert_eq!(position, Vector3::new(1.0, 2.0, 3.0));
         assert_eq!(velocity, Vector3::new(4.0, 5.0, 6.0));
         assert!(matches!(world.spring_polygons(0, 0, &position, 1.0, &mut Vec::new()), super::super::SpringPolygons::Native(p) if p.is_empty()));

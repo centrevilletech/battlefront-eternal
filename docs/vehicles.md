@@ -1254,6 +1254,19 @@ Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
 
+Hover impacts against static walls, trees, props and bottomed-out springs use
+the class's `CollisionThreshold` (default `7.5 2.5 0`) and `CollisionScale`
+(default `1 0 0`) with the same directional quadratic rule as soldiers and
+flyers: when the pre-stop speed into the contact normal exceeds
+`T0 + T1 * (up · n) + T2 * (forward · n)`, the hull takes
+`(S0 + S1 * (up · n) + S2 * (forward · n)) * (speed - threshold)^2` damage.
+Normal driving within spring travel deals no damage. On a speeder bike in
+Battlefront II (`CollisionThreshold 4.0 20.0 0.0`,
+`CollisionScale 0.0 -0.0001 -0.1`, 80 health), ground impacts deal no damage,
+slow bumps below 4 m/s deal no damage, glancing scrapes deal light damage,
+full-speed head-on hits deal heavy damage, and boosting head-on into a solid
+trunk destroys the bike and its rider.
+
 Ground correction schema 10 carries tiltRate, rollRate and support along with
 position, velocity and orientation. The extractor exports springs and walker
 foot bottoms. Rhen Var Harbor has vehicles; Citadel does not.

@@ -132,6 +132,8 @@ pub struct HoverClass {
     pub omega_x_damp: f64,
     pub omega_z_spring: f64,
     pub omega_z_damp: f64,
+    pub collision_threshold: [f64; 3],
+    pub collision_scale: [f64; 3],
     pub springs: Vec<Spring>,
 }
 
@@ -371,6 +373,7 @@ impl Hull {
             };
             self.boost_step(&boost, driving && input.boost && pushed, dt);
         }
+        let mut impact = 0.0;
         if !self.walking {
             // A hover: its physics, then the collision pass (its wall
             // spheres, then its springs), then its springs' forces.
@@ -379,8 +382,10 @@ impl Hull {
             w.enable_body(self.body, false);
             let mut q = Quaternion::default();
             self.hull_quaternion(&mut q);
-            self.push_walls(w, old_yaw, &q, true);
-            let compression = hover::hover_contacts(self, w);
+            let rule = self.hover_class.as_ref().map(|h| (h.collision_threshold, h.collision_scale));
+            impact += self.push_walls(w, old_yaw, &q, true, rule);
+            let (compression, spring_impact) = hover::hover_contacts(self, w);
+            impact += spring_impact;
             w.enable_body(self.body, self.alive);
             hover::hover_springs(self, dt, &compression);
         } else {
@@ -402,6 +407,9 @@ impl Hull {
             }
         }
         self.sync_body(w);
+        if impact > 0.0 && self.alive {
+            self.damage(w, impact, OrdnanceOwner::Null);
+        }
         self.step_regions(w, dt);
         // Deep water wears a walker down.
         if self.walking && self.alive {
@@ -608,8 +616,8 @@ impl Hull {
         }
     }
 
-    /// pushWalls: the hull's wall probes, through the world.
-    pub(crate) fn push_walls<W: VehicleWorld>(&mut self, w: &mut W, old_yaw: f64, q: &Quaternion, terrain: bool) {
+    /// pushWalls: the hull's wall probes, through the world. Returns any hover collision damage accumulated.
+    pub(crate) fn push_walls<W: VehicleWorld>(&mut self, w: &mut W, old_yaw: f64, q: &Quaternion, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> f64 {
         let own = if self.walking {
             let mut own = Quaternion::default();
             own.set_from_axis_angle(&UP, self.previous_yaw);
@@ -618,9 +626,11 @@ impl Hull {
             None
         };
         let previous = self.previous;
-        if w.push_walls(self.index, &self.probes, self.probe_radius, q, own.as_ref(), &previous, &mut self.position, &mut self.velocity, terrain) {
+        let (undo, damage) = w.push_walls(self.index, &self.probes, self.probe_radius, q, own.as_ref(), &previous, &mut self.position, &mut self.velocity, terrain, collision);
+        if undo {
             self.yaw = old_yaw;
         }
+        damage
     }
 
     /// syncBody: the collision body and the matrix gameplay
@@ -846,7 +856,7 @@ pub(crate) mod boost_tests {
         }
         impl VehicleWorld for RegionWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
-            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { self.wall }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool, _: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { (self.wall, 0.0) }
             fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
             fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&[]) }
             fn move_body(&mut self, _: u32, _: &Matrix4) {}

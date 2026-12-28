@@ -412,7 +412,7 @@ impl Collision {
     /// the hull's probes through its own caches, the barriers, the bodies'
     /// flags now. None: the hull's body is not one this knows.
     #[allow(clippy::too_many_arguments)]
-    pub fn push_walls_in(&mut self, s: &mut State, flags: &[u8], bank: Option<&mut [GatherCache]>, body: BodyId, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> Option<bool> {
+    pub fn push_walls_in(&mut self, s: &mut State, flags: &[u8], bank: Option<&mut [GatherCache]>, body: BodyId, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> Option<(bool, f64)> {
         let walls = &self.colliders.get(body as usize)?.as_ref()?.walls;
         if walls.len() < probes.len() {
             return None;
@@ -427,14 +427,14 @@ impl Collision {
         };
         self.points.clear();
         self.points.extend(probes.iter().map(|p| [p.x, p.y, p.z]));
-        let p = Probes { points: &self.points, radius, q: [q.x, q.y, q.z, q.w], own: own.map(|o| [o.x, o.y, o.z, o.w]), previous: [previous.x, previous.y, previous.z], terrain };
-        let mut h = Pushed { position: [position.x, position.y, position.z], velocity: [velocity.x, velocity.y, velocity.z], undo_turn: false };
+        let p = Probes { points: &self.points, radius, q: [q.x, q.y, q.z, q.w], own: own.map(|o| [o.x, o.y, o.z, o.w]), previous: [previous.x, previous.y, previous.z], terrain, collision };
+        let mut h = Pushed { position: [position.x, position.y, position.z], velocity: [velocity.x, velocity.y, velocity.z], undo_turn: false, damage: 0.0 };
         let n = s.worlds.get(self.world)?.order.len();
         let flags = flags.get(..n)?;
         spheres::push_walls_masked(s, self.world, &p, &mut caches[..probes.len()], self.blockers, flags, bfe_content::collision::mask::VEHICLE, &mut h, &mut self.gathered, &mut self.near);
         position.set(h.position[0], h.position[1], h.position[2]);
         velocity.set(h.velocity[0], h.velocity[1], h.velocity[2]);
-        Some(h.undo_turn)
+        Some((h.undo_turn, h.damage))
     }
 
     /// CollisionWorld.ground(x, z, top) (rayGroundHit through the column
@@ -530,10 +530,11 @@ impl Collision {
         self.flags = flags;
         result
     }
-    pub fn push_walls(&mut self, s: &mut State, body: BodyId, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> Option<bool> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_walls(&mut self, s: &mut State, body: BodyId, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool, collision: Option<([f64; 3], [f64; 3])>) -> Option<(bool, f64)> {
         let flags = std::mem::take(&mut self.flags);
         let bank = None;
-        let result = self.push_walls_in(s, &flags, bank, body, probes, radius, q, own, previous, position, velocity, terrain);
+        let result = self.push_walls_in(s, &flags, bank, body, probes, radius, q, own, previous, position, velocity, terrain, collision);
         self.flags = flags;
         result
     }
@@ -1176,7 +1177,7 @@ mod native_query_owners {
         let probes = [Vector3::default()]; let q = Quaternion::default();
         for _ in 0..100 {
             assert!(collision.push_walls_in(&mut w.collision.state, &[], Some(&mut w.collision.gathers.caches),
-                0, &probes, 1., &q, None, &Vector3::default(), &mut position, &mut velocity, false).is_some());
+                0, &probes, 1., &q, None, &Vector3::default(), &mut position, &mut velocity, false, None).is_some());
             assert!(collision.spring_polygons_in(&mut w.collision.state, &[], Some(&mut w.collision.gathers.caches), 0, 0, &position, 1.).unwrap().is_empty());
         }
         // A stale cache key refuses rather than borrowing another world's bank.
@@ -1311,7 +1312,7 @@ mod native_query_owners {
             let c = w.fleet.collision.as_mut().unwrap();
             assert!(c.push_walls_in(
                 &mut w.collision.state, &flags, Some(&mut w.collision.gathers.caches),
-                asteroid_count as u32, &probes, 1.0, &q, None, &prev, &mut position, &mut velocity, false,
+                asteroid_count as u32, &probes, 1.0, &q, None, &prev, &mut position, &mut velocity, false, None,
             ).is_some());
             let polys = c.spring_polygons_in(
                 &mut w.collision.state, &flags, Some(&mut w.collision.gathers.caches),

@@ -171,8 +171,20 @@ pub fn hover_physics<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, fwd: f64
 
 /// `springContact`: ground within 60 degrees of world up and of the hull's
 /// up presses the spring in, up to its travel; past it any contact holds
-/// the hull off and stops it moving in. Returns the spring's compression.
-fn spring_contact(v: &mut Hull, spring: &Spring, compression: f64, up: &Vector3, n: &Vector3, depth: f64) -> f64 {
+/// the hull off, stops it moving in, and scores collision damage from the
+/// pre-stop inward speed. Returns the spring's compression.
+#[allow(clippy::too_many_arguments)]
+fn spring_contact(
+    v: &mut Hull,
+    h: &HoverClass,
+    spring: &Spring,
+    compression: f64,
+    up: &Vector3,
+    forward: &Vector3,
+    n: &Vector3,
+    depth: f64,
+    damage: &mut f64,
+) -> f64 {
     let mut compression = compression;
     let along = n.dot(up);
     if along > SPRING_GROUND && n.y > SPRING_GROUND {
@@ -182,6 +194,13 @@ fn spring_contact(v: &mut Hull, spring: &Spring, compression: f64, up: &Vector3,
         v.position.add_scaled_vector(n, depth - spring.length);
         let into = v.velocity.dot(n);
         if into < 0.0 && v.alive {
+            *damage += crate::movement::soldier::contact_damage(
+                &h.collision_threshold,
+                &h.collision_scale,
+                into,
+                along,
+                forward.dot(n),
+            );
             v.velocity.add_scaled_vector(n, -into);
             v.velocity.x -= SPRING_SKID * into * n.x;
             v.velocity.z -= SPRING_SKID * into * n.z;
@@ -204,10 +223,12 @@ fn corners(t: &[Vector3; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
 /// `hoverContacts`: each spring against the terrain, then against the
 /// polygons near it (the nearest it overlaps first, each once, three at
 /// most; other hulls meet the wall spheres instead), then the water.
-/// Returns the springs' compressions (the module's `s.compression`).
-pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> [f64; SPRINGS] {
+/// Returns the springs' compressions (the module's `s.compression`) and
+/// any collision damage from bottomed-out springs.
+pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> ([f64; SPRINGS], f64) {
     let h = v.hover_class.take().expect("a hover's class");
     let mut compressions = [0.0; SPRINGS];
+    let mut damage = 0.0;
     let mut scratch = std::mem::take(&mut v.spring_polygons);
     // The module's scratch normal: set before every read below.
     let mut normal = Vector3::default();
@@ -217,13 +238,15 @@ pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> [f64; SPRINGS
         v.hull_quaternion(&mut q);
         let mut up = Vector3::new(0.0, 1.0, 0.0);
         up.apply_quaternion(&q);
+        let mut forward = Vector3::new(0.0, 0.0, 1.0);
+        forward.apply_quaternion(&q);
         let mut compression = 0.0;
         let mut center = spring_center(spring, &q, &v.position);
         if let Some(ground) = w.ground(center.x, center.z, center.y + r) {
             let drop = ground.height - (center.y - r);
             if drop > 0.0 && drop <= 2.0 * r {
                 normal = ground.normal;
-                compression = spring_contact(v, spring, compression, &up, &normal, drop * normal.y);
+                compression = spring_contact(v, &h, spring, compression, &up, &forward, &normal, drop * normal.y, &mut damage);
                 center = spring_center(spring, &q, &v.position);
             }
         }
@@ -270,7 +293,7 @@ pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> [f64; SPRINGS
             if best >= 1e-6 {
                 normal.sub_vectors(&center, &nearest).divide_scalar(best);
             }
-            compression = spring_contact(v, spring, compression, &up, &normal, r - best);
+            compression = spring_contact(v, &h, spring, compression, &up, &forward, &normal, r - best, &mut damage);
             center = spring_center(spring, &q, &v.position);
         }
         if w.water_over(center.x, center.z) {
@@ -291,7 +314,7 @@ pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> [f64; SPRINGS
     }
     v.spring_polygons = scratch;
     v.hover_class = Some(h);
-    compressions
+    (compressions, damage)
 }
 
 /// `hoverSprings`: each pressed spring lifts the hull and turns it about
@@ -397,7 +420,7 @@ mod boost_tests {
         }
         impl VehicleWorld for DeckWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<BodyId>) -> Option<Hit> { None }
-            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool, _: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { (false, 0.0) }
             fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
             fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<crate::vehicles::Polygon>) -> SpringPolygons<'a> {
                 SpringPolygons::Native(&self.polys)
@@ -458,10 +481,10 @@ mod boost_tests {
                 prop_w.polys = make_deck(y, true);
                 hull_w.polys = make_deck(y, false);
                 hover_physics(&mut on_prop, &mut prop_w, 1.0 / 60.0, 0.0, 0.0, false);
-                let c = hover_contacts(&mut on_prop, &mut prop_w);
+                let (c, _) = hover_contacts(&mut on_prop, &mut prop_w);
                 hover_springs(&mut on_prop, 1.0 / 60.0, &c);
                 hover_physics(&mut on_hull, &mut hull_w, 1.0 / 60.0, 0.0, 0.0, false);
-                let c2 = hover_contacts(&mut on_hull, &mut hull_w);
+                let (c2, _) = hover_contacts(&mut on_hull, &mut hull_w);
                 hover_springs(&mut on_hull, 1.0 / 60.0, &c2);
             }
             assert!(on_prop.position.y > 2.8, "wheeled={wheeled} carried up by moving prop: y={}", on_prop.position.y);
@@ -518,18 +541,170 @@ mod boost_tests {
             own: Some([0.0, 0.0, 0.0, 1.0]),
             previous: [0.0, 0.0, 0.4],
             terrain: false,
+            collision: None,
         };
         let mut gathered = Gathered::new();
         let mut near = Vec::new();
-        let mut pushed_prop = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false };
+        let mut pushed_prop = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false, damage: 0.0 };
         let mut no_cache = [None];
         push_walls_masked(&mut coll.state, world_id, &probes, &mut no_cache[..], None, &flags, bfe_content::collision::mask::VEHICLE, &mut pushed_prop, &mut gathered, &mut near);
         assert!(pushed_prop.position[2] >= 1.0, "standing walker pushed out of moving prop wall: {:?}", pushed_prop.position);
 
         coll.state.bodies[body_slot].prop = false;
-        let mut pushed_hull = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false };
+        let mut pushed_hull = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false, damage: 0.0 };
         let mut no_cache = [None];
         push_walls_masked(&mut coll.state, world_id, &probes, &mut no_cache[..], None, &flags, bfe_content::collision::mask::VEHICLE, &mut pushed_hull, &mut gathered, &mut near);
         assert!((pushed_hull.position[2] - 0.4).abs() < 1e-9, "standing walker still yields 0 to another hull: {:?}", pushed_hull.position);
+    }
+
+    #[test]
+    fn hover_collision_damage_matches_class_rule_for_walls_slopes_and_springs() {
+        use super::{hover_contacts, Hull, HoverClass};
+        use crate::collision::{
+            spheres::{push_walls_masked, Gathered, Probes, Pushed},
+            CollisionOwner,
+        };
+        use crate::vehicles::{
+            class::{HullClass, HOVER_COLLISION_SCALE, HOVER_COLLISION_THRESHOLD},
+            hull::Spring,
+            BodyId, Ground, Hit, SpringPolygons, VehicleWorld,
+        };
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::install::CollisionKernel;
+        use three::{Matrix4, Quaternion};
+
+        // 1. Class parsing keeps original defaults [7.5, 2.5, 0] and [1, 0, 0],
+        //    and scalar overrides preserve trailing defaults.
+        let empty = bfe_content::json::parse(r#"{"base":"hover","settings":{}}"#).unwrap();
+        let def_cls = HullClass::new(&empty, 1.0);
+        assert_eq!(def_cls.hover.collision_threshold, HOVER_COLLISION_THRESHOLD);
+        assert_eq!(def_cls.hover.collision_scale, HOVER_COLLISION_SCALE);
+
+        let tank = bfe_content::json::parse(r#"{"base":"hover","settings":{"CollisionThreshold":"5.0","CollisionScale":"1.5"}}"#).unwrap();
+        let tank_cls = HullClass::new(&tank, 1.0);
+        assert_eq!(tank_cls.hover.collision_threshold, [5.0, 2.5, 0.0]);
+        assert_eq!(tank_cls.hover.collision_scale, [1.5, 0.0, 0.0]);
+
+        let bike = bfe_content::json::parse(r#"{"base":"hover","settings":{"CollisionThreshold":"4.0 20.0 0.0","CollisionScale":"0.0 -0.0001 -0.1"}}"#).unwrap();
+        let bike_cls = HullClass::new(&bike, 1.0);
+        assert_eq!(bike_cls.hover.collision_threshold, [4.0, 20.0, 0.0]);
+        assert_eq!(bike_cls.hover.collision_scale, [0.0, -0.0001, -0.1]);
+
+        // 2. Wall impact against a vertical trunk face at z = 0 (normal = (0, 0, -1)):
+        //    head-on full speed, boost lethal, slow bump, glancing hit, and reverse hit.
+        let mut coll = CollisionOwner::new();
+        let wall_pos: Vec<f32> = vec![-5.0, -2.0, 0.0, 5.0, -2.0, 0.0, 5.0, 6.0, 0.0, -5.0, 6.0, 0.0];
+        let wall_idx: Vec<u32> = vec![0, 1, 2, 0, 2, 3];
+        let pos_id = coll.positions(&wall_pos);
+        let bvh = build_bvh(Positions::F32(&wall_pos), &wall_idx);
+        let tree = coll.tree(pos_id, &wall_idx, &bvh);
+        coll.tree_polygon_ids(tree, 2).copy_from_slice(&[0, 0]);
+        let world_id = coll.world_new(tree, -1, -1) as usize;
+        let set_id = coll.set_new(tree, 2, 0.0);
+        coll.world_statics(world_id as u32, set_id);
+
+        let impact_at = |coll: &mut CollisionOwner, vel: [f64; 3], yaw: f64, rule: ([f64; 3], [f64; 3])| -> f64 {
+            let mut q = Quaternion::default();
+            q.set_from_axis_angle(&Vector3::new(0.0, 1.0, 0.0), yaw);
+            let probes = Probes {
+                points: &[[0.0, 0.0, 0.0]],
+                radius: 0.5,
+                q: [q.x, q.y, q.z, q.w],
+                own: None,
+                previous: [0.0, 1.0, -1.0],
+                terrain: false,
+                collision: Some(rule),
+            };
+            let mut pushed = Pushed { position: [0.0, 1.0, -0.3], velocity: vel, undo_turn: false, damage: 0.0 };
+            let mut gathered = Gathered::new();
+            let mut near = Vec::new();
+            let mut no_cache = [None];
+            push_walls_masked(&mut coll.state, world_id, &probes, &mut no_cache[..], None, &[], bfe_content::collision::mask::VEHICLE, &mut pushed, &mut gathered, &mut near);
+            pushed.damage
+        };
+
+        let bike_rule = (bike_cls.hover.collision_threshold, bike_cls.hover.collision_scale);
+        // Full cruise head-on (28 m/s): 0.1 * (28 - 4)^2 = 57.6
+        let cruise = impact_at(&mut coll, [0.0, 0.0, 28.0], 0.0, bike_rule);
+        assert!((cruise - 57.6).abs() < 1e-6, "cruise head-on: {cruise}");
+        // Boost head-on (40 m/s): 0.1 * (40 - 4)^2 = 129.6 (> 80 max health)
+        let boost = impact_at(&mut coll, [0.0, 0.0, 40.0], 0.0, bike_rule);
+        assert!((boost - 129.6).abs() < 1e-6, "boost head-on: {boost}");
+        // Slow bump (3.5 m/s <= 4.0 threshold): 0
+        assert_eq!(impact_at(&mut coll, [0.0, 0.0, 3.5], 0.0, bike_rule), 0.0);
+        // Glancing hit at 28 m/s (15 deg into wall): normal speed ~7.25, forward.dot(n) ~ -sin(15 deg)
+        let ang = (15.0_f64).to_radians();
+        let glance = impact_at(&mut coll, [28.0 * v8math::cos(ang), 0.0, 28.0 * v8math::sin(ang)], std::f64::consts::FRAC_PI_2 - ang, bike_rule);
+        assert!(glance > 0.0 && glance < 1.0, "glancing hit should be small: {glance}");
+        // Reversing into wall (facing away from wall, forward.dot(n) = +1): scale = -0.1 -> 0
+        assert_eq!(impact_at(&mut coll, [0.0, 0.0, 20.0], std::f64::consts::PI, bike_rule), 0.0);
+        // Tank (5.0 / 1.5) at 10 m/s head-on: 1.5 * (10 - 5)^2 = 37.5
+        let tank_rule = (tank_cls.hover.collision_threshold, tank_cls.hover.collision_scale);
+        let tank_hit = impact_at(&mut coll, [0.0, 0.0, 10.0], 0.0, tank_rule);
+        assert!((tank_hit - 37.5).abs() < 1e-6, "tank head-on: {tank_hit}");
+
+        // 3. Spring contacts: normal ground/slope compression within travel deals 0;
+        //    bottoming out a tank's spring at 12 m/s downward deals 1.5 * (12 - 7.5)^2 = 30.375;
+        //    bottoming out a 2005 speeder bike's spring on flat ground deals 0 (negative up-scale).
+        struct SlopeWorld {
+            normal: Vector3,
+            height: f64,
+        }
+        impl VehicleWorld for SlopeWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<BodyId>) -> Option<Hit> { None }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool, _: Option<([f64; 3], [f64; 3])>) -> (bool, f64) { (false, 0.0) }
+            fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> {
+                Some(Ground { height: self.height, normal: self.normal })
+            }
+            fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<crate::vehicles::Polygon>) -> SpringPolygons<'a> {
+                SpringPolygons::Native(&[])
+            }
+            fn move_body(&mut self, _: BodyId, _: &Matrix4) {}
+            fn enable_body(&mut self, _: BodyId, _: bool) {}
+            fn body_enabled(&mut self, _: BodyId) -> bool { true }
+            fn water_over(&mut self, _: f64, _: f64) -> bool { false }
+            fn water_level(&mut self) -> f64 { 0.0 }
+            fn has_water(&mut self) -> bool { false }
+            fn in_death_region(&mut self, _: &Vector3) -> bool { false }
+            fn damaged(&mut self, _: usize, _: f64, _: &crate::gen::OrdnanceOwner) {}
+            fn destroyed_crew(&mut self, _: usize) {}
+            fn destroyed(&mut self, _: usize) {}
+            fn explosion(&mut self, _: usize, _: bool, _: &Vector3) {}
+            fn effect(&mut self, _: &str, _: &Vector3) {}
+            fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64) -> Option<f64> { None }
+            fn clock(&mut self) -> f64 { 0.0 }
+            fn tow_released(&mut self, _: usize, _: &str) {}
+        }
+        let spring = Spring { at: Vector3::new(0.0, 0.7, 0.0), radius: 1.4, length: 0.7, factors: [1.0; 6] };
+        let make_hull = |rule: ([f64; 3], [f64; 3]), y: f64, vel: Vector3| Hull {
+            alive: true,
+            position: Vector3::new(0.0, y, 0.0),
+            velocity: vel,
+            hover_class: Some(HoverClass {
+                collision_threshold: rule.0,
+                collision_scale: rule.1,
+                springs: vec![spring],
+                ..HoverClass::default()
+            }),
+            ..Hull::default()
+        };
+        // Normal ride over a 25-deg slope (drop 0.4 -> depth ~0.36 <= 0.7 travel): 0 damage even at 28 m/s.
+        let s25 = (25.0_f64).to_radians();
+        let mut slope_w = SlopeWorld { normal: Vector3::new(0.0, v8math::cos(s25), -v8math::sin(s25)), height: 0.0 };
+        let mut riding = make_hull(tank_rule, 0.3, Vector3::new(0.0, 0.0, 28.0));
+        let (comp_ride, d_ride) = hover_contacts(&mut riding, &mut slope_w);
+        assert!(comp_ride[0] > 0.4 && comp_ride[0] < 1.0, "expected active slope spring: {comp_ride:?}");
+        assert_eq!(d_ride, 0.0, "ordinary slope ride within spring travel must deal 0 damage");
+
+        // Tank slamming downward at 12 m/s past spring travel (depth 0.9 > 0.7): 1.5 * (12 - 7.5)^2 = 30.375.
+        let mut flat_w = SlopeWorld { normal: Vector3::new(0.0, 1.0, 0.0), height: 0.0 };
+        let mut slam_tank = make_hull(tank_rule, -0.2, Vector3::new(0.0, -12.0, 0.0));
+        let (_, d_tank) = hover_contacts(&mut slam_tank, &mut flat_w);
+        assert!((d_tank - 30.375).abs() < 1e-6, "tank hard landing: {d_tank}");
+
+        // 2005 speeder bike slamming flat ground at 25 m/s past spring travel: scale[1] = -0.0001 -> 0 damage.
+        let mut slam_bike = make_hull(bike_rule, -0.2, Vector3::new(0.0, -25.0, 0.0));
+        let (_, d_bike) = hover_contacts(&mut slam_bike, &mut flat_w);
+        assert_eq!(d_bike, 0.0, "2005 speeder bike ground slam must deal 0 damage");
     }
 }
