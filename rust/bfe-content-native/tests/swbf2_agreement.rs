@@ -579,3 +579,19 @@ fn a_droideka_body_is_repaired_only_where_every_bank_agrees() {
     files.insert("sides/all/anim_banks.json", serde_json::to_vec(&meta).unwrap());
     assert_eq!(hinged_bones(&files), 5, "a cycle leaves the body as it was");
 }
+
+// The restored joint takes its bank's keys: a clip that has none must not be read.
+#[test]
+fn a_clip_without_frames_leaves_a_repaired_droideka_in_its_bind() {
+    let mut files = hinged(false, None);
+    let mut meta: serde_json::Value = serde_json::from_slice(&files.files["sides/all/anim_banks.json"]).unwrap();
+    meta["banks"]["hinge"]["clips"][0]["frames"] = 0.into();
+    files.insert("sides/all/anim_banks.json", serde_json::to_vec(&meta).unwrap());
+    let built = hinged_content(&files);
+    let actor = &built.actors.iter().find(|(name, _)| name == "all/roller").unwrap().1;
+    assert_eq!(actor.bones.len(), 6);
+    let clips = &built.walker_clips.iter().find(|(name, _)| name == "all/hinged").unwrap().1;
+    let mut pose = bfe_pose::Pose::new(actor.bones.len(), 0);
+    pose.add(&bfe_pose::rig::content::clip(clips.get("idle").unwrap()), 0.5, 1., true);
+    assert!(pose.w.iter().all(|w| *w == 0.));
+}

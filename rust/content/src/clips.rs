@@ -410,6 +410,8 @@ pub fn load_clips_by_key(
                     "bank {bank_name} clip {crc}: invalid frames value {frames}"
                 ));
             }
+            // A clip without a frame has no sample to move a bone by.
+            if frames == 0.0 { tracks.fill(-1.0); }
             let offset = num(desc.get("offset"));
             if !offset.is_finite()
                 || offset < 0.0

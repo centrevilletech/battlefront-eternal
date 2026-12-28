@@ -33,6 +33,8 @@ pub const MAX_RIGS: usize = 64;
 pub const MAX_BANKS: usize = 8;
 pub const MAX_CLIPS_PER_BANK: usize = 64;
 pub const MAX_BONES: usize = 64;
+/// Far above any bank's own skeleton (at most `MAX_BONES` of its joints are keyed).
+const MAX_JOINTS_PER_BANK: usize = 1024;
 pub const MAX_PARTS_PER_RIG: usize = 64;
 pub const MAX_FRAMES: usize = 4096;
 pub const MAX_VERTICES_PER_PART: usize = 65_536;
@@ -111,6 +113,8 @@ struct Bone {
     fixed_pivot: bool,
     /// The bank's joints the rig leaves out between this bone and its parent, nearest first.
     omitted: Vec<Omitted>,
+    /// The bind in the nearest of those joints' frame.
+    rest: (Vector3, Quaternion),
     bind_rot: Quaternion,
     bind_scale: Vector3,
 }
@@ -571,6 +575,7 @@ fn parse_rig(
         bones.push(Bone {
             fixed_pivot,
             omitted: Vec::new(),
+            rest: Default::default(),
             name,
             crc,
             track_offsets: Vec::new(),
@@ -2162,34 +2167,64 @@ fn track_offsets(crc: u32, clips: &[Clip]) -> Vec<Option<usize>> {
 /// A mod's rig can leave out joints its bank keys the next bone under (its
 /// droideka arms lack `bone_shoulders`, and the weapon's mount the whole right
 /// arm). The bone's keys are in the nearest one's frame, so they are carried
-/// through all of them. A chain that is unclear leaves the bone as it is.
+/// through all of them. A chain that is unclear, or does not give the bone's
+/// bind again, leaves the bone as it is; a skeleton too large leaves the rig.
 fn bind_omitted(bones: &mut [Bone], joints: &[Value], clips: &[Clip]) {
+    if joints.len() > MAX_JOINTS_PER_BANK { return }
     let id = |joint: &Value, key: &str| joint[key].as_str().and_then(|s| parse_u32_hex(s, key).ok());
-    let joint = |crc: u32| {
-        let mut found = joints.iter().filter(|j| id(j, "crc") == Some(crc));
-        found.next().filter(|_| found.next().is_none())
+    // None for a CRC two joints share.
+    let mut tree: HashMap<u32, Option<&Value>> = HashMap::new();
+    for joint in joints {
+        let Some(crc) = id(joint, "crc") else { continue };
+        tree.entry(crc).and_modify(|j| *j = None).or_insert(Some(joint));
+    }
+    let numbers = |joint: &Value, key: &str, n: usize| {
+        let list = joint[key].as_array().filter(|list| list.len() == n)?;
+        list.iter().map(|v| v.as_f64().filter(|v| (*v as f32).is_finite())).collect::<Option<Vec<_>>>()
     };
     let read = |joint: &Value| {
-        let mut n = joint["position"].as_array()?.iter().chain(joint["rotation"].as_array()?).map(Value::as_f64);
-        let mut next = || n.next().flatten().filter(|v| v.is_finite());
-        let (place, mut turn) = (Vector3::new(next()?, next()?, next()?), Quaternion::new(next()?, next()?, next()?, next()?));
-        ((turn.length_sq() - 1.).abs() < 0.02).then(|| { turn.normalize(); (place, turn) })
+        let (p, q) = (numbers(joint, "position", 3)?, numbers(joint, "rotation", 4)?);
+        let mut turn = Quaternion::new(q[0], q[1], q[2], q[3]);
+        ((turn.length_sq() - 1.).abs() < 0.02).then(|| { turn.normalize(); (Vector3::new(p[0], p[1], p[2]), turn) })
     };
+    let mut total = bones.len();
     for i in 0..bones.len() {
         let Some(parent) = bones[i].parent.filter(|_| !bones[i].fixed_pivot) else { continue };
         let parent = bones[parent].crc;
-        let chain = || {
-            let mut chain = Vec::new();
-            let mut up = id(joint(bones[i].crc)?, "parentCrc")?;
-            while bones.iter().all(|b| b.crc != up) {
-                let above = joint(up).filter(|_| chain.len() < MAX_BONES)?;
-                let (place, turn) = read(above)?;
-                chain.push(Omitted { track_offsets: track_offsets(up, clips), place, turn });
-                up = id(above, "parentCrc")?;
+        let mut chain: Vec<(u32, Vector3, Quaternion)> = Vec::new();
+        let mut up = tree.get(&bones[i].crc).copied().flatten().and_then(|j| id(j, "parentCrc"));
+        let clear = loop {
+            let Some(crc) = up else { break false };
+            if bones.iter().any(|b| b.crc == crc) { break crc == parent }
+            let Some(above) = tree.get(&crc).copied().flatten() else { break false };
+            let Some((place, turn)) = read(above) else { break false };
+            // A ring ends here too.
+            if total + chain.len() == MAX_BONES {
+                bones.iter_mut().for_each(|b| b.omitted.clear());
+                return;
             }
-            (up == parent).then_some(chain)
+            chain.push((crc, place, turn));
+            up = id(above, "parentCrc");
         };
-        bones[i].omitted = chain().unwrap_or_default();
+        if !clear || chain.is_empty() { continue }
+        // The bone's bind in the nearest joint's frame, for a clip that keys
+        // only the joints above it.
+        let (mut place, mut turn) = (bones[i].bind_pos, bones[i].bind_rot);
+        for (_, p, q) in chain.iter().rev() {
+            let mut back = *q;
+            back.conjugate();
+            place.sub(p).apply_quaternion(&back);
+            turn.premultiply(&back);
+        }
+        let (mut again, bind) = (place, bones[i].bind_pos);
+        for (_, p, q) in &chain { again.apply_quaternion(q).add(p); }
+        // False for an infinite place too.
+        let same = again.distance_to(&bind) < 1e-3;
+        if !same { continue }
+        total += chain.len();
+        bones[i].rest = (place, turn);
+        bones[i].omitted = chain.into_iter()
+            .map(|(crc, place, turn)| Omitted { track_offsets: track_offsets(crc, clips), place, turn }).collect();
     }
 }
 
@@ -2226,14 +2261,23 @@ fn sample_clip(
         (lerp_v3(p0, p1, frac), slerp_q(q0, q1, frac))
     };
     for (bone_idx, bone) in bones.iter().enumerate() {
-        let Some(offset) = bone.track_offsets[clip_index] else { continue };
-        let (place, turn) = sample(offset);
-        out_rot[bone_idx] = turn;
-        out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { place };
+        let own = bone.track_offsets[clip_index].map(sample);
+        if let Some((place, turn)) = own {
+            out_rot[bone_idx] = turn;
+            out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { place };
+        } else if bone.omitted.iter().all(|joint| joint.track_offsets[clip_index].is_none()) {
+            continue;
+        }
+        if bone.omitted.is_empty() { continue }
+        let (mut at, mut rot) = own.unwrap_or(bone.rest);
         for joint in &bone.omitted {
             let (place, turn) = joint.track_offsets[clip_index].map_or((joint.place, joint.turn), sample);
-            out_pos[bone_idx].apply_quaternion(&turn).add(&place);
-            out_rot[bone_idx].premultiply(&turn);
+            at.apply_quaternion(&turn).add(&place);
+            rot.premultiply(&turn);
+        }
+        // Keys that add up past what can be drawn leave the bone as it was.
+        if [at.x, at.y, at.z].iter().all(|v| (*v as f32).is_finite()) {
+            (out_pos[bone_idx], out_rot[bone_idx]) = (at, rot);
         }
     }
 }
@@ -2999,6 +3043,53 @@ mod tests {
         let mut ring = joints.clone();
         ring[0]["parentCrc"] = ring[2]["crc"].clone();
         assert_eq!(place(0, &part, &ring).0, 0);
+        // So does a skeleton past the limits, or one with bad numbers.
+        let long: Vec<_> = joints.iter().cloned().chain((0..MAX_JOINTS_PER_BANK).map(|n| json!({"crc":format!("{n:08x}")}))).collect();
+        assert_eq!(place(0, &part, &long).0, 0);
+        let mut deep = joints.clone();
+        deep[2]["parentCrc"] = json!("00000000");
+        deep.extend((0..MAX_BONES).map(|n| json!({"crc":format!("{n:08x}"), "parentCrc":format!("{:08x}", n + 1),
+            "position":[0, 0, 0], "rotation":[0, 0, 0, 1]})));
+        assert_eq!(place(0, &part, &deep).0, 0);
+        for (key, value) in [("position", json!([0, 1e308, 0])), ("position", json!([0, 0.3])),
+            ("position", json!([0, 1e30, 0])), ("rotation", json!([0, 0, 0, 1, 0])), ("rotation", json!([0, 0, 0, 2]))] {
+            let mut bad = joints.clone();
+            bad[0][key] = value;
+            assert_eq!(place(0, &part, &bad).0, 0, "{key}");
+        }
+    }
+
+    // One joint left out above a bone: `parent` and `own` are their keys' heights.
+    fn left_out(parent: f32, own: Option<f32>) -> (Vector3, usize) {
+        let crc = bfe_content::zero_hash::crc;
+        let rig = json!({"parts":[], "bones":[
+            {"name":"dummyroot", "parent":-1, "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+            {"name":"hp_weapons", "parent":0, "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,3,0,1]}]});
+        let joints = [("bone_shoulders", "dummyroot"), ("hp_weapons", "bone_shoulders")].map(|(name, up)| json!({
+            "crc":format!("{:08x}", crc(name)), "parentCrc":format!("{:08x}", crc(up)), "position":[0, 1, 0], "rotation":[0, 0, 0, 1]}));
+        let keys = [("bone_shoulders", Some(parent)), ("hp_weapons", own)];
+        let anims: Vec<f32> = keys.iter().flat_map(|(_, y)| [0., 0., 0., 1., 0., y.unwrap_or(0.), 0.]).collect();
+        let clips = [Clip { name: "idle".into(), frames: 1, fps: 30., duration: 0., tracks: keys.iter().enumerate()
+            .filter(|(_, (_, y))| y.is_some()).map(|(n, (name, _))| ClipTrack { bone_crc: crc(name), offset: n * 7 }).collect() }];
+        let mut bones = parse_rig(&rig, &[], &[], &HashMap::new(), [0.; 3], "droidekafp").unwrap().bones;
+        bind_tracks(&mut bones, &clips);
+        bind_omitted(&mut bones, &joints, &clips);
+        let mut p = [bones[1].bind_pos; MAX_BONES];
+        let mut q = [Quaternion::default(); MAX_BONES];
+        sample_clip(0, &clips[0], &anims, 0., false, &bones, &mut p, &mut q);
+        (p[1], bones[1].omitted.len())
+    }
+
+    #[test]
+    fn a_bone_without_keys_follows_the_left_out_joint_above_it() {
+        assert_eq!(left_out(2., None), (Vector3::new(0., 4., 0.), 1));
+    }
+
+    #[test]
+    fn keys_that_add_up_past_the_drawable_range_leave_the_bone_as_it_was() {
+        let far = f32::MAX;
+        assert_eq!(left_out(far, Some(far)), (Vector3::new(0., f64::from(far), 0.), 1));
+        assert_eq!(left_out(2., Some(3.)), (Vector3::new(0., 5., 0.), 1));
     }
 
     #[test]
