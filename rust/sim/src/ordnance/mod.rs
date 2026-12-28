@@ -97,13 +97,15 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
 
     #[inline]
     fn scaled_def(&self, def: DefId, age: f64) -> DefArg {
-        if let Some(tuning) = self.defs().swbf2_tuning(def) {
-            let base = self.ord(def).damage.or(0.0);
-            if let Some(scaled) = tuning.scaled_damage(base, age) {
-                return DefArg::Scaled(def, scaled);
-            }
-        }
-        DefArg::Ordnance(def)
+        self.impact_damage(def, age, None)
+    }
+
+    fn impact_damage(&self, def: DefId, age: f64, initial: Option<f64>) -> DefArg {
+        let scaled = self.defs().swbf2_tuning(def).and_then(|tuning| {
+            let base = initial.unwrap_or_else(|| self.ord(def).damage.or(0.0));
+            tuning.scaled_damage(base, age)
+        });
+        scaled.or(initial).map_or(DefArg::Ordnance(def), |damage| DefArg::Scaled(def, damage))
     }
 
     #[inline]
@@ -133,6 +135,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// `target_generation`: a missile's target (None: none given).
     #[allow(clippy::too_many_arguments)]
     pub fn fire_round(&mut self, def: DefId, origin: Vec3, direction: Vec3, owner: OrdnanceOwner, visual: Option<Vec3>, ignore_body: Option<Ref<Body>>, emitter: BeamSource, channel: f64, target_id: Option<f64>, target_generation: Option<f64>) -> Option<Shot> {
+        self.fire_round_with_damage(def, origin, direction, owner, visual, ignore_body, emitter, channel, target_id, target_generation, None)
+    }
+
+    // A network shot can hit during launch as we replay its flight from the
+    // shooter's view tick. Install the damage before that first step.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fire_round_with_damage(&mut self, def: DefId, origin: Vec3, direction: Vec3, owner: OrdnanceOwner, visual: Option<Vec3>, ignore_body: Option<Ref<Body>>, emitter: BeamSource, channel: f64, target_id: Option<f64>, target_generation: Option<f64>, charge_damage: Option<f64>) -> Option<Shot> {
         if !self.w.admit_fire() { return None; }
         match base_of(self.ord(def)) {
             Base::Beam => {
@@ -145,7 +154,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             Base::Round(kind) => Some(Shot::Round(self.round_fire(kind, def, origin, direction, owner, ignore_body, channel, target_id, target_generation))),
             Base::Fatray => Some(Shot::Round(self.fatray(def, origin, direction, owner, ignore_body, channel))),
-            Base::Bolt => Some(Shot::Bolt(self.bolt_fire(def, origin, direction, owner, visual, ignore_body, channel))),
+            Base::Bolt => Some(Shot::Bolt(self.bolt_fire(def, origin, direction, owner, visual, ignore_body, channel, charge_damage))),
         }
     }
 
@@ -452,7 +461,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// at what it will hit), then flown, at once to the world's tick for a
     /// shot judged in the past.
     #[allow(clippy::too_many_arguments)]
-    fn bolt_fire(&mut self, def: DefId, origin: Vec3, direction: Vec3, owner: OrdnanceOwner, visual: Option<Vec3>, ignore_body: Option<Ref<Body>>, channel: f64) -> Ref<Bolt> {
+    fn bolt_fire(&mut self, def: DefId, origin: Vec3, direction: Vec3, owner: OrdnanceOwner, visual: Option<Vec3>, ignore_body: Option<Ref<Body>>, channel: f64, charge_damage: Option<f64>) -> Ref<Bolt> {
         let shot_tick = self.w.shot_tick(owner, channel);
         let (speed, mut life) = {
             let d = self.ord(def);
@@ -465,7 +474,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
         let shooter = self.w.shooter(owner, channel);
         let bolt = Bolt {
-            def,
+            def, charge_damage,
             owner,
             network_fire_id: shooter.fire_id,
             network_fire_channel: channel,
@@ -1157,7 +1166,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             };
             if let Some(i) = impact {
                 let age = if speed > 1e-6 { (prev_flown + distance_to(start, i.point)) / speed } else { 0.0 };
-                let def_arg = self.scaled_def(def, age);
+                let initial = self.bolt(r).charge_damage;
+                let def_arg = self.impact_damage(def, age, initial);
                 if let Some((item, _)) = turret {
                     let team = self.s().item.get(item).map_or(0.0, |t| t.team);
                     let amount = self.w.turret_damage(def_arg, owner, team);
@@ -1891,6 +1901,19 @@ mod beam_tests {
             [DefArg::Scaled(DefId(0), dmg)] => assert!((*dmg - 60.0).abs() < 1e-6, "bolt scaled dmg={dmg}"),
             other => panic!("expected DefArg::Scaled(0, 60.0), got {other:?}"),
         }
+
+        // A charge changes the starting damage, before the same falloff.
+        world.received.clear();
+        world.trigger_hit = false;
+        {
+            let mut cx = Cx::new(&mut world);
+            cx.fire_round_with_damage(DefId(0), [0., 1., 0.], [0., 0., 1.], OrdnanceOwner::Player,
+                None, None, BeamSource::Null, 0., None, None, Some(50.));
+            cx.update(0.15);
+        }
+        world.trigger_hit = true;
+        Cx::new(&mut world).update(0.10);
+        assert!(matches!(world.received.as_slice(), [DefArg::Scaled(DefId(0), dmg)] if (*dmg - 40.).abs() < 1e-6));
 
         // Bullet flies 0.15 s clear, then hits halfway through a 0.10 s step -> age = 0.20 s -> dmg = 90.
         world.received.clear();

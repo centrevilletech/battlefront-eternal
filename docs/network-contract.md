@@ -355,9 +355,11 @@ Update clients and servers together. Protocol 5, record layouts and prepared
 content stay the same.
 
 **Battlefront II charged turrets.** In `bfe-sim-62`, a stationary turret
-uses the bolt's damage tier for the time the gunner held the trigger. A delayed
-salvo keeps the charge at release. The Hoth dish reaches full damage at two
-seconds. Update clients and servers together.
+reads each bolt's `NextCharge` as a fraction of the maximum hold time.
+Direct damage blends linearly between steps. Each bolt keeps the damage
+set at release through any salvo delay and flight. The Hoth dish deals
+1,250 direct damage after one second and 1,800 after two, plus the same
+blast on impact. Update clients and servers together.
 
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,

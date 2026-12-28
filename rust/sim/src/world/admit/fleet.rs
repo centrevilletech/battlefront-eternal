@@ -1000,46 +1000,30 @@ fn construct_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), AdmitErro
     Ok(())
 }
 
-/// A 2005 bolt can repeat Damage after NextCharge. The flattened definition
-/// already has the last value. Register only the earlier values, keeping the
-/// same source for the wire, hit scales and any impact explosion.
-fn turret_charge_bolts(cx: &mut Cx, def: &Value, limit: f64, calls: &mut super::rows::Calls) -> Result<Vec<f64>, AdmitError> {
+/// The flattened bolt has only the last damage value. Preserve the curve
+/// as pairs of (fraction of a full hold, damage), including its start at 0.
+fn turret_charge_damage(def: &Value) -> Vec<f64> {
     let Some(bolt) = def.get("ordnance").filter(|o| o.get("base").and_then(Value::as_str) == Some("bolt")) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    let mut tiers = Vec::new();
+    let mut curve = Vec::new();
     let mut damage = f64::NAN;
-    let mut previous = 0.0;
+    let mut at = 0.0;
     for (key, value) in bfe_content::map::read_property_pairs(bolt.get("properties")) {
         match key.as_str() {
             "Damage" | "MaxDamage" => damage = string_to_number(&value),
             "NextCharge" => {
-                let seconds = string_to_number(&value);
-                if !damage.is_finite() || !seconds.is_finite() || seconds <= previous { return Ok(Vec::new()); }
-                // Ordnance boundaries are in seconds. The shot carries the
-                // fraction held at release, even after an initial salvo delay.
-                // Keep the fixed-step tolerance in seconds, independent of the hold limit.
-                tiers.push(((seconds - crate::combat::weapons::EPSILON) / limit, damage));
-                previous = seconds;
+                let next = string_to_number(&value);
+                if !damage.is_finite() || !next.is_finite() || next <= at { return Vec::new(); }
+                curve.extend([at, damage]);
+                at = next;
             }
             _ => {}
         }
     }
-    if tiers.is_empty() { return Ok(Vec::new()); }
-    let (args, registration) = super::rows::combat::with_bindings(cx, Stage::Fleet, |bindings, strings| {
-        let mut args = Vec::with_capacity(2 * tiers.len());
-        for (end, damage) in tiers {
-            let mut variant = bolt.as_object().unwrap().clone();
-            variant.set(std::rc::Rc::from("Damage"), Value::Number(damage));
-            let variant = Value::Object(std::rc::Rc::new(variant));
-            bindings.derived_from(&variant, bolt)?;
-            let id = bindings.ordnance.definition(&variant, strings)?;
-            args.extend([end, f64::from(id.0)]);
-        }
-        Ok((args, std::mem::take(&mut bindings.ordnance.calls)))
-    })?;
-    calls.extend(registration);
-    Ok(args)
+    if curve.is_empty() || !damage.is_finite() { return Vec::new(); }
+    curve.extend([at, damage]);
+    curve
 }
 
 /// TurretSeats after attachF2: every armed building a
@@ -1068,7 +1052,6 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
     }).count();
     for _ in 0..posts { world.sim.store.units.add(|id| Member::ObjectiveTarget(Ref::new(id, 0))); }
     let mut calls = Vec::new();
-    let mut charge_bolts = std::collections::BTreeMap::new();
     for (index, (instance, desc)) in turrets.iter().enumerate() {
         let model_name = desc.get("model").and_then(Value::as_str).unwrap_or("");
         let model = models.get(model_name).ok_or_else(|| error(format!("turret model {model_name} is missing")))?;
@@ -1082,11 +1065,7 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
                 calls.extend(registration);
                 let limit = to_number(def.get("MaxPressedTime"));
                 if swbf2 && limit.is_finite() && limit > 0.0 {
-                    let entry = charge_bolts.entry(weapon_id.0);
-                    charges = match entry {
-                        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(e) => e.insert(turret_charge_bolts(cx, &def, limit, &mut calls)?),
-                    }.clone();
+                    charges = turret_charge_damage(&def);
                 }
                 (Some(weapon_state(&def, weapon_id)), ordnance_id, Some(def))
             }

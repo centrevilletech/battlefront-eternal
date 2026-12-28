@@ -1371,7 +1371,7 @@ mod bot_settings {
     }
 
     #[test]
-    fn turret_charge_uses_held_seconds_when_the_delayed_bolt_fires() {
+    fn turret_charge_blends_damage_at_release_for_each_delayed_bolt() {
         use crate::abi::context::Context;
         use crate::gen::{F2SeatCommand, F2SeatOp, SeatReason};
         use crate::units::f3;
@@ -1384,11 +1384,10 @@ mod bot_settings {
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
         units["units"]["heavy_gun"] = json!({"class":"heavy_gun","base":"armedbuilding","weapons":[{
-            "class":"test_cannon","base":"cannon","MaxPressedTime":"1.5","InitialSalvoDelay":"0.1","ShotDelay":"0.25",
-            "ordnance":{"class":"test_bolt","base":"bolt","Velocity":"120","LifeSpan":"3","Damage":"93",
-                "properties":[["Damage","11"],["NextCharge","0.25"],["Damage","29"],
-                    ["NextCharge","0.50000125"],["Damage","36"],["NextCharge","0.6"],["Damage","50"],
-                    ["NextCharge","1.5"],["Damage","93"]]}
+            "class":"test_cannon","base":"cannon","MaxPressedTime":"2","InitialSalvoDelay":"0.1","ShotDelay":"0.25",
+            "ordnance":{"class":"test_bolt","base":"bolt","Velocity":"120","LifeSpan":"3","Damage":"300",
+                "properties":[["Damage","100"],["NextCharge","0.5"],["Damage","125"],
+                    ["NextCharge","0.75"],["Damage","150"],["NextCharge","2"],["Damage","300"]]}
         }]});
         files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
         let ctx = Context::new();
@@ -1410,9 +1409,8 @@ mod bot_settings {
             }).accepted);
 
             // At 60 Hz the six ticks of initial delay start on the release edge.
-            // A 30-tick hold falls 1.25 microseconds short of the next tier.
             // Keep earlier bolts in flight to check that their damage stays fixed.
-            for (i, held) in [1, 14, 15, 30, 35, 36, 45, 89, 90, 120].into_iter().enumerate() {
+            for (i, held) in [1, 30, 45, 60, 75, 90, 119, 120, 150].into_iter().enumerate() {
                 for tick in 1..=held + 30 {
                     w.sim.store.unit.get_mut(gunner).unwrap().intent.buttons[0] = if tick <= held { 1.0 } else { 0.0 };
                     f3::with_services_in(w, |w, services| live_seats::turret_tick_in(w, 1.0 / 60.0, services));
@@ -1420,8 +1418,14 @@ mod bot_settings {
                 }
             }
             let bolts: Vec<_> = w.sim.store.ordnance.bolts.iter().map(|&r| w.sim.store.bolt.get(r).unwrap().def).collect();
-            let damage: Vec<_> = bolts.iter().map(|&def| f3::hit_policy_in(&w.units, def).damage).collect();
-            assert_eq!(damage, [11., 11., 29., 29., 36., 50., 50., 50., 93., 93.]);
+            let damage: Vec<_> = w.sim.store.ordnance.bolts.iter().map(|&r| {
+                let bolt = w.sim.store.bolt.get(r).unwrap();
+                bolt.charge_damage.unwrap_or_else(|| f3::hit_policy_in(&w.units, bolt.def).damage)
+            }).collect();
+            let expected = [100. + 50. / 120., 112.5, 118.75, 125., 137.5, 150., 179., 180., 180.];
+            for (actual, expected) in damage.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-9, "expected {expected}, got {damage:?}");
+            }
             bolts
         }).unwrap();
         let wire = |id: crate::store::DefId| ctx.wire_ordnance_id(admitted.handles.store_source, id.0).unwrap();
