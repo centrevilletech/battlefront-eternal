@@ -82,7 +82,7 @@ impl Chase {
     }
     /// `aim` is a walker driver's shown aim; a craft has none.
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, class: usize, id: f64, reset: bool, position: [f64; 3], frame: [f64; 4], aim: Option<[f64; 2]>, dt: f64) -> ([f64; 3], [f64; 4]) {
+    fn draw(&mut self, class: usize, id: f64, reset: bool, (position, frame): ([f64; 3], [f64; 4]), aim: Option<[f64; 2]>, dt: f64) -> ([f64; 3], [f64; 4]) {
         let (_, view, bounds) = self.views.iter().find(|(c, ..)| *c == class).expect("a seat view");
         let old: Vec<f64> = self.phase.output[o::POSITION..o::QUATERNION + 4].to_vec();
         let x = &mut self.phase.input;
@@ -305,7 +305,7 @@ impl Pilot {
         let (sender, replay) = match &self.host { Host::Local { sender, replay, .. } => (&**sender, &**replay), Host::Server(b) => (&*b.clients[0].sender, &b.clients[0].replay) };
         let seat = &self.chase.views.iter().find(|(c, ..)| *c == class).expect("a seat view").1;
         let aim = self.walks.then(|| replay.fleet.shown_aim(seat, &sender.history, &mut self.preview));
-        let (camera, view) = self.chase.draw(class, life.0, self.life != Some(life), position, frame, aim, dt);
+        let (camera, view) = self.chase.draw(class, life.0, self.life != Some(life), (position, frame), aim, dt);
         self.life = Some(life);
         let mut seen = v(position);
         seen.sub(&v(camera)).apply_quaternion(&q([-view[0], -view[1], -view[2], view[3]]));
