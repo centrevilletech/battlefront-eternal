@@ -86,74 +86,68 @@ mod order_tests {
     }
 }
 
-/// The order to try the listed output devices in, as indices into `names`
-/// (`default`: the system's default device's name, among them). A device named
-/// with BFE_AUDIO_DEVICE is the only one tried: the player chose it. Otherwise
-/// on Linux (`prefer_servers`) the PulseAudio device, then the PipeWire one,
-/// come before the default: ALSA's default can point at a fixed output (a
-/// monitor's HDMI) while the desktop's chosen output lives in its sound
-/// server, and a server device follows that choice, during play too. PipeWire
-/// desktops answer as PulseAudio as well, while a PulseAudio desktop may run
-/// PipeWire for screen sharing alone, with no output to play on. Where no
-/// server device is listed (plain ALSA) the default is all there is. Devices
-/// are probed in this order, so a server that is not running falls through.
-fn trial_order(names: &[String], forced: Option<&str>, default: Option<&str>, prefer_servers: bool) -> Result<Vec<usize>, String> {
-    if let Some(want) = forced.map(str::trim).filter(|want| !want.is_empty()) {
-        return match names.iter().position(|name| name.eq_ignore_ascii_case(want)) {
-            Some(index) => Ok(vec![index]),
-            None => Err(format!("no audio output device named {want} (BFE_AUDIO_DEVICE)")),
-        };
-    }
-    let mut order = Vec::new();
-    if prefer_servers {
-        for server in ["pulse", "pipewire"] {
-            if let Some(index) = names.iter().position(|name| name.as_str() == server) {
-                order.push(index);
-            }
+/// The output device the player named with BFE_AUDIO_DEVICE: the only one tried.
+fn forced_device() -> Option<String> {
+    std::env::var("BFE_AUDIO_DEVICE").ok().map(|name| name.trim().to_string()).filter(|name| !name.is_empty())
+}
+/// The Linux desktops' sound servers in the order they are tried, before the ALSA default: that
+/// default can point at a fixed output (a monitor's HDMI) while the desktop's chosen output lives
+/// in its sound server. PipeWire desktops answer as PulseAudio too, while a PulseAudio desktop may
+/// run PipeWire for screen sharing alone, with no output to play on. Only PipeWire's plugin has an
+/// order for 7.1.4 (`order`), so that layout asks it first.
+fn server_order(channels: u16) -> [&'static str; 2] {
+    if channels == 12 { [PIPEWIRE, PULSE] } else { [PULSE, PIPEWIRE] }
+}
+const PULSE: &str = "pulse";
+const PIPEWIRE: &str = "pipewire";
+/// The first of `candidates` that `open` opens, else every reason it gave, by name.
+fn first_open<C, T>(candidates: Vec<(String, C)>, mut open: impl FnMut(&str, C) -> Result<T, String>) -> Result<T, String> {
+    let mut errors = Vec::new();
+    for (name, candidate) in candidates {
+        match open(&name, candidate) {
+            Ok(opened) => return Ok(opened),
+            Err(error) => errors.push(format!("{name}: {error}")),
         }
     }
-    if let Some(index) = default.and_then(|name| names.iter().position(|listed| listed.as_str() == name)) {
-        if !order.contains(&index) {
-            order.push(index);
-        }
-    }
-    if order.is_empty() { Err("no audio output device".into()) } else { Ok(order) }
+    Err(if errors.is_empty() { "no audio output device".into() } else { errors.join("; ") })
+}
+/// Runs `work` on a thread of its own and waits `limit` for its answer; None when it is stuck.
+/// The thread is left behind then: nothing can wake a sound server's wait.
+fn within<T: Send + 'static>(limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("audio-trial".into()).spawn(move || { let _ = done.send(work()); }).ok()?;
+    answer.recv_timeout(limit).ok()
 }
 
 #[cfg(test)]
-mod trial_order_tests {
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|name| name.to_string()).collect()
+mod trial_tests {
+    use super::*;
+    #[test]
+    fn servers_come_in_order_and_only_pipewire_first_for_twelve_channels() {
+        assert_eq!(server_order(2), ["pulse", "pipewire"]);
+        assert_eq!(server_order(8), ["pulse", "pipewire"]);
+        assert_eq!(server_order(12), ["pipewire", "pulse"]);
     }
     #[test]
-    fn linux_tries_the_sound_servers_before_the_alsa_default() {
-        let listed = names(&["null", "default", "pulse", "pipewire", "hw:CARD=HDMI,DEV=0"]);
-        assert_eq!(super::trial_order(&listed, None, Some("default"), true), Ok(vec![2, 3, 1]));
-        let pulse_only = names(&["default", "pulse"]);
-        assert_eq!(super::trial_order(&pulse_only, None, Some("default"), true), Ok(vec![1, 0]));
-        // A server is still tried when the system names no default at all.
-        assert_eq!(super::trial_order(&listed, None, None, true), Ok(vec![2, 3]));
+    fn a_device_that_fails_to_open_gives_way_to_the_next() {
+        let listed = || vec![("pulse".to_string(), 1), ("default".to_string(), 2), ("spare".to_string(), 3)];
+        let mut asked = Vec::new();
+        let opened = first_open(listed(), |name, id| {
+            asked.push(id);
+            if name == "pulse" { Err("connection lost".to_string()) } else { Ok(id) }
+        });
+        assert_eq!((opened, asked), (Ok(2), vec![1, 2]));
+        let none: Result<i32, _> = first_open(listed(), |_, _| Err("busy".to_string()));
+        assert_eq!(none, Err("pulse: busy; default: busy; spare: busy".to_string()));
+        assert!(first_open(Vec::<(String, i32)>::new(), |_, id| Ok(id)).is_err());
     }
     #[test]
-    fn plain_alsa_and_other_systems_keep_the_default() {
-        let listed = names(&["null", "default", "pipewire"]);
-        assert_eq!(super::trial_order(&listed, None, Some("default"), false), Ok(vec![1]));
-        let alsa_only = names(&["null", "default", "hw:CARD=PCH,DEV=0"]);
-        assert_eq!(super::trial_order(&alsa_only, None, Some("default"), true), Ok(vec![1]));
-    }
-    #[test]
-    fn a_device_the_player_named_is_the_only_one_tried() {
-        let listed = names(&["default", "pipewire", "hw:CARD=PCH,DEV=0"]);
-        assert_eq!(super::trial_order(&listed, Some("default"), Some("default"), true), Ok(vec![0]));
-        assert_eq!(super::trial_order(&listed, Some(" HW:CARD=PCH,DEV=0 "), Some("default"), true), Ok(vec![2]));
-        assert!(super::trial_order(&listed, Some("headphones"), Some("default"), true).is_err());
-        // An empty value names nothing and does not count as a choice.
-        assert_eq!(super::trial_order(&listed, Some("  "), Some("default"), true), Ok(vec![1, 0]));
-    }
-    #[test]
-    fn no_usable_device_is_an_error() {
-        assert!(super::trial_order(&names(&["null"]), None, None, true).is_err());
-        assert!(super::trial_order(&[], None, Some("default"), true).is_err());
+    fn a_stuck_server_is_given_up_on() {
+        let short = std::time::Duration::from_millis(20);
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        assert_eq!(within(short, move || held.recv().is_ok()), None);
+        drop(hold);
+        assert_eq!(within(std::time::Duration::from_secs(20), || 7), Some(7));
     }
 }
 
@@ -484,6 +478,7 @@ enum DeviceOutput {
     Sound(crate::sound::SoundOutput),
     Live(crate::online::sound::LiveOutput),
     Dynamic(DynamicOutput),
+    Silence,
 }
 impl DeviceOutput {
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], status: &Status) {
@@ -492,6 +487,10 @@ impl DeviceOutput {
             Self::Sound(s) => s.fill(data, status),
             Self::Live(s) => s.fill(data, 2, status),
             Self::Dynamic(d) => d.fill(data, status),
+            Self::Silence => {
+                data.fill(T::from_sample(0.0));
+                status.blocks.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -530,31 +529,71 @@ pub struct AudioDevice {
     /// The output device the stream was opened on, by its name.
     pub name: String,
 }
-/// The output device the client would open, by its name: the one
-/// BFE_AUDIO_DEVICE names when it is set, else the first of `trial_order`.
+/// The output device a macOS stream follows, by its name: the one BFE_AUDIO_DEVICE names, else
+/// the system's default.
 pub fn default_output_name() -> Option<String> {
     let host = cpal::default_host();
-    let default = host.default_output_device().and_then(|device| device.name().ok());
-    let forced = std::env::var("BFE_AUDIO_DEVICE").ok();
-    let mut names: Vec<String> = listed_devices(&host, forced.as_deref()).iter()
-        .filter_map(|device| device.name().ok()).collect();
-    if let Some(name) = &default {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    match trial_order(&names, forced.as_deref(), default.as_deref(), cfg!(target_os = "linux")) {
-        Ok(order) => order.first().map(|&index| names[index].clone()),
-        Err(_) => default,
+    match forced_device() {
+        Some(name) => host.output_devices().ok()?.filter_map(|device| device.name().ok()).find(|n| n.eq_ignore_ascii_case(&name)),
+        None => host.default_output_device()?.name().ok(),
     }
 }
-/// The devices to look through besides the default: every listed one on Linux, or when the player named one.
-/// Elsewhere the default is the desktop's choice already, and listing would only cost time.
-fn listed_devices(host: &cpal::Host, forced: Option<&str>) -> Vec<cpal::Device> {
-    if !cfg!(target_os = "linux") && forced.is_none_or(|name| name.trim().is_empty()) {
-        return Vec::new();
+/// The devices to try for `channels`, by name, the system's default last. On Linux listing opens
+/// each device it passes, so those not asked for are let go at once and the default comes after.
+fn candidates(host: &cpal::Host, channels: u16) -> Result<Vec<(String, cpal::Device)>, String> {
+    let named = |wanted: &dyn Fn(&str) -> bool| -> Vec<(String, cpal::Device)> {
+        host.output_devices().map(|all| all.filter_map(|device| Some((device.name().ok()?, device)))
+            .filter(|(name, _)| wanted(name)).collect()).unwrap_or_default()
+    };
+    let default = || host.default_output_device().map(|device| (device.name().unwrap_or_else(|_| "default".into()), device));
+    if let Some(want) = forced_device() {
+        let own = default().filter(|(name, _)| name.eq_ignore_ascii_case(&want));
+        return own.or_else(|| named(&|name| name.eq_ignore_ascii_case(&want)).into_iter().next()).map(|found| vec![found])
+            .ok_or_else(|| format!("no audio output device named {want} (BFE_AUDIO_DEVICE)"));
     }
-    host.output_devices().map(|found| found.collect()).unwrap_or_default()
+    let mut found = Vec::new();
+    if cfg!(target_os = "linux") {
+        let order = server_order(channels);
+        found = named(&|name| order.contains(&name));
+        found.sort_by_key(|(name, _)| order.iter().position(|server| server == name));
+        found.dedup_by(|a, b| a.0 == b.0);
+    }
+    found.extend(default());
+    Ok(found)
+}
+// The sound servers that played a moment of silence, and those that never answered. One can be
+// listed and accept a format, yet have nowhere to play and wait for ever, so each is tried once
+// on a thread of its own before the window's thread opens it.
+static SERVERS_HEARD: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+fn server_plays(name: &str, device: &cpal::Device, rate: u32) -> Result<(), String> {
+    let mut heard = SERVERS_HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    let known = heard.iter().find(|(server, _)| server == name).map(|(_, plays)| *plays);
+    let plays = match known {
+        Some(plays) => plays,
+        None => {
+            let trial = device.clone();
+            let answer = within(std::time::Duration::from_millis(1500), move || {
+                let choice = probe(&trial, rate, 2)?.choice;
+                let status = Arc::new(Status::default());
+                let silence = Played { output: DeviceOutput::Silence, adapter: None };
+                let stream = build_as(&trial, &choice, silence, &status)?;
+                stream.play().map_err(|e| e.to_string())?;
+                let start = std::time::Instant::now();
+                while status.blocks.load(Ordering::Relaxed) == 0 && start.elapsed().as_millis() < 1000 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                if status.blocks.load(Ordering::Relaxed) == 0 { Err("the sound server plays nothing".to_string()) } else { Ok(()) }
+            });
+            // A server that is not running may be started later: only a stuck one is remembered.
+            let plays = match answer {
+                Some(result) => { result?; true }
+                None => false,
+            };
+            heard.push((name.to_string(), plays));
+            plays
+        }
+    };
+    if plays { Ok(()) } else { Err("the sound server does not answer".into()) }
 }
 impl AudioDevice {
     // Startup negotiates one supported sample format. Runtime errors are
@@ -571,107 +610,60 @@ impl AudioDevice {
     pub fn open_dynamic(router: Arc<SharedAudioRouter>, channels: usize) -> Result<Self, String> {
         let wanted = channels.max(2) as u16;
         // The router plays as wide as the device (a mono device hears the front pair's average).
-        Self::open_output_with(48000, wanted, false, |channels| DeviceOutput::Dynamic(DynamicOutput::new(router, channels)))
+        Self::open_output_with(48000, wanted, false, |channels| Ok(DeviceOutput::Dynamic(DynamicOutput::new(router.clone(), channels))))
     }
     fn open_output(output: DeviceOutput, rate: u32, channels: u16) -> Result<Self,String> {
         let mut output = Some(output);
-        Self::open_output_with(rate, channels, true, move |_| output.take().unwrap())
+        Self::open_output_with(rate, channels, true, move |_| output.take().ok_or_else(|| "its sound went with the device before".to_string()))
     }
-    /// Opens the chosen device (see `trial_order`) for an engine at `rate` asking for `channels`:
-    /// the format `negotiate::choose` picks among those the device offers, adapted when its rate
-    /// or width is not the engine's (`stereo`: the output writes stereo frames whatever the
-    /// device's width). When nothing opens, the reason is kept for the menus to show (`problem`).
-    fn open_output_with(rate: u32, channels: u16, stereo: bool, output: impl FnOnce(usize) -> DeviceOutput) -> Result<Self,String> {
-        let opened = Self::try_open(rate, channels, stereo, output);
+    /// Opens the first of the `candidates` that plays, for an engine at `rate` asking for
+    /// `channels`: the format `negotiate::choose` picks among those the device offers, adapted when
+    /// its rate or width is not the engine's (`stereo`: the output writes stereo frames whatever
+    /// the device's width). When nothing opens, the reason is kept for the menus to show (`problem`).
+    fn open_output_with(rate: u32, channels: u16, stereo: bool, mut output: impl FnMut(usize) -> Result<DeviceOutput, String>) -> Result<Self,String> {
+        let opened = candidates(&cpal::default_host(), channels).and_then(|found| {
+            // PipeWire's 7.1.4 is offered beside whatever plays the other widths.
+            let twelve = found.iter().find(|(name, _)| forced_device().is_none() && name == PIPEWIRE).map(|(_, device)| device.clone());
+            let servers = forced_device().is_none() && cfg!(target_os = "linux");
+            first_open(found, |name, device| {
+                if servers && [PULSE, PIPEWIRE].contains(&name) {
+                    server_plays(name, &device, rate)?;
+                }
+                Self::try_open(name, &device, rate, channels, stereo, &mut output, twelve.as_ref())
+            })
+        });
         set_problem(opened.as_ref().err().map(|e| e.as_str()));
         opened
     }
-    fn try_open(rate: u32, channels: u16, stereo: bool, output: impl FnOnce(usize) -> DeviceOutput) -> Result<Self,String> {
-        use negotiate::Format;
-        let host = cpal::default_host();
-        let forced = std::env::var("BFE_AUDIO_DEVICE").ok();
-        let mut devices = listed_devices(&host, forced.as_deref());
-        let fallback = host.default_output_device();
-        let default_name = fallback.as_ref().and_then(|device| device.name().ok());
-        if let Some(device) = fallback {
-            let listed = default_name.as_ref()
-                .is_some_and(|name| devices.iter().any(|listed| listed.name().ok().as_ref() == Some(name)));
-            if !listed {
-                devices.push(device);
+    fn try_open(name: &str, device: &cpal::Device, rate: u32, channels: u16, stereo: bool,
+        output: &mut impl FnMut(usize) -> Result<DeviceOutput, String>, twelve: Option<&cpal::Device>) -> Result<Self,String> {
+        let mut probed = probe(device, rate, channels)?;
+        if cfg!(target_os = "linux") && name == PULSE {
+            if probed.choice.channels == 12 {
+                probed = probe(device, rate, 2)?;
             }
+            let offered = twelve.and_then(|device| probe(device, rate, 12).ok()).is_some_and(|p| p.choice.channels == 12);
+            probed.widths = if offered { probed.widths | 1 << 12 } else { probed.widths & !(1 << 12) };
         }
-        let names: Vec<String> = devices.iter().map(|device| device.name().unwrap_or_default()).collect();
-        let order = trial_order(&names, forced.as_deref(), default_name.as_deref(), cfg!(target_os = "linux"))?;
-        // Probing asks a device what it offers without taking the output, so a
-        // device that will not open (a sound server that is not running) falls
-        // through to the next in the order.
-        let mut trial = None;
-        let mut errors = String::new();
-        for index in order {
-            match Self::probe(&devices[index], rate, channels) {
-                Ok(prepared) => {
-                    trial = Some((index, prepared));
-                    break;
-                }
-                Err(error) => {
-                    if !errors.is_empty() {
-                        errors.push_str("; ");
-                    }
-                    errors.push_str(&format!("{}: {error}", names[index]));
-                }
-            }
-        }
-        let Some((index, prepared)) = trial else { return Err(errors) };
-        let device = &devices[index];
-        let Prepared { choice, default, max, widths } = prepared;
-        DEVICE_DEFAULT.store(default.max(2), Ordering::Relaxed);
-        DEVICE_WIDTHS.store(widths, Ordering::Relaxed);
+        let Prepared { choice, default, max, widths } = probed;
         let device_channels = choice.channels as usize;
         let engine = if stereo || device_channels < 2 { 2 } else { device_channels };
         let adapted = choice.rate != rate || engine != device_channels;
         let adapter = adapted
             .then(|| negotiate::Adapter::new(rate, choice.rate, engine, device_channels));
-        let played = Played { output: output(engine), adapter };
-        let config = cpal::StreamConfig { channels: choice.channels, sample_rate: cpal::SampleRate(choice.rate), buffer_size: cpal::BufferSize::Default };
         let status = Arc::new(Status::default());
-        let stream = match choice.format {
-            Format::F32 => build::<f32>(device, &config, played, &status),
-            Format::F64 => build::<f64>(device, &config, played, &status),
-            Format::I32 => build::<i32>(device, &config, played, &status),
-            Format::I16 => build::<i16>(device, &config, played, &status),
-            Format::U16 => build::<u16>(device, &config, played, &status),
-            Format::U32 => build::<u32>(device, &config, played, &status),
-            Format::I8 => build::<i8>(device, &config, played, &status),
-            Format::U8 => build::<u8>(device, &config, played, &status),
-            Format::Other => unreachable!("choose never picks a format it cannot write"),
-        }.map_err(|e| format!("{e} ({} channels, {} Hz, {})", choice.channels, choice.rate, choice.format.name()))?;
-        let result = Self { stream, status, channels: engine, name: names[index].clone() };
-        eprintln!("audio device: {}: {} channels at {} Hz, {} (engine {} channels at {rate} Hz{}; device default {default}, up to {max})",
-            result.name, choice.channels, choice.rate, choice.format.name(), engine, if adapted { ", adapted" } else { "" });
-        let played = result.play();
+        let stream = build_as(device, &choice, Played { output: output(engine)?, adapter }, &status)?;
+        let result = Self { stream, status, channels: engine, name: name.to_string() };
+        result.play()?;
+        eprintln!("audio device: {name}: {} channels at {} Hz, {} (engine {} channels at {rate} Hz{}; device default {default}, up to {max})",
+            choice.channels, choice.rate, choice.format.name(), engine, if adapted { ", adapted" } else { "" });
+        DEVICE_DEFAULT.store(default.max(2), Ordering::Relaxed);
+        DEVICE_WIDTHS.store(widths, Ordering::Relaxed);
         DEVICE_GENERATION.fetch_add(1, Ordering::Relaxed);
         if result.channels != channels as usize {
             strike_width(channels as usize);
         }
-        played?;
         Ok(result)
-    }
-    // What one device offers an engine at `rate` asking for `channels`, and the
-    // format `negotiate::choose` picks from it: an error while nothing opens.
-    fn probe(device: &cpal::Device, rate: u32, channels: u16) -> Result<Prepared, String> {
-        use negotiate::{Format, Offer};
-        let offer = |c: &cpal::SupportedStreamConfigRange| Offer { channels: c.channels(), min_rate: c.min_sample_rate().0,
-            max_rate: c.max_sample_rate().0, format: Format::of(c.sample_format()) };
-        let offers: Vec<Offer> = device.supported_output_configs().map_err(|e| e.to_string())?.map(|c| offer(&c)).collect();
-        let own = device.default_output_config().ok().map(|c| Offer { channels: c.channels(), min_rate: c.sample_rate().0,
-            max_rate: c.sample_rate().0, format: Format::of(c.sample_format()) });
-        let usable: Vec<&Offer> = offers.iter().filter(|o| o.format != Format::Other).collect();
-        let max = usable.iter().map(|o| o.channels as usize).max().unwrap_or(2);
-        let widths = usable.iter().filter(|o| o.channels < 32).fold(0u32, |m, o| m | 1 << o.channels);
-        let default = own.map_or(2, |o| o.channels as usize);
-        let choice = negotiate::choose(&offers, own, rate, channels)
-            .ok_or_else(|| format!("no output format this game can write ({})", negotiate::describe(own, &offers)))?;
-        Ok(Prepared { choice, default, max, widths })
     }
     pub fn play(&self) -> Result<(), String> { self.stream.play().map_err(|e| e.to_string()) }
     pub fn pause(&self) -> Result<(), String> { self.stream.pause().map_err(|e| e.to_string()) }
@@ -689,4 +681,37 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal:
     let failed = status.clone();
     device.build_output_stream(config, move |data: &mut [T], _| output.fill(data, &rendered),
         move |_| { failed.failed.store(true, Ordering::Relaxed); }, None).map_err(|e| e.to_string())
+}
+// What one device offers an engine at `rate` asking for `channels`, and the
+// format `negotiate::choose` picks from it, without opening the output.
+fn probe(device: &cpal::Device, rate: u32, channels: u16) -> Result<Prepared, String> {
+    use negotiate::{Format, Offer};
+    let offer = |c: &cpal::SupportedStreamConfigRange| Offer { channels: c.channels(), min_rate: c.min_sample_rate().0,
+        max_rate: c.max_sample_rate().0, format: Format::of(c.sample_format()) };
+    let offers: Vec<Offer> = device.supported_output_configs().map_err(|e| e.to_string())?.map(|c| offer(&c)).collect();
+    let own = device.default_output_config().ok().map(|c| Offer { channels: c.channels(), min_rate: c.sample_rate().0,
+        max_rate: c.sample_rate().0, format: Format::of(c.sample_format()) });
+    let usable: Vec<&Offer> = offers.iter().filter(|o| o.format != Format::Other).collect();
+    let max = usable.iter().map(|o| o.channels as usize).max().unwrap_or(2);
+    let widths = usable.iter().filter(|o| o.channels < 32).fold(0u32, |m, o| m | 1 << o.channels);
+    let default = own.map_or(2, |o| o.channels as usize);
+    let choice = negotiate::choose(&offers, own, rate, channels)
+        .ok_or_else(|| format!("no output format this game can write ({})", negotiate::describe(own, &offers)))?;
+    Ok(Prepared { choice, default, max, widths })
+}
+// Opens `device` in the chosen format.
+fn build_as(device: &cpal::Device, choice: &negotiate::Choice, played: Played, status: &Arc<Status>) -> Result<cpal::Stream, String> {
+    use negotiate::Format;
+    let config = cpal::StreamConfig { channels: choice.channels, sample_rate: cpal::SampleRate(choice.rate), buffer_size: cpal::BufferSize::Default };
+    match choice.format {
+        Format::F32 => build::<f32>(device, &config, played, status),
+        Format::F64 => build::<f64>(device, &config, played, status),
+        Format::I32 => build::<i32>(device, &config, played, status),
+        Format::I16 => build::<i16>(device, &config, played, status),
+        Format::U16 => build::<u16>(device, &config, played, status),
+        Format::U32 => build::<u32>(device, &config, played, status),
+        Format::I8 => build::<i8>(device, &config, played, status),
+        Format::U8 => build::<u8>(device, &config, played, status),
+        Format::Other => unreachable!("choose never picks a format it cannot write"),
+    }.map_err(|e| format!("{e} ({} channels, {} Hz, {})", choice.channels, choice.rate, choice.format.name()))
 }

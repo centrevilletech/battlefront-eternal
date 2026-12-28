@@ -361,13 +361,14 @@ log and the main menu then say so, with the formats offered.
 On Linux the client opens the PulseAudio output device when one is listed
 (PipeWire desktops answer there too), else the PipeWire one, else ALSA's
 default. ALSA's default can point at a fixed output such as a monitor's HDMI
-while the desktop's chosen output lives in its sound server. A sound server
-device follows the desktop's choice, including a change made during play,
-and `PULSE_SINK` still applies. A listed server that is not running falls
-through to the next device in that order, and systems with ALSA alone keep
-ALSA's default. Set `BFE_AUDIO_DEVICE` to a listed device name (for example
-`default`, or `pipewire` for a 7.1.4 speaker setup) to open exactly that
-device instead.
+while the desktop's chosen output lives in its sound server. The sound server
+decides where the game plays, so its own mixer moves the game to another
+output, and `PULSE_SINK` still applies. A server that is not running, does not
+play or does not answer within a moment falls through to the next device in
+that order, and systems with ALSA alone keep ALSA's default. A 7.1.4 layout
+asks PipeWire first: PulseAudio's device has no order for its twelve channels.
+Set `BFE_AUDIO_DEVICE` to a listed device name (for example `default`) to open
+exactly that device instead, on any system.
 
 Getting the channels to the device:
 
