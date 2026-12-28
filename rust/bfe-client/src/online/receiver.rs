@@ -2250,36 +2250,6 @@ impl Receiver {
         }
         seats
     }
-    /// Who holds each hull, by the hull's own snapshot slot: its first occupied
-    /// seat and that rider's team, as the simulation's controlling team reads it
-    /// (`bfe_sim::seats::boarding::controlling_team`). None: nobody is aboard.
-    /// A hull's record keeps the team it spawned for, whoever took it since.
-    /// One pass over the riders, on the stack, for the map's every frame.
-    pub fn crews(&self) -> [Option<(usize, u8)>; l::SLOTS] {
-        let mut crews = [None; l::SLOTS];
-        let mut board = |id: u32, generation: u32, seat: usize, team: u8| {
-            let Some(&hull) = self.indices.get(&(k::VEHICLE, id)) else { return };
-            // A lease on an earlier life of a reused id holds nothing here.
-            if self.facts[hull][r::GENERATION] != f64::from(generation) {
-                return;
-            }
-            if crews[hull].is_none_or(|(first, _)| seat < first) {
-                crews[hull] = Some((seat, team));
-            }
-        };
-        for (_, row) in self.active_slots() {
-            if row[r::ID] != self.own.id && matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA) {
-                if let Some((id, generation, seat)) = seat_lease(row) {
-                    board(id, generation, seat, row[r::TEAM] as u8);
-                }
-            }
-        }
-        // The own correction supersedes its delayed public seat lease.
-        if let Some((id, generation, seat)) = self.own.mount.filter(|_| self.own.mount_kind == k::VEHICLE) {
-            board(id, generation, seat, self.own.team);
-        }
-        crews
-    }
     pub fn active(&self) -> impl Iterator<Item = &[f64; r::STRIDE]> {
         self.indices.values().map(|&index| &self.facts[index]).chain(std::iter::once(&self.own_fact).filter(|_| {
             self.corrections != 0
@@ -2516,43 +2486,6 @@ mod tests {
         assert_eq!(receiver.vehicle_seats(9, 3), 0b100);
         receiver.facts[0][r::SEAT_PRESENT] = 0.;
         assert_eq!(receiver.vehicle_seats(9, 3), 0);
-    }
-
-    #[test]
-    fn a_hulls_crew_is_its_first_rider_of_this_life() {
-        let mut receiver = Receiver::new(serde_json::Value::Null);
-        receiver.own.id = 1.;
-        receiver.own.team = 1;
-        for (slot, id, life) in [(0, 9., 3.), (1, 10., 1.)] {
-            let mut hull = [0.; r::STRIDE];
-            (hull[r::KIND], hull[r::ID], hull[r::GENERATION], hull[r::TEAM]) = (k::VEHICLE.into(), id, life, 1.);
-            receiver.set_test_row(slot, hull);
-        }
-        let board = |receiver: &mut Receiver, slot: usize, kind: u32, hull: f64, life: f64, seat: f64, team: f64| {
-            let mut row = [0.; r::STRIDE];
-            (row[r::KIND], row[r::ID], row[r::TEAM], row[r::SEAT_PRESENT]) = (kind.into(), slot as f64, team, 1.);
-            (row[r::SEAT_VEHICLE_ID], row[r::SEAT_VEHICLE_GENERATION], row[r::SEAT_INDEX]) = (hull, life, seat);
-            receiver.set_test_row(slot, row);
-        };
-        assert!(receiver.crews().iter().all(Option::is_none));
-        // The pilot's seat speaks first, whatever order the records came in.
-        board(&mut receiver, 4, k::SOLDIER, 9., 3., 2., 2.);
-        assert_eq!(receiver.crews()[0], Some((2, 2)));
-        board(&mut receiver, 5, k::DROIDEKA, 9., 3., 0., 3.);
-        assert_eq!(receiver.crews()[0], Some((0, 3)));
-        // A lease on an earlier life of the hull, or on a hull not here, holds nothing.
-        board(&mut receiver, 5, k::DROIDEKA, 9., 2., 0., 3.);
-        board(&mut receiver, 6, k::SOLDIER, 77., 1., 0., 3.);
-        assert_eq!(receiver.crews()[..2], [Some((2, 2)), None]);
-        // The player's own correction replaces his public lease, and only a hull's counts.
-        board(&mut receiver, 1 + 6, k::SOLDIER, 9., 3., 1., 1.);
-        receiver.own.id = 7.;
-        assert_eq!(receiver.crews()[..2], [Some((2, 2)), None]);
-        receiver.own.mount = Some((10, 1, 1));
-        receiver.own.mount_kind = k::TURRET;
-        assert_eq!(receiver.crews()[1], None);
-        receiver.own.mount_kind = k::VEHICLE;
-        assert_eq!(receiver.crews()[1], Some((1, 1)));
     }
 
     #[test]

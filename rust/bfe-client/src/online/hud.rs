@@ -188,17 +188,9 @@ pub struct HudOwnSummary {
     pub class_count: usize,
     pub classes: [u16; 32],
     pub slot: u8,
-    /// The battle and tick of the datagram it came in. The authority may have
-    /// written it up to five ticks before.
-    pub written: (f64, f64),
 }
 
 impl HudOwnSummary {
-    /// The summary a datagram of this battle and tick carried.
-    pub(crate) fn receive(&mut self, epoch: f64, tick: f64, bytes: &[u8]) {
-        self.read(bytes);
-        self.written = (epoch, tick);
-    }
     /// The schema 3 summary has a 24-byte header followed by optional
     /// pending requests, the player's eligible posts and classes, and slot.
     pub(crate) fn read(&mut self, bytes: &[u8]) {
@@ -272,7 +264,6 @@ impl Default for HudOwnSummary {
             class_count: 0,
             classes: [0; 32],
             slot: 0,
-            written: (f64::NAN, f64::NAN),
         }
     }
 }
@@ -374,14 +365,9 @@ struct Post{id:usize,row:[f64;P::WORDS],label:String,
     building: bool,
     seen: Option<(u8, bool)>,
     // A command vehicle's post follows its published pad and current life.
-    mobile: Option<(usize, Vec<MobileClass>)>,
-}
-/// A command vehicle class a pad may hold: its registry id, its post's label,
-/// and whether a soldier can spawn at it, without which no list names it.
-struct MobileClass {
-    id: usize,
-    label: String,
-    spawns: bool,
+    // Each class it may be has its registry id, its label and whether a
+    // soldier can spawn at it (2004).
+    mobile: Option<(usize, Vec<(usize, String, bool)>)>,
 }
 impl Post {
     // The capture region holds this point, while the post is in the battle
@@ -1257,12 +1243,12 @@ impl Prepared {
                 if !mobile_spawn_class(family, &class.record) { continue; }
                 let Some(id) = class.registry_id else { continue };
                 let label = class.record.get("label").and_then(bfe_content::Value::as_str).unwrap_or(name).to_string();
-                classes.push(MobileClass { id: id as usize, label, spawns: command_spawns(name) });
+                classes.push((id as usize, label, command_spawns(name)));
             }
             if classes.is_empty() { continue; }
             let name = format!("transport-{slot}");
             let Some(id) = defs.registry.posts.iter().position(|n| *n == name).map(|i| i + 1) else { continue };
-            let label = classes[0].label.clone();
+            let label = classes[0].1.clone();
             let mut row = [0.; P::WORDS];
             // The minimap draws placed posts and the vehicle's own marker.
             // Mobile posts are additional spawn choices, not a second icon.
@@ -1697,44 +1683,34 @@ impl Hud {
             weapons: self.seat_weapons,
         })
     }
-    /// Each command vehicle's post follows the live hull on its pad, and belongs to
-    /// whoever the simulation counts as its owner. `text` makes a label's text handle.
-    fn refresh_mobile_posts(&mut self, receiver: &Receiver, mut text: impl FnMut(&str) -> f64) {
-        let first = receiver.control_family == bfe_family::GameFamily::Swbf1;
-        let own = &self.own_summary;
-        let whole = super::hud_feed::whole(receiver);
+    /// What this frame's records say of the battle, before anything is drawn from them: who
+    /// holds each vehicle, then the combat events, which ask that. Returns the command
+    /// vehicles' posts lost.
+    fn read_battle(&mut self, sink: &mut impl super::hud_feed::Sink, receiver: &Receiver) -> ([(u8, usize); super::hud_feed::LOST], usize) {
+        self.feed.follow(receiver);
+        if receiver.control_family == bfe_family::GameFamily::Swbf1 {
+            self.settle_mobile_posts(receiver);
+        }
+        self.feed.frame(sink, receiver, &self.radar);
+        self.feed.lost_posts()
+    }
+    /// The player's own spawn list tells whose the empty command vehicles are. The list and
+    /// the vehicles come from one completed snapshot: the live records can be of another tick.
+    fn settle_mobile_posts(&mut self, receiver: &Receiver) {
+        let network = receiver.network.borrow();
+        let Some(snapshot) = network.completed() else { return };
+        let mut own = HudOwnSummary::default();
+        own.read(snapshot.own_field(3, 65536).unwrap_or(&[]));
         // The list is empty once the battle is decided, whoever holds what.
-        let listed = own.listed_posts(own.team).filter(|_| first && !own.ended && own.written.0 == receiver.epoch);
-        for (i, post) in self.posts.iter_mut().enumerate() {
-            if let Some((slot, classes)) = &post.mobile {
-                let hull = receiver.active().find(|row| row[r::KIND] == k::VEHICLE as f64
-                    && row[r::SLOT] == *slot as f64 && row[r::HEALTH] > 0. && row[r::STATE] != 6.
-                    && classes.iter().any(|class| class.id == row[r::CLASS_ID] as usize));
-                post.row[P::ACTIVE] = hull.is_some() as u8 as f64;
-                if let Some(hull) = hull {
-                    let class = classes.iter().find(|class| class.id == hull[r::CLASS_ID] as usize).unwrap();
-                    let (id, generation) = (hull[r::ID] as u32, hull[r::GENERATION] as u32);
-                    if let Some(listed) = listed.filter(|_| class.spawns) {
-                        self.feed.settle_owner(id, generation, own.team, listed.contains(&(post.id as u16)), own.written.1, whole);
-                    }
-                    post.row[P::TEAM] = self.feed.post_owner(id, generation).map_or(hull[r::TEAM], f64::from);
-                    post.row[P::X] = hull[r::POSITION];
-                    post.row[P::Z] = hull[r::POSITION + 2];
-                    let label = &class.label;
-                    if post.label != *label {
-                        post.label.clone_from(label);
-                        post.map.clone_from(label);
-                        post.row[P::LABEL] = text(label);
-                    }
-                    if let Some(meta) = self.post_meta.get_mut(i) {
-                        meta.position.copy_from_slice(&hull[r::POSITION..r::POSITION + 3]);
-                        if meta.display_name != *label { meta.display_name.clone_from(label); }
-                    }
-                }
-            }
-            if let Some(meta) = self.post_meta.get_mut(i) {
-                meta.team = post.row[P::TEAM] as u8;
-                meta.active = post.row[P::ACTIVE] != 0.;
+        let Some(listed) = own.listed_posts(own.team).filter(|_| !own.ended && (1..=2).contains(&own.team)) else { return };
+        for hull in snapshot.vehicles().filter(|hull| hull[r::HEALTH] > 0. && hull[r::STATE] != 6.) {
+            // A class without spawn points is never listed.
+            let post = self.posts.iter().find(|post| post.mobile.as_ref().is_some_and(|(slot, classes)| {
+                hull[r::SLOT] == *slot as f64 && classes.iter().any(|(id, _, spawns)| *spawns && *id == hull[r::CLASS_ID] as usize)
+            }));
+            if let Some(post) = post {
+                let listed = listed.contains(&(post.id as u16));
+                self.feed.settle(hull[r::ID] as u32, hull[r::GENERATION] as u32, own.team, listed, snapshot.tick());
             }
         }
     }
@@ -1742,7 +1718,7 @@ impl Hud {
     /// holds it, as the simulation counts it, and by its own while it stands empty.
     fn publish_units(&self, x: &mut [f64], receiver: &Receiver) {
         // The 2005 game's own maps already leave empty hulls out.
-        let crews = (receiver.control_family == bfe_family::GameFamily::Swbf1).then(|| receiver.crews());
+        let by_crew = receiver.control_family == bfe_family::GameFamily::Swbf1;
         let mut units = 0;
         for (slot, row) in receiver.active_slots() {
             if units == hud_model::MAX_UNITS {
@@ -1768,19 +1744,10 @@ impl Hud {
             input[U::DEAD] = row[r::DEAD];
             input[U::HAS_POSITION] = 1.;
             input[U::SEATED] = row[r::SEAT_PRESENT];
-            if let Some(crews) = crews.as_ref().filter(|_| kind == k::VEHICLE) {
-                input[U::TEAM_BY_CREW] = 1.;
-                match crews[slot] {
-                    Some((_, team)) => input[U::TEAM] = f64::from(team),
-                    // A command vehicle is its owner's post with or without a crew,
-                    // so it keeps the colour of a post they can spawn at.
-                    None if self.feed.is_command(class) => {
-                        if let Some(owner) = self.feed.post_owner(row[r::ID] as u32, row[r::GENERATION] as u32) {
-                            input[U::TEAM] = f64::from(owner);
-                        }
-                    }
-                    None => input[U::VACANT] = 1.,
-                }
+            if by_crew && kind == k::VEHICLE {
+                let holder = self.feed.holder(row[r::ID] as u32, row[r::GENERATION] as u32);
+                let (team, vacant) = holder.map_or((row[r::TEAM], true), |(team, vacant)| (f64::from(team), vacant));
+                (input[U::TEAM], input[U::VACANT], input[U::TEAM_BY_CREW]) = (team, f64::from(vacant), 1.);
             }
             if kind == k::SOLDIER
                 && self.radar.relation(receiver.own.team, row[r::TEAM] as usize) < 0.
@@ -2073,11 +2040,10 @@ impl Hud {
         }
         // Received combat facts raise their HUD events first, as the client
         // applies its packets before the frame's own HUD update.
-        self.feed.frame(&mut bridge.hud_model, receiver, &self.radar);
+        let (lost, count) = self.read_battle(&mut bridge.hud_model, receiver);
         // A command vehicle lost is announced from the hulls this client
         // shows, as its post's loss is (announceLost): the
         // server's post summaries carry only the placed posts.
-        let (lost, count) = self.feed.lost_posts(receiver);
         for &(team, class) in &lost[..count] {
             let name = self.team_names.get(team as usize).map_or("", String::as_str);
             let template = self.strings.get("game.infomsg.lost").or_else(|| self.strings.get(super::post_names::template_2005("game.infomsg.lost"))).map(String::as_str);
@@ -2194,10 +2160,36 @@ impl Hud {
                     }
                 }
             } else if field.row[r::SCHEMA] == 3. {
-                self.own_summary.receive(receiver.epoch, field.row[r::TICK], bytes);
+                self.own_summary.read(bytes);
             }
         }
-        self.refresh_mobile_posts(receiver, |label| bridge.hud_model_text(label, true) as f64);
+        for (i, post) in self.posts.iter_mut().enumerate() {
+            if let Some((slot, classes)) = &post.mobile {
+                let hull = receiver.active().find(|row| row[r::KIND] == k::VEHICLE as f64
+                    && row[r::SLOT] == *slot as f64 && row[r::HEALTH] > 0. && row[r::STATE] != 6.
+                    && classes.iter().any(|(id, _, _)| *id == row[r::CLASS_ID] as usize));
+                post.row[P::ACTIVE] = hull.is_some() as u8 as f64;
+                if let Some(hull) = hull {
+                    post.row[P::TEAM] = self.feed.holder(hull[r::ID] as u32, hull[r::GENERATION] as u32).map_or(hull[r::TEAM], |(team, _)| f64::from(team));
+                    post.row[P::X] = hull[r::POSITION];
+                    post.row[P::Z] = hull[r::POSITION + 2];
+                    let label = &classes.iter().find(|(id, _, _)| *id == hull[r::CLASS_ID] as usize).unwrap().1;
+                    if post.label != *label {
+                        post.label.clone_from(label);
+                        post.map.clone_from(label);
+                        post.row[P::LABEL] = bridge.hud_model_text(label, true) as f64;
+                    }
+                    if let Some(meta) = self.post_meta.get_mut(i) {
+                        meta.position.copy_from_slice(&hull[r::POSITION..r::POSITION + 3]);
+                        if meta.display_name != *label { meta.display_name.clone_from(label); }
+                    }
+                }
+            }
+            if let Some(meta) = self.post_meta.get_mut(i) {
+                meta.team = post.row[P::TEAM] as u8;
+                meta.active = post.row[P::ACTIVE] != 0.;
+            }
+        }
         // Wire health is in authored damage units. HudModel's fill and blink
         // rules consume fractions of the current life's maximum.
         // A mounted hull has its own class and damage scale, independent of
@@ -3236,7 +3228,7 @@ mod tests {
             let mut pads = Vec::new();
             for (post, meta) in hud.posts.iter().zip(&hud.post_meta) {
                 let Some((slot, variants)) = &post.mobile else { continue };
-                assert!(variants.iter().any(|class_| defs.registry.classes[class_.id - 1].eq_ignore_ascii_case(class)));
+                assert!(variants.iter().any(|(id, _, _)| defs.registry.classes[id - 1].eq_ignore_ascii_case(class)));
                 assert_eq!(meta.name, format!("transport-{slot}"));
                 assert_eq!(defs.registry.posts[meta.id - 1], meta.name);
                 assert!(meta.spawnable && !meta.active && !meta.display_name.is_empty());

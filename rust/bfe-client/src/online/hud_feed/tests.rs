@@ -168,8 +168,11 @@ fn a_new_battle_reusing_unit_ids_must_publish_its_own_roster_slots() {
     feed.sync_epoch(1.);
     assert_eq!(feed.unit_slot(7, 3), Some(2));
     assert_eq!(feed.unit_slot(7, 4), None);
+    let shot = Shot { owner_id: 7, owner_generation: 3, mount_id: 0, mount_generation: 0, seat: 0, weapon_id: 5, tick: 1. };
+    feed.waiting.push((121., shot));
     feed.sync_epoch(2.);
     assert_eq!(feed.unit_slot(7, 3), None);
+    assert!(feed.waiting.is_empty(), "nor is a shot of the last battle still waiting for them");
 }
 
 #[test]
@@ -325,40 +328,43 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
     assert_eq!(hud.events[2..], [[C::SQUAD as f64, 2., 0., 0., 0.]]);
 }
 
+fn lost(feed: &mut Feed, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
+    feed.follow(receiver);
+    feed.lost_posts()
+}
+
 #[test]
 fn a_command_vehicle_that_stops_living_loses_its_post_once() {
     let mut feed = Feed::new(tables());
     let mut receiver = Receiver::new(serde_json::Value::Null);
-    // A living vehicle of the command class 3, on team 2.
-    let mut fact = [0.; r::STRIDE];
+    // The receiver's own record stands in for a hull: a living vehicle of
+    // the command class 3, on team 2.
+    receiver.corrections = 1;
+    receiver.own.id = 40.;
+    let fact = &mut receiver.own_fact;
     fact[r::KIND] = k::VEHICLE as f64;
     fact[r::ID] = 40.;
     fact[r::GENERATION] = 5.;
     fact[r::CLASS_ID] = 3.;
     fact[r::TEAM] = 2.;
     fact[r::HEALTH] = 900.;
-    receiver.set_test_row(4, fact);
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
     // Burning out, it is no post any more: lost by the team it had.
-    fact[r::STATE] = DYING;
-    receiver.set_test_row(4, fact);
-    assert_eq!(feed.lost_posts(&receiver), ([(2, 3), (0, 0), (0, 0), (0, 0)], 1));
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    receiver.own_fact[r::STATE] = DYING;
+    assert_eq!(lost(&mut feed, &receiver), ([(2, 3), (0, 0), (0, 0), (0, 0)], 1));
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
     assert_eq!((feed.post_label(3), feed.post_label(1)), ("AT-AT", ""));
     // A vehicle of another class is never a post, and a new battle forgets
     // the old one's hulls without announcing them.
-    fact[r::STATE] = 0.;
-    fact[r::CLASS_ID] = 1.;
-    receiver.set_test_row(4, fact);
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
-    fact[r::CLASS_ID] = 3.;
-    receiver.set_test_row(4, fact);
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    receiver.own_fact[r::STATE] = 0.;
+    receiver.own_fact[r::CLASS_ID] = 1.;
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    receiver.own_fact[r::CLASS_ID] = 3.;
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
     receiver.epoch = 2.;
-    fact[r::HEALTH] = 0.;
-    receiver.set_test_row(4, fact);
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    receiver.own_fact[r::HEALTH] = 0.;
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
 }
 
 #[test]
@@ -396,7 +402,7 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     push(k::MOUNT, 41., 5., 0., -1., &[]);
     feed.frame(&mut hud, &receiver, &teams);
     // The HUD asks for lost posts after the frame: the battle's first frame keeps what it read.
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
     assert_eq!(feed.repair(&receiver), Some(RepairLock::Building(3)));
     assert_eq!((feed.building_health(3), feed.building_health(4), feed.building_health(5)), (Some(450.), Some(f64::INFINITY), None));
     assert_eq!((feed.vehicle(1), feed.vehicle(0)), (Some((40, 5)), None));
@@ -405,7 +411,7 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     assert_eq!(feed.repair(&receiver), None);
     // A new battle forgets the old one's seats and buildings.
     receiver.epoch += 1.;
-    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    assert_eq!(lost(&mut feed, &receiver).1, 0);
     assert_eq!((feed.vehicle(1), feed.building_health(3)), (None, None));
 }
 

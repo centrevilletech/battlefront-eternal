@@ -205,6 +205,19 @@ pub struct Session { links:Vec<std::rc::Weak<std::cell::RefCell<crate::network::
     swbf2: bool,
     /// The snapshot of the own datagram this receive took as the newest, its summaries rebuilt.
     own_taken: Option<usize>, }
+/// See [`Session::completed`].
+pub struct Completed<'a> { session: &'a Session, snapshot: &'a Snapshot }
+impl Completed<'_> {
+    pub fn tick(&self) -> f64 { self.snapshot.tick }
+    pub fn own_field(&self, schema: u16, id: u32) -> Option<&[u8]> {
+        self.session.field_of(self.snapshot, schema, id).map(|(_, bytes)| bytes)
+    }
+    /// Each vehicle's record, its pose still in wire units.
+    pub fn vehicles(&self) -> impl Iterator<Item = [f64; r::STRIDE]> + '_ {
+        self.snapshot.order.iter().map(|&slot| &self.snapshot.entries[slot])
+            .filter(|entry| entry.get(r::KIND) == f64::from(k::VEHICLE)).map(Entry::values)
+    }
+}
 impl Default for Session {
     fn default() -> Self { Self::new() } }
 impl Session {
@@ -227,9 +240,17 @@ impl Session {
         if self.checks.as_ref().is_some_and(|checks| checks.reads(schema) != Ok(true)) {
             return None;
         }
-        let snapshot = self.snapshots.get(self.own_taken?)?;
+        self.field_of(self.snapshots.get(self.own_taken?)?, schema, id)
+    }
+    fn field_of(&self, snapshot: &Snapshot, schema: u16, id: u32) -> Option<(u32, &[u8])> {
         snapshot.own.iter().map(|&f| f as usize).find(|&f| self.bank.meta[f].schema == schema && self.bank.meta[f].id == id)
             .map(|f| (self.bank.meta[f].generation, self.bank.get(f)))
+    }
+    /// The newest snapshot every part of which is in, own and shared: the one place the player's own
+    /// summaries and the vehicles are known to be of the same tick. A summary the server did not send
+    /// again is here as it last was, and so is a late part whose records were too old to publish.
+    pub fn completed(&self) -> Option<Completed<'_>> {
+        self.ring.last().map(|&at| Completed { session: self, snapshot: &self.snapshots[at] })
     }
     /// Makes this a 2005 match's receiver: from the next part on, every 2005
     /// record is checked before anything of its part is stored or acknowledged.

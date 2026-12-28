@@ -5,10 +5,10 @@
 //! HudModel owns every ring, arc, line, fade and radar flash; this module
 //! only decides which command a fact raises and with which arguments.
 use super::radar::Teams;
-use super::receiver::Receiver;
+use super::receiver::{seat_lease, Receiver};
 use super::roster::Character;
 use bfe_content::defs::Defs;
-use bfe_presentation::network_layout::{net_header as h, net_kind as k, net_limits as l, net_record as r};
+use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
 use bfe_render::hud_model::{layout::HudCommand as C, HudModel};
 use std::collections::HashMap;
 
@@ -52,13 +52,13 @@ const HUMAN_NAME: &str = "Player 1";
 const SOLDIER: &str = "Soldier";
 // A burst of fire from units this client has not built yet is bounded.
 const WAITING: usize = 64;
-// The publisher writes a player's own list every sixth tick and sends that one
-// under the ticks between, so it can be this much older than its datagram.
+// The publisher writes a player's own spawn list every sixth tick and sends
+// that one for the ticks between, so it can be this much older than its tick.
 const LIST_AGE: f64 = 5.;
 // isCommandClass: the vehicle bases that are command
 // posts while they live, and how many of them one frame may lose.
 const COMMAND_BASES: [&str; 2] = ["commandwalker", "commandhover"];
-const LOST: usize = 4;
+pub const LOST: usize = 4;
 // A hull's record while it burns out (ENTITY_VEHICLE_STATES' "dying").
 const DYING: f64 = 6.;
 
@@ -149,33 +149,35 @@ struct BuildingState<'a>(
     serde::de::IgnoredAny,
 );
 
-// One living command vehicle, as MobilePost keeps its hull and team.
-struct CommandHull {
+// One vehicle, for one life: every one of a 2004 battle, and the command
+// vehicles of a 2005 one.
+struct Hull {
     key: (u32, u32),
     class: usize,
-    // The post's owner: the team it spawned for until someone boards, then
-    // its last crew's, kept while it stands empty.
+    // A command vehicle is a post: empty, it stays its last crew's until
+    // another hull replaces it, as MobilePost keeps it. Any other goes back to
+    // the team it spawned for.
+    command: bool,
+    spawned: u8,
+    // The first occupied seat and its rider's team, and who holds it by that.
+    crew: Option<(usize, u8)>,
     team: u8,
-    // The newest tick received when it was first seen without a crew; none
-    // while it has one.
-    vacant_since: Option<f64>,
+    // The newest tick received when this team, and the one before it, was
+    // first seen to hold it, and when it was first seen empty since its crew.
+    since: f64,
+    before: f64,
+    empty: Option<f64>,
     seen: bool,
     living: bool,
     lost: bool,
 }
-
-// Who a 2004 vehicle shows as held by: its crew's team, or its own while it
-// stands empty, for the hull in one snapshot slot.
-#[derive(Clone, Copy)]
-struct Holding {
-    hull: (u32, u32),
-    team: u8,
-    // The newest tick received when this side, and the one before it, was
-    // first seen to hold the hull.
-    since: f64,
-    before: f64,
+impl Hull {
+    fn take(&mut self, team: u8, tick: f64) {
+        if self.team != team {
+            (self.team, self.before, self.since) = (team, self.since, tick);
+        }
+    }
 }
-const UNHELD: Holding = Holding { hull: (0, 0), team: 0, since: f64::NEG_INFINITY, before: f64::NEG_INFINITY };
 
 // What applyUnitState leaves on a unit that the kill
 // feed reads: its Character slot and the hero flag, for one life.
@@ -259,6 +261,7 @@ impl Tables {
         }
         Self { labels, soldier_shots, seat_shots, turret_shots, posts }
     }
+
     /// Tables that name only one command vehicle class, and weapon 5 of soldier class 0.
     #[cfg(test)]
     pub fn with_command_class(class: usize) -> Self {
@@ -289,13 +292,10 @@ pub struct Feed {
     texts: HashMap<String, u32>,
     // Shots whose unit this client does not have yet, with their expiry tick.
     waiting: Vec<(f64, Shot)>,
-    // The living command vehicles: each one's life, class and the team it
-    // had when last seen, in the battle (epoch) they belong to.
-    hulls: Vec<CommandHull>,
-    // By snapshot slot, and the newest tick received whole: every record up to
-    // it is in.
-    holdings: Vec<Holding>,
-    whole: f64,
+    // The vehicles, and whether they go by their crews (2004), in the battle
+    // (epoch) they belong to.
+    hulls: Vec<Hull>,
+    by_crew: bool,
     epoch: f64,
     // The own soldier's repair lock, for the life it was reported for.
     repair: Option<((u32, u32), RepairLock)>,
@@ -328,9 +328,8 @@ impl Feed {
             units: HashMap::with_capacity(1024),
             texts: HashMap::with_capacity(256),
             waiting: Vec::with_capacity(WAITING),
-            hulls: Vec::with_capacity(16),
-            holdings: vec![UNHELD; l::SLOTS],
-            whole: 0.,
+            hulls: Vec::with_capacity(l::SLOTS),
+            by_crew: false,
             epoch: f64::NAN,
             repair: None,
             buildings: Vec::with_capacity(256),
@@ -342,101 +341,107 @@ impl Feed {
     }
 
     // A new battle (epoch) forgets the old one's unit identities, hulls, buildings and seats.
-    // Whichever of frame and lost_posts runs first in a frame does it, so
+    // Whichever of frame and follow runs first in a frame does it, so
     // the first frame's records are kept.
     fn sync_epoch(&mut self, epoch: f64) {
         if self.epoch != epoch {
             self.epoch = epoch;
             self.units.clear();
             self.hulls.clear();
-            self.holdings.fill(UNHELD);
+            self.waiting.clear();
             self.repair = None;
             self.buildings.clear();
             self.slots.clear();
         }
     }
 
-    /// MobilePosts.events as a client showing a server's
-    /// battle reads it: a command vehicle that was alive and no longer is
-    /// has lost its post. Each loss is the team that held the post and its class;
-    /// at most four a frame. A new battle forgets the old one's hulls.
-    /// In a 2004 battle the post goes to whoever boards and stays theirs when
-    /// they leave, until another hull replaces it (MobilePost.refresh).
-    pub fn lost_posts(&mut self, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
+    /// Reads who is aboard each vehicle, once a frame and before anything asks.
+    /// The first occupied seat's team holds a hull, as the simulation counts it
+    /// (`bfe_sim::seats::boarding::controlling_team`); its record keeps the
+    /// team it spawned for.
+    pub fn follow(&mut self, receiver: &Receiver) {
         self.sync_epoch(receiver.epoch);
+        self.by_crew = receiver.control_family == bfe_family::GameFamily::Swbf1;
         for hull in &mut self.hulls {
-            (hull.seen, hull.living) = (false, false);
+            (hull.seen, hull.living, hull.crew) = (false, false, None);
         }
-        let mut crews = None;
-        for (slot, fact) in receiver.active_slots() {
+        for fact in receiver.active().filter(|fact| fact[r::KIND] == k::VEHICLE as f64) {
             let class = fact[r::CLASS_ID] as usize;
-            let command = fact[r::KIND] == k::VEHICLE as f64 && self.is_command(class);
-            if !command {
+            let command = self.tables.posts.get(class).is_some_and(Option::is_some);
+            if !command && !self.by_crew {
                 continue;
             }
             let living = fact[r::DEAD] == 0. && fact[r::HEALTH] > 0. && fact[r::STATE] != DYING;
             let key = (fact[r::ID] as u32, fact[r::GENERATION] as u32);
-            let team = fact[r::TEAM] as u8;
-            let known = self.hulls.iter().position(|hull| hull.key == key);
-            let at = match known {
-                Some(at) => at,
-                None if living && self.hulls.len() < self.hulls.capacity() => {
-                    self.hulls.push(CommandHull { key, class, team, vacant_since: None, seen: true, living, lost: false });
-                    self.hulls.len() - 1
-                }
-                None => continue,
-            };
-            let hull = &mut self.hulls[at];
-            // A wreck keeps its last owner for as long as it is on the map.
-            (hull.seen, hull.living) = (true, living);
-            if !living {
-                continue;
-            }
-            hull.lost = false;
-            if receiver.control_family != bfe_family::GameFamily::Swbf1 {
-                hull.team = team;
-            } else if let Some((_, crew)) = crews.get_or_insert_with(|| receiver.crews())[slot] {
-                (hull.team, hull.vacant_since) = (crew, None);
-            } else {
-                hull.vacant_since.get_or_insert(receiver.latest);
+            let spawned = fact[r::TEAM] as u8;
+            if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == key) {
+                (hull.seen, hull.living, hull.spawned) = (true, living, spawned);
+            } else if living && self.hulls.len() < self.hulls.capacity() {
+                self.hulls.push(Hull {
+                    key, class, command, spawned, crew: None, team: spawned, since: receiver.latest, before: f64::NEG_INFINITY,
+                    empty: None, seen: true, living, lost: false,
+                });
             }
         }
+        if self.by_crew {
+            // The own correction supersedes the player's delayed public lease.
+            let own = receiver.own.mount.filter(|_| receiver.own.mount_kind == k::VEHICLE).map(|lease| (lease, receiver.own.team));
+            let riders = receiver.active_slots().map(|(_, row)| row)
+                .filter(|row| row[r::ID] != receiver.own.id && matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA))
+                .filter_map(|row| Some((seat_lease(row)?, row[r::TEAM] as u8)));
+            for ((id, generation, seat), team) in riders.chain(own) {
+                if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) {
+                    if hull.crew.is_none_or(|(first, _)| seat < first) {
+                        hull.crew = Some((seat, team));
+                    }
+                }
+            }
+        }
+        // A wreck stays its last holder's for as long as it is here.
+        for hull in self.hulls.iter_mut().filter(|hull| hull.living) {
+            let left = if hull.command && self.by_crew { hull.team } else { hull.spawned };
+            hull.take(hull.crew.map_or(left, |(_, team)| team), receiver.latest);
+            hull.empty = if hull.crew.is_some() { None } else { hull.empty.or(Some(receiver.latest)) };
+            hull.lost = false;
+        }
+    }
+
+    /// The team that holds a vehicle, and whether it stands empty and is nobody's post.
+    pub fn holder(&self, id: u32, generation: u32) -> Option<(u8, bool)> {
+        self.hulls.iter().find(|hull| hull.key == (id, generation)).map(|hull| (hull.team, hull.crew.is_none() && !hull.command))
+    }
+
+    /// Whether the server lists a command vehicle, alive at `tick`, among the
+    /// posts `team` may spawn at. It lists every one the team owns, so this
+    /// tells a player who joined late, or missed a boarding, who holds an empty
+    /// one. The list may be of up to `LIST_AGE` ticks before, so it counts only
+    /// for a hull seen empty since before that.
+    pub fn settle(&mut self, id: u32, generation: u32, team: u8, listed: bool, tick: f64) {
+        let hull = self.hulls.iter_mut().find(|hull| hull.key == (id, generation) && hull.living);
+        if let Some(hull) = hull.filter(|hull| hull.empty.is_some_and(|empty| empty < tick - LIST_AGE)) {
+            if listed {
+                hull.take(team, tick);
+            } else if hull.team == team {
+                // Only the two armies crew vehicles.
+                hull.take(3 - team, tick);
+            }
+        }
+    }
+
+    /// MobilePosts.events as a client showing a server's
+    /// battle reads it: a command vehicle that was alive and no longer is
+    /// has lost its post. Each loss is the team that held it and its class;
+    /// at most four a frame. A new battle forgets the old one's hulls.
+    pub fn lost_posts(&mut self) -> ([(u8, usize); LOST], usize) {
         let mut lost = ([(0, 0); LOST], 0);
         self.hulls.retain_mut(|hull| {
-            if !hull.living && !std::mem::replace(&mut hull.lost, true) && lost.1 < LOST {
+            if hull.command && !hull.living && !std::mem::replace(&mut hull.lost, true) && lost.1 < LOST {
                 lost.0[lost.1] = (hull.team, hull.class);
                 lost.1 += 1;
             }
             hull.seen
         });
         lost
-    }
-
-    /// The team a command vehicle's post belongs to, for one life of its hull.
-    pub fn post_owner(&self, id: u32, generation: u32) -> Option<u8> {
-        self.hulls.iter().find(|hull| hull.key == (id, generation)).map(|hull| hull.team)
-    }
-
-    /// Whether the server lists an empty command vehicle among the posts `team`
-    /// may spawn at, in a datagram of `tick`. It lists every living one the team
-    /// owns, so this tells a player who joined late, or missed a boarding, who
-    /// holds it. That says something of this hull only if it lived and stood
-    /// empty for all the time the list may have been written in: seen empty
-    /// before, and still there in the records `whole` up to the datagram's
-    /// tick. Otherwise a list that comes before the record of its loss, or was
-    /// written before its last crew left, would give it to the wrong side.
-    pub fn settle_owner(&mut self, id: u32, generation: u32, team: u8, listed: bool, tick: f64, whole: f64) {
-        let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) else { return };
-        let empty = hull.living && hull.vacant_since.is_some_and(|since| since < tick - LIST_AGE);
-        if !(1..=2).contains(&team) || !empty || tick > whole {
-            return;
-        }
-        if listed {
-            hull.team = team;
-        } else if hull.team == team {
-            // Only the two armies crew vehicles.
-            hull.team = 3 - team;
-        }
     }
 
     /// The own soldier's repair lock, while it is still the life it was
@@ -455,11 +460,6 @@ impl Feed {
     /// The hull the mount records last named for a vehicle slot.
     pub fn vehicle(&self, slot: usize) -> Option<(u32, u32)> {
         self.slots.get(slot).copied().flatten()
-    }
-
-    /// Whether a hull of this class is a command vehicle, a post while it lives.
-    pub fn is_command(&self, class: usize) -> bool {
-        self.tables.posts.get(class).is_some_and(Option::is_some)
     }
 
     /// The post label of a command vehicle class, empty for any other.
@@ -481,7 +481,6 @@ impl Feed {
     pub fn frame(&mut self, hud: &mut impl Sink, receiver: &Receiver, teams: &Teams) {
         self.sync_epoch(receiver.epoch);
         self.trace_tick = [receiver.latest, receiver.clock.shown];
-        self.hold(receiver);
         let lookup = |id: u32| find(receiver, id);
         let own = Own::of(receiver);
         let mut at = 0;
@@ -632,39 +631,16 @@ impl Feed {
         self.raise(hud, "kill", C::KILL, [kill_kind(killer, victim), killer_text as f64, victim_text as f64, color]);
     }
 
-    // Follows who holds each 2004 vehicle, before the frame's shots are read.
-    fn hold(&mut self, receiver: &Receiver) {
-        self.whole = whole(receiver);
-        if receiver.control_family != bfe_family::GameFamily::Swbf1 {
-            return;
-        }
-        let crews = receiver.crews();
-        for (slot, row) in receiver.active_slots().filter(|(_, row)| row[r::KIND] == k::VEHICLE as f64) {
-            let hull = (row[r::ID] as u32, row[r::GENERATION] as u32);
-            let team = crews[slot].map(|(_, team)| team).or_else(|| self.post_owner(hull.0, hull.1)).unwrap_or(row[r::TEAM] as u8);
-            let held = &mut self.holdings[slot];
-            if held.hull != hull {
-                *held = Holding { hull, team, since: receiver.latest, ..UNHELD };
-            } else if held.team != team {
-                *held = Holding { hull, team, since: receiver.latest, before: held.since };
-            }
-        }
-    }
-
-    // Whether a shot from a 2004 vehicle was fired by the side that holds it
-    // now. One of its last crew's may come seconds late, and would show whoever
-    // took the vehicle from them. None: the records are not yet as new as it.
-    fn holders_shot(&self, shot: &Shot, mount: Unit, owner: Option<Unit>) -> Option<bool> {
-        let held = mount.radar.checked_sub(1).and_then(|slot| self.holdings.get(slot));
-        let Some(held) = held.filter(|held| mount.kind == k::VEHICLE && held.hull == (mount.id, mount.generation)) else {
-            return Some(true);
-        };
-        match owner {
-            // The same side may have had it, lost it and taken it back.
-            Some(owner) if owner.team == f64::from(held.team) => Some(shot.tick > held.before),
-            Some(_) => (shot.tick <= self.whole).then_some(false),
-            None => Some(shot.tick > held.since),
-        }
+    // Whether a shot is of the side that holds the 2004 vehicle it came from.
+    // One of a crew before them can come seconds late, and would show whoever
+    // took it since. It is asked again until it expires: the record of who
+    // boarded can come after their first shot.
+    fn holders_shot(&self, shot: &Shot, mount: Unit, owner: Option<Unit>) -> bool {
+        let hull = self.hulls.iter().find(|hull| self.by_crew && mount.kind == k::VEHICLE && hull.key == (mount.id, mount.generation));
+        hull.is_none_or(|hull| match owner {
+            Some(owner) => owner.team == f64::from(hull.team) && shot.tick > hull.before,
+            None => shot.tick > hull.since,
+        })
     }
 
     // noteShot(mount || unit, weapon.def): the radar flashes the shooter's
@@ -679,14 +655,14 @@ impl Feed {
         if shot.mount_id != 0 && mount.is_none() {
             return false;
         }
+        if mount.is_some_and(|mount| !self.holders_shot(shot, mount, owner)) {
+            return false;
+        }
         let Some(delay) = self.tables.shot_delay(shot, owner, mount) else {
             return false;
         };
-        let Some(shows) = mount.map_or(Some(true), |mount| self.holders_shot(shot, mount, owner)) else {
-            return false;
-        };
         // A shot with neither a mount nor an owner flashes nothing.
-        if let Some(unit) = mount.or(owner).filter(|unit| shows && unit.radar != 0) {
+        if let Some(unit) = mount.or(owner).filter(|unit| unit.radar != 0) {
             hud.event(C::SHOT, unit.radar as f64, unit.generation as f64, delay, 0.);
         }
         true
@@ -769,12 +745,6 @@ fn text(texts: &mut HashMap<String, u32>, hud: &mut impl Sink, value: &str) -> u
     let id = hud.text(value);
     texts.insert(value.to_owned(), id);
     id
-}
-
-/// The newest tick this client has both parts of: its own and every shared one.
-/// `Receiver::latest` counts a tick at the first of them.
-pub fn whole(receiver: &Receiver) -> f64 {
-    receiver.network.borrow().header[h::ACK_TICK]
 }
 
 // game.units.byId(id): a soldier, droideka, vehicle or turret this client has

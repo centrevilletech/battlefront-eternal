@@ -106,14 +106,16 @@ the spawn map and the message for its loss follow that owner. The hull's
 record keeps only the team it spawned for, so the client remembers the owner
 from the crews it sees. The server's list of the posts the player may spawn at
 corrects it while the vehicle is empty: a listed one is the player's, and one
-left out is the other army's. A list is written every sixth tick and sent with
-the ticks between, and it can come before the vehicle records of its own tick.
-So it counts only for a hull seen empty before it can have been written, and
-still alive in the records once every part of its tick is in. A player who
-joins late sees an empty captured one under the team it spawned for until then,
-about a dozen ticks. The list cannot settle a command vehicle class without
-spawn points, and it is empty once the battle is decided. In those two cases an
-owner from before the player joined stays unknown until someone boards.
+left out is the other army's. The list and the vehicles are read from the newest
+tick that has arrived whole, own and shared parts, so a list sent once and not
+again still counts, and a hull lost in that tick is not judged by it. A list is
+up to five ticks older than its tick, so the hull must have been empty for
+longer. A player who joins late sees an empty captured one under the team it
+spawned for for about six ticks. The list cannot settle a command vehicle class
+without spawn points, and it is empty once the battle is decided. In those two
+cases an owner from before the player joined stays unknown until someone boards.
+
+The health panel shows who is aboard in any vehicle seat, armed or not.
 
 Visibility checks friendship, reinforcements no greater than live non-hero
 soldiers, then Easy difficulty. Otherwise a sensor or a shot reveals the
