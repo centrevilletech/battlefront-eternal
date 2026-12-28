@@ -270,11 +270,24 @@ impl ThrowStyle {
     }
 }
 
-/// A weapon whose press is a throw: grenades, dispensers, detpacks and
-/// recon droids (the bases the battle itself treats as thrown), and any
-/// weapon in the grenade bank.
-fn is_thrown(base: &str, bank: &str) -> bool {
-    matches!(base, "grenade" | "dispenser" | "detonator" | "remote") || bank == "grenade"
+fn weapon_pose(
+    base: &str,
+    bank: &str,
+    hide_on_fire: Option<f64>,
+    max_pressed: f64,
+    fire_anim: bool,
+) -> (usize, Option<ThrowStyle>) {
+    // Honor an explicitly authored grenade bank. Infer it from the throw
+    // timer only for weapons that leave the hand.
+    if bank == "grenade" || super::lightning::thrown_weapon_kind(Some(base), hide_on_fire).is_some() {
+        return (SET_GRENADE, Some(ThrowStyle::for_weapon(base, max_pressed, fire_anim)));
+    }
+    let set = match bank {
+        "bazooka" => SET_BAZOOKA,
+        "rifle" => SET_RIFLE,
+        _ => SET_TOOL,
+    };
+    (set, None)
 }
 
 fn build_bank_sets(bank_name: &str, clips: &[Clip]) -> ([[usize; SLOT_COUNT]; SET_COUNT], Option<usize>) {
@@ -1200,17 +1213,7 @@ impl Prepared {
                 .unwrap_or("rifle")
                 .to_ascii_lowercase();
             let offhand = odf_flag(weapon.record.get("OffhandWeapon"));
-            let thrown = is_thrown(&base, &bank);
             let repair = base == "repair";
-            let set = if thrown {
-                SET_GRENADE
-            } else if bank == "bazooka" {
-                SET_BAZOOKA
-            } else if bank == "rifle" {
-                SET_RIFLE
-            } else {
-                SET_TOOL
-            };
             let channel = bfe_content::odf::num(weapon.record.get("channel"), 0.0).max(0.0) as usize;
             let no_fire_anim = odf_flag(weapon.record.get("NoFirstPersonFireAnim"));
             let prop_last = |key: &str| -> Option<&str> {
@@ -1283,10 +1286,12 @@ impl Prepared {
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(0.0);
             let registry_id = weapon.registry_id.map_or(0, usize::from);
+            let hide_on_fire = weapon.record.get("HideOnFire").and_then(Source::as_f64);
+            let (set, thrown) = weapon_pose(&base, &bank, hide_on_fire, max_pressed, fire_anim);
             weapons.push(PreparedWeapon {
                 channel,
                 set,
-                thrown: thrown.then(|| ThrowStyle::for_weapon(&base, max_pressed, fire_anim)),
+                thrown,
                 repair,
                 no_fire_anim,
                 offhand,
@@ -3229,17 +3234,49 @@ mod tests {
     }
 
     #[test]
-    fn every_thrown_base_is_a_throw_in_the_first_person_view() {
+    fn hand_thrown_weapons_use_the_grenade_set_and_launchers_keep_their_own_bank() {
         // The recon droid (base remote, no grenade bank in the 2005 data)
         // must take the thrown set like a detonator or a dispenser, or its
         // press never starts a throw and the gun stays in the view.
         for base in ["grenade", "dispenser", "detonator", "remote"] {
-            assert!(is_thrown(base, "rifle"), "{base} is thrown");
+            let (set, thrown) = weapon_pose(base, "rifle", None, 0., false);
+            assert_eq!(set, SET_GRENADE);
+            assert!(thrown.is_some(), "{base} is thrown");
         }
-        assert!(is_thrown("cannon", "grenade"));
-        assert!(!is_thrown("cannon", "rifle"));
-        assert!(!is_thrown("launcher", "bazooka"));
-        assert!(!is_thrown("repair", "tool"));
+        assert_eq!(weapon_pose("cannon", "grenade", None, 0., false).0, SET_GRENADE);
+        assert_eq!(weapon_pose("cannon", "rifle", None, 0., false).0, SET_RIFLE);
+        assert_eq!(weapon_pose("launcher", "bazooka", None, 0., false).0, SET_BAZOOKA);
+        let (set, thrown) = weapon_pose("remote", "bazooka", Some(0.), 0., false);
+        assert_eq!(set, SET_BAZOOKA);
+        assert!(thrown.is_none());
+        assert_eq!(weapon_pose("repair", "tool", None, 0., false).0, SET_TOOL);
+    }
+
+    #[test]
+    fn a_grenade_launcher_shoots_from_the_rifle_pose_at_rest_and_on_the_move() {
+        for velocity in [[0.; 3], [0., 0., 3.], [2., 0., 0.]] {
+            let mut view = fixture::admitted();
+            let gun = &mut view.weapons[0];
+            (gun.set, gun.thrown) = weapon_pose("grenade", "rifle", Some(0.), 0.6, false);
+            let mut receiver = Receiver::new(json!({}));
+            receiver.own = super::super::receiver::Own {
+                id: 6., generation: 3., class: 1, alive: true, tick: 40., velocity, ..Default::default()
+            };
+            receiver.own_fact[r::WEAPON] = 5.;
+            view.observe(&receiver);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::COMBAT as f64;
+            row[r::SCHEMA] = 8.;
+            row[r::ID] = 17.;
+            row[r::GENERATION] = 1.;
+            row[r::TICK] = 40.;
+            receiver.publications.push(&row, br#"{"kind":"shot","ownerId":6,"ownerGeneration":3,"weaponId":5}"#);
+            receiver.own.tick += 1.;
+            view.observe(&receiver);
+            assert_eq!(view.controller.clip, view.banks[0].sets[SET_RIFLE][SLOT_SHOOT]);
+            assert!(!view.controller.tossing);
+            assert_eq!(view.last_flash, Some((0, 40.)));
+        }
     }
 
     #[test]
