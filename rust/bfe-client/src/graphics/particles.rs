@@ -73,7 +73,7 @@ impl Frame {
         if index >= self.materials.len() {
             self.materials.resize(index + 1, None);
         }
-        let flags = if recipe.bolt {
+        let flags = if recipe.boosted_bolt() {
             BOLT
         } else if self.swbf2 {
             NEAR_FADE

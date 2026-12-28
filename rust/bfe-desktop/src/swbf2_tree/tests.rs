@@ -585,23 +585,23 @@ fn a_2004_map_update_does_not_clear_a_2005_tree() {
     let game = install(&s.join("game"));
     let install = identify_install(&game).unwrap();
     let mut now = tools();
-    now.content.maps = 19;
-    for recorded in [15, 16, 17, 18, 19, 20] {
+    now.content.maps = 20;
+    for recorded in [15, 16, 17, 18, 19, 20, 21] {
         let dir = swbf2_dir(&s.join(&format!("maps{recorded}")));
         tree(&dir, &game, |r| {
             r.insert("mapImportVersion".into(), json!(recorded));
         });
         let state = inspect(&dir, &now, Some(&install)).unwrap();
-        if matches!(recorded, 16..=19) {
+        if matches!(recorded, 16..=20) {
             assert_eq!(state, Swbf2Record::Complete);
             check_restored(&dir, &now).unwrap();
         } else {
             assert!(matches!(state, Swbf2Record::Stale(_)));
         }
     }
-    assert!(!maps_compatible(None, 19));
+    assert!(!maps_compatible(None, 20));
     assert!(maps_compatible(Some(16), 17));
-    assert!(!maps_compatible(Some(19), 20));
+    assert!(!maps_compatible(Some(20), 21));
 }
 
 /// What a record says must agree with what preparation, verification, export and import

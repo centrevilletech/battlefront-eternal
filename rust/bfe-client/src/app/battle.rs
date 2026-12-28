@@ -100,6 +100,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod name_tags;
+mod screenshot;
 mod shortcuts;
 pub(crate) mod spawn_answer;
 #[cfg(feature = "host-stills")]
@@ -278,6 +279,8 @@ fn with_coming(
 /// A join's error when the player leaves the loading screen while it waits on the server
 /// (Escape or the controller's back): the shell is already back at the server list.
 pub(crate) const JOIN_CANCELLED: &str = "The join was cancelled.";
+/// No target of a join could be reached (see [`join_targets`]).
+const NOT_REACHED: &str = "The listed address does not answer.";
 
 /// Waits `total` in short slices: false as soon as `cancelled` is set.
 fn wait_unless_cancelled(cancelled: &std::sync::atomic::AtomicBool, total: std::time::Duration) -> bool {
@@ -304,9 +307,11 @@ fn wait_unless_cancelled(cancelled: &std::sync::atomic::AtomicBool, total: std::
 /// its loading state: in both the join waits until that battle runs and joins it (up to 90 s),
 /// rather than load the finished battle and be turned away. `cancelled` (the player left the
 /// loading screen) is checked before every target and through every wait, in 50 ms slices: the
-/// join ends at once with [`JOIN_CANCELLED`].
+/// join ends at once with [`JOIN_CANCELLED`]. With `other_way`, a round in which no target could
+/// be reached at all ends the join with [`NOT_REACHED`] for the caller to try its other way.
 pub(crate) fn join_targets<R>(
     targets: &[String],
+    other_way: bool,
     cancelled: &std::sync::atomic::AtomicBool,
     mut prepare: impl FnMut(&str) -> Result<R, crate::online::info::PrepareError>,
     next_of: impl Fn(&R) -> Option<String>,
@@ -320,11 +325,16 @@ pub(crate) fn join_targets<R>(
     let mut failure: Option<(bool, String)> = None;
     'rounds: loop {
         let mut retry = true;
+        let mut reached = false;
         for target in targets {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(JOIN_CANCELLED.into());
             }
-            match prepare(target) {
+            let result = prepare(target);
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(JOIN_CANCELLED.into());
+            }
+            match result {
                 Ok(ready) => {
                     if let Some(next) = next_of(&ready) {
                         let since = *between.get_or_insert_with(|| {
@@ -363,17 +373,22 @@ pub(crate) fn join_targets<R>(
                     }
                     eprintln!("online join: {target}: {error}");
                     retry = false;
+                    reached = true;
                     failure = Some((true, error));
                 }
                 Err(PrepareError::Failed(error)) => {
                     eprintln!("online join: {target}: {error}");
                     retry &= transient(&error);
-                    let answered = !unreachable(&error);
+                    let answered = if other_way { !transient(&error) } else { !unreachable(&error) };
+                    reached |= answered;
                     if failure.as_ref().is_none_or(|(had, _)| answered && !had) {
                         failure = Some((answered, error));
                     }
                 }
             }
+        }
+        if other_way && between.is_none() && !reached {
+            return Err(NOT_REACHED.into());
         }
         if !retry || started.elapsed() >= Duration::from_secs(10) {
             break;
@@ -1753,6 +1768,8 @@ pub struct BattleController {
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
     keys_released: bool,
+    /// The fraction of a tick a stopped local world is drawn at.
+    stopped_alpha: Option<f64>,
     /// Commands sent to the local world, and when the input line was last logged.
     commands_sent: u64,
     input_logged_s: f64,
@@ -1847,6 +1864,8 @@ pub struct BattleController {
     pad_takeoff: Option<&'static str>,
     /// Whether the window's own state (no interface over the battle) lets this frame draw straight into the window.
     pub direct_allowed: bool,
+    utilities: bfe_interface::hotkeys::utility::Keys,
+    screenshots: screenshot::Screenshots,
     /// True when `Shift` or `Ctrl` is held (`overlayChord` guard for `Backquote`).
     pub modifiers_shift_or_ctrl: bool,
     /// True when `Ctrl`, `Alt`, or `Meta` is held (chat open guard).
@@ -1919,6 +1938,18 @@ fn advance_instant_action_request(
         next.seed = Some(next_seed());
     }
     next
+}
+
+/// The input clock runs on while a local world is stopped, but no command moves the predicted player
+/// past his last tick. Hold the drawn fraction, and carry on from it, so he does not sway between two ticks.
+fn drawn_alpha(held: &mut Option<f64>, stopped: bool, alpha: f64, accumulator: &mut f64) -> f64 {
+    if stopped {
+        return *held.get_or_insert(alpha);
+    }
+    held.take().map_or(alpha, |alpha| {
+        *accumulator = alpha * STEP;
+        alpha
+    })
 }
 
 impl BattleController {
@@ -2351,9 +2382,46 @@ impl BattleController {
         // What this build plays (both games); a battle whose game data the
         // player has not prepared is sat out.
         let gate = bfe_family::Gate::BUILT;
+        // A server on the internet list whose listed port cannot be reached (its router does not
+        // forward it) is joined as one without an address: its router is opened from inside.
+        let other_way = launch.kind == bfe_shell::screens::MultiplayerKind::Online && launch.listed_identity().is_some();
+        let direct = if targets.is_empty() {
+            None
+        } else {
+            let joined = join_targets(
+                &targets,
+                other_way,
+                &cancelled,
+                |target| {
+                    crate::online::info::prepare_for_role(
+                        target,
+                        content_dir,
+                        &id_path,
+                        &settings.player.profile_name,
+                        launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
+                        launch.listed_identity(),
+                        launch.spectate,
+                        gate,
+                    )
+                },
+                |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
+                |next| {
+                    if let Ok(next) = crate::online::selection::Selection::announced(next) {
+                        on_map(next.family, &next.map, None);
+                    }
+                },
+            );
+            match joined {
+                Err(error) if error == NOT_REACHED => {
+                    eprintln!("online join: the listed address does not answer; asking the server through the online service");
+                    None
+                }
+                joined => Some(joined?),
+            }
+        };
         // A listed server without a direct address: its listing and the master's
         // signalling (hole punching, then the relay) replace /info.
-        if targets.is_empty() {
+        let Some((target, (server_info, mut selection, endpoint))) = direct else {
             let Some(id) = launch.listed_identity().map(str::to_string) else {
                 return Err("No server address specified for online join".to_string());
             };
@@ -2365,6 +2433,7 @@ impl BattleController {
                 launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                 launch.spectate,
                 gate,
+                cancelled.clone(),
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
@@ -2390,30 +2459,7 @@ impl BattleController {
                 gate,
                 played,
             });
-        }
-
-        let (target, (server_info, mut selection, endpoint)) = join_targets(
-            &targets,
-            &cancelled,
-            |target| {
-                crate::online::info::prepare_for_role(
-                    target,
-                    content_dir,
-                    &id_path,
-                    &settings.player.profile_name,
-                    launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
-                    launch.listed_identity(),
-                    launch.spectate,
-                    gate,
-                )
-            },
-            |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
-            |next| {
-                if let Ok(next) = crate::online::selection::Selection::announced(next) {
-                    on_map(next.family, &next.map, None);
-                }
-            },
-        )?;
+        };
         on_map(selection.family, &selection.map, None);
 
         // A battle on a server's mod map reads the player's copy of that mod.
@@ -2670,6 +2716,7 @@ impl BattleController {
             spawn_answer: Default::default(),
             input_accumulator: 0.0,
             keys_released: false,
+            stopped_alpha: None,
             commands_sent: 0,
             input_logged_s: 0.,
             spawn_port,
@@ -2718,6 +2765,8 @@ impl BattleController {
             settings_revision: u64::MAX,
             pad_takeoff: None,
             direct_allowed: false,
+            utilities: Default::default(),
+            screenshots: Default::default(),
             modifiers_shift_or_ctrl: false,
             modifiers_chat: false,
         };
@@ -3314,6 +3363,7 @@ impl BattleController {
         }
         let family = self.authority.family();
         self.input.set_profile(family, &settings.interface);
+        self.utilities = bfe_interface::hotkeys::utility::Keys::read(&settings.interface, family);
         if let Some(live) = &mut self.mission_screen {
             live.apply_bindings(&settings.interface);
         }
@@ -4155,6 +4205,10 @@ impl BattleController {
             self.input_accumulator -= STEP;
             steps += 1;
         }
+        if steps == MAX_FRAME_STEPS && matches!(self.authority, BattleAuthority::InstantAction { .. }) {
+            // The local world has run the rest of a long stall already.
+            self.input_accumulator %= STEP;
+        }
         let alpha_interp = (self.input_accumulator / STEP).clamp(0.0, 1.0);
 
         let (generation, flight_mode) = match &self.authority {
@@ -4336,6 +4390,7 @@ impl BattleController {
                 if !halted {
                     self.keys_released = false;
                 }
+                let alpha_interp = drawn_alpha(&mut self.stopped_alpha, self.keys_released, alpha_interp, &mut self.input_accumulator);
                 // Once a second: what became of the player's commands. "sent"
                 // against the world's "taken", "refused" and "late", the keys
                 // of the newest one, and everything that can shut input off.
@@ -4353,7 +4408,7 @@ impl BattleController {
                 sender.preview(receiver);
                 sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
-                    replay.present_local(receiver, sender);
+                    replay.present_local(receiver, sender, dt);
                     sender.note_replayed_zoom(replay.predicted_zoom());
                 } else {
                     replay.frame(receiver, sender);
@@ -4621,7 +4676,11 @@ impl BattleController {
         self.scene.bridge.hud_model.in_cockpit = self.scene.in_cockpit();
         self.scene.bridge.hud_model.tooltips = settings.interface.get_bool("gameplayTips");
         self.scene.bridge.hud_model.stats_line.len = 0;
-        if settings.interface.get_bool("showStats") {
+        let (screenshot, screenshot_notice) = self.screenshots.frame(!overlay_active && focused && !hidden);
+        if let Some(message) = screenshot_notice {
+            use std::fmt::Write;
+            let _ = self.scene.bridge.hud_model.stats_line.write_str(super::text_language::caption(message));
+        } else if settings.interface.get_bool("showStats") {
             self.update_stats_line(graphics);
         }
         if self.spawn_ctrl.is_open() && self.mission_screen.is_some() {
@@ -4701,6 +4760,9 @@ impl BattleController {
             } else {
                 self.scene.bridge.hud_model.batch.begin();
             }
+            if screenshot_notice.is_some() {
+                self.scene.bridge.hud_model.spectator_notice();
+            }
         } else if overlay_active {
             self.sync_ports_cold(&settings.player.profile_name);
             self.update_and_build_overlays(dt);
@@ -4743,7 +4805,10 @@ impl BattleController {
         if !tracked {
             super::bench::apply_view(&mut view);
         }
-        self.scene.set_direct(graphics.id() == "opengl" && self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
+        // GL needs the canvas for readback. The modern renderer retains a
+        // capture of its native HUD and color targets even in direct mode.
+        self.scene.set_direct(graphics.id() == "opengl" && self.direct_allowed && !screenshot
+            && !overlay_active && !pause_visual && !page_spawn && !page_score);
         let behind=if spawn_full {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
         // filtered frame is drawn once and shown again once the 0.25 s open
@@ -4775,6 +4840,9 @@ impl BattleController {
                 else if self.direct_allowed { Output::Direct }
                 else { Output::StereoCanvas };
             graphics.draw_world(&mut self.scene, &view, output)?;
+            if screenshot {
+                self.screenshots.capture(self.scene.pixels(), self.scene.size, &settings.paths.user_data);
+            }
             // Before the menu's blur goes over it: the frame as the player saw it.
             if self.bug.picture_due() && self.pause_menu.is_open {
                 let reading = std::time::Instant::now();
@@ -5277,6 +5345,34 @@ impl BattleController {
                 "spawnPost":self.spawn_ctrl.model.post,"targets":targets,"posts":posts,
                 "items":items,"itemViews":self.scene.online.as_ref().map_or(0, |scene| scene.items.visible)
             }));
+        }
+    }
+
+    fn utility_context(&self) -> shortcuts::UtilityContext {
+        shortcuts::UtilityContext {
+            covered: self.options_open || self.is_overlay_open(),
+            pause_main: self.pause_menu.is_open && self.pause_menu.stack.len() == 1
+                && !self.pause_menu.audio_panel_open && !self.options_open && !self.chat.is_open(),
+            replay: self.playback.is_some(),
+            spectator: self.scene.spectator.is_some(),
+        }
+    }
+
+    pub(super) fn screenshot_key(&mut self, code: &str, settings: &AppSettingsStore) -> bool {
+        self.sync_input_settings(settings);
+        self.utility_context().screenshot_key(&self.utilities, code)
+    }
+
+    /// Only physical keyboard events can invoke utility bindings. A pad's
+    /// navigation keys, scripted actions and menu input keep their meanings.
+    pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
+        use shortcuts::Utility;
+        self.sync_input_settings(settings);
+        match self.utility_context().route(&self.utilities, code, down, repeat) {
+            Utility::Screenshot => self.screenshots.request(),
+            Utility::Pause => self.handle_key("Escape", down, repeat, settings),
+            Utility::Consume => {}
+            Utility::Pass => self.handle_key(code, down, repeat, settings),
         }
     }
 
@@ -6022,6 +6118,7 @@ mod tests {
         let started = std::time::Instant::now();
         let result = join_targets(
             &[address],
+            true,
             &cancelled,
             |target| crate::online::info::prepare_for_role(target, &root, &root.join("identity"), "Pilot", None, None, false, bfe_family::Gate::BUILT),
             |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
@@ -6029,6 +6126,138 @@ mod tests {
         );
         assert_eq!(result.err().as_deref(), Some(JOIN_CANCELLED));
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "left after {:?}", started.elapsed());
+    }
+
+    // A closed port ends the direct attempt after one round, for the caller's other way; a
+    // server that answers anything keeps it.
+    #[test]
+    fn a_closed_port_leaves_the_join_to_its_other_way() {
+        use crate::online::info::PrepareError;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let mut asked = 0;
+        let targets = ["192.0.2.1:1".to_string(), "192.0.2.2:1".to_string()];
+        let closed = join_targets(&targets, true, &cancelled, |_| {
+            asked += 1;
+            Err::<(), _>(PrepareError::Failed("cannot reach server information endpoint".into()))
+        }, |_| None, |_| {});
+        assert_eq!((closed.err().as_deref(), asked), (Some(NOT_REACHED), 2));
+        let answered = join_targets(&targets, true, &cancelled, |target| {
+            Err::<(), _>(PrepareError::Failed(if target == "192.0.2.1:1" { "cannot reach server information endpoint" } else { "server information request failed" }.into()))
+        }, |_| None, |_| {});
+        assert_eq!(answered.err().as_deref(), Some("server information request failed"));
+        let left = join_targets(&targets[..1], true, &cancelled, |_| {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            Err::<(), _>(PrepareError::Failed("cannot reach server information endpoint".into()))
+        }, |_| None, |_| {});
+        assert_eq!(left.err().as_deref(), Some(JOIN_CANCELLED));
+    }
+
+    // The whole join of a direct-only server whose listed port is closed: the online service
+    // carries one offer, and the game connects on the address the server's answer names.
+    #[test]
+    fn a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        // The directory's address and the profile are read from the environment.
+        for tcp in [false, true] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let directory = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            if tcp { command.env("BFE_TEST_TCP_ONLY", "1"); }
+            let out = command.args(["--ignored", "--exact", "--nocapture", "app::battle::tests::closed_port_join"])
+                .env("BFE_MASTER_URL", format!("http://{directory}"))
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("APPDATA", dir.path())
+                .output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in its own process by a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory"]
+    fn closed_port_join() {
+        use bfe_transport::layout::network_contract as contract;
+        use std::io::{Read, Write};
+        let identity = bfe_transport::crypto::Identity::generate().unwrap();
+        let id = identity.id_hex();
+        let mut game = bfe_server::udp_server::UdpGameServer::bind(0, Some("127.0.0.1"), identity, 8, 8, 100_000,
+            "content".into(), "fingerprint".into()).unwrap();
+        let port = game.port();
+        // The router takes TCP connections only in the second case.
+        let shut = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let row = serde_json::json!({"id": id, "name": "Behind a router", "relayPolicy": "never",
+            "endpoints": [{"address": "127.0.0.1", "port": shut.local_addr().unwrap().port(), "transport": "udp"}],
+            "protocol": contract::PROTOCOL, "simulation": contract::SIMULATION, "content": "content",
+            "query": "?map=nab2&side=rep&match=ab", "rotation": ["swbf1/nab2:rep:conquest"],
+            "battle": {"map": "nab2", "side": "rep", "era": "cw", "mode": "conquest"}, "players": 1, "maxPlayers": 64});
+        let entry: bfe_online::ServerEntry = serde_json::from_value(row.clone()).unwrap();
+        if std::env::var_os("BFE_TEST_TCP_ONLY").is_some() {
+            let tcp = std::net::TcpListener::bind(shut.local_addr().unwrap()).unwrap();
+            let mut info = row.clone();
+            info["profile"] = contract::PROFILE.into();
+            info["fingerprint"] = "fingerprint".into();
+            std::thread::spawn(move || {
+                let (mut stream, _) = tcp.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let body = info.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            });
+        }
+        let address = std::env::var("BFE_MASTER_URL").unwrap();
+        let http = std::net::TcpListener::bind(address.strip_prefix("http://").unwrap()).unwrap();
+        let server_id = id.clone();
+        std::thread::spawn(move || {
+            for stream in http.incoming() {
+                let (mut stream, row, id) = (stream.unwrap(), row.to_string(), server_id.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 4096];
+                    let n = stream.peek(&mut buf).unwrap();
+                    if buf[..n].starts_with(b"GET /v1/signal?") {
+                        let mut link = tungstenite::accept(stream).unwrap();
+                        while let Ok(message) = link.read() {
+                            let Ok(offer) = serde_json::from_str::<serde_json::Value>(message.to_text().unwrap_or("")) else { continue };
+                            let offered: serde_json::Value = serde_json::from_str(offer["payload"].as_str().unwrap()).unwrap();
+                            assert_eq!((offer["to"].as_str(), offered["udp"].as_i64()), (Some(id.as_str()), Some(1)));
+                            let payload = serde_json::json!({"type": "answer", "udp": 1, "nonce": offered["nonce"],
+                                "battle": "?map=nab2&side=rep&match=ab",
+                                "candidates": [{"address": "127.0.0.1", "port": port, "kind": "srflx"}]}).to_string();
+                            let answer = serde_json::json!({"from": id, "type": "answer", "payload": payload}).to_string();
+                            link.send(tungstenite::Message::Text(answer.into())).unwrap();
+                        }
+                        return;
+                    }
+                    // Closing with part of a request unread makes Windows drop the answer.
+                    let mut n = stream.read(&mut buf).unwrap();
+                    let head = loop {
+                        let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let length = |lines: &str| lines.lines().filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                        if head.split_once("\r\n\r\n").is_some_and(|(lines, body)| body.len() >= length(lines)) { break head; }
+                        n += stream.read(&mut buf[n..]).unwrap();
+                    };
+                    let body = if head.starts_with("GET /v1/servers/") { row }
+                        else { assert!(head.starts_with("POST /v1/signal-ticket"), "{head}"); r#"{"ticket":"t","expires":0}"#.into() };
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        let launch = bfe_shell::screens::resolve_server_join(&entry, bfe_shell::screens::MultiplayerKind::Online, "Pilot");
+        assert_eq!(launch.direct_targets().len(), 1);
+        // The player has prepared no map, so this battle is sat out and nothing is loaded.
+        let content = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("no-content");
+        let settings = AppSettingsStore::load(crate::app::settings::current_desktop_paths());
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 256, capabilities: 0 };
+        let started = std::time::Instant::now();
+        let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _, _| {}).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
+        assert_eq!(joined.target, format!("{}{id}", crate::online::info::LISTED));
+        while !joined.endpoint.ready() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(15), "{:?}", joined.endpoint.waiting_reason());
+            joined.endpoint.pump(&mut |_, _, _, _| {}).unwrap();
+            game.poll(|_| false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(joined.endpoint.path().map(|p| p.port()), Some(port));
     }
 
     #[test]
@@ -6117,7 +6346,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { map_number: None, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
+        let meta = |id, name: &str, team| HudPostMeta { map_number: None, mapped: true, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -6147,7 +6376,7 @@ mod tests {
             weapon_ids: vec![],
         }];
         let metas = [HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 2,
             name: "west_yard".into(),
             display_name: "West Yard".into(),
@@ -6241,7 +6470,7 @@ mod tests {
     #[test]
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
             position: [158., -6., 119.], team: 1, active: false, switch_radius: 0., spawnable: true,
         };
@@ -6696,7 +6925,8 @@ mod family_tests {
             project_root: dir.clone(),
         };
         let settings = crate::app::settings::AppSettingsStore::load(paths);
-        let id = "ab".repeat(32);
+        let identity = bfe_transport::crypto::Identity::generate().unwrap();
+        let id = identity.id_hex();
         let reply = |extra: &str| {
             format!(
                 r#"{{"id":"{id}","protocol":{},"profile":"{}","simulation":"{}","content":"c","query":"?map=tat2&side=all&match={}"{extra}}}"#,
@@ -6711,6 +6941,21 @@ mod family_tests {
             let (first, _) = info_server(reply(refusing));
             let (second, asked) = info_server(reply(""));
             let (host, port) = first.rsplit_once(':').unwrap();
+            // The accepted reply has a working game port too. A TCP-only
+            // fixture would correctly fall through to the next address.
+            let responder = sits_out.then(|| {
+                let mut game = bfe_server::udp_server::UdpGameServer::bind(port.parse().unwrap(), Some(host),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < std::time::Duration::from_secs(5) {
+                        game.poll(|_| false);
+                        if game.endpoint.counters.initiations > 0 { return; }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    panic!("missing game port check");
+                })
+            });
             let launch = super::MultiplayerLaunch {
                 kind: bfe_shell::screens::MultiplayerKind::Online,
                 server_id: id.clone(),
@@ -6731,7 +6976,8 @@ mod family_tests {
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
-            if sits_out {
+            if let Some(responder) = responder {
+                responder.join().unwrap();
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");
             } else {
@@ -6809,6 +7055,20 @@ mod local_own_shot_tests {
     }
 
     #[test]
+    fn a_stopped_battle_holds_the_drawn_fraction_and_goes_on_from_it() {
+        use super::{drawn_alpha, STEP};
+        let (mut held, mut accumulator) = (None, 0.);
+        assert_eq!(drawn_alpha(&mut held, false, 0.75, &mut accumulator), 0.75);
+        for alpha in [0.25, 0.75, 0.1] {
+            assert_eq!(drawn_alpha(&mut held, true, alpha, &mut accumulator), 0.25);
+        }
+        assert_eq!(accumulator, 0.);
+        assert_eq!(drawn_alpha(&mut held, false, 0.9, &mut accumulator), 0.25);
+        assert_eq!(accumulator, 0.25 * STEP);
+        assert_eq!(drawn_alpha(&mut held, false, 0.5, &mut accumulator), 0.5);
+    }
+
+    #[test]
     fn local_space_aim_follows_the_field_even_without_infantry_prediction_or_group_clocks() {
         use crate::local::space::{Counts, History};
         use crate::online::{input::Sender, receiver::Receiver, replay::Replay};
@@ -6841,7 +7101,7 @@ mod local_own_shot_tests {
         let sender = Sender::new(&[]);
         for (tick, x) in [(60., 12.), (120., 14.)] {
             receiver.clock.arrive(tick, tick / 60., 3.).unwrap();
-            replay.present_local(&receiver, &sender);
+            replay.present_local(&receiver, &sender, 1. / 60.);
             let collision = replay.collision.borrow();
             let rock = collision.state.bodies.iter().find(|body| body.prop).unwrap();
             assert_eq!(rock.matrix[12], x);
@@ -6898,7 +7158,7 @@ mod local_own_shot_tests {
                 sender.preview(r);
                 sender.ease_walker_turn(r, 1. / 120.);
                 if local {
-                    replay.present_local(r, sender);
+                    replay.present_local(r, sender, 1. / 120.);
                     let body = replay.displayed.as_ref().unwrap();
                     assert_eq!([body.aim_yaw, body.aim_pitch], [r.own.yaw, r.own.pitch]);
                 } else {
@@ -6931,7 +7191,7 @@ mod local_own_shot_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A local 2005 battle draws the player's body from the world's own ticks:
+    // When local prediction is unavailable, the world's own ticks supply the body:
     // no arsenal of his is replayed in this client, so no shot of his is shown
     // at the trigger press, and the world's record of each must not be taken
     // as already heard (nor its first-person shoot as already played). An

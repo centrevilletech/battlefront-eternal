@@ -98,9 +98,8 @@ pub const NO_ACTION: usize = usize::MAX;
 
 #[cfg(not(target_os = "macos"))]
 pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). Copy the prepared files from your other computer, or install the original from Steam or GOG. If it is installed somewhere else, choose its folder.";
-// The original is a Windows game: neither store's Mac client installs it, so a Mac player brings the copy over.
 #[cfg(target_os = "macos")]
-pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). It is a Windows game, which Steam and GOG do not install on a Mac. Copy the prepared files from a PC, or choose the folder of your copy: one copied from a PC, on an external drive, or inside a CrossOver or Whisky bottle.";
+pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). Use your own Windows files, including a copy from Steam, GOG, CrossOver or Whisky, or copy prepared files from another computer.";
 #[cfg(not(target_os = "macos"))]
 const OUTDATED_DETAIL: &str = "These game files were prepared by a different version. Install Star Wars: Battlefront (2004) from Steam or GOG, or choose its folder, to update them automatically, or copy current prepared files from your other computer.";
 #[cfg(target_os = "macos")]
@@ -235,6 +234,7 @@ pub enum Action {
     Choose,
     Import,
     Steam,
+    Mac(super::mac_steam::Step),
     Gog,
     Search,
     MainMenu,
@@ -283,6 +283,7 @@ pub enum StopKind {
 }
 
 pub struct Setup {
+    pub steam: Option<Box<super::mac_steam::Flow>>,
     pub copies: Vec<GameInstall>,
     pub selected: usize,
     pub cursor: usize,
@@ -337,6 +338,7 @@ pub struct Setup {
 impl Setup {
     pub fn missing(outdated: bool) -> Self {
         Self {
+            steam: None,
             copies: Vec::new(),
             selected: 0,
             cursor: 0,
@@ -615,7 +617,7 @@ impl Setup {
     /// menu where the card offers one (BACK TO MENU, MAIN MENU); elsewhere nothing to go back to.
     pub fn escape_action(&self) -> Option<usize> {
         let actions = self.actions();
-        if let Some(pos) = actions.iter().position(|(_, a)| matches!(a, Action::BackToContent)) {
+        if let Some(pos) = actions.iter().position(|(_, a)| matches!(a, Action::BackToContent | Action::Mac(super::mac_steam::Step::Back))) {
             return Some(pos);
         }
         actions.iter().position(|(_, action)| matches!(action, Action::MainMenu))
@@ -724,6 +726,9 @@ impl Setup {
             }
             return vec![button("OK", Action::Dismiss)];
         }
+        if let Some(flow) = self.steam.as_deref().filter(|f| f.visible()) {
+            return flow.page(self).1;
+        }
         if self.copies.is_empty() && self.copies2.is_empty() && self.two_games && !self.outdated {
             let mut actions = vec![
                 button("CHOOSE GAME FOLDER", Action::Choose),
@@ -797,6 +802,9 @@ impl Setup {
                 }
             }
         }
+        if self.steam.as_deref().is_some_and(|flow| flow.waiting()) {
+            actions.push(button("OTHER DOWNLOAD", Action::Mac(super::mac_steam::Step::Other)));
+        }
         actions.push(button("CHOOSE ANOTHER FOLDER", Action::Choose));
         actions.push(button("COPY FROM ANOTHER COMPUTER", Action::Import));
         if self
@@ -825,6 +833,11 @@ impl Setup {
         actions
     }
     pub fn view(&self) -> SetupView {
+        if self.message.is_none() && !self.stopped {
+            if let Some(flow) = self.steam.as_deref().filter(|f| f.visible()) {
+                return flow.page(self).0;
+            }
+        }
         let mut v = SetupView::default();
         let action_pairs = self.actions();
         v.actions = action_pairs.iter().map(|(label, _)| label.clone()).collect();
@@ -846,7 +859,11 @@ impl Setup {
             if self.copies.is_empty() && self.copies2.is_empty() {
                 return missing_games_view(v, self.only);
             }
-            return self.games_view(v, &action_pairs);
+            let mut view = self.games_view(v, &action_pairs);
+            if let Some(flow) = &self.steam {
+                flow.remind(&mut view);
+            }
+            return view;
         }
         if self.stopped {
             v.title = "SOMETHING WENT WRONG".into();
@@ -1161,7 +1178,9 @@ impl Setup {
                 }
                 // When one game is added or continued, the other is the one already prepared.
                 for (family, copy) in [(Swbf1, one), (Swbf2, two)] {
-                    if copy.is_none() && self.only.is_none_or(|only| only == family) {
+                    if copy.is_none() && self.only.is_none_or(|only| only == family)
+                        && !self.steam.as_ref().is_some_and(|flow| flow.expects(family))
+                    {
                         found.push(format!("{} not found: that is fine, you can add it later from the main menu.", game_name(family)));
                     }
                 }
@@ -1212,7 +1231,7 @@ impl Setup {
                 let ready = self.only.is_some_and(|only| only != family);
                 v.facts.push(SetupFact {
                     name: game_name(family).to_uppercase(),
-                    value: if ready { "Ready" } else { "Not found" }.into(),
+                    value: if ready { "Ready" } else if self.steam.as_ref().is_some_and(|flow| flow.expects(family)) { "Waiting for Steam" } else { "Not found" }.into(),
                     monospace: false,
                     status: "",
                 });
@@ -1318,8 +1337,6 @@ fn missing_games_view(mut v: SetupView, only: Option<bfe_family::GameFamily>) ->
     v.facts.push(fact("INSTALLED ELSEWHERE?", "Choose CHOOSE GAME FOLDER and pick the game's folder (holding GameData, or a mounted disc with Data/_LVL_PC)."));
     #[cfg(not(target_os = "macos"))]
     v.facts.push(fact("NOT INSTALLED YET?", if only.is_some() { "Get it from the Steam or GOG store and install it. Then choose SEARCH AGAIN." } else { "Get either game, or both, from the Steam or GOG store and install it. Then choose SEARCH AGAIN." }));
-    #[cfg(target_os = "macos")]
-    v.facts.push(fact("NOT ON THIS MAC?", "Both are Windows games, which Steam and GOG do not install on a Mac. Copy the game's folder from a PC, or use one in a CrossOver or Whisky bottle, then choose CHOOSE GAME FOLDER."));
     v.facts.push(fact("ON ANOTHER COMPUTER?", "Already playing there? Choose EXPORT CONTENT in its main menu, bring the file it saves here, and choose COPY FROM ANOTHER COMPUTER."));
     v
 }

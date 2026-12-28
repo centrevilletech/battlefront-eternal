@@ -140,6 +140,8 @@ MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted
 # first objective has no hologram.
 # Map generation 19 keeps the middle of each collision part a vehicle marks
 # for missiles to steer for.
+# Map generation 20 keeps the fish each battle's script puts in the water, and
+# their pictures; only drawn, and outside the play digest.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
 # turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]
@@ -186,13 +188,18 @@ class State:
         if self.data.get("version") != STATE_VERSION or not same_or_moved(self.data.get("game"), GAME):
             self.data = {"version": STATE_VERSION, "game": str(GAME), "done": []}
         self.data["game"] = str(GAME)
-        if self.data.get("mapImportVersion") != MAP_IMPORT_VERSION:
+        self.upgrade_fish = self.data.get("mapImportVersion") == 19 and MAP_IMPORT_VERSION == 20
+        if not self.upgrade_fish and self.data.get("mapImportVersion") != MAP_IMPORT_VERSION:
             # Reuse armies, audio and HUD; only map products and their
             # derived catalog/environment/texture stages need rebuilding.
             self.data["done"] = [key for key in self.data["done"]
                                  if not key.startswith("map:") and key not in
                                  ("catalog-update", "environment", "textures")]
-            self.data["mapImportVersion"] = MAP_IMPORT_VERSION
+            # The shared step has the vehicle crews' squad orders in the game's language since the
+            # 2004 maps of generation 19.
+            if not zero_family.is_swbf2() and (self.data.get("mapImportVersion") or 0) < 19:
+                self.data["done"] = [key for key in self.data["done"] if key != "common"]
+        self.data["mapImportVersion"] = MAP_IMPORT_VERSION
         # Re-export the armies when what a side exports changed. Preserve
         # completed maps/audio: their output does not depend on it.
         if self.data.get("muzzleVersion") != SIDE_EXPORT_VERSION:
@@ -1743,6 +1750,15 @@ def prepare_mod_folder(args, prof):
         lock.close()
 
 
+def upgrade_fish(state):
+    """New and unfinished maps write their own fish during normal extraction."""
+    from extract import write_fish
+    say("Preparing fish in the water")
+    for key in state.data["done"]:
+        if re.fullmatch(r"map:[a-zA-Z0-9_-]+", key) and (PUBLIC / "maps" / key[4:] / "map.json").is_file():
+            write_fish(key[4:])
+
+
 def prepare_all(args, *, stream_session=None):
     """The run itself, the output folder locked."""
     say(zero_language.found(GAME)["message"])
@@ -1751,6 +1767,9 @@ def prepare_all(args, *, stream_session=None):
     ANNOUNCED.clear()
     report, skipped_add_ons = check_add_ons()
     state = State(PUBLIC / ".prepare.json", skipped=skipped_add_ons)
+    # Before the first receipt write, so an interrupted upgrade retries.
+    if state.upgrade_fish:
+        upgrade_fish(state)
     from zero_sound_upgrade import refresh_prepared
     damaged = set()
     try:

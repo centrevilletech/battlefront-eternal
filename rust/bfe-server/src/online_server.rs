@@ -162,6 +162,8 @@ pub struct OnlineServer {
     route_addresses: Mutex<Vec<String>>,
     /// Whether the directory accepted the latest registration or heartbeat (see [`Self::reachability`]).
     listed: AtomicBool,
+    /// Whether the log already names the router in front of a direct-only server.
+    router_told: AtomicBool,
     /// A live, reversible switch for new offers. Established paths keep running.
     tunnel_offers: AtomicBool,
     udp: Option<Arc<Mutex<UdpGameServer>>>,
@@ -254,6 +256,7 @@ impl OnlineServer {
             master_stun: Mutex::new(None),
             route_addresses: Mutex::new(Vec::new()),
             listed: AtomicBool::new(false),
+            router_told: AtomicBool::new(false),
             tunnel_offers: AtomicBool::new(true),
             udp,
             browser,
@@ -549,6 +552,15 @@ impl OnlineServer {
         if let Ok(mut guard) = self.reflexive.lock() {
             *guard = map;
         }
+        // Only a player's connection proves that a router forwards the port, so this says what
+        // is known: a router stands in front of a server that has no relay to fall back to.
+        if self.config.relay_policy == "never" && self.natted() && !self.router_told.swap(true, Ordering::Relaxed) {
+            let port = udp_arc.lock().map(|udp| udp.port()).unwrap_or_default();
+            eprintln!(
+                "This server is behind a router and its relay policy is never. Unless the router forwards port {port} \
+                 (UDP and TCP) to this computer, some players cannot join. Set relayPolicy to auto to let them join through the relay."
+            );
+        }
     }
 
     /// Whether a reflexive address is known.
@@ -779,15 +791,32 @@ impl OnlineServer {
             return;
         }
         // Browser pings use a separate offer shape. They cannot create a
-        // gameplay allocation, punch a hole or consume the player's join quota.
+        // gameplay allocation or consume the player's join quota.
+        if signal["latency"] == 3 {
+            if refusal.is_some() || self.config.relay_policy != "never" { return; }
+            let Some(nonce) = signal["nonce"].as_str().filter(|n| is_hex_32(n)) else { return };
+            let Ok(mut clients) = parse_candidates(&signal["candidates"]) else { return };
+            if clients.len() > 2 { return; }
+            clients.retain(|c| public_address(&c.address));
+            let Some(port) = &self.udp else { return };
+            {
+                let Ok(mut udp) = port.lock() else { return };
+                if !udp.lobby.direct_request(&m.from, Instant::now()) { return; }
+                udp.punch(&clients);
+            }
+            // No battle information, LAN candidates or player relay.
+            let _ = self.master.signal(&m.from, &serde_json::json!({
+                "type":"answer", "udp":1, "nonce":nonce, "candidates":self.candidates(&[]),
+            }));
+            return;
+        }
         if signal.get("latency").is_some() {
             let Some(source) = crate::lobby_ping::BrowserSource::parse(&signal) else { return };
             if refusal.is_some() || self.config.relay_policy == "never" { return; }
             let Some(nonce) = signal.get("nonce").and_then(Value::as_str).filter(|n| is_hex_32(n)) else { return };
             let Some(port) = &self.udp else { return };
-            let auto = self.config.relay_policy == "auto";
-            // Browsing must never disclose an unlisted host address.
-            if auto && !self.natted() { return; }
+            // Browsing must never disclose an unlisted host address: an automatic server
+            // that players join directly is measured through the relay as well.
             let now = Instant::now();
             let Ok(mut udp) = port.lock() else { return };
             let tunnel = self.config.external_endpoint.filter(|_| {

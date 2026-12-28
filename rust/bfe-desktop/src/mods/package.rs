@@ -58,6 +58,8 @@ pub enum LayerSource {
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub part: ModPart,
+    /// Whether the title was read from the installer or part, before falling back to its file name.
+    pub(super) has_embedded_title: bool,
     pub source: LayerSource,
     /// Its files, with those kept from its extras.
     pub listing: SourceListing,
@@ -111,10 +113,12 @@ fn extension_of(name: &str) -> String {
 /// Whether a listing holds files either game reads (so it is a mod of its own, not a package
 /// of installers).
 fn holds_game_files(listing: &SourceListing) -> bool {
-    listing.files.iter().any(|f| {
-        let name = file_name_of(&f.rel_path).to_ascii_lowercase();
-        name == "addme.script" || matches!(extension_of(&name).as_str(), "lvl" | "mvs" | "bnk")
-    })
+    listing.files.iter().any(|f| is_game_file(file_name_of(&f.rel_path)))
+}
+
+/// Whether a file of this name is one either game reads.
+pub(super) fn is_game_file(name: &str) -> bool {
+    name.eq_ignore_ascii_case("addme.script") || matches!(extension_of(name).as_str(), "lvl" | "mvs" | "bnk")
 }
 
 /// The record entry for an installer.
@@ -180,6 +184,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         };
         let layer = Layer {
             part: installer_part(&info, &name, None, len as f64),
+            has_embedded_title: info.title.is_some(),
             source: LayerSource::Installer(path.to_path_buf()),
             listing,
             notes: Vec::new(),
@@ -274,6 +279,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
                     inner.format = SourceFormat::Installer;
                     layers.push(Layer {
                         part: installer_part(&info, file_name_of(rel), Some(name.clone()), bytes),
+                        has_embedded_title: info.title.is_some(),
                         source,
                         listing: inner,
                         notes: Vec::new(),
@@ -361,7 +367,7 @@ fn starts_as(reader: &mut installer::HeadTailReader) -> Option<Nested> {
 fn nested_layer(file_name: &str, kind: &str, inside: Option<String>, bytes: f64, source: LayerSource, listing: SourceListing) -> Layer {
     let mut part = archive_part(file_name, None, inside, bytes);
     part.kind = kind.to_string();
-    Layer { part, source, listing, notes: Vec::new(), extras: Vec::new() }
+    Layer { part, has_embedded_title: false, source, listing, notes: Vec::new(), extras: Vec::new() }
 }
 
 /// Whether a RAR archive's name says it is one part of several (`name.part2.rar`, `name.r00`).
@@ -426,6 +432,7 @@ fn whole_layers(
                     listing.format = SourceFormat::Installer;
                     Layer {
                         part: installer_part(info, file_name_of(rel), Some(download.to_string()), bytes),
+                        has_embedded_title: info.title.is_some(),
                         source,
                         listing,
                         notes: Vec::new(),
@@ -480,7 +487,7 @@ fn part_layer<R: Read + Seek>(
     }
     listing.files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     listing.total_bytes = listing.files.iter().map(|f| f.size_bytes).sum();
-    Ok(Layer { part, source, listing, notes, extras })
+    Ok(Layer { part, has_embedded_title: info.title.is_some(), source, listing, notes, extras })
 }
 
 /// The files kept from the extra at `range` of a part when it is the Shader Patch (its
@@ -530,6 +537,7 @@ pub fn plain_layer(path: &Path, part: u32) -> Result<Layer, String> {
     };
     let title = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_string();
     Ok(Layer {
+        has_embedded_title: false,
         part: ModPart {
             part,
             order: 1,
@@ -553,7 +561,7 @@ pub fn plain_layer(path: &Path, part: u32) -> Result<Layer, String> {
 /// A layer installed before (its folder `dir`), kept as it was recorded.
 pub fn installed_layer(part: ModPart, dir: &Path) -> Result<Layer, String> {
     let listing = list_source_files(dir)?;
-    Ok(Layer { part, source: LayerSource::Installed(dir.to_path_buf()), listing, notes: Vec::new(), extras: Vec::new() })
+    Ok(Layer { part, has_embedded_title: false, source: LayerSource::Installed(dir.to_path_buf()), listing, notes: Vec::new(), extras: Vec::new() })
 }
 
 /// Names laid over each other as on Windows: a path is matched without regard to case, and
@@ -839,6 +847,7 @@ mod tests {
 
     fn layer(part: u32, order: u32, files: &[(&str, f64)]) -> Layer {
         Layer {
+            has_embedded_title: false,
             part: ModPart { part, order, file_name: format!("p{part}.exe"), inside: None, kind: "paquet-builder".into(),
                             title: String::new(), download_sha256: None, sha256: None, bytes: 0.0, version: None, archive: None, listed_as: None },
             source: LayerSource::Plain(PathBuf::from("unused")),

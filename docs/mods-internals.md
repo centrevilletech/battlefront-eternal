@@ -474,6 +474,9 @@ gives the steps what the game would have loaded:
 - The add-on's armies take their parent classes, and the animation banks
   their soldiers name, from the game's armies the missions read: the game
   keeps one table of loaded classes and banks.
+- Battlefront II soldiers share the numbered parts of the human animation
+  bank. A specialist bank in the same archive applies only to classes that
+  request it through their definition, package or weapon.
 - Their classes are written in lower case, as the engine names a mission's
   classes (the game matches them without regard to case).
 - A vehicle the add-on's map places whose model no archive the missions read
@@ -793,6 +796,14 @@ owns only its own entries. An unreadable comparison stays local to its file.
 A changed image also counts for the effects that draw it, including nested
 emitters. Bolts use the shared `lightglow` and blades use the selected
 `lightsabreglow` alongside their own pictures.
+
+Stock 2004 Classic bolt cores and textured 2005 blades use the picture's
+alpha to keep their colours over bright ground. Changed pictures, flat
+colours and pictures with uniform alpha keep additive blending. For 2004
+bolts the client also checks the enclosing unit, vehicle or map turret.
+If separating cores from other uses of a picture would exceed the 64
+ordnance handles, that battle keeps one additive handle per picture.
+
 A battle writes one line to its log for each look it left to the mod
 ("Enhanced leaves the mod's own ...").
 
@@ -1010,6 +1021,18 @@ adds, the build it was tested with and the result (`works`,
 lists, the archive's format, the ids of the mods it `requires`, the file
 names its page download is published under, and the `parts` of a mod
 published as several downloads (above).
+
+For a browser download with all required parts in one ZIP, set
+`main_zip_release` to the release string inside the main parts. Use the
+author's exact file title in `version`, the single ZIP name in `file_names`,
+the file page in `page_url` and a short explanation of required and optional
+parts in `description`. Featured and the waiting banner share these fields.
+The release is a hint for the player. It does not restrict which releases
+can be installed. When the package changes, check the author's file page
+and the parts, update [the player guide](MODS.md#updating-harrisonfogs-november-remaster),
+bump `updated_at` and publish the same
+[bundled catalogue](../rust/bfe-desktop/src/mods/catalog.json) at the URL
+above. Keep older part names for recognition.
 
 - An entry installs in one click only when it has at least one `https://`
   download address with no credentials in it and a SHA-256. Every address,

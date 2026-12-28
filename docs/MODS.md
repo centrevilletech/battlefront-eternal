@@ -162,7 +162,10 @@ images are bundled with the app).
   DOWNLOADS: INSTALL THIS?** appears with the author's credits. (Linux
   watches the XDG downloads folder; Windows watches your profile's
   `Downloads` folder; macOS watches `~/Downloads`, asking permission once.
-  Drag-and-drop and **CHOOSE AN ARCHIVE** always work as well.)
+  Drag-and-drop and **CHOOSE AN ARCHIVE** always work as well.) For
+  [Harrisonfog's Remaster](#updating-harrisonfogs-november-remaster), the
+  name on ModDB and the ZIP filename appear before you open the page and
+  again while you wait.
 - **Updates:** when your Downloads folder holds a new release of a featured
   mod you have installed (another release than the installed one, downloaded
   after you installed it), its card offers **UPDATE FROM DOWNLOADS**; with
@@ -224,21 +227,37 @@ online so every player shares the exact same simulation.
 
 ### Updating Harrisonfog's November Remaster
 
-Let Battlefront II refresh its game data first. Open **Mods → Installed**,
+For a new installation, prepare Battlefront II first. In **Mods → Featured**,
+open Harrisonfog's Remaster and choose **Get it from its page**. On ModDB
+look for [Battlefront 2 Remaster Installer (NOV 2026)](https://www.moddb.com/mods/hd-graphics-mod/downloads/battlefront-2-remaster-installer-10).
+Download just **`BF2_Remaster_Installer_November_Update.zip`**. That one ZIP
+contains all three required parts (maps and menu, sides, space). **Keep it
+zipped** for Battlefront Eternal. You don't need to run an installer. If the
+manager misses it, choose **Mods → Add a Mod → Choose an Archive** and
+select the ZIP.
+
+The [Umbara DLC](https://www.moddb.com/members/harrisonfog/downloads/battlefront-2-remaster-dlc-installer)
+(`BF2_Remaster_DLC_Installer_Umbara_Update.zip`) is optional. You can add
+it later. For a fresh install of the base mod alone, put the main ZIP in a folder by itself.
+For both, put the two ZIPs together and select the main ZIP. Check **Package**
+before installing to see which parts the manager found, including any it
+kept from an earlier install. Updating with the main ZIP alone keeps an
+installed Umbara. If its saved files are missing, put the Umbara ZIP
+beside the main ZIP and select the main ZIP again.
+
+If you see only Umbara, missing parts, or older or mixed main installers,
+select the complete main ZIP in a folder by itself through **Add a Mod**.
+You can reuse a finished download. If the ZIP is incomplete, finish the
+download or get that same file again. The November main parts report
+`231126`. Mixed main releases must match before preparation can proceed.
+The manager keeps the previous prepared copy intact. Umbara can have its
+own version.
+
+For an existing installation, let Battlefront II refresh its game data
+first. Open **Mods → Installed**,
 select the Remaster, and choose **Prepare** if prompted. **Prepare Again**
 also rebuilds it from the saved files. Keep the original Battlefront II
 installation available while the game data refreshes.
-
-For a new installation, the main ZIP includes all three required parts.
-The installer also picks up the optional Umbara ZIP when it recognizes
-its name in the same folder. Keep only the main ZIP there if you want the
-base Remaster. To install both, put the matching downloads together and
-select the main ZIP.
-
-If the manager reports parts from different releases, use **Add a Mod** to
-select the complete main ZIP again. Preparation waits until the main parts
-match, keeping any previously prepared copy intact. The optional Umbara
-installer can have its own version.
 
 The new preparation rebuilds terrain, character equipment, cockpit views
 and sound choices. For multiplayer, update both the host and the players

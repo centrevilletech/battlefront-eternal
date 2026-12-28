@@ -594,6 +594,7 @@ fn both_particle_formats_follow_the_same_emitter_and_expire() {
             },
         );
     }
+    sprites.register(2, Recipe { image: 0, analytic: false, bolt: true, additive: false });
     world.particles = Some(Box::new(sprites));
     let mut input = [0.; fx::INPUT_LEN];
     let mut data = [0.; 12 + 21];
@@ -604,14 +605,18 @@ fn both_particle_formats_follow_the_same_emitter_and_expire() {
     data[3] = 1.;
     data[7] = 1.;
     data[9] = 1.;
-    for (id, visible) in [(0, true), (1, true), (0, false)] {
+    for (id, visible) in [(0, true), (1, true), (2, true), (0, false)] {
         input[fx::IN_DRAWS] = f64::from(visible);
         input[fx::DRAW_AT..fx::DRAW_AT + 6].copy_from_slice(&[0., id as f64, 1., 0., 12., 1.]);
         let sprite = &mut data[12..];
         sprite.fill(0.);
-        if id == 0 {
+        if id != 1 {
             sprite[0] = 0.5;
             sprite[3..7].fill(1.);
+            if id == 2 {
+                sprite[3] = 0.5;
+                sprite[6] = 0.5;
+            }
             sprite[7] = 0.25;
             sprite[19..21].fill(1.);
         } else {
@@ -636,6 +641,12 @@ fn both_particle_formats_follow_the_same_emitter_and_expire() {
         if visible {
             assert_eq!(red.len(), 16 * 16);
             assert!(red.iter().all(|x| (40..56).contains(x)));
+            if id == 2 {
+                // Half red at half coverage over green. A boosted core
+                // would leave 89 red, an additive one all 255 green.
+                let pixel = pixels.as_chunks::<4>().0[32 * SIZE as usize + 48];
+                assert!((63..=65).contains(&pixel[0]) && (126..=129).contains(&pixel[1]), "{pixel:?}");
+            }
             // The red sprite sits 0.05 units in front of the green wall.
             // Switching soft particles on blends its contact edge. Switching
             // back must stop reading the copy from the previous frame.
@@ -1274,10 +1285,15 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
         ..Default::default()
     });
     let mut actors = Actors::default();
-    let mut row = |enhanced, camera_x: f64| {
+    let mut row = |enhanced, camera_x: f64, clip_scale: f64| {
         let mut view = View {
             values: input(&[])[..frame::LEN].try_into().unwrap(),
         };
+        // Scale all four clip coordinates together. The projected triangle
+        // and its UV derivatives stay fixed while the shader sees a larger W.
+        for value in &mut view.values[frame::PROJECTION..][..16] {
+            *value *= clip_scale;
+        }
         view.values[frame::VIEW + 12] = -camera_x;
         world.options.terrain_detail = enhanced;
         let resident = world
@@ -1290,9 +1306,10 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
             .map(|rgba| rgba[0])
             .collect::<Vec<_>>()
     };
-    let classic = row(false, 0.);
-    let enhanced = row(true, 0.);
-    let shifted = row(true, 0.25);
+    let classic = row(false, 0., 1.);
+    let enhanced = row(true, 0., 1.);
+    let shifted = row(true, 0.25, 1.);
+    let distant = row(true, 0., 256.);
     let error = |a: &[u8], b: &[u8]| {
         a.iter()
             .zip(b)
@@ -1302,4 +1319,6 @@ fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
     assert!(error(&classic[16..], &classic) <= 48);
     assert!(error(&enhanced[16..], &enhanced) > 48 * 8);
     assert!(error(&enhanced[8..], &shifted) <= 56);
+    // Depth alone must never push the painted layer into a coarser mip.
+    assert!(error(&enhanced, &distant) <= SIZE);
 }

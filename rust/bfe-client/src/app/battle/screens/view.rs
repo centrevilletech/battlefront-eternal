@@ -433,7 +433,7 @@ pub(super) fn observed<R>(
         .chain(
             hud.post_meta
                 .iter()
-                .filter(|m| m.active && !hide_map && !observed.posts_hidden)
+                .filter(|m| m.active && m.mapped && !hide_map && !observed.posts_hidden)
                 .map(|m| {
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {

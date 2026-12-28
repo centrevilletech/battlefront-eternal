@@ -43,7 +43,7 @@ from zero_font import collect_fonts, incomplete_hud_fonts, normalize_hud_font_ke
 from zero_foliage import foliage_layers, terrain_foliage
 from zero_fx import effect, effects, textures as effect_textures
 from zero_locl import localization, localize
-from zero_lua import calls as lua_calls, data_path, global_tables, load as load_lua, mission_scripts, mission_setup
+from zero_lua import calls as lua_calls, data_path, global_tables, load as load_lua, mission_fish, mission_scripts, mission_setup
 from zero_model import ADDITIVE, HARD_EDGED, LIT, SPECULAR, STATIC_LIGHTING, TRANSPARENT, collect_models
 from zero_model import BOUNDS as MODEL_BOUNDS, bind_bones
 from zero_odf import FOLIAGE, entity_classes, property_name, soldier_class
@@ -53,7 +53,7 @@ from zero_scoreboard import SCOREBOARD_RASTER, SCOREBOARD_TEXTURES, scoreboard_s
 from zero_sky import mission_roots as sky_mission_roots, write_sky_flyers
 from zero_shell import SHELL_COMMON_TEXTURES, SHELL_RASTER, shell_strings, shell_textures
 from zero_terrain import parse_terrain, terrain_batches
-from zero_texture import collect_textures, safe_name, write_png
+from zero_texture import collect_textures, png_bytes, safe_name, write_png
 # vehicle_fx reads a building's damage effects and chunks as a hull's;
 # importing it also names their keys before any class is read.
 from zero_vehicle import vehicle_fx
@@ -78,7 +78,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The game as Steam installs it, copied whole: data/game/install holds
 # GameData (the game program, and Data/_LVL_PC with the archives) and Manuals.
 # BFE_GAME_DIR reads an installation in place instead (tools/zero_paths.py).
-from zero_paths import GAME, read_archive, resolve, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, atomic_write, read_archive, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -487,6 +487,47 @@ def map_missions(name):
             setup["world"] = world
         found[mission] = setup
     return found
+
+
+def map_fish(name):
+    """The fish of each battle that has any, by mission name. Beside the
+    missions, whose rows both ends of a match must agree on."""
+    found = {}
+    for mission, chunk in map_scripts(name).items():
+        try:
+            fish = mission_fish(chunk)
+        except Exception:  # noqa: BLE001 - one odd script must not stop the rest
+            continue
+        if fish:
+            found[mission] = fish
+    return found
+
+
+def write_fish(name, textures=None):
+    """Write just the drawing, leaving the map and its fingerprints alone.
+    An upgrade only opens archives for a map whose scripts actually ask for fish."""
+    out = PUBLIC / "maps" / name / "fish"
+    record = out / "fish.json"
+    missions = map_fish(name)
+    if not missions:
+        record.unlink(missing_ok=True)
+        return
+    if textures is None:
+        textures = {}
+        for data in [read_archive(map_archive(name)), *shared_archives()]:
+            collect_textures(data, textures)
+    out.mkdir(parents=True, exist_ok=True)
+    lower = {key.lower(): image for key, image in textures.items()}
+    images = {}
+    for kinds in missions.values():
+        for kind in kinds:
+            key = kind["texture"]
+            image = textures.get(key) or lower.get(key.lower())
+            if image is not None and key not in images:
+                file = f"{len(images)}.png"
+                atomic_write(out / file, png_bytes(*image), "fish")
+                images[key] = file
+    atomic_write(record, json.dumps({"missions": missions, "textures": images}).encode(), "fish")
 
 
 def pick_mission(name, side):
@@ -1617,6 +1658,7 @@ def extract_map(name, shared, sides):
     wanted |= {c["Texture"] for c in foliage_classes.values() if c.get("Texture")}
     if water:
         wanted |= water_textures(water)
+    write_fish(name, textures)
     if low_res:
         wanted.add(low_res)
     for m in meshes:

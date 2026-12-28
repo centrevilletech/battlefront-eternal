@@ -587,6 +587,91 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
     assert_eq!(rt.phase.swbf2().unwrap().vehicles.buildings[0].voice, SILENT);
 }
 
+fn live_engine_voices(rt: &Runtime) -> usize {
+    rt.phase.engine.voices.iter().filter(|v| !v.done && v.sound == 20).count()
+}
+
+fn hull_row(id: f64, class: f64, generation: f64, piloted: bool) -> [f64; emitter::STRIDE] {
+    let mut row = [0.0; emitter::STRIDE];
+    row[emitter::ID] = id;
+    row[emitter::KIND] = 3.0;
+    row[emitter::CLASS] = class;
+    row[emitter::ALIVE] = 1.0;
+    row[emitter::GENERATION] = generation;
+    row[emitter::PILOTED] = piloted as u8 as f64;
+    row[emitter::SPEED_LIMIT] = 100.0;
+    row[emitter::HEALTH] = 100.0;
+    row[emitter::MAX_HEALTH] = 100.0;
+    row[emitter::X] = 20.0;
+    row
+}
+
+#[test]
+fn swbf2_vehicle_engine_ends_when_the_hull_disappears() {
+    for enhanced in [true, false] {
+        let mut rt = make_synth_swbf2();
+        rt.phase.frame[frame::ENHANCED] = if enhanced { 1.0 } else { 0.0 };
+        // A second hull nearby whose engine is a plain looping sound, not parameterized.
+        rt.phase.classes[1][class::ENGINE] = 20.0;
+        rt.phase.observe_emitter(&hull_row(3.0, 1.0, 1.0, true));
+        let t = step_n(&mut rt, 3, 0.0);
+        assert_eq!(live_engine_voices(&rt), 2, "both engines run (enhanced={enhanced})");
+
+        // The first hull is destroyed and leaves the feed entirely, the way a
+        // hull with no dying span goes: no dead row, its slot is retired.
+        let mut gone = rt.phase.emitters[2];
+        gone[emitter::KIND] = 0.0;
+        rt.phase.observe_emitter(&gone);
+        let t = step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "destroyed hull's engine ends (enhanced={enhanced})");
+        assert!(!rt.phase.playing(rt.phase.entity_state[2].primary));
+
+        // A replacement hull in the same slot, unpiloted, starts no engine;
+        // piloted, exactly one engine runs for it.
+        rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, false));
+        let t = step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "parked replacement is silent (enhanced={enhanced})");
+        rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, true));
+        let t = step_n(&mut rt, 5, t);
+        assert_eq!(live_engine_voices(&rt), 2, "replacement has only its own engine (enhanced={enhanced})");
+
+        // The plain-engine hull disappearing ends its loop too.
+        let mut gone = rt.phase.emitters[3];
+        gone[emitter::KIND] = 0.0;
+        rt.phase.observe_emitter(&gone);
+        step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "plain engine ends on disappearance (enhanced={enhanced})");
+    }
+}
+
+#[test]
+fn swbf2_vehicle_engine_death_and_driver_loss() {
+    let mut rt = make_synth_swbf2();
+    let t = step_n(&mut rt, 3, 0.0);
+    assert_eq!(live_engine_voices(&rt), 1);
+
+    // The driver is killed and the hull survives: it turns off where it sits.
+    rt.phase.emitters[2][emitter::PILOTED] = 0.0;
+    let t = step_n(&mut rt, 10, t);
+    assert_eq!(live_engine_voices(&rt), 0, "unpiloted hull turns off");
+    assert_eq!(rt.phase.emitters[2][emitter::KIND], 3.0);
+
+    // Destroyed after its driver was killed: nothing restarts, ever.
+    let mut gone = rt.phase.emitters[2];
+    gone[emitter::KIND] = 0.0;
+    rt.phase.observe_emitter(&gone);
+    let t = step_n(&mut rt, 120, t);
+    assert_eq!(live_engine_voices(&rt), 0);
+
+    // A fresh piloted hull in the slot, then a dead row: the engine ends.
+    rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, true));
+    let t = step_n(&mut rt, 3, t);
+    assert_eq!(live_engine_voices(&rt), 1);
+    rt.phase.emitters[2][emitter::ALIVE] = 0.0;
+    step_n(&mut rt, 3, t);
+    assert_eq!(live_engine_voices(&rt), 0, "a dead row ends the engine");
+}
+
 /// The player (own emitter 1) and the camera over him both move to (x, 0, z).
 fn stand(rt: &mut Runtime, x: f64, z: f64) {
     rt.phase.frame[frame::PX] = x;
@@ -1957,4 +2042,187 @@ fn swbf2_non_looping_ambient_regions_and_triggers_honor_play_interval_without_st
     for w in speaker_loads.windows(2) {
         assert!(w[1] - w[0] >= 9.9, "trigger gap below 13-3=10 s: {:?}", w);
     }
+}
+
+#[test]
+fn swbf2_battle_end_keeps_engines_buildings_and_triggers_silent() {
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+    // Start a mounted craft engine (emitter 2), a BuildingSound, and an enabled TriggerRegion.
+    let mut craft = [0.0; emitter::STRIDE];
+    craft[emitter::ID] = 2.0;
+    craft[emitter::KIND] = 3.0;
+    craft[emitter::CLASS] = 0.0;
+    craft[emitter::ALIVE] = 1.0;
+    craft[emitter::GENERATION] = 1.0;
+    craft[emitter::FLYING] = 1.0;
+    craft[emitter::PILOTED] = 1.0;
+    craft[emitter::FLIGHT] = 3.0;
+    craft[emitter::SPEED_LIMIT] = 80.0;
+    craft[emitter::X] = 5.0;
+    rt.phase.observe_emitter(&craft);
+    {
+        let sw = rt.phase.swbf2_mut().unwrap();
+        sw.ambience.triggers[0].enabled = true;
+    }
+
+    let mut t = step_n(&mut rt, 15, 0.0);
+    let non_music_loops_before = rt
+        .phase
+        .engine
+        .voices
+        .iter()
+        .filter(|v| !v.done && v.looping && v.category != audio_control::engine::MUSIC)
+        .count();
+    assert!(
+        non_music_loops_before >= 3,
+        "expected engine + building + trigger loops active before battle end, got {non_music_loops_before}"
+    );
+
+    // End the battle and step two full seconds: victory music may run, battle loops must not restart.
+    rt.phase.frame[frame::OVER] = 1.0;
+    for _ in 0..120 {
+        t = step_n(&mut rt, 1, t);
+        let stuck: Vec<(usize, usize)> = rt
+            .phase
+            .engine
+            .voices
+            .iter()
+            .filter(|v| !v.done && v.looping && v.category != audio_control::engine::MUSIC)
+            .map(|v| (v.sound, v.category))
+            .collect();
+        assert!(
+            stuck.is_empty(),
+            "non-music battle loop restarted after frame::OVER: {stuck:?}"
+        );
+    }
+}
+
+#[test]
+fn swbf2_stream_trigger_region_respects_logical_vo_stream_group() {
+    let mut rt = make_synth_swbf2();
+    init_frame(&mut rt, false);
+    // Sound 29 is on stream 2 (appended to logical group 1); give it a long PlayInterval so a
+    // premature attempt while stream 1's VO is active would wrongly consume its cooldown.
+    rt.phase.engine.sounds[29].interval = 30.0;
+    rt.phase.engine.sounds[29].interval_dev = 0.0;
+    rt.phase.streams.segments[1].duration = 1.0;
+    rt.phase.streams.segments[2].duration = 1.0;
+    {
+        let sw = rt.phase.swbf2_mut().unwrap();
+        sw.ambience.triggers[0].sound = 29;
+        sw.ambience.triggers[0].enabled = false;
+    }
+
+    // Start an active broadcast VO on stream 1 (same logical group 1).
+    rt.phase.broadcast_voice_over(zero_hash("synth_vo_alpha"), 0);
+    let mut t = 0.0;
+    let dt = 1.0 / 60.0;
+    let mut stream1_loads = 0usize;
+    let mut stream2_loads = 0usize;
+    let mut overlapped = false;
+    for tick in 0..(3 * 60) {
+        if tick == 1 {
+            assert!(rt.phase.streams.has_active_sound(28));
+            rt.phase.swbf2_mut().unwrap().ambience.triggers[0].enabled = true;
+        }
+        t += dt;
+        rt.clear_output();
+        rt.phase.frame[frame::DT] = dt;
+        rt.phase.frame[frame::NOW] = t;
+        rt.phase.frame[frame::WALL_NOW] = t;
+        rt.step(&mut OpenRoom);
+        let reqs = rt.phase.streams.requests.clone();
+        for req in reqs {
+            if req.operation == request_kind::LOAD {
+                let seg = rt.phase.streams.segments[req.segment];
+                if seg.stream == 1 {
+                    stream1_loads += 1;
+                } else if seg.stream == 2 {
+                    stream2_loads += 1;
+                }
+                assert!(rt.phase.streams.ready(
+                    &mut rt.phase.engine,
+                    req.voice,
+                    req.generation,
+                    req.part,
+                    req.sample,
+                    seg.duration,
+                    seg.channels,
+                ));
+            }
+        }
+        let s1_live = rt.phase.streams.census().any(|(sid, _)| sid == 28);
+        let s2_live = rt.phase.streams.census().any(|(sid, _)| sid == 29);
+        if s1_live && s2_live {
+            overlapped = true;
+        }
+    }
+    assert_eq!(stream1_loads, 1, "broadcast VO must play on stream 1");
+    assert!(!overlapped, "stream trigger must never overlap an active VO in its logical stream group");
+    assert_eq!(
+        stream2_loads, 1,
+        "stream trigger must wait for logical group 1 to clear instead of burning its 30 s PlayInterval"
+    );
+}
+
+#[test]
+fn swbf2_result_replaces_script_music_and_ignores_late_chatter() {
+    for (result, track) in [(1., Some(1)), (2., Some(2)), (3., None)] {
+        let mut rt = make_synth_swbf2();
+        rt.phase.director.victory[1] = 1;
+        rt.phase.director.defeat[1] = 2;
+        rt.phase.play_in_game_music(zero_hash("synth_music_once"));
+        let t = step_n(&mut rt, 1, 0.);
+        assert!(rt.phase.streams.has_active_sound(27));
+        rt.phase.frame[frame::OVER] = result;
+        let t = step_n(&mut rt, 1, t);
+        assert!(!rt.phase.streams.has_active_sound(27));
+        assert_eq!(rt.phase.director.tracks.iter().position(|tr| tr.playing()), track);
+        rt.phase.broadcast_voice_over(zero_hash("synth_vo_alpha"), 0);
+        let mut late = [0.; event::STRIDE];
+        late[event::KIND] = event_kind::SOUND as f64;
+        late[event::SOUND] = f64::from(zero_hash("synth_late_loop"));
+        rt.phase.sound_names.push((zero_hash("synth_late_loop"), 35));
+        rt.events.push(late);
+        let t = step_n(&mut rt, 1, t);
+        rt.events.clear();
+        rt.phase.push_door_event(DoorEvent::Open {
+            class_hash: zero_hash("synth_actor"),
+            position: [0.; 3],
+        });
+        assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.sound == 35));
+        assert!(!rt.phase.streams.has_active_sound(28));
+        let t = step_n(&mut rt, 460, t);
+        assert!(rt.phase.director.tracks.iter().all(|tr| !tr.playing()));
+        rt.phase.frame[frame::OVER] = 0.;
+        let t = step_n(&mut rt, 2, t);
+        assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.sound == 17));
+        assert!(!rt.phase.streams.has_active_sound(28));
+        rt.phase.frame[frame::OVER] = 1.;
+        step_n(&mut rt, 1, t);
+        assert!(rt.phase.director.tracks[1].playing());
+    }
+}
+
+#[test]
+fn swbf2_speaker_follows_live_body_and_keeps_cooldown_across_reentry() {
+    let mut rt = make_synth_swbf2();
+    rt.phase.engine.sounds[29].interval = 30.;
+    let tr = &mut rt.phase.swbf2_mut().unwrap().ambience.triggers[0];
+    tr.sound = 29;
+    tr.enabled = true;
+    rt.phase.frame[frame::PX] = 40.;
+    let t = step_n(&mut rt, 1, 0.);
+    assert!(rt.phase.streams.has_active_sound(29));
+    rt.phase.emitters[1][emitter::X] = 40.;
+    let t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
+    stand(&mut rt, 0., 0.);
+    let t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
+    rt.phase.engine.sounds[29].next = 0.;
+    rt.phase.emitters[1][emitter::ALIVE] = 0.;
+    step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
 }

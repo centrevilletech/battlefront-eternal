@@ -600,7 +600,16 @@ impl Input {
     }
 
     fn apply_edge(&mut self, trig: InputTrigger, suppress_stats_chord: bool) {
+        let stats = slot_matches(&self.ground.stats, trig)
+            && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote));
         if self.flight_mode {
+            // Preserve existing flight bindings and the raw turn keys.
+            if stats
+                && !self.flight_uses(trig)
+                && !matches!(trig, InputTrigger::Key(KeyCode::NumpadMultiply | KeyCode::NumpadDivide))
+            {
+                self.view_actions.stats = true;
+            }
             if slot_matches(&self.flight.use_key, trig) {
                 self.action(Action::Use);
             }
@@ -649,9 +658,7 @@ impl Input {
             if slot_matches(&self.ground.map, trig) {
                 self.view_actions.map = true;
             }
-            if slot_matches(&self.ground.stats, trig)
-                && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote))
-            {
+            if stats {
                 self.view_actions.stats = true;
             }
         }
@@ -858,32 +865,36 @@ impl Input {
         std::mem::take(&mut self.view_actions)
     }
 
+    fn flight_uses(&self, trigger: InputTrigger) -> bool {
+        [
+            &self.flight.throttle,
+            &self.flight.brake,
+            &self.flight.roll_left,
+            &self.flight.roll_right,
+            &self.flight.boost,
+            &self.flight.trick,
+            &self.flight.immelmann,
+            &self.flight.roll_lock,
+            &self.flight.takeoff,
+            &self.flight.target_lock,
+            &self.flight.fire_primary,
+            &self.flight.fire_secondary,
+            &self.flight.perspective,
+            &self.flight.use_key,
+            &self.flight.next_primary,
+            &self.flight.prev_primary,
+        ]
+        .iter()
+        .any(|slot| slot_matches(slot, trigger))
+    }
+
     // worldKeys passes through raw codes only when neither the active map
     // nor its canonical world keys consume them. Ground Space is a brake;
     // flight remaps takeoff to the canonical Space hold instead.
     fn raw_world_key(&self, key: KeyCode) -> bool {
         let trigger = InputTrigger::Key(key);
         let mapped = if self.flight_mode {
-            [
-                &self.flight.throttle,
-                &self.flight.brake,
-                &self.flight.roll_left,
-                &self.flight.roll_right,
-                &self.flight.boost,
-                &self.flight.trick,
-                &self.flight.immelmann,
-                &self.flight.roll_lock,
-                &self.flight.takeoff,
-                &self.flight.target_lock,
-                &self.flight.fire_primary,
-                &self.flight.fire_secondary,
-                &self.flight.perspective,
-                &self.flight.use_key,
-                &self.flight.next_primary,
-                &self.flight.prev_primary,
-            ]
-            .iter()
-            .any(|slot| slot_matches(slot, trigger))
+            self.flight_uses(trigger)
         } else {
             [
                 &self.ground.forward_plus,

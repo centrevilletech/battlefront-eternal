@@ -18,18 +18,15 @@ pub struct DeployedFacts {
 }
 
 /// One charge level of a weapon class as the client's `WeaponFacade.levels`
-/// saw it: whether it dispenses an item (`def.item`) and its class name.
+/// saw it.
 #[derive(Clone, Debug, Default)]
 pub struct WeaponLevelFacts {
-    pub item: bool,
     pub class: Option<Vec<u16>>,
     /// `def.channel` (0 when the definition names none).
     pub channel: f64,
     /// Whether the definition names a channel at all (a seat's weapon
     /// without one takes its index in the seat, src/seats.js seatArsenal).
     pub named_channel: bool,
-    /// Whether its item is a 2005 auto turret (counted in the turret list).
-    pub turret: bool,
 }
 
 /// Who owns an explosion, by the name the content knows it by.
@@ -155,8 +152,7 @@ impl Context {
         self.world(|w| crate::units::f3::shared_bindings_in(&w.units).to_vec())
     }
 
-    /// A weapon class's levels (`WeaponClass.levels`), for the dispenser
-    /// bindings the client made per unit life (`F3Items.flush`).
+    /// A weapon class's levels (`WeaponClass.levels`).
     pub fn weapon_levels(&self, weapon: u32) -> Result<Vec<WeaponLevelFacts>, Error> {
         self.world(|w| {
             let defs = crate::combat::module::defs_in(&mut w.combat);
@@ -168,7 +164,6 @@ impl Context {
                 .levels
                 .iter()
                 .map(|level| WeaponLevelFacts {
-                    item: level.obj.get("item").truthy(),
                     class: level
                         .obj
                         .get("class")
@@ -176,7 +171,6 @@ impl Context {
                         .map(|s| s.encode_utf16().collect()),
                     channel: level.obj.get("channel").or(0.0),
                     named_channel: !level.obj.get("channel").is_nullish(),
-                    turret: level.obj.get("item").get("base").is_str("portableturret"),
                 })
                 .collect()
         })

@@ -208,6 +208,31 @@ fn all_104_input_codes_map_to_triggers_and_round_trip_keycodes() {
 }
 
 #[test]
+fn stats_follow_the_seat_without_taking_a_saved_flight_binding() {
+    use bfe_client::generated_input::ClientFlightAction;
+
+    let mut input = Input::default();
+    input.flight_mode = true;
+    input.key_with_modifiers(KeyCode::Backquote, true, true);
+    input.key_with_modifiers(KeyCode::Backquote, false, true);
+    assert!(!input.take_view().stats);
+    input.key(KeyCode::Backquote, true);
+    input.key(KeyCode::Backquote, false);
+    assert!(input.take_view().stats);
+
+    let ground = BTreeMap::from([("presses.stats".into(), vec!["F8".into()])]);
+    let flight = BTreeMap::from([("takeoff".into(), vec!["F8".into()])]);
+    input.set_bindings(&ground, &flight);
+    input.key(KeyCode::F8, true);
+    input.key(KeyCode::F8, false);
+    assert!(!input.take_view().stats);
+    assert_ne!(input.take_flight().actions & (1 << ClientFlightAction::Takeoff as u8), 0);
+    input.flight_mode = false;
+    input.key(KeyCode::F8, true);
+    assert!(input.take_view().stats);
+}
+
+#[test]
 fn audited_default_bindings_and_custom_rebindings_dispatch_correctly() {
     use bfe_client::generated_input::ClientFlightHeld as FH;
 

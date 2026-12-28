@@ -42,6 +42,8 @@ impl World {
             // consumed, like every command made inside the tick.
             self.tick.running=true;
             crate::players::step::run(self,input);
+            // A life begun since the last tick, or by a player just now, may throw in this one.
+            crate::units::f3_items::bind_lives_in(self);
             // The host delivers these notices with the clock of the tick before,
             // as it did when it ran the players itself.
             output.players_events=self.sim.events.len() as u32;
