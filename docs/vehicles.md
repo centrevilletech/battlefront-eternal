@@ -267,7 +267,8 @@ either.
   AnimationSpeed. Backward plays the same steps in reverse at the same pace.
   The 2005 game does read MaxSpeed. Neither game's walker class reads
   MaxStrafeSpeed: a walker only moves along its heading, and A/D turn it
-  ("Steering a walker"). In 2004 MaxSpeed only tells the AI what to expect.
+  ("Steering a walker"). Neither carries sideways speed through a turn: only what it
+  slides along moves it off its heading. In 2004 MaxSpeed only tells the AI what to expect.
   How fast a walker starts and stops (its Acceleraton, and for an animal its
   gallop reached in 1/Acceleraton s) is the port's.
 
@@ -812,7 +813,8 @@ reticle stays where they can fire. A look past the limit turns the hull after
 him, at most at its turn rate (`walker::steer_by_person`). His aim never
 leaves the arc: his look keeps the turn he is still owed, up to two ticks of
 it. The client's prediction runs the same rule and holds the look it has not sent yet to the
-same arc.
+same arc. The hull is drawn between its last two ticks, and so is the turn it gives his view:
+his camera does not step against the hull at high frame rates.
 
 - **2004:** A/D turn the hull at its turn rate and the view rides along with
   it. The mouse shares what the key leaves over.

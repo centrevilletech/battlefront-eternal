@@ -498,6 +498,12 @@ impl Hull {
         }
     }
 
+    /// The driver's view before a tick: his look, a walker's no further off its heading than its arc.
+    pub(crate) fn driver_view(&self) -> f64 {
+        let aim = self.seats[0].aim_yaw;
+        self.steer_arc.map_or(aim, |arc| walker::within(arc, self.yaw, aim))
+    }
+
     /// The driver's aim, and in the look it came from (where one is kept) the turn he has asked for past it.
     pub(crate) fn set_driver_aim(&mut self, aim: f64, owed: f64) {
         let seat = &mut self.seats[0];

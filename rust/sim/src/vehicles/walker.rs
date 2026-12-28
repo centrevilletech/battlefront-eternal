@@ -3,7 +3,7 @@
 //! it out of what it walks into, and its probes (an animal's, lying with
 //! the ground) or its legs' rays find the floor under it.
 
-use super::hull::{angle, approach, or_zero, pushed, truthy, Hull, Input, DOWN, UP};
+use super::hull::{angle, or_zero, pushed, truthy, Hull, Input, DOWN, UP};
 use super::VehicleWorld;
 use crate::rig::math;
 use three::{clamp, Euler, EulerOrder, Quaternion, Vector3};
@@ -13,6 +13,13 @@ use v8math::{abs, hypot, max, min};
 /// tick still turns the hull at its full rate. The driver's look keeps it; his aim never leaves the arc.
 const LOOK_AHEAD: f64 = 1.0 / 30.0;
 
+/// `aim` held inside `arc` about a hull's heading. An aim inside it stays exactly as it is.
+pub(super) fn within(arc: [f64; 2], yaw: f64, aim: f64) -> f64 {
+    let off = angle(aim - yaw);
+    let inside = clamp(off, arc[0], arc[1]);
+    if inside == off { aim } else { yaw + inside }
+}
+
 /// A person steers a walker. Its driver looks about inside `arc`, measured from the hull's heading, and a look past
 /// it turns the hull after him, at most at its turn rate. A 2004 walker's side keys turn it and the view rides
 /// along. A 2005 walker turns until it walks where the stick points from the view, the view staying where it looks
@@ -21,13 +28,7 @@ const LOOK_AHEAD: f64 = 1.0 / 30.0;
 pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f64; 2]) -> Option<f64> {
     v.aim_player_seat();
     let rate = v.turn_speed(walked);
-    // A look inside the arc stays exactly as it is.
-    let held = |yaw: f64, aim: f64| {
-        let off = angle(aim - yaw);
-        let inside = clamp(off, arc[0], arc[1]);
-        if inside == off { aim } else { yaw + inside }
-    };
-    let before = held(v.yaw, v.seats[0].aim_yaw);
+    let before = within(arc, v.yaw, v.seats[0].aim_yaw);
     // A held turn key moves the look as the mouse does.
     let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * rate * dt;
     let off = angle(aim - v.yaw);
@@ -63,13 +64,14 @@ pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f
     v.yaw += turned;
     let ridden = if v.turn_speeds.is_none() { turned - follow } else { 0.0 };
     let look = aim + ridden;
-    let aim = held(v.yaw, look);
+    let aim = within(arc, v.yaw, look);
     let keep = if follow == 0.0 { 0.0 } else { rate * LOOK_AHEAD };
     v.set_driver_aim(aim, clamp(angle(look - aim), -keep, keep));
     (turned != 0.0).then_some(before)
 }
 
-/// walkGround.
+/// walkGround. Neither game's walker carries momentum to its side: it moves along its heading as it now stands,
+/// however fast it turns. Its pace eases up and down (ours).
 pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &Input, driving: bool, old_yaw: f64) {
     // A 2005 walker boosting walks toward its BoostSpeed instead of its own.
     let top = match v.boost.filter(|_| v.boosting) {
@@ -77,14 +79,16 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
         None => v.speed,
     };
     let forward = if driving { v.forward_input * (if v.forward_input >= 0.0 { top } else { v.reverse_speed }) } else { 0.0 };
-    let right = if driving && truthy(v.strafe_speed) { v.right_input * v.strafe_speed } else { 0.0 };
-    let norm = max(1.0, hypot(v.forward_input, if truthy(v.strafe_speed) { v.right_input } else { 0.0 }));
-    let sin = math::sin(v.yaw);
-    let cos = math::cos(v.yaw);
-    let accel = if truthy(forward) || truthy(right) { v.acceleration } else { v.deceleration * (if input.brake { 2.0 } else { 1.0 }) };
-    // +Z is forward in the assets; screen-right is -X in that frame.
-    v.velocity.x = approach(v.velocity.x, (sin * forward - cos * right) / norm, accel * dt);
-    v.velocity.z = approach(v.velocity.z, (cos * forward + sin * right) / norm, accel * dt);
+    let accel = if truthy(forward) { v.acceleration } else { v.deceleration * (if input.brake { 2.0 } else { 1.0 }) };
+    // What it walks at turns with it, so only a wall it slides along leaves it a speed off its heading.
+    let (sin, cos) = (math::sin(v.yaw - old_yaw), math::cos(v.yaw - old_yaw));
+    let (x, z) = (v.velocity.x * cos + v.velocity.z * sin, v.velocity.z * cos - v.velocity.x * sin);
+    // +Z is forward in the assets.
+    let pace = forward / max(1.0, abs(v.forward_input));
+    let (to_x, to_z) = (math::sin(v.yaw) * pace - x, math::cos(v.yaw) * pace - z);
+    let share = min(1.0, accel * dt / max(hypot(to_x, to_z), 1e-9));
+    v.velocity.x = x + to_x * share;
+    v.velocity.z = z + to_z * share;
     let legs = if v.creature { None } else { v.legs.take() };
     if !v.creature && legs.is_none() {
         v.roll -= v.roll * (1.0 - math::exp(-5.0 * dt));
@@ -355,15 +359,38 @@ mod steering_tests {
         for turn_speeds in [None, Some([0.13; 3])] {
             for (forward, right) in [(0.0, 1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
                 let (mut v, mut w) = (walker(turn_speeds, 0.35, false), RegionWorld::default());
+                // An AT-ST's pace and a quick turn.
+                (v.speed, v.reverse_speed, v.turn_rate) = (6.5, 6.5, 1.5);
                 for _ in 0..600 {
                     step(&mut v, &mut w, &Input { forward, right, ..Default::default() });
                     let (x, z) = (v.velocity.x, v.velocity.z);
                     let across = x * math::cos(v.yaw) - z * math::sin(v.yaw);
-                    assert!(abs(across) < 0.1, "sliding {across} m/s with {forward} {right}");
+                    assert!(abs(across) < 1e-9, "sliding {across} m/s with {forward} {right}");
                 }
                 assert!(v.yaw != 0.0, "its side key turns it");
+                assert!(forward == 0.0 || hypot(v.velocity.x, v.velocity.z) > 6.4, "turning costs it no pace");
             }
         }
+    }
+
+    #[test]
+    fn a_walker_slides_along_a_wall_and_comes_to_rest() {
+        let (mut v, mut w) = (walker(None, 0.35, false), RegionWorld::default());
+        let facing = std::f64::consts::FRAC_PI_4;
+        (v.yaw, v.seats[0].look_yaw) = (facing, Some(facing));
+        let mut walk = |v: &mut Hull, forward| {
+            step(v, &mut w, &Input { forward, ..Default::default() });
+            // The wall takes what goes into it.
+            v.velocity.x = 0.0;
+        };
+        for _ in 0..480 {
+            walk(&mut v, 1.0);
+        }
+        assert!((v.velocity.z - 2.5 * math::cos(facing)).abs() < 1e-3, "{}", v.velocity.z);
+        for _ in 0..480 {
+            walk(&mut v, 0.0);
+        }
+        assert!(abs(v.velocity.z) < 1e-6, "{}", v.velocity.z);
     }
 
     #[test]

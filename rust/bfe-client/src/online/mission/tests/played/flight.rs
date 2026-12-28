@@ -44,6 +44,10 @@ struct Frame {
     dt: f64,
     position: [f64; 3],
     frame: [f64; 4],
+    camera: [f64; 3],
+    view: [f64; 4],
+    /// A walker driver's shown aim.
+    aim: f64,
     /// The hull's middle in the camera's own axes: right, up, back.
     seen: [f64; 3],
     /// The newest predicted tick and how it was changed since the last frame drew it.
@@ -76,7 +80,9 @@ impl Chase {
         phase.set_authored_pilot_chase(true);
         Self { phase, views }
     }
-    fn draw(&mut self, class: usize, id: f64, reset: bool, position: [f64; 3], frame: [f64; 4], dt: f64) -> ([f64; 3], [f64; 4]) {
+    /// `aim` is a walker driver's shown aim; a craft has none.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, class: usize, id: f64, reset: bool, position: [f64; 3], frame: [f64; 4], aim: Option<[f64; 2]>, dt: f64) -> ([f64; 3], [f64; 4]) {
         let (_, view, bounds) = self.views.iter().find(|(c, ..)| *c == class).expect("a seat view");
         let old: Vec<f64> = self.phase.output[o::POSITION..o::QUATERNION + 4].to_vec();
         let x = &mut self.phase.input;
@@ -94,7 +100,12 @@ impl Chase {
         x[f::VEHICLE_ACTIVE] = 1.;
         x[f::VEHICLE_RESET] = reset as u8 as f64;
         x[f::VEHICLE_ID] = id;
-        x[f::VEHICLE_FLYING] = 1.;
+        x[f::VEHICLE_FLYING] = aim.is_none() as u8 as f64;
+        x[f::VEHICLE_WALKING] = aim.is_some() as u8 as f64;
+        if let Some([yaw, pitch]) = aim {
+            let nose = v([0., 0., 1.]).apply_quaternion(&q(frame)).to_owned();
+            (x[f::VEHICLE_YAW], x[f::SEAT_YAW], x[f::SEAT_PITCH]) = (nose.x.atan2(nose.z), yaw, pitch);
+        }
         x[f::VEHICLE_HUMAN] = 1.;
         x[f::VEHICLE_HEALTH] = 100.;
         let mut matrix = three::Matrix4::default();
@@ -129,6 +140,9 @@ enum Host {
 struct Pilot {
     host: Host,
     chase: Chase,
+    preview: bfe_presentation::network::preview::Phase,
+    /// A walker and not a craft: drawn and followed as `Hulls` draws one.
+    walks: bool,
     /// Display time, ahead of the authority's last tick by less than one.
     shown: f64,
     accumulator: f64,
@@ -152,7 +166,7 @@ impl Pilot {
         loader.load_for_family(GameFamily::Swbf1, map, &bfe_server::config::query_for_rotation(entry, "off").unwrap()).unwrap()
     }
     fn with(host: Host, chase: Chase, shown: f64) -> Self {
-        Self { host, chase, shown, accumulator: 0.004, mouse: [0.; 2], press: 0, board: false, life: None, last: None }
+        Self { host, chase, preview: Default::default(), walks: false, shown, accumulator: 0.004, mouse: [0.; 2], press: 0, board: false, life: None, last: None }
     }
     fn solo(entry: &str) -> Self {
         let parts: Vec<&str> = entry.trim_start_matches("swbf1/").split(':').collect();
@@ -228,6 +242,7 @@ impl Pilot {
         let shown = self.shown;
         let (mut accumulator, mut mouse) = (self.accumulator, self.mouse);
         let (mut press, mut board) = (self.press, self.board);
+        let walks = self.walks;
         let world_tick = match &self.host { Host::Local { runtime, late, .. } => Some((runtime.tick(), *late)), _ => None };
         let rtt = match &self.host { Host::Server(b) => b.clients[0].delay_ms + b.clients[0].up_ms, _ => 0. };
         let (receiver, sender, replay) = self.parts();
@@ -261,7 +276,13 @@ impl Pilot {
         let mut drawn = None;
         if let (Some(position), Some(hull), Some(life)) = (replay.fleet.shown_position(), replay.fleet.state.as_ref(), replay.fleet.identity) {
             let mut frame = Quaternion::default();
-            frame.slerp_quaternions(&q(hull.flight_tick_q.unwrap_or(hull.quaternion)), &q(hull.quaternion), alpha);
+            if walks {
+                let from = |tick: Option<f64>, now: f64| { let from = tick.unwrap_or(now); from + wrapped(now - from) * alpha };
+                let (yaw, tilt, roll) = (from(hull.tick_from_yaw, hull.yaw), from(hull.tick_from_tilt, hull.tilt), from(hull.tick_from_roll, hull.roll));
+                frame.set_from_euler(&three::Euler::new(-tilt, yaw, roll, three::EulerOrder::YXZ));
+            } else {
+                frame.slerp_quaternions(&q(hull.flight_tick_q.unwrap_or(hull.quaternion)), &q(hull.quaternion), alpha);
+            }
             let class = receiver.record(k::VEHICLE, life.0, life.1).map_or(0, |row| row[r::CLASS_ID] as usize);
             drawn = Some((life, class, position, [frame.x, frame.y, frame.z, frame.w],
                 (replay.fleet.prediction_tick, hull.position, hull.quaternion), replay.fleet.prediction_tick - receiver.latest));
@@ -281,13 +302,16 @@ impl Pilot {
         }
         (self.accumulator, self.mouse, self.press, self.board) = (accumulator, mouse, press, board);
         let Some((life, class, position, frame, newest, pending)) = drawn else { self.life = None; self.last = None; return None };
-        let (camera, view) = self.chase.draw(class, life.0, self.life != Some(life), position, frame, dt);
+        let (sender, replay) = match &self.host { Host::Local { sender, replay, .. } => (&**sender, &**replay), Host::Server(b) => (&*b.clients[0].sender, &b.clients[0].replay) };
+        let seat = &self.chase.views.iter().find(|(c, ..)| *c == class).expect("a seat view").1;
+        let aim = self.walks.then(|| replay.fleet.shown_aim(seat, &sender.history, &mut self.preview));
+        let (camera, view) = self.chase.draw(class, life.0, self.life != Some(life), position, frame, aim, dt);
         self.life = Some(life);
         let mut seen = v(position);
         seen.sub(&v(camera)).apply_quaternion(&q([-view[0], -view[1], -view[2], view[3]]));
         let corrected = self.last.filter(|l| l.0 == newest.0).map_or([0.; 2], |l| [gap(l.1, newest.1), turn(l.2, newest.2)]);
         self.last = Some(newest);
-        Some(Frame { dt, position, frame, seen: [seen.x, seen.y, seen.z], tick: newest.0, corrected, pending })
+        Some(Frame { dt, position, frame, camera, view, aim: aim.unwrap_or_default()[0], seen: [seen.x, seen.y, seen.z], tick: newest.0, corrected, pending })
     }
 
     /// Boards a live craft whose class name holds `name` and flies it off, up and level.
@@ -523,4 +547,110 @@ fn a_pilot_flies_past_the_edge_of_the_shared_record_and_back() {
         assert!(record > EDGE - 1., "{case}: the shared record ends at the edge");
         assert!(worst < 0.5 && !snapped, "{case}: corrected by {worst} m, snapped {snapped}");
     }
+}
+
+impl Pilot {
+    /// Boards the driver's seat of a live hull whose class name holds `name`.
+    fn board(&mut self, name: &str) {
+        for _ in 0..1200 {
+            self.frame(STEP, Hands::default());
+            if self.parts().0.own.alive { break; }
+        }
+        for _ in 0..60 { self.frame(STEP, Hands::default()); }
+        let (mut hulls, mut seen) = (Vec::new(), Vec::new());
+        self.context().owned(|w| w.vehicle_positions(|_, n, alive, at, _| {
+            let n = String::from_utf16_lossy(n);
+            if alive && n.contains(name) { hulls.push(at); }
+            seen.push(n);
+        })).unwrap();
+        let slot = self.parts().0.own.id as u32;
+        for &at in &hulls {
+            for far in [3., 5., 7., 9.] {
+                for side in 0..8 {
+                    let yaw = f64::from(side) * std::f64::consts::FRAC_PI_4;
+                    let feet = [at[0] - far * yaw.sin(), at[1], at[2] - far * yaw.cos()];
+                    if !self.context().owned(|w| w.probe_stand(slot, feet, yaw, 0, None)).unwrap() { continue; }
+                    for _ in 0..30 { self.frame(STEP, Hands::default()); }
+                    self.frame(STEP, Hands { board: true, ..Default::default() });
+                    for _ in 0..40 { self.frame(STEP, Hands::default()); }
+                    let own = &self.parts().0.own;
+                    if own.mount.is_some_and(|(.., seat)| own.mount_kind == k::VEHICLE && seat == 0) { self.walks = true; return; }
+                }
+            }
+        }
+        panic!("could not board {name}: {hulls:?} among {seen:?}");
+    }
+}
+
+/// A walker driven by keys and mouse, drawn frame by frame at 60 and 144 frames a second: it goes only where it
+/// faces, a look inside the driver's arc does not turn it in 2004 (a 2005 walker walks where he looks), and his view
+/// turns and moves evenly between the ticks.
+#[test]
+#[ignore = "requires BFE_CONTENT_DIR"]
+fn a_driven_walker_goes_where_it_faces_and_its_view_is_steady() {
+    let (entry, name) = (var("BFE_WALK_ENTRY", "swbf1/tat1:imp:conquest"), var("BFE_WALK_CLASS", "_walk_atst"));
+    let arc = var("BFE_WALK_ARC", "35").parse::<f64>().unwrap().to_radians();
+    // The four movement keys, in the order of the wire: ahead, back, left, right.
+    let (w, a, d) = (1, 4, 8);
+    let moves = [("ahead", w, 0f64), ("look about", w, 300.), ("look back", w, -300.), ("turn by mouse", w, 3000.), ("turn back", w, -3000.),
+        ("ahead left", w | a, 0.), ("ahead right", w | d, 0.), ("on the spot", a, 0.), ("stands", 0, 0.)];
+    let mut wrong = Vec::new();
+    for case in var("BFE_WALK_LINKS", "solo,120").split(',') {
+        for hz in var("BFE_WALK_HZ", "60,144").split(',').map(|hz| hz.parse::<f64>().unwrap()) {
+            let mut pilot = if case == "solo" { Pilot::solo(&entry) } else { Pilot::online(&entry, case.parse().unwrap(), false) };
+            pilot.board(&name);
+            pilot.watch_corrections();
+            for (what, held, mouse) in moves {
+                // The mouse first turns the view back to the middle, so that a look about starts inside the arc.
+                let mut centre = pilot.frame(1. / hz, Hands::default());
+                for _ in 0..(hz * 0.7) as usize {
+                    let off = centre.map_or(0., |f| wrapped(f.aim - heading(&f)));
+                    centre = pilot.frame(1. / hz, Hands { held, mouse: [off * 2048. * 5., 0.], ..Default::default() });
+                }
+                for _ in 0..if mouse.abs() > 1000. { (hz * 0.8) as usize } else { 0 } { pilot.frame(1. / hz, Hands { held, mouse: [mouse, 0.], ..Default::default() }); }
+                let count = (hz * 1.5) as usize;
+                let frames: Vec<Frame> = (0..count).filter_map(|_| pilot.frame(1. / hz, Hands { held, mouse: [mouse, 0.], ..Default::default() })).collect();
+                if frames.len() < count { eprintln!("{case} {hz} {what}: lost the walker"); pilot.board(&name); continue; }
+                let of = |value: &dyn Fn(&Frame) -> f64| {
+                    let first = value(&frames[0]);
+                    uneven(&frames.iter().enumerate().map(|(i, f)| (i as f64 / hz, value(f) - first)).collect::<Vec<_>>())
+                };
+                let angles = |value: &dyn Fn(&Frame) -> f64| of(&|f| wrapped(value(f) - value(&frames[0])).to_degrees());
+                let looks = |f: &Frame| { let mut to = Vector3::new(0., 0., -1.); to.apply_quaternion(&q(f.view)); to.x.atan2(to.z) };
+                let (view, hull) = (angles(&looks), angles(&|f| heading(f)));
+                let (x, z) = (of(&|f| f.camera[0] * 100.), of(&|f| f.camera[2] * 100.));
+                let (camera, body) = ([x[0].max(z[0]), x[1].max(z[1])], { let (x, z) = (of(&|f| f.position[0] * 100.), of(&|f| f.position[2] * 100.)); x[1].max(z[1]) });
+                let (mut aside, mut along, mut off, mut turned, mut led) = (0f64, 0f64, [f64::MAX, f64::MIN], 0., 0f64);
+                for pair in frames.windows(2) {
+                    let [from, to] = [&pair[0], &pair[1]];
+                    let step = wrapped(heading(to) - heading(from));
+                    let (sin, cos) = (heading(from) + step / 2.).sin_cos();
+                    let (x, z) = ((to.position[0] - from.position[0]) * hz, (to.position[2] - from.position[2]) * hz);
+                    aside = aside.max((x * cos - z * sin).abs());
+                    along = along.max((x * sin + z * cos).abs());
+                    let head = wrapped(to.aim - heading(to));
+                    off = [off[0].min(head), off[1].max(head)];
+                    turned += step;
+                    if held & (a | d) == 0 && head.abs() < arc - 0.05 { led = led.max(step.abs() * hz); }
+                }
+                let waiting = frames.iter().map(|f| f.pending).fold(f64::INFINITY, f64::min);
+                eprintln!("{case:>4} {hz:>3} {what:<13} {waiting}+ ticks unanswered, along {along:.2} aside {aside:.2} m/s | hull turned {:>6.1} deg, head {:>5.1}..{:>5.1} off it, hull {:.2} deg/s inside the arc | camera {:.2}/{:.3} cm (hull {body:.3}), view {:.3}/{:.4} deg (hull {:.4})",
+                    turned.to_degrees(), off[0].to_degrees(), off[1].to_degrees(), led.to_degrees(), camera[0], camera[1], view[0], view[1], hull[1]);
+                if std::env::var_os("BFE_WALK_FRAMES").is_some() {
+                    for (i, f) in frames.iter().enumerate() {
+                        eprintln!("frame {case} {hz} {what} {i} hull {:.3} head {:.3} camera {:.4} {:.4} {:.4} view {:.3} tick {}",
+                            heading(f).to_degrees(), f.aim.to_degrees(), f.camera[0], f.camera[1], f.camera[2], looks(f).to_degrees(), f.tick);
+                    }
+                }
+                // Without a turn, only something it walked into pushes it aside.
+                if turned.abs() > 0.5 && aside > 0.15 { wrong.push(format!("{case} {hz} {what}: slides {aside:.2} m/s")); }
+                if led > 0.02 && entry.starts_with("swbf1") { wrong.push(format!("{case} {hz} {what}: turns with the head by {led:.2} rad/s")); }
+                if view[1] > 0.02 { wrong.push(format!("{case} {hz} {what}: view shakes {:.3} degrees a frame", view[1])); }
+            }
+            let (worst, snapped) = pilot.corrections();
+            eprintln!("{case} {hz}: worst correction {worst:.4} m, snapped {snapped}");
+            if worst > 0.5 || snapped { wrong.push(format!("{case} {hz}: corrected by {worst} m, snapped {snapped}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
