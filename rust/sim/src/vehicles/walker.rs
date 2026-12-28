@@ -28,9 +28,11 @@ pub(super) fn within(arc: [f64; 2], yaw: f64, aim: f64) -> f64 {
 pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f64; 2]) -> Option<f64> {
     v.aim_player_seat();
     let rate = v.turn_speed(walked);
+    // A 2004 look past the arc is a share of its MaxTurnSpeed, and the hull turns by that share of its own rate.
+    let asks = if v.turn_speeds.is_none() { v.turn_rate } else { rate };
     let before = within(arc, v.yaw, v.seats[0].aim_yaw);
     // A held turn key moves the look as the mouse does.
-    let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * rate * dt;
+    let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * asks * dt;
     let off = angle(aim - v.yaw);
     let past = off - clamp(off, arc[0], arc[1]);
     let side = clamp(or_zero(walked.right), -1.0, 1.0);
@@ -59,13 +61,17 @@ pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f
         keyed = bearing_error;
     }
     let most = rate * dt;
-    let follow = if by_stick { 0.0 } else { clamp(past, -most, most) * if v.turn_speeds.is_none() { 1.0 - abs(side) } else { 1.0 } };
+    let asked = clamp(past, -asks * dt, asks * dt);
+    let share = if asks == rate || asked == 0.0 { asked } else { asked * (rate / asks) };
+    let follow = if by_stick { 0.0 } else { share * if v.turn_speeds.is_none() { 1.0 - abs(side) } else { 1.0 } };
     let turned = clamp(keyed + follow, -most, most);
     v.yaw += turned;
     let ridden = if v.turn_speeds.is_none() { turned - follow } else { 0.0 };
-    let look = aim + ridden;
+    // What the look asked for is spent, however little the hull turned for it.
+    let spent = if abs(asked) > abs(share) { asked - share } else { 0.0 };
+    let look = aim + ridden - spent;
     let aim = within(arc, v.yaw, look);
-    let keep = if follow == 0.0 { 0.0 } else { rate * LOOK_AHEAD };
+    let keep = if follow == 0.0 { 0.0 } else { asks * LOOK_AHEAD };
     v.set_driver_aim(aim, clamp(angle(look - aim), -keep, keep));
     (turned != 0.0).then_some(before)
 }
@@ -432,7 +438,7 @@ mod steering_tests {
         use crate::{vehicles::class::HullClass, world::admit::rows::{fleet::class_keys, vehicle_pack::json}};
         let parse = |text: &str| bfe_content::json::parse(text).unwrap();
         for (settings, walk, arc) in [
-            (r#"{"MaxTurnSpeed":"0.6"}"#, "null", r#"{"YawLimits":"-90 90"}"#),
+            (r#"{"MaxTurnSpeed":"0.6","StoppedTurnSpeed":"0.2"}"#, "null", r#"{"YawLimits":"-90 90"}"#),
             (r#"{"MaxTurnSpeed":"0.6"}"#, "null", "{}"),
             (r#"{"ThrustAngleToStrafe":"45"}"#, r#"{"turn":[0.13,0.2,0.3]}"#, r#"{"YawLimits":"-20 20"}"#),
         ] {
@@ -440,7 +446,7 @@ mod steering_tests {
             let made = |def: &bfe_content::value::Value, predicted| {
                 let class = HullClass::new(def, 0.6);
                 let mut v = walker(class.turn_speeds, 0.0, predicted);
-                (v.steer_arc, v.side_bearing) = (class.steer_arc, class.side_bearing);
+                (v.steer_arc, v.side_bearing, v.walker_turn) = (class.steer_arc, class.side_bearing, class.walker_turn);
                 v
             };
             let mut admitted = made(&parse(&json(&class_keys(&def)).unwrap()), false);
@@ -458,6 +464,40 @@ mod steering_tests {
                 assert_eq!((admitted.yaw, admitted.seats[0].aim_yaw, admitted.position.x), (predicted.yaw, predicted.seats[0].aim_yaw, predicted.position.x));
             }
             assert!(admitted.yaw != 0.0);
+        }
+    }
+
+    /// Whatever turns it (its side keys, a turn key, the mouse, a bot), a 2004 hull turns at twice its StoppedTurnSpeed.
+    #[test]
+    fn a_2004_walker_turns_at_twice_its_stopped_turn_speed() {
+        use crate::vehicles::class::HullClass;
+        // An AT-ST's, an AT-AT's, an animal's that turns faster than its look asks, and one that names no speed.
+        for (stopped, asks, rate) in [(r#""StoppedTurnSpeed":0.5,"#, 1.5, 1.0), (r#""StoppedTurnSpeed":0.05,"#, 0.4, 0.1), (r#""StoppedTurnSpeed":1,"#, 1.0, 2.0), ("", 0.6, 0.2)] {
+            let def = bfe_content::json::parse(&format!(r#"{{"base":"walker","settings":{{{stopped}"MaxTurnSpeed":{asks}}}}}"#)).unwrap();
+            let class = HullClass::new(&def, asks);
+            for (how, input, mouse, bot) in [("side key", Input { right: -1.0, ..Default::default() }, 0.0, false), ("turn key", Input { turn: -1.0, ..Default::default() }, 0.0, false),
+                ("mouse", Input::default(), 2.0 * asks, false), ("mouse, walking", Input { forward: 1.0, ..Default::default() }, 2.0 * asks, false), ("bot", Input::default(), 0.0, true)] {
+                // The key moves the look no faster than the class asks, and such an animal outruns it.
+                if how == "turn key" && rate > asks { continue; }
+                let (mut v, mut w) = (walker(None, 0.3, false), RegionWorld::default());
+                (v.turn_rate, v.walker_turn) = (asks, class.walker_turn);
+                if bot {
+                    (v.seats[0].lease, v.seats[0].look_yaw) = (Some(Lease::default()), None);
+                }
+                let mut from = 0.0;
+                for i in 0..360 {
+                    if i == 240 {
+                        from = v.yaw;
+                    }
+                    if bot {
+                        v.seats[0].aim_yaw = v.yaw + 1.5;
+                    } else {
+                        look(&mut v, mouse * SUBSTEP);
+                    }
+                    step(&mut v, &mut w, &input);
+                }
+                assert!((v.yaw - from - rate).abs() < 0.02 * rate, "{how} turned {} in a second, not {rate}", v.yaw - from);
+            }
         }
     }
 

@@ -793,7 +793,12 @@ while nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than
 a tenth of the way, along or across) and its `BoostTurnSpeed` while it boosts,
 as that game does for players and bots alike. The class values: the AT-RT 0.8,
 0.6 and 0.4, the AT-ST 0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and
-0.03 radians a second. A 2004 walker turns at its `MaxTurnSpeed`.
+0.03 radians a second.
+
+A 2004 walker, animals among them, turns its hull at twice its `StoppedTurnSpeed` (0.1 where
+its class names none), walking or not: the AT-ST at 1, the spider walker and the AT-TE at
+0.2, the AT-AT at 0.1, the tauntaun and the kaadu at 2 radians a second. Its `MaxTurnSpeed` is
+only how far past the arc a driver's look must go in a second to ask for all of it.
 
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
