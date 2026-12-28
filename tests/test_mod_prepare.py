@@ -820,6 +820,41 @@ class Worlds(unittest.TestCase):
                          ["dc:levels/grove/world/hall.lvl", "dc:levels/grove/world/extra.lvl"])
         self.assertEqual(worlds[1]["key"], "world.levels.grove.world.extra")
 
+    def test_direct_entity_armies_are_scoped_and_keep_the_declared_team(self):
+        from test_addon_import import ucfb
+        from test_extract_swbf2 import _make_entc
+        from test_swbf2_readers import lvl
+        addon = zero_addon.mod_add_ons()[0]
+        joined = Path(self.tmp.name) / "joined"
+        joined.mkdir()
+        entry = self.entry("hall", "hallg_con", ["dc:QQ9/hall.lvl"], ["dc:Entity\\Blue.lvl", "platoon"],
+                           ["SIDE/enemy.lvl", "guard"])
+        manifest = entry[1]
+        manifest["loaded_scripts"] = ["pick"]
+        manifest["calls"].extend({"name": "AddUnitClass", "args": [1, name]} for name in ("rifleman", "medic"))
+        paths = ("dc:entity/blue.lvl", "dc:entity/gold.lvl")
+        for color in ("Blue", "Gold"):
+            units = [_make_entc(name, "soldier", []) for name in ("Rifleman", "Medic")]
+            touch(self.own / f"Entity/{color}.lvl", ucfb(lvl("platoon", *units)))
+        groups = list(zero_mod2._world_groups("hall", [entry]))
+        self.assertEqual(groups[0][1][0][1], [("dc:qq9/hall.lvl", [])])
+        scripts = {"pick": ("random", "readdatafile", *paths, "platoon")}
+        expanded = zero_mod2._include_random_files(manifest, scripts, addon, {"qq9": addon}, {}, set())
+        scoped = zero_mod2._entity_sides(expanded, addon, {"qq9": addon}, joined)
+        ready = zero_mod2._include_declared_units(scoped, joined)
+        sides = zero_mission2.mission_assets(ready, "hall")["sides"]
+        self.assertEqual(sides.pop("enemy"), ["guard"])
+        self.assertEqual(set(scoped["sideReads"][0]["paths"]), set(paths))
+        self.assertEqual(list(sides.values()), [["platoon", "rifleman", "medic"]] * 2)
+
+    def test_a_whole_army_read_is_not_narrowed_by_a_second_package(self):
+        for reads in (["dc:SIDE/guard.lvl"], ["dc:SIDE/guard.lvl", "pilot"]), (
+                ["dc:SIDE/guard.lvl;pilot"], ["dc:SIDE/guard.lvl"]):
+            manifest = self.manifest("hallg_con", *reads)
+            self.assertEqual(zero_mission2.mission_assets(manifest, "hall")["sides"], {"guard": []})
+            missions = [self.manifest("hallg_con", read) for read in reads]
+            self.assertEqual(zero_mission2.merged_assets(missions, "hall")["sides"], {"guard": []})
+
     def test_nested_armies_can_be_shared_across_addons_without_colliding(self):
         addon = zero_addon.mod_add_ons()[0]
         joined = Path(self.tmp.name) / "joined"

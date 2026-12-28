@@ -2388,7 +2388,7 @@ def write_skin_cloth(data, sections, model, skeleton, stem, texture_id):
     write_text_lf(Path(f"{stem}.cloth"), json.dumps({model: pieces}))
 
 
-def selected_side_classes(data, sections, requests, catalog):
+def selected_side_classes(data, sections, requests, catalog, *, whole=False):
     """Expand package-only requests for both actor export and the mission's effect walk. Each class of such a
     package is recorded as the package's, one requested by its own name too: a mission may ask for either."""
     selected = list(dict.fromkeys(requests))
@@ -2417,6 +2417,12 @@ def selected_side_classes(data, sections, requests, catalog):
                 via_package.setdefault(name, request.lower())
                 if name not in selected:
                     selected.append(name)
+    if whole:
+        # Other missions read the same file without a package list. Keep
+        # package membership above for missions with a narrower selection.
+        own = zero_swbf2.read_all_classes(data, sections)["entc"]
+        known = {name.lower() for name in selected}
+        selected.extend(name for name in sorted(own) if name.lower() not in known and playable(name))
     return selected, via_package
 
 
@@ -2455,7 +2461,7 @@ def _craft_rig_models(defs, models, skeletons, animation_banks):
     return sorted(selected)
 
 
-def extract_side_swbf2(side, units, shared, manifest=None):
+def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
     """Extract 2005 side classes (soldiers, heroes, starfighters, turrets,
     ship systems), models, skeletons, weapons, cloth, combos, and animation
     banks into PUBLIC/sides/<side>/."""
@@ -2469,7 +2475,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
     print(f"side {side} (swbf2, {archive_path.name})...", flush=True)
 
     selected = list(dict.fromkeys(units or classes_from_manifest(manifest or {}, side)))
-    side_sections = zero_swbf2.package_sections(data, selected)
+    side_sections = zero_swbf2.package_sections(data, [] if whole else selected)
     sources = [(data, side_sections)]
     for sdata in shared:
         sources.append((sdata, list(iter_all_archives(sdata))))
@@ -2477,7 +2483,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
     models, _, skeletons, textures, _, _, all_classes = _collect_section_resources(sources, cubes=cubes)
 
     _fix_material_textures((models,), textures)
-    selected, via_package = selected_side_classes(data, side_sections, selected, all_classes)
+    selected, via_package = selected_side_classes(data, side_sections, selected, all_classes, whole=whole)
 
     # Parse cloth, combos, animation banks (zaa_ / zaf_) in this side archive
     cloth_by_model = _model_cloth(data, side_sections)
@@ -2946,7 +2952,7 @@ def run_extraction(args):
                 previous = PUBLIC / "sides" / side / "units.json"
                 if only is None and requested and previous.exists():
                     requested = list(dict.fromkeys([*json.loads(previous.read_text(encoding="utf-8")).get("requested", []), *requested]))
-                extract_side_swbf2(side, requested, side_shared, manifest=manifest)
+                extract_side_swbf2(side, requested, side_shared, manifest=manifest, whole=args.whole_side)
                 encode_optional([PUBLIC / "sides" / side])
     if only == "energy":
         extract_energy_swbf2(args.map, shared)

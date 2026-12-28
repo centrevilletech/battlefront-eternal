@@ -739,6 +739,34 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertEqual(props["GeometryName"], "Relay_Mesh")
             self.assertIn(model, json.loads((out / "sides/crew/weapons.json").read_text())["models"])
 
+    def test_whole_army_and_named_package_missions_share_one_side_index(self):
+        import extract_swbf2
+        from test_swbf2_asteroids import _make_skel
+
+        def soldier(name):
+            return _make_entc(name, "soldier", [("GeometryName", "body")])
+
+        data = ucfb(lvl("platoon", soldier("Rifleman"), soldier("Medic"),
+                        _make_skel("body", [("DummyRoot", "", (0, 0, 0))]),
+                        _make_modl_swbf2("body", "coat", attachment="DummyRoot"), _make_tex("coat")),
+                    lvl("crew", soldier("Pilot")))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "side/bay__guard.lvl", data)
+            write(root / "core.lvl", locl_archive(english={}))
+            with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_MOD_SIDE_DIR": str(root / "side")}), \
+                    mock.patch("zero_addon.is_mod_run", return_value=True), \
+                    mock.patch.object(extract_swbf2, "GAME", root), \
+                    mock.patch.object(extract_swbf2, "PUBLIC", root), \
+                    mock.patch.object(extract_swbf2, "read_archive", Path.read_bytes):
+                extract_swbf2.extract_side_swbf2("bay__guard", ["crew"], [], whole=True)
+            out = root / "sides/bay__guard"
+            units = json.loads((out / "units.json").read_bytes())["units"]
+            self.assertEqual(set(units), {"pilot", "rifleman", "medic"})
+            self.assertEqual(units["pilot"]["package"], "crew")
+            self.assertNotIn("package", units["rifleman"])
+            self.assertTrue((out / units["rifleman"]["actor"]).is_file())
+
     def test_a_class_asked_for_by_name_and_by_its_package_stays_the_packages(self):
         from extract_swbf2 import selected_side_classes
         pack = _make_entc("reed_scout", "soldier", []) + _make_entc("reed_elder", "soldier", [])
