@@ -538,62 +538,65 @@ pub fn default_output_name() -> Option<String> {
         None => host.default_output_device()?.name().ok(),
     }
 }
+/// The listed output devices whose names are `wanted`.
+fn named(host: &cpal::Host, wanted: &dyn Fn(&str) -> bool) -> Vec<(String, cpal::Device)> {
+    host.output_devices().map(|all| all.filter_map(|device| Some((device.name().ok()?, device)))
+        .filter(|(name, _)| wanted(name)).collect()).unwrap_or_default()
+}
 /// The devices to try for `channels`, by name, the system's default last. On Linux listing opens
 /// each device it passes, so those not asked for are let go at once and the default comes after.
 fn candidates(host: &cpal::Host, channels: u16) -> Result<Vec<(String, cpal::Device)>, String> {
-    let named = |wanted: &dyn Fn(&str) -> bool| -> Vec<(String, cpal::Device)> {
-        host.output_devices().map(|all| all.filter_map(|device| Some((device.name().ok()?, device)))
-            .filter(|(name, _)| wanted(name)).collect()).unwrap_or_default()
-    };
     let default = || host.default_output_device().map(|device| (device.name().unwrap_or_else(|_| "default".into()), device));
     if let Some(want) = forced_device() {
         let own = default().filter(|(name, _)| name.eq_ignore_ascii_case(&want));
-        return own.or_else(|| named(&|name| name.eq_ignore_ascii_case(&want)).into_iter().next()).map(|found| vec![found])
+        return own.or_else(|| named(host, &|name| name.eq_ignore_ascii_case(&want)).into_iter().next()).map(|found| vec![found])
             .ok_or_else(|| format!("no audio output device named {want} (BFE_AUDIO_DEVICE)"));
     }
     let mut found = Vec::new();
     if cfg!(target_os = "linux") {
+        // Listing asks every server there is, so one that is stuck costs a moment, once.
+        static LISTING_STUCK: AtomicBool = AtomicBool::new(false);
         let order = server_order(channels);
-        found = named(&|name| order.contains(&name));
+        if !LISTING_STUCK.load(Ordering::Relaxed) {
+            let listed = within(SERVER_LIMIT, || named(&cpal::default_host(), &|name| [PULSE, PIPEWIRE].contains(&name)));
+            LISTING_STUCK.store(listed.is_none(), Ordering::Relaxed);
+            found = listed.unwrap_or_default();
+        }
         found.sort_by_key(|(name, _)| order.iter().position(|server| server == name));
         found.dedup_by(|a, b| a.0 == b.0);
     }
     found.extend(default());
     Ok(found)
 }
-// The sound servers that played a moment of silence, and those that never answered. One can be
-// listed and accept a format, yet have nowhere to play and wait for ever, so each is tried once
-// on a thread of its own before the window's thread opens it.
-static SERVERS_HEARD: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-fn server_plays(name: &str, device: &cpal::Device, rate: u32) -> Result<(), String> {
-    let mut heard = SERVERS_HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    let known = heard.iter().find(|(server, _)| server == name).map(|(_, plays)| *plays);
-    let plays = match known {
-        Some(plays) => plays,
-        None => {
-            let trial = device.clone();
-            let answer = within(std::time::Duration::from_millis(1500), move || {
-                let choice = probe(&trial, rate, 2)?.choice;
-                let status = Arc::new(Status::default());
-                let silence = Played { output: DeviceOutput::Silence, adapter: None };
-                let stream = build_as(&trial, &choice, silence, &status)?;
-                stream.play().map_err(|e| e.to_string())?;
-                let start = std::time::Instant::now();
-                while status.blocks.load(Ordering::Relaxed) == 0 && start.elapsed().as_millis() < 1000 {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                if status.blocks.load(Ordering::Relaxed) == 0 { Err("the sound server plays nothing".to_string()) } else { Ok(()) }
-            });
-            // A server that is not running may be started later: only a stuck one is remembered.
-            let plays = match answer {
-                Some(result) => { result?; true }
-                None => false,
-            };
-            heard.push((name.to_string(), plays));
-            plays
+// How long a sound server has to answer before the next device is tried.
+const SERVER_LIMIT: std::time::Duration = std::time::Duration::from_millis(1500);
+// The sound servers that never answered: each left a thread waiting, so they are not asked again.
+static SERVERS_STUCK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Whether a sound server plays a moment of silence `channels` wide. One can be listed and accept
+/// a format, yet have nowhere to play and wait for ever, so it is tried on a thread of its own
+/// before each opening on the window's thread.
+fn server_plays(name: &str, device: &cpal::Device, rate: u32, channels: u16) -> Result<(), String> {
+    let mut stuck = SERVERS_STUCK.lock().unwrap_or_else(|e| e.into_inner());
+    if stuck.iter().any(|server| server == name) {
+        return Err("the sound server does not answer".into());
+    }
+    let trial = device.clone();
+    let answer = within(SERVER_LIMIT, move || {
+        let choice = probe(&trial, rate, channels)?.choice;
+        let status = Arc::new(Status::default());
+        let silence = Played { output: DeviceOutput::Silence, adapter: None };
+        let stream = build_as(&trial, &choice, silence, &status)?;
+        stream.play().map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        while status.blocks.load(Ordering::Relaxed) == 0 && start.elapsed().as_millis() < 1000 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-    };
-    if plays { Ok(()) } else { Err("the sound server does not answer".into()) }
+        if status.blocks.load(Ordering::Relaxed) == 0 { Err("the sound server plays nothing".to_string()) } else { Ok(()) }
+    });
+    answer.unwrap_or_else(|| {
+        stuck.push(name.to_string());
+        Err("the sound server does not answer".into())
+    })
 }
 impl AudioDevice {
     // Startup negotiates one supported sample format. Runtime errors are
@@ -627,7 +630,7 @@ impl AudioDevice {
             let servers = forced_device().is_none() && cfg!(target_os = "linux");
             first_open(found, |name, device| {
                 if servers && [PULSE, PIPEWIRE].contains(&name) {
-                    server_plays(name, &device, rate)?;
+                    server_plays(name, &device, rate, if name == PULSE && channels == 12 { 2 } else { channels })?;
                 }
                 Self::try_open(name, &device, rate, channels, stereo, &mut output, twelve.as_ref())
             })
