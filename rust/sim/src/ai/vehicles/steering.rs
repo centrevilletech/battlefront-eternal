@@ -13,6 +13,10 @@ use super::world::{kind, num, Obj, Orbit, PilotEnv, Request, Steer, Stick, UnitV
 const WALKER_HOLD: f64 = 7.5;
 const WALKER_PRESS: f64 = 3.0;
 const WALKER_STUCK_RADIUS: f64 = 10.0;
+/// 2005: the pace (m/s) a small walker frees itself at, and the longest it backs off (s). A tauntaun backs as fast as it
+/// runs (20 m/s): turning as it went took it 80 m back, and against a wall, unable to turn, it backed for good.
+const WALKER_FREE_PACE: f64 = 4.0;
+const WALKER_BACK_TIME: f64 = 3.0;
 /// Enhanced, 2005: how far behind a hover backing off its footprint is set down,
 /// the deepest drop to a floor there that still carries it, how high above its
 /// own floor that floor is looked for from, and how far below it the floor it
@@ -294,7 +298,7 @@ pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Optio
     let valid = req.as_ref().is_some_and(|r| r.valid);
     let stick_sq = out.forward * out.forward + out.right * out.right;
     let blocked = enhanced && steer_state(w, unit.obj, |st| hover_blocked(st, unit, env, valid, stick_sq, dt));
-    hover_recovery(w, unit, env, out, blocked, enhanced);
+    hover_recovery(w, unit, env, out, blocked, enhanced, None);
 }
 
 /// Enhanced, 2005: a hover's pressed count ends after a gap this long without a valid request (a stop, a hold, the
@@ -386,13 +390,16 @@ fn ground_blocked(state: &mut Steer, unit: &UnitView, env: &Env, request: Option
 /// recovery starts, a hover that would drop off a ledge turns where it stands
 /// instead, its sideways stick let go too; its pressed count starts over when
 /// a recovery starts and when it ends.
-fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool, enhanced: bool) {
+/// `walker` (small 2005 walkers, the tauntaun): the stick for [`WALKER_FREE_PACE`]. It backs off at
+/// that, turning as fast as it can, for [`WALKER_BACK_TIME`] at most.
+fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool, enhanced: bool, walker: Option<f64>) {
     let now = env.now;
     // The recovery's phase this tick: none, backing off, or driving out.
     let backing = steer_state(w, unit.obj, |st| {
         if num(st.recovery) == 0.0 {
             if (env.status != 0.0 || blocked) && now > num(st.last_recovery) + 4.0 {
                 st.recovery = Some(1.0);
+                st.recovery_since = Some(now);
                 st.saved_forward = Some(body_forward(unit));
                 st.hover_progress = None;
             } else {
@@ -402,7 +409,7 @@ fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out:
         if num(st.recovery) == 1.0 {
             let fwd = body_forward(unit);
             let saved = st.saved_forward.unwrap_or_default();
-            if saved.dot(&fwd) < 0.0 {
+            if saved.dot(&fwd) < 0.0 || (walker.is_some() && now > num(st.recovery_since) + WALKER_BACK_TIME) {
                 st.recovery = Some(2.0);
                 st.recovery_since = Some(now);
             } else {
@@ -423,12 +430,12 @@ fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out:
                 out.forward = 0.0;
                 out.right = 0.0;
             } else {
-                out.forward = -1.0;
+                out.forward = -walker.unwrap_or(1.0);
             }
-            out.turn = 0.5;
+            out.turn = if walker.is_some() { 1.0 } else { 0.5 };
         }
         Some(false) => {
-            out.forward = 1.0;
+            out.forward = walker.unwrap_or(1.0);
             out.turn = 0.5;
         }
     }
@@ -486,7 +493,9 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         (holding, pressing, recovering, wedged, blocked)
     });
     if !holding && (recovering || pressing || wedged || blocked) {
-        hover_recovery(w, unit, env, out, blocked, false);
+        let small = swbf2 && c.ai_size_type.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("small"));
+        let stick = small.then(|| min(1.0, WALKER_FREE_PACE / or(c.max_speed, WALKER_FREE_PACE)));
+        hover_recovery(w, unit, env, out, blocked, false, stick);
     }
     let replan_kind = steer_state(w, unit.obj, |st| {
     if recovering && num(st.recovery) == 0.0 {
@@ -791,8 +800,8 @@ mod hover_recovery_tests {
         fn relation(&mut self, _: f64, _: f64) -> f64 { unimplemented!() }
         fn los(&mut self, _: &Vector3, _: &Vector3) -> Option<bool> { unimplemented!() }
         fn sphere(&mut self, _: Obj) -> Sphere { unimplemented!() }
-        fn origin(&mut self, _: Obj) -> Vector3 { unimplemented!() }
-        fn forward(&mut self, _: Obj) -> Vector3 { unimplemented!() }
+        fn origin(&mut self, _: Obj) -> Vector3 { UP }
+        fn forward(&mut self, _: Obj) -> Vector3 { Vector3::new(0.0, 0.0, 1.0) }
         fn mount_origin(&mut self, _: Origin) -> Option<Vector3> { unimplemented!() }
         fn hold_yaw(&mut self, _: Obj, _: f64) -> f64 { unimplemented!() }
         fn eligible_seat(&mut self, _: Obj, _: Obj) -> f64 { unimplemented!() }
@@ -865,6 +874,54 @@ mod hover_recovery_tests {
         let out = input(&mut classic, &request, 10.0, 1.0, 1.0 / 60.0);
         assert_eq!((out.forward, out.turn), (-1.0, 0.5), "{out:?}");
         assert!(out.right != 0.0, "Classic keeps its sideways stick: {out:?}");
+    }
+
+    /// A tauntaun held by walls, unable to move or turn: it backs off at a walk, not its 20 m/s, and not for good:
+    /// it then drives out, and its recovery ends, so its route can be planned again.
+    #[test]
+    fn a_walled_in_tauntaun_stops_backing_off() {
+        let unit = UnitView { kind: kind::WALKER, class: Some(ClassView { max_speed: Some(20.0), ai_size_type: Some("SMALL".into()), ..ClassView::default() }), ..tank() };
+        let request = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
+        let mut w = Deck::new(true);
+        let (mut back, mut out_again, mut ended) = (0, 0, false);
+        for tick in 0..40 {
+            let env = Env { now: 10.0 + f64::from(tick) * 0.25, has_path: true, status: 0.0, min_fly_height: 0.0,
+                max_fly_height: 0.0, controller: None, objective: false };
+            let mut out = Stick::default();
+            walker_input(&mut w, &unit, Some(&request), None, 0.25, &env, &mut out);
+            if w.steer.and_then(|s| s.recovery) == Some(1.0) {
+                assert_eq!((out.forward, out.turn), (-0.2, 1.0));
+                back += 1;
+            } else if w.steer.and_then(|s| s.recovery) == Some(2.0) {
+                assert_eq!((out.forward, out.turn), (0.2, 0.5));
+                out_again += 1;
+            } else if out_again > 0 {
+                ended = true;
+                break;
+            }
+        }
+        assert!((1..=13).contains(&back), "backs off for 3 s at most: {back} ticks");
+        assert!(ended, "the recovery ends");
+    }
+
+    /// A bigger 2005 walker frees itself as before: at full stick, turning at half.
+    #[test]
+    fn a_big_walker_backs_off_as_it_did() {
+        let unit = UnitView { kind: kind::WALKER, class: Some(ClassView { max_speed: Some(8.0), ai_size_type: Some("HUGE".into()), ..ClassView::default() }), ..tank() };
+        let request = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
+        let mut w = Deck::new(true);
+        let mut back = 0;
+        for tick in 0..60 {
+            let env = Env { now: 10.0 + f64::from(tick) * 0.25, has_path: true, status: 0.0, min_fly_height: 0.0,
+                max_fly_height: 0.0, controller: None, objective: false };
+            let mut out = Stick::default();
+            walker_input(&mut w, &unit, Some(&request), None, 0.25, &env, &mut out);
+            if w.steer.and_then(|s| s.recovery) == Some(1.0) {
+                assert_eq!((out.forward, out.turn), (-1.0, 0.5));
+                back += 1;
+            }
+        }
+        assert!(back > 13, "no 3 s limit: {back} ticks");
     }
 
     /// Enhanced: ground that rises 1.2 m behind it (a step up, a ramp) is no ledge: it backs off.

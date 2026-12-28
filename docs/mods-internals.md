@@ -346,7 +346,12 @@ the mod's folder when the step ends; `.prepare-mod.json` records the finished
 steps, the missions and the problems found. The client runs the tools into
 `<generation>.work` and renames it to `<generation>` once the run is complete,
 so a stopped or failed run is taken up where it was by the next one, and only a
-complete folder is ever played. A new generation of the tools prepares the mod
+complete folder is ever played. What the client tells the tools (the replaced files, the
+options) lies beside the work folder, never in it: a 2004 mod's work folder is
+its content root, and every file there is listed as the mod's. A mod whose
+finished files are damaged, or whose finished preparation never landed, is
+prepared again from its kept files when the player opens MODS, once a start
+(`ModContext::repairable`). A new generation of the tools prepares the mod
 again. Progress is reported per step with the time left from the steps the run
 has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
@@ -368,9 +373,10 @@ mission's navigation graph and changes to bot behavior.
 A Battlefront II mod can keep a map description while borrowing the game's
 vertex and index files. These files must come from the same preparation
 generation. If an enabled mod was prepared for another generation, the client
-names it at the main menu and plays Battlefront II in Classic mode. In
-**Mods > Installed**, choose **Prepare Again** for each mod marked **Out of
-Date**, or turn those mods off. Once all enabled mods are compatible, the
+names it at the main menu and plays Battlefront II in Classic mode. Opening
+**Mods** prepares each such mod that is on, the smallest first and once a
+start. A player who cancels can turn it off there instead, or choose
+**Prepare Again** later. Once all enabled mods are compatible, the
 saved load order and options take effect again. This leaves the Classic only
 switch and Battlefront (2004) alone. A dedicated server with Battlefront II
 in its rotation asks the operator to run `bfeserver mods prepare <id>`
@@ -866,6 +872,14 @@ and add-on sides it reads. Look rules use the side and class together. An option
 field identifies the exact body or sheet, so two choices can use different assets with the
 same authored name. A successful combination that restores the defaults keeps an empty
 set. The client and server then skip the individual changes for that combination.
+
+The replays run in batches of a bounded count, a few recorder processes at a time (by
+cores and free memory), and each phase logs its time. A batch whose recorder process
+fails or passes its allowance is split until the mission behind it stands alone and
+retried once; a second process failure fails the step naming that mission, so a mod is
+never marked complete with looks lost to a process failure. Errors the recorder itself
+reports for a replay stay per-mission, as they always were. All replay passes together
+have one total time limit.
 
 File queries during setup use the active game tree. The option flags belong to the
 selected configuration. Each prepared mission keeps its positive setup probes so the

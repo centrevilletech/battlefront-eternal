@@ -315,7 +315,10 @@ up, pitched down by TiltValue, and turns toward that at AimTension (1/s); it
 rests at TrackCenter in the craft's frame and TrackOffset (right, up, back) in
 its own, walls pulling it in, and each of its axes eases there separately at
 MoveTension (1/s: the share of the way an update moves it is 1 - e^(-rate x
-step); MoveTensionX, Y and Z set one axis, a pair for its two ways). The frame
+step); MoveTensionX, Y and Z set one axis, a pair for its two ways). How far
+that leaves it behind a moving craft depends on the step, so every frame keeps
+the trail of 60 updates a second and the craft stays still in the picture at
+any frame time. The frame
 is the one the craft flies by, so the camera never leans with the drawn hull.
 Its field of view is ThirdPersonFOV across, 48° unless the section sets one,
 the vertical following the window's shape; it does not change with speed or
@@ -484,6 +487,9 @@ edges of a wider window. Two small movements of
 the originals are not drawn: a walker's cockpit nodding with its steps, and a
 2005 flyer's sliding closer with its speed. VIEWPOINT in the pause menu and the
 perspective key change the same view, and each shows what the other chose.
+A flown craft has its own view (STARFIGHTER COCKPIT VIEW). Leaving it
+keeps the view then in use.
+The next battle starts in the view last used on foot (`groundFirstPerson` in the profile).
 
 - What is struck (`Vehicle.exposedSeat`, `SeatLease.exposed`,
   `Unit.updateSpheres`): his body as his seat poses it, from the same clip
@@ -710,9 +716,22 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   zero. The barrel takes the seat's pitch (10° down and 15° up in 2004,
   15° each way in 2005). The muzzle moves with the barrel while the
   gunner stays level on the turret. At close range the shot can converge
-  on the gunner’s sight line when the point is ahead of the muzzle and
-  within the seat’s elevation limits. A camera with no defined pitch arc
-  does not by itself move a fixed gun.
+  on the gunner's sight line when the point is ahead of the muzzle and
+  within the seat's elevation limits measured in the turret parent's local
+  frame (shared by simulation and client prediction). A camera with no
+  defined pitch arc does not by itself move a fixed gun.
+- Turret nodes are posed in the hull's local frame (accounting for hull
+  pitch and roll on slopes and banking turns). A yaw-only turret ring
+  (`PitchTurnFactor = 0`, non-split) applies a rate-limited yaw parallax
+  correction (at most 1.5 rad/s) toward the sight hit, for a person's seat
+  only, so pitch-only child guns stay aligned with the reticle without
+  visible single-tick ring jumps. A bot's ring turns only at its seat's rate.
+- A human seat's aim origin is shared between simulation and client
+  prediction (`seat_aim_origin`): the seat's eye in first person, and the
+  chase camera's rest position brought forward along the aim to the eye's
+  plane in third person. Weapons with no aimer nodes converge onto that
+  target when it lies ahead of the muzzle for human crew; bots keep firing
+  along their seat aim.
 - Unchanged and confirmed: the aim point is the camera ray's first hit up to
   512 m (a bot's target's aim point); the reticle sits on the screen's
   centre line at the height of the point 1024 m along the view aim; bolts

@@ -116,6 +116,47 @@ class VirtualGameOverlay(unittest.TestCase):
 
 
 class ExtraStringsAndPruning(unittest.TestCase):
+    def test_a_replaced_core_archive_leaves_the_games_maps_prepared_in_the_menus(self):
+        def entry(name, ready, gcw="qq1a"):
+            return {"id": "qq1", "name": name, "extracted": ready, "eras": {
+                "cw": {"mission": "qq1r", "extracted": ready}, "gcw": {"mission": gcw, "extracted": ready}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base, mod = Path(tmp) / "base", Path(tmp) / "mod"
+            write_json(base / "common/shell/shell.json", {"maps": [entry("QUARRY", True)]})
+            catalog = mod / "common/shell/shell.json"
+            # The mod's own folder holds none of the game's maps, so its catalog calls them unprepared.
+            write_json(catalog, {"maps": [entry("QUARRY", False)]})
+            zero_mod_replace._prune_shell_json(mod, base)
+            self.assertFalse(catalog.exists(), "nothing of the catalog is the mod's")
+            write_json(catalog, {"maps": [entry("NEW NAME", False, gcw="qq1x")]})
+            zero_mod_replace._prune_shell_json(mod, base)
+            changed = json.loads(catalog.read_bytes())["maps"][0]
+            self.assertEqual((changed["name"], changed["extracted"], changed["eras"]["cw"]["extracted"]), ("NEW NAME", True, True))
+            self.assertFalse(changed["eras"]["gcw"]["extracted"], "a mission of the mod's own is not the library's")
+
+    def test_a_mods_archive_that_is_not_whole_is_named_in_plain_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            whole = chunk(b"ucfb", b"abcdefgh")
+            files = {"side/ok.lvl": whole, "side/cut.lvl": whole[:-3], "side/empty.lvl": b"", "side/page.lvl": b"<html></html>",
+                     "sound/common.bnk": b"not checked"}
+            replaces = {target: touch(Path(tmp) / target, data) for target, data in files.items()}
+            bad = zero_mod_replace.bad_archives(replaces, Path(tmp))
+            self.assertEqual(sorted(bad), ["side/cut.lvl", "side/empty.lvl", "side/page.lvl"])
+            self.assertEqual(bad["side/cut.lvl"], "The mod's file side/cut.lvl is cut short. Download the mod again and add it again.")
+            self.assertIn("is empty", bad["side/empty.lvl"])
+            self.assertEqual(zero_mod_replace.step_error("side:page", bad, "no units"),
+                             bad["side/page.lvl"] + " (no units)")
+            first = next(iter(bad.values()))
+            self.assertEqual(zero_mod_replace.step_error("effects:map", bad, "no archive"), first + " (no archive)")
+            self.assertEqual(zero_mod_replace.step_error("effects:map", {}, "no archive"), "no archive")
+
+    def test_the_runs_copy_of_the_game_is_not_the_mods_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            touch(Path(tmp) / "sides/qrk/units.json", b"{}")
+            touch(Path(tmp) / "replace-ab12/virtual-game/GameData/Data/_LVL_PC/core.lvl", b"stock")
+            self.assertEqual(zero_mod_replace.overlay_inventory(Path(tmp))[0], ["sides/qrk/units.json"])
+
     def test_companion_tiers_keep_separate_pages_and_authored_role_metrics(self):
         import zero_mod_options
         from test_class_art2 import bitmap

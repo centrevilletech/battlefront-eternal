@@ -119,6 +119,17 @@ pub fn cast_static_in(world_ctx: &mut crate::world::owner::World, world: usize, 
 }
 
 pub fn cast_static_masked_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool, category: u8) -> Option<CastHit> {
+    // A soldier's crosshair and arcs look for what his rounds will meet, though they are cast
+    // while the craft show soldiers the bodies he walks against. Classic keeps them on those.
+    if category == bfe_content::collision::mask::ORDNANCE && !static_only && world_ctx.space.as_deref().is_some_and(|s| s.drawn_hulls) {
+        return crate::space::hulls_meet(world_ctx, crate::space::flight::HullMeets::Shots, |w| {
+            cast_shown_in(w, world, origin, direction, far, static_only, category)
+        });
+    }
+    cast_shown_in(world_ctx, world, origin, direction, far, static_only, category)
+}
+
+fn cast_shown_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool, category: u8) -> Option<CastHit> {
     let s = &mut world_ctx.collision.state;
     let ray = collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
     let candidates = &mut world_ctx.collision.candidates;

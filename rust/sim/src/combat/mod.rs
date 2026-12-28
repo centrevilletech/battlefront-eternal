@@ -23,3 +23,5 @@ pub(crate) mod live;
 #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
 pub mod weapons;
 pub mod world;
+#[cfg(test)]
+mod sniper_audit;

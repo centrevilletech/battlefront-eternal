@@ -325,6 +325,9 @@ pub struct Prepared {
     pub actor_classes: Vec<usize>,
     pub weapon_classes: Vec<usize>,
     pub combat_classes: Vec<usize>,
+    /// By wire definition id: a mine's fuse in seconds (its `LifeSpan`),
+    /// where it has one; the audio scene ticks it away with `TickSound`.
+    pub item_timers: Vec<Option<f64>>,
     /// By wire definition id: a 2005 auto turret round's gun's sound class (its
     /// FireSound plays where the round leaves); usize::MAX for every other.
     pub turret_fire: Vec<usize>,
@@ -1153,6 +1156,12 @@ impl Prepared {
         // Combat definitions use their own one-based registry, independent
         // of weapon ids. Terminals carry this id after the projectile retires.
         let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.definitions().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
+        let item_timers = std::iter::once(None).chain(defs.registry.definitions().map(|(_, def)| {
+            (text(def.get("base")) == "mine")
+                .then(|| def.get("LifeSpan").and_then(Value::as_f64))
+                .flatten()
+                .filter(|span| span.is_finite() && *span > 0.)
+        })).collect();
         let mut turret_fire = vec![usize::MAX; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
             let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
@@ -1219,6 +1228,7 @@ impl Prepared {
             actor_classes,
             weapon_classes,
             combat_classes,
+            item_timers,
             turret_fire,
             combat_count: defs.registry.combat.len(),
             deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),

@@ -325,6 +325,8 @@ pub struct Swbf2Battle {
     /// Parked contact heights by side/class, with bind heights by model
     /// for craft without a lift clip. An explicit LandedHeight wins.
     pub craft_model_floors: Vec<(String, f64)>,
+    /// The surface each flyer class is drawn with while it stands on a deck.
+    pub parked_hulls: Vec<crate::content::ParkedHull>,
     /// Ordered animation bank names per `"<side>/<class>"` (common first, then
     /// unit-specific side banks so overrides win).
     pub unit_anim_banks: Vec<(String, Vec<String>)>,
@@ -770,6 +772,7 @@ impl Battle {
         let mut raw_sides: Vec<SideFiles> = Vec::new();
         let mut side_anim_banks: Vec<(String, Value, Rc<[u8]>)> = Vec::new();
         let mut craft_model_floors: Vec<(String, f64)> = Vec::new();
+        let mut parked_hulls = Vec::new();
         let mut unit_anim_banks: Vec<(String, Vec<String>)> = Vec::new();
         let mut unit_clip_names: Vec<(String, HashMap<String, Vec<String>>)> = Vec::new();
         let mut roster = RosterReport {
@@ -928,12 +931,12 @@ impl Battle {
             let rigs_path = format!("{dir}/craftrigs.json");
             if let Some(rigs) = f.optional_json_strict(&rigs_path)? {
                 let buf = f.bin(&format!("{dir}/craftrigs.bin"))?;
-                craft_model_floors.extend(
-                    crate::content::parked_floors(
-                        &units_val, sname, &rigs, &buf, &f.bin(&format!("{dir}/craftrigs_index.bin"))?,
-                        &s_anim_json, &s_anim_bin,
-                    ).map_err(|e| format!("{rigs_path}: {e}"))?,
-                );
+                let parked = crate::content::parked_craft(
+                    &units_val, sname, &rigs, &buf, &f.bin(&format!("{dir}/craftrigs_index.bin"))?,
+                    &s_anim_json, &s_anim_bin, !map_admission.has_terrain,
+                ).map_err(|e| format!("{rigs_path}: {e}"))?;
+                craft_model_floors.extend(parked.floors);
+                parked_hulls.extend(parked.hulls);
             }
             side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
             raw_sides.push(SideFiles {
@@ -1130,6 +1133,7 @@ impl Battle {
             common_anim_bin: common_anim_bin.clone(),
             side_anim_banks,
             craft_model_floors,
+            parked_hulls,
             unit_anim_banks,
             unit_clip_names,
             roster,

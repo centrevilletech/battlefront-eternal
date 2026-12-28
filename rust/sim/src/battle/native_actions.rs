@@ -268,7 +268,15 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
         Some(&space.profiles.get(craft.profile_index)?.class_name)
     }
     fn command_flyer(&mut self, target: FlyerTarget<'_>, command: FlyerCommand) -> RuleResult<()> {
-        self.w.space_mut().ok_or(RuleError::NotAvailable)?.command_flyer(target, command)
+        let w = &mut *self.w;
+        let mut space = w.space.take().ok_or(RuleError::NotAvailable)?;
+        let done = space.command_flyer(target, command);
+        // A craft told to land or take off changes the hull rounds meet at once, not a tick later.
+        if done.is_ok() && space.drawn_hulls {
+            space.sync_craft_bodies(&mut w.collision, w.movement.flags_mut());
+        }
+        w.space = Some(space);
+        done
     }
     fn command_post(&self, s: &Store, object: &ObjectHandle) -> Option<Ref<Post>> {
         // A destructible post's name resolves to its physical building.

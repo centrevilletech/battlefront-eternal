@@ -1,6 +1,8 @@
 //! Persistent storage and the native calls used by Vehicle.fireSeat.
 #[cfg(test)]
 mod atte;
+#[cfg(test)]
+mod seat_aim_audit;
 
 use super::*;
 use crate::units::f3::{self, WorldServices};
@@ -527,9 +529,11 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         Some((m, muzzle, h.pose.as_ref().unwrap().seats[seat].target, h.bot_aim(seat)))
     }) else { return; };
     let tow = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().birth.tow;
-    let fallback = if tow { tow_aim_in(world_ctx, r, seat, wr, &muzzle).unwrap_or(bot) } else { bot };
+    let tow_override = if tow { tow_aim_in(world_ctx, r, seat, wr, &muzzle) } else { None };
+    let fallback = tow_override.unwrap_or(bot);
     let mut direction = geometry_in(world_ctx, r, |h, weapons| {
-        h.shot_direction(seat, weapon, m.aimer, &weapons.get(wr).unwrap().keys, &muzzle, target.as_ref(), Some(&fallback))
+        let aim_target = if tow_override.is_some() { None } else { target.as_ref() };
+        h.shot_direction(seat, weapon, m.aimer, &weapons.get(wr).unwrap().keys, &muzzle, aim_target, Some(&fallback))
     });
     spread(yaw, pitch, &mut direction, &mut Vector3::default());
     let v = world_ctx.sim.store.vehicle.get(r).unwrap();
@@ -681,7 +685,7 @@ fn leg_hit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, point
 /// Vehicle.towAim: a body hit may choose a command walker even when it is
 /// friendly; nearestWalker is the fallback and excludes friends and dead hulls.
 fn tow_aim_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: usize, wr: Ref<Mounted>, muzzle: &Vector3) -> Option<Vector3> {
-    let (origin, direction) = geometry_in(world_ctx, r, |h, _| (h.seat_eye(seat), h.bot_aim(seat)));
+    let (origin, direction) = geometry_in(world_ctx, r, |h, _| (h.aim_origin(seat), h.bot_aim(seat)));
     let range = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap().birth.range;
     let body = world_ctx.sim.store.vehicle.get(r).unwrap().body.slot;
     let hit = JsWorld::new_in(world_ctx, r.slot).cast(&origin, &direction, range, Some(body));
@@ -1126,13 +1130,26 @@ impl State {
         let v = store.vehicle.get(r).unwrap();
         let h = &mut c.geometry;
         h.id = r; h.alive = v.alive; h.flying = v.flying;
-        h.position = vec(&v.position); h.yaw = v.yaw;
+        h.position = vec(&v.position); h.yaw = v.yaw; h.tilt = v.tilt; h.roll = v.roll;
         h.center = vec(&v.center); h.size = vec(&v.size); h.matrix.elements = v.matrix;
         h.quaternion = three::Quaternion::new(v.quaternion[0], v.quaternion[1], v.quaternion[2], v.quaternion[3]);
         h.seat_index = v.seat_index as usize;
         for (i, s) in h.seats.iter_mut().enumerate() {
+            if let Some(view) = v.seat_views.get(i) {
+                s.pitch_limits = view.pitch_limits;
+                s.yaw_limits = view.yaw_limits;
+                s.wrap_yaw = view.wrap_yaw;
+            }
             s.aim_yaw = v.seats[i].aim_yaw; s.pitch = v.seats[i].pitch;
-            s.lease = v.seats[i].lease.map(|_| crate::vehicles::hull::Lease { human: v.seat_leases[i].human == Some(true), ..Default::default() });
+            s.lease = v.seats[i].lease.map(|_| {
+                let l = &v.seat_leases[i];
+                let unit = match l.unit { crate::store::Nullable::Value(u) => Some(u), _ => None };
+                let human = l.human == Some(true);
+                let network_human = l.network_human == Some(true);
+                let first_person = (human || network_human)
+                    && unit.and_then(|u| store.unit.get(u)).is_some_and(|u| u.combat.first_person);
+                crate::vehicles::hull::Lease { human, network_human, first_person, unit, ..Default::default() }
+            });
         }
         std::mem::swap(h.pose.as_mut().unwrap(), &mut poses[r.slot as usize].as_mut().unwrap().pose);
         let result = run(h, &self.weapons);

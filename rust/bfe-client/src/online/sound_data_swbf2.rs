@@ -3209,6 +3209,10 @@ impl SoundInputs {
             actor_classes,
             weapon_classes,
             combat_classes,
+            // No item fuses in a 2005 battle this release: its tick
+            // sound and rhythm have not been compared with the 2005
+            // game, so the scene is fed no timed items here.
+            item_timers: Vec::new(),
             turret_fire,
             combat_count: self.registry_combat_count,
             deployed: self.registry_deployed.clone(),

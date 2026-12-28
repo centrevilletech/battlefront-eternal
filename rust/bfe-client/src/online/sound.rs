@@ -334,6 +334,11 @@ pub struct Sound {
     held: Vec<Held>,
     cosmetic: bfe_sim::wire::cosmetics::Compact,
     combat_classes: Vec<usize>,
+    // A timed mine's fuse by wire definition id, and the item lives fed
+    // to the audio scene last frame (their generations, by wire item id).
+    item_timers: Vec<Option<f64>>,
+    item_lives: Vec<Option<f64>>,
+    item_fed: Vec<usize>,
     // A 2005 auto turret round's gun's sound class, by wire definition id.
     turret_fire: Vec<usize>,
     // Ids past the combat registry (deployed ones) sound only while the
@@ -439,6 +444,7 @@ pub struct Sound {
 }
 impl Sound {
     pub fn new(prepared: Prepared, collision: Collision, world: u32) -> Self {
+        let item_slots = prepared.runtime.phase.items.len();
         let mail = Arc::new(Mailbox::new());
         let output = Some(LiveOutput { output: Box::new(prepared.output), mail: mail.clone(), next: FRAMES, volume: f32::NAN, headless: false });
         Self {
@@ -466,6 +472,9 @@ impl Sound {
             held: Vec::with_capacity(HELD),
             cosmetic: Default::default(),
             combat_classes: prepared.combat_classes,
+            item_timers: prepared.item_timers,
+            item_lives: vec![None; item_slots],
+            item_fed: Vec::with_capacity(64),
             turret_fire: prepared.turret_fire,
             combat_count: prepared.combat_count,
             deployed: prepared.deployed,
@@ -1224,6 +1233,11 @@ impl Sound {
         // A paused window keeps the newest bounded tail without reserving.
         if self.epoch != receiver.epoch {
             self.epoch = receiver.epoch;
+            for id in self.item_fed.drain(..) {
+                self.runtime.phase.items[id] = [0.; item::STRIDE];
+                self.runtime.phase.item_state[id] = Default::default();
+            }
+            self.item_lives.fill(None);
             self.own_target = None;
             self.saber_contact = 0;
             self.hero_power_seq = 0;
@@ -1780,6 +1794,21 @@ impl Sound {
             }
         }
         runtime.phase.post_count = self.posts.len().min(runtime.phase.posts.len());
+        // Timed mines tick in the audio scene: feed it the live items.
+        feed_item_timers(
+            &mut runtime.phase.items,
+            &mut runtime.phase.item_state,
+            &mut runtime.phase.item_count,
+            receiver.active().filter(|row| row[r::KIND] == k::ITEM as f64),
+            &ItemFuses {
+                classes: &self.combat_classes,
+                timers: &self.item_timers,
+                combat_count: self.combat_count,
+                deployed_ok: self.deployed_ok,
+            },
+            &mut self.item_lives,
+            &mut self.item_fed,
+        );
         let mut seen = [false; OWN + 1];
         // Build the current pilot relation once. Looking through every unit
         // for every hull turns this frame into O(vehicles * actors), despite
@@ -3550,6 +3579,175 @@ mod lock_tests {
     }
 }
 
+/// One live item for the audio scene's mine timer (`scene_items`): a mine
+/// with a fuse and a sound class, at its place on the field. No remaining
+/// life travels on the wire, so the scene ages the fuse from first sight.
+/// An inactive item still yields its row, clearing the timer.
+fn audio_item_row(
+    row: &[f64; r::STRIDE],
+    classes: &[usize],
+    timers: &[Option<f64>],
+    combat_count: usize,
+    deployed_ok: bool,
+) -> Option<[f64; item::STRIDE]> {
+    let id = row[r::ID];
+    if !id.is_finite() || id < 0. || id.fract() != 0. {
+        return None;
+    }
+    let definition = row[r::DEFINITION_ID];
+    if !definition.is_finite() || definition < 0. || definition.fract() != 0. {
+        return None;
+    }
+    // The same guard every other definition sounding here keeps: past the
+    // combat registry only while the server names our deployed paths.
+    if !(definition as usize <= combat_count || deployed_ok) {
+        return None;
+    }
+    let span = timers.get(definition as usize).copied().flatten()?;
+    let class = classes.get(definition as usize).copied().filter(|class| *class != usize::MAX)?;
+    let mut out = [0.; item::STRIDE];
+    out[item::ID] = id;
+    out[item::CLASS] = class as f64;
+    out[item::X..item::X + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
+    out[item::GONE] = (row[r::ACTIVE] == 0.) as u8 as f64;
+    out[item::LIFE] = f64::INFINITY;
+    out[item::SPAN] = span;
+    out[item::PRESENT] = (row[r::ACTIVE] != 0.) as u8 as f64;
+    out[item::MINE_BASE] = 1.;
+    Some(out)
+}
+
+/// What tells a live item's sound class and fuse: both by definition id.
+struct ItemFuses<'a> {
+    classes: &'a [usize],
+    timers: &'a [Option<f64>],
+    combat_count: usize,
+    deployed_ok: bool,
+}
+
+/// Feed one frame of live timed items to the audio scene, by their wire
+/// id. Last frame's are cleared first, so a bomb that left the table
+/// stops ticking on the frame it goes; a re-used id under a new
+/// generation restarts its fuse state. `lives` and `fed` are the caller's
+/// kept buffers, re-used every frame. With no fuses (`timers` empty, the
+/// 2005 battles this release) nothing is fed.
+fn feed_item_timers<'a>(
+    items: &mut [[f64; item::STRIDE]],
+    states: &mut [audio_control::scene::ItemState],
+    count: &mut usize,
+    rows: impl Iterator<Item = &'a [f64; r::STRIDE]>,
+    fuses: &ItemFuses,
+    lives: &mut [Option<f64>],
+    fed: &mut Vec<usize>,
+) {
+    for id in fed.drain(..) {
+        items[id][item::PRESENT] = 0.;
+    }
+    for row in rows {
+        let Some(out) = audio_item_row(row, fuses.classes, fuses.timers, fuses.combat_count, fuses.deployed_ok) else {
+            continue;
+        };
+        let id = out[item::ID] as usize;
+        if id >= items.len() || id >= states.len() || id >= lives.len() {
+            continue;
+        }
+        if lives[id] != Some(row[r::GENERATION]) {
+            lives[id] = Some(row[r::GENERATION]);
+            states[id] = Default::default();
+        }
+        items[id] = out;
+        *count = (*count).max(id + 1);
+        fed.push(id);
+    }
+}
+
+#[cfg(test)]
+mod item_timer_tests {
+    use super::{audio_item_row, feed_item_timers, item, r, ItemFuses};
+
+    #[test]
+    fn a_timed_mine_reaches_the_audio_scene_with_its_fuse() {
+        let classes = [usize::MAX, usize::MAX, usize::MAX, 9];
+        let timers = [None, None, None, Some(5.0)];
+        let mut row = [0.; r::STRIDE];
+        row[r::ID] = 5.;
+        row[r::GENERATION] = 2.;
+        row[r::ACTIVE] = 1.;
+        row[r::DEFINITION_ID] = 3.;
+        row[r::POSITION..r::POSITION + 3].copy_from_slice(&[1., 2., 3.]);
+        let out = audio_item_row(&row, &classes, &timers, 3, false).expect("a timed mine is fed");
+        assert_eq!(out[item::ID], 5.);
+        assert_eq!(out[item::CLASS], 9.);
+        assert_eq!([out[item::X], out[item::Y], out[item::Z]], [1., 2., 3.]);
+        assert_eq!(out[item::PRESENT], 1.);
+        assert_eq!(out[item::MINE_BASE], 1.);
+        assert_eq!(out[item::SPAN], 5.);
+        assert_eq!(out[item::GONE], 0.);
+        // No remaining life travels on the wire: the scene ages it itself.
+        assert!(!out[item::LIFE].is_finite());
+        // Gone from the field: the row clears the timer instead of ticking.
+        row[r::ACTIVE] = 0.;
+        let out = audio_item_row(&row, &classes, &timers, 3, false).expect("an inactive mine still clears");
+        assert_eq!(out[item::PRESENT], 0.);
+        // A mine with no fuse (a land mine) and an unknown class are not fed.
+        row[r::ACTIVE] = 1.;
+        row[r::DEFINITION_ID] = 2.;
+        assert_eq!(audio_item_row(&row, &classes, &timers, 3, false), None);
+        row[r::DEFINITION_ID] = 3.;
+        assert_eq!(audio_item_row(&row, &[usize::MAX; 4], &timers, 3, false), None);
+        // An id past the combat registry sounds only while the server
+        // names this client's deployed paths, like every other definition.
+        assert_eq!(audio_item_row(&row, &classes, &timers, 2, false), None);
+        assert!(audio_item_row(&row, &classes, &timers, 2, true).is_some());
+    }
+
+    fn bomb(id: f64, generation: f64) -> [f64; r::STRIDE] {
+        let mut row = [0.; r::STRIDE];
+        row[r::ID] = id;
+        row[r::GENERATION] = generation;
+        row[r::ACTIVE] = 1.;
+        row[r::DEFINITION_ID] = 3.;
+        row
+    }
+
+    #[test]
+    fn a_frame_feeds_its_bombs_and_the_next_clears_the_gone() {
+        let classes = [usize::MAX, usize::MAX, usize::MAX, 9];
+        let timers = [None, None, None, Some(5.0)];
+        let fuses = ItemFuses { classes: &classes, timers: &timers, combat_count: 3, deployed_ok: false };
+        let mut items = vec![[0.; item::STRIDE]; 8];
+        let mut states = vec![audio_control::scene::ItemState::default(); 8];
+        let mut lives = vec![None; 8];
+        let mut fed = Vec::new();
+        let mut count = 0;
+        // Two bombs on the field at once, each under its own wire id.
+        let rows = [bomb(3., 1.), bomb(5., 1.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
+        assert_eq!(items[3][item::PRESENT], 1.);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        assert_eq!(items[5][item::SPAN], 5.);
+        assert_eq!(count, 6);
+        assert_eq!(lives[3], Some(1.));
+        assert_eq!(lives[5], Some(1.));
+        // The next frame without the first bomb clears it on that frame;
+        // the second keeps ticking.
+        let rows = [bomb(5., 1.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
+        assert_eq!(items[3][item::PRESENT], 0.);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        // The same id back under a new generation starts a new life.
+        let rows = [bomb(5., 2.)];
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
+        assert_eq!(items[5][item::PRESENT], 1.);
+        assert_eq!(lives[5], Some(2.));
+        // A 2005 battle carries no fuses this release: nothing is fed,
+        // and last frame's rows are still cleared.
+        feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &ItemFuses { timers: &[], ..fuses }, &mut lives, &mut fed);
+        assert_eq!(items[5][item::PRESENT], 0.);
+        assert!(fed.is_empty());
+    }
+}
+
 fn retire_weapon(phase: &mut audio_control::phase::Phase, id: usize) {
     let mut row = [0.; weapon::STRIDE];
     row[weapon::ID] = id as f64;
@@ -3875,6 +4073,7 @@ mod batch_tests {
             actor_classes: Vec::new(),
             weapon_classes: Vec::new(),
             combat_classes: Vec::new(),
+            item_timers: Vec::new(),
             turret_fire: Vec::new(),
             combat_count: usize::MAX,
             deployed: Vec::new(),
@@ -4136,6 +4335,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            item_timers: Vec::new(),
             turret_fire: Vec::new(),
             combat_count: usize::MAX,
             deployed: Vec::new(),
@@ -4358,6 +4558,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            item_timers: Vec::new(),
             turret_fire: Vec::new(),
             combat_count: usize::MAX,
             deployed: Vec::new(),
@@ -4625,6 +4826,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            item_timers: Vec::new(),
             turret_fire: Vec::new(),
             combat_count: usize::MAX,
             deployed: Vec::new(),
@@ -4899,6 +5101,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            item_timers: Vec::new(),
             turret_fire: Vec::new(),
             combat_count: usize::MAX,
             deployed: Vec::new(),

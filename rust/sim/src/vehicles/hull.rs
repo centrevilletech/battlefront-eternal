@@ -61,6 +61,7 @@ pub fn or_zero(x: f64) -> f64 {
 pub struct Lease {
     pub human: bool,
     pub network_human: bool,
+    pub first_person: bool,
     pub forward: f64,
     pub right: f64,
     pub turn: f64,

@@ -386,6 +386,9 @@ impl Phase {
             self.soldier.reset(def);
             self.soldier.definition = id;
         }
+        if flag(a, f::SOLDIER_RESET) {
+            self.motion.forget_body();
+        }
         // FirstPersonMotion.update formerly ran before any camera branch.
         // Its air and posture inputs belong to the displayed predicted body.
         // Camera section posture separately follows the live soldier contract.
@@ -814,6 +817,10 @@ impl Phase {
                 &mut cam,
                 world,
             );
+        }
+        // A gunner who left his turret takes it up again as a new one.
+        if mode != modes::TURRET as f64 {
+            self.last_turret = -1.0;
         }
         if !dead && !flag(a, f::PROJECT_ONLY) {
             self.death.watch::<T>(&cam, active_dt)

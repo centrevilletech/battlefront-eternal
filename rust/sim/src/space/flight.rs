@@ -596,7 +596,56 @@ pub struct SpaceFlightProfile {
     pub flight_tree: Option<u32>,
     pub soldier_tree: Option<u32>,
     pub craft_tree: Option<u32>,
+    /// What shots meet while the craft stands landed, in a battle that is not Classic
+    /// (`None`: `collision_tree`). Set by [`ParkedShots::give`].
+    pub parked_hull: Option<ParkedShots>,
     pub weapons: Vec<SpaceWeaponSpec>,
+}
+
+/// The drawn hull of a landed craft as shots meet it. The 2005 game's own
+/// hull can close an opening people see and stand in, such as a gunship's
+/// bay, with a surface nobody sees. In a battle that is not Classic a parked
+/// craft stops a round where it is drawn, so an open bay lets rounds in and
+/// out alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParkedShots {
+    pub tree: u32,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+}
+
+impl ParkedShots {
+    pub fn install(collision: &mut CollisionOwner, positions: &[f32], indices: &[u32]) -> Option<Self> {
+        if indices.is_empty() { return None; }
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for &i in indices {
+            for k in 0..3 {
+                let v = f64::from(positions[i as usize * 3 + k]);
+                lo[k] = v8math::min(lo[k], v);
+                hi[k] = v8math::max(hi[k], v);
+            }
+        }
+        let pos_id = collision.positions(positions);
+        let bvh = build_bvh(Positions::F32(positions), indices);
+        let tree = collision.tree(pos_id, indices, &bvh);
+        for (i, slot) in collision.tree_polygon_ids(tree, (indices.len() / 3) as u32).iter_mut().enumerate() {
+            *slot = i as u32;
+        }
+        Some(Self { tree, bounds_min: lo, bounds_max: hi })
+    }
+
+    /// Gives each of `profiles` the drawn hull `battle` has for its class. A
+    /// class without one (a library or a mod without craft rigs) keeps the
+    /// game's own.
+    pub fn give(battle: &bfe_content::battle::Battle, profiles: &mut [SpaceFlightProfile], collision: &mut CollisionOwner) {
+        let hulls = battle.swbf2.as_ref().map_or(&[][..], |s| s.parked_hulls.as_slice());
+        for profile in profiles {
+            let key = format!("{}/{}", profile.side, profile.class_name);
+            if let Some(hull) = hulls.iter().find(|h| h.craft.eq_ignore_ascii_case(&key)) {
+                profile.parked_hull = Self::install(collision, &hull.positions, &hull.indices);
+            }
+        }
+    }
 }
 
 /// Fallback values for properties absent from a prepared definition.
@@ -665,6 +714,7 @@ pub const PROVISIONAL_FLIGHT_DEFAULTS: SpaceFlightProfile = SpaceFlightProfile {
             flight_tree: None,
             soldier_tree: None,
             craft_tree: None,
+            parked_hull: None,
             weapons: Vec::new(),
 };
 
@@ -689,6 +739,27 @@ impl SpaceFlightProfile {
     pub fn rest_height(&self) -> f64 {
         self.landed_height
             .unwrap_or(-self.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y)
+    }
+
+    /// The hull that stops shots while the craft is in `state`.
+    pub fn shot_tree(&self, state: SpaceFlightState) -> Option<u32> {
+        match state {
+            SpaceFlightState::Flying => self.flight_tree,
+            SpaceFlightState::Landed => self.parked_hull.map(|hull| hull.tree),
+            _ => None,
+        }.or(self.collision_tree)
+    }
+
+    /// The box of [`Self::shot_tree`] and of the craft's collision geometry.
+    pub fn shot_bounds(&self, state: SpaceFlightState) -> ([f64; 3], [f64; 3]) {
+        let (lo, hi) = (self.bounds_min, self.bounds_max);
+        match self.parked_hull.filter(|_| state == SpaceFlightState::Landed) {
+            Some(hull) => (
+                std::array::from_fn(|k| v8math::min(lo[k], hull.bounds_min[k])),
+                std::array::from_fn(|k| v8math::max(hi[k], hull.bounds_max[k])),
+            ),
+            None => (lo, hi),
+        }
     }
 
     /// Gaps from a soldier to the landed hull in craft space. A player's
@@ -2269,6 +2340,19 @@ impl SpaceFighter {
         collision_world: usize,
         landed: bool,
     ) -> Option<[f64; 3]> {
+        self.dismount_on_deck_where(profile, bounds, collision, collision_world, landed, |_, _| true)
+    }
+
+    /// [`Self::dismount_on_deck`], passing over a side whose place `free` refuses.
+    pub fn dismount_on_deck_where(
+        &self,
+        profile: &SpaceFlightProfile,
+        bounds: &SpaceBounds,
+        collision: &mut CollisionOwner,
+        collision_world: usize,
+        landed: bool,
+        free: impl Fn(&crate::collision::State, [f64; 3]) -> bool,
+    ) -> Option<[f64; 3]> {
         let [nose, right] = self.level_axes();
         let (lo, hi) = (profile.contact_bounds_min, profile.contact_bounds_max);
         let side = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, v8math::max(-lo[0], hi[0]) + PROVISIONAL_DISMOUNT_WING_PAD);
@@ -2300,10 +2384,13 @@ impl SpaceFighter {
             let floor = collision.ray_hit(collision_world as u32, down, EXIT_DECK_ABOVE + EXIT_DECK_BELOW, ignore)
                 .filter(|(code, h)| *code != MISS && h.py.is_finite())
                 .map(|(_, h)| h.py);
-            match floor {
-                Some(y) => return Some([at[0], y, at[2]]),
-                None if !landed => return Some(at),
-                None => {}
+            let at = match floor {
+                Some(y) => [at[0], y, at[2]],
+                None if !landed => at,
+                None => continue,
+            };
+            if free(&collision.state, at) {
+                return Some(at);
             }
         }
         None
@@ -2640,16 +2727,40 @@ impl SpaceFighter {
     /// another call or the next sync (which shows shots theirs).
     pub fn show_hull(&self, profile: &SpaceFlightProfile, collision: &mut CollisionOwner, meets: HullMeets) {
         let shown = match meets {
-            HullMeets::Shots if self.state == SpaceFlightState::Flying => profile.flight_tree,
-            HullMeets::Shots => None,
-            HullMeets::Soldiers => profile.soldier_tree,
-            HullMeets::Craft => profile.craft_tree,
+            HullMeets::Shots => profile.shot_tree(self.state),
+            HullMeets::Soldiers => profile.soldier_tree.or(profile.collision_tree),
+            HullMeets::Craft => profile.craft_tree.or(profile.collision_tree),
         };
-        if let (Some(kernel), Some(tree)) = (self.kernel_body, shown.or(profile.collision_tree)) {
+        if let (Some(kernel), Some(tree)) = (self.kernel_body, shown) {
             if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
                 body.tree = tree as usize;
             }
         }
+    }
+
+    /// Whether the hull soldiers walk against closes in a soldier with his
+    /// feet at `feet` and his middle `middle` over them: from his shins or his
+    /// middle it is met whichever way he turns, up and down too. A man under a
+    /// wing or lying under a belly, on a hull or against one is not closed in.
+    pub fn encloses(&self, profile: &SpaceFlightProfile, s: &crate::collision::State, feet: [f64; 3], middle: f64) -> bool {
+        let Some(tree) = profile.soldier_tree.or(profile.collision_tree) else { return false };
+        let (lo, hi) = (profile.bounds_min, profile.bounds_max);
+        let reach = v8math::hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+        [ENCLOSED_SHINS, middle].iter().any(|h| {
+            let [ox, oy, oz] = apply_matrix4(&self.inverse, [feet[0], feet[1] + h, feet[2]]);
+            let inside = [ox, oy, oz].iter().zip(lo.iter().zip(&hi)).all(|(v, (lo, hi))| v > lo && v < hi);
+            inside && [[1., 0., 0.], [-1., 0., 0.], [0., 1., 0.], [0., -1., 0.], [0., 0., 1.], [0., 0., -1.]].iter().all(|&[dx, dy, dz]| {
+                let ray = Ray { ox, oy, oz, dx, dy, dz };
+                tree_raycast_masked(s, tree as usize, &ray, 0., reach, bfe_content::collision::mask::SOLDIER).is_some()
+            })
+        })
+    }
+
+    /// A height nothing of this craft's box reaches, as it stands: nobody with
+    /// his feet there is [enclosed](Self::encloses).
+    pub fn clear_height(&self, profile: &SpaceFlightProfile) -> f64 {
+        let (lo, hi) = (profile.bounds_min, profile.bounds_max);
+        box_apply_matrix4(&[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]], &self.matrix)[4] + EXIT_HULL_TOP_PAD
     }
 
     /// Syncs this fighter's moving collision body in `collision`, showing
@@ -2664,14 +2775,8 @@ impl SpaceFighter {
         let Some(kernel) = self.kernel_body else {
             return;
         };
-        let local: Bounds = [
-            profile.bounds_min[0],
-            profile.bounds_min[1],
-            profile.bounds_min[2],
-            profile.bounds_max[0],
-            profile.bounds_max[1],
-            profile.bounds_max[2],
-        ];
+        let (lo, hi) = profile.shot_bounds(self.state);
+        let local: Bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
         if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
             body.bounds = box_apply_matrix4(&local, &self.matrix);
             body.matrix = self.matrix;
@@ -3664,7 +3769,9 @@ pub fn other_craft_in_place(pad_idx: usize, pad: &SpaceVehiclePad, fighters: &[S
 pub const ENHANCED_PAD_WAIT: f64 = 2.0;
 /// The reach of a soldier's body round his feet, and its height, for [`soldier_in_place`].
 const PLACE_SOLDIER_RADIUS: f64 = 0.6;
-const PLACE_SOLDIER_HEIGHT: f64 = 1.8;
+pub(super) const PLACE_SOLDIER_HEIGHT: f64 = 1.8;
+/// A soldier's shins over his feet, in any posture ([`SpaceFighter::encloses`]).
+const ENCLOSED_SHINS: f64 = 0.3;
 
 /// Whether a player's soldier stands where the pad's next craft would be made: his body inside the box of
 /// the craft's collision geometry there, turned by the pad's heading.

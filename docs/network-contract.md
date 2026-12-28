@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-59`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-60`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,15 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
+through a landed ship where nothing is drawn, such as a gunship's open bay,
+and moves a soldier closed inside a landed ship out of it. Battles set to
+Classic keep the original hulls. A bot's tauntaun that is stuck backs off
+slowly and for three seconds at most. In both games the server also aims a
+player's vehicle guns from the view that player is using, so shots land where
+the reticle points. Bots aim as before. Update clients and servers together.
+Protocol 5 and the record layouts are unchanged.
 
 **Battlefront II knockdowns.** Revision `bfe-sim-59` lets a living soldier
 resume falling after sliding off a roof. The server and the predicting client

@@ -34,14 +34,18 @@ over bright ground.
   throws seven wisps round it, then slows, swells, rises and thins over
   0.9 s. It shows in the shooter's own eye view too.
 - **The bolt** is 6 m long, a white-hot core in a sheath of the round's colour,
-  drawn flying at 650 m/s from the gun as drawn to where the round ends: the
-  round's own 2000 m/s crosses 50 m inside two frames, too fast to be seen.
-  Its tail runs in to the impact over 0.05 s.
+  drawn flying at the round's own 2000 m/s from the fire-time muzzle to where
+  the round ends. This is an intentional change from the earlier 650 m/s
+  Enhanced bolt so the bolt and impact arrive with the hitscan hit rather than
+  lagging behind the hit marker. Its tail runs in to the impact over 0.05 s,
+  and the tracer and smoke along the path remain visible after landing so every
+  shot is still easy to read.
 - **The tracer** is a thin line along the path, lit for 0.6 s after the bolt
   lands. It cools from the gun outward at 140 m/s after 0.03 s, so nothing is
   left by a gun that kicks and moves on.
 - **The smoke** is a wisp along the path where the shot was made. It swells to
-  about 0.45 m across, rises 0.12 m/s and tears apart over 2.2 s.
+  about 0.45 m across, rises 0.12 m/s and tears apart over 2.2 s, keeping the
+  full shot path visible well past 0.2 s at any distance.
 - **The impact** plays when the drawn bolt arrives. The world's own impact
   effect and sound are held for it (`Ordnance.deferSniperImpact`). It adds a
   white flash and a coloured glow, a dozen sparks thrown back against the
@@ -51,10 +55,10 @@ over bright ground.
   striking a head as it draws him) adds a gold star, 26 sparks, ten embers and
   a brighter light, once per hit, when the drawn bolt gets there.
 - **The shooter's own view.** A shot whose muzzle is within 2.5 m of the
-  camera is his own. Its bolt leaves his first-person gun as drawn each frame
-  (it kicks and settles after the shot) and fades in over its first 1.2 m,
-  the initial 0.6 m is left out, and his smoke starts 2.5 m out. Its muzzle
-  gets no flare, the gun having its own flash.
+  camera is his own. Its bolt stays anchored at its fire-time world muzzle
+  (never dragged by later recoil, movement, turning, or unscoping) and fades
+  in over its first 1.2 m, the initial 0.6 m is left out, and his smoke starts
+  2.5 m out. Its muzzle gets no flare, the gun having its own flash.
 
 The bolt, tracer, vapour and sparks are one instanced draw of capsules, shaded
 per pixel from the closest approach of the view ray to the segment (as the
@@ -97,9 +101,8 @@ that covers what is behind it; the rest adds light.
   pixels, the same as widening the old quads by 0.4% does); nothing a
   viewer can tell apart.
 
-Only the drawing is slower than the round. Damage and the hit marker land at
-the round's own time, so a hit marker can show about a tenth of a second
-before the drawn bolt reaches a target 60 m away.
+The bolt, tracer, vapour and impact now arrive on the round's own 2000 m/s
+flight schedule and stay locked to the hitscan end point.
 
 ## Feedback
 

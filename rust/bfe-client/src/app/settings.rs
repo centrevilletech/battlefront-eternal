@@ -148,6 +148,9 @@ pub struct PersistedPlayerSettings {
     /// Optional accessibility preference for a dedicated Battlefront II block control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swbf2_hold_to_block: Option<bool>,
+    /// The view on foot as the player last had it in a battle; the next one starts in it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "view_on_foot")]
+    pub ground_first_person: Option<bool>,
     /// Synchronized [`ShellSettings`] projection consumed by `bfe-shell` audio and mission launch.
     #[serde(default)]
     pub shell: ShellSettings,
@@ -255,6 +258,12 @@ impl CareerRecord {
     }
 }
 
+// A view written in another shape is dropped, never the whole file.
+fn view_on_foot<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    let value: Option<Value> = bfe_storage::settings_json::optional(deserializer)?;
+    Ok(value.and_then(|value| value.as_bool()))
+}
+
 // A career an earlier or later build wrote in another shape is dropped, never the whole file;
 // within its list one odd number counts as none (or the most a count holds), the rest kept.
 fn swbf2_career<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Swbf2Career>, D::Error> {
@@ -296,6 +305,7 @@ impl Default for PersistedPlayerSettings {
             values: snap.values,
             swbf2_controls_version: None,
             swbf2_hold_to_block: None,
+            ground_first_person: None,
             shell,
             pause_kv,
             ia_playlist: Vec::new(),
@@ -1028,6 +1038,14 @@ impl AppSettingsStore {
         write_player_file(&self.paths.player_settings_file, &text)
     }
 
+    /// A setting switched by a key in a battle: no option page closes after it to save it.
+    pub(super) fn keep_toggle(&mut self, key: &str, on: bool) {
+        self.interface.set(key, on);
+        if let Err(error) = self.save_player() {
+            eprintln!("Could not save {key}: {error}");
+        }
+    }
+
     fn player_json(&mut self) -> Result<String, String> {
         self.sync_interface_from_player();
         let mut text = serde_json::to_string_pretty(&self.player).map_err(|e| e.to_string())?;
@@ -1292,6 +1310,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_switched_by_a_key_in_a_battle_are_there_after_a_restart() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.keep_toggle("flightFirstPerson", true);
+        store.keep_toggle("showStats", false);
+        let again = AppSettingsStore::load(paths);
+        assert!(again.interface.get_bool("flightFirstPerson"));
+        assert!(!again.interface.get_bool("showStats"));
+    }
+
+    #[test]
     fn unknown_top_level_keys_survive_setting_saves() {
         let paths = test_paths();
         let initial = serde_json::json!({
@@ -1363,6 +1392,22 @@ mod tests {
         assert_eq!(after_reload_save["olderFlag"], "kept");
         assert_eq!(after_reload_save["futureNull"], Value::Null);
         fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn the_view_on_foot_is_there_after_a_restart() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.player.ground_first_person = Some(true);
+        store.save_player().unwrap();
+        assert_eq!(AppSettingsStore::load(paths.clone()).player.ground_first_person, Some(true));
+        // One of another shape is dropped alone: the rest of the profile stays.
+        let mut saved: Value = serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        saved["groundFirstPerson"] = "yes".into();
+        saved["swbf2HoldToBlock"] = true.into();
+        fs::write(&paths.player_settings_file, saved.to_string()).unwrap();
+        let player = AppSettingsStore::load(paths).player;
+        assert_eq!((player.ground_first_person, player.swbf2_hold_to_block), (None, Some(true)));
     }
 
     #[test]

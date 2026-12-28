@@ -112,7 +112,7 @@
     "clippy::format_in_format_args": 1,
     "clippy::if_same_then_else": 8,
     "clippy::int_plus_one": 2,
-    "clippy::items_after_test_module": 9,
+    "clippy::items_after_test_module": 8,
     "clippy::large_enum_variant": 6,
     "clippy::len_without_is_empty": 5,
     "clippy::len_zero": 1,

@@ -61,10 +61,10 @@ from zero_mod_options import (
     write_hud_fonts,
     write_hud_with_fallback,
 )
-from zero_mod_replace import (_link_or_copy, build_virtual_game, extra_languages, extra_string_archives,
+from zero_mod_replace import (_link_or_copy, bad_archives, build_virtual_game, extra_languages, extra_string_archives,
                               extract_replaced_streams, find_interface_addon_dir, is_user_script_target, load_replaces,
                               localized_table, merge_extra_strings,
-                              no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps,
+                              no_effect_notes, overlay_inventory, prune_manifest_deltas, sound_affected_maps, step_error,
                               user_script_has_effect, write_interface_scripts_config, write_user_scripts)
 from zero_paths import GAME, PUBLIC, child, extended, plain, resolve
 from zero_retry import replace, rmtree
@@ -1452,7 +1452,8 @@ def prepare_mod(args):
 
     plan = classify_replaces(replaces, interface_addon=interface_addon) if replaces else None
     contributed_strings = _extra_string_targets_with_locl(replaces, interface_addon=interface_addon) if replaces else []
-    problems = []
+    bad = bad_archives(replaces, GAME)
+    problems = [*bad.values()]
     if replaces:
         problems.extend(no_effect_notes(
             replaces,
@@ -1813,12 +1814,14 @@ def prepare_mod(args):
                     rmtree(work, ignore_errors=True)
             return run
 
-        def tool(work, name, *arguments):
+        def tool(work, name, *arguments, env_extra=None):
             env = (
                 dict(os.environ, BFE_CONTENT_DIR=str(work), BFE_GAME_DIR=str(virt_root))
                 if virt_root is not None
                 else dict(os.environ, BFE_CONTENT_DIR=str(work))
             )
+            if env_extra:
+                env.update(env_extra)
             return run_tool(name, *arguments, env=env)
 
         # The plan gives each map step a single mission archive.
@@ -1882,12 +1885,17 @@ def prepare_mod(args):
                     "localOnlySides": [side for side in scoped_by_addon.get(row.get("addOn"), {})
                                        if not child(active_lvl_pc, prof.side_dir, f"{side}.lvl")]}
                    for row in recorded]), encoding="utf-8")
-            # Each batch runs the class scripts for all the player's choices.
-            batch = zero_mod_skins.MISSION_BATCH
-            batches = (len(active_listed) + len(recorded) + batch - 1) // batch
-            steps.append(step("skins", "core", "Class looks", 3 * max(1, batches), True, in_work(
+            # The class scripts run for every mission and every choice the player can make,
+            # in recorder batches side by side: the step keeps the cores they take.
+            skin_choices = 1 + sum(max(0, len(g.get("choices") or []) - 1)
+                                   for g in zero_mod_skins.flag_groups(options_spec or {}))
+            skin_replays = (len(active_listed) + len(recorded)) * skin_choices
+            skin_workers = zero_mod_skins.replay_workers(args.jobs)
+            steps.append(step("skins", "core", "Class looks", max(3, skin_replays // 128), True, in_work(
                 lambda work: tool(work, "zero_mod_skins.py", "--prepared", PUBLIC, "--base", base,
-                                  "--missions", skin_missions, "--mod-id", skins_mod)), after=("side:",)))
+                                  "--missions", skin_missions, "--mod-id", skins_mod,
+                                  "--jobs", skin_workers)),
+                after=("side:",), cores=skin_workers))
 
         # First-person arms (for add-on sides, replaced sides/fpm, extra campaign sides, or replaced common/ingame).
         need_fp = bool(sides) or bool(prepare_sides) or bool(plan and plan["firstperson"])
@@ -2032,7 +2040,7 @@ def prepare_mod(args):
                 problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
                 say(problems[-1])
                 result = Ran(True, [])
-            error = "" if result else why(result)
+            error = "" if result else step_error(key, bad, why(result))
             if result:
                 done.add(key)
                 state["done"] = sorted(done)
@@ -2041,6 +2049,7 @@ def prepare_mod(args):
                 save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
             else:
                 failures.append({"id": key, "label": label, "error": error})
+                problems[:] = [note for note in problems if not error.startswith(note)]  # said once
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
                  seconds=round(time.time() - started, 1), error=error)
 

@@ -2033,7 +2033,7 @@ impl BattleController {
             // display resources are made while the world is still being built,
             // as a 2004 battle's are.
             let setup = super::replays::LocalSetup { options: options.clone(), mission: Some((selection.clone(), preferences)),
-                request: request.clone(), index: playlist_index as u32, era: era.clone() };
+                request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
             let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
             let map_name = map_id.as_str();
             let (admission, read) = std::thread::scope(|scope| {
@@ -2094,7 +2094,7 @@ impl BattleController {
         let options = LocalOptions::world_from(battle, Some(player.name), population)?;
         let bots_fielded = options.bots.fielded;
         let setup = super::replays::LocalSetup { options: options.clone(), mission: None,
-            request: request.clone(), index: playlist_index as u32, era: era.clone() };
+            request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
         let spawn_screen = true;
         let mut query = options.query();
         query.push_str("&spawnscreen=1");
@@ -2702,6 +2702,7 @@ impl BattleController {
         // Applying every setting at a battle's opening builds programs and
         // worlds: in loading steps, so the loading screen keeps drawing.
         ctrl.apply_settings(settings).await;
+        ctrl.set_first_person(settings.player.ground_first_person.unwrap_or(false));
         ctrl.start_launcher()?;
         Ok(ctrl)
     }
@@ -3023,8 +3024,8 @@ impl BattleController {
     /// Sets the battle camera's perspective; the next step command carries it, as the `V` key's does.
     pub(super) fn set_first_person(&mut self, first: bool) {
         match &mut self.authority {
-            BattleAuthority::InstantAction { camera, .. } => camera.first_person = first,
-            BattleAuthority::Online { client, .. } => client.camera.first_person = first,
+            BattleAuthority::InstantAction { camera, .. } => camera.choose_perspective(first),
+            BattleAuthority::Online { client, .. } => client.camera.choose_perspective(first),
         }
     }
 
@@ -3864,6 +3865,26 @@ impl BattleController {
         settings.player.swbf2_career = career;
     }
 
+    /// Keeps the view on foot, however it was changed, for the next battle.
+    fn remember_view(&mut self, settings: &mut AppSettingsStore) {
+        let first = match &self.authority {
+            BattleAuthority::InstantAction { camera, .. } => camera.ground_perspective(),
+            BattleAuthority::Online { client, .. } => client.camera.ground_perspective(),
+        };
+        if self.playback.is_some() || self.scene.spectator.is_some() || first == settings.player.ground_first_person.unwrap_or(false) {
+            return;
+        }
+        settings.player.ground_first_person = Some(first);
+        // Nothing else changed, so the battle need not take every setting again.
+        let current = self.settings_revision == settings.interface.revision;
+        if let Err(error) = settings.save_player() {
+            eprintln!("Could not keep the view for the next battle: {error}");
+        }
+        if current {
+            self.settings_revision = settings.interface.revision;
+        }
+    }
+
     /// Steps the battle simulation/network client and renders one complete frame into
     /// `self.scene.canvas.framebuffer`.
     ///
@@ -3908,6 +3929,7 @@ impl BattleController {
         self.scene.resolution_frame_begin();
         let dt = dt.clamp(0.0, 0.1);
         self.record_career(settings);
+        self.remember_view(settings);
         self.pause_page.save(settings);
         // A paused frame can cache its backdrop before the next input tick.
         // Apply the revision that will key the cache before drawing it.
@@ -4140,7 +4162,7 @@ impl BattleController {
             }
             if actions.stats {
                 let next = !settings.interface.get_bool("showStats");
-                settings.interface.set("showStats", next);
+                settings.keep_toggle("showStats", next);
                 self.settings_revision = settings.interface.revision;
             }
         }
@@ -4212,7 +4234,7 @@ impl BattleController {
                 let mut held_now = 0;
                 for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
                     if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
-                        settings.interface.set("flightFirstPerson", camera.first_person);
+                        settings.keep_toggle("flightFirstPerson", camera.first_person);
                     }
                     // A stopped world takes one more command, the empty one
                     // that lets go of the held keys, and then none until it runs:
@@ -4348,7 +4370,7 @@ impl BattleController {
                         return Ok(Some(BattleTransition::LeaveOnline { reason: Some(err) }));
                     }
                     if actions.perspective && client.receiver.uses_flight_controls() {
-                        settings.interface.set("flightFirstPerson", client.camera.first_person);
+                        settings.keep_toggle("flightFirstPerson", client.camera.first_person);
                     }
                 }
                 client.sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
@@ -5581,9 +5603,9 @@ impl BattleController {
     }
 
     /// Projects window pixels into the shared interface plane for overlay input.
-    /// `takes_focus`: the pointer has the menus' highlight (it really moved since the last key
-    /// or pad press, pointer_gate.rs); otherwise the pause menu's pointer moves without focusing.
-    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64, takes_focus: bool) {
+    /// The pause menu's rows light and sound from their own hover (battle.slint). Its hotspots
+    /// serve clicks: lighting a row here too, before or after its hover, took that row's sound.
+    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64) {
         self.cursor_px = [x_px, y_px];
         let pt = to_interface(
             x_px,
@@ -5593,7 +5615,7 @@ impl BattleController {
             self.height,
         );
         if self.pause_menu.is_open {
-            self.pause_menu.move_pointer(pt[0], pt[1], self.height, takes_focus);
+            self.pause_menu.move_pointer(pt[0], pt[1], self.height, false);
         } else if self.overlay_route().board_takes_pointer() {
             self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
         } else if self.spawn_page_shown() {
@@ -7225,6 +7247,7 @@ mod instant_action_seed_tests {
             request,
             index: 0,
             era: "cw".into(),
+            craft_rigs: None,
         };
         let mut value = serde_json::to_value(&setup).unwrap();
         let restored: super::super::replays::LocalSetup =
@@ -7237,6 +7260,7 @@ mod instant_action_seed_tests {
         value["request"].as_object_mut().unwrap().remove("seed");
         let legacy: super::super::replays::LocalSetup = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.request.seed, None);
+        assert_eq!(legacy.craft_rigs, None);
         assert_eq!(legacy.options.seed, first);
         assert_eq!(legacy.mission.as_ref().unwrap().0.seed, first);
     }

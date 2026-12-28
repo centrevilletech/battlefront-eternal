@@ -159,6 +159,9 @@ struct Slot {
     // left his hand; and whether his state says he was blown apart.
     primary: usize,
     throwing: Option<(usize, usize, bool)>,
+    // His repair state from his shot records: the tool in his hand and
+    // his last repair tick, whose sparks are still to play.
+    repair: presented::RepairShots,
     // A toss whose clip outlasts its throw (a dispenser that lets go at
     // once): the bank it plays in, kept with an empty hand until it ends.
     toss: Option<usize>,
@@ -714,6 +717,7 @@ impl Replicas {
                     class: 0,
                     primary: 0,
                     throwing: None,
+                    repair: Default::default(),
                     toss: None,
                     held: None,
                     blown: false,
@@ -939,7 +943,15 @@ impl Replicas {
         let weapon_banks = defs
             .weapons
             .iter()
-            .map(|w| (w.registry_id.map_or(0, usize::from), text(w, "AnimationBank").unwrap_or("rifle"), text(w, "base").unwrap_or("")));
+            .map(|w| {
+                (
+                    w.registry_id.map_or(0, usize::from),
+                    text(w, "AnimationBank").unwrap_or("rifle"),
+                    text(w, "base").unwrap_or(""),
+                    text(w, "MuzzleFlashEffect"),
+                    w.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.),
+                )
+            });
         let presented = presented::Presented::new(sets, weapon_banks, registry.weapons.len(), &combat.effect_names);
         for model in &mut models {
             model.weapon_clips = presented.clips(sets, &model.clips);
@@ -1134,7 +1146,10 @@ impl Replicas {
                 shot.spread,
                 &mut |from, direction, far| {
                     let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: direction[0], dy: direction[1], dz: direction[2] };
-                    collision.borrow_mut().ray_hit(world, ray, far, ignored).map(|(_, hit)| hit.distance)
+                    collision
+                        .borrow_mut()
+                        .ray_hit_masked(world, ray, far, ignored, bfe_content::collision::mask::ORDNANCE)
+                        .map(|(_, hit)| hit.distance)
                 },
             );
         }
@@ -1205,6 +1220,7 @@ impl Replicas {
                 self.slots[slot].gone = None;
                 self.slots[slot].flash.1 = -1.;
                 self.slots[slot].throwing = None;
+                self.slots[slot].repair.reset();
                 self.slots[slot].toss = None;
                 self.slots[slot].blown = false;
                 self.slots[slot].mount = None;
@@ -1740,8 +1756,12 @@ impl Replicas {
     pub fn present_ordnance(&mut self, receiver: &Receiver, prediction: &super::replay::Replay, dt: f64, bridge: &mut Bridge) {
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         self.present_charges(own, prediction);
+        let scoped = self.cameras.scoped_eye;
         let (bound, slots, units, models, guns, first_person) = (&self.bound, &self.slots, &mut self.units, &self.models, &self.guns, &self.first_person);
         let mut muzzle = |shooter: (u32, u32), round: usize| {
+            if shooter == own && scoped {
+                return None;
+            }
             let slot = &slots[*bound.get(&shooter)?];
             if !slot.active || slot.mount.is_some() {
                 return None;
@@ -1750,6 +1770,9 @@ impl Replicas {
             let local = guns.muzzles.get(weapon).copied().flatten()?;
             units.refresh_actor(slot.actor);
             let hand = if shooter == own && first_person.enabled && !slot.dead {
+                if units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_VISIBLE] == 0. {
+                    return None;
+                }
                 first_person.hand_node(units)?
             } else {
                 units.actor_node_start(slot.actor) + models[slot.model].hand?
@@ -1773,7 +1796,7 @@ impl Replicas {
                 .filter_map(|(_, shape)| bfe_sim::units::shapes::segment_shape(&from, &direction, length, shape))
                 .fold(None, |nearest: Option<f64>, distance| Some(nearest.map_or(distance, |n| n.min(distance))))
         };
-        self.combat.draw(dt, own, &mut muzzle, &strike, &mut self.lights, bridge);
+        self.combat.draw(dt, own, scoped, &mut muzzle, &strike, &mut self.lights, bridge);
     }
     /// Lightning.update, once the frame's bodies are posed. A bolt held to
     /// its shooter starts at his gun origin as he is drawn now
@@ -2205,6 +2228,7 @@ impl Replicas {
         dt: f64,
         bridge: &mut Bridge,
     ) {
+        self.present_repair_effects(receiver);
         if self.combat.mission_effects.is_none() {
             self.present_rig_flashes(receiver, dt, bridge);
             return;

@@ -9,9 +9,12 @@
 //! A craft the server makes on its pad comes whoever stands in its place, and shoves him out of its hull (the game's
 //! rule: Enhanced waits a moment for a player to step off). The client cannot see that coming, so a correction of a
 //! soldier who stood in a pad's place is drawn as a push ([`CraftHulls::in_pad_place`]), not a snap.
-use super::space_receiver::OnlineSpace;
-use bfe_sim::collision::{spheres::box_apply_matrix4, CollisionOwner};
-use bfe_sim::space::SpaceClientData;
+use super::space_receiver::{OnlineSpace, SpaceClientMeta};
+use arrayvec::ArrayVec;
+use bfe_sim::collision::{self, spheres::box_apply_matrix4, CollisionOwner};
+use bfe_sim::space::{flight::SpaceFlightProfile, SpaceClientData};
+use bfe_sim::wire::space::MAX_FIGHTERS;
+use std::cell::OnceCell;
 use three::{Matrix4, Quaternion, Vector3};
 
 /// One fighter slot's hull body: its kernel and its place in the world's body order (its flag's index).
@@ -19,6 +22,82 @@ use three::{Matrix4, Quaternion, Vector3};
 struct Hull {
     kernel: u32,
     order: usize,
+}
+
+/// A craft as it is drawn this frame, for the sight lines that say what a round would meet: the names over
+/// people and the reticle's colour. Craft bodies are switched off in ordinary queries, so these lines test
+/// the hulls themselves, a craft without a crew too.
+pub(crate) struct Ship<'a> {
+    pub hull: &'a crate::local::space::Hull,
+    pub profile: &'a SpaceFlightProfile,
+    pub center: [f64; 3],
+    fraction: f64,
+    reach_sq: f64,
+    pub inverse: OnceCell<Matrix4>,
+}
+
+impl<'a> Ship<'a> {
+    pub fn new(hull: &'a crate::local::space::Hull, profile: &'a SpaceFlightProfile, fraction: f64) -> Self {
+        let (a, b) = (hull.previous.position, hull.current.position);
+        let center = std::array::from_fn(|i| a[i] + fraction * (b[i] - a[i]));
+        // A sphere around the root enclosing every corner of the hull's
+        // bounds, even for a banking craft or an off-centre model.
+        let (lo, hi) = profile.shot_bounds(hull.state);
+        let reach_sq = (0..3).map(|i| (lo[i].abs().max(hi[i].abs()) + 0.001).powi(2)).sum();
+        Self { hull, profile, center, fraction, reach_sq, inverse: OnceCell::new() }
+    }
+
+    pub fn key(&self) -> (u32, u32) {
+        (self.hull.id as u32, self.hull.generation)
+    }
+}
+
+/// The craft drawn this frame but the player's own, with the hulls rounds meet.
+pub(crate) fn shown_craft<'a>(receiver: &'a super::receiver::Receiver, meta: Option<&'a SpaceClientMeta>) -> ArrayVec<Ship<'a>, MAX_FIGHTERS> {
+    let mut ships = ArrayVec::new();
+    let (Some((frame, f)), Some(meta)) = (receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)), meta) else { return ships };
+    // The shared snapshot carries at most MAX_FIGHTERS.
+    for h in frame.hulls.iter().take(MAX_FIGHTERS).filter(|h| h.health > 0. && frame.mount != Some(h.id)) {
+        let Some(i) = meta.profile_hashes.iter().position(|class| *class == h.class) else { continue };
+        if let Some(profile) = meta.data.profiles.get(i) {
+            ships.push(Ship::new(h, profile, f));
+        }
+    }
+    ships
+}
+
+/// The first of `ships` a round from `eye` would meet before it reaches `to`.
+pub(crate) fn first_craft(state: &collision::State, eye: [f64; 3], to: [f64; 3], ships: &[Ship<'_>]) -> Option<(u32, u32)> {
+    let delta = std::array::from_fn(|i| to[i] - eye[i]);
+    let mut far = collision::dot(delta, delta).sqrt();
+    if !far.is_finite() || far <= 0. {
+        return None;
+    }
+    let dir = delta.map(|d| d / far);
+    let mut first = None;
+    for ship in ships {
+        let Some(tree) = ship.profile.shot_tree(ship.hull.state) else { continue };
+        let offset = std::array::from_fn(|i| ship.center[i] - eye[i]);
+        let along = collision::dot(offset, dir).clamp(0., far);
+        let miss = std::array::from_fn(|i| offset[i] - along * dir[i]);
+        if collision::dot(miss, miss) > ship.reach_sq {
+            continue;
+        }
+        // Only ships a ray could hit ever need their full drawn transform.
+        let inverse = ship.inverse.get_or_init(|| {
+            let mut pose = ship.hull.previous.matrix(&ship.hull.current, ship.fraction);
+            pose.invert();
+            pose
+        });
+        let [ox, oy, oz] = collision::apply_matrix4(&inverse.elements, eye);
+        let [dx, dy, dz] = collision::transform_direction(&inverse.elements, delta);
+        let ray = collision::Ray { ox, oy, oz, dx, dy, dz };
+        if let Some(hit) = collision::tree_raycast_masked(state, tree as usize, &ray, 0., far, bfe_content::collision::mask::ORDNANCE) {
+            first = Some(ship.key());
+            far = hit.distance;
+        }
+    }
+    first
 }
 
 pub struct CraftHulls {

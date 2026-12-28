@@ -77,6 +77,8 @@ struct Pointer {
 pub struct Sender {
     pub aim_scene: Option<super::shot_aim::Shared>,
     pub fire_aim: Option<[f64;2]>,
+    fire_aims: [(f64, u32, [f64; 2]); 64],
+    fire_aim_at: usize,
     // BFE_HUD_TRACE: the unit the camera ray last held, logged when it changes.
     aim_target: Option<u32>,
     trace: bool,
@@ -301,6 +303,8 @@ impl Sender {
         Self {
             aim_scene: None,
             fire_aim: None,
+            fire_aims: [(0., 0, [0.; 2]); 64],
+            fire_aim_at: 0,
             aim_target: None,
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             history: Box::new(Default::default()),
@@ -517,6 +521,30 @@ impl Sender {
         self.queue_edge(kind, tick, !self.local && !receiver.own.alive)
     }
 
+    fn record_fire_aim(&mut self, tick: f64, button: u32, aim: [f64; 2]) {
+        self.fire_aims[self.fire_aim_at] = (tick, button, aim);
+        self.fire_aim_at = (self.fire_aim_at + 1) % self.fire_aims.len();
+    }
+
+    /// The converged aim captured nearest to `(tick, button)` (within the 30-tick
+    /// claim window, preferring the smallest tick delta and breaking ties to the
+    /// newest entry), covering press edges, charge-release edges, held/automatic
+    /// fire ticks, and multi-tick edge-to-shot offsets.
+    pub fn fire_aim_for(&self, tick: f64, button: u32) -> Option<[f64; 2]> {
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for step in 1..=self.fire_aims.len() {
+            let at = (self.fire_aim_at + self.fire_aims.len() - step) % self.fire_aims.len();
+            let (t, b, aim) = self.fire_aims[at];
+            if t > 0. && b == button {
+                let d = (t - tick).abs();
+                if d <= 30. && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, aim));
+                }
+            }
+        }
+        best.map(|(_, aim)| aim)
+    }
+
     fn queue_edge(&mut self, kind: f64, tick: f64, deployment: bool) -> &mut [f64; e::STRIDE] {
         if self.edge_count == 32 {
             self.edges.copy_within(1..32, 0);
@@ -545,6 +573,8 @@ impl Sender {
             self.life = life;
             self.edge_count = 0;
             self.edge_id = 0;
+            self.fire_aims = [(0., 0, [0.; 2]); 64];
+            self.fire_aim_at = 0;
             // Each life starts with block released: a control still held
             // sends its press again in the new life.
             self.block_down = false;
@@ -884,9 +914,16 @@ impl Sender {
                     "origin":[aim.basis.origin.x,aim.basis.origin.y,aim.basis.origin.z],"reach":reach,"target":target,"targetTeam":team,"targetVelocity":velocity,"team":receiver.own.team}));
             }
         }
+        let aim_now = self.fire_aim.unwrap_or([self.yaw, self.pitch]);
+        if c.held & (1 << 6) != 0 {
+            self.record_fire_aim(tick, 0, aim_now);
+        }
+        if c.held & (1 << 7) != 0 {
+            self.record_fire_aim(tick, 1, aim_now);
+        }
         for fire in &fires[..fc] {
             if !fire.held {
-                let [yaw,pitch] = self.fire_aim.unwrap_or([self.yaw,self.pitch]);
+                let [yaw,pitch] = aim_now;
                 let view = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
                 let edge = self.edge(1., tick);
                 edge[e::BUTTON] = fire.button as f64;
@@ -894,6 +931,7 @@ impl Sender {
                 edge[e::VIEW_TICK] = view;
                 edge[e::AIM_YAW] = yaw;
                 edge[e::AIM_PITCH] = pitch;
+                self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                 self.fire_edges += 1;
             }
         }
@@ -1207,9 +1245,16 @@ impl Sender {
             }
         }
         if !receiver.space_mounted() {
+            let aim_now = self.fire_aim.unwrap_or([self.yaw, self.pitch]);
+            if c.held & (1 << 6) != 0 {
+                self.record_fire_aim(tick, 0, aim_now);
+            }
+            if c.held & (1 << 7) != 0 {
+                self.record_fire_aim(tick, 1, aim_now);
+            }
             for fire in &fires[..fc] {
                 if !fire.held {
-                    let [yaw,pitch] = self.fire_aim.unwrap_or([self.yaw,self.pitch]);
+                    let [yaw,pitch] = aim_now;
                     let view = super::clock::rendered_tick(receiver.clock.shown, receiver.latest);
                     let edge = self.edge(1., tick);
                     edge[e::BUTTON] = fire.button as f64;
@@ -1217,6 +1262,7 @@ impl Sender {
                     edge[e::VIEW_TICK] = view;
                     edge[e::AIM_YAW] = yaw;
                     edge[e::AIM_PITCH] = pitch;
+                    self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                     self.fire_edges += 1;
                 }
             }
@@ -4210,5 +4256,19 @@ mod tests {
         receiver.own.walker = false;
         receiver.own.remote = Some((1, 1, 0));
         assert_eq!(sender.look_zoom(&receiver.own), 1.0);
+    }
+
+    #[test]
+    fn fire_aim_for_picks_nearest_tick_across_adjacent_presses_and_window() {
+        let mut sender = Sender::default();
+        sender.record_fire_aim(105., 0, [0.42, -0.07]);
+        sender.record_fire_aim(106., 0, [0.55, -0.02]);
+        // Subsequent idle tick overwrites sender.fire_aim with unconverged look angles.
+        sender.fire_aim = Some([0.90, 0.15]);
+        assert_eq!(sender.fire_aim_for(105., 0), Some([0.42, -0.07]), "adjacent presses must match their exact tick");
+        assert_eq!(sender.fire_aim_for(106., 0), Some([0.55, -0.02]));
+        assert_eq!(sender.fire_aim_for(110., 0), Some([0.55, -0.02]), "offset within 30-tick window must pick nearest entry");
+        assert_eq!(sender.fire_aim_for(105., 1), None);
+        assert_eq!(sender.fire_aim_for(150., 0), None, "past 30-tick claim window must return None");
     }
 }

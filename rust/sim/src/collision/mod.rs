@@ -1178,3 +1178,64 @@ impl CollisionOwner {
         }
     }
 }
+
+#[cfg(test)]
+mod mask_ray_tests {
+    use super::*;
+    use bfe_content::collision::{mask, MapCollision};
+
+    #[test]
+    fn ordnance_mask_misses_soldier_barrier_and_hits_maskless_door_and_shield() {
+        // Three parallel vertical quads perpendicular to +Z at z = 5, 10, 15:
+        // - z = 5:  soldier-only barrier (mask::SOLDIER) -> ordnance ray must pass through
+        // - z = 10: 2005 shield/ordnance barrier (mask::ORDNANCE) -> ordnance ray must hit
+        // - z = 15: maskless door/body (mask::ALL == 0) -> ordnance ray must hit when shield is absent
+        let quad = |z: f32| -> [f32; 12] {
+            [-2.0, -2.0, z,  2.0, -2.0, z,  2.0, 2.0, z,  -2.0, 2.0, z]
+        };
+        let build_world = |masks_list: &[u8]| -> (CollisionOwner, u32) {
+            let mut pos = Vec::new();
+            let mut idx = Vec::new();
+            let mut poly = Vec::new();
+            let mut masks = Vec::new();
+            for (k, &m) in masks_list.iter().enumerate() {
+                let z = (k as f32 + 1.0) * 5.0;
+                let base = (k * 4) as u32;
+                pos.extend_from_slice(&quad(z));
+                idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                poly.extend_from_slice(&[k as u32, k as u32]);
+                masks.extend_from_slice(&[m, m]);
+            }
+            let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&pos), &idx);
+            let col = MapCollision {
+                positions: std::rc::Rc::from(pos),
+                indices: std::rc::Rc::from(idx),
+                polygons: std::rc::Rc::from(poly),
+                masks: std::rc::Rc::from(masks),
+                terrain_positions: std::rc::Rc::from(Vec::new()),
+                terrain_indices: std::rc::Rc::from(Vec::new()),
+                has_terrain: false,
+                tri_bounds: Vec::new(),
+                grid: None,
+                kill_y: -110.0,
+            };
+            let mut owner = CollisionOwner::new();
+            let installed = owner.native_install(&col, &bvh, None).unwrap();
+            (owner, installed.world)
+        };
+
+        let ray = Ray { ox: 0.0, oy: 0.0, oz: 0.0, dx: 0.0, dy: 0.0, dz: 1.0 };
+
+        // Case 1: soldier-only at z=5, shield (ORDNANCE) at z=10, maskless door (ALL) at z=15.
+        let (mut owner, world) = build_world(&[mask::SOLDIER, mask::ORDNANCE, mask::ALL]);
+        let hit_unmasked = owner.ray_hit(world, ray, 50.0, -1).expect("unmasked hits soldier barrier");
+        assert!((hit_unmasked.1.distance - 5.0).abs() < 1e-4, "unmasked ray hits z=5 soldier barrier");
+        let hit_ord = owner.ray_hit_masked(world, ray, 50.0, -1, mask::ORDNANCE).expect("ordnance hits shield");
+        assert!((hit_ord.1.distance - 10.0).abs() < 1e-4, "ORDNANCE ray must pass z=5 SOLDIER barrier and hit z=10 ORDNANCE shield");
+
+        // Case 2: soldier-only at z=5, vehicle-only at z=10, maskless door (ALL==0) at z=15.
+        let (mut owner2, world2) = build_world(&[mask::SOLDIER, mask::VEHICLE, mask::ALL]);
+        let hit_door = owner2.ray_hit_masked(world2, ray, 50.0, -1, mask::ORDNANCE).expect("ordnance hits maskless door");
+        assert!((hit_door.1.distance - 15.0).abs() < 1e-4, "ORDNANCE ray must pass SOLDIER/VEHICLE-only triangles and hit maskless ALL door at z=15");
+    }
+}

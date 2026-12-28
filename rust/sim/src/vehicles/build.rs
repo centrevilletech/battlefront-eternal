@@ -430,15 +430,23 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
                 WeaponPose { barrel: 0.0, aimers, muzzles }
             })
             .collect();
+        let eye = vec3_key(key("EyePointOffset"), Vector3::default());
+        let center = vec3_key(key("TrackCenter"), eye);
+        let offset = vec3_key(key("TrackOffset"), Vector3::default());
+        let tilt = num(key("TiltValue"), 0.0) * DEG;
         seat_poses.push(SeatPose {
             last_yaw: None,
             yaw_rate: 0.0,
             target: None,
-            eye: vec3_key(key("EyePointOffset"), Vector3::default()),
+            eye,
+            center,
+            offset,
+            tilt,
             pivot: rig_seat.pivot,
             up: rig_seat.up,
             yaw_factor: num(key("YawTurnFactor"), 1.0),
             pitch_factor: num(key("PitchTurnFactor"), 1.0),
+            ring_corr: 0.0,
             turret: rig_seat.turret,
             weapons,
             aiming: false,

@@ -55,6 +55,8 @@ pub struct Native {
     context: OwnedContext,
     pub(super) infantry: bool,
     pub(super) space_counts: super::space::Counts,
+    /// See [`super::thread::AdmittedWorldInfo::craft_rigs`].
+    pub(super) craft_rigs: Option<String>,
     space_audio: super::space::AudioClasses,
     space_names: Option<std::sync::Arc<super::space::instruments::Names>>,
     prepare_space_crew: bool,
@@ -124,6 +126,7 @@ impl Native {
                 Some(std::sync::Arc::new(super::space::instruments::Names::new(space, definitions))))))
                 .map_err(|e| e.to_string())?.unwrap_or_default()
         } else { Default::default() };
+        let craft_rigs = context.value.owned(|w| w.craft_rigs_digest()).map_err(|e| e.to_string())?;
         let space_trace = if space_counts.fighters > 0 { super::space::Trace::open(&context.value, admission.handles.player)? } else { None };
         let space_door_count = context.value.space_door_count().map_err(|e| e.to_string())?;
         let mission_score = if admission.family == bfe_family::GameFamily::Swbf2 {
@@ -144,6 +147,7 @@ impl Native {
             space_door_count,
             prepare_space_crew: space_counts.fighters > 0,
             space_counts,
+            craft_rigs,
             space_audio,
             space_names,
             space_trace,

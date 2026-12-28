@@ -156,3 +156,19 @@ fn the_lens_survives_a_camera_reset_and_a_new_turret() {
     p.frame::<V8, _>(&mut Open);
     assert!((p.output[o::FOV] - drawn(View::Turret, 16.0 / 9.0, lens)).abs() < 1e-12);
 }
+
+#[test]
+fn a_turret_taken_up_again_starts_its_camera_afresh() {
+    let place = |p: &mut Phase| {
+        p.input[f::TURRET_ID] = 7.0;
+        p.input[f::TURRET_ACTIVE] = 1.0;
+        p.input[f::CAMERA_POSITION] = 20.0;
+        p.frame::<V8, _>(&mut Open);
+        std::array::from_fn::<f64, 3, _>(|i| p.output[o::POSITION + i])
+    };
+    let mut again = phase(View::Turret, 16.0 / 9.0, Lens::RELEASED);
+    let first = place(&mut again);
+    again.input[f::TURRET_ACTIVE] = 0.0;
+    again.frame::<V8, _>(&mut Open);
+    assert_eq!(place(&mut again), first);
+}

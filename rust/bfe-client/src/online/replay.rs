@@ -87,6 +87,8 @@ pub struct History {
     held_swbf2_controls: bfe_sim::units::infantry::Controls,
     // The newest command sent had the primary trigger down, and its life.
     firing: bool,
+    // The same for the secondary trigger.
+    secondary: bool,
     firing_generation: f64,
 }
 impl Default for History {
@@ -108,6 +110,7 @@ impl Default for History {
             held_pilot: bfe_sim::space::local::PilotControls::default(),
             held_swbf2_controls: bfe_sim::units::infantry::Controls::default(),
             firing: false,
+            secondary: false,
             firing_generation: -1.,
         }
     }
@@ -123,6 +126,7 @@ impl History {
         self.held_pilot = bfe_sim::space::local::PilotControls::default();
         self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
         self.firing = false;
+        self.secondary = false;
         self.firing_generation = -1.;
     }
     pub fn acknowledge(&mut self, sequence: f64) {
@@ -212,6 +216,10 @@ impl History {
     pub fn firing(&self, generation: f64) -> bool {
         self.firing && self.firing_generation == generation
     }
+    /// The secondary trigger is down in the newest command of this life.
+    pub fn secondary_held(&self, generation: f64) -> bool {
+        self.secondary && self.firing_generation == generation
+    }
     pub fn push(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, tick: f64, generation: f64, sequence: f64) {
         self.push_with_seat(c, look, flight, SeatHeld::default(), tick, generation, sequence);
     }
@@ -221,6 +229,7 @@ impl History {
         self.loose.x = 0.;
         self.loose.y = 0.;
         self.firing = c.held & (1 << bfe_sim::gen::ClientHeld::Primary as u8) != 0;
+        self.secondary = c.held & (1 << bfe_sim::gen::ClientHeld::Secondary as u8) != 0;
         self.firing_generation = generation;
         if self.count == COMMANDS {
             self.at = (self.at + 1) % COMMANDS;
@@ -576,6 +585,11 @@ pub struct Replay {
     // weapons are not replayed here, so its bolts are drawn from the held
     // trigger at the weapon's own rate until the world's copies arrive.
     shot_delays: Vec<f64>,
+    // Each weapon definition's (is a repair tool, its channel, its
+    // ShotDelay in seconds), by place in the weapon list, and the repair
+    // tool the last correction left firing (its definition and life).
+    repair_facts: Vec<(bool, u8, f64)>,
+    restored_repair_note: Option<(usize, f64)>,
     walker_next: f64,
     walker_ahead: bool,
     // A local 2005 battle's body, taken from the world's own ticks
@@ -812,6 +826,18 @@ impl Replay {
             weapon_count: 0,
             shots: Vec::with_capacity(32),
             shot_delays: defs.weapons.iter().map(|weapon| weapon.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.) * 60.).collect(),
+            repair_facts: defs
+                .weapons
+                .iter()
+                .map(|weapon| {
+                    (
+                        weapon.record.get("base").and_then(bfe_content::Value::as_str) == Some("repair"),
+                        weapon.record.get("channel").and_then(bfe_content::Value::as_f64).unwrap_or(0.) as u8,
+                        weapon.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.),
+                    )
+                })
+                .collect(),
+            restored_repair_note: None,
             walker_next: 0.,
             walker_ahead: false,
             followed: false,
@@ -870,6 +896,33 @@ impl Replay {
     /// a shot leaves the world's record of each alone when this holds.
     pub fn shots_ahead(&self) -> bool {
         self.ahead() || self.local_shots
+    }
+    /// The repair tool in the player's hand, as the server's last
+    /// correction restored it (see `restored_repair_in`), for `generation`.
+    pub fn restored_repair(&self, own: &super::receiver::Own) -> Option<usize> {
+        let (def, generation) = self.restored_repair_note?;
+        (generation == own.generation
+            && own.alive
+            && own.mount.is_none()
+            && own.vehicle == 0.
+            && !own.walker
+            && own.remote.is_none()
+            && self.body.is_some())
+        .then_some(def)
+    }
+    // Recompute `restored_repair_note` from the restored arsenal and the
+    // newest command's triggers, after a frame restored or predicted it.
+    fn note_restored_repair(&mut self, r: &Receiver, sender: &Sender) {
+        let generation = r.own.generation;
+        let held = [sender.history.firing(generation), sender.history.secondary_held(generation)];
+        let current = r.own.alive
+            && r.own.mount.is_none()
+            && r.own.vehicle == 0.
+            && !r.own.walker
+            && r.own.remote.is_none()
+            && self.body.is_some()
+            && self.fleet.identity.is_none();
+        self.restored_repair_note = restored_repair_in(&self.arsenal.rows, &self.repair_facts, current, held).map(|def| (def, generation));
     }
     /// BFE_HUD_TRACE: each weapon's lock (target id, life, elapsed) as the
     /// server's last correction restored it, before this client replays.
@@ -1016,6 +1069,7 @@ impl Replay {
             }
             apply_local_infantry_aim(shown, r, sender);
         }
+        self.note_restored_repair(r, sender);
     }
 
     /// Predicts the player's own body and seat. Prediction only runs ahead of
@@ -1023,7 +1077,11 @@ impl Replay {
     /// state, and the reason is logged once per reason and life.
     pub fn frame(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = false;
-        let Err(reason) = self.predict(r, sender) else { return };
+        let Err(reason) = self.predict(r, sender) else {
+            self.note_restored_repair(r, sender);
+            return;
+        };
+        self.restored_repair_note = None;
         self.body = None;
         self.displayed = None;
         self.predicted_zoom = None;
@@ -1325,40 +1383,9 @@ impl Replay {
                     self.before = interval;
                 }
                 self.ticks += result.ticks as u64;
-                // Each notice is followed by the body as it fired.
-                let stride = ClientShot::WORDS + Soldier::WORDS;
                 let mut shots = std::mem::take(&mut self.shots);
-                for n in 0..result.shots_count as usize {
-                    let at = result.shots_at as usize + n * stride;
-                    let Some(row) = self.owner.output.get(at..at + stride) else {
-                        break;
-                    };
-                    let shot = ClientShot::take(row, &[]);
-                    let Some(weapon) = self.weapons().nth(shot.weapon as usize) else {
-                        continue;
-                    };
-                    // Kind 0 is a round; repairs and melee swings fire none.
-                    if shot.kind != 0 || shots.len() == shots.capacity() {
-                        continue;
-                    }
-                    let body = Soldier::take(&row[ClientShot::WORDS..], &[]);
-                    shots.push(Shot {
-                        tick: shot.tick,
-                        weapon: weapon.def.0.saturating_sub(1) as usize,
-                        level: shot.level as usize,
-                        button: shot.button,
-                        spread: [shot.yaw, shot.pitch],
-                        position: body.position,
-                        aim: [body.aim_yaw, body.aim_pitch],
-                        fire: sender.fire_aim.unwrap_or([body.aim_yaw, body.aim_pitch]),
-                        posture: body.posture as usize,
-                        air: body.air.is_some(),
-                        walker: false,
-                        gun: 0.,
-                        vehicle: None,
-                        suppressed: Default::default(),
-                    });
-                }
+                let weapons: Vec<bfe_sim::store::DefId> = self.weapons().map(|w| w.def).collect();
+                push_infantry_shots(&mut shots, &self.owner.output, &result, &weapons, sender);
                 self.shots = shots;
             }
         }
@@ -1438,6 +1465,110 @@ impl Replay {
 
 fn collision_mut(c: &Collision) -> std::cell::RefMut<'_, Box<CollisionOwner>> {
     c.borrow_mut()
+}
+
+/// The repair tool in the hand, from an arsenal as a correction restored
+/// it (not as this client replayed it: the replay has no repair target, so
+/// its copy stops firing at the next `ShotDelay` boundary). `facts` is each
+/// definition's (is a repair tool, channel, ShotDelay seconds); `current`
+/// says the player is alive, on foot and drawn from a current body; `held`
+/// is the newest command's two triggers. The tool counts only while its
+/// own trigger is still down in that newest command, so letting go ends it
+/// the frame the command is sent, ahead of any correction.
+pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, u8, f64)], current: bool, held: [bool; 2]) -> Option<usize> {
+    if !current {
+        return None;
+    }
+    rows.iter().find_map(|weapon| {
+        let def = (weapon.def.0 as usize).checked_sub(1)?;
+        let &(repair, channel, _delay) = facts.get(def)?;
+        (repair && weapon.firing && held.get(channel as usize).copied().unwrap_or(false)).then_some(def)
+    })
+}
+
+#[cfg(test)]
+#[path = "../../../bfe-server/tests/common/mod.rs"]
+mod invented_content;
+
+#[cfg(test)]
+mod restored_repair_tests {
+    use super::restored_repair_in;
+
+    fn cutter(timer: f64) -> bfe_sim::gen::Weapon {
+        bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(2), firing: true, timer, ..Default::default() }
+    }
+
+    #[test]
+    fn a_restored_cutter_stays_in_the_hand_until_its_button_is_up() {
+        // Definition 1 (index 1) is a channel-1 cutter, ShotDelay 0.5 s.
+        let facts = [(false, 0, 0.), (true, 1, 0.5)];
+        // Restored just before its next tick, the rows do not change
+        // between corrections: reported on every frame while held.
+        let rows = [cutter(0.49)];
+        for _ in 0..30 {
+            assert_eq!(restored_repair_in(&rows, &facts, true, [false, true]), Some(1));
+        }
+        // Even at the boundary itself: the restored row is authoritative
+        // until the next correction, not this client's replay.
+        assert_eq!(restored_repair_in(&[cutter(0.5)], &facts, true, [false, true]), Some(1));
+        // Letting go ends it at once, and no current body ends it too.
+        assert_eq!(restored_repair_in(&rows, &facts, true, [false, false]), None);
+        assert_eq!(restored_repair_in(&rows, &facts, false, [false, true]), None);
+        // Not firing in the correction: nothing to show.
+        let mut idle = cutter(0.);
+        idle.firing = false;
+        assert_eq!(restored_repair_in(&[idle], &facts, true, [false, true]), None);
+        // A channel-0 cutter answers to the primary trigger instead.
+        let primary_facts = [(false, 0, 0.), (true, 0, 0.25)];
+        assert_eq!(restored_repair_in(&rows, &primary_facts, true, [true, false]), Some(1));
+        assert_eq!(restored_repair_in(&rows, &primary_facts, true, [false, true]), None);
+    }
+
+    #[test]
+    fn a_presented_frame_notes_the_restored_tool_and_lets_go_with_the_button() {
+        use super::super::{
+            input::Sender,
+            receiver::{Own, Receiver},
+        };
+        use super::Replay;
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        let dir = std::env::temp_dir().join(format!("bfe-client-repair-note-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        // The last correction's arsenal, before any replay: a channel-1
+        // cutter (definition 1) restored mid-repair.
+        replay.arsenal.rows = vec![cutter(0.49)];
+        replay.repair_facts = vec![(false, 0, 0.), (true, 1, 0.5)];
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.enable_local_infantry_view();
+        let own = Own { id: 3., generation: 1., alive: true, tick: 10., ..Default::default() };
+        receiver.infantry_view.as_mut().unwrap().publish(&own);
+        receiver.own = Own { tick: 11., ..own };
+        receiver.infantry_view.as_mut().unwrap().publish(&receiver.own);
+        let mut sender = Sender::new(&[]);
+        let look = ClientLook::default();
+        let flight = ClientFlightCommand::default();
+        let secondary = ClientCommand { held: 1u32 << bfe_sim::gen::ClientHeld::Secondary as u8, ..Default::default() };
+        // Button down in the newest command: presenting the frame puts
+        // the restored cutter in the player's hand.
+        sender.history.push(&secondary, &look, &flight, 11., 1., 1.);
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), Some(1));
+        // Letting go in the newest command ends it on the frame it is
+        // sent, ahead of any correction.
+        sender.history.push(&ClientCommand::default(), &look, &flight, 12., 1., 2.);
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), None);
+        // Dying with the button down leaves nothing in the hand either.
+        sender.history.push(&secondary, &look, &flight, 13., 1., 3.);
+        receiver.own.alive = false;
+        replay.present_local_infantry(&receiver, &sender);
+        assert_eq!(replay.restored_repair(&receiver.own), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
@@ -1887,6 +2018,122 @@ mod loose_tests {
                 expected.aim_pitch,
             );
         }
+    }
+}
+
+fn push_infantry_shots(
+    shots: &mut Vec<Shot>,
+    words: &[f64],
+    result: &ClientResult,
+    weapons: &[bfe_sim::store::DefId],
+    sender: &super::input::Sender,
+) {
+    // Each notice is followed by the body as it fired.
+    let stride = ClientShot::WORDS + Soldier::WORDS;
+    for n in 0..result.shots_count as usize {
+        let at = result.shots_at as usize + n * stride;
+        let Some(row) = words.get(at..at + stride) else {
+            break;
+        };
+        let shot = ClientShot::take(row, &[]);
+        let Some(&def) = weapons.get(shot.weapon as usize) else {
+            continue;
+        };
+        // Kind 0 is a round; repairs and melee swings fire none.
+        if shot.kind != 0 || shots.len() == shots.capacity() {
+            continue;
+        }
+        let body = Soldier::take(&row[ClientShot::WORDS..], &[]);
+        shots.push(Shot {
+            tick: shot.tick,
+            weapon: def.0.saturating_sub(1) as usize,
+            level: shot.level as usize,
+            button: shot.button,
+            spread: [shot.yaw, shot.pitch],
+            position: body.position,
+            aim: [body.aim_yaw, body.aim_pitch],
+            fire: sender
+                .fire_aim_for(shot.tick, shot.button)
+                .or(sender.fire_aim)
+                .unwrap_or([body.aim_yaw, body.aim_pitch]),
+            posture: body.posture as usize,
+            air: body.air.is_some(),
+            walker: false,
+            gun: 0.,
+            vehicle: None,
+            suppressed: Default::default(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod replay_fire_aim_tests {
+    use super::*;
+    use super::super::input::Sender;
+    use super::super::receiver::Receiver;
+    use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
+    use bfe_sim::gen::{ClientResult, ClientShot, Soldier};
+    use bfe_sim::store::DefId;
+
+    #[test]
+    fn replay_infantry_shots_match_held_fire_charge_release_adjacent_presses_and_multi_tick_offset() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.class = 0;
+        receiver.own.zoom = 1.0;
+        let mut sender = Sender::default();
+        let look = ClientLook::default();
+        let flight = ClientFlightCommand::default();
+
+        let step = |sender: &mut Sender, receiver: &mut Receiver, tick: f64, held: u32, yaw: f64, pitch: f64| -> f64 {
+            receiver.latest = tick - 1.;
+            receiver.own.yaw = yaw;
+            receiver.own.pitch = pitch;
+            sender.local_next_tick(tick);
+            let cmd = ClientCommand { held, ..ClientCommand::default() };
+            sender.tick(&cmd, &look, &flight, receiver, 0., tick);
+            sender.command_tick()
+        };
+
+        let primary = 1u32 << ClientHeld::Primary as u8;
+        // 1. Two presses/edges 1 tick apart with distinct aims.
+        let t0 = step(&mut sender, &mut receiver, 10., primary, 0.10, -0.01);
+        let _t1 = step(&mut sender, &mut receiver, 11., 0, 0.15, -0.02); // release
+        // 2. Re-press, then hold automatic fire while panning.
+        let _t2 = step(&mut sender, &mut receiver, 12., primary, 0.20, -0.03);
+        let _t3 = step(&mut sender, &mut receiver, 13., primary, 0.30, -0.04);
+        let t_held = step(&mut sender, &mut receiver, 14., primary, 0.40, -0.05);
+        // 3. Charge-release shot: release trigger with its own aim.
+        let t_rel = step(&mut sender, &mut receiver, 15., 0, 0.50, -0.06);
+        // 4. Subsequent idle tick turns the player away and overwrites sender.fire_aim.
+        let _t_idle = step(&mut sender, &mut receiver, 22., 0, 1.40, 0.35);
+
+        // Feed Replay's own ClientShot + Soldier rows:
+        // - t0: initial press (must not grab _t1's aim)
+        // - t_held: held automatic round (no press edge on t_held!)
+        // - t_rel: charge-release round (release edge, pressed == false!)
+        // - t_rel + 3: shot emitted 3 ticks after release/edge (offset > 1 tick!)
+        let stride = ClientShot::WORDS + Soldier::WORDS;
+        let mut words = vec![0.; ClientResult::WORDS];
+        let shots_at = words.len() as u32;
+        for &tick in &[t0, t_held, t_rel, t_rel + 3.] {
+            let at = words.len();
+            words.resize(at + stride, 0.);
+            ClientShot { tick, weapon: 0, button: 0, kind: 0, ..Default::default() }
+                .put(&mut words[at..at + ClientShot::WORDS], &mut Vec::new());
+            Soldier { aim_yaw: 1.40, aim_pitch: 0.35, ..Default::default() }
+                .put(&mut words[at + ClientShot::WORDS..at + stride], &mut Vec::new());
+        }
+        let result = ClientResult { shots_at, shots_count: 4, ..Default::default() };
+        let mut shots = Vec::with_capacity(8);
+        push_infantry_shots(&mut shots, &words, &result, &[DefId(1)], &sender);
+        assert_eq!(shots.len(), 4);
+        assert_eq!(shots[0].fire, [0.10, -0.01], "adjacent tick 10 must keep tick 10's aim");
+        assert_eq!(shots[1].fire, [0.40, -0.05], "held automatic round at tick 14 must get tick 14's aim");
+        assert_eq!(shots[2].fire, [0.50, -0.06], "charge-release round at tick 15 must get release aim");
+        assert_eq!(shots[3].fire, [0.50, -0.06], "shot 3 ticks after last fire must use nearest fire aim, not stale tick-22 aim");
     }
 }
 

@@ -151,6 +151,23 @@ fn swbf2_unit_pairs(content: &BattleContent, class_name: &str) -> Option<Vec<(St
     })?;
     Some(bfe_content::map::read_property_pairs(unit.get("properties")))
 }
+/// The rig bones a vehicle's clips move.
+fn animated_bones(t: &bfe_content::content::VehicleTemplate) -> Vec<usize> {
+    t.clips.as_ref().map_or(vec![], |c| {
+        c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
+    })
+}
+/// A vehicle class's cold rig records: its nodes, batches' bones, seats and their cameras.
+pub(super) fn rig_records(
+    t: &bfe_content::content::VehicleTemplate, class: &bfe_content::defs::VehicleClassDef, class_json: Value,
+) -> Result<Value, String> {
+    let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
+    let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
+    let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t),
+        "hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]});
+    let bytes = bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(row)).map_err(|e| e.to_string())?)?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
 
 // Authored JSON uses floating numbers, whereas rig indices are integral. The
 // numerical builder's resource boundary accepts their exact integer spelling.
@@ -275,33 +292,40 @@ fn seat_forward(flying: bool, seat: usize, frame: [f64; 4], [yaw, pitch]: [f64; 
     }
 }
 
-/// Seat eyes use heading on the ground and the flight frame in the air.
-/// A passenger's eye is then turned about the seat pivot by the preview.
-fn seat_eye(
-    view: &super::seat_view::View, seat: usize, position: Vector3, heading: f64,
-    flight: Option<Quaternion>, [yaw, pitch]: [f64; 2],
+/// Seat aim origin delegating directly to the simulation's shared `seat_aim_origin`.
+#[allow(clippy::too_many_arguments)]
+fn seat_aim_origin(
+    view: &super::seat_view::View, seat: usize, flying: bool, first_person: bool,
+    position: Vector3, hull_q: Quaternion, flight: Option<Quaternion>,
+    [aim_yaw, pitch]: [f64; 2], dir: Vector3,
 ) -> Vector3 {
     use bfe_presentation::layout::camera_frame as cf;
     let mut camera = [0.; cf::STRIDE];
     view.seat(&mut camera);
     let vector = |at: usize| Vector3::new(camera[at], camera[at + 1], camera[at + 2]);
-    let mut eye = vector(cf::SEAT_EYE);
-    if seat != 0 {
-        let local = v3(seat_forward(false, seat, [0.; 4], [yaw - heading, pitch]));
-        eye.apply_quaternion(&bfe_presentation::cameras::math::look_basis(local, vector(cf::SEAT_UP)));
-        eye.add(&vector(cf::SEAT_PIVOT));
-    }
-    if let Some(q) = flight {
-        eye.apply_quaternion(&q);
-    } else {
-        eye.apply_axis_angle(&Vector3::new(0., 1., 0.), heading);
-    }
-    eye.add(&position);
-    eye
+    bfe_sim::vehicles::pose::seat_aim_origin(&bfe_sim::vehicles::pose::SeatAimOrigin {
+        seat,
+        flying,
+        first_person,
+        has_turret: view.turret,
+        position,
+        drawn_q: hull_q,
+        flight_q: flight.unwrap_or(hull_q),
+        aim_yaw,
+        pitch,
+        dir,
+        eye: vector(cf::SEAT_EYE),
+        center: vector(cf::SEAT_CENTER),
+        offset: vector(cf::SEAT_OFFSET),
+        tilt: camera[cf::SEAT_TILT],
+        pivot: vector(cf::SEAT_PIVOT),
+        up: vector(cf::SEAT_UP),
+    })
 }
 
 /// A settled gun points exactly at the sight hit. A moving gun follows
-/// its barrel, and a split gun can converge inside its seat's pitch arc.
+/// its barrel, and a split gun can converge inside its seat's pitch arc
+/// measured in the turret parent's local frame (matching `Hull::split_gun_converges`).
 fn aimed_round(
     origin: Vector3, sight: Vector3, target: Vector3, pose: bfe_presentation::vehicles::PosedAimer,
     fire_outside: bool, barrel: Vector3,
@@ -310,10 +334,12 @@ fn aimed_round(
     let facing = v3(pose.facing);
     let mut shot = target;
     shot.sub(&origin);
-    let split = pose.posed && pose.split_pitch.is_some_and(|[low, high]| {
+    let split = pose.posed && pose.split_pitch.is_some_and(|limits| {
+        let [qx, qy, qz, qw] = pose.split_parent_q;
+        let parent_q = Quaternion::new(qx, qy, qz, qw);
         sight.dot(&facing) > (std::f64::consts::PI / 180.).cos()
             && shot.dot(&facing) > 0.
-            && (low..=high).contains(&shot.y.atan2(shot.x.hypot(shot.z)))
+            && bfe_sim::vehicles::pose::split_gun_elevation_in_limits(&parent_q, &shot, limits)
     });
     if pose.on_target || split {
         if shot.length_sq() <= 1e-8 { return None; }
@@ -426,17 +452,13 @@ impl Hulls {
             };
             let t = &content.content.vehicle_templates[template];
             let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
-            let animated = t.clips.as_ref().map_or(vec![], |c| {
-                c.list.iter().flat_map(|c| c.tracks.iter().copied()).filter(|i| *i >= 0.).map(|i| i as usize).collect()
-            });
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
             let mut class_json = authored_json(&class.record);
             if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
                 overlay_swbf2_walker_cameras(&pairs, &mut class_json);
             }
-            let bytes=bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated,"hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]}))).map_err(|e|e.to_string())?)?;
-            let records: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let records = rig_records(t, class, class_json)?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
             // A 2005 pack holds no drawn parts (its vehicles' rigs are the
@@ -767,7 +789,6 @@ impl Hulls {
         x[f::VEHICLE_WALKING] = m.walking as u8 as f64;
         x[f::VEHICLE_BIKE] = m.bike as u8 as f64;
         x[f::VEHICLE_SEAT] = seat as f64;
-        x[f::VEHICLE_EYE_HULL] = (seat == 0 || !view.turret) as u8 as f64;
         x[f::VEHICLE_HULL..f::VEHICLE_HULL + 16].copy_from_slice(matrix);
         x[f::VEHICLE_POSITION..f::VEHICLE_POSITION + 3].copy_from_slice(&matrix[12..15]);
         x[f::SEAT_POSITION..f::SEAT_POSITION + 3].copy_from_slice(&matrix[12..15]);
@@ -794,6 +815,10 @@ impl Hulls {
         x[f::SEAT_YAW] = self.owner.stream_in[at + bfe_presentation::layout::vehicle_seat_input::AIM_YAW];
         x[f::SEAT_PITCH] = self.owner.stream_in[at + bfe_presentation::layout::vehicle_seat_input::PITCH];
         view.seat(x);
+        let vector = |at: usize| Vector3::new(x[at], x[at + 1], x[at + 2]);
+        x[f::VEHICLE_EYE_HULL] = bfe_sim::vehicles::pose::eye_on_hull(
+            seat, view.turret, &vector(f::SEAT_EYE), &vector(f::SEAT_PIVOT),
+        ) as u8 as f64;
         Some(slot.rig)
     }
     /// Both ends of the ray belong to the same frame, including loose look
@@ -812,6 +837,14 @@ impl Hulls {
         let input = self.owner.stream_in.get(at..at + seat::STRIDE)?;
         let forward = seat_forward(model.flying, gun.seat, slot.flight_frame, [input[seat::AIM_YAW], input[seat::PITCH]]);
         let Some((index, aimer)) = weapon.aimer(gun.barrel) else {
+            if input[seat::TARGET] != 0. {
+                let target = v3(input[seat::TARGET_POINT..seat::TARGET_POINT + 3].try_into().ok()?);
+                let mut shot = target;
+                shot.sub(&v3(origin));
+                if shot.dot(&v3(forward)) > 0. && shot.length_sq() > 1e-8 {
+                    return Some((origin, arr(shot.normalize())));
+                }
+            }
             return Some((origin, forward));
         };
         if input[seat::TARGET] == 0. { return None; }
@@ -1188,14 +1221,18 @@ impl Hulls {
             let output = self.owner.slot_output(slot.rig, 0);
             let out = &self.owner.stream_out[output..];
             let position = v3(std::array::from_fn(|i| out[o::VISUAL + i]));
+            let hull_q = Quaternion::new(out[o::QUATERNION], out[o::QUATERNION + 1], out[o::QUATERNION + 2], out[o::QUATERNION + 3]);
             let frame = std::array::from_fn(|i| out[o::FRAME + i]);
             let flight = model.flying.then(|| Quaternion::new(frame[0], frame[1], frame[2], frame[3]));
-            let heading = self.owner.placed_heading(slot.rig);
             let at = self.owner.slot_seats(slot.rig, 0) + seat_no * seat::STRIDE;
             let input = &mut self.owner.stream_in[at..at + seat::STRIDE];
             let aim = [input[seat::AIM_YAW], input[seat::PITCH]];
-            let eye = seat_eye(&model.views[seat_no], seat_no, position, heading, flight, aim);
-            let point = sight.point(eye, v3(seat_forward(model.flying, seat_no, frame, aim)));
+            let dir = v3(seat_forward(model.flying, seat_no, frame, aim));
+            let origin = seat_aim_origin(
+                &model.views[seat_no], seat_no, model.flying, sight.first_person,
+                position, hull_q, flight, aim, dir,
+            );
+            let point = sight.point(origin, dir);
             input[seat::POSE] = 1.;
             input[seat::HELD] = 1.;
             input[seat::TARGET] = 1.;
@@ -1538,7 +1575,8 @@ mod heading_tests {
         let forward = v3([0., 0., 1.]);
         let target = v3([0., 2., 10.]);
         let pose = PosedAimer {
-            facing: arr(&forward), posed: true, on_target: true, in_limits: true, split_pitch: None,
+            facing: arr(&forward), posed: true, on_target: true, in_limits: true,
+            split_pitch: None, split_parent_q: [0., 0., 0., 1.],
         };
         let shoot = |pose, outside| aimed_round(origin, forward, target, pose, outside, forward);
         let direction = v3(shoot(pose, false).unwrap());
@@ -1550,6 +1588,37 @@ mod heading_tests {
         let blocked = PosedAimer { in_limits: false, ..turning };
         assert_eq!(shoot(blocked, false), None);
         assert_eq!(shoot(blocked, true), Some(arr(&forward)));
+    }
+
+    #[test]
+    fn split_gun_aimed_round_tests_elevation_in_tilted_parent_frame() {
+        use bfe_presentation::vehicles::PosedAimer;
+        // Hull pitched nose-up by 25 degrees (around -X so +Z pitches up).
+        let slope = 25.0_f64.to_radians();
+        let mut parent_q = Quaternion::default();
+        parent_q.set_from_axis_angle(&Vector3::new(1., 0., 0.), -slope);
+        // Sight aims 30 deg above horizontal (only +5 deg above the tilted hull, well inside [-10, +15] deg).
+        let world_el = 30.0_f64.to_radians();
+        let forward = Vector3::new(0., world_el.sin(), world_el.cos());
+        let origin = Vector3::new(0., 0., 0.);
+        // Target is 25 m along sight, slightly offset so barrel's local elevation is ~+8 deg (inside [-10, +15] deg)
+        // while world elevation is ~+33 deg (far outside [-10, +15] deg!).
+        let target = Vector3::new(0., 25. * (33.0_f64.to_radians()).sin(), 25. * (33.0_f64.to_radians()).cos());
+        let pose = PosedAimer {
+            facing: arr(&forward),
+            posed: true,
+            on_target: false,
+            in_limits: true,
+            split_pitch: Some([-10.0_f64.to_radians(), 15.0_f64.to_radians()]),
+            split_parent_q: [parent_q.x, parent_q.y, parent_q.z, parent_q.w],
+        };
+        let shot = v3(aimed_round(origin, forward, target, pose, false, forward).unwrap());
+        let mut ideal = target;
+        ideal.sub(&origin).normalize();
+        assert!(
+            shot.dot(&ideal) > 1.0 - 1e-10,
+            "tilted split gun must converge using turret-local elevation (+8 deg), not world (+33 deg)"
+        );
     }
 
     #[test]
@@ -1674,6 +1743,68 @@ mod heading_tests {
         assert_eq!(class_json["seats"][2]["settings"]["ThirdPersonFOV"], json!("55"));
         assert_eq!(class_json["seats"][2]["settings"]["FirstPersonFOV"], json!("52"));
         assert_eq!(class_json["seats"][2]["settings"]["ForceMode"], json!("1"));
+    }
+
+    #[test]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+    fn swbf2_walker_cameras_match_sim_seat_records() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+        let missions = [
+            ("geo1", "cw"), ("hot1", "gcw"), ("kas2", "cw"), ("myg1", "cw"),
+            ("fel1", "cw"), ("nab2", "cw"), ("end1", "gcw"), ("uta1", "cw"),
+            ("pol1", "cw"), ("cor1", "cw"), ("yav1", "gcw"),
+        ];
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut checked = std::collections::BTreeSet::new();
+        let mut walkers = std::collections::BTreeSet::new();
+        let mut mismatches = Vec::new();
+        let cam_keys = ["EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue"];
+        for (map, era) in missions {
+            let query = format!("?map={map}&era={era}&mode=con&seed=1");
+            let content = match crate::scene::Scene::online_content_swbf2(&root, map, &query, textures, None) {
+                Ok(c) => c,
+                Err(e) => {
+                    assert!(!matches!(map, "geo1" | "hot1"), "failed to load {map}: {e}");
+                    continue;
+                }
+            };
+            let defs = content.defs().expect("defs");
+            for class in &defs.vehicles {
+                let name = defs.names.text(class.name).to_string();
+                if !checked.insert(name.clone()) {
+                    continue;
+                }
+                let base_json = authored_json(&class.record);
+                let mut overlaid = base_json.clone();
+                let is_walker = base_json["base"].as_str() == Some("walker");
+                if is_walker {
+                    walkers.insert(name.clone());
+                }
+                if let Some(pairs) = swbf2_unit_pairs(&content, &name) {
+                    overlay_swbf2_walker_cameras(&pairs, &mut overlaid);
+                }
+                let base_seats = base_json["seats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let over_seats = overlaid["seats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                assert_eq!(base_seats.len(), over_seats.len(), "{name}: seat count differs");
+                for (si, (b, o)) in base_seats.iter().zip(over_seats.iter()).enumerate() {
+                    let bs = b.get("settings").and_then(Value::as_object);
+                    let os = o.get("settings").and_then(Value::as_object);
+                    for key in cam_keys {
+                        let bv = bs.and_then(|m| m.get(key));
+                        let ov = os.and_then(|m| m.get(key));
+                        if bv != ov {
+                            mismatches.push(format!("{name} s{si} {key}: sim={bv:?} client_overlay={ov:?}"));
+                        }
+                    }
+                }
+                if is_walker {
+                    println!("2005 walker camera parity OK: {name} ({} seats)", base_seats.len());
+                }
+            }
+        }
+        println!("Checked {} 2005 vehicles ({} walkers), {} mismatches", checked.len(), walkers.len(), mismatches.len());
+        assert!(!walkers.is_empty(), "expected at least one 2005 walker (checked {} vehicles)", checked.len());
+        assert!(mismatches.is_empty(), "2005 walker camera mismatches:\n{}", mismatches.join("\n"));
     }
 }
 

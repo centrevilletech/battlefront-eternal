@@ -910,7 +910,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 steps.push(ModStep { label: (*label).into(), state });
             }
             let (text, accept, cancel, error) = match &p.outcome {
-                None => (String::new(), "", if p.cancelling { "" } else { "CANCEL" }, false),
+                None => (p.why.clone(), "", if p.cancelling { "" } else { "CANCEL" }, false),
                 Some(Ok(_)) => (p.detail.clone(), "DONE", "", false),
                 Some(Err(reason)) => (reason.clone(), "OK", "", true),
             };

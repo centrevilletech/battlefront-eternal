@@ -12,10 +12,11 @@ use bfe_content_native::BattleContent;
 use bfe_presentation::cameras::{
     lens::{Group, Lens},
     math::{
-        add, axis, inv, look_basis, mix, mul, norm, plus, rotate, scale, slerp, sub, transformed,
+        add, axis, look_basis, mix, mul, norm, plus, rotate, scale, slerp, sub, transformed,
         Math, DEG, PI, UP, V8,
     },
     Cast,
+    soldier::ease_axes,
 };
 use bfe_pose::rig::hull::HullRig;
 use bfe_sim::space::flight::SpaceTrick;
@@ -443,6 +444,8 @@ pub(crate) struct ChaseSolver {
     first_person: bool,
     position: Vector3,
     rotation: Quaternion,
+    /// Where the eased camera was going in the last frame.
+    place: Option<Vector3>,
     hfov: f64,
     /// The filtered clear fraction of the boom, and the last five rays'.
     kept: f64,
@@ -586,6 +589,7 @@ impl ChaseSolver {
             };
             self.position = position;
             self.rotation = rotation;
+            self.place = None;
             self.kept = 1.0;
             self.rays = [1.0; 5];
             self.detach = 0.0;
@@ -684,6 +688,7 @@ impl ChaseSolver {
         let target = add(pivot, rotate(offset, self.rotation));
         let origin = transformed(Vector3::new(0.0, 1.5, 0.0), &unbanked_mat);
         if jump || fresh {
+            self.place = None;
             self.kept = 1.0;
             self.rays = [1.0; 5];
             self.ray = 0;
@@ -693,13 +698,11 @@ impl ChaseSolver {
         if jump {
             self.position = obstructed;
         } else {
-            let mut local = rotate(sub(obstructed, self.position), inv(self.rotation));
-            local.x *= 1.0 - V8::exp(-sec.move_tension[if local.x > 0.0 { 0 } else { 1 }] * dt);
-            local.y *= 1.0 - V8::exp(-sec.move_tension[if local.y > 0.0 { 2 } else { 3 }] * dt);
-            local.z *= 1.0 - V8::exp(-sec.move_tension[if local.z > 0.0 { 4 } else { 5 }] * dt);
-            self.position = add(self.position, rotate(local, self.rotation));
+            let moved = self.place.map_or(Vector3::default(), |last| sub(obstructed, last));
+            self.position = ease_axes::<V8>(self.position, self.rotation, obstructed, moved, sec.move_tension, dt);
         }
 
+        self.place = Some(obstructed);
         self.mount = Some(mount_key);
         self.first_person = false;
         self.aim = Some((aim_dir, project_x));
@@ -1639,6 +1642,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_craft_stays_where_it_is_in_the_picture_at_any_frame_time() {
+        let mut spec = CraftCameraSpec::default();
+        spec.body.move_tension = [4.25; 6];
+        let level = Quaternion::default();
+        let rest = |hz: f64, uneven: f64| {
+            let (mut solver, mut z, mut seen) = (ChaseSolver::default(), 0.0, Vec::new());
+            for i in 0..(hz * 5.0) as usize {
+                let dt = (1.0 + uneven * f64::from([1, -1, 0, 1, -1, -1, 1, 0][i % 8])) / hz;
+                z += 120.0 * dt;
+                let at = Vector3::new(0.0, 0.0, z);
+                let out = solver.step(&spec, 0, at, level, level, Vector3::new(0.0, 0.0, 120.0), 120.0, 160.0, SpaceTrick::None, None, false,
+                    (0, 1, 0), dt, &mut ClearSpace);
+                if i as f64 > hz * 4.0 { seen.push(z - out.position.z); }
+            }
+            seen
+        };
+        let still = rest(60.0, 0.0).pop().unwrap();
+        for hz in [30.0, 75.0, 144.0, 240.0] {
+            for uneven in [0.0, 0.4] {
+                let off = rest(hz, uneven).iter().map(|at| (at - still).abs()).fold(0.0, f64::max);
+                assert!(off < 0.01, "{hz} Hz, uneven {uneven}: {off} m");
+            }
+        }
+    }
+
+    /// A wall across the way behind, at `z`.
+    struct Behind(Option<f64>);
+    impl Cast for Behind {
+        fn cast(&mut self, from: Vector3, way: Vector3, far: f64, _: bool) -> Option<f64> {
+            let along = (self.0? - from.z) / way.z;
+            (way.z < 0.0 && along > 0.0 && along <= far).then_some(along)
+        }
+    }
+
+    #[test]
+    fn a_wall_behind_pulls_the_camera_in_alike_at_any_frame_rate() {
+        type Wall = (&'static str, f64, &'static dyn Fn(f64) -> Option<f64>);
+        // Left behind, backed into, and there for a second behind a craft that stands.
+        let walls: [Wall; 3] = [("leaving", 60.0, &|_| Some(-6.0)), ("backing", -4.0, &|_| Some(-26.0)),
+            ("standing", 0.0, &|t| (1.0..2.0).contains(&t).then_some(-9.0))];
+        let mut spec = CraftCameraSpec::default();
+        (spec.body.move_tension, spec.body.track_center, spec.body.track_offset) = ([4.25; 6], Vector3::new(0.0, 3.0, -4.0), Vector3::new(0.0, 1.0, 14.0));
+        let level = Quaternion::default();
+        for (name, speed, wall) in walls {
+            // How far behind the craft the camera is, and how far it was ever past the wall.
+            let fly = |hz: f64| {
+                let (mut solver, mut past) = (ChaseSolver::default(), f64::NEG_INFINITY);
+                let path: Vec<(f64, f64)> = (0..=(hz * 3.0) as usize).map(|i| {
+                    let time = i as f64 / hz;
+                    let at = Vector3::new(0.0, 0.0, speed * time);
+                    let out = solver.step(&spec, 0, at, level, level, Vector3::new(0.0, 0.0, speed), 120.0, 160.0, SpaceTrick::None, None, false,
+                        (0, 1, 0), 1.0 / hz, &mut Behind(wall(time)));
+                    if let Some(wall) = wall(time) { past = past.max(wall - out.position.z); }
+                    (time, at.z - out.position.z)
+                }).collect();
+                (path, past)
+            };
+            let (still, deep) = fly(60.0);
+            for hz in [30.0, 144.0] {
+                let (path, past) = fly(hz);
+                let off = still.iter().step_by(2).map(|&(t, z)| {
+                    let i = path.partition_point(|p| p.0 < t - 1e-9).min(path.len() - 1).max(1);
+                    let (a, b) = (path[i - 1], path[i]);
+                    (a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0)) - z).abs()
+                }).fold(0.0, f64::max);
+                assert!(past < deep + 0.2, "{name} at {hz} Hz: {past} m past the wall, {deep} m at 60 Hz");
+                assert!(off < 0.9, "{name} at {hz} Hz: {off} m from where 60 Hz has it");
+            }
+        }
+    }
     struct ClearSpace;
     impl Cast for ClearSpace {
         fn cast(&mut self, _: Vector3, _: Vector3, _: f64, _: bool) -> Option<f64> {

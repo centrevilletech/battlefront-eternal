@@ -31,11 +31,7 @@ fn query(options: &Options) -> String {
     } else {
         "gcw"
     };
-    let ai = if options.enhanced {
-        "enhanced"
-    } else {
-        "classic"
-    };
+    let ai = options.ai();
     let mut query = format!(
         "?map={}&side={}&era={era}&ai={ai}&seed={}",
         options.map, options.side, options.seed

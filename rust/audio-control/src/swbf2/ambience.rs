@@ -274,6 +274,15 @@ impl Phase {
         (s.stream, curve.gain(d) * s.gain)
     }
 
+    fn swbf2_region_ready(&self, i: usize) -> bool {
+        use crate::layout::region as r;
+        let sound_id = crate::phase::index(self.director.regions[i][r::SOUND]);
+        self.engine
+            .sounds
+            .get(sound_id)
+            .is_some_and(|s| !s.gated() || s.interval_ready(self.engine.time))
+    }
+
     /// Distance-ranked ambient `soundstream` region management (zero allocation):
     /// stops out-of-range or outranked beds with a 0.5 s fade so open space frees
     /// stream slots and rooms swap cleanly as the listener moves.
@@ -301,6 +310,9 @@ impl Phase {
                         continue;
                     }
                     let j_live = self.streams.playing(self.director.region_voices[j]);
+                    if !j_live && !self.swbf2_region_ready(j) {
+                        continue;
+                    }
                     let beats = if j_live {
                         g_j > gain || (g_j == gain && j < i)
                     } else {
@@ -321,6 +333,9 @@ impl Phase {
             if self.streams.playing(self.director.region_voices[i]) {
                 continue;
             }
+            if !self.swbf2_region_ready(i) {
+                continue;
+            }
             let (stream, gain) = self.swbf2_region_gain(i);
             if stream == NONE || gain <= 0.0 {
                 continue;
@@ -335,6 +350,10 @@ impl Phase {
                 if st_j != stream || g_j <= 0.0 {
                     continue;
                 }
+                let j_live = self.streams.playing(self.director.region_voices[j]);
+                if !j_live && !self.swbf2_region_ready(j) {
+                    continue;
+                }
                 if g_j > gain || (g_j == gain && j < i) {
                     stronger += 1;
                 }
@@ -344,7 +363,6 @@ impl Phase {
                 let sound_id = crate::phase::index(row[r::SOUND]);
                 let mut options = Options::new(sound_id, AMBIENCE);
                 options.ask.position = Some([row[r::X], row[r::Y], row[r::Z]]);
-                options.ask.looping = Some(true);
                 options.fade = 0.5;
                 if let Some(s) = self.engine.sounds.get(sound_id) {
                     let mut curve = s.curve;
@@ -352,14 +370,22 @@ impl Phase {
                     curve.max = row[r::MAX_DISTANCE];
                     curve.mute = curve.max;
                     options.ask.curve = Some(curve);
+                    if !s.looping && !s.gated() {
+                        options.ask.looping = Some(true);
+                    } else if !s.looping {
+                        options.fade = 0.0;
+                    }
                 }
-                self.director.region_voices[i] = self.streams.play(&mut self.engine, options);
+                self.director.region_voices[i] = self.streams.play_gated(&mut self.engine, options);
             }
         }
     }
 
     /// Updates world ambient streams and script-gated `soundtrigger` regions.
     pub(crate) fn swbf2_ambience(&mut self, dt: f64) {
+        if self.paused {
+            return;
+        }
         self.swbf2_ambient_regions();
         let ear = self.engine.listener.ear;
         let n = self.swbf2().map_or(0, |s| s.ambience.triggers.len());
@@ -378,31 +404,65 @@ impl Phase {
                 } else {
                     tr.voice = SILENT;
                     let pos = [tr.matrix[12], tr.matrix[13], tr.matrix[14]];
-                    let want_start = if !tr.was_active {
-                        true
-                    } else {
-                        self.swbf2_loop_should_retry(&mut tr.retry, dt, tr.sound, NONE, Some(pos), false)
-                    };
-                    if want_start {
-                        let had_room = self.swbf2_loop_has_room(tr.sound, false);
-                        let (voice, is_stream) = if is_stream_sound(&self.engine, tr.sound) {
-                            let mut opts = Options::new(tr.sound, AMBIENCE);
-                            opts.ask.position = Some(pos);
-                            opts.ask.looping = Some(true);
-                            opts.fade = 0.3;
-                            (self.streams.play(&mut self.engine, opts), true)
-                        } else {
-                            (self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), Some(true)), false)
-                        };
-                        let now_live = if is_stream {
-                            self.streams.playing(voice)
-                        } else {
-                            self.playing(voice)
-                        };
-                        tr.voice = if now_live { voice } else { SILENT };
-                        tr.is_stream = is_stream;
+                    let (looping, gated, ready) = self
+                        .engine
+                        .sounds
+                        .get(tr.sound)
+                        .map_or((false, false, false), |s| (s.looping, s.gated(), s.interval_ready(self.engine.time)));
+                    let gapless = looping || !gated;
+                    if !gapless && !ready {
                         tr.was_active = true;
-                        tr.retry.record(now_live, had_room);
+                    } else {
+                        let want_start = if !tr.was_active || !gapless {
+                            true
+                        } else {
+                            self.swbf2_loop_should_retry(&mut tr.retry, dt, tr.sound, NONE, Some(pos), false)
+                        };
+                        if want_start {
+                            let had_room = self.swbf2_loop_has_room(tr.sound, false);
+                            let (voice, is_stream) = if is_stream_sound(&self.engine, tr.sound) {
+                                let mut opts = Options::new(tr.sound, AMBIENCE);
+                                opts.ask.position = Some(pos);
+                                if gapless {
+                                    opts.ask.looping = Some(true);
+                                    opts.fade = 0.3;
+                                } else {
+                                    opts.fade = 0.0;
+                                }
+                                (self.streams.play_gated(&mut self.engine, opts), true)
+                            } else {
+                                let force_loop = if gapless { Some(true) } else { None };
+                                let v = self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), force_loop);
+                                if v == SILENT && !gapless && had_room {
+                                    let now = self.engine.time;
+                                    let dur = self
+                                        .engine
+                                        .sounds
+                                        .get(tr.sound)
+                                        .and_then(|s| s.entries.first())
+                                        .and_then(|en| self.engine.samples.get(en.id))
+                                        .map_or(1.0, |sa| sa.duration)
+                                        .max(1.0);
+                                    if let Some(s) = self.engine.sounds.get_mut(tr.sound) {
+                                        if s.interval == 0.0 && s.interval_dev == 0.0 && s.probability < 1.0 && s.interval_ready(now) {
+                                            s.next = now + dur;
+                                        }
+                                    }
+                                }
+                                (v, false)
+                            };
+                            let now_live = if is_stream {
+                                self.streams.playing(voice)
+                            } else {
+                                self.playing(voice)
+                            };
+                            tr.voice = if now_live { voice } else { SILENT };
+                            tr.is_stream = is_stream;
+                            tr.was_active = true;
+                            if gapless {
+                                tr.retry.record(now_live, had_room);
+                            }
+                        }
                     }
                 }
                 if let Some(swbf2) = self.swbf2_mut() {
