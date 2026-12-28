@@ -125,7 +125,7 @@ fn save(dir: &Path, name: &str, mut pixels: Vec<u8>, size: [i32; 2]) -> io::Resu
     {
         a.swap_with_slice(b);
     }
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     fs::create_dir_all(dir)?;
