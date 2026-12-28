@@ -367,6 +367,11 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
+Battlefront II generation 24 corrects the weapon pictures on the battle
+display. Nothing a map borrows changed, so mods prepared with generation 23
+keep playing; their own weapon pictures are corrected when they are next
+prepared.
+
 Battlefront II generation 22 adds meshes requested by mission scripts,
 flyer route groups and ordered skin requests. Upgrading from generation 21
 rebuilds the six stock space maps and their mission effects. It keeps ground
@@ -382,7 +387,7 @@ mission's navigation graph and changes to bot behavior.
 
 A Battlefront II mod can keep a map description while borrowing the game's
 vertex and index files. These files must come from the same preparation
-generation. If an enabled mod was prepared for another generation, the client
+generation, or from generations with the same layout. If an enabled mod was prepared for one with another layout, the client
 names it at the main menu and plays Battlefront II in Classic mode. Opening
 **Mods** prepares each such mod that is on, the smallest first and once a
 start. A player who cancels can turn it off there instead, or choose

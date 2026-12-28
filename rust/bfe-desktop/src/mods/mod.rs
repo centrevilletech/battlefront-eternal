@@ -587,7 +587,10 @@ impl ModContext {
 
     /// `record` as the manager lists it, among every installed mod (`all`) with `enabled` on.
     fn installed_among(&self, mut record: ModRecord, order: Option<u32>, all: &[ModRecord], enabled: &[String]) -> InstalledMod {
-        let generation = self.current_generation(record.game);
+        // What an earlier generation with the same layout prepared is as good as today's.
+        let generation = record.prepared_generation
+            .filter(|&g| record.game == GameFamily::Swbf2 && bfe_content::mods::swbf2_layout_matches(g))
+            .unwrap_or_else(|| self.current_generation(record.game));
         let prep_dir = record.prepared_dir(&self.mods_dir, generation);
         // An earlier install's prepared files still play, but this install is not prepared.
         let mut prepared_ready = record.prepared_generation == Some(generation) && prep_dir.is_dir() && !record.prepared_stale;
@@ -4398,9 +4401,10 @@ echo '@@{"event":"finished"}'
         let outdate = |id: &str| {
             let dir = ctx.mods_dir.join(id);
             let mut record = read_mod_record(&dir).unwrap();
-            record.prepared_generation = Some(generation - 1);
+            let earlier = bfe_content::mods::SWBF2_LAYOUT_GENERATION - 1;
+            record.prepared_generation = Some(earlier);
             write_mod_record(&dir, &record).unwrap();
-            fs::rename(dir.join(format!("prepared/{generation}")), dir.join(format!("prepared/{}", generation - 1))).unwrap();
+            fs::rename(dir.join(format!("prepared/{generation}")), dir.join(format!("prepared/{earlier}"))).unwrap();
         };
         let playing = || -> Vec<String> {
             bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).into_iter().map(|r| r.id).collect()
@@ -4431,6 +4435,41 @@ echo '@@{"event":"finished"}'
         ctx.set_enabled("old", false).unwrap();
         assert_eq!(playing(), ["good", "older"]);
         assert!(ctx.repairable().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_2005_mod_of_an_earlier_generation_with_the_same_layout_plays_on() {
+        let root = temp("same-layout");
+        let ctx = preparation_context(&root);
+        let generation = ctx.current_generation(GameFamily::Swbf2);
+        let earlier = bfe_content::mods::SWBF2_LAYOUT_GENERATION;
+        assert!(earlier < generation, "nothing to accept: drop this test with the next change of layout");
+        let file = ctx.mods_dir.join("kept/source/Pack/data/_LVL_PC/side/rep.lvl");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "kept").unwrap();
+        put_record(&ctx, "kept", serde_json::json!({
+            "game": "swbf2", "installedAt": "2026-12-20", "archiveBytes": 1.0, "dataRoots": ["Pack/data/_LVL_PC"], "kinds": ["side"],
+            "replaces": [{"kind": "side", "target": "side/rep.lvl"}]
+        }));
+        ctx.prepare_mod("kept", &CancelToken::new(), |_| {}).unwrap();
+        ctx.set_enabled("kept", true).unwrap();
+        let dir = ctx.mods_dir.join("kept");
+        let mut record = read_mod_record(&dir).unwrap();
+        record.prepared_generation = Some(earlier);
+        write_mod_record(&dir, &record).unwrap();
+        fs::rename(dir.join(format!("prepared/{generation}")), dir.join(format!("prepared/{earlier}"))).unwrap();
+        let receipt = dir.join(format!("prepared/{earlier}/swbf2/.prepare-mod.json"));
+        let text = fs::read_to_string(&receipt).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["swbf2Version"] = earlier.into();
+        fs::write(&receipt, value.to_string()).unwrap();
+
+        let listed = ctx.list_installed().unwrap();
+        assert!(!listed[0].needs_prepare() && !listed[0].record.needs_swbf2_refresh(), "{:?}", listed[0].record.problems);
+        assert!(ctx.repairable().is_empty());
+        assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 

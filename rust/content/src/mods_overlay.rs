@@ -140,7 +140,7 @@ pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<
     let receipt: OverlayReceipt = serde_json::from_slice(&bytes).map_err(|e| format!("Damaged {} for {} ({e}).", path.display(), record.name))?;
     if record.game == GameFamily::Swbf2
         && receipt.swbf2_version.is_some_and(|version| {
-            version != crate::mods::swbf2_prepared_generation() || Some(version) != record.prepared_generation
+            !crate::mods::swbf2_layout_matches(version) || Some(version) != record.prepared_generation
         })
     {
         return Err(format!("The prepared Battlefront II files for {} need updating.", record.name));
@@ -607,7 +607,7 @@ fn build_ready(
         if path.try_exists().map_err(|error| error.to_string())? {
             let bytes = read_file(&path, MAX_MANIFEST_BYTES).map_err(|error| error.to_string())?;
             let receipt: BaseReceipt = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-            if receipt.swbf2_version.is_some_and(|v| v != crate::mods::swbf2_prepared_generation())
+            if receipt.swbf2_version.is_some_and(|v| !crate::mods::swbf2_layout_matches(v))
                 || receipt.complete == Some(false)
             {
                 return Err("Prepare the Battlefront II game data with this version before playing with mods.".into());
