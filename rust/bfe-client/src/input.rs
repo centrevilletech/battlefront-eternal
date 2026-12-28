@@ -600,7 +600,16 @@ impl Input {
     }
 
     fn apply_edge(&mut self, trig: InputTrigger, suppress_stats_chord: bool) {
+        let stats = slot_matches(&self.ground.stats, trig)
+            && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote));
         if self.flight_mode {
+            // Preserve existing flight bindings and the raw turn keys.
+            if stats
+                && !self.flight_uses(trig)
+                && !matches!(trig, InputTrigger::Key(KeyCode::NumpadMultiply | KeyCode::NumpadDivide))
+            {
+                self.view_actions.stats = true;
+            }
             if slot_matches(&self.flight.use_key, trig) {
                 self.action(Action::Use);
             }
@@ -645,17 +654,13 @@ impl Input {
                 self.view_actions.perspective = true;
             }
         }
-        // The existing stats key also works in flight unless the player's
-        // flight controls already use that trigger.
-        if slot_matches(&self.ground.stats, trig)
-            && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote))
-            && !(self.flight_mode && (self.flight_uses(trig)
-                || matches!(trig, InputTrigger::Key(KeyCode::NumpadMultiply | KeyCode::NumpadDivide))))
-        {
-            self.view_actions.stats = true;
-        }
-        if !self.flight_mode && slot_matches(&self.ground.map, trig) {
-            self.view_actions.map = true;
+        if !self.flight_mode {
+            if slot_matches(&self.ground.map, trig) {
+                self.view_actions.map = true;
+            }
+            if stats {
+                self.view_actions.stats = true;
+            }
         }
         // Squad orders go to the world in the command, from every seat and in
         // flight: the server decides which order the seat gives.
