@@ -1,9 +1,6 @@
 //! Desktop settings view over the shared native options controller.
 use super::{settings::AppSettingsStore, shell::ShellHost};
-use bfe_desktop::{
-    discover::steam_roots,
-    presence::discord::{candidate_ipc_paths, present_sockets},
-};
+use bfe_desktop::discover::steam_roots;
 use bfe_interface::{
     options::OptionKind,
     screen::MenuScreen,
@@ -28,17 +25,7 @@ impl ShellHost {
         let steam = steam_roots(platform, home.as_deref(), &env)
             .iter()
             .any(|p| p.exists());
-        let discord = !present_sockets(&candidate_ipc_paths(platform, &env, None)).is_empty();
-        let detail = settings
-            .desktop
-            .presence
-            .as_ref()
-            .and_then(|p| p.discord.as_deref())
-            .unwrap_or(if settings.desktop.discord_presence {
-                "full"
-            } else {
-                "off"
-            });
+        let detail = settings.desktop.discord_detail();
         let item =
             |id: &str, label: &str, value: &str, kind, disabled, note: &str, action| OptionsItem {
                 id: id.into(),
@@ -75,10 +62,8 @@ impl ShellHost {
                 "DISCORD",
                 if detail == "off" {
                     "OFF"
-                } else if discord {
-                    "CONNECTED"
                 } else {
-                    "DISCORD NOT RUNNING"
+                    "NOT CONNECTED"
                 },
                 OptionKind::Fixed,
                 true,
@@ -132,6 +117,38 @@ impl ShellHost {
         screen.dim_behind = true;
         self.options_ctrl.stack.push(screen);
     }
+    /// A named pipe on disk is no proof Discord accepted the activity. Keep the
+    /// open row current as the worker connects or loses the session.
+    pub(super) fn update_discord_status(&mut self, detail: &str, connected: bool) {
+        let Some(screen) = self
+            .options_ctrl
+            .stack
+            .top_mut()
+            .filter(|s| s.id == "options-integrations")
+        else {
+            return;
+        };
+        let Some(Widget::Options(rows)) = screen.widget_mut("rows") else {
+            return;
+        };
+        if let Some(status) = rows
+            .items
+            .iter_mut()
+            .find(|item| item.id == "discord-status")
+        {
+            let text = if detail == "off" {
+                "OFF"
+            } else if connected {
+                "CONNECTED"
+            } else {
+                "NOT CONNECTED"
+            };
+            if status.value_text != text {
+                status.value_text = text.into();
+            }
+        }
+    }
+
     pub(super) fn step_discord_detail(&mut self, settings: &mut AppSettingsStore, back: bool) {
         let record = settings
             .desktop

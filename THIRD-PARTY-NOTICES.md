@@ -327,6 +327,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `minimal-lexical` | `0.2.1` | MIT/Apache-2.0 | Alex Huszagh &lt;ahuszagh@gmail.com&gt; | <https://github.com/Alexhuszagh/minimal-lexical> |
 | `miniz_oxide` | `0.8.9` | MIT OR Zlib OR Apache-2.0 | Frommi &lt;daniil.liferenko@gmail.com&gt;, oyvindln &lt;oyvindln@users.noreply.github.com&gt;, Rich Geldreich richgel99@gmail.com | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
 | `miniz_oxide` | `0.9.1` | MIT OR Zlib OR Apache-2.0 | Frommi &lt;daniil.liferenko@gmail.com&gt;, oyvindln &lt;oyvindln@users.noreply.github.com&gt;, Rich Geldreich richgel99@gmail.com | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
+| `mio` | `1.2.6` | MIT | Carl Lerche &lt;me@carllerche.com&gt;, Thomas de Zeeuw &lt;thomasdezeeuw@gmail.com&gt;, Tokio Contributors &lt;team@tokio.rs&gt; | <https://github.com/tokio-rs/mio> |
 | `moxcms` | `0.8.1` | BSD-3-Clause OR Apache-2.0 | Radzivon Bartoshyk | <https://github.com/awxkee/moxcms.git> |
 | `muda` | `0.19.3` | Apache-2.0 OR MIT | The crate authors | <https://github.com/tauri-apps/muda> |
 | `naga` | `30.0.1` | MIT OR Apache-2.0 | gfx-rs developers | <https://github.com/gfx-rs/wgpu> |
@@ -504,6 +505,8 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `tiny-xlib` | `0.2.5` | MIT OR Apache-2.0 OR Zlib | John Nunley &lt;dev@notgull.net&gt; | <https://github.com/rust-windowing/tiny-xlib> |
 | `tinystr` | `0.8.5` | Unicode-3.0 | The ICU4X Project Developers | <https://github.com/unicode-org/icu4x> |
 | `tinyvec` | `1.13.3` | Zlib OR Apache-2.0 OR MIT | Lokathor &lt;zefria@gmail.com&gt; | <https://github.com/Lokathor/tinyvec> |
+| `tokio` | `1.54.1` | MIT | Tokio Contributors &lt;team@tokio.rs&gt; | <https://github.com/tokio-rs/tokio> |
+| `tokio-macros` | `2.7.2` | MIT | Tokio Contributors &lt;team@tokio.rs&gt; | <https://github.com/tokio-rs/tokio> |
 | `toml` | `1.2.1+spec-1.1.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/toml-rs/toml> |
 | `toml_datetime` | `1.1.3+spec-1.1.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/toml-rs/toml> |
 | `toml_edit` | `0.25.19+spec-1.1.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/toml-rs/toml> |

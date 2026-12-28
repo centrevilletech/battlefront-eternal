@@ -72,6 +72,7 @@ mod page_font;
 mod page_backdrop;
 mod page_blur;
 mod page_integrations;
+mod presence;
 pub(crate) mod page_battle;
 mod page_pause;
 mod page_browser;
@@ -99,12 +100,9 @@ use crate::{
     },
     audio::{AudioDevice, SharedAudioRouter, Status as AudioStatus},
 };
-use bfe_desktop::{
-    host::{
-        resolve_server_executable, ClosePrompt, HostController, HostControllerConfig, HostJoinInfo,
-        HostOptions,
-    },
-    presence::{activity::RawPresenceInput, PresenceController},
+use bfe_desktop::host::{
+    resolve_server_executable, ClosePrompt, HostController, HostControllerConfig, HostJoinInfo,
+    HostOptions,
 };
 use bfe_shell::{
     audio::ShellAudioMixer,
@@ -550,8 +548,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         last_present: Instant::now(),
         redraw_asked: None,
         refresh_read: None,
-        presence: PresenceController::default(),
-        last_presence_key: String::new(),
+        presence: presence::RichPresence::new(),
         gate,
         bench: bench::Bench::from_env(),
         restart: None,
@@ -573,7 +570,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
 }
 
 /// Top-level `winit` [`ApplicationHandler`] owning the OS window, EGL/GLX surface,
-/// OpenGL context, [`ShellHost`], [`HostController`], [`PresenceController`], and [`AppState`].
+/// OpenGL context, [`ShellHost`], [`HostController`], Discord presence, and [`AppState`].
 /// What the answer of the open chooser is for.
 enum DialogUse {
     /// A game install or prepared content folder (first run, `CHOOSE GAME FOLDER`).
@@ -779,10 +776,7 @@ struct StandaloneWindowApp {
     redraw_asked: Option<Instant>,
     /// When the monitor's refresh rate was last read.
     refresh_read: Option<Instant>,
-    /// Discord Rich Presence controller (`bfe-desktop`).
-    presence: PresenceController,
-    /// Cached key of the last Rich Presence payload to avoid redundant IPC updates.
-    last_presence_key: String,
+    presence: presence::RichPresence,
     /// Optional automated `--script ia:<MAP>` driver.
     gate: Option<GateDriver>,
     /// `BFE_BENCH`: one battle started directly and logged (`bench.rs`).
@@ -1863,78 +1857,6 @@ impl StandaloneWindowApp {
                 };
                 open_page(url);
             }
-        }
-    }
-
-    /// Updates Discord Rich Presence (`PresenceController::set_activity`) whenever the
-    /// high-level application phase, map, era, or multiplayer room changes.
-    fn update_rich_presence(&mut self) {
-        let raw = match &self.state {
-            AppState::StartupLoader(_) => RawPresenceInput {
-                phase: Some("preparing".to_string()),
-                ..RawPresenceInput::default()
-            },
-            AppState::Shell => {
-                let is_lobby = self
-                    .shell
-                    .as_ref()
-                    .is_some_and(|s| s.app.current_screen() == ScreenId::Multiplayer);
-                RawPresenceInput {
-                    phase: Some(if is_lobby { "lobby" } else { "menu" }.to_string()),
-                    ..RawPresenceInput::default()
-                }
-            }
-            // Poll the background `"bfe-host-start"` worker thread (`rx.try_recv()`)
-            // while rendering the animated planet loading screen (`draw_host_starting`).
-            // Once `HostController::start` confirms `/admin` (`status == "running"`)
-            // and `GET /info` on the game port, transition into `AppState::BattleLoading`
-            // with `BattleLoadTarget::Online` so the local host player joins through
-            // the normal online multiplayer client path (`BattleController::prepare_online`).
-            AppState::HostStarting { options, .. } => RawPresenceInput {
-                phase: Some("loading".to_string()),
-                room_name: Some(options.name.clone()),
-                ..RawPresenceInput::default()
-            },
-            AppState::BattleLoading { target, .. } => RawPresenceInput {
-                phase: Some("loading".to_string()),
-                map_id: Some(target.map_id().to_string()),
-                ..RawPresenceInput::default()
-            },
-            // Sitting a battle out is waiting in the server's lobby.
-            AppState::SitOut { .. } => RawPresenceInput {
-                phase: Some("lobby".to_string()),
-                ..RawPresenceInput::default()
-            },
-            AppState::Battle(battle) => match &battle.authority {
-                BattleAuthority::InstantAction { map_id, era, .. } => RawPresenceInput {
-                    phase: Some("match".to_string()),
-                    mode: Some("instant-action".to_string()),
-                    map_id: Some(map_id.clone()),
-                    era: Some(era.clone()),
-                    ..RawPresenceInput::default()
-                },
-                BattleAuthority::Online {
-                    map_id,
-                    era,
-                    launch,
-                    ..
-                } => RawPresenceInput {
-                    phase: Some("match".to_string()),
-                    mode: Some("multiplayer".to_string()),
-                    map_id: Some(map_id.clone()),
-                    era: Some(era.clone()),
-                    room_name: Some(launch.server_id.clone()),
-                    party_size: Some(1),
-                    party_max: Some(32),
-                    ..RawPresenceInput::default()
-                },
-            },
-        };
-
-        let key = format!("{raw:?}");
-        if key != self.last_presence_key {
-            let _ = self.presence.set_activity(&raw);
-            self.last_presence_key = key;
         }
     }
 
@@ -3789,7 +3711,7 @@ impl StandaloneWindowApp {
                 Ok(None) => self.dialog_use = DialogUse::Folder,
             }
         }
-        self.update_rich_presence();
+        self.presence.update(self.settings.desktop.discord_detail(), &self.state, self.shell.as_deref_mut());
         self.drain_slint_setup_actions();
         self.sync_slint_setup();
         if let Some(ui) = &mut self.slint_ui {
