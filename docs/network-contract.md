@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -353,6 +353,11 @@ the same. Update clients and dedicated servers together.
 
 Update clients and servers together. Protocol 5, record layouts and prepared
 content stay the same.
+
+**Battlefront II charged turrets.** In `bfe-sim-62`, a stationary turret
+uses the bolt's damage tier for the time the gunner held the trigger. A delayed
+salvo keeps the charge at release. The Hoth dish reaches full damage at two
+seconds. Update clients and servers together.
 
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,
