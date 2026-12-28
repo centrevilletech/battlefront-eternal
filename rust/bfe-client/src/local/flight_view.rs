@@ -768,6 +768,8 @@ pub(crate) enum OwnSpaceOverride {
         fighter_id: usize,
         class: u32,
         matrix: Matrix4,
+        /// The predicted manoeuvre, which the fighter snapshots leave out.
+        trick: SpaceTrick,
         gunner_aim: Option<[f64; 3]>,
     },
     Chair {
@@ -1375,13 +1377,13 @@ impl Fleet {
             let craft = &self.craft[index];
             // Online, the predicted own craft is drawn where the prediction puts it.
             let predicted = match own_override {
-                Some(&OwnSpaceOverride::Pilot { fighter_id, matrix, gunner_aim, .. }) if fighter_id == hull.id => {
+                Some(&OwnSpaceOverride::Pilot { fighter_id, matrix, trick, gunner_aim, .. }) if fighter_id == hull.id => {
                     own_pilot_drawn = true;
-                    Some((matrix, gunner_aim))
+                    Some((matrix, trick, gunner_aim))
                 }
                 _ => None,
             };
-            let matrix = predicted.map_or_else(|| hull.previous.matrix(&hull.current, alpha), |(matrix, _)| matrix);
+            let matrix = predicted.map_or_else(|| hull.previous.matrix(&hull.current, alpha), |(matrix, ..)| matrix);
             let lift = 1.0 - (hull.previous.gear + alpha * (hull.current.gear - hull.previous.gear));
             let mut aims = hull.gunner_aims;
             if frame.mount == Some(hull.id) || predicted.is_some() {
@@ -1390,7 +1392,7 @@ impl Fleet {
                 let mut bank_q = Quaternion::default();
                 bank_q.set_from_axis_angle(&Vector3::new(0.0, 0.0, 1.0), bank);
                 let (unbanked_q, drawn_q, unbanked_pos) = match predicted {
-                    Some((matrix, _)) => {
+                    Some((matrix, ..)) => {
                         let (mut position, mut drawn, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
                         matrix.decompose(&mut position, &mut drawn, &mut scale);
                         let mut unbanked = drawn;
@@ -1413,7 +1415,7 @@ impl Fleet {
                     }
                 };
                 let gunner_aim = match predicted {
-                    Some((_, aim)) => aim.map(|d| Vector3::new(d[0], d[1], d[2])),
+                    Some((.., aim)) => aim.map(|d| Vector3::new(d[0], d[1], d[2])),
                     None => frame.gunner_aim.map(|[previous, current]| {
                         Vector3::new(
                             previous[0] + (current[0] - previous[0]) * alpha,
@@ -1525,7 +1527,7 @@ impl Fleet {
                     Vector3::new(hull.velocity[0], hull.velocity[1], hull.velocity[2]),
                     hull.max_speed,
                     hull.boost_speed,
-                    hull.trick,
+                    predicted.map_or(hull.trick, |(_, trick, _)| trick),
                     gunner_aim,
                     camera.effective_first_person(),
                     (hull.id, hull.generation, frame.mount_seat),
@@ -1579,6 +1581,31 @@ impl Fleet {
         self.foot_view = !mounted_found && frame.chair.is_none();
     }
 
+    /// One modelless class over an empty world, to test its cameras.
+    #[cfg(test)]
+    pub(crate) fn of_one(class: u32, def: &Value, collision: Collision, world: u32) -> Self {
+        let model = Model { rows: Vec::new(), radius: 1.0, bounds: Vec::new() };
+        let camera = parse_craft_camera(Some(def), [0.0; 3], [0.0; 3]);
+        Self {
+            craft: vec![Craft { class, model, rig: None, camera, rocket: None }],
+            gun_eyes: Default::default(),
+            drawn: Vec::new(),
+            bone_matrices: Vec::new(),
+            props: Vec::new(),
+            collision,
+            world,
+            chase: ChaseSolver::default(),
+            rocket_chase: ChaseSolver::default(),
+            rocket_last: None,
+            death_cam: None,
+            foot_view: false,
+            chair_aim: None,
+            cockpit: None,
+            trace: None,
+            lens: Lens::player(1.0, 1.0, 1.0),
+        }
+    }
+
     pub fn budget(&self) -> usize {
         self.drawn
             .iter()
@@ -1611,7 +1638,7 @@ pub(crate) fn mounted(frame: &Frame) -> Option<&Hull> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The chase camera in open flight for one prepared class, at three frame
@@ -1776,7 +1803,7 @@ mod tests {
         }
     }
 
-    fn synthetic_fighter_def() -> Value {
+    pub(crate) fn synthetic_fighter_def() -> Value {
         bfe_content::json::parse(
             r#"{
                 "vehicleSections": [
