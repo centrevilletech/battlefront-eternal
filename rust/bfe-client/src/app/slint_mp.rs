@@ -1555,6 +1555,9 @@ impl SlintHost {
     ) -> Option<ShellTransition> {
         let was_notice = sh.app.mp_needs_notice;
         let prev_screen = sh.app.current_screen();
+        if prev_screen == ScreenId::HostDialog && sh.mod_wait(prev_screen).is_some() {
+            return None;
+        }
 
         match action {
             MpAction::TabCreate => {

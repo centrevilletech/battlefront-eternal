@@ -144,6 +144,19 @@ impl ShellApp {
         format!("{name} cannot be played yet in this version. Choose another battle.")
     }
 
+    /// A disabled map, era or mode must also leave any saved playlist.
+    pub fn settle_mod_maps(&mut self) {
+        let (first, second) = self.ia_offers();
+        self.ia_entries.retain(|entry| first.contains(entry) || second.contains(entry));
+        self.ia_setup_settle();
+        let (first, second) = self.host_offers();
+        self.host_config.playlist.retain(|entry| first.contains(entry) || second.contains(entry));
+        let maps = self.host_maps().len();
+        let picker = &mut self.host_form.picker;
+        picker.map = picker.map.min(maps.saturating_sub(1));
+        picker.entry = picker.entry.min(self.host_config.playlist.len().saturating_sub(1));
+    }
+
     /// Keeps the picker on a game the player has prepared and its cursors in range.
     pub fn ia_setup_settle(&mut self) {
         let offered = self.ia_game_picker_options();

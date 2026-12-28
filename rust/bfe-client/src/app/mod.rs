@@ -3922,6 +3922,9 @@ impl StandaloneWindowApp {
                         } else {
                             None
                         };
+                        if t.is_none() && self.held_shell.is_none() {
+                            shell.poll_mod_maps(&self.settings);
+                        }
                         shell.prepare_frame(dt, &self.settings);
                         // The updater in the menus: its line, its questions, Options > UPDATES,
                         // and what the version before this one asked for (app/updates.rs).
@@ -4207,12 +4210,12 @@ impl StandaloneWindowApp {
                     });
                     let mut handover = None;
                     let drawing = Instant::now();
-                    let frame = if let Some(shell) = &mut self.shell {
+                    let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
                         if let Some((family, map)) = work.map.take() {
                             match family {
                                 // First named now (a join): the planet screen from its start, with
                                 // its sounds, out of black.
-                                bfe_family::GameFamily::Swbf1 if shell.needs_planet_loading(&map) => {
+                                bfe_family::GameFamily::Swbf1 if shell.needs_planet_loading() => {
                                     shell.prepare_map_loading(&map, &self.audio_router)
                                 }
                                 bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
@@ -4370,10 +4373,6 @@ impl StandaloneWindowApp {
                     let message = session.message();
                     let panel = session.panel();
                     let frame = if let Some(shell) = &mut self.shell {
-                        if let Err(error) = shell.poll_loading(&self.audio_router) {
-                            eprintln!("battle loading: {error}");
-                            shell.prepare_map_loading("", &self.audio_router);
-                        }
                         shell.loading_text = message;
                         // The panel over whichever loading screen is up: the 2005 screen and the
                         // fallback card draw no slanted line.

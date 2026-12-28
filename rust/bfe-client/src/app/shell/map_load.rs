@@ -51,14 +51,12 @@ pub(super) struct MapLoad {
     overlay: Option<(BackdropTextPlacement, Option<usize>)>,
 }
 
-/// Resolving a modded root can check tens of thousands of files and build a
-/// fresh overlay. The window only polls it. A new target drops the receiver,
-/// so a late result can never replace the next map's pictures.
+/// Instant Action keeps this root for both the loading art and admission.
 pub(super) struct Pending {
-    pub(super) family: GameFamily,
-    pub(super) map: String,
-    selection: Option<(String, String)>,
-    pub(super) retarget: bool,
+    family: GameFamily,
+    map: String,
+    era: String,
+    mode: String,
     result: mpsc::Receiver<bfe_content::mods::HeldRoot>,
 }
 
@@ -74,50 +72,50 @@ impl ShellHost {
         planned: bfe_shell::launch::PlannedBattle<'_>,
         audio: &SharedAudioRouter,
     ) -> Result<(), String> {
-        let selection = (planned.era.unwrap_or("cw"), planned.mode);
-        self.prepare_loading_for(planned.family, planned.map, Some(selection), audio)
-    }
-
-    /// Queue the online loading screen. Missing 2005 data falls back to the planet screen.
-    pub(crate) fn prepare_family_loading(
-        &mut self, family: GameFamily, map: &str, audio: &SharedAudioRouter,
-    ) -> Result<(), String> {
-        self.prepare_loading_for(family, map, None, audio)
-    }
-
-    fn prepare_loading_for(
-        &mut self, family: GameFamily, map: &str, selection: Option<(&str, &str)>, audio: &SharedAudioRouter,
-    ) -> Result<(), String> {
-        self.queue_loading(family, map, selection, false)?;
-        self.release_map_load();
-        self.suspend_movies();
-        self.loading_time = 0.;
-        self.loading_map = Some(map.into());
-        self.loading_planet.clear();
-        audio.set_live(None);
-        Ok(())
-    }
-
-    pub(super) fn queue_loading(
-        &mut self, family: GameFamily, map: &str, selection: Option<(&str, &str)>, retarget: bool,
-    ) -> Result<(), String> {
+        let family = planned.family;
+        let map = planned.map;
         let root = self.content_dir.clone().ok_or("missing prepared content directory")?;
         let id = map.to_owned();
+        let reader = Arc::clone(&self.mod_maps.reader);
         let (tx, result) = mpsc::channel();
         thread::Builder::new().name("bfe-loading-root".into()).spawn(move || {
             let start = Instant::now();
             let played = crate::app::instant::battle_root(&root, family, &id);
             eprintln!("battle loading: {family:?} map files ready in {:.0} ms", start.elapsed().as_secs_f64() * 1000.);
+            drop(reader);
             let _ = tx.send(played);
         }).map_err(|e| e.to_string())?;
         self.pending_load = Some(Pending {
-            family, map: map.into(), selection: selection.map(|(era, mode)| (era.into(), mode.into())), retarget, result,
+            family,
+            map: map.into(),
+            era: planned.era.unwrap_or("cw").into(),
+            mode: planned.mode.into(),
+            result,
         });
+        self.release_map_load();
+        self.clear_planet_pictures();
+        self.loading_timeline = LoadingTimeline::new(
+            self.app.data.load.track, self.app.data.load.zoom, self.app.data.load.hold, Vec::new(),
+        );
+        self.suspend_movies();
+        self.loading_time = 0.;
+        self.loading_map = Some(map.into());
+        self.loading_planet.clear();
+        self.loading_overlay = None;
+        audio.set_live(None);
         Ok(())
     }
 
-    /// Instant Action passes the very same held root to admission. An online
-    /// connection chooses its own root according to the server's mod policy.
+    /// The server chooses the battle's mods. Use the base game's loading
+    /// pictures here so a join never builds a second, local overlay.
+    pub(crate) fn prepare_family_loading(
+        &mut self, family: GameFamily, map: &str, audio: &SharedAudioRouter,
+    ) -> Result<(), String> {
+        let dir = self.content_dir.as_deref().ok_or("missing prepared content directory")?;
+        let root = crate::app::instant::content_root(dir, family).into_owned();
+        self.start_backdrop(&root, map, None, audio)
+    }
+
     pub(crate) fn poll_loading(&mut self, audio: &SharedAudioRouter) -> Result<Option<bfe_content::mods::HeldRoot>, String> {
         let Some(pending) = &self.pending_load else { return Ok(None) };
         let played = match pending.result.try_recv() {
@@ -125,24 +123,11 @@ impl ShellHost {
             Err(mpsc::TryRecvError::Empty) => return Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => return Err("loading map files stopped".into()),
         };
-        let Pending { family, map, selection, retarget, .. } = self.pending_load.take().unwrap();
+        let Pending { family, map, era, mode, .. } = self.pending_load.take().unwrap();
         if family == GameFamily::Swbf1 {
-            if retarget {
-                self.load_map_pictures(&map, Some(&played.root));
-            } else {
-                self.start_planet_loading(&map, Some(&played.root), audio);
-            }
+            self.start_planet_loading(&map, Some(&played.root), audio);
         } else {
-            let mission = selection.as_ref().map(|(era, mode)| (era.as_str(), mode.as_str()));
-            if let Err(error) = self.start_backdrop(&played.root, &map, mission, audio) {
-                if selection.is_some() {
-                    return Err(error);
-                }
-                // An online client may sit out a game it has not prepared.
-                eprintln!("battle loading: no Battlefront II loading screen here ({error})");
-                self.start_planet_loading("", None, audio);
-                self.name_loading_map(&map);
-            }
+            self.start_backdrop(&played.root, &map, Some((&era, &mode)), audio)?;
         }
         Ok(Some(played))
     }
@@ -295,8 +280,7 @@ impl ShellHost {
 
     /// A 2005 loading screen of `map` is already up (its clock runs on).
     pub(crate) fn shows_map_load(&self, map: &str) -> bool {
-        (self.map_load.is_some() && self.loading_map.as_deref() == Some(map))
-            || self.pending_load.as_ref().is_some_and(|pending| pending.family == GameFamily::Swbf2 && pending.map == map)
+        self.map_load.is_some() && self.loading_map.as_deref() == Some(map)
     }
 
     pub(super) fn map_load_left(&self) -> Option<f64> {

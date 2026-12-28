@@ -115,45 +115,6 @@ struct OverlayReceipt {
     overlay_sizes: Option<Vec<Option<usize>>>,
 }
 
-/// A sorted preparation receipt has long runs of textures in the same folder.
-/// Windows returns file kinds and lengths with the directory listing. Use that
-/// information for exact names, falling back to a direct lookup for links,
-/// different spellings and unreadable directories. Never reuse it across checks.
-#[cfg(any(windows, test))]
-#[derive(Default)]
-struct ListedFiles {
-    folder: Option<PathBuf>,
-    visited: BTreeSet<PathBuf>,
-    sizes: BTreeMap<std::ffi::OsString, usize>,
-}
-
-#[cfg(any(windows, test))]
-impl ListedFiles {
-    fn contains(&mut self, dir: &Path, rel: &str, size: Option<usize>) -> bool {
-        let (parent, name) = split_parent(rel);
-        let folder = dir.join(parent);
-        if self.folder.as_ref() != Some(&folder) {
-            // An unsorted receipt can alternate folders. List each at most
-            // once, then use direct lookups for any later runs.
-            if !self.visited.insert(folder.clone()) {
-                return false;
-            }
-            self.sizes.clear();
-            if let Ok(entries) = fs::read_dir(&folder) {
-                for entry in entries.flatten() {
-                    let Ok(meta) = entry.metadata() else { continue };
-                    if !meta.is_file() { continue; }
-                    if let Ok(len) = usize::try_from(meta.len()) {
-                        self.sizes.insert(entry.file_name(), len);
-                    }
-                }
-            }
-            self.folder = Some(folder);
-        }
-        self.sizes.get(std::ffi::OsStr::new(name)).is_some_and(|&len| size.is_none_or(|n| n == len))
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     pub(crate) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -202,8 +163,6 @@ pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<
     if receipt.overlay_sizes.as_ref().is_some_and(|sizes| sizes.len() != files.len()) {
         return Err(format!("Incomplete file list for {}.", record.name));
     }
-    #[cfg(any(windows, test))]
-    let mut listed = ListedFiles::default();
     for (index, rel) in files.iter().chain(&receipt.option_files).enumerate() {
         if TOOL_INPUT_FILES.contains(&rel.as_str()) {
             continue;
@@ -212,10 +171,8 @@ pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<
         if !is_safe_rel_path(rel) {
             return Err(format!("{DAMAGED_FILE} {rel} in {}.", record.name));
         }
-        #[cfg(any(windows, test))]
-        if listed.contains(&dir, rel, size) {
-            continue;
-        }
+        // Query the file itself. On Windows a directory entry can still have
+        // the old length after a write through another hard link.
         if !dir.join(rel).metadata().is_ok_and(|m| {
             m.is_file() && size.is_none_or(|n| usize::try_from(m.len()) == Ok(n))
         }) {
@@ -3301,22 +3258,6 @@ fn trim_cache(cache_dir: &Path, keep_slug: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_directory_listing_checks_lengths_and_is_local_to_one_validation() {
-        let root = std::env::temp_dir().join(format!("bfe-listed-files-{}", std::process::id()));
-        fs::create_dir_all(root.join("a/b")).unwrap();
-        fs::write(root.join("a/one"), "abc").unwrap();
-        fs::write(root.join("a/two"), "").unwrap();
-        let mut listed = ListedFiles::default();
-        assert!(listed.contains(&root, "a/one", Some(3)));
-        assert!(listed.contains(&root, "a/two", None));
-        assert!(!listed.contains(&root, "a/b", None));
-        assert!(!listed.contains(&root, "a/one", Some(2)));
-        fs::write(root.join("a/one"), "ab").unwrap();
-        assert!(!ListedFiles::default().contains(&root, "a/one", Some(3)));
-        fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn a_maps_banks_are_plain_folder_names_its_entry_named_in_any_case() {

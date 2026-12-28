@@ -357,7 +357,8 @@ The original's screen behaves like this:
 - **The load** runs beside the screen (`rust/bfe-client` `app/loading.rs`).
   A worker resolves the map files while the window shows a moving loading
   label. Instant Action keeps that folder for the loading art and battle.
-  An online battle chooses its own files according to the server's mod rules.
+  Online joins use the base game's loading art. Only the battle worker
+  chooses the files to play according to the server's mod rules.
   A background thread reads the battle's content and admits the world (or,
   online, joins the server); the window thread keeps drawing the screen
   every frame and spends what is left of each 60 Hz frame on the GPU work

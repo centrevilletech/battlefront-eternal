@@ -4722,6 +4722,26 @@ mod tests {
     }
 
     #[test]
+    fn receipt_rejects_truncation_through_an_open_hard_link() {
+        let root = temp_dir("hard-link");
+        let mods = root.join("mods");
+        let record = invented_record("paint", GameFamily::Swbf2, vec![ModKind::Side]);
+        let prepared = add_delta_mod(&mods, &record, &[
+            ("sides/aaa/marker.bin", "custom"),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf2","overlayFiles":["sides/aaa/marker.bin"],"overlaySizes":[6]}"#),
+        ]);
+        assert!(record.active_prepared_dir(&mods).is_some());
+        let link = root.join("linked");
+        fs::hard_link(family(prepared).join("sides/aaa/marker.bin"), &link).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(link).unwrap();
+        writer.set_len(1).unwrap();
+        assert!(record.active_prepared_dir(&mods).is_none());
+        drop(writer);
+        assert!(record.active_prepared_dir(&mods).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn one_receipt_check_per_lookup_including_a_warm_battle() {
         use crate::mods_overlay::CHECKS;
         let root = temp_dir("one-check");
