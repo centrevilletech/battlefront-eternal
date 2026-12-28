@@ -329,6 +329,11 @@ recipient. A private `player-report` event uses the existing reliable JSON lane.
 The 2004 source traffic limit now matches 2005. A `bfe-sim-47` peer gets the
 update message. Update clients and dedicated servers together.
 
+**Battlefront II spears.** In `bfe-sim-62`, a thrown spear stops at the
+first soldier, vehicle or building it hits before cover. It deals direct damage
+once using the appropriate health scale. Update clients and servers together.
+Protocol 5 and record layouts are unchanged.
+
 **Vehicle, bot and spawn fixes.** `bfe-sim-49` changes how bots
 approach vehicles and navigate around obstacles, how spawns are checked
 for clearance, how walkers turn out of wall contacts and how a soldier
