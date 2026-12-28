@@ -654,21 +654,20 @@ impl Input {
             {
                 self.view_actions.stats = true;
             }
-            // Squad orders go to the world in the command, as every other
-            // press does (Controls.command): the server takes
-            // them from the player's controls and answers with the order.
-            if slot_matches(&self.ground.squad_at_ease, trig) {
-                self.action(Action::SquadAtEase);
-            }
-            if slot_matches(&self.ground.squad_follow, trig) {
-                self.action(Action::SquadFollow);
-            }
-            if slot_matches(&self.ground.squad_move_out, trig) {
-                self.action(Action::SquadMoveOut);
-            }
-            if slot_matches(&self.ground.squad_hold, trig) {
-                self.action(Action::SquadHold);
-            }
+        }
+        // Squad orders go to the world in the command, from every seat and in
+        // flight: the server decides which order the seat gives.
+        if slot_matches(&self.ground.squad_at_ease, trig) {
+            self.action(Action::SquadAtEase);
+        }
+        if slot_matches(&self.ground.squad_follow, trig) {
+            self.action(Action::SquadFollow);
+        }
+        if slot_matches(&self.ground.squad_move_out, trig) {
+            self.action(Action::SquadMoveOut);
+        }
+        if slot_matches(&self.ground.squad_hold, trig) {
+            self.action(Action::SquadHold);
         }
         if self.flight_mode {
             if slot_matches(&self.flight.takeoff, trig) {

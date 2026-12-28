@@ -1492,6 +1492,14 @@ impl Prepared {
             let text = self.strings[key].as_str().filter(|text| !text.is_empty()).unwrap_or(fallback);
             bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model_text(text, true) as f64;
         }
+        for (menu, group) in ["field", "driver", "gunner"].into_iter().enumerate() {
+            for (line, side) in ["up", "down", "right", "left"].into_iter().enumerate() {
+                let text = self.strings[&format!("game.squadcommand.{group}.{side}")].as_str().filter(|text| !text.trim().is_empty());
+                if let Some(text) = text {
+                    bridge.hud_model.squad_texts[menu][line] = bridge.hud_model_text(text, true) as usize;
+                }
+            }
+        }
         let indices: Vec<u32> = (0..render::QUADS as u32)
             .flat_map(|i| [i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3])
             .collect();
