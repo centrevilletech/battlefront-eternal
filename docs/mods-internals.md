@@ -26,7 +26,8 @@ or a folder and nothing more.
 Names are matched without regard to case, as the games' own loader does.
 Which game a mod is for comes first from its compiled scripts (the 2004
 game's are Lua 4.0 chunks, the 2005 game's Lua 5.0), then from file names
-only one game has (`ingame.lvl`, `fpm/` for the 2005 game; the language
+only one game has (`ingame.lvl` and the first-person models the 2004 game
+lacks for the 2005 game; the language
 folders of `common/` and `shell/` for the 2004 game; the Shader Patch for
 the 2005 game), then from its smallest game archives' compiled scripts when
 its layout says neither, then from the archive's own name (a year first,
@@ -72,7 +73,8 @@ its own era and mode names through its mission list's `change` table.
   game's own `binkw32`, `eax`, `unicows`, `steam_api`, `galaxy`,
   `galaxypeer`, `mss32`) anywhere in the mod; or any library (`.dll`, `.so`,
   `.dylib`) in a folder where the game's program would be: the top of the
-  mod, a `GameData` folder, or the folder holding a `data/_lvl_pc` tree or an
+  mod (unless it holds a `GameData` folder, where the program is), a
+  `GameData` folder, or the folder holding a `data/_lvl_pc` tree or an
   `addon` folder. The Shader Patch's own library, in the folder holding its
   `shader patch.yml`, is left out instead: it is never loaded.
 - An installer program of a kind not read here (other Inno Setup packages, NSIS,
@@ -89,6 +91,16 @@ its own era and mode names through its mission list's `change` table.
 - A mod for a game the player has not prepared yet (prepare the game first).
 - An archive or folder holding no file either game reads. When it holds
   another archive, the player is asked to unpack that first.
+
+An Inno Setup program with numbered data files beside it (`Setup.exe` with
+`Setup-1.bin`, `Setup-2.bin` and so on) is read by `package/inno_set.rs`, in an
+archive, a folder or by itself. The program's own list must give every file one
+place, in order, in runs packed with LZMA or LZMA2 across the data files. A file
+that depends on a component, task, language or check, a path outside the game's
+folder, a password, or another layout refuses the package. Only the program is
+read to inspect it. At install the data files are taken out of the archive into
+the staging folder, and each file written must match the package's SHA-1. The
+memory rule below for 7z blocks applies to its window too.
 
 The [inno-data reader](https://github.com/centrevilletech/inno-data) handles
 legacy Inno packages with a single unconditional application tree. The
@@ -425,6 +437,13 @@ For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
 files. Missing vehicles leave other choices on the same spawn pad intact.
+
+A 2004 mod written for a patched game can ask for more than a battle holds.
+Each side fields at most 32 soldiers whatever its mission's unit counts say,
+and mines and pickups share 256 places: when a mission's two pools ask for
+more, each keeps at most 128. A class that no army of the battle holds leaves
+its team's roster, and the next one takes its place. Preparation runs fewer maps at once when a mod
+replaces large armies, since every map's step reads them.
 
 Replacement mods (sides, sounds, interface, loading screens, loose worlds,
 scripts and extra localization archives) are prepared the same way beside the
