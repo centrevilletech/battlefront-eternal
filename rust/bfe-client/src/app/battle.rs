@@ -1843,6 +1843,8 @@ pub struct BattleController {
     pub overlay_was_active: bool,
     /// Last synced `settings.interface.revision` for zero-allocation binding/flight updates.
     pub settings_revision: u64,
+    /// The take-off button's name while the game pad is in use; none on keyboard and mouse.
+    pad_takeoff: Option<&'static str>,
     /// Whether the window's own state (no interface over the battle) lets this frame draw straight into the window.
     pub direct_allowed: bool,
     /// True when `Shift` or `Ctrl` is held (`overlayChord` guard for `Backquote`).
@@ -2605,6 +2607,8 @@ impl BattleController {
             available: true,
         }));
         pause_menu.show_player_list = is_online;
+        pause_menu.bug_credit_suggestion = super::bug_report::credit_name(&settings.player.profile_name)
+            .unwrap_or_default().to_owned();
         pause_menu.restart_mode = if is_online {
             PauseRestartMode::Hidden
         } else {
@@ -2698,6 +2702,7 @@ impl BattleController {
             launcher_started: false,
             overlay_was_active: true,
             settings_revision: u64::MAX,
+            pad_takeoff: None,
             direct_allowed: false,
             modifiers_shift_or_ctrl: false,
             modifiers_chat: false,
@@ -3298,11 +3303,7 @@ impl BattleController {
         if let Some(live) = &mut self.mission_screen {
             live.apply_bindings(&settings.interface);
         }
-        let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
-        let caption = super::control_strings::takeoff_caption(family, &settings.interface, |key| {
-            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
-        });
-        self.scene.set_flight_hud_key(&caption);
+        self.refresh_flight_caption(settings);
         // The 2004 change-unit prompt names the player's own Use key.
         let use_key = bfe_interface::player_bindings(settings.interface.get_bindings_ref("keyBindings"))
             .get("presses.use").and_then(|codes| codes.first().cloned()).unwrap_or_default();
@@ -3409,10 +3410,11 @@ impl BattleController {
         super::bug_report::Moment { battle, player, title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
-    /// The bug report sheet is up with its message box lit and free to type in.
-    pub(super) fn bug_message_lit(&self) -> bool {
-        use bfe_battle_ui::pause::{menu::BUG_MESSAGE, PauseScreenState};
-        matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus }) if *focus == BUG_MESSAGE) && !self.bug.view().busy
+    /// Either report text field is ready for keyboard or controller input.
+    pub(super) fn bug_text_lit(&self) -> bool {
+        use bfe_battle_ui::pause::{menu::{BUG_MESSAGE, BUG_NICKNAME}, PauseScreenState};
+        matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus: BUG_MESSAGE | BUG_NICKNAME, .. }))
+            && !self.bug.busy()
     }
 
     /// SEND was pressed on the bug report sheet since the last call.
@@ -3431,6 +3433,7 @@ impl BattleController {
             self.bug.left();
         }
         self.bug_sheet_up = up;
+        self.pause_menu.bug_busy = self.bug.busy();
     }
 
     pub(super) fn controller_context(&self) -> ControlContext {
@@ -3468,22 +3471,25 @@ impl BattleController {
         self.rate_turret().then(|| self.scene.online.as_ref()?.turrets.gunner_share).flatten()
     }
 
-    pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
-        self.scene.set_flight_hud_key(takeoff);
+    pub(super) fn set_pad_captions(&mut self, captions: [&'static str; 3], hints: Vec<String>) {
+        self.pad_takeoff = Some(captions[0]);
+        self.scene.set_flight_hud_key(captions[0]);
         if let Some(live) = &mut self.mission_screen {
-            live.screens.takeoff_key = takeoff.into();
-            live.screens.hero_keys = [accept.into(), decline.into()];
-            live.screens.pad_hints = hints;
+            screens::set_pad_captions(&mut live.screens, captions, hints);
         }
     }
 
     pub(super) fn restore_control_captions(&mut self, settings: &AppSettingsStore) {
+        self.pad_takeoff = None;
         if let Some(live) = &mut self.mission_screen {
-            screens::apply_screen_bindings(&mut live.screens, &settings.interface);
-            live.screens.pad_hints.clear();
+            screens::restore_key_captions(&mut live.screens, &settings.interface);
         }
-        let strings = self.scene.online.as_ref().map(|r| &r.hud.strings);
-        let caption = super::control_strings::takeoff_caption(self.authority.family(), &settings.interface, |key| {
+        self.refresh_flight_caption(settings);
+    }
+
+    fn refresh_flight_caption(&mut self, settings: &AppSettingsStore) {
+        let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
+        let caption = super::control_strings::flight_caption(self.pad_takeoff, self.authority.family(), &settings.interface, |key| {
             strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
@@ -3948,6 +3954,11 @@ impl BattleController {
         self.record_career(settings);
         self.remember_view(settings);
         self.pause_page.save(settings);
+        if settings.take_hint_reset() {
+            if let Some(screen) = &mut self.mission_screen {
+                screen.restart_hints();
+            }
+        }
         // A paused frame can cache its backdrop before the next input tick.
         // Apply the revision that will key the cache before drawing it.
         self.sync_input_settings(settings);
@@ -4594,6 +4605,7 @@ impl BattleController {
         let post_change = self.authority.family() == GameFamily::Swbf1 && !self.is_overlay_open() && self.change_unit_post().is_some();
         self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
         self.scene.bridge.hud_model.in_cockpit = self.scene.in_cockpit();
+        self.scene.bridge.hud_model.tooltips = settings.interface.get_bool("gameplayTips");
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
             self.update_stats_line(graphics);
@@ -5034,7 +5046,8 @@ impl BattleController {
     }
 
     /// LEAVING BATTLEFIELD (`presentLeaving`): from what the player controls as this client
-    /// shows him, alive and outside the map's boundary.
+    /// shows him, alive and outside the map's boundary. The order to return is spoken as the
+    /// warning starts; a 2005 battle speaks it with the warning of its own mission view.
     fn present_leaving(&mut self) {
         let (own, tick) = match &self.authority {
             BattleAuthority::InstantAction { receiver, .. } => (&receiver.own, crate::online::clock::rendered_tick(receiver.clock.shown, receiver.latest)),
@@ -5043,6 +5056,11 @@ impl BattleController {
         let place = (own.alive && !own.dead && !own.removed).then_some(own.position);
         let alpha = self.leaving.alpha(tick as f64, place);
         self.scene.bridge.hud_model.input[H::LEAVING] = alpha;
+        if self.leaving.started() && self.authority.family() == GameFamily::Swbf1 {
+            if let Some(replicas) = &mut self.scene.online {
+                replicas.sound.leaving_battlefield();
+            }
+        }
     }
 
     /// Renders the faction emblems and team labels in the top-left corner of the spawn screen.

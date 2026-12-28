@@ -214,15 +214,16 @@ pub enum PauseScreenState {
     Options { focused_row: usize },
     /// Network `PLAYER LIST` sub-screen (`id: "playerlist"`).
     PlayerList { selected: usize, first: usize },
-    /// The bug report sheet (`id: "bugreport"`): a message box, SEND and CANCEL. `focus` is one
-    /// of [`BUG_MESSAGE`], [`BUG_SEND`], [`BUG_CANCEL`]. The message itself is the client's.
-    BugReport { focus: usize },
+    /// Consent and the editable nickname belong to this one visit to the sheet.
+    BugReport { focus: usize, credit: bool, nickname: String },
 }
 
-/// What has the keys on the bug report sheet: the message box, SEND or CANCEL.
+/// Tab order on the report sheet. Skip the nickname when credit is off.
 pub const BUG_MESSAGE: usize = 0;
-pub const BUG_SEND: usize = 1;
-pub const BUG_CANCEL: usize = 2;
+pub const BUG_CREDIT: usize = 1;
+pub const BUG_NICKNAME: usize = 2;
+pub const BUG_SEND: usize = 3;
+pub const BUG_CANCEL: usize = 4;
 
 /// The row RESUME GAME stands on: the menu opens with it lit, under the bug report row.
 pub const RESUME_ROW: usize = 1;
@@ -352,6 +353,10 @@ pub struct PauseMenu {
     /// Count of SEND presses on the bug report sheet, taken by the client (which sends, or
     /// says why it will not yet).
     pub bug_send_triggered: usize,
+    /// A suggestion from the local game profile. The player can change it for one report.
+    pub bug_credit_suggestion: String,
+    /// A report is being sent (kept by the client): its credit and nickname no longer change.
+    pub bug_busy: bool,
     /// Total number of times the pause menu has transitioned from closed to open.
     pub open_events: usize,
     /// History of `resume` booleans passed to each `close(resume)` call.
@@ -409,6 +414,8 @@ impl PauseMenu {
             custom_restart_triggered: 0,
             window_close_triggered: 0,
             bug_send_triggered: 0,
+            bug_credit_suggestion: String::new(),
+            bug_busy: false,
             open_events: 0,
             close_events: Vec::new(),
             sounds: Vec::with_capacity(8),
@@ -672,7 +679,11 @@ impl PauseMenu {
         match row_id {
             PauseRowId::BugReport => {
                 self.back_focused = false;
-                self.stack.push(PauseScreenState::BugReport { focus: BUG_MESSAGE });
+                self.stack.push(PauseScreenState::BugReport {
+                    focus: BUG_MESSAGE,
+                    credit: false,
+                    nickname: self.bug_credit_suggestion.clone(),
+                });
             }
             PauseRowId::Resume => self.close(true),
             PauseRowId::Options => {
@@ -917,22 +928,26 @@ impl PauseMenu {
                     _ => false,
                 }
             }
-            // The bug report sheet: Tab walks message, SEND, CANCEL; the arrows move between
-            // them; Enter or Space presses the lit button. Typing is the message box's (the
-            // client's text field has those keys before this menu sees them), so with the
-            // message lit Enter and Space do nothing here: a word's space must never press
-            // SEND. Every other key is swallowed: none reaches the battle under the sheet,
-            // and Backspace never leaves it.
-            Some(PauseScreenState::BugReport { focus }) => {
+            // The client handles typing. A space or newline in either field must never send.
+            Some(PauseScreenState::BugReport { focus, credit, .. }) => {
                 let was = *focus;
                 match code {
-                    "Tab" => *focus = (*focus + 1) % 3,
-                    "ArrowDown" if *focus == BUG_MESSAGE => *focus = BUG_SEND,
-                    "ArrowUp" if *focus != BUG_MESSAGE => *focus = BUG_MESSAGE,
-                    "ArrowLeft" | "ArrowRight" if *focus != BUG_MESSAGE => {
+                    "Tab" if *focus == BUG_CREDIT && !*credit => *focus = BUG_SEND,
+                    "Tab" => *focus = (*focus + 1) % (BUG_CANCEL + 1),
+                    "ArrowDown" if *focus == BUG_MESSAGE => *focus = BUG_CREDIT,
+                    "ArrowDown" if matches!(*focus, BUG_CREDIT | BUG_NICKNAME) => *focus = BUG_SEND,
+                    "ArrowUp" if matches!(*focus, BUG_SEND | BUG_CANCEL) => *focus = BUG_CREDIT,
+                    "ArrowUp" => *focus = BUG_MESSAGE,
+                    "ArrowRight" if *focus == BUG_CREDIT && *credit => *focus = BUG_NICKNAME,
+                    "ArrowLeft" | "ArrowRight" if matches!(*focus, BUG_SEND | BUG_CANCEL) => {
                         *focus = if *focus == BUG_SEND { BUG_CANCEL } else { BUG_SEND };
                     }
                     "Enter" | "NumpadEnter" | "Space" if !repeat => match *focus {
+                        BUG_CREDIT if self.bug_busy => {}
+                        BUG_CREDIT => {
+                            *credit = !*credit;
+                            self.sounds.push("shell_menu_accept");
+                        }
                         BUG_SEND => {
                             self.bug_send_triggered += 1;
                             self.sounds.push("shell_menu_accept");
@@ -942,7 +957,7 @@ impl PauseMenu {
                     },
                     _ => {}
                 }
-                if matches!(self.stack.last(), Some(PauseScreenState::BugReport { focus }) if *focus != was) {
+                if matches!(self.stack.last(), Some(PauseScreenState::BugReport { focus, .. }) if *focus != was) {
                     self.sounds.push("shell_select_change");
                 }
                 true
@@ -959,10 +974,39 @@ impl PauseMenu {
         }
     }
 
-    /// Lights the message box, SEND or CANCEL of the bug report sheet (a click or a hover).
+    /// Only an explicit choice on the open sheet authorizes a public credit.
+    pub fn bug_credit(&self) -> Option<&str> {
+        match self.top() {
+            Some(PauseScreenState::BugReport { credit: true, nickname, .. }) => Some(nickname),
+            _ => None,
+        }
+    }
+
+    pub fn set_bug_credit(&mut self, enabled: bool) {
+        if self.bug_busy {
+            return;
+        }
+        if let Some(PauseScreenState::BugReport { focus, credit, .. }) = self.stack.last_mut() {
+            *focus = BUG_CREDIT;
+            *credit = enabled;
+        }
+    }
+
+    pub fn edit_bug_nickname(&mut self, text: String) {
+        if self.bug_busy {
+            return;
+        }
+        if let Some(PauseScreenState::BugReport { credit: true, nickname, .. }) = self.stack.last_mut() {
+            *nickname = text;
+        }
+    }
+
+    /// Moves keyboard focus to an available part of the sheet.
     pub fn focus_bug_report(&mut self, part: usize) {
-        if let Some(PauseScreenState::BugReport { focus }) = self.stack.last_mut() {
-            *focus = part.min(BUG_CANCEL);
+        if let Some(PauseScreenState::BugReport { focus, credit, .. }) = self.stack.last_mut() {
+            if part != BUG_NICKNAME || *credit {
+                *focus = part.min(BUG_CANCEL);
+            }
         }
     }
 

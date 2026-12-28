@@ -26,6 +26,8 @@ impl Hull {
             hover_class: Some(class.hover.clone()),
             legs: if v.creature { None } else { class.legs.clone() },
             turn_speeds: class.turn_speeds,
+            steer_arc: class.steer_arc,
+            side_bearing: class.side_bearing,
             boost: if v.flying { None } else { class.boost },
             dying_span: class.dying_span,
             explosion_offset: class.explosion_offset,

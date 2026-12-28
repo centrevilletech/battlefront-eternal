@@ -3855,4 +3855,5 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
 mod flight;
 mod herospawn;
 mod modded;
+mod repair;
 mod spacesnap;

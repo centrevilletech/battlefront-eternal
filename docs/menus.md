@@ -219,8 +219,10 @@ end also the online and credits rows and STEAM & DISCORD,
 [presence.md](presence.md)) and opens the pages:
 
 - **GAME OPTIONS:** VIEWPOINT (in a battle: `viewpoint`), FRIENDLY FIRE,
-  INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE, STATS LINE,
-  SIMULATION RATE, RESET TO DEFAULTS.
+  INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE,
+  GAMEPLAY TOOLTIPS, STATS LINE, SIMULATION RATE, RESET TO DEFAULTS.
+  Turning GAMEPLAY TOOLTIPS off (`gameplayTips`, on by default) hides both games' control
+  hints in battle ([hud.md](hud.md)) and applies at once.
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
   when the graphics driver draws in software), FULLSCREEN, MONITOR, RESOLUTION,
   frame limit, adaptive resolution, render scale (0.25 to 2, with the size of
@@ -443,7 +445,8 @@ RESET TO DEFAULTS); the pause menu's rows, questions, YES and NO.
 global chat (yellow), Y team chat (green), Enter sends, and Escape cancels.
 Text entry clears and disables gameplay input. Messages are drawn as text,
 limited to 240 characters, with eight recent lines and a twelve-second
-visibility period. Open chat shows the kept history.
+visibility period. Open chat shows the kept history. On the Battlefront (2004) scoreboard
+the feed moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
 
 Offline, a sent message echoes locally. In an online battle it goes to the
 server, and the messages the server accepts and routes (global, team and

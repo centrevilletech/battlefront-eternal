@@ -92,6 +92,11 @@ const SMOOTH_CORNER_DOT: f64 = 0.984;
 /// Local barrier search work cap per leg.
 const LOCAL_SEARCH_CAP: f64 = 128.0;
 
+/// Pool two more local searches per admitted route start. A single difficult
+/// exit can use the pool without multiplying its cost by the size of a wave.
+pub(super) const EXIT_WORK_PER_TICK: f64 =
+    2.0 * LOCAL_SEARCH_CAP * super::Swbf2Nav::ORDER_STARTS_PER_TICK as f64;
+
 /// Maximum buffered nodes kept in a streamed executor before holding off lookahead.
 const STREAM_NODE_SOFT_CAP: usize = 22;
 
@@ -2302,7 +2307,7 @@ impl super::super::route::MapNavigation {
         let mut flags = [0i32; 32];
         let built = {
             let state = self.swbf2.as_mut().unwrap();
-            build_local_leg(
+            let leg = build_local_leg(
                 &mut self.common.barriers,
                 &mut state.barrier_search,
                 from,
@@ -2312,7 +2317,24 @@ impl super::super::route::MapNavigation {
                 arc_flags,
                 &mut pts,
                 &mut flags,
-            )
+            );
+            // A hub can cover a whole room. Its first arc points across the
+            // wall, and finding the door behind the soldier can take more
+            // than one local search allowance. Before falling back to the
+            // blocked line, finish the pending search if the tick has room.
+            let search = &mut state.barrier_search;
+            if leg.is_none()
+                && unit.kind == kind::SOLDIER
+                && arc.is_some()
+                && h.cursor.as_ref().is_some_and(|c| c.steps == 1)
+                && !search.finished
+                && search.start == from
+            {
+                search.step(&mut self.common.barriers, &mut state.exit_work);
+                search.collect_path(&mut pts)
+            } else {
+                leg
+            }
         };
         if entering && arc_flags == 0
             && built.is_none_or(|n| blocked_exit(&mut self.common.barriers, from, &pts[..n], mask))

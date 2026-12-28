@@ -257,7 +257,7 @@ mod tests {
         let mods = std::env::temp_dir().join(format!("bfe-session-classic-{}", crate::archive::random_hex_suffix()));
         let generation = bfe_content::mods::swbf2_prepared_generation();
         let hash = "a".repeat(64);
-        let mut old = record("old", "swbf2", &["map"], &hash, generation - 1);
+        let mut old = record("old", "swbf2", &["map"], &hash, bfe_content::mods::SWBF2_LAYOUT_GENERATION - 1);
         old.installed_at = Some("2026-12-19".into());
         let voices = record("voices", "swbf2", &["sound"], &"b".repeat(64), generation);
         let ready = voices.prepared_dir(&mods, generation);

@@ -3539,7 +3539,7 @@ mod tests {
     fn install_outdated(ctx: &ModContext, id: &str, name: &str) {
         let mut old = record(id, name, GameFamily::Swbf2, &["side/all.lvl"]);
         old.installed_at = Some("2026-12-20".into());
-        old.prepared_generation = Some(ctx.current_generation(GameFamily::Swbf2) - 1);
+        old.prepared_generation = Some(bfe_content::mods::SWBF2_LAYOUT_GENERATION - 1);
         install_record(ctx, &old);
         ctx.set_enabled(id, true).unwrap();
     }
@@ -3694,7 +3694,7 @@ mod tests {
         install_record(&ctx, &ready);
         let mut old = record("old-sides", "Old Sides", GameFamily::Swbf2, &["side/all.lvl"]);
         old.installed_at = Some("2026-12-19".into());
-        old.prepared_generation = Some(generation - 1);
+        old.prepared_generation = Some(bfe_content::mods::SWBF2_LAYOUT_GENERATION - 1);
         install_record(&ctx, &old);
         std::fs::create_dir_all(ctx.mods_dir.join("ready-sides").join("prepared").join(generation.to_string())).unwrap();
 

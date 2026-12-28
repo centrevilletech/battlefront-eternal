@@ -155,7 +155,46 @@ pub struct PoseWork {
     leg_bones: Option<Vec<Vec<usize>>>,
 }
 
+/// Where a lift pose puts bone `i`. None: it leaves the bone alone.
+pub(crate) fn lifted_bone(lift: &Pose, i: usize) -> Option<(Quaternion, Vector3)> {
+    let w = lift.w[i] as f64;
+    if w <= 1e-6 {
+        return None;
+    }
+    let mut q = Quaternion::new(lift.q[i * 4] as f64, lift.q[i * 4 + 1] as f64, lift.q[i * 4 + 2] as f64, lift.q[i * 4 + 3] as f64);
+    q.normalize();
+    Some((q, Vector3::new(lift.t[i * 3] as f64 / w, lift.t[i * 3 + 1] as f64 / w, lift.t[i * 3 + 2] as f64 / w)))
+}
+
 impl HullPose {
+    /// The idle clip at the hull's age under the walk clips at `phase`, by its blend.
+    pub(crate) fn sample_walk(&self, pose: &mut Pose, phase: f64) {
+        let blend = self.walk_blend;
+        let clips = self.clips.as_ref();
+        let (left, right) = (clips.and_then(|c| c.left.as_ref()), clips.and_then(|c| c.right.as_ref()));
+        let length = left.map_or(0.0, |c| or_zero(c.duration)) + right.map_or(0.0, |c| or_zero(c.duration));
+        pose.clear();
+        add(pose, clips.and_then(|c| c.idle.as_ref()), self.age, 1.0 - blend, true);
+        if let (true, Some(left), Some(right), true) = (blend > 0.0001, left, right, length > 0.0) {
+            let (clip, time) = if phase < left.duration { (left, phase) } else { (right, phase - left.duration) };
+            add(pose, Some(clip), time, blend, false);
+        }
+    }
+
+    /// The pose a leg pair is drawn toward for its higher side (`sides`: Hull's leg_side), and how far. None: level.
+    pub(crate) fn sample_lift(&self, pose: &mut Pose, sides: &[f64], pair: usize) -> Option<f64> {
+        let clips = self.clips.as_ref()?;
+        let (up_left, up_right) = (clips.lift_left.as_ref()?, clips.lift_right.as_ref()?);
+        let side = or_zero(sides.get(pair).copied().unwrap_or(f64::NAN));
+        let weight = v8math::min(1.0, v8math::abs(side));
+        if weight < 1e-3 {
+            return None;
+        }
+        pose.clear();
+        add(pose, Some(if side < 0.0 { up_left } else { up_right }), 0.0, 1.0, false);
+        Some(weight)
+    }
+
     /// Vehicle construction resolves applyPose/liftLegs membership before a
     /// first tick or a respawn can request it. Keep samplers with the rig,
     /// including a flying hull whose takeoff clip starts only on another life.
@@ -502,7 +541,11 @@ impl Hull {
             let origin = self.aim_origin(i);
             let sp = &self.pose.as_ref().unwrap().seats[i];
             let direction = if sp.aiming { sp.aim } else { self.seat_forward(i) };
-            let hit = w.cast(&origin, &direction, AIM_REACH, Some(self.body));
+            let hit = if self.is_human_seat(i) {
+                w.cast_sight(&origin, &direction, AIM_REACH, self.body)
+            } else {
+                w.cast(&origin, &direction, AIM_REACH, Some(self.body))
+            };
             let mut far = match hit {
                 Some(h) => h.distance,
                 None => AIM_REACH,
@@ -725,19 +768,10 @@ impl Hull {
         if !p.has_pose {
             return;
         }
-        let (phase, blend, age) = (p.walk_phase, p.walk_blend, p.age);
         let count = p.rig.bones.len();
         let root = p.rig.pose_root.unwrap_or(-1);
         let mut pose = p.work.walk.take().unwrap_or_else(|| Pose::new(count, root));
-        let clips = p.clips.as_ref();
-        let (left, right) = (clips.and_then(|c| c.left.as_ref()), clips.and_then(|c| c.right.as_ref()));
-        let length = left.map_or(0.0, |c| or_zero(c.duration)) + right.map_or(0.0, |c| or_zero(c.duration));
-        pose.clear();
-        add(&mut pose, clips.and_then(|c| c.idle.as_ref()), age, 1.0 - blend, true);
-        if let (true, Some(left), Some(right), true) = (blend > 0.0001, left, right, length > 0.0) {
-            let (clip, time) = if phase < left.duration { (left, phase) } else { (right, phase - left.duration) };
-            add(&mut pose, Some(clip), time, blend, false);
-        }
+        p.sample_walk(&mut pose, p.walk_phase);
         apply(&mut pose, &mut p.rig);
         p.work.walk = Some(pose);
         self.lift_legs();
@@ -749,10 +783,10 @@ impl Hull {
         let Some(sides) = self.leg_side.as_ref() else { return };
         let p = self.pose.as_mut().unwrap();
         let (Some(legs), Some(clips)) = (p.leg_pairs.as_ref(), p.clips.as_ref()) else { return };
-        let (Some(up_left), Some(up_right)) = (clips.lift_left.as_ref(), clips.lift_right.as_ref()) else { return };
+        if clips.lift_left.is_none() || clips.lift_right.is_none() { return }
         let count = p.rig.bones.len();
         // legBones: the bones under each pair's two leg bones, in bone order.
-        let leg_bones = p.work.leg_bones.get_or_insert_with(|| legs
+        p.work.leg_bones.get_or_insert_with(|| legs
             .names
             .iter()
             .map(|pair| {
@@ -766,22 +800,10 @@ impl Hull {
             })
             .collect());
         let mut lp = p.work.lift.take().unwrap_or_else(|| Pose::new(count, p.rig.pose_root.unwrap_or(-1)));
-        for (n, bones) in leg_bones.iter().enumerate() {
-            let side = or_zero(sides.get(n).copied().unwrap_or(f64::NAN));
-            let weight = v8math::min(1.0, v8math::abs(side));
-            if weight < 1e-3 {
-                continue;
-            }
-            lp.clear();
-            add(&mut lp, Some(if side < 0.0 { up_left } else { up_right }), 0.0, 1.0, false);
-            for &i in bones {
-                let w = lp.w[i] as f64;
-                if w <= 1e-6 {
-                    continue;
-                }
-                let mut q = Quaternion::new(lp.q[i * 4] as f64, lp.q[i * 4 + 1] as f64, lp.q[i * 4 + 2] as f64, lp.q[i * 4 + 3] as f64);
-                q.normalize();
-                let target = Vector3::new(lp.t[i * 3] as f64 / w, lp.t[i * 3 + 1] as f64 / w, lp.t[i * 3 + 2] as f64 / w);
+        for n in 0..p.work.leg_bones.as_ref().map_or(0, Vec::len) {
+            let Some(weight) = p.sample_lift(&mut lp, sides, n) else { continue };
+            for &i in &p.work.leg_bones.as_ref().unwrap()[n] {
+                let Some((q, target)) = lifted_bone(&lp, i) else { continue };
                 let bone = p.rig.tree.node_mut(p.rig.bones[i]);
                 bone.slerp_quaternion(&q, weight);
                 bone.position.lerp(&target, weight);

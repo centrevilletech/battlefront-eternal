@@ -10,7 +10,7 @@ use crate::gen::{Air, MoveInput, Posture, Soldier};
 use crate::movement::{MovementOwner, ProfileError};
 use crate::movement::soldier::{swbf2::{BodyFacts, Step}, Mover, Air as MAir, Input, Posture as MPosture, V3};
 
-fn posture(p: Posture) -> MPosture {
+pub(crate) fn posture(p: Posture) -> MPosture {
     match p {
         Posture::Stand => MPosture::Stand,
         Posture::Crouch => MPosture::Crouch,

@@ -276,6 +276,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dualsense_moves_in_eight_directions_and_stops_at_the_highest_threshold() {
+        use crate::generated_input::ClientHeld as Held;
+        use crate::input::{controller::MAX_MOVEMENT_THRESHOLD, BattleInput};
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use bfe_interface::hotkeys::ControlContext::{Infantry, Jedi};
+
+        let [up, down, left, right] = [Held::Forward, Held::Backward, Held::Left, Held::Right]
+            .map(|key| 1u32 << key as u8);
+        for (name, model, build) in families().into_iter().filter(|(_, model, _)| *model == Model::DualSense) {
+            for (game, seat) in [(Swbf1, Infantry), (Swbf2, Infantry), (Swbf2, Jedi)] {
+                let mut input = BattleInput::default();
+                input.controller.occupy(game, seat);
+                let mut reader = Reader::default();
+                let mut sample = |input: &mut BattleInput, x, y| {
+                    for event in changes(&mut reader, model, &build([x, y, 128, 128], REST.1, REST.2)) {
+                        if let Change::Stick(i, value) = event {
+                            input.controller.axes[i] = value;
+                        }
+                    }
+                    input.sample_battle(1, 1, true, 1., 1., false).0 .0.held
+                };
+                assert_eq!(sample(&mut input, 170, 128), right);
+                input.controller.tuning.movement_threshold = MAX_MOVEMENT_THRESHOLD;
+                assert_eq!(sample(&mut input, 170, 128), 0);
+                // About 93% travel on a circular gate, even with the largest shared dead zone.
+                input.controller.tuning.dead_zone = 50;
+                for (x, y, held) in [
+                    (128, 10, up), (212, 44, up | right), (246, 128, right), (212, 212, down | right),
+                    (128, 246, down), (44, 212, down | left), (10, 128, left), (44, 44, up | left),
+                ] {
+                    assert_eq!(sample(&mut input, x, y), held, "{name} {game:?} {seat:?} {x},{y}");
+                    assert_eq!(sample(&mut input, 128, 128), 0);
+                }
+            }
+        }
+    }
+
     // Each control lands on its own key or stick, in every layout.
     #[test]
     fn each_control_lands_on_its_own_key() {

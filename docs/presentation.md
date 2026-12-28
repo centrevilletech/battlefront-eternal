@@ -54,7 +54,10 @@ Recorded system poses use the same display-time interpolation as vehicle rows.
 An infantry weapon's mesh flash uses its flash color and duration and follows
 the posed barrel. The Battlefront II effect manifest identifies its shared mesh.
 When the actor has no posed gun, the launch position, muzzle offset and firing
-direction place the flash in the world.
+direction place the flash in the world. Battlefront (2004) mounted vehicle and
+turret weapons with an authored `MuzzleFlash` or `FlashLightRadius` also draw
+their preset mesh flash and flash light at the fired barrel in first and third
+person.
 
 Placed Battlefront II light beams taper between the socket's two authored
 ellipses. The camera-facing flare and the fading beam share the existing
@@ -106,7 +109,9 @@ Battlefront II muzzle presets select the mesh radius (`small_muzzle_flash`
 0.15 m, `med_muzzle_flash` 0.25 m, `large_muzzle_flash` 0.45 m), flash duration
 and light color. Weapons can override these and the mesh tint. Posed guns and
 observed fire points resolve the same settings and fade on the fractional
-display tick.
+display tick. Simultaneous multi-barrel salvos draw a flash at each separated
+barrel, and predicted mounted shots flash immediately without duplicating when
+the authoritative round arrives.
 
 Battlefront II can display up to 4,096 particles. Combat uses the pool first
 each frame. Exhaust, contrails and damage effects can use the smaller of the

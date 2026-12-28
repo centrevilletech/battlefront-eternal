@@ -89,6 +89,7 @@ struct Cosmetic {
     until: f64,
     aimed: bool,
     claimed: bool,
+    flashed: bool,
     world_ended: bool,
     // How far it had flown when last drawn: the next frame sweeps on from
     // there for a soldier in its way.
@@ -428,6 +429,8 @@ pub struct Combat {
     frame: u64,
     epoch: f64,
     tick: f64,
+    own: (u32, u32),
+    infantry_weapons: usize,
     // Network commands written for the owner since its last presentation.
     net_count: usize,
     // End records whose bolt this client has not been sent yet (id,
@@ -756,6 +759,26 @@ impl Combat {
             .filter(|b| b.active && b.owner == owner)
             .max_by(|a, b| a.flight.total_cmp(&b.flight))
             .map(|b| (b.position, b.flight))
+    }
+
+    /// Direction of an active round `owner` fired matching `definition` (when non-zero)
+    /// within two ticks of `shot_tick`, for aligning replicated mounted barrel flashes.
+    pub fn launch_direction_for(
+        &self,
+        owner: (u32, u32),
+        definition: usize,
+        shot_tick: f64,
+    ) -> Option<[f64; 3]> {
+        self.bolts[..self.top.min(self.bolts.len())]
+            .iter()
+            .filter(|b| {
+                b.active
+                    && b.owner == owner
+                    && (definition == 0 || b.definition == definition)
+                    && (b.flight - shot_tick).abs() <= 2.
+            })
+            .min_by(|a, b| (a.flight - shot_tick).abs().total_cmp(&(b.flight - shot_tick).abs()))
+            .map(|b| b.direction)
     }
 
     pub async fn new(
@@ -1118,6 +1141,8 @@ impl Combat {
             frame: 0,
             epoch: 0.,
             tick: 0.,
+            own: (0, 0),
+            infantry_weapons: defs.weapons.len(),
             net_count: 0,
             orphans: Vec::with_capacity(64),
             cosmetics: Vec::with_capacity(COSMETICS),
@@ -1243,7 +1268,7 @@ impl Combat {
     ) {
         let Some(barrel) = self.barrels.get(weapon).and_then(|levels| levels.get(level)).copied().flatten() else {
             if let Some(launcher) = self.launchers.get(weapon).and_then(|levels| levels.get(level)).copied().flatten() {
-                self.launch_rocket(launcher, origin, aim, spread, cast);
+                self.launch_rocket(launcher, weapon >= self.infantry_weapons, origin, aim, spread, cast);
             }
             return;
         };
@@ -1274,6 +1299,17 @@ impl Combat {
         // Drawn first later in this frame, one tick into its flight (all of
         // a flight shorter than that), as the world's rounds first show.
         let born = self.clock - (life * 60. - 1e-3).clamp(0., 1.) / 60.;
+        let flashed = barrel.mounted
+            && self.mission_effects.as_mut().is_some_and(|mission| {
+                mission.observe_predicted_mounted(
+                    self.own,
+                    barrel.definition,
+                    origin,
+                    direction,
+                    self.tick,
+                    &mut self.effects,
+                )
+            });
         self.cosmetics.push(Cosmetic {
             key: self.serial,
             style: barrel.style,
@@ -1290,6 +1326,7 @@ impl Combat {
             until: born + (life + barrel.fade).max(1.),
             aimed: barrel.mounted,
             claimed: false,
+            flashed,
             world_ended: false,
             flown: 0.,
             fade: barrel.fade,
@@ -1310,6 +1347,7 @@ impl Combat {
     fn launch_rocket(
         &mut self,
         launcher: Launcher,
+        mounted: bool,
         origin: [f64; 3],
         aim: [f64; 3],
         spread: [f64; 2],
@@ -1380,6 +1418,18 @@ impl Combat {
             anchor_vel: [0.; 3],
             last_pos: origin,
         });
+        if mounted {
+            if let Some(mission) = &mut self.mission_effects {
+                mission.observe_predicted_mounted(
+                    self.own,
+                    launcher.definition,
+                    origin,
+                    [direction.x, direction.y, direction.z],
+                    self.tick,
+                    &mut self.effects,
+                );
+            }
+        }
         if self.trace {
             eprintln!("ord: rocket key={} def={} wall={:.1} at={origin:.3?} dir={:.4?}", key.0, self.names[launcher.definition], wall(), [direction.x, direction.y, direction.z]);
         }
@@ -1572,7 +1622,14 @@ impl Combat {
         self.frame_shared(receiver, tick, dt);
         if let Some(mission) = &mut self.mission_effects {
             mission.display_dt = dt;
-            mission.frame(receiver, tick, &self.bolts[..self.top], &mut self.effects);
+            let cosmetics = &self.cosmetics;
+            mission.frame(
+                receiver,
+                tick,
+                &self.bolts[..self.top],
+                |key| cosmetics.iter().any(|c| c.key == key && c.flashed),
+                &mut self.effects,
+            );
             if self.trace && self.frame % 60 == 0 {
                 use bfe_presentation::layout::header as eh;
                 let h = &self.effects.owner.header;
@@ -1600,6 +1657,7 @@ impl Combat {
     fn frame_shared(&mut self, receiver: &Receiver, tick: f64, dt: f64) {
         use bfe_presentation::layout::frame as ef;
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        self.own = own;
         // How far behind the newest tick this frame is drawn, once a second.
         if self.trace && self.frame % 60 == 0 {
             eprintln!("ord: clock behind={:.2} latest={} shown={tick:.2} dt={dt:.4}", receiver.latest - tick, receiver.latest);

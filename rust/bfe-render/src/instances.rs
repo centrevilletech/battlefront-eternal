@@ -219,13 +219,15 @@ pub struct BlendState {
 
 // A blending rig or part drawn this frame: its blend, its row, three's key for it
 // (group order, render order, its sphere's centre in the world, id), its
-// geometry, its texture and whether its world matrix mirrors.
+// geometry, a texture a group (the record's groups; 0 draws the whole index
+// with the first), and whether its world matrix mirrors.
 struct Blended {
     blend: usize,
     row: usize,
     key: [f64; 6],
     geometry: usize,
-    texture: u32,
+    groups: usize,
+    textures: [u32; 4],
     bump: u32,
     detail: u32,
     environment: u32,
@@ -463,7 +465,6 @@ impl<C: HasContext> InstancePass<C> {
             let Some(b) = self.blended.get(k) else { return };
             let (Some(blend), Some(geo)) = (self.blends.get(b.blend), geometries.get(b.geometry)) else { return };
             if geo.short { return; }
-            state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(b.texture as usize).copied().unwrap_or(self.empty)));
             for (unit, id) in [(UNIT_BUMP, b.bump), (UNIT_DETAIL, b.detail), (UNIT_LAYER1, b.environment)] {
                 if id != u32::MAX {
                     state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
@@ -485,16 +486,23 @@ impl<C: HasContext> InstancePass<C> {
                 // other way for a back pass (and for a mirrored object).
                 state.cull(gl, stats, if side == 2 { 2 } else { 0 });
                 state.front_face(gl, stats, if (side == 1) != b.mirrored { glow::CW } else { glow::CCW });
+                // The row and the geometry are the pass's own. Every group has its own texture and
+                // range, all of a pass's groups before the next pass, as an opaque record's draws.
                 unsafe {
                     gl.uniform_1_i32(program.instance_base.as_ref(), b.row as i32);
                     gl.bind_vertex_array(Some(geo.vao));
-                    gl.draw_elements_instanced(glow::TRIANGLES, geo.index_count, geo.index_type, 0, 1);
+                    stats.gl_calls += 2;
+                    for g in 0..b.groups.max(1) {
+                        let (start, count) = geo.draw_range(g, b.groups != 0);
+                        if count <= 0 { continue; }
+                        state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(b.textures[g] as usize).copied().unwrap_or(self.empty)));
+                        gl.draw_elements_instanced(glow::TRIANGLES, count, geo.index_type, start * geo.index_bytes, 1);
+                        stats.gl_calls += 1;
+                        stats.instance_draws += 1;
+                        core.profile.draw(count.max(0) as u64,1,1);
+                        stats.pass_draws[PASS_INSTANCES] += 1;
+                    }
                 }
-
-                stats.gl_calls += 3;
-                stats.instance_draws += 1;
-                core.profile.draw(geo.index_count.max(0) as u64,1,1);
-                stats.pass_draws[PASS_INSTANCES] += 1;
             }
         }
     }
@@ -636,9 +644,11 @@ fn pack_instance_batch(
             let b = rec[REC_BLEND] as usize;
             if b < blend_count {
                 if blended_out.len() < MAX_BLENDED {
-                    let texture = if rec[REC_TEXTURES] < 0.0 { u32::MAX } else { rec[REC_TEXTURES] as u32 };
+                    // A fading soldier's record carries a texture a group, as
+                    // an opaque record's draws do: keep them all.
+                    let textures = std::array::from_fn(|g| if rec[REC_TEXTURES + g] < 0.0 { u32::MAX } else { rec[REC_TEXTURES + g] as u32 });
                     let key = [rec[REC_BLEND + 1], rec[REC_BLEND + 2], center[0], center[1], center[2], rec[REC_BLEND + 3]];
-                    blended_out.push(Blended { blend: b, row: 0, key, geometry: rec[REC_GEOMETRY] as usize, texture, bump, detail, environment, mirrored: math::mirrors(&world) });
+                    blended_out.push(Blended { blend: b, row: 0, key, geometry: rec[REC_GEOMETRY] as usize, groups: (rec[REC_GROUPS] as usize).min(4), textures, bump, detail, environment, mirrored: math::mirrors(&world) });
                     blended_templates.push(template);
                 } else {
                     overflow.note_blended_drop(1);
@@ -771,6 +781,34 @@ mod limit_tests {
         let scale = |i: usize| rows[i * ROW_TEXELS * 4 + shader::ROW_EXTRA * 4 + 8];
         assert_eq!([scale(1), scale(2), scale(4)], [4., 5., 8.]);
         assert_eq!((blended[0].detail, blended[0].environment), (2, 7));
+    }
+
+    #[test]
+    fn a_blended_record_keeps_a_texture_a_group() {
+        // A soldier faded by the near rule is one blended record whose groups
+        // carry different textures (face, packs, uniform). Packing must keep
+        // every group's own texture, not only the first group's.
+        let mut input = vec![0.; INPUT_LEN];
+        input[shader::FRAME_OFFSETS[18] + 1] = 1000.;
+        write_record(&mut input, 0, KIND_BLENDED, 3);
+        write_record(&mut input, 1, KIND_BLENDED_RIGID, 0);
+        for (record, textures) in [(0, [10., 20., 30., -1.]), (1, [7., -1., -1., -1.])] {
+            let at = IN_RECORDS + record * REC_STRIDE + REC_TEXTURES;
+            input[at..at + 4].copy_from_slice(&textures);
+        }
+        let bones = vec![0.0f32; BONES_LEN];
+        let mut blended = Vec::new();
+        let mut rows = vec![0.; 4 * ROW_TEXELS * 4];
+        let (used, _) = pack_instance_batch(
+            &input, &bones, &identity_camera(), 2, 1, 1, 1, 4, MAX_BONES, &mut Vec::new(), &mut Vec::new(),
+            &mut blended, &mut Vec::new(), &mut rows, &mut vec![0.; MAX_BONES * 16], &mut InstanceOverflow::default(),
+        );
+        assert_eq!(used, 2);
+        assert_eq!(blended.len(), 2, "one blended item a record, as the view pass counts them");
+        assert_eq!(blended[0].groups, 3);
+        assert_eq!(blended[0].textures, [10, 20, 30, u32::MAX]);
+        assert_eq!(blended[1].groups, 0, "no groups drawn keeps the whole index");
+        assert_eq!(blended[1].textures[0], 7);
     }
 
     #[test]

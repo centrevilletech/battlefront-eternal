@@ -914,11 +914,11 @@ mod tests {
 
     #[test]
     fn the_bug_report_row_is_first_and_its_sheet_keeps_the_keys() {
-        use crate::pause::menu::{BUG_CANCEL, BUG_MESSAGE, BUG_SEND, RESUME_ROW};
+        use crate::pause::menu::{BUG_CANCEL, BUG_CREDIT, BUG_MESSAGE, BUG_NICKNAME, BUG_SEND, RESUME_ROW};
         let surface = OwnedUiSurface::new(1024, 768);
         let settings: BTreeMap<String, String> = BTreeMap::new();
         let focus = |menu: &PauseMenu| match menu.top() {
-            Some(PauseScreenState::BugReport { focus }) => Some(*focus),
+            Some(PauseScreenState::BugReport { focus, .. }) => Some(*focus),
             _ => None,
         };
         let mut menu = PauseMenu::new();
@@ -933,6 +933,7 @@ mod tests {
         assert!(!menu.is_open);
 
         // Up from RESUME GAME is the bug report row; Enter opens its sheet on the message.
+        menu.bug_credit_suggestion = "Blue Squadron".to_string();
         menu.open("key", 768.0);
         menu.handle_key("ArrowUp", true, false, &surface, &settings);
         assert_eq!(menu.focused_row, 0);
@@ -946,7 +947,12 @@ mod tests {
             assert!(menu.handle_key(key, true, false, &surface, &settings), "{key} is swallowed");
             assert_eq!(focus(&menu), Some(BUG_MESSAGE), "{key}");
         }
-        // Tab walks message, SEND, CANCEL and round; the arrows move between the parts.
+        // The profile suggests a name but each new report starts without consent.
+        assert_eq!(menu.bug_credit(), None);
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT));
+        menu.focus_bug_report(BUG_NICKNAME);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT), "the nickname is disabled");
         menu.handle_key("Tab", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_SEND));
         menu.handle_key("Tab", true, false, &surface, &settings);
@@ -954,11 +960,15 @@ mod tests {
         menu.handle_key("Tab", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_MESSAGE));
         menu.handle_key("ArrowDown", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT));
+        menu.handle_key("ArrowDown", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_SEND));
         menu.handle_key("ArrowRight", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_CANCEL));
         menu.handle_key("ArrowLeft", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_SEND));
+        menu.handle_key("ArrowUp", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT));
         menu.handle_key("ArrowUp", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_MESSAGE));
 
@@ -969,9 +979,19 @@ mod tests {
         menu.handle_key("Space", true, false, &surface, &settings);
         assert_eq!((focus(&menu), menu.bug_send_triggered), (Some(BUG_MESSAGE), 0));
         menu.handle_key("Tab", true, false, &surface, &settings);
+        menu.handle_key("Space", true, false, &surface, &settings);
+        menu.handle_key("Space", true, true, &surface, &settings);
+        assert_eq!(menu.bug_credit(), Some("Blue Squadron"));
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_NICKNAME));
+        menu.edit_bug_nickname("Green Squadron".into());
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(menu.bug_send_triggered, 0);
+        menu.handle_key("Tab", true, false, &surface, &settings);
         menu.handle_key("Enter", true, false, &surface, &settings);
         menu.handle_key("Enter", true, true, &surface, &settings);
         assert_eq!((focus(&menu), menu.bug_send_triggered), (Some(BUG_SEND), 1));
+        assert_eq!(menu.bug_credit(), Some("Green Squadron"));
 
         // CANCEL and Escape both return to the pause menu, which stays open on the row it left.
         menu.handle_key("ArrowRight", true, false, &surface, &settings);
@@ -980,6 +1000,9 @@ mod tests {
         assert_eq!(menu.focused_row, 0);
         menu.handle_key("Enter", true, false, &surface, &settings);
         assert_eq!(focus(&menu), Some(BUG_MESSAGE));
+        assert_eq!(menu.bug_credit(), None);
+        menu.set_bug_credit(true);
+        assert_eq!(menu.bug_credit(), Some("Blue Squadron"));
         menu.handle_key("Escape", true, false, &surface, &settings);
         menu.handle_key("Escape", false, false, &surface, &settings);
         assert_eq!(menu.top(), Some(&PauseScreenState::Main));
@@ -990,6 +1013,28 @@ mod tests {
         menu.press_bug_report(true);
         assert_eq!(menu.bug_send_triggered, 1, "no sheet, no send");
         menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(menu.bug_credit(), None, "Escape forgets the credit");
+        menu.set_bug_credit(true);
+        menu.edit_bug_nickname("Test Pilot".into());
+        menu.set_bug_credit(false);
+        assert_eq!(menu.bug_credit(), None, "credit can be withdrawn before sending");
+        // While a report goes, no key, click or typing changes what it was sent with.
+        menu.set_bug_credit(true);
+        menu.focus_bug_report(BUG_SEND);
+        menu.bug_busy = true;
+        menu.handle_key("ArrowUp", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT));
+        menu.sounds.clear();
+        for key in ["Enter", "NumpadEnter", "Space"] {
+            assert!(menu.handle_key(key, true, false, &surface, &settings));
+        }
+        menu.set_bug_credit(false);
+        menu.edit_bug_nickname("Someone Else".into());
+        assert_eq!(menu.bug_credit(), Some("Test Pilot"));
+        assert!(menu.sounds.is_empty(), "a resting switch makes no sound");
+        menu.bug_busy = false;
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(menu.bug_credit(), None, "the switch is back once the answer is in");
         menu.focus_bug_report(BUG_CANCEL);
         assert_eq!(focus(&menu), Some(BUG_CANCEL));
         menu.press_bug_report(true);
