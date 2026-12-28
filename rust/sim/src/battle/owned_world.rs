@@ -39,6 +39,8 @@ pub trait Services: Mounts + Targets {
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
     /// Whether the soldier would intersect scenery or be shut in ([`SpawningWorld::shut_in`]).
     fn spawn_shut_in(&mut self, _at: [f64; 3]) -> bool { false }
+    /// See [`SpawningWorld::walk`].
+    fn walk(&mut self, _from: [f64; 3], _to: [f64; 3]) -> Option<f64> { None }
     /// Whether a class's body is a droideka's.
     fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
     /// Whether the Space battle gives its bots duties (Enhanced Space Assault).
@@ -201,6 +203,7 @@ impl<S: Services> SpawningWorld for World<'_, S> {
     fn spawn_goal(&mut self, s: &Store, r: Ref<Character>) -> Option<[f64;3]> {
         if self.prepared.enhanced {spawning::objective_position(s,r,self)}else{None}
     }
+    fn walk(&mut self, from: [f64; 3], to: [f64; 3]) -> Option<f64> { self.services.walk(from, to) }
     fn health(&mut self, s: &Store, r: Ref<Unit>) -> f64 { s.unit.get(r).map_or(0.0,|u|u.combat.health) }
     fn force_kill(&mut self, s: &mut Store, _: Ref<Character>, r: Ref<Unit>) { self.services.kill(s,r); }
     fn request_objective(&mut self, s: &mut Store, r: Ref<Character>) { super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);self.services.request_objective(s,r); }

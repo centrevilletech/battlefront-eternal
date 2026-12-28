@@ -357,6 +357,31 @@ fn enhanced_population_keeps_threat_window_and_defense_exception() {
     COUNTING.with(|active|active.set(false));assert_eq!(ALLOCATIONS.with(Cell::get),0);assert_eq!(draws.0,3);
 }
 #[test]
+fn enhanced_population_draws_the_post_nearest_on_foot() {
+    use bfe_sim::{gen::*,ai::{nav::math::Vec3,owned::population::{Facts,Population},control::world::{Draws,TeamTable}}};
+    /// The post 20 m off is on the deck above: 400 m of ramps away.
+    struct Decks(bool);
+    impl Facts for Decks {
+        fn building_alive(&self,_:bfe_sim::store::Ref<Building>)->bool {true}
+        fn vehicle_mask(&self,_:bfe_sim::store::Ref<Vehicle>)->f64 {1.}
+        fn walk(&self,_:Vec3,to:Vec3,_:u32)->Option<f64> {self.0.then_some(if to.x==20. {400.}else{to.x})}
+    }
+    struct Half;
+    impl Draws for Half {fn a_uniform(&mut self)->f64 {0.5}fn b_uniform(&mut self)->f64 {panic!("objective selection must not draw B")}}
+    let mut store=crate::ai::owned::tests::empty_world();
+    let ai=PostAi {spawn_path:Some(SpawnPath {present:true,points:vec![]}),..PostAi::default()};
+    let home=store.post.insert(Post {active:true,team:1.,ai:Some(ai),..Post::default()});
+    let [above,level]=[20.,60.].map(|x|store.post.insert(Post {active:true,team:2.,position:[x,0.,0.],..Post::default()}));
+    let character=store.character.insert(Character {team:1.,..Character::default()});
+    let teams=TeamTable::default();
+    for (walks,expected) in [(false,above),(true,level)] {
+        let mut population=Population::new(3,1,true);
+        for post in [home,above,level] {population.add(&store,policy(SpawnPost::Post(post))).unwrap();}
+        let chosen=population.select(&store,character,&mut Half,&teams,&Decks(walks),0.,None,false,PostRef::Null);
+        assert_eq!(chosen,Some(SpawnPost::Post(expected)));
+    }
+}
+#[test]
 fn swbf2_enhanced_population_keeps_owner_change_reassignment() {
     use bfe_sim::{gen::*,battle::commands::Commands,ai::{owned::{population::{Population,Recruitment},scratch::List},control::world::TeamTable}};
     struct NoRecruit;

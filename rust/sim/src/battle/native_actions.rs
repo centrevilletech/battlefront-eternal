@@ -138,6 +138,9 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn spawn_shut_in(&mut self,at:[f64;3])->bool {
         spawn_intersects_wall(self.w, at) || crate::ai::owned::walk::spawn_shut_in(self.w, at)
     }
+    fn walk(&mut self,from:[f64;3],to:[f64;3])->Option<f64> {
+        self.w.ai.battle()?.state.navigation.nav.walk_distance(from.into(),to.into(),1)
+    }
     fn ship_duties(&mut self)->bool { self.w.space().is_some_and(|space|space.pilots.duties) }
     fn pilot_class(&mut self,class:Option<StrId>)->bool {
         self.w.space().zip(class).is_some_and(|(space,class)|space.repair_classes.contains(&class))

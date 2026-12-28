@@ -50,6 +50,7 @@ impl<W:SpawningWorld+?Sized> SpawningWorld for World<'_,W> {
     fn spawn_goal(&mut self,s:&Store,character:Ref<Character>)->Option<[f64;3]> {
         if self.enhanced {spawning::objective_position(s,character,self)}else{None}
     }
+    fn walk(&mut self,from:[f64;3],to:[f64;3])->Option<f64> {self.facts.walk(from.into(),to.into(),1)}
     fn health(&mut self,s:&Store,unit:Ref<Unit>)->f64 {self.source.health(s,unit)}
     fn force_kill(&mut self,s:&mut Store,character:Ref<Character>,unit:Ref<Unit>) {self.source.force_kill(s,character,unit)}
     fn request_objective(&mut self,s:&mut Store,character:Ref<Character>) {

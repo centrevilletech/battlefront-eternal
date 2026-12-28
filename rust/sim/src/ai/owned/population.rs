@@ -9,6 +9,8 @@ use super::super::{control::{goals::{ObjectivePost,ObjectiveScratch,select_objec
 pub trait Facts {
     fn building_alive(&self, building: Ref<crate::gen::Building>) -> bool;
     fn vehicle_mask(&self, vehicle: Ref<Vehicle>) -> f64;
+    /// Metres on foot between two points, where the battle measures walks ([`crate::ai::nav::Nav::walk_distance`]).
+    fn walk(&self, _from: Vec3, _to: Vec3, _mask: u32) -> Option<f64> { None }
 }
 /// Registry queries preserve mixed-member order and perform their original
 /// lazy sphere test. Entries without a body controller still consume the
@@ -228,12 +230,13 @@ impl Population {
                 let view=row(store,p,facts);if view.active && view.friendly(team,&|a,b|teams.relation(a,b)) {self.spawns.push(i);}
             }
         }
-        let flat=|a:Vec3,b:Vec3|v8math::hypot(a.x-b.x,a.z-b.z);
+        let walker=if driver {v8math::to_uint32(mask)}else{1};
+        let far=|a:Vec3,b:Vec3|facts.walk(a,b,walker).unwrap_or_else(||v8math::hypot(a.x-b.x,a.z-b.z));
         for &i in &self.candidates {
             let pos=row(store,&self.policies[i],facts).position;
-            let distance=match body {Some(body)=>flat(body,pos),None=>{
+            let distance=match body {Some(body)=>far(body,pos),None=>{
                 let mut best=f64::INFINITY;
-                for &spawn in &self.spawns {if spawn!=i {best=v8math::min(best,flat(row(store,&self.policies[spawn],facts).position,pos));}}
+                for &spawn in &self.spawns {if spawn!=i {best=v8math::min(best,far(row(store,&self.policies[spawn],facts).position,pos));}}
                 if best.is_finite(){best}else{0.}
             }};
             self.distances.push(v8math::max(distance,20.));

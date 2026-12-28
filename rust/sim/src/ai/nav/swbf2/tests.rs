@@ -21,7 +21,7 @@ use std::io::Write;
 
 /// Deterministic test harness world with optional horizontal wall segments
 /// (blocking `line_of_walk`).
-struct TestWorld {
+pub(in crate::ai::nav) struct TestWorld {
     time: f64,
     ra: ClassicRandom,
     rb: ClassicRandom,
@@ -52,7 +52,7 @@ struct TestWorld {
 }
 
 impl TestWorld {
-    fn new(seed: u32) -> Self {
+    pub(in crate::ai::nav) fn new(seed: u32) -> Self {
         Self {
             time: 0.0,
             ra: ClassicRandom::new(f64::from(seed)),

@@ -350,6 +350,53 @@ impl NavGraph {
         found
     }
 
+    /// The hubs a point's walk starts from or ends at: the hub it stands in, else both ends of its link.
+    fn walk_ends(&self, p: Vec3, mask: u32) -> (Option<usize>, [Option<usize>; 2]) {
+        let at = self.attach(p, mask);
+        if at.kind == 1 {
+            return (None, [at.hub, None]);
+        }
+        let arc = at.arc.or_else(|| self.nearest_arc(p, mask));
+        (arc, arc.map_or([None; 2], |a| [Some(self.arcs[a].a), Some(self.arcs[a].b)]))
+    }
+
+    /// The length of the main authored route between two points, never less than the flat distance.
+    pub fn walk_distance(&self, from: Vec3, to: Vec3, mask: u32) -> Option<f64> {
+        let table = self.table(mask);
+        if table == NO_TABLE {
+            return None;
+        }
+        let flat = |a: Vec3, b: Vec3| v8math::hypot(a.x - b.x, a.z - b.z);
+        let direct = flat(from, to);
+        let (from_arc, starts) = self.walk_ends(from, mask);
+        let (to_arc, ends) = self.walk_ends(to, mask);
+        if from_arc.is_some() && from_arc == to_arc {
+            return Some(direct);
+        }
+        let mut best = f64::INFINITY;
+        for start in starts.into_iter().flatten() {
+            for end in ends.into_iter().flatten() {
+                let (mut hub, mut length) = (start, flat(from, self.hubs[start].pos()) + flat(self.hubs[end].pos(), to));
+                // A route visits no hub twice.
+                for _ in 0..self.hubs.len() {
+                    if hub == end {
+                        best = v8math::min(best, length);
+                        break;
+                    }
+                    let word = self.word(hub, table, end);
+                    let arc = self.hubs[hub].slots[(word & 7) as usize] as u32;
+                    if word == 0 || arc == UNUSED {
+                        break;
+                    }
+                    let next = self.other_end(arc as usize, hub);
+                    length += flat(self.hubs[hub].pos(), self.hubs[next].pos());
+                    hub = next;
+                }
+            }
+        }
+        best.is_finite().then(|| v8math::max(best, direct))
+    }
+
     /// Inside the arc's tapered corridor.
     pub fn contains_arc(&self, arc: usize, p: Vec3) -> bool {
         let a = &self.hubs[self.arcs[arc].a];

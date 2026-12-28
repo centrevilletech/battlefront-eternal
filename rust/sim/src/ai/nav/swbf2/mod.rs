@@ -12,7 +12,7 @@ pub mod graph;
 pub mod load;
 pub(crate) mod records;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 pub(crate) mod walk;
 
 pub use cursor::Swbf2Cursor;

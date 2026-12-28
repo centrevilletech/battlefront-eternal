@@ -40,6 +40,12 @@ impl Vec3 {
     }
 }
 
+impl From<[f64; 3]> for Vec3 {
+    fn from([x, y, z]: [f64; 3]) -> Self {
+        Vec3 { x, y, z }
+    }
+}
+
 /// Horizontal squared length of (ax - bx, az - bz).
 pub fn h2(ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
     let dx = ax - bx;

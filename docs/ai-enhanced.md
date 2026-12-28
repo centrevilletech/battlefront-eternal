@@ -62,7 +62,7 @@ post the map weighs 0 is still never chosen) and multiplies in:
 
 | Factor | Value |
 | --- | --- |
-| Nearness | (nearest candidate's distance / this one's)^2; distances under 20 m count as 20 m. Measured from the bot when it is alive, else from the nearest post its team spawns at |
+| Nearness | (nearest candidate's distance / this one's)^2; distances under 20 m count as 20 m. Measured from the bot when it is alive, else from the nearest post its team spawns at. In a 2004 battle it is the length of the map's own route on foot, so a post on the deck above is as far as the ramp makes it; without a route, and in 2005 battles, the flat distance |
 | Neutral post | x1.5 |
 | Standing destructible enemy objective (Hoth's generator, Geonosis' ships, Endor's bunker) | x2 |
 | Crowding | past 6 teammates already sent there, weight / (1 + (n - 6) / 6) |
@@ -79,9 +79,21 @@ after 10 s. Classic only answers once the post has gone neutral (its 60 m,
 up to 5 recapture response, which Enhanced keeps). The capture meter is what
 the player sees on the HUD; no hidden enemy count is read.
 
+### Posts on two floors (2004)
+
+Bespin's Cloud City stacks its posts: decks 17 m above the corridors that
+pass under them. The original walks straight to any place within 50 m on the
+map, whatever its height, and draws its point in a capture region without
+asking which floor the point's route ends on, so a bot could end up standing
+under its post. Classic keeps that. Enhanced takes the route when the place is
+more than 8 m higher or lower, and draws the point again, up to three times
+and then the region's centre, when the walk to it from the centre is 150 m or
+more.
+
 ### Spawning
 
-A bot normally spawns at the friendly post nearest its objective. In both
+A bot normally spawns at the friendly post nearest its objective, measured
+like the Nearness factor above. In both
 games, bots in even roster slots can instead deploy near an empty vehicle
 their team can board. The vehicle must be within 40 m of a friendly spawn
 with no soldier bot on foot within 15 m of the vehicle. Classic picks a

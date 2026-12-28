@@ -271,6 +271,7 @@ nav.hints          // HintSet (the loaded list: radius rings expanded, pool rule
 nav.boundary       // Boundary
 nav.paths          // [{ index, name, info, points: [[x,y,z,qw,qx,qy,qz], ...] }]
 nav.regions        // the ai-nav.json records, untouched
+nav.by_floor       // Enhanced AI in a 2004 battle; Nav::walk_distance answers only then (docs/ai-enhanced.md)
 nav.warnings       // loader warnings; the graph's own reports are GraphReport
                    //   (ZeroLengthArc, RouteHang, RouteTable) in nav.graph.reports
 nav.service(budget)            // one planner service
@@ -303,6 +304,7 @@ service's `ground_goto`, `ground_tick`, `ground_follow`, `fly_goto`,
 ```text
 // one helper per controller; it drives the controller's unit
 helper.goto(point)                     // "route": graph route over 50 m, else one local path
+                                       //   (nav.by_floor: also the graph route to a place over 8 m higher or lower)
 helper.goto(point, { mode: "direct" }) // state 3 for Soldier/Droid (cut 1 m before a barrier,
                                        //   five retries), the state-4 corner detour otherwise
 helper.goto(point, { mode: "straight" })  // state 8: a raw two-point path
