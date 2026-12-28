@@ -1210,26 +1210,10 @@ impl Hulls {
                 [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
-                let mut aim = prediction.aim;
-                // A ground pilot's look is his seat's aim, and the replay has
-                // taken every command's: the counts no command has yet turn
-                // the shown aim the same way (a craft's stick has no preview).
-                if let (Some(view), Some(hull), false) = (m.views.first(), &prediction.state, m.flying) {
-                    use bfe_presentation::network_layout::{net_preview_frame as p, net_preview_output as po};
-                    let a = &mut self.preview.frame;
-                    a.fill(0.);
-                    a[p::ENABLED] = 1.;
-                    a[p::PREDICTED] = 1.;
-                    a[p::ZOOM] = 1.;
-                    a[p::VEHICLE_ACTIVE] = 1.;
-                    a[p::HULL_YAW] = hull.yaw;
-                    a[p::SEAT_YAW] = aim[0];
-                    a[p::SEAT_PITCH] = aim[1];
-                    view.preview(a, false);
-                    history.preview_loose(&mut self.preview);
-                    self.preview.present();
-                    aim = [self.preview.output[po::VEHICLE_YAW], self.preview.output[po::VEHICLE_PITCH]];
-                }
+                let aim = match m.views.first() {
+                    Some(view) => prediction.shown_aim(view, history, &mut self.preview),
+                    None => prediction.aim,
+                };
                 self.seat_yaw = Some(aim[0]);
                 let x = &mut self.owner.stream_in[start..][..seat::STRIDE];
                 x[seat::AIM_YAW] = aim[0];

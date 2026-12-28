@@ -267,7 +267,8 @@ either.
   AnimationSpeed. Backward plays the same steps in reverse at the same pace.
   The 2005 game does read MaxSpeed. Neither game's walker class reads
   MaxStrafeSpeed: a walker only moves along its heading, and A/D turn it
-  ("Steering a walker"). In 2004 MaxSpeed only tells the AI what to expect.
+  ("Steering a walker"). Neither carries sideways speed through a turn: only what it
+  slides along moves it off its heading. In 2004 MaxSpeed only tells the AI what to expect.
   How fast a walker starts and stops (its Acceleraton, and for an animal its
   gallop reached in 1/Acceleraton s) is the port's.
 
@@ -805,7 +806,12 @@ while nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than
 a tenth of the way, along or across) and its `BoostTurnSpeed` while it boosts,
 as that game does for players and bots alike. The class values: the AT-RT 0.8,
 0.6 and 0.4, the AT-ST 0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and
-0.03 radians a second. A 2004 walker turns at its `MaxTurnSpeed`.
+0.03 radians a second.
+
+A 2004 walker, animals among them, turns its hull at twice its `StoppedTurnSpeed` (0.1 where
+its class names none), walking or not: the AT-ST at 1, the spider walker and the AT-TE at
+0.2, the AT-AT at 0.1, the tauntaun and the kaadu at 2 radians a second. Its `MaxTurnSpeed` is
+only how far past the arc a driver's look must go in a second to ask for all of it.
 
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
@@ -825,7 +831,8 @@ reticle stays where they can fire. A look past the limit turns the hull after
 him, at most at its turn rate (`walker::steer_by_person`). His aim never
 leaves the arc: his look keeps the turn he is still owed, up to two ticks of
 it. The client's prediction runs the same rule and holds the look it has not sent yet to the
-same arc.
+same arc. The hull is drawn between its last two ticks, and so is the turn it gives his view:
+his camera does not step against the hull at high frame rates.
 
 - **2004:** A/D turn the hull at its turn rate and the view rides along with
   it. The mouse shares what the key leaves over.
