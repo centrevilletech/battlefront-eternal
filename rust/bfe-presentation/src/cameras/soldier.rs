@@ -272,7 +272,7 @@ impl Soldier {
                     // the next collision step lifts the body. Cast from over
                     // the torso with the upright forward offset, at prone height.
                     let mut torso = self.inner;
-                    torso.z = torso.z.min(pivots[0][2]);
+                    torso.z = v8math::min(torso.z, pivots[0][2]);
                     prone_pivot = Some(torso);
                 }
             }
