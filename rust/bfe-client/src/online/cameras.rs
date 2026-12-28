@@ -803,6 +803,9 @@ mod lens_settings_tests {
 
 #[cfg(test)]
 mod mounted_tests {
+    // A short turn, from the player's input to the server's mailbox.
+    mod short_turns;
+
     use super::*;
     use bfe_content::install::CollisionKernel;
 

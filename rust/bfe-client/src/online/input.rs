@@ -2,7 +2,7 @@
 //! This adapter supplies generated device records and transport receipts; it
 //! keeps only the bounded command/edge metadata needed to retry publication.
 use super::receiver::Receiver;
-use crate::generated_input::{ClientCommand, ClientFlightAction, ClientFlightCommand, ClientFlightHeld, ClientLook};
+use crate::generated_input::{ClientCommand, ClientFlightAction, ClientFlightCommand, ClientFlightHeld, ClientHeld, ClientLook};
 use bfe_presentation::{
     network::{input::{encode, encode_swbf2}, outbound::Outbound, Output, Words},
     network_layout::{net_edge as e, net_header as h, net_op as op, net_outbound as out, net_view as v},
@@ -21,8 +21,33 @@ struct State {
     tick: f64,
     held: u32,
     look: [f64; 2],
+    /// The stick, or a gunner's turn at the sight's speed, as this command asked for it.
+    axes: [f64; 4],
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
+}
+impl State {
+    /// Whether the turn keys or the stick ask for another speed than in `before`.
+    fn turns_unlike(&self, before: Option<State>) -> bool {
+        const TURN: u32 = 1 << ClientHeld::TurnRight as u32 | 1 << ClientHeld::TurnLeft as u32;
+        let before = before.unwrap_or_default();
+        (self.held ^ before.held) & TURN != 0 || self.axes != before.axes
+    }
+}
+/// Gives every command the view context at `start` with its own axes. The
+/// encoder writes equal contexts once. Returns the end of the contexts.
+fn put_contexts(x: &mut [f64], start: usize, states: &[State], buttons: f64) -> usize {
+    let rows = x[start..].as_chunks_mut::<{ v::STRIDE }>().0;
+    let shared = rows[0];
+    for (row, state) in rows.iter_mut().zip(states) {
+        *row = shared;
+        if buttons != 0. || state.axes.iter().any(|a| *a != 0.) {
+            row[v::FLAGS] += 16.;
+            row[v::AXES..v::AXES + 4].copy_from_slice(&state.axes);
+            row[v::BUTTONS] = buttons;
+        }
+    }
+    start + states.len() * v::STRIDE
 }
 /// The most commands one packet carries.
 const PACKET_COMMANDS: usize = 8;
@@ -115,18 +140,17 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     last_sent: Option<LastInput>,
-    /// Ship battle commands with a press, oldest first, and the packets each
-    /// went in: every one goes with the newest command until it was in two, so
-    /// neither a slow frame's later commands nor one lost packet drop it.
+    /// Commands that change the turn keys or the stick, and ship battle
+    /// commands with a press, oldest first, and the packets each went in:
+    /// every one goes with the newest command until it was in two, so neither
+    /// a slow frame's later commands nor one lost packet drop it.
     presses: Vec<(LastInput, u8)>,
     /// The lane each `entity-edge-ack` goes on: `events`, which every server reads. Clients up to
     /// Preview 395 sent it as text on `state`, which servers up to Preview 395 drop, so they re-sent
     /// results already delivered; tests set `state` to replay that wire.
     pub(crate) edge_ack_lane: Lane,
-    // The newest command's flight settings and pad, sent with its view.
+    // The newest command's flight settings and pad buttons, sent with its view.
     flight: Option<ClientFlightCommand>,
-    // A 2005 turret gunner's look stick as a speed (the pad's axes) when not flying.
-    turret_pad: [f64; 4],
     pointers: [Pointer; 128],
     pointer_at: usize,
     pointer_count: usize,
@@ -338,7 +362,6 @@ impl Sender {
             presses: Vec::with_capacity(PACKET_COMMANDS),
             edge_ack_lane: Lane::Events,
             flight: None,
-            turret_pad: [0.; 4],
             pointers: [Pointer::default(); 128],
             pointer_at: 0,
             pointer_count: 0,
@@ -807,6 +830,8 @@ impl Sender {
             }
         }
         x[count] = (at - start) as f64;
+        let axes = if flying { flight.pad_axes.map(|a| a.clamp(-1., 1.)) } else { [0.; 4] };
+        self.owner.ask_axes(axes);
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -819,9 +844,11 @@ impl Sender {
             tick,
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
+            axes,
             revision: values[out::REVISION],
             pilot: None,
         };
+        self.keep_turn(state, receiver);
         if values[out::RESET] != 0. {
             self.latest = None;
             self.backup = None;
@@ -944,6 +971,40 @@ impl Sender {
             }
         }
     }
+    /// Keeps a command for two packets: neither a later command before the
+    /// next packet nor a lost one drops what it asks for.
+    fn keep(&mut self, state: State, receiver: &Receiver, space: bool) {
+        if self.presses.last().is_some_and(|(press, _)| press.state.sequence == state.sequence) { return; }
+        if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
+        self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
+    }
+    /// Keeps the command if it starts, changes or ends a turn by key or stick.
+    fn keep_turn(&mut self, state: State, receiver: &Receiver) {
+        if state.turns_unlike(self.latest) { self.keep(state, receiver, false); }
+    }
+    /// The commands of the next packet, in order: the kept ones, the backup and the newest.
+    fn packet(&mut self, latest: State, backup: Option<State>, receiver: &Receiver, space: bool) -> ([State; PACKET_COMMANDS], usize) {
+        self.presses.retain(|(press, sent)| *sent < 2 && (press.state.sequence == latest.sequence
+            || press.previous(latest, receiver, space).is_some()));
+        let mut states = [latest; PACKET_COMMANDS];
+        let mut commands = 0;
+        // Room is kept for the backup and the newest command.
+        let presses = self.presses.iter().rev().take(PACKET_COMMANDS - 2).rev().map(|(press, _)| press.state);
+        for state in presses.chain(backup).chain([latest]) {
+            if !states[..commands].iter().any(|s| s.sequence == state.sequence) {
+                states[commands] = state;
+                commands += 1;
+            }
+        }
+        // The server takes a packet's commands in order.
+        states[..commands].sort_unstable_by(|a, b| a.sequence.total_cmp(&b.sequence));
+        (states, commands)
+    }
+    fn packet_sent(&mut self, states: &[State]) {
+        for (press, sent) in &mut self.presses {
+            *sent += u8::from(states.iter().any(|s| s.sequence == press.state.sequence));
+        }
+    }
     fn turn_scale(&self, receiver: &Receiver) -> Option<f64> {
         let own = &receiver.own;
         if own.remote.is_some() {
@@ -1009,7 +1070,6 @@ impl Sender {
             }
         }
         self.flight = flying.then(|| flight.clone());
-        self.turret_pad = if flying { [0.; 4] } else { flight.pad_axes };
         if self.local {
             self.cooldown = self.cooldown.saturating_sub(1);
             self.calm += 1;
@@ -1085,6 +1145,8 @@ impl Sender {
             }
         }
         x[count] = (at - start) as f64;
+        let axes = flight.pad_axes.map(|a| a.clamp(-1., 1.));
+        self.owner.ask_axes(axes);
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -1103,19 +1165,21 @@ impl Sender {
             tick,
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
+            axes,
             revision: values[out::REVISION],
             pilot: pilot_controls,
         };
+        let space = receiver.space_mounted();
+        // A ship battle's pilot sends every command and its stick in his own controls.
+        if !space { self.keep_turn(state, receiver); }
         if let Some(controls) = pilot_controls {
-            let space = receiver.space_mounted();
             let f = controls.flight;
             // In a seat a tap of a trigger or the lock is down in one command only.
             let was = self.latest.and_then(|s| s.pilot).unwrap_or_default().flight;
             let tapped = space && (f.fire_primary && !was.fire_primary || f.fire_secondary && !was.fire_secondary
                 || f.lock_target && !was.lock_target);
             if controls.has_press() || tapped {
-                if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
-                self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
+                self.keep(state, receiver, space);
             }
         }
         if values[out::RESET] != 0. {
@@ -1679,17 +1743,15 @@ impl Sender {
             // carry the last unacknowledged look through one lost packet.
             let backup = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence)
                 .or_else(|| sent.filter(|_| turning).and_then(|last| last.previous(latest, receiver, false)));
-            let states = [backup.unwrap_or(latest), latest];
-            let commands = if backup.is_some() { 2 } else { 1 };
+            let (states, commands) = self.packet(latest, backup, receiver, false);
             let mut edges = self.edge_count;
             loop {
                 let mut x = [0.; 2048];
                 let mut at = 0;
-                for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
+                for n in [self.life[0], self.life[1], commands as f64, commands as f64, edges as f64, 1., epoch, ack] {
                     put(&mut x, &mut at, n);
                 }
                 let start = at;
-                at += v::STRIDE;
                 x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
                 x[start + v::PROFILE_FOUND] = 1.;
                 x[start + v::MOUSE_SCALE] = self.mouse_scale;
@@ -1710,17 +1772,12 @@ impl Sender {
                         flags += 512.;
                         x[start + v::CURVE] = flight.curve;
                     }
-                    if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
-                        flags += 16.;
-                        for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
-                            *out = axis.clamp(-1., 1.);
-                        }
-                        x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
-                    }
                     x[start + v::FLAGS] += flags;
                 }
-                for state in &states[..commands] {
-                    for n in [1., state.sequence, state.tick, 0.] {
+                let buttons = self.flight.as_ref().map_or(0., |flight| f64::from(flight.pad_buttons & 0xffff));
+                at = put_contexts(&mut x, start, &states[..commands], buttons);
+                for (context, state) in states[..commands].iter().enumerate() {
+                    for n in [1., state.sequence, state.tick, context as f64] {
                         put(&mut x, &mut at, n);
                     }
                     let count = at;
@@ -1748,6 +1805,7 @@ impl Sender {
                         if send(Lane::State, false, &bytes[..length])? {
                             self.sent += 1;
                             self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, false));
+                            self.packet_sent(&states[..commands]);
                             let mut result = [0.; 4];
                             let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
                             self.owner
@@ -1830,29 +1888,15 @@ impl Sender {
             let previous = sent.and_then(|last| last.previous(latest, receiver, space_mounted));
             let held = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence);
             let backup = if space_mounted { previous.or(held) } else { held.or(previous.filter(|_| turning)) };
-            self.presses.retain(|(press, sent)| *sent < 2 && (press.state.sequence == latest.sequence
-                || press.previous(latest, receiver, space_mounted).is_some()));
-            let mut states = [latest; PACKET_COMMANDS];
-            let mut commands = 0;
-            // Room is kept for the backup and the newest command.
-            let presses = self.presses.iter().rev().take(PACKET_COMMANDS - 2).rev().map(|(press, _)| press.state);
-            for state in presses.chain(backup).chain([latest]) {
-                if !states[..commands].iter().any(|s| s.sequence == state.sequence) {
-                    states[commands] = state;
-                    commands += 1;
-                }
-            }
-            // The server takes a packet's commands in order.
-            states[..commands].sort_unstable_by(|a, b| a.sequence.total_cmp(&b.sequence));
+            let (states, commands) = self.packet(latest, backup, receiver, space_mounted);
             let mut edges = self.edge_count;
             loop {
                 let mut x = [0.; 2048];
                 let mut at = 0;
-                for n in [self.life[0], self.life[1], 1., commands as f64, edges as f64, 1., epoch, ack] {
+                for n in [self.life[0], self.life[1], commands as f64, commands as f64, edges as f64, 1., epoch, ack] {
                     put(&mut x, &mut at, n);
                 }
                 let start = at;
-                at += v::STRIDE;
                 x[start + v::FLAGS] = 32. + 64. + 128. + 2. * self.first_person as u8 as f64 + self.invert as u8 as f64;
                 x[start + v::PROFILE_FOUND] = 1.;
                 x[start + v::MOUSE_SCALE] = self.mouse_scale;
@@ -1868,24 +1912,14 @@ impl Sender {
                         flags += 512.;
                         x[start + v::CURVE] = flight.curve;
                     }
-                    if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|a| *a != 0.) {
-                        flags += 16.;
-                        for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(flight.pad_axes) {
-                            *out = axis.clamp(-1., 1.);
-                        }
-                        x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
-                    }
                     x[start + v::FLAGS] += flags;
-                } else if self.turret_pad.iter().any(|a| *a != 0.) {
-                    // A 2005 turret gunner's look stick, as a turning speed: only sent when the
-                    // server turns turrets by their class speeds (the controller sends looks otherwise).
-                    x[start + v::FLAGS] += 16.;
-                    for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(self.turret_pad) {
-                        *out = axis.clamp(-1., 1.);
-                    }
                 }
-                for state in &states[..commands] {
-                    for n in [1., state.sequence, state.tick, 0.] {
+                let buttons = self.flight.as_ref().map_or(0., |flight| f64::from(flight.pad_buttons & 0xffff));
+                // A ship battle's pilot record carries each command's stick, so one context serves them all.
+                let contexts = if space_mounted { [latest; PACKET_COMMANDS] } else { states };
+                at = put_contexts(&mut x, start, &contexts[..commands], buttons);
+                for (context, state) in states[..commands].iter().enumerate() {
+                    for n in [1., state.sequence, state.tick, context as f64] {
                         put(&mut x, &mut at, n);
                     }
                     let count = at;
@@ -1951,9 +1985,7 @@ impl Sender {
                                 }
                             }
                             self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, space_mounted));
-                            for (press, sent) in &mut self.presses {
-                                *sent += u8::from(states[..commands].iter().any(|s| s.sequence == press.state.sequence));
-                            }
+                            self.packet_sent(&states[..commands]);
                             let mut result = [0.; 4];
                             let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
                             self.owner
