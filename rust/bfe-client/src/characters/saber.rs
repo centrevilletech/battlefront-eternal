@@ -789,11 +789,16 @@ impl Pool {
                 )
             })
             .count();
-        let room = draw::MAX_BLENDED
-            .saturating_sub(blended)
-            .min(draw::MAX_RECORDS - *records);
+        let blended_room = draw::MAX_BLENDED.saturating_sub(blended);
+        let room = blended_room.min(draw::MAX_RECORDS - *records);
         if self.jobs.len() > room {
-            bridge.r.instances.overflow.note_record_drop(self.jobs.len() - room);
+            // Charge the refusal to the bank that refused it, as the
+            // renderer's packing does, so the next diagnosis is not misled.
+            if blended_room <= draw::MAX_RECORDS - *records {
+                bridge.r.instances.overflow.note_blended_drop(self.jobs.len() - room);
+            } else {
+                bridge.r.instances.overflow.note_record_drop(self.jobs.len() - room);
+            }
         }
         let mut triangles = 0;
         let ribbons = self.jobs.len().min(room);

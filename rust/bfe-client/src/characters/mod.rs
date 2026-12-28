@@ -557,7 +557,7 @@ pub(crate) fn motion_id(id: u32) -> f64 {
 /// first, then every other slot in its own order, each exactly once. Bank
 /// order does not set draw order (the renderer packs and sorts records),
 /// so this only decides who is left out when the bank fills.
-fn slot_order(own: Option<usize>, slots: usize) -> impl Iterator<Item = usize> {
+pub(crate) fn slot_order(own: Option<usize>, slots: usize) -> impl Iterator<Item = usize> {
     let own = own.filter(|&i| i < slots);
     own.into_iter().chain((0..slots).filter(move |&i| Some(i) != own))
 }
@@ -571,8 +571,34 @@ fn emit(
     id: (u32, u32),
     part: usize,
 ) {
+    let r = &mut bridge.r;
+    emit_into(
+        &mut r.core.input,
+        &mut r.instances.overflow,
+        records,
+        template,
+        world,
+        bones,
+        id,
+        part,
+    );
+}
+
+/// One soldier part into the shared bank, counted there when the bank is
+/// full. Split from `emit` so a test can drive the real writer over plain
+/// bank arrays, as the buildings tests drive theirs.
+pub(crate) fn emit_into(
+    input: &mut [f64],
+    overflow: &mut draw::InstanceOverflow,
+    records: &mut usize,
+    template: &[f64; draw::REC_STRIDE],
+    world: &Matrix4,
+    bones: Option<(usize, usize, &Matrix4)>,
+    id: (u32, u32),
+    part: usize,
+) {
     if *records >= draw::MAX_RECORDS {
-        bridge.r.instances.overflow.note_record_drop(1);
+        overflow.note_record_drop(1);
         return;
     }
     let mut row = *template;
@@ -586,7 +612,7 @@ fn emit(
     row[draw::REC_MOTION_GENERATION] = id.1 as f64;
     row[draw::REC_MOTION_PART] = part as f64;
     let at = draw::IN_RECORDS + *records * draw::REC_STRIDE;
-    bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+    input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
     *records += 1;
 }
 impl Characters {

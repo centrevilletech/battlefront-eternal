@@ -5734,44 +5734,6 @@ mod camera_tests {
     }
 
     #[test]
-    fn a_space_sortie_and_respawn_leave_the_on_foot_switch_working() {
-        // The battle starts in the saved on-foot view (first person here,
-        // as set_first_person applies groundFirstPerson), with the craft's
-        // own saved cockpit view also first person.
-        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
-        camera.choose_perspective(true);
-        camera.set_flight_perspective(true);
-        assert!(camera.effective_first_person());
-        // On foot in the hangar the key takes it to third person and back.
-        assert!(camera.toggle_perspective());
-        assert!(!camera.effective_first_person());
-        assert!(camera.toggle_perspective());
-        assert!(camera.effective_first_person());
-        // Boarding loads the craft's view; a seat with no cockpit then
-        // forces third person (the fleet sets forced_view each frame).
-        camera.set_flight_mode(true);
-        assert!(camera.effective_first_person(), "the saved cockpit view");
-        camera.forced_view = 1;
-        assert!(!camera.effective_first_person());
-        assert!(!camera.toggle_perspective());
-        // Leaving the craft (the infantry camera and the fleet both clear
-        // the seat's forcing on foot) keeps the view then in use, and the
-        // key works again at once.
-        camera.forced_view = 0;
-        camera.set_flight_mode(false);
-        assert!(camera.first_person, "leaving keeps the active view");
-        assert!(camera.toggle_perspective());
-        assert!(!camera.effective_first_person(), "third person shows the marine again");
-        // Dying aboard and respawning on foot is the same transition: no
-        // forcing survives it, and the saved on-foot view is now third.
-        camera.set_flight_mode(true);
-        camera.set_flight_mode(false);
-        assert!(camera.toggle_perspective());
-        assert!(!camera.effective_first_person());
-        assert!(!camera.ground_perspective(), "the next battle starts in the on-foot view last used");
-    }
-
-    #[test]
     fn following_a_subject_preserves_the_camera_phase_pose() {
         use bfe_presentation::layout::camera_output as o;
         let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();

@@ -1615,4 +1615,68 @@ mod tests {
         );
         assert_eq!(end, (1, draw::MAX_BONES - 2));
     }
+
+    #[test]
+    fn live_ship_parts_cannot_crowd_out_the_players_own_soldier_when_soldiers_write_first() {
+        use crate::characters::{emit_into, motion_id, slot_order};
+        // The scene's near-bank write order (Scene::draw_selected and the
+        // modern and water-mirror banks): every soldier, the player's own
+        // first, then the live ship parts. Drive the real writers in that
+        // order over a bank with room for the soldiers and only two ship
+        // parts, then in the old order as the control.
+        let ships = Buildings::from_rows(vec![test_ship(), test_ship(), test_ship(), test_ship()]);
+        assert_eq!(ships.record_budget(), 12);
+        let own = (7, 1);
+        let other = (8, 1);
+        let parts = [3usize, 4]; // slot 0 is another soldier, slot 1 the player's own
+        let ids = [other, own];
+        let prefix = draw::MAX_RECORDS - 9; // soldiers take 7, leaving 2 for ships
+        let mut template = [0.; draw::REC_STRIDE];
+        template[draw::REC_GEOMETRY] = 55.;
+        let world = Matrix4::default();
+        let write_soldiers = |input: &mut [f64], overflow: &mut draw::InstanceOverflow, records: &mut usize| {
+            for slot in slot_order(Some(1), ids.len()) {
+                for part in 0..parts[slot] {
+                    emit_into(input, overflow, records, &template, &world, None, ids[slot], part);
+                }
+            }
+        };
+        let own_records = |input: &[f64]| {
+            (0..draw::MAX_RECORDS)
+                .filter(|&rec| {
+                    input[draw::IN_RECORDS + rec * draw::REC_STRIDE + draw::REC_MOTION_ID]
+                        == motion_id(own.0)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Scene order: soldiers first. Every record of the own soldier is
+        // in the bank, in part order, and only ship parts are counted out.
+        let mut input = vec![0.; draw::INPUT_LEN];
+        let mut palette = vec![0.0f32; draw::BONES_LEN];
+        let mut overflow = draw::InstanceOverflow::default();
+        let mut records = prefix;
+        write_soldiers(&mut input, &mut overflow, &mut records);
+        records = ships.append_into(&mut input, &mut palette, &mut overflow, records, 0).0;
+        assert_eq!(records, draw::MAX_RECORDS);
+        let found = own_records(&input);
+        assert_eq!(found.len(), parts[1], "every part of the player's own soldier");
+        for (part, &rec) in found.iter().enumerate() {
+            let at = draw::IN_RECORDS + rec * draw::REC_STRIDE;
+            assert_eq!(input[at + draw::REC_MOTION_PART], part as f64);
+            assert_eq!(input[at + draw::REC_GEOMETRY], 55.);
+        }
+        assert_eq!(overflow.dropped_records, 10, "only the ten ship parts that no longer fit");
+
+        // Control, the old order with ships first: the same bank leaves
+        // the player's own soldier nothing at all.
+        let mut input = vec![0.; draw::INPUT_LEN];
+        let mut palette = vec![0.0f32; draw::BONES_LEN];
+        let mut overflow = draw::InstanceOverflow::default();
+        let mut records = ships.append_into(&mut input, &mut palette, &mut overflow, prefix, 0).0;
+        write_soldiers(&mut input, &mut overflow, &mut records);
+        assert_eq!(records, draw::MAX_RECORDS);
+        assert!(own_records(&input).is_empty(), "ships first crowds the own soldier out entirely");
+        assert_eq!(overflow.dropped_records, 3 + 7, "three ship parts and then every soldier part");
+    }
 }
