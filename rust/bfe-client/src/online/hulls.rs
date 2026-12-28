@@ -789,7 +789,6 @@ impl Hulls {
         x[f::VEHICLE_WALKING] = m.walking as u8 as f64;
         x[f::VEHICLE_BIKE] = m.bike as u8 as f64;
         x[f::VEHICLE_SEAT] = seat as f64;
-        x[f::VEHICLE_EYE_HULL] = (seat == 0 || !view.turret) as u8 as f64;
         x[f::VEHICLE_HULL..f::VEHICLE_HULL + 16].copy_from_slice(matrix);
         x[f::VEHICLE_POSITION..f::VEHICLE_POSITION + 3].copy_from_slice(&matrix[12..15]);
         x[f::SEAT_POSITION..f::SEAT_POSITION + 3].copy_from_slice(&matrix[12..15]);
@@ -816,6 +815,10 @@ impl Hulls {
         x[f::SEAT_YAW] = self.owner.stream_in[at + bfe_presentation::layout::vehicle_seat_input::AIM_YAW];
         x[f::SEAT_PITCH] = self.owner.stream_in[at + bfe_presentation::layout::vehicle_seat_input::PITCH];
         view.seat(x);
+        let vector = |at: usize| Vector3::new(x[at], x[at + 1], x[at + 2]);
+        x[f::VEHICLE_EYE_HULL] = bfe_sim::vehicles::pose::eye_on_hull(
+            seat, view.turret, &vector(f::SEAT_EYE), &vector(f::SEAT_PIVOT),
+        ) as u8 as f64;
         Some(slot.rig)
     }
     /// Both ends of the ray belong to the same frame, including loose look

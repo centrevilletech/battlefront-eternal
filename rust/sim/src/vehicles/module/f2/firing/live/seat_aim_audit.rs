@@ -4,6 +4,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use super::*;
+use crate::vehicles::pose::eye_on_hull;
 use crate::vehicles::{BodyId, Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
 use crate::world::admit::{admit, string_text, Options};
 use bfe_content::odf::{num, setting, split_space, to_text};
@@ -426,7 +427,6 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                     x[cf::VEHICLE_WALKING] = walking as u8 as f64;
                                     x[cf::VEHICLE_BIKE] = bike as u8 as f64;
                                     x[cf::VEHICLE_SEAT] = s as f64;
-                                    x[cf::VEHICLE_EYE_HULL] = (s == 0 || !cam_desc.turret) as u8 as f64;
                                     let root = h.pose.as_ref().unwrap().rig.root;
                                     let root_mat = h.pose.as_ref().unwrap().rig.tree.node(root).matrix_world.elements;
                                     let root_q = h.pose.as_ref().unwrap().rig.tree.node(root).quaternion;
@@ -457,6 +457,7 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                     x[cf::SEAT_OFFSET..cf::SEAT_OFFSET + 3].copy_from_slice(&cam_desc.offset);
                                     let sp = &h.pose.as_ref().unwrap().seats[s];
                                     x[cf::SEAT_PIVOT..cf::SEAT_PIVOT + 3].copy_from_slice(&[sp.pivot.x, sp.pivot.y, sp.pivot.z]);
+                                    x[cf::VEHICLE_EYE_HULL] = eye_on_hull(s, cam_desc.turret, &Vector3::new(cam_desc.eye[0], cam_desc.eye[1], cam_desc.eye[2]), &sp.pivot) as u8 as f64;
                                     x[cf::SEAT_UP..cf::SEAT_UP + 3].copy_from_slice(&[sp.up.x, sp.up.y, sp.up.z]);
                                     x[cf::SEAT_RATES..cf::SEAT_RATES + 6].copy_from_slice(&cam_desc.rates);
                                     x[cf::SEAT_TILT] = cam_desc.tilt;
@@ -792,7 +793,6 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                 x[cf::VEHICLE_WALKING] = walking as u8 as f64;
                                 x[cf::VEHICLE_BIKE] = bike as u8 as f64;
                                 x[cf::VEHICLE_SEAT] = s as f64;
-                                x[cf::VEHICLE_EYE_HULL] = (s == 0 || !cam_desc.turret) as u8 as f64;
                                 let root = h.pose.as_ref().unwrap().rig.root;
                                 let root_mat = h.pose.as_ref().unwrap().rig.tree.node(root).matrix_world.elements;
                                 let root_q = h.pose.as_ref().unwrap().rig.tree.node(root).quaternion;
@@ -823,6 +823,7 @@ fn audit_all_2004_vehicle_seats_and_turrets() {
                                 x[cf::SEAT_OFFSET..cf::SEAT_OFFSET + 3].copy_from_slice(&cam_desc.offset);
                                 let sp = &h.pose.as_ref().unwrap().seats[s];
                                 x[cf::SEAT_PIVOT..cf::SEAT_PIVOT + 3].copy_from_slice(&[sp.pivot.x, sp.pivot.y, sp.pivot.z]);
+                                x[cf::VEHICLE_EYE_HULL] = eye_on_hull(s, cam_desc.turret, &Vector3::new(cam_desc.eye[0], cam_desc.eye[1], cam_desc.eye[2]), &sp.pivot) as u8 as f64;
                                 x[cf::SEAT_UP..cf::SEAT_UP + 3].copy_from_slice(&[sp.up.x, sp.up.y, sp.up.z]);
                                 x[cf::SEAT_RATES..cf::SEAT_RATES + 6].copy_from_slice(&cam_desc.rates);
                                 x[cf::SEAT_TILT] = cam_desc.tilt;
@@ -1444,7 +1445,6 @@ fn audit_all_2005_vehicle_seats() {
                                         x[cf::VEHICLE_FLYING] = flying as u8 as f64;
                                         x[cf::VEHICLE_WALKING] = walking as u8 as f64;
                                         x[cf::VEHICLE_SEAT] = s as f64;
-                                        x[cf::VEHICLE_EYE_HULL] = (s == 0 || !cam_desc.turret) as u8 as f64;
                                         let root = h.pose.as_ref().unwrap().rig.root;
                                         let root_mat = h.pose.as_ref().unwrap().rig.tree.node(root).matrix_world.elements;
                                         let root_q = h.pose.as_ref().unwrap().rig.tree.node(root).quaternion;
@@ -1475,6 +1475,7 @@ fn audit_all_2005_vehicle_seats() {
                                         x[cf::SEAT_OFFSET..cf::SEAT_OFFSET + 3].copy_from_slice(&cam_desc.offset);
                                         let sp = &h.pose.as_ref().unwrap().seats[s];
                                         x[cf::SEAT_PIVOT..cf::SEAT_PIVOT + 3].copy_from_slice(&[sp.pivot.x, sp.pivot.y, sp.pivot.z]);
+                                        x[cf::VEHICLE_EYE_HULL] = eye_on_hull(s, cam_desc.turret, &Vector3::new(cam_desc.eye[0], cam_desc.eye[1], cam_desc.eye[2]), &sp.pivot) as u8 as f64;
                                         x[cf::SEAT_UP..cf::SEAT_UP + 3].copy_from_slice(&[sp.up.x, sp.up.y, sp.up.z]);
                                         x[cf::SEAT_RATES..cf::SEAT_RATES + 6].copy_from_slice(&cam_desc.rates);
                                         x[cf::SEAT_TILT] = cam_desc.tilt;

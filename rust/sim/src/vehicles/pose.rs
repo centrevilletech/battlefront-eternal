@@ -920,10 +920,28 @@ pub fn nine_pose(pitch_limits: [f64; 2], yaw_limits: Option<[f64; 2]>, wrap_yaw:
 
 #[cfg(test)]
 mod gunner_tests {
-    use super::{aim_vector, Matrix4, Vector3};
+    use super::{aim_vector, seat_aim_origin, Matrix4, Quaternion, SeatAimOrigin, Vector3, UP};
     use crate::vehicles::build::{build, HullSource};
     use crate::vehicles::firing::WeaponGeometry;
     use bfe_content::{content::VehicleTemplate, json::parse};
+
+    #[test]
+    fn a_gunner_placed_by_his_pivot_alone_aims_from_the_cabin() {
+        let level = Quaternion::default();
+        let seat = SeatAimOrigin {
+            seat: 1, flying: false, first_person: true, has_turret: false,
+            position: Vector3::new(100.0, 20.0, -40.0), drawn_q: level, flight_q: level,
+            aim_yaw: 0.6, pitch: -0.2, dir: aim_vector(0.6, -0.2),
+            eye: Vector3::default(), center: Vector3::default(), offset: Vector3::default(),
+            tilt: 0.0, pivot: Vector3::new(0.0, 8.0, 0.0), up: UP,
+        };
+        let from = seat_aim_origin(&seat);
+        assert!((from.x - 100.0).abs() < 1e-9 && (from.y - 28.0).abs() < 1e-9 && (from.z + 40.0).abs() < 1e-9,
+            "the side gunner aims from the cabin, not from between the walker's feet: {from:?}");
+        // A rider with an eye of his own keeps it on the hull, whatever his pivot.
+        let rider = seat_aim_origin(&SeatAimOrigin { eye: Vector3::new(0.5, 1.5, -1.0), ..seat });
+        assert!((rider.x - 100.5).abs() < 1e-9 && (rider.y - 21.5).abs() < 1e-9, "{rider:?}");
+    }
 
     #[test]
     fn a_split_turret_fires_from_the_elevated_tip_even_off_target() {
@@ -1163,6 +1181,14 @@ pub struct SeatAimOrigin {
     pub up: Vector3,
 }
 
+/// Whether a seat's first-person eye is a point on the whole hull (the pilot's, and a
+/// rider's with no turret), not one turned about the seat's own pivot. A seat whose eye is
+/// left at zero has its place in the pivot alone (the AT-ST's side gunner, eight metres up):
+/// on the hull it would look and aim from the ground between the walker's feet.
+pub fn eye_on_hull(seat: usize, has_turret: bool, eye: &Vector3, pivot: &Vector3) -> bool {
+    seat == 0 || (!has_turret && !(eye.length_sq() == 0.0 && pivot.length_sq() > 0.0))
+}
+
 /// Camera aim origin shared between server simulation and client prediction:
 /// the seat's eye in first person, else the chase camera's rest position
 /// brought forward along the aim to the eye's plane.
@@ -1195,7 +1221,7 @@ pub fn seat_aim_origin(a: &SeatAimOrigin) -> Vector3 {
     };
     if a.first_person {
         let mut e = a.eye;
-        if a.seat == 0 || !a.has_turret {
+        if eye_on_hull(a.seat, a.has_turret, &a.eye, &a.pivot) {
             e.apply_matrix4(&drawn_m);
         } else {
             e.apply_matrix4(&cam_seat_frame());
