@@ -262,7 +262,7 @@ pub trait World {
     fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3);
     /// Only the host publishes the charge and applies the radial strike.
     /// A replay still stops the droid and returns control on the same tick.
-    fn charge(&mut self, _droid: Ref<ReconDroid>, _effect: crate::store::StrId, _at: Vector3, _seconds: f64) {}
+    fn charge(&mut self, _droid: Ref<ReconDroid>, _pilot: &F3UnitKey, _effect: crate::store::StrId, _at: Vector3, _seconds: f64) {}
     fn detonate(&mut self, _authority: &mut Authority, _store: &mut Store, _strike: u32, _at: Vector3, _owner: Ref<OwnerSnapshot>) {}
     /// A droid weapon's tick input was refused where it entered. A battle counts it on its fault
     /// counters; a prediction refuses its replay. No default, so no host drops it silently.

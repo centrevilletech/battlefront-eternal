@@ -102,7 +102,7 @@ impl Authority {
             let emit_res = drain_res.and_then(|()| {
                 if let Some(capture) = self.capture.as_ref() {
                     for eff in &swbf2_effects {
-                        let mut fields = [("", super::capture::Token::Null); 6];
+                        let mut fields = [("", super::capture::Token::Null); 8];
                         let mut len = 0usize;
                         fields[len] = ("name", super::capture::Token::Interned(eff.name));
                         len += 1;
@@ -120,6 +120,14 @@ impl Authority {
                             fields[len] = ("ownerId", super::capture::Token::Number(f64::from(oid)));
                             len += 1;
                             fields[len] = ("ownerGeneration", super::capture::Token::Number(ogen));
+                            len += 1;
+                        }
+                        // Delivery priority uses the launching soldier. The effect
+                        // follows the target, whose slot belongs to the remote pool.
+                        if let Some(remote) = eff.remote {
+                            fields[len] = ("targetId", super::capture::Token::Number(f64::from(remote.slot)));
+                            len += 1;
+                            fields[len] = ("targetGeneration", super::capture::Token::Number(f64::from(remote.gen)));
                             len += 1;
                         }
                         capture.emit(context, tick - 1.0, "effect", 0.0, &fields[..len])?;

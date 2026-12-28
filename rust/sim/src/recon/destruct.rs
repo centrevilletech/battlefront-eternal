@@ -49,7 +49,7 @@ impl Authority {
         if d.countdown < 0.0 {
             d.countdown = 0.0;
             if let Some(effect) = self.defs.droids[d.class as usize].destruct_charge {
-                world.charge(r, effect, at, seconds);
+                world.charge(r, &d.owner, effect, at, seconds);
             }
         }
         d.countdown += dt;
@@ -117,7 +117,7 @@ impl Emitter {
         definition: DefId,
     ) {
         if let Some(effect) = self.owner_effect {
-            f3::push_swbf2_effect_id_in(w, effect, a(at), None, None, None);
+            f3::push_swbf2_effect_id_in(w, effect, a(at), None, None, None, None);
         }
         let source = OrdnanceOwner::OwnerSnapshot(owner);
         let (team, human, _) = live::owner_facts_in(&w.sim, &mut w.units, source);
@@ -177,7 +177,7 @@ impl Emitter {
                 hit.finish(w, previous);
             }
             if let Some(effect) = self.target_effect {
-                f3::push_swbf2_effect_id_in(w, effect, a(point), None, None, None);
+                f3::push_swbf2_effect_id_in(w, effect, a(point), None, None, None, None);
             }
             packet.damage -= self.drop;
         }
@@ -284,8 +284,8 @@ mod tests {
         let collision = w.collision.world_new(tree, -1, -1);
         f3::f3_init_in(&mut w, collision, f64::NAN, 0);
         f3::reserve_native_slots_in(&mut w, 8);
-        let pilot = soldier(&mut w, 1.0, -20.0);
         let friend = soldier(&mut w, 1.0, 0.0);
+        let pilot = soldier(&mut w, 1.0, -20.0);
         let over_limit = soldier(&mut w, 2.0, 4.5);
         let far = soldier(&mut w, 2.0, 4.0);
         let near = soldier(&mut w, 2.0, 1.0);
@@ -352,7 +352,10 @@ mod tests {
         assert_eq!(effects.len(), if interrupted { 1 } else { 4 });
         assert_eq!(effects[0].name, charge);
         assert_eq!(effects[0].duration, Some(3.0));
-        assert_eq!(effects[0].owner, Some((droid.slot, f64::from(droid.gen))));
+        assert_ne!(pilot.slot, droid.slot);
+        assert_eq!(effects[0].owner, Some((pilot.slot, pilot.life)));
+        assert_eq!(effects[0].remote, Some(droid));
+        assert!(effects[1..].iter().all(|e| e.owner.is_none() && e.remote.is_none()));
         if interrupted {
             return;
         }

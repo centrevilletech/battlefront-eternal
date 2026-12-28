@@ -363,8 +363,8 @@ impl World for NativeWorld<'_, '_> {
     fn weapon_fault(&mut self, detail: &'static str) {
         self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
     }
-    fn charge(&mut self, droid: Ref<ReconDroid>, effect: crate::store::StrId, at: Vector3, seconds: f64) {
-        f3::push_swbf2_effect_id_in(self.w, effect, a(at), None, Some(seconds), Some((droid.slot, f64::from(droid.gen))));
+    fn charge(&mut self, droid: Ref<ReconDroid>, pilot: &F3UnitKey, effect: crate::store::StrId, at: Vector3, seconds: f64) {
+        f3::push_swbf2_effect_id_in(self.w, effect, a(at), None, Some(seconds), Some((pilot.slot, pilot.life)), Some(droid));
     }
     fn detonate(&mut self, authority: &mut Authority, store: &mut Store, strike: u32, at: Vector3, owner: Ref<OwnerSnapshot>) {
         let def = authority.defs.strikes[strike as usize];

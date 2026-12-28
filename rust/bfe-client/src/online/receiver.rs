@@ -2226,6 +2226,23 @@ impl Receiver {
         let row = &self.facts[index];
         (row[r::GENERATION] == generation).then_some(row)
     }
+    /// Remote slots advance monotonically within an epoch. A missing or
+    /// older snapshot cannot confirm whether a newly announced life exists.
+    pub(super) fn remote_active(&self, id: u32, generation: u32) -> Option<bool> {
+        let own = self.own.remote.filter(|&(slot, _, _)| u32::from(slot) == id).map(|(_, life, _)| life);
+        if own.is_some_and(|life| life > generation) {
+            return Some(false);
+        }
+        if let Some(&index) = self.indices.get(&(k::REMOTE, id)) {
+            let row = &self.facts[index];
+            let life = row[r::GENERATION] as u32;
+            if life >= generation {
+                return Some(life == generation && row[r::ACTIVE] != 0.);
+            }
+        }
+        // The pilot's own correction may precede the shared snapshot.
+        (own == Some(generation)).then_some(true)
+    }
     #[cfg(test)]
     pub(crate) fn insert_fact(&mut self, kind: u32, row: [f64; r::STRIDE]) {
         let index = self.free.pop().unwrap();
