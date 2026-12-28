@@ -1010,6 +1010,17 @@ fn hit_locations(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<V
     out
 }
 
+/// The middles of the collision primitives a class marks for missiles to steer for (each `TargetableCollision`),
+/// in its model; a name the model lacks is passed over.
+fn target_parts(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<Value> {
+    let end = pairs.iter().position(|(k, _)| resolve(k).eq_ignore_ascii_case("ChunkSection")).unwrap_or(pairs.len());
+    pairs[..end].iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("TargetableCollision") || key.eq_ignore_ascii_case(&fnv("TargetableCollision")))
+        .filter_map(|(_, name)| model.primitives.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim())))
+        .map(|prim| numbers(prim.matrix[12..15].iter().copied()))
+        .collect()
+}
+
 /// One class's record, the name of its model and, for a walker, its animation record.
 struct Built {
     record: Value,
@@ -1112,6 +1123,10 @@ fn class_record(
         let spots = hit_locations(&pairs, model);
         if !spots.is_empty() {
             entries.push(("hitLocations", arr(spots)));
+        }
+        let targets = target_parts(&pairs, model);
+        if !targets.is_empty() {
+            entries.push(("targets", arr(targets)));
         }
     }
     if let Some(blast) = final_explosion {
@@ -1715,6 +1730,21 @@ mod tests {
         assert_eq!(spot.get("kind").and_then(Value::as_f64), Some(4.0));
         let at: Vec<f64> = spot.get("matrix").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect();
         assert_eq!(&at[12..15], &[1.0, 2.0, 0.25]);
+    }
+
+    #[test]
+    fn a_hulls_missile_targets_are_the_middles_of_the_parts_it_marks() {
+        let model = invented_walker_model();
+        let parts = target_parts(&pairs(&[
+            ("TargetableCollision", "P_Right_Pad"),
+            ("TargetableCollision", "p_missing"),
+            ("OrdnanceCollision", "p_left_pad"),
+            ("ChunkSection", "c"),
+            (&fnv("TargetableCollision"), "p_left_pad"),
+        ]), &model);
+        assert_eq!(parts.len(), 1, "only a marked part the model has, before the chunks");
+        let at: Vec<f64> = parts[0].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(at, [1.0, 2.0, 0.25]);
     }
 
     #[test]

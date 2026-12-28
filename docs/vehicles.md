@@ -160,7 +160,8 @@ The general flight targeting defaults are 1600 m, 15°/25° and 1 s, with
 .3 s grace for lost sight. A Battlefront I craft's missile is an ordinary one: it flies at its
 ordnance's own speed, for its own life, and turns toward its target at its own turn rate, as the
 original's does. Missiles from Battlefront II craft over a ground map use proportional navigation
-gain 3.5, speed 180 m/s, turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°. A powered roll
+gain 3.5, speed 180 m/s, turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°, toward the same
+point of a vehicle as every other homing missile ([weapon targeting](weapon-targeting.md)). A powered roll
 exceeding 8 rad/s inside 300 m breaks seeker tracking; tracking loss is irreversible.
 This is the port's own counterplay tuning.
 

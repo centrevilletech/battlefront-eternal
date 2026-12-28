@@ -245,7 +245,7 @@ impl World for BoltTestWorld {
     fn shot_tick(&mut self, _: OrdnanceOwner, _: f64) -> Nullable<f64> { Nullable::Null }
     fn history_tick(&mut self) -> f64 { 0.0 }
     fn shooter(&mut self, _: OrdnanceOwner, _: f64) -> Shooter { Shooter { fire_id: 0.0, unit: 0.0, generation: 0.0 } }
-    fn missile_target(&mut self, _: f64, _: f64) -> Option<Vec3> { None }
+    fn missile_target(&mut self, _: f64, _: f64, _: Vec3, _: Vec3) -> Option<Vec3> { None }
     fn navigate_missile(&mut self, _: Vec3, _: &mut Vec3, _: Option<StrId>, id: f64, _: f64, _: f64) -> f64 { id }
     fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { None }
     fn waver(&mut self) -> f64 { 0.0 }

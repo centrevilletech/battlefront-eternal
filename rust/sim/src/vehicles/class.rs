@@ -38,6 +38,9 @@ pub struct HullClass {
     pub boost: Option<Boost>,
     /// A 2005 hull's weak spots (`def.hitLocations`, the 2005 class reader's; none in a 2004 class).
     pub hit_locations: Vec<HitLocation>,
+    /// The middles of the collision parts missiles steer for, in the model (`def.targets`, the class's
+    /// TargetableCollision parts). None: they steer for the middle of the hull.
+    pub targets: Vec<[f64; 3]>,
 }
 
 /// A 2005 hull's weak spot: one of its model's collision primitives (its kind, size and placement in the
@@ -185,6 +188,10 @@ impl HullClass {
                 drain: number(b.get("drain")),
                 restore: number(b.get("restore")),
             }),
+            targets: def.get("targets").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(|p| {
+                let p = p.as_array()?;
+                Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])
+            }).collect(),
             hit_locations: def.get("hitLocations").and_then(Value::as_array).unwrap_or(&[]).iter().map(|s| {
                 let list = |key: &str| s.get(key).and_then(Value::as_array).map(|a| a.iter().map(|v| number(Some(v))).collect::<Vec<f64>>()).unwrap_or_default();
                 let (size, matrix) = (list("size"), list("matrix"));

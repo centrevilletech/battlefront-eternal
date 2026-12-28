@@ -2,7 +2,8 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from zero_vehicle import sections, vehicle_collision, vehicle_spawns, vehicle_parts, hover_springs, flyer_clips
+from zero_vehicle import sections, vehicle_collision, vehicle_targets, vehicle_spawns, vehicle_parts, hover_springs, flyer_clips
+from zero_hash import fnv1a
 from zero_odf import property_name
 from xform import IDENTITY
 
@@ -109,6 +110,25 @@ class VehicleExport(unittest.TestCase):
         self.assertEqual(len(c['indices']),36)
         self.assertEqual(min(c['positions'][1::3]),4)
         self.assertEqual(max(c['positions'][1::3]),6)
+
+    def test_missile_targets_are_the_middles_of_the_marked_shapes(self):
+        parent=IDENTITY.copy(); parent[13]=5
+        shape=IDENTITY.copy(); shape[13]=1.5; shape[14]=.25
+        skeleton={'names':['bone_head'],'model':[parent]}
+        shapes={'walker':[{'name':'p_leg','parent':'','matrix':IDENTITY,'kind':2,'size':[1,1,1]},
+                          {'name':'p_head','parent':'bone_head','matrix':shape,'kind':4,'size':[1,1,1]}]}
+        key=property_name(fnv1a('TargetableCollision'))
+        cls={'props':[('OrdnanceCollision','p_leg'),(key,'P_Head'),(key,'p_missing')]}
+        self.assertEqual(vehicle_targets('walker',cls,shapes,skeleton),[[0,6.5,.25]])
+        self.assertEqual(vehicle_targets('walker',{'props':[('OrdnanceCollision','p_leg')]},shapes,skeleton),[])
+
+    def test_missile_targets_skip_unnamed_and_nonfinite_shapes(self):
+        bad = IDENTITY.copy()
+        bad[12] = float('nan')
+        shapes = {'tank': [{'matrix': IDENTITY}, {'name': 'bad', 'matrix': bad}, {'name': 'pad', 'matrix': IDENTITY}]}
+        key = property_name(fnv1a('TargetableCollision'))
+        cls = {'props': [(key, ''), (key, 'bad'), (key, 'pad')]}
+        self.assertEqual(vehicle_targets('tank', cls, shapes, None), [[0, 0, 0]])
 
     def test_a_flyer_keeps_the_clips_that_move_more_than_its_root(self):
         # A takeoff whose only tracks the model has are DummyRoot's constant

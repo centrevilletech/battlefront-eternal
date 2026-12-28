@@ -1184,6 +1184,32 @@ fn prepare_tracks_progress_events_and_estimates_remaining_time() {
 // 3. Startup content tests
 // ---------------------------------------------------------------------------
 
+#[test]
+fn startup_content_without_an_install_can_still_play_maps_without_missile_targets() {
+    let tmp = TempDir::new("startup-older-maps");
+    let home = tmp.path().join("home");
+    let content = tmp.path().join("content");
+    let settings = SettingsStore::new(tmp.path().join("settings.json"));
+    make_content(&content, &["hot1"], true, None);
+    let path = content.join(".prepare.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let check = |record: &serde_json::Value, mode| {
+        fs::write(&path, record.to_string()).unwrap();
+        let res = resolve_startup_content(&settings, std::slice::from_ref(&content), Some(&home), "linux", &BTreeMap::new(), None).unwrap();
+        assert_eq!(res.mode, mode);
+        assert_eq!(res.content.is_some(), mode == StartupMode::Menu);
+    };
+    for maps in [17, 18] {
+        record["mapImportVersion"] = json!(maps);
+        check(&record, StartupMode::Menu);
+    }
+    record["complete"] = json!(false);
+    check(&record, StartupMode::Outdated);
+    record["complete"] = json!(true);
+    record["muzzleVersion"] = json!(0);
+    check(&record, StartupMode::Outdated);
+}
+
 /// Verifies `resolve_startup_content` transitions between `Confirm`, `Prepare`, and `Menu` modes.
 ///
 /// Mirrors `resolveStartupContent`.

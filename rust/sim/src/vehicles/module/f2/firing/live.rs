@@ -5,6 +5,8 @@ mod atst_rocket;
 mod atte;
 #[cfg(test)]
 mod seat_aim_audit;
+#[cfg(test)]
+mod walker_missiles;
 
 use super::*;
 use crate::units::f3::{self, WorldServices};

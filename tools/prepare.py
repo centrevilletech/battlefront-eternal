@@ -138,6 +138,8 @@ MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted
 # surfaces continue to animate. Existing maps are refreshed on update.
 # Map generation 18 restores 2004 command post holograms on maps whose
 # first objective has no hologram.
+# Map generation 19 keeps the middle of each collision part a vehicle marks
+# for missiles to steer for.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
 # turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]

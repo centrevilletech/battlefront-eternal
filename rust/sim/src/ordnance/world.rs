@@ -231,7 +231,8 @@ pub trait World {
     fn shot_tick(&mut self, owner: OrdnanceOwner, channel: f64) -> Nullable<f64>;
     fn history_tick(&mut self) -> f64;
     fn shooter(&mut self, owner: OrdnanceOwner, channel: f64) -> Shooter;
-    fn missile_target(&mut self, target_id: f64, target_generation: f64) -> Option<Vec3>;
+    /// Where a missile at `position`, flying along `heading`, steers for its target.
+    fn missile_target(&mut self, target_id: f64, target_generation: f64, position: Vec3, heading: Vec3) -> Option<Vec3>;
     /// Turns `velocity`; returns the missile's target id now.
     fn navigate_missile(&mut self, position: Vec3, velocity: &mut Vec3, flight_class: Option<StrId>, target_id: f64, target_generation: f64, dt: f64) -> f64;
     fn water_crossing(&mut self, from: Vec3, to: Vec3) -> Option<Vec3>;

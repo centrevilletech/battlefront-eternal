@@ -25,6 +25,8 @@ pub(crate) struct HullFiring {
 #[derive(Default)]
 pub(super) struct Hulls {
     rows: Vec<Option<F3HullSetup>>,
+    /// Model-space points by hull slot, bound once so steering never allocates a class name.
+    missile_targets: Vec<Box<[[f64; 3]]>>,
     members: Vec<Option<Ref<Vehicle>>>,
     bodies: Vec<Option<Ref<Vehicle>>>,
     serial: u32,
@@ -99,7 +101,10 @@ pub(crate) fn hull_explosions_in(units: &super::owner::Units, mut each: impl FnM
 pub fn f3_hull_in(world_ctx: &mut crate::world::owner::World) {
     let (row, heap) = world_ctx.sim.calls.args();
     let input = F3HullSetup::take(row, heap);
-    let body = world_ctx.sim.store.vehicle.get(input.hull).expect("adopted fleet hull").body;
+    let v = world_ctx.sim.store.vehicle.get(input.hull).expect("adopted fleet hull");
+    let body = v.body;
+    let name = String::from_utf16_lossy(world_ctx.sim.strings.units(v.name));
+    let targets = world_ctx.fleet.parity_class(&name).map_or(&[][..], |class| class.targets.as_slice());
     let id = input.member.map(super::registry::target_id).map(|id| id as usize);
     let all = world_ctx.units.hulls.get_or_insert_with(Hulls::default);
     all.rows.resize_with(all.rows.len().max(input.hull.slot as usize + 1), || None);
@@ -110,6 +115,8 @@ pub fn f3_hull_in(world_ctx: &mut crate::world::owner::World) {
     if let Some(id) = id { all.members[id] = Some(input.hull); }
     all.bodies[body.slot as usize] = Some(input.hull);
     let slot = input.hull.slot as usize;
+    all.missile_targets.resize_with(all.rows.len(), Box::default);
+    all.missile_targets[slot] = targets.into();
     if world_ctx.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {
         all.mission.resize_with(all.rows.len(), MissionHull::default);
         all.mission[slot] = MissionHull::default();
@@ -364,6 +371,33 @@ fn weak_spot(world_ctx: &crate::world::owner::World, v: &Vehicle, point: &Vector
     local.apply_matrix4(&inverse);
     class.hit_locations.iter().find(|spot| spot.contains(&local)).map_or(1.0, |spot| spot.scale)
 }
+/// The part of a hull most nearly ahead of the missile, if the class marks any.
+pub(crate) fn target_part_in(world_ctx: &crate::world::owner::World, r: Ref<Vehicle>, from: [f64; 3], heading: [f64; 3]) -> Option<[f64; 3]> {
+    let targets = world_ctx.units.hulls.as_ref()?.missile_targets.get(r.slot as usize)?;
+    if targets.is_empty() { return None; }
+    let v = world_ctx.sim.store.vehicle.get(r)?;
+    nearest_ahead(targets, &Matrix4 { elements: v.matrix }, from, heading)
+}
+
+fn nearest_ahead(targets: &[[f64; 3]], hull: &Matrix4, from: [f64; 3], heading: [f64; 3]) -> Option<[f64; 3]> {
+    let (from, mut heading) = (vec(from), vec(heading));
+    heading.normalize();
+    let mut best: Option<([f64; 3], f64)> = None;
+    for &target in targets {
+        let mut point = vec(target);
+        point.apply_matrix4(hull);
+        let mut to = point;
+        to.sub(&from);
+        // Even finite coordinates from an add-on can overflow the transform or distance.
+        if !to.length_sq().is_finite() { continue; }
+        to.normalize();
+        let ahead = to.dot(&heading);
+        if best.is_none_or(|(_, most)| ahead > most) {
+            best = Some((array(point), ahead));
+        }
+    }
+    best.map(|(point, _)| point)
+}
 /// Vehicle.blastSphere keeps the authored model sphere, widened by the box.
 /// Its center follows the current matrix, including a destroyed walker's lean.
 pub(crate) fn sphere_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, blast: bool) -> (Vector3, f64) {
@@ -613,5 +647,30 @@ mod strike_tests {
         let held: Vec<u32> = log.since(1).map(|s| s.tick).collect();
         assert_eq!(held, (5..=20).collect::<Vec<_>>());
         assert_eq!(log.since(20).count(), 0);
+    }
+
+    #[test]
+    fn a_missile_steers_for_the_marked_part_ahead_of_it() {
+        // Two legs 2 m to each side of a walker that stands at x 100 and faces along x.
+        let legs = [[2.0, 5.0, 0.0], [-2.0, 5.0, 0.0]];
+        let mut hull = Matrix4::default();
+        hull.make_rotation_y(std::f64::consts::FRAC_PI_2);
+        hull.elements[12] = 100.0;
+        let at = |from, heading| nearest_ahead(&legs, &hull, from, heading).unwrap();
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(near(at([0.0, 5.0, -2.0], [120.0, 0.0, 0.0]), [100.0, 5.0, -2.0]));
+        assert!(near(at([0.0, 5.0, 2.0], [120.0, 0.0, 0.0]), [100.0, 5.0, 2.0]));
+        assert!(near(at([0.0, 5.0, -2.0], [120.0, 0.0, 5.0]), [100.0, 5.0, 2.0]), "it goes by the way the missile flies");
+        assert_eq!(nearest_ahead(&[], &hull, [0.0; 3], [1.0, 0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn a_missile_skips_parts_with_unusable_coordinates() {
+        let mut hull = Matrix4::default();
+        hull.make_rotation_y(std::f64::consts::FRAC_PI_4);
+        let parts = [[1.7e308, 0.0, 1.7e308], [0.0, 5.0, 0.0]];
+        let at = |parts: &[[f64; 3]]| nearest_ahead(parts, &hull, [0.0; 3], [0.0, 1.0, 0.0]);
+        assert_eq!(at(&parts), Some(parts[1]));
+        assert_eq!(at(&parts[..1]), None);
     }
 }

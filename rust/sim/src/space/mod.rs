@@ -5725,11 +5725,11 @@ pub(crate) mod tests {
         assert_eq!(target_lock::launcher_target_in(&mut w, player, life, 1.0, &rule, &from, &along), Some(Target::Craft(2)));
         let (id, generation) = (f64::from(CRAFT_ID + 2), f64::from(w.space().unwrap().fighters[2].generation));
         let middle = { let craft = &w.space().unwrap().fighters[2]; target_lock::craft_center_in(&w, craft) };
-        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation), Some(middle));
-        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation + 1.0), None, "the next craft in its place");
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation, [0.0; 3], [0.0; 3]), Some(middle));
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation + 1.0, [0.0; 3], [0.0; 3]), None, "the next craft in its place");
         // A roll to the left moves where the missile steers to the right, not the mark.
         w.space_mut().unwrap().fighters[2].trick = SpaceTrick::BarrelLeft;
-        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation), Some([middle[0] + 17.0, middle[1], middle[2]]));
+        assert_eq!(f3_sensors::missile_target_in(&mut w, id, generation, [0.0; 3], [0.0; 3]), Some([middle[0] + 17.0, middle[1], middle[2]]));
         target_lock::step_for_test(&mut w, player, VEHICLES, false, false);
         assert_eq!(mark(&w), Some(Target::Craft(2)));
         // No target for a weapon against soldiers, nor once it is lost.
