@@ -117,6 +117,27 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.publish(self.old), expected[self.key])
         self.assertEqual(products.inventory(self.root), expected)
 
+    def test_a_folder_in_place_of_an_output_reports_the_folder_and_leaves_it_whole(self):
+        target = "sides/weave/actors/new.bin"
+        self.put(self.root, target + "/extra.txt", b"mine")
+        self.put(self.work, target, b"new")
+        with self.assertRaises(products.OutputConflict) as error:
+            self.publish(self.old)
+        self.assertEqual(error.exception.files, [target])
+        self.assertEqual((self.root / (target + "/extra.txt")).read_bytes(), b"mine")
+        self.assertEqual((self.root / self.item).read_bytes(), b"actor")
+
+    def test_shared_publication_reports_every_file_or_directory_in_the_way(self):
+        self.put(self.root, "audio/streams", b"mine")
+        (self.root / "audio/index.json").mkdir()
+        self.put(self.work, "audio/streams/weft.bin", b"new")
+        self.put(self.work, "audio/index.json", b"{}")
+        with self.assertRaises(products.OutputConflict) as error:
+            products.publish_shared(self.root, self.work, products.inventory(self.work)["*"])
+        self.assertCountEqual(error.exception.files, ["audio/streams", "audio/index.json"])
+        self.assertEqual((self.root / "audio/streams").read_bytes(), b"mine")
+        self.assertTrue((self.root / "audio/index.json").is_dir())
+
     def test_a_different_case_variant_without_a_receipt_must_alias_the_new_file(self):
         new = "sides/weave/actors/Old.bin"
         self.put(self.work, new, b"other")

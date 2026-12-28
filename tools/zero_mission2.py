@@ -1233,8 +1233,9 @@ def prepare_opening(args, *, initializing=False):
                 emit("step", key=key, phase=phase, label=label, weight=weight, **known[key])
         if kept_files and products.SOUND_INDEX in actual_shared:
             shared_out[products.SOUND_INDEX] = actual_shared[products.SOUND_INDEX]
-        map_files = products.MapFiles(directory, kept_files)
+        map_files = products.MapFiles(directory, kept_files, previous=actual_shared.values(), recorded=known_shared)
         waiting_maps = []
+        blocked_maps = set()
 
         def record_shared():
             outputs["*"] = sorted(shared_out.values())
@@ -1279,6 +1280,12 @@ def prepare_opening(args, *, initializing=False):
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             elif conflict:
                 errors.extend({**row, "label": label} for row in conflict.failures(key))
+                if key in chains:
+                    blocked_maps.add(key)
+            elif key in blocked_maps or (key.startswith("audio:") and blocked_maps.intersection(sounds[key[6:]])):
+                # These steps never ran or could not publish because of a map
+                # conflict. Its recovery instructions already explain the stop.
+                result = Ran(False, ["Waiting for a map that could not be installed."])
             else:
                 errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
             # A failed step says why in the log too, not only in the receipt.
@@ -1357,6 +1364,8 @@ def prepare_opening(args, *, initializing=False):
 
             run_steps([in_workspace(s) for s in core], args.jobs, step_ended)
             if waiting_maps:
+                if blocked_maps:
+                    blocked_maps.update(item[0] for item, _ in waiting_maps)
                 try:
                     if any(error["id"] in chains for error in errors):
                         raise ValueError("Shared files are waiting for unfinished maps.")
@@ -1367,40 +1376,40 @@ def prepare_opening(args, *, initializing=False):
                     result = Ran(False, [str(error)])
                 for item, started in waiting_maps:
                     finish(item, result, started)
-        if all(state.done(s[0]) for s in steps if s[1] == "core"):
-            for key in removed:
-                try:
-                    products.retire_previous(PUBLIC, key, actual[key], prior.get(key))
-                except products.OutputConflict as error:
-                    errors.extend(error.failures(key))
-                except (OSError, ValueError) as error:
-                    errors.append({"id": key, "error": str(error), "cause": cause(Ran(False, [str(error)]))})
-            # Every step's shared files are in: list them all, and remove those this preparation wrote
-            # before that no step needs now.
+        # A dropped step is known from the plan alone. Report its conflicts even
+        # if an active step failed, but postpone cleanup until the core is ready.
+        ready = all(state.done(s[0]) for s in steps if s[1] == "core")
+        for key in removed:
+            try:
+                products.retire_previous(PUBLIC, key, actual[key], prior.get(key), check_only=not ready)
+            except products.OutputConflict as error:
+                errors.extend(error.failures(key))
+            except (OSError, ValueError) as error:
+                errors.append({"id": key, "error": str(error), "cause": cause(Ran(False, [str(error)]))})
+        # Only the maps write shared sound and scripts. Until every map has
+        # finished, an unlisted file may still be one of the required outputs.
+        if all(state.done(key) for key in chains):
             try:
                 needed = {rel for files in kept_files.values() for rel in files} | {products.SOUND_INDEX}
-                kept, obsolete, conflicts = [], [], []
+                kept, obsolete = [], []
                 for row in products.inventory(PUBLIC).get("*", []) if core else actual.get("*", []):
                     rel = row[0]
                     if rel in needed or rel.split("/", 1)[0] not in ("audio", "scripts"):
                         kept.append(row)
-                    elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
-                        obsolete.append(rel)
                     else:
-                        conflicts.append(rel)
-                if conflicts:
-                    raise products.OutputConflict(PUBLIC, conflicts)
-                for rel in obsolete:
-                    unlink(PUBLIC / rel)
-                shared_out.clear()
-                shared_out.update((row[0], row) for row in kept)
-                record_shared()
+                        obsolete.append(row)
+                if obsolete:
+                    products.retire_previous(PUBLIC, "*", obsolete, list(known_shared.values()), check_only=not ready)
+                if ready:
+                    shared_out.clear()
+                    shared_out.update((row[0], row) for row in kept)
+                    record_shared()
             except products.OutputConflict as error:
                 errors.extend(error.failures("*"))
             except (OSError, ValueError) as error:
                 errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
                                "cause": cause(Ran(False, [str(error)]))})
-            if not errors:
+            if ready and not errors:
                 from zero_sound2 import prepare_voices
                 prepare_voices(GAME, PUBLIC / "audio")
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
@@ -1423,11 +1432,11 @@ def prepare_opening(args, *, initializing=False):
         from prepare import maintain_sound
         maintain_sound(args, locked=True, planned=upkeep)
     # SHOW DETAILS keeps the last plain lines, not the structured step events.
-    blocked = [failure["file"] for failure in errors if failure.get("cause") == "conflict"]
+    blocked = dict.fromkeys(failure["file"] for failure in errors if failure.get("cause") == "conflict")
     if blocked:
-        print(f"Preparation could not verify these files in {plain(PUBLIC)}:", flush=True)
+        print(f"Preparation could not verify these files or folders in {plain(PUBLIC)}:", flush=True)
         for rel in blocked:
             print(f"  {rel}", flush=True)
-        print("Move the listed files to a backup outside the prepared folder, then run preparation again.", flush=True)
+        print("Move the listed items to a backup outside the prepared folder, then run preparation again.", flush=True)
     emit("finished", failed=failed, failures=errors, addOnFailures=[])
     return int(bool(errors))

@@ -123,14 +123,16 @@ pub fn failure_message_for(
     // Another extraction cannot resolve a file the 2005 tools could not account for.
     // Give the location once, with the same relative names the preparation log lists.
     if family == bfe_family::GameFamily::Swbf2 {
+        let mut seen = std::collections::HashSet::new();
         let conflicts: Vec<_> = failures.iter()
             .filter(|item| item["cause"] == "conflict")
             .filter_map(|item| item["file"].as_str())
             .filter(|name| bfe_desktop::archive::safe_path(name, false).is_ok())
+            .filter(|name| seen.insert(*name))
             .collect();
         if !conflicts.is_empty() {
             let dir = bfe_content::layout::family_dir(target, family);
-            lines.push(format!("Preparation could not verify these files in {} and left them in place.", dir.display()));
+            lines.push(format!("Preparation could not verify these files or folders in {} and left them in place.", dir.display()));
             lines.extend(conflicts.iter().take(3).map(|name| name.to_string()));
             if conflicts.len() > 3 {
                 lines.push(format!(
@@ -138,7 +140,7 @@ pub fn failure_message_for(
                     conflicts.len() - 3
                 ));
             }
-            lines.push("Move the listed files to a backup outside the prepared folder, then choose TRY AGAIN.".into());
+            lines.push("Move the listed files or folders to a backup outside the prepared folder, then choose TRY AGAIN.".into());
         }
         failures.retain(|item| item["cause"] != "conflict");
     }
@@ -667,7 +669,9 @@ impl Setup {
             };
             if self.back.is_some() || matches!(self.stop, StopKind::Partial { .. }) {
                 actions.push(button("GAME CONTENT", Action::ManageContent));
-                if self.back.is_some() && !matches!(self.stop, StopKind::Partial { .. }) {
+                if matches!(self.stop, StopKind::Partial { .. }) {
+                    actions.push(button("OPEN LOG FOLDER", Action::OpenLogs));
+                } else {
                     actions.push(button("BACK TO MENU", Action::MainMenu));
                 }
             } else {
@@ -2997,7 +3001,8 @@ mod tests {
         let several = receipt(r#"[{"id":"side:weave","cause":"conflict","file":"sides/weave/a.bin"},
             {"id":"side:weave","cause":"conflict","file":"sides/weave/b.bin"},
             {"id":"side:weave","cause":"conflict","file":"sides/weave/c.bin"},
-            {"id":"*","cause":"conflict","file":"audio/d.bin"},
+            {"id":"map:loom","cause":"conflict","file":"audio/streams"},
+            {"id":"map:spool","cause":"conflict","file":"audio/streams"},
             {"id":"map:loom","cause":"computer","error":"drive full"},
             {"id":"common","cause":"copy","error":"file missing"}]"#);
         assert!(several.contains("sides/weave/c.bin") && several.contains("and 1 more"), "{several}");
@@ -3061,6 +3066,8 @@ mod tests {
         assert!(partial_actions.contains(&Action::Retry));
         assert!(partial_actions.contains(&Action::MainMenu));
         assert!(partial_actions.contains(&Action::ManageContent));
+        assert!(partial_actions.contains(&Action::OpenLogs));
+        assert!(partial_actions.contains(&Action::Details));
 
         // 4. General failure with existing library offers TRY AGAIN, CHOOSE FOLDER, GAME CONTENT, BACK TO MENU.
         let mut general = Setup::stopped_with(

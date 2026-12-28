@@ -68,13 +68,15 @@ class OutputConflict(ValueError):
     """Files the step cannot account for. Retrying alone cannot resolve this."""
 
     def __init__(self, root, files):
-        self.files = list(dict.fromkeys(files))
+        # Moving a blocking folder also moves every unlisted file inside it.
+        names = dict.fromkeys(files)
+        self.files = [rel for rel in names if not any(p.as_posix() in names for p in PurePosixPath(rel).parents)]
         super().__init__(f"{self.message(self.files[0])} The prepared folder is {plain(root)}.")
 
     @staticmethod
     def message(rel):
         return (f"Move {rel} to a backup outside the prepared folder, then run preparation again. "
-                "The file changed or was not produced by this preparation.")
+                "The path changed or was not produced by this preparation.")
 
     def failures(self, key):
         return [{"id": key, "error": self.message(rel), "cause": "conflict", "file": rel} for rel in self.files]
@@ -583,7 +585,54 @@ def first_person_complete(root, rows):
 SOUND_INDEX = "audio/index.json"
 
 
-def merge_sound_index(root, work):
+def _output_path(root, rel, checked, conflicts):
+    """Check parents first so a file blocking a folder is reported by its own name."""
+    parts = relative_name(rel).split("/")
+    path = root
+    for index, name in enumerate(parts):
+        path = path / name
+        directory = index < len(parts) - 1
+        if directory and path in checked:
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return root / rel
+        check_kind(path, info)
+        if directory != stat.S_ISDIR(info.st_mode):
+            # The spelling requested by the extractor can differ from the one
+            # the player sees on a folding disk. Report the latter.
+            actual = root
+            for part in parts[:index + 1]:
+                actual = next((p for p in actual.iterdir() if p.name.lower() == part.lower()), actual / part)
+            conflicts.append(actual.relative_to(root).as_posix())
+            return None
+        if directory:
+            checked.add(path)
+    return path
+
+
+class _Backups:
+    """One fresh folder per publication, only if there is something to keep."""
+
+    def __init__(self, root, key):
+        self.root, self.key = root, key
+        self.directory = None
+
+    def path(self, rel):
+        if self.directory is None:
+            locks = self.root / ".locks"
+            check_existing(locks, directory=True)
+            locks.mkdir(exist_ok=True)
+            self.directory = Path(tempfile.mkdtemp(prefix="retired-", dir=locks))
+            print(f"Keeping earlier files of {self.key} in {plain(self.directory)}", flush=True)
+        # A nested common/common.json would identify a second library to the client.
+        target = self.directory / (rel + ".bak")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
+
+def merge_sound_index(root, work, *, backups=None, writers=None):
     """Add the sound index entries one step wrote (missions and maps to their sound sub-levels) to the
     installed index, which keeps the other steps' entries. Returns the installed index's row."""
     target = root / SOUND_INDEX
@@ -607,20 +656,61 @@ def merge_sound_index(root, work):
     data = json.dumps(index, indent=1, sort_keys=True).encode("utf-8")
     # An index that already reads so stays, with its time (publish_shared).
     if data != installed:
+        # Keep the original bytes, including a damaged index. Leave the live
+        # index in place until the merged one is ready: cached maps need it.
+        if backups and installed is not None and (writers is None or writers.last_index != installed):
+            with backups.path(SOUND_INDEX).open("xb") as backup:
+                backup.write(installed)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name("index.json.part")
         temp.write_bytes(data)
         replace(temp, target)
+        if writers is not None:
+            writers.last_index = data
     return [SOUND_INDEX, len(data)]
 
 
 class MapFiles:
     """Choose the greatest map ID that produced each shared file, including maps kept from the receipt."""
 
-    def __init__(self, directory, kept):
+    def __init__(self, directory, kept, *, previous=(), recorded=None):
         self.directory = Path(directory) / "map-files"
         self.writers = {rel: key for key in sorted(kept) if key.startswith("map:") for rel in kept[key]}
         self.pending = {}
+        self.last_index = None
+        self.previous = {row[0].lower(): row for row in previous}
+        self.recorded = recorded or {}
+
+    def align(self, root, rows):
+        # A stream kept byte for byte must still have the new spelling. Otherwise
+        # cleanup can mistake the old name for a file no map uses any more.
+        changed, conflicts = {}, []
+        for rel, *_ in rows:
+            old = self.previous.get(rel.lower())
+            if not old or old[0] == rel:
+                continue
+            source = _output_path(root, old[0], set(), conflicts)
+            if source is None:
+                continue
+            target = root / rel
+            # On a case-sensitive disk a distinct file needs its own proof.
+            if target.exists():
+                verified = target.samefile(source)
+            else:
+                verified = (matches([self.recorded.get(old[0])], [old])
+                            and _file_row(source, old[0], source.lstat()) == old)
+            if not verified or old[0] in self.writers:
+                conflicts.append(old[0])
+            else:
+                changed[rel] = old
+        if conflicts:
+            raise OutputConflict(root, conflicts)
+        if changed:
+            _align_folders(root, changed.values(), changed)
+            for rel, old in changed.items():
+                if PurePosixPath(old[0]).name != PurePosixPath(rel).name:
+                    replace(root / old[0], root / rel)
+                self.previous[rel.lower()] = [rel, *old[1:]]
 
     def offer(self, key, row, source, target):
         rel = row[0]
@@ -647,11 +737,9 @@ class MapFiles:
         return any(self.writers[rel] == key for rel in self.pending)
 
     def publish(self, root):
-        for rel in sorted(self.pending):
-            target = root / rel
-            check_existing(target, directory=False)
-            replace(self.directory / rel, target)
-        return self.pending.values()
+        # The winners are known now. Protect existing files just as for a
+        # direct publication, without backing up any losing candidates.
+        return publish_shared(root, self.directory, [self.pending[rel] for rel in sorted(self.pending)])
 
 
 def publish_shared(root, work, rows, *, map_key=None, writers=None):
@@ -662,31 +750,39 @@ def publish_shared(root, work, rows, *, map_key=None, writers=None):
     maps prepares every map again and each writes its era's sound: the same bytes. Replaced, every one of those
     files looked changed, and the Enhanced sound made from them (a hundred thousand files of a 2005 library) was
     verified from nothing: five minutes on a player's computer for an update that had changed no sound."""
+    checked, conflicts = set(), []
     for rel, *rest in rows:
-        relative_name(rel)
+        _output_path(root, rel, checked, conflicts)
         if len(rest) == 2 and rel != f"scripts/{rest[1]}.luac":
             raise ValueError(f"Script body does not match its SHA-256 name: {rel}")
+    if conflicts:
+        raise OutputConflict(root, conflicts)
+    if writers is not None:
+        writers.align(root, rows)
+    backups = _Backups(root, map_key or "*")
     installed = []
     for row in sorted(rows, key=lambda row: row[0] == SOUND_INDEX):
         rel = row[0]
         if rel == SOUND_INDEX:
             # The map and its missions have their own keys here. One sorted index lists them all.
-            installed.append(merge_sound_index(root, work))
+            installed.append(merge_sound_index(root, work, backups=backups, writers=writers))
             continue
         target = root / rel
         check_existing(target, directory=False)
         target.parent.mkdir(parents=True, exist_ok=True)
         if writers is not None:
             row = writers.offer(map_key, row, work / rel, target)
-        elif rel.startswith("audio/") and same_bytes(work / rel, target):
+        elif same_bytes(work / rel, target):
             unlink(work / rel)
         else:
+            if target.exists():
+                replace(target, backups.path(rel))
             replace(work / rel, target)
         installed.append(row)
     return installed
 
 
-def retire_previous(root, key, previous, recorded, *, work=None, written=None):
+def retire_previous(root, key, previous, recorded, *, work=None, written=None, check_only=False):
     """Check all the old files before moving any. Only names found on disk select files.
 
     A size-only row identifies the old product but cannot detect an edit of the same length.
@@ -704,27 +800,24 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None):
     # moving files, including folders that were absent at the initial scan.
     checked = set()
 
-    def target_path(rel):
-        path = root / relative_name(rel)
-        parent = path.parent
-        while parent != root and parent not in checked:
-            check_existing(parent, directory=True)
-            checked.add(parent)
-            parent = parent.parent
-        check_existing(path, directory=False)
-        return path
-
     for row in previous:
         rel = row[0]
         if group(rel) != key:
             conflicts.append(rel)
             continue
         new = current.pop(rel.lower(), None)
-        path = target_path(rel)
+        path = _output_path(root, rel, checked, conflicts)
+        if path is None:
+            continue
         # A current product can replace the same path even without a receipt (a stop
         # mid-install, or a library from before inventories). Keep any differing bytes.
         # A case variant is the same path only on a disk where the two names alias.
-        replacing = new == rel or (new is not None and target_path(new).exists())
+        replacing = new == rel
+        if new and not replacing:
+            target = _output_path(root, new, checked, conflicts)
+            if target is None:
+                continue
+            replacing = target.exists()
         if replacing:
             if new != rel and not (root / new).samefile(path):
                 conflicts.append(new)
@@ -752,21 +845,16 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None):
             preserve.append(rel)
     # A new target that already exists was absent from this step's inventory.
     for rel in current.values():
-        if target_path(rel).exists():
+        path = _output_path(root, rel, checked, conflicts)
+        if path is not None and path.exists():
             conflicts.append(rel)
     if conflicts:
         raise OutputConflict(root, conflicts)
-    if preserve:
-        locks = root / ".locks"
-        check_existing(locks, directory=True)
-        locks.mkdir(exist_ok=True)
-        backup = Path(tempfile.mkdtemp(prefix="retired-", dir=locks))
-        print(f"Keeping earlier files of {key} in {plain(backup)}", flush=True)
-        for rel in preserve:
-            # A nested common/common.json would identify a second library to the client.
-            target = backup / (rel + ".bak")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            replace(root / rel, target)
+    if check_only:
+        return
+    backups = _Backups(root, key)
+    for rel in preserve:
+        replace(root / rel, backups.path(rel))
     for path in remove:
         unlink(path)
     return unchanged

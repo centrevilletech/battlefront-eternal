@@ -1287,10 +1287,10 @@ installed the moment it ends: its own files, then the shared files it wrote,
 its sound index entries merged into the installed index, then the receipt
 lists the step as done. A preparation stopped part-way therefore keeps every
 step that finished and loses only those still running; a step stopped while
-it was installed is not listed and runs again. Once every core step is done
-the `*` list is written again from the tree, and a shared file this
-preparation wrote before that no step names now is removed. Only freshly
-produced files are renamed into place.
+it was installed is not listed and runs again. Once every map is done the
+tools know which shared sound and scripts are still needed. Cleanup waits
+for every core step to finish before setting aside obsolete files and
+writing the `*` list again from the tree.
 
 When a map, effects, side or common step produces a file already present at
 that path, identical bytes stay in place. If the bytes differ, the tools
@@ -1300,6 +1300,10 @@ files the step no longer produces, the tools require a match against its
 last inventory before setting them aside. This also covers a side or map
 that no mission requests any more. Recorded, content-addressed script
 bodies and HUD pictures can be removed after their hashes are checked.
+The same backup rules cover shared sound and scripts. When maps share a
+stream, only the winning map's bytes can replace an existing stream.
+The tools save the original sound index if it changes, skipping intermediate
+versions written by the maps in the same run.
 
 A size alone cannot detect an edit of the same length. Each backup keeps
 the relative path with a `.bak` suffix under a fresh `.locks/retired-*/`
@@ -1308,10 +1312,11 @@ After verifying the updated library, you can remove backups you no longer
 need. Copy anything you want to keep outside the prepared folder before a
 full rebuild, which replaces that folder.
 
-If the tools cannot account for a file they leave it in place. The client
-shows the first names on the failure screen and lists all of them in
-`prepare.log`. Move the listed files to a backup outside the prepared
-folder and retry preparation. A standalone server library kept directly
+If a file or folder blocks an output, the tools leave it in place and
+report its name. The client shows the first names on the failure screen.
+Choose **OPEN LOG FOLDER** for the full list in `prepare.log`. Move the
+listed files or folders to a backup outside the prepared folder and retry
+preparation. A standalone server library kept directly
 in the data folder has an additional check before extraction. It refuses
 any unrecorded file, even after a stop during installation. Move the
 reported file to a backup outside the data folder before running again.
