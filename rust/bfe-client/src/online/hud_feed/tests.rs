@@ -328,33 +328,35 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
 fn a_command_vehicle_that_stops_living_loses_its_post_once() {
     let mut feed = Feed::new(tables());
     let mut receiver = Receiver::new(serde_json::Value::Null);
-    // The receiver's own record stands in for a hull: a living vehicle of
-    // the command class 3, on team 2.
-    receiver.corrections = 1;
-    receiver.own.id = 40.;
-    let fact = &mut receiver.own_fact;
+    // A living vehicle of the command class 3, on team 2.
+    let mut fact = [0.; r::STRIDE];
     fact[r::KIND] = k::VEHICLE as f64;
     fact[r::ID] = 40.;
     fact[r::GENERATION] = 5.;
     fact[r::CLASS_ID] = 3.;
     fact[r::TEAM] = 2.;
     fact[r::HEALTH] = 900.;
+    receiver.set_test_row(4, fact);
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     // Burning out, it is no post any more: lost by the team it had.
-    receiver.own_fact[r::STATE] = DYING;
+    fact[r::STATE] = DYING;
+    receiver.set_test_row(4, fact);
     assert_eq!(feed.lost_posts(&receiver), ([(2, 3), (0, 0), (0, 0), (0, 0)], 1));
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!((feed.post_label(3), feed.post_label(1)), ("AT-AT", ""));
     // A vehicle of another class is never a post, and a new battle forgets
     // the old one's hulls without announcing them.
-    receiver.own_fact[r::STATE] = 0.;
-    receiver.own_fact[r::CLASS_ID] = 1.;
+    fact[r::STATE] = 0.;
+    fact[r::CLASS_ID] = 1.;
+    receiver.set_test_row(4, fact);
     assert_eq!(feed.lost_posts(&receiver).1, 0);
-    receiver.own_fact[r::CLASS_ID] = 3.;
+    fact[r::CLASS_ID] = 3.;
+    receiver.set_test_row(4, fact);
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     receiver.epoch = 2.;
-    receiver.own_fact[r::HEALTH] = 0.;
+    fact[r::HEALTH] = 0.;
+    receiver.set_test_row(4, fact);
     assert_eq!(feed.lost_posts(&receiver).1, 0);
 }
 

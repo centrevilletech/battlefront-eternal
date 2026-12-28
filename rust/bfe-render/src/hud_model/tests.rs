@@ -189,6 +189,97 @@ fn an_empty_hull_is_neutral_but_shows_by_its_own_teams_rule() {
     assert_eq!(icons(&mut h)[1], (1, YELLOW));
 }
 #[test]
+fn a_hull_that_changes_hands_is_discovered_anew() {
+    // Our empty hull stands outside the sensor for a while; then an enemy takes it.
+    let ours = |by_crew: f64| {
+        let mut h = model();
+        unit(&mut h, 0, 20., 0., 1.);
+        h.input[H::HAS_VIEWER] = 1.;
+        h.input[H::HAS_CONTROL] = 1.;
+        h.input[H::VIEWER_TEAM] = 1.;
+        h.input[H::CONTROL_SCAN] = 10.;
+        h.input[TEAMS + T::WORDS + T::RELATION] = 1.;
+        h.input[TEAMS + 2 * T::WORDS + T::RELATION] = -1.;
+        h.input[TEAMS + 2 * T::WORDS + T::LOCALS] = 0.;
+        h.input[TEAMS + 2 * T::WORDS + T::TICKETS] = 100.;
+        h.input[UNITS + U::VACANT] = by_crew;
+        h.input[UNITS + U::TEAM_BY_CREW] = by_crew;
+        for _ in 0..3 {
+            frame(&mut h);
+            assert_eq!(h.radar[1].alpha, 1.);
+        }
+        h
+    };
+    fn frame(h: &mut HudModel) {
+        h.time += 0.1;
+        h.update_radar(0.1);
+    }
+    let taken = |h: &mut HudModel| {
+        h.input[UNITS + U::TEAM] = 2.;
+        h.input[UNITS + U::VACANT] = 0.;
+    };
+    let fade = 0.1 * 32. / 255.;
+    let mut h = ours(1.);
+    taken(&mut h);
+    for _ in 0..3 {
+        frame(&mut h);
+        assert!(h.radar_icons.is_empty());
+    }
+    // It drives into the sensor and out again: found, then fading as any contact does.
+    h.input[UNITS + U::X] = 5.;
+    frame(&mut h);
+    assert_eq!((h.radar[1].alpha, h.radar_icons[0].color), (1., RED));
+    h.input[UNITS + U::X] = 20.;
+    frame(&mut h);
+    close(h.radar[1].alpha, 1. - fade);
+    // Its last man out leaves it ours, and the next to board is unseen again.
+    h.input[UNITS + U::TEAM] = 1.;
+    h.input[UNITS + U::VACANT] = 1.;
+    frame(&mut h);
+    assert_eq!(h.radar[1].alpha, 1.);
+    taken(&mut h);
+    frame(&mut h);
+    assert!(h.radar_icons.is_empty());
+    // A sensor, few tickets left and Easy each show it in the frame it is taken.
+    for rule in 0..3 {
+        let mut h = ours(1.);
+        taken(&mut h);
+        match rule {
+            0 => h.input[UNITS + U::X] = 5.,
+            1 => h.input[TEAMS + 2 * T::WORDS + T::TICKETS] = 0.,
+            _ => h.input[H::EASY] = 1.,
+        }
+        frame(&mut h);
+        assert_eq!((h.radar[1].alpha, h.radar_icons[0].color), (1., RED), "rule {rule}");
+    }
+    // So does its new crew's shot, in that frame or later, which then fades.
+    for wait in 0..2 {
+        let mut h = ours(1.);
+        taken(&mut h);
+        for _ in 0..wait {
+            frame(&mut h);
+        }
+        h.shot(1, 1., 0.2);
+        frame(&mut h);
+        close(h.radar[1].alpha, 1. - fade);
+        assert!(h.radar_icons[0].color[1] > RED[1], "the flash whitens it");
+        frame(&mut h);
+        close(h.radar[1].alpha, 1. - 2. * fade);
+    }
+    // The flash of a shot its last crew fired does not.
+    let mut h = ours(1.);
+    h.shot(1, 1., 5.);
+    frame(&mut h);
+    taken(&mut h);
+    frame(&mut h);
+    assert!(h.radar_icons.is_empty());
+    // A 2005 hull whose mission gives it to another team keeps its discovery.
+    let mut h = ours(0.);
+    taken(&mut h);
+    frame(&mut h);
+    close(h.radar[1].alpha, 1. - fade);
+}
+#[test]
 fn rendered_heading_does_not_change_sensor_discovery_and_poles_retain_yaw() {
     let mut h = model();
     unit(&mut h, 0, 0., 0., 1.);

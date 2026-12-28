@@ -232,7 +232,7 @@ pub const LABEL: usize = 15;
 }
 pub struct HudUnit;
 impl HudUnit {
-pub const WORDS: usize = 31;
+pub const WORDS: usize = 32;
 pub const ID: usize = 0;
 pub const GENERATION: usize = 1;
 pub const X: usize = 2;
@@ -261,6 +261,7 @@ pub const SCALE: usize = 27;
 pub const SCAN: usize = 28;
 pub const TRANSMIT: usize = 29;
 pub const VACANT: usize = 30;
+pub const TEAM_BY_CREW: usize = 31;
 }
 pub struct HudState;
 impl HudState {

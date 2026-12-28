@@ -90,8 +90,24 @@ In a 2004 battle a vehicle's icon follows its crew. It takes the relation of
 its first occupied seat's team, both for its colour and for whether it shows,
 so a hull taken from the other side reads as its new crew's. With nobody
 aboard it is neutral, and the team it spawned for still decides whether it
-shows: an empty enemy vehicle needs a sensor, as a crewed one does. An empty
-command vehicle keeps its team's colour because it is still that team's post.
+shows: an empty enemy vehicle needs a sensor, as a crewed one does.
+
+A hull that changes hands is discovered anew. Its fade and earlier flashes
+belong to the side that held it, so an enemy who takes our empty vehicle
+unseen is not on the map until a sensor, a shot, Easy or few tickets shows it.
+
+A command vehicle is a post, crewed or not. It belongs to the last team to
+board it, and to the team it spawned for before that, until another hull
+replaces it (`refresh_pad` in `sim/src/battle/mobile.rs`). Its icon, its pin on
+the spawn map and the message for its loss follow that owner. The hull's
+record keeps only the team it spawned for, so the client remembers the owner
+from the crews it sees. The server's list of the posts the player may spawn at
+corrects it while the vehicle is empty: a listed one is the player's, and one
+left out is the other army's. A player who joins late sees an empty captured
+one under the team it spawned for until that list arrives, about six ticks at
+most. The list cannot settle a command vehicle class without spawn points, and
+it is empty once the battle is decided. In those two cases an owner from before
+the player joined stays unknown until someone boards.
 
 Visibility checks friendship, reinforcements no greater than live non-hero
 soldiers, then Easy difficulty. Otherwise a sensor or a shot reveals the

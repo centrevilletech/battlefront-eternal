@@ -47,6 +47,7 @@ impl HudModel {
             }
         }
         state.shots[slot] = (now + duration, duration);
+        state.fresh |= 1 << slot;
     }
     // RadarUnits.update/radarSensors: count living soldiers before applying
     // marker eligibility; seated units still count for the ticket reveal.
@@ -142,9 +143,25 @@ impl HudModel {
             }
             let id = self.input[o + U::ID] as usize;
             let generation = self.input[o + U::GENERATION];
+            let held_by = self.input[o + U::TEAM];
+            let by_crew = self.input[o + U::TEAM_BY_CREW] != 0.;
             let Some(state) = self.radar_state(id, generation) else {
                 continue;
             };
+            // What showed a hull while one side held it says nothing of the
+            // next: our own hull is always on the map, and fading out from that
+            // would give away an enemy who takes it unseen. Only a shot of this
+            // frame, a sensor or the rules below show it to its new side.
+            if by_crew && state.team != held_by && !state.team.is_nan() {
+                for (slot, shot) in state.shots.iter_mut().enumerate() {
+                    if state.fresh & (1 << slot) == 0 {
+                        *shot = (0., 0.);
+                    }
+                }
+                state.alpha = if state.fresh != 0 { 1. } else { 0. };
+            }
+            state.team = held_by;
+            state.fresh = 0;
             let mut flash: f64 = 0.;
             for &(until, duration) in &state.shots {
                 if until > now {

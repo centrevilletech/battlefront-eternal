@@ -147,8 +147,15 @@ struct BuildingState<'a>(
 struct CommandHull {
     key: (u32, u32),
     class: usize,
+    // The post's owner: the team it spawned for until someone boards, then
+    // its last crew's, kept while it stands empty.
     team: u8,
+    // The newest tick received when it was first seen without a crew; none
+    // while it has one.
+    vacant_since: Option<f64>,
     seen: bool,
+    living: bool,
+    lost: bool,
 }
 
 // What applyUnitState leaves on a unit that the kill
@@ -325,37 +332,80 @@ impl Feed {
 
     /// MobilePosts.events as a client showing a server's
     /// battle reads it: a command vehicle that was alive and no longer is
-    /// has lost its post. Each loss is the team the hull had and its class;
+    /// has lost its post. Each loss is the team that held the post and its class;
     /// at most four a frame. A new battle forgets the old one's hulls.
+    /// In a 2004 battle the post goes to whoever boards and stays theirs when
+    /// they leave, until another hull replaces it (MobilePost.refresh).
     pub fn lost_posts(&mut self, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
         self.sync_epoch(receiver.epoch);
         for hull in &mut self.hulls {
-            hull.seen = false;
+            (hull.seen, hull.living) = (false, false);
         }
-        for fact in receiver.active() {
+        let mut crews = None;
+        for (slot, fact) in receiver.active_slots() {
             let class = fact[r::CLASS_ID] as usize;
             let command = fact[r::KIND] == k::VEHICLE as f64 && self.is_command(class);
-            if !command || fact[r::DEAD] != 0. || fact[r::HEALTH] <= 0. || fact[r::STATE] == DYING {
+            if !command {
                 continue;
             }
+            let living = fact[r::DEAD] == 0. && fact[r::HEALTH] > 0. && fact[r::STATE] != DYING;
             let key = (fact[r::ID] as u32, fact[r::GENERATION] as u32);
             let team = fact[r::TEAM] as u8;
-            if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == key) {
-                hull.seen = true;
+            let known = self.hulls.iter().position(|hull| hull.key == key);
+            let at = match known {
+                Some(at) => at,
+                None if living && self.hulls.len() < self.hulls.capacity() => {
+                    self.hulls.push(CommandHull { key, class, team, vacant_since: None, seen: true, living, lost: false });
+                    self.hulls.len() - 1
+                }
+                None => continue,
+            };
+            let hull = &mut self.hulls[at];
+            // A wreck keeps its last owner for as long as it is on the map.
+            (hull.seen, hull.living) = (true, living);
+            if !living {
+                continue;
+            }
+            hull.lost = false;
+            if receiver.control_family != bfe_family::GameFamily::Swbf1 {
                 hull.team = team;
-            } else if self.hulls.len() < self.hulls.capacity() {
-                self.hulls.push(CommandHull { key, class, team, seen: true });
+            } else if let Some((_, crew)) = crews.get_or_insert_with(|| receiver.crews())[slot] {
+                (hull.team, hull.vacant_since) = (crew, None);
+            } else {
+                hull.vacant_since.get_or_insert(receiver.latest);
             }
         }
         let mut lost = ([(0, 0); LOST], 0);
-        self.hulls.retain(|hull| {
-            if !hull.seen && lost.1 < LOST {
+        self.hulls.retain_mut(|hull| {
+            if !hull.living && !std::mem::replace(&mut hull.lost, true) && lost.1 < LOST {
                 lost.0[lost.1] = (hull.team, hull.class);
                 lost.1 += 1;
             }
             hull.seen
         });
         lost
+    }
+
+    /// The team a command vehicle's post belongs to, for one life of its hull.
+    pub fn post_owner(&self, id: u32, generation: u32) -> Option<u8> {
+        self.hulls.iter().find(|hull| hull.key == (id, generation)).map(|hull| hull.team)
+    }
+
+    /// Whether the server lists an empty command vehicle among the posts `team`
+    /// may spawn at, as of `tick`. It lists every one the team owns, so this
+    /// tells a player who joined late, or missed a boarding, who holds it now.
+    /// A list older than the vacancy may describe the crew before it.
+    pub fn settle_owner(&mut self, id: u32, generation: u32, team: u8, listed: bool, tick: f64) {
+        let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) else { return };
+        if !(1..=2).contains(&team) || hull.vacant_since.is_none_or(|since| tick < since) {
+            return;
+        }
+        if listed {
+            hull.team = team;
+        } else if hull.team == team {
+            // Only the two armies crew vehicles.
+            hull.team = 3 - team;
+        }
     }
 
     /// The own soldier's repair lock, while it is still the life it was

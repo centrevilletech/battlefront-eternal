@@ -2,7 +2,7 @@
 //! quads: the seat pips beside the hull's health and the hull's map marker.
 //! Every step goes through the real snapshot writer and reader, once as a local
 //! battle delivers it and once as a server's packets do.
-use super::{heading_tests::empty_hud, hud_model, k, r, seat_pips, Hud, Receiver, A, H, U};
+use super::{heading_tests::empty_hud, hud_model, k, r, seat_pips, Hud, HudPostMeta, MobileClass, Post, Receiver, A, H, P, PC, U};
 use crate::local::publication::Publication;
 use bfe_family::GameFamily::{Swbf1, Swbf2};
 use bfe_render::{
@@ -54,7 +54,8 @@ fn hull(id: u32, generation: u32, class: f64, team: f64, x: f64, seats: usize) -
         },
         WireRecord {
             kind: Kind::Mount, id: id.into(), generation: generation.into(),
-            seats: Some(vec![WireSeatAngles { yaw: 0., pitch: 0. }; seats]), ..Default::default()
+            // Hull 20 stands on the first pad, 21 on the second.
+            slot: Some(f64::from(id) - 20.), seats: Some(vec![WireSeatAngles { yaw: 0., pitch: 0. }; seats]), ..Default::default()
         },
     ]
 }
@@ -141,7 +142,31 @@ fn hud() -> Hud {
     vehicle[U::HAS_MAP_TEXTURE] = 1.;
     vehicle[U::SCALE] = 2.;
     hud.unit_defs = vec![soldier, vehicle, vehicle];
+    for slot in 0..2 {
+        hud.posts.push(Post {
+            id: PAD + slot, row: [0.; P::WORDS], label: String::new(), map: String::new(), region: None, counts: [[0.; PC::WORDS]; 8],
+            count: 0, building: false, seen: None,
+            mobile: Some((slot, vec![MobileClass { id: WALKER as usize, label: String::new(), spawns: true }])),
+        });
+        hud.post_meta.push(HudPostMeta {
+            map_number: None, id: PAD + slot, name: String::new(), display_name: String::new(), position: [0.; 3], team: 0,
+            active: false, switch_radius: 0., spawnable: true,
+        });
+    }
     hud
+}
+/// The registry id of the first pad's post.
+const PAD: usize = 30;
+/// The server's own summary for a player of team 1: the posts he may spawn at, as of a tick.
+fn list(hud: &mut Hud, receiver: &Receiver, tick: f64, ended: bool, posts: &[usize]) {
+    let mut bytes = vec![0; 24];
+    bytes[8] = 1;
+    bytes[15] = ended.into();
+    bytes.extend([0, 0, posts.len() as u8]);
+    bytes.extend(posts.iter().flat_map(|post| (*post as u16).to_le_bytes()));
+    bytes.extend([0, 0]);
+    hud.own_summary.read(&bytes);
+    hud.own_summary.written = (receiver.epoch, tick);
 }
 fn screen() -> HudModel {
     let mut model = HudModel::new();
@@ -171,7 +196,13 @@ struct Shown {
     lit: Vec<(usize, Color)>,
     hulls: Vec<Color>,
 }
-fn draw(hud: &Hud, model: &mut HudModel, receiver: &Receiver) -> Shown {
+fn draw(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> Shown {
+    frame(hud, model, receiver).1
+}
+/// One frame of the HUD: the command vehicles' posts lost in it, and what it draws.
+fn frame(hud: &mut Hud, model: &mut HudModel, receiver: &Receiver) -> (Vec<(u8, usize)>, Shown) {
+    let (lost, count) = hud.feed.lost_posts(receiver);
+    hud.refresh_mobile_posts(receiver, |_| 0.);
     let mount = receiver.own.mount.and_then(|(id, life, _)| receiver.record(k::VEHICLE, id.into(), life.into()));
     let x = &mut model.input;
     x[H::DT] = 1. / 60.;
@@ -198,7 +229,7 @@ fn draw(hud: &Hud, model: &mut HudModel, receiver: &Receiver) -> Shown {
     }).collect();
     let mut hulls: Vec<(f32, Color)> = quads(HULL_ICON).map(|q| (batch.position[q * 12], tint(q))).collect();
     hulls.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Shown { slots: places.len(), lit, hulls: hulls.into_iter().map(|(_, color)| color).collect() }
+    (lost[..count].to_vec(), Shown { slots: places.len(), lit, hulls: hulls.into_iter().map(|(_, color)| color).collect() })
 }
 fn same(shown: &Shown, slots: usize, lit: &[(usize, Color)], hulls: &[Color], step: &str) {
     // The colours only: the panel and the radar each fade by their own clock.
@@ -216,13 +247,13 @@ fn same(shown: &Shown, slots: usize, lit: &[(usize, Color)], hulls: &[Color], st
 #[test]
 fn seat_pips_and_the_map_follow_everyone_aboard_locally_and_online() {
     for local in [true, false] {
-        let (hud, mut model) = (hud(), screen());
+        let (mut hud, mut model) = (hud(), screen());
         let (mut world, mut receiver) = (Authority::default(), client(local));
         let tank = |life| hull(20, life, TANK, 1., 0., 3);
         let mut step = |receiver: &mut Receiver, own: Option<(u32, u32, usize)>, rows: &[Vec<WireRecord>], what: &str, slots, lit: &[(usize, Color)], color| {
             world.tick(receiver, local, rows);
             sit(receiver, own);
-            same(&draw(&hud, &mut model, receiver), slots, lit, &[color], &format!("{what} (local: {local})"));
+            same(&draw(&mut hud, &mut model, receiver), slots, lit, &[color], &format!("{what} (local: {local})"));
         };
         let on_foot = |id| rider(id, 1., None);
         let aboard = |id, seat| rider(id, 1., Some((20, seat)));
@@ -257,7 +288,7 @@ fn seat_pips_and_the_map_follow_everyone_aboard_locally_and_online() {
 #[test]
 fn a_hull_on_the_map_shows_by_whoever_holds_it() {
     for local in [true, false] {
-        let (hud, mut model) = (hud(), screen());
+        let (mut hud, mut model) = (hud(), screen());
         let (mut world, mut receiver) = (Authority::default(), client(local));
         // The player's sensor reaches 50 m. A tank of each team stands inside it and one of each outside.
         let mut look = |receiver: &mut Receiver, crews: [Option<(f64, u32)>; 4]| {
@@ -270,7 +301,7 @@ fn a_hull_on_the_map_shows_by_whoever_holds_it() {
             }
             rows.extend([(20, 1., 20.), (21, 2., 40.), (22, 1., 80.), (23, 2., 100.)].map(|(id, team, x)| hull(id, 1, TANK, team, x, 2)));
             world.tick(receiver, local, &rows);
-            draw(&hud, &mut model, receiver).hulls
+            draw(&mut hud, &mut model, receiver).hulls
         };
         let check = |shown: &[Color], expected: &[Color], step: &str| {
             same(&Shown { slots: 0, lit: vec![], hulls: shown.to_vec() }, 0, &[], expected, step);
@@ -285,30 +316,132 @@ fn a_hull_on_the_map_shows_by_whoever_holds_it() {
         check(&shown, &[GREEN, GRAY, GREEN, RED], "taken");
         // Everyone gets out again.
         let shown = look(&mut receiver, [None; 4]);
-        check(&shown, &[GRAY, GRAY, GRAY, GRAY], "left");
-        // Nobody on his team holds the enemy's far tank now, so it fades out as any lost contact does.
-        assert!(shown[0][3] < 1. && shown[1..].iter().all(|hull| hull[3] == 1.), "{shown:?}");
+        // Nobody on his team holds the enemy's far tank now, so it is off the map at once: left to fade,
+        // it would show the next enemy to board it.
+        check(&shown, &[GRAY, GRAY, GRAY], "left");
     }
 }
 
 #[test]
 fn an_enemy_who_takes_our_hull_out_of_sensor_range_is_not_given_away() {
-    let (hud, mut model) = (hud(), screen());
-    let (mut world, mut receiver) = (Authority::default(), client(false));
-    let ours = || hull(20, 1, TANK, 1., 100., 2);
-    world.tick(&mut receiver, false, &[rider(OWN, 1., None), rider(2, 2., Some((20, 0))), ours()]);
-    assert_eq!(draw(&hud, &mut model, &receiver).hulls, Vec::<Color>::new());
+    for (local, class) in [(true, TANK), (false, TANK), (false, WALKER)] {
+        let (mut hud, mut model) = (hud(), screen());
+        let (mut world, mut receiver) = (Authority::default(), client(local));
+        let empty = if class == WALKER { GREEN } else { GRAY };
+        let mut look = |hud: &mut Hud, seat: Option<(u32, usize)>, x: f64| {
+            world.tick(&mut receiver, local, &[rider(OWN, 1., None), rider(2, 2., seat), hull(20, 1, class, 1., x, 2)]);
+            draw(hud, &mut model, &receiver).hulls
+        };
+        let check = |shown: &[Color], expected: &[Color], step: &str| {
+            same(&Shown { slots: 0, lit: vec![], hulls: shown.to_vec() }, 0, &[], expected, &format!("{step} (local: {local}, class {class})"));
+        };
+        // Ours and empty, it is on the map wherever it stands.
+        for _ in 0..3 {
+            check(&look(&mut hud, None, 100.), &[empty], "empty");
+        }
+        for _ in 0..3 {
+            check(&look(&mut hud, Some((20, 0)), 100.), &[], "taken unseen");
+        }
+        // A sensor finds it, and it fades from there as any lost contact does.
+        check(&look(&mut hud, Some((20, 0)), 40.), &[RED], "found");
+        let shown = look(&mut hud, Some((20, 0)), 100.);
+        check(&shown, &[RED], "lost again");
+        assert!(shown[0][3] < 1., "{shown:?}");
+        // An enemy army down to its last soldiers is on the map in full.
+        hud.teams[2] = [0.; 4];
+        let shown = look(&mut hud, Some((20, 0)), 100.);
+        check(&shown, &[RED], "few left");
+        assert_eq!(shown[0][3], 1.);
+    }
 }
 
 #[test]
-fn an_empty_command_vehicle_keeps_its_teams_colour() {
-    let (hud, mut model) = (hud(), screen());
-    let (mut world, mut receiver) = (Authority::default(), client(false));
-    let walkers = || [hull(20, 1, WALKER, 1., 20., 3), hull(21, 1, WALKER, 2., 40., 3)].concat();
-    world.tick(&mut receiver, false, &[rider(OWN, 1., None), walkers()]);
-    same(&draw(&hud, &mut model, &receiver), 0, &[], &[RED, GREEN], "empty");
-    world.tick(&mut receiver, false, &[rider(OWN, 1., None), rider(2, 2., Some((20, 1))), walkers()]);
-    same(&draw(&hud, &mut model, &receiver), 0, &[], &[RED, RED], "taken");
+fn a_captured_command_vehicle_stays_its_captors_until_it_is_replaced() {
+    for local in [true, false] {
+        let (mut hud, mut model) = (hud(), screen());
+        let (mut world, mut receiver) = (Authority::default(), client(local));
+        // Hull 21 is the furthest, so its marker comes first; `owners` is each pad's post.
+        let mut step = |crews: [Option<(u32, usize)>; 2], life: u32, dying: bool, hulls: &[Color], owners: [u8; 2], lost: &[(u8, usize)], what: &str| {
+            let mut ours = hull(20, life, WALKER, 1., 20., 3);
+            if dying {
+                ours[0].state = WireRecordState::F64(6.);
+            }
+            world.tick(&mut receiver, local, &[
+                rider(OWN, 1., None), rider(2, 2., crews[0]), rider(3, 1., crews[1]), ours, hull(21, 1, WALKER, 2., 40., 3),
+            ]);
+            let what = format!("{what} (local: {local})");
+            let (gone, shown) = frame(&mut hud, &mut model, &receiver);
+            same(&shown, 0, &[], hulls, &what);
+            assert_eq!(hud.post_meta.iter().map(|post| post.team).collect::<Vec<_>>(), owners, "{what}");
+            assert_eq!(gone, lost, "{what}");
+        };
+        step([None; 2], 1, false, &[RED, GREEN], [1, 2], &[], "empty");
+        // Each side takes the other's, by any seat.
+        step([Some((20, 1)), Some((21, 0))], 1, false, &[GREEN, RED], [2, 1], &[], "taken");
+        for _ in 0..3 {
+            step([None; 2], 1, false, &[GREEN, RED], [2, 1], &[], "left");
+        }
+        // Destroyed, it was its captors' post, and so is its wreck.
+        for lost in [&[(2, WALKER as usize)][..], &[]] {
+            step([None; 2], 1, true, &[GREEN, RED], [2, 1], lost, "burning out");
+        }
+        // The next one on the pad is ours again.
+        step([None; 2], 2, false, &[GREEN, GREEN], [1, 1], &[], "replaced");
+    }
+}
+
+#[test]
+fn a_late_joiner_learns_who_holds_an_empty_command_vehicle_from_his_spawn_list() {
+    let crews = [None; 2];
+    let both = |hud: &mut Hud, model: &mut HudModel, receiver: &Receiver| {
+        let shown = draw(hud, model, receiver);
+        (shown.hulls, [hud.post_meta[0].team, hud.post_meta[1].team])
+    };
+    let tick = |world: &mut Authority, receiver: &mut Receiver, crews: [Option<(u32, usize)>; 2]| {
+        world.tick(receiver, false, &[
+            rider(OWN, 1., None), rider(2, 2., crews[0]), rider(3, 1., crews[1]),
+            hull(20, 1, WALKER, 1., 20., 3), hull(21, 1, WALKER, 2., 40., 3),
+        ]);
+    };
+    let start = || {
+        let (mut world, mut receiver) = (Authority::default(), client(false));
+        tick(&mut world, &mut receiver, crews);
+        (hud(), screen(), world, receiver)
+    };
+    // Before a list, the team each spawned for is all there is to go by.
+    let (mut hud, mut model, mut world, mut receiver) = start();
+    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
+    // Both were captured before he came: only the enemy's old one is his to spawn at.
+    let now = receiver.latest;
+    list(&mut hud, &receiver, now, false, &[5, PAD + 1]);
+    let (hulls, owners) = both(&mut hud, &mut model, &receiver);
+    same(&Shown { slots: 0, lit: vec![], hulls }, 0, &[], &[GREEN, RED], "listed");
+    assert_eq!(owners, [2, 1]);
+    // A crew he sees is newer than that list, and still is when it has left.
+    tick(&mut world, &mut receiver, [Some((21, 0)), Some((20, 0))]);
+    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
+    tick(&mut world, &mut receiver, crews);
+    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2]);
+    // A boarding he never saw shows in the next list.
+    tick(&mut world, &mut receiver, crews);
+    let now = receiver.latest;
+    list(&mut hud, &receiver, now, false, &[PAD, PAD + 1]);
+    assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 1]);
+
+    // A list that says nothing of who holds them changes nothing.
+    for case in ["ended", "no spawn points", "older", "another battle", "2005"] {
+        let (mut hud, mut model, _, mut receiver) = start();
+        let now = receiver.latest;
+        list(&mut hud, &receiver, now, case == "ended", &[]);
+        match case {
+            "no spawn points" => hud.posts.iter_mut().for_each(|post| post.mobile.as_mut().unwrap().1[0].spawns = false),
+            "older" => hud.own_summary.written.1 -= 1.,
+            "another battle" => hud.own_summary.written.0 += 1.,
+            "2005" => receiver.control_family = Swbf2,
+            _ => {}
+        }
+        assert_eq!(both(&mut hud, &mut model, &receiver).1, [1, 2], "{case}");
+    }
 }
 
 #[test]
@@ -320,7 +453,7 @@ fn a_2005_battle_and_a_turret_keep_their_own_look() {
     let mut x = vec![0.; hud_model::INPUT_LEN];
     hud.publish_units(&mut x, &receiver);
     let tank = (0..2).map(|i| hud_model::UNITS + i * U::WORDS).find(|at| x[at + U::KIND] == 2.).unwrap();
-    assert_eq!((x[tank + U::TEAM], x[tank + U::VACANT]), (1., 0.));
+    assert_eq!((x[tank + U::TEAM], x[tank + U::VACANT], x[tank + U::TEAM_BY_CREW]), (1., 0., 0.));
 
     let mut gun = [0.; r::STRIDE];
     gun[r::KIND] = k::TURRET.into();
