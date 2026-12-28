@@ -191,8 +191,9 @@ EOF
   # picks other features and builds the client again. Only bfe-client has a test named audio.
   ALSA_CONFIG_PATH="${alsa_conf}" \
   BFE_AUDIO_NULL=1 \
+  BFE_AUDIO_DEVICE=default \
     cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" \
-      --test audio -- --ignored --nocapture
+      --test audio -- --ignored --exact cpal_null_device_runs_master_pcm --nocapture
 fi
 
 if ! wants lint; then

@@ -50,3 +50,24 @@ fn cpal_null_device_runs_master_pcm() {
     device.pause().unwrap();
     device.play().unwrap();
 }
+
+// Which output device the client opens is part of the sound the player hears:
+// with ALSA's default PCM pointing at a dummy (as an unwanted HDMI output
+// would), a running PipeWire or PulseAudio server's device is the one to open,
+// so the desktop's chosen output plays. Run it inside a privately configured
+// server (its own runtime directory and a null sink) with
+// BFE_AUDIO_EXPECT_DEVICE naming the device that must open ('pulse',
+// 'pipewire' or 'default' for plain ALSA, or with BFE_AUDIO_DEVICE set).
+#[test]
+#[ignore = "requires a privately configured audio server (BFE_AUDIO_EXPECT_DEVICE)"]
+fn chosen_output_device_is_the_expected_one() {
+    let want = std::env::var("BFE_AUDIO_EXPECT_DEVICE").expect("BFE_AUDIO_EXPECT_DEVICE");
+    let device = AudioDevice::open(vec![0.2, -0.1, -0.2, 0.1], 48000).unwrap();
+    assert_eq!(device.name, want);
+    let start = std::time::Instant::now();
+    while device.status.blocks.load(Ordering::Relaxed) < 4 && start.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    device.check().unwrap();
+    assert!(device.status.blocks.load(Ordering::Relaxed) >= 4, "the opened device never played");
+}
