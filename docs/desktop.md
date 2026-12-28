@@ -1113,38 +1113,68 @@ Eternal/prepare.log`, which Console lists under Log Reports.
 with it: when headphones are plugged in or another output is chosen, the
 game reopens its stream there within a second.
 
-**Finding your copy.** The original is a Windows game. Steam's and GOG's Mac
-clients do not install it, so on a Mac the first launch looks where a
-Windows copy can be:
+**Finding your copy.** Either classic game works on its own. Setup first
+looks for usable files in Steam libraries (including connected external
+drives), Windows Steam inside CrossOver, Whisky and Heroic bottles, and GOG
+installations recorded by Heroic or by the installer in a bottle. If it
+finds your game, choose **Prepare**. You can add the other game later with
+**Add a Game** on the main menu.
 
-- the Steam folder of the Windows Steam client inside CrossOver bottles
-  (`~/Library/Application Support/CrossOver/Bottles`), Whisky bottles and
-  the prefixes Heroic Games Launcher gives its games;
-- GOG installs recorded by Heroic or by the installer inside those bottles;
-- a folder you choose: CHOOSE GAME FOLDER opens the system's folder panel,
-  and takes the folder holding `GameData` (or `GameData` itself) wherever it
-  is, for example a copy brought over from a PC or an external drive.
+**Choose Game Folder** accepts the folder holding `GameData`, or `GameData`
+itself, including a copy brought over from a PC. **Copy from Another
+Computer** imports a prepared `.bfepack`. Neither requires Steam.
 
-When nothing is found the loader says so and offers CHOOSE GAME FOLDER and
-COPY FROM ANOTHER COMPUTER (data prepared on another computer, see "Moving
-prepared content to another computer").
+**Downloading from Steam on your Mac.** These games are listed for Windows.
+If setup finds neither, choose **Battlefront (2004)**, **Battlefront II
+(2005)** or **Both Games**. On **Add a Game** the missing game is already
+selected. If Steam is missing, choose **Get Steam for Mac**, install it and
+sign in with the account that owns the game. Return to setup. You can also
+close setup and reopen it after installing Steam.
 
-**Downloading the copy you own, without a PC.** Valve's SteamCMD downloads
-the Windows files of a game your account owns on any system. It is an Intel
-program, so an Apple silicon Mac runs it through Rosetta:
+1. Choose **Install with Steam**. Pause unrelated downloads first. The
+   Windows setting can affect other downloads until Steam restarts.
+2. Choose **1. Copy & Open Steam Console**. In Steam's Console tab, press
+   Command-V and Return. Return to setup for each remaining numbered button
+   and paste its line the same way. The first line selects Windows files.
+   The following lines request only the selected games.
+3. Follow progress in **Steam > Downloads**. Keep the library drive connected.
+   If a download stops, check the account and free disk space, then resume
+   it in Steam. Setup checks automatically. **Check Again** starts another
+   check. If one game is ready, you can prepare it now or wait for both.
+4. Once the downloads finish, or if you cancel, quit and reopen Steam to
+   restore normal Mac downloads. Choose **Prepare** to make the files the
+   engine needs, then play.
+
+**If Console is unavailable**, choose **SteamCMD Help**. Setup checks for
+SteamCMD and Homebrew and skips tools you have. On supported Apple silicon
+Macs it links to [Homebrew's package installer](https://docs.brew.sh/Installation).
+Run the `.pkg`, then return to setup. Use **Open Terminal** and paste the
+[SteamCMD installation command](https://formulae.brew.sh/cask/steamcmd)
+when offered. If macOS asks for Rosetta to run the Intel tool, allow it.
+Copy one game command at a time into Terminal and press Return. Enter the
+account name there. Only Steam or SteamCMD should ask for your password
+or Steam Guard code.
+
+**Manual SteamCMD route.** Download Valve's Mac tool in a new folder if
+you do not have it. Run the following lines in order, stopping on any error.
 
 ```bash
-mkdir ~/steamcmd && cd ~/steamcmd
-curl -L https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz | tar -xz
-./steamcmd.sh +@sSteamCmdForcePlatformType windows \
-  +force_install_dir "$HOME/Games/Star Wars Battlefront (Classic 2004)" \
-  +login YOUR_STEAM_NAME +app_update 1058020 validate +quit
+mkdir "$HOME/steamcmd" && cd "$HOME/steamcmd"
+curl -fL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz -o steamcmd_osx.tar.gz
+tar -xzf steamcmd_osx.tar.gz
 ```
 
-SteamCMD asks for the account's password and Steam Guard code itself. Then
-choose `~/Games/Star Wars Battlefront (Classic 2004)` with CHOOSE GAME
-FOLDER. A GOG copy installed with Heroic Games Launcher is found through
-Heroic's records.
+For 2004, replace `YOUR_STEAM_NAME` with your account name. For 2005 use
+`Battlefront2005` and `6060` in place of `Battlefront2004` and `1058020`.
+The command stops if the destination already exists. Keep an existing copy
+safe by choosing its folder in setup or moving it aside first.
+
+```bash
+mkdir -p "$HOME/Games" && mkdir "$HOME/Games/Battlefront2004" && \
+  "$HOME/steamcmd/steamcmd.sh" +@sSteamCmdForcePlatformType windows \
+  +force_install_dir "$HOME/Games/Battlefront2004" \
+  +login YOUR_STEAM_NAME +app_update 1058020 validate +quit
+```
 
 **Not done on macOS yet.** Aim uses the pointer movement macOS reports, which
 includes the system's pointer acceleration; unaccelerated mouse input is not

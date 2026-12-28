@@ -37,6 +37,7 @@ mod host_watch;
 mod instance;
 mod content_manage;
 mod first_run;
+mod mac_steam;
 pub(crate) mod gamepad;
 pub mod games;
 mod pace;
@@ -1496,6 +1497,7 @@ impl StandaloneWindowApp {
         self.menu_after_add = true;
         eprintln!("first run: opened from the menu for {}", family.as_str());
         setup.only = Some(family);
+        setup.offer_steam(&self.settings);
         self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
     }
 
@@ -1511,6 +1513,7 @@ impl StandaloneWindowApp {
         };
         use first_run::Action;
         match action {
+            Action::Mac(step) => model.steam_action(step),
             Action::Choose => self.choose_content_folder(),
             Action::Import => {
                 // The content in use stays what MAIN MENU returns to if this import fails.
