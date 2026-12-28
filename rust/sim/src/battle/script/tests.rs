@@ -3445,6 +3445,63 @@ fn an_eligible_empty_fleet_hull_awards_only_its_enemy() {
 
 
 #[test]
+fn awarded_hero_leaves_health_packs_and_takes_only_needed_ammo() {
+    use crate::battle::rules::{awards::Credit, hero_health};
+    use crate::ordnance::defs::{Field, ItemDef};
+    use crate::store::DefId;
+    use crate::units::f3_items;
+
+    let mut w = synthetic_world();
+    w.movement.select_family(GameFamily::Swbf2).unwrap();
+    let (r, who) = spawn_soldier(&mut w, 1., true);
+    w.sim.store.character.get_mut(who).unwrap().hero = Some(true);
+    let weapon = crate::combat::module::test_weapon(&mut w.combat, &[("ammo", 4.)]);
+    let u = w.sim.store.unit.get_mut(r).unwrap();
+    u.human = true;
+    u.hero = true;
+    u.combat.health = 40.;
+    u.combat.weapons.push(Weapon {
+        def: weapon, clip: 1., per_shot: 1., reserve: 3., ..Default::default()
+    });
+    let target = F3ItemTarget { unit: Some(r), life: u.generation, hull: None };
+    f3::items_in(&mut w.units).targets.push(target);
+    let defs = crate::ordnance::module::defs_in(&mut w.ordnance);
+    let pack = DefId(defs.item.len() as u32);
+    defs.item.push(ItemDef::read(|_| Field::Undefined));
+    let offer = |w: &mut Root, ammo| {
+        let def = F3ItemClass {
+            def: pack, health_gain: [12.; 5], ammo_gain: [ammo; 5], ..Default::default()
+        };
+        f3::items_in(&mut w.units).prepare(crate::ordnance::module::defs_in(&mut w.ordnance), def);
+        f3_items::give_in(w, 0, pack, None)
+    };
+
+    assert!(!offer(&mut w, 0.), "leave the health pack for another soldier");
+    assert!(!offer(&mut w, 1.), "full ammunition leaves the mixed pack too");
+    w.sim.store.unit.get_mut(r).unwrap().combat.weapons[0].reserve = 1.;
+    assert!(offer(&mut w, 1.));
+    let combat = &w.sim.store.unit.get(r).unwrap().combat;
+    assert_eq!((combat.health, combat.weapons[0].reserve), (40., 2.));
+
+    w.sim.store.spawning.characters.push(who);
+    hero_health::advance(&mut w, 1.);
+    assert_eq!(w.sim.store.unit.get(r).unwrap().combat.health, 30.);
+    let killer = Credit { character: Some(who), team: 1, human: true };
+    hero_health::credited_kill(&mut w, killer, 2);
+    assert_eq!(w.sim.store.unit.get(r).unwrap().combat.health, 100.);
+
+    // The same class chosen from the Hero Assault roster has ordinary health.
+    w.sim.store.character.get_mut(who).unwrap().hero = Some(false);
+    let u = w.sim.store.unit.get_mut(r).unwrap();
+    u.hero = false;
+    u.combat.health = 40.;
+    hero_health::advance(&mut w, 1.);
+    hero_health::credited_kill(&mut w, killer, 2);
+    assert!(offer(&mut w, 0.));
+    assert_eq!(w.sim.store.unit.get(r).unwrap().combat.health, 52.);
+}
+
+#[test]
 #[ignore = "requires prepared 2005 mission content"]
 fn prepared_hero_roster_and_awarded_health() {
     let m=FlatMission{map:"tat2",era:"gcw",mode:"eli",entry:"tat2g_eli",prepared:true};

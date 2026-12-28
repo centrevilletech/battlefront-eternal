@@ -56,7 +56,7 @@ pub fn f4_live_init_in(w: &mut Root) -> Option<&[f64]> {
     {
         w.battle.io = Some(Io { live, tail, descriptor: phase_row, handle, counters, counts: F4Counters::default(), version: 0, dirty_counters: true });
         w.battle.live_phase = Some(State { shell: Some(Store::default()), local: setup.local, body_revision: f3::unit_revision_in(&w.units), bodies,
-            targets: supply::Targets::new(setup.unit_capacity as usize, setup.hull_capacity as usize), supply: supply::Prepared::default(),
+            targets: supply::Targets::new(setup.unit_capacity as usize, setup.hull_capacity as usize), supply: supply::Prepared::for_family(w.movement.family()),
             stations, regenerators, traps, hulls: Vec::with_capacity(setup.hull_capacity as usize) });
         w.battle.metadata = Some(Metadata { animations: Vec::new(), gains: Vec::new(), grips: Vec::new(), sides: Vec::new() });
     }
