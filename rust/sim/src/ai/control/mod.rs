@@ -885,6 +885,7 @@ impl Core {
                 });
                 let mut agent = ObjectiveAgent::new(flavor, enhanced, post, classes);
                 agent.swbf2 = self.options.swbf2;
+                agent.captures = unit_key.is_none_or(|k| w.captures_posts(k));
                 Made::Kind(AgentKind::Objective(agent))
             }
             4.0 => Made::Kind(AgentKind::WaitSecondary),
@@ -2648,6 +2649,18 @@ impl Core {
                             } else {
                                 self.request_state(Owner::Patrol(ci), 1.0);
                             }
+                        }
+                    } else if has_region && self.objective(ci).is_some_and(|o| o.enhanced && !o.captures) {
+                        // The game's patrol waits here until the post is taken. An Enhanced hero, who cannot take
+                        // it, looks for enemies about the post: a new point in the region every few seconds.
+                        let expires = self.objective(ci).map_or(0.0, |o| o.patrol.expires);
+                        if expires == 0.0 {
+                            let wait = d.a_int(3.0, 6.0);
+                            if let Some(o) = self.objective_mut(ci) {
+                                o.patrol.expires = now + wait;
+                            }
+                        } else if expires < now {
+                            self.request_state(Owner::Patrol(ci), 2.0);
                         }
                     }
                 }

@@ -162,6 +162,12 @@ is not yet the team's), the trooper, scout and repair agents:
   shooter for 2.5 s so their own scan can find him;
 - inside the capture region, stay: they fight from where they stand.
 
+A bot whose class takes no command posts (the heroes of the 2004 game) has
+nothing to hold still for: inside an enemy post's capture region it answers
+enemies as Classic does, and with nobody to fight it moves to another point of
+the region every 3 to 6 s instead of waiting for a capture it cannot make.
+Classic keeps the game's wait.
+
 Off the run (defending a friendly post, sniping, laying mines) Classic's
 policies apply, except that a heard enemy checked in the last 10 s is not
 checked again (the Mos Eisley look-round). Grenades are always dodged.

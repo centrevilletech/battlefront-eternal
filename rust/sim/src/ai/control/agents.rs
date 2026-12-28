@@ -106,6 +106,8 @@ pub struct ObjectiveAgent {
     pub retry_at: f64,
     /// A 2005 battle (the Enhanced policies have 2005 rules).
     pub swbf2: bool,
+    /// Whether the bot's class takes command posts (a 2004 hero's does not).
+    pub captures: bool,
 }
 
 impl ObjectiveAgent {
@@ -131,6 +133,7 @@ impl ObjectiveAgent {
             failed_walks: 0,
             retry_at: 0.0,
             swbf2: false,
+            captures: true,
         }
     }
 }
