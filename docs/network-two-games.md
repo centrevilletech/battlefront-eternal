@@ -910,7 +910,10 @@ reserved = 0), nine `i16` axes (`throttle`, `roll`, `stick_x`, `stick_y`,
 duplicates. While mounted in a starfighter or remote chair, the client transmits
 at 60 Hz with one-packet redundancy of recent entries (~16 kB/s upstream on a
 clean link, ~18 to 19 kB/s at 2% packet loss, compared with ~5.5 to 7 kB/s on
-foot). The server parses the
+foot). On foot or seated, a command with a press (use, take-off, a trick, a
+weapon change, a trigger or lock tap) goes in two packets beside the newest
+command, so neither a slow frame, which makes several commands and sends one
+packet, nor one lost packet drops it. The server parses the
 records section into fixed stack storage with zero extra heap allocations and
 feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant

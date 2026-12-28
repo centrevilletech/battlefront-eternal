@@ -268,6 +268,72 @@ fn routing_and_large_group_toggles_do_not_allocate() {
     run::<64>();
 }
 
+#[test]
+fn a_soldier_leaves_a_room_inside_one_hub_without_allocating() {
+    // The only door is behind the soldier. Overlapping panels around the
+    // room use up the first local search before it can turn back outside.
+    let mut panels = Vec::new();
+    let mut panel = |x: f64, z: f64, hx: f64, hz: f64| {
+        panels.push(serde_json::json!({
+            "sourceIndex": panels.len(), "enabled": true, "flags": 1,
+            "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]
+        }));
+    };
+    for x in [-4., 4.] {
+        panel(x, 8., 4.1, 0.6);
+    }
+    for side in [1., -1.] {
+        for z in [-4., 4.] {
+            panel(side * 8., z, 0.6, 4.1);
+        }
+        panel(side * 5., -8., 3., 0.6);
+    }
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [{"position":[0,0,0],"radius":16}, {"position":[0,0,60],"radius":3}],
+        "arcs": [{"start":0,"end":1,"filterFlags":1}]
+    }, "barriers": panels});
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.store.reserve_paths(8);
+    let mut world = GridWorld::new(7);
+    let mut unit = make_bot(1);
+    unit.position = Vec3::default();
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let goal = Vec3::new(0., 0., 60.);
+    let (left, allocations) = bfe_test_alloc::measure_thread(|| {
+        nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
+        let mut through_door = false;
+        for tick in 1..600 {
+            let dt = 1. / 60.;
+            world.time += dt;
+            nav.swbf2.as_mut().unwrap().begin_tick(tick);
+            nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+            assert!(!walk.failed, "lost the route at tick {tick}");
+            nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
+            let target = nav.controls[walk.control].request.steering_target;
+            let p = unit.position;
+            let (dx, dz) = (target.x - p.x, target.z - p.z);
+            let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+            unit.position = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+            assert!(
+                nav.barriers.point_clear(unit.position, 0., 1).0,
+                "entered a wall"
+            );
+            through_door |= unit.position.z < -9. && unit.position.x.abs() < 2.;
+            if unit.position.z > 10. {
+                return through_door;
+            }
+        }
+        false
+    });
+    assert!(
+        left,
+        "the soldier must leave through the door and head for the next hub"
+    );
+    assert_eq!(allocations, 0);
+}
+
 fn run<const BOTS: usize>() {
     let mut nav = build_invented_grid_nav();
     nav.prepare_owned();

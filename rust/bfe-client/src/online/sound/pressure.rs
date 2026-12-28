@@ -103,3 +103,44 @@ fn a_full_stream_worker_defers_a_healthy_bed() {
     ));
     assert!(p.streams.census().any(|(id, _)| id == bed));
 }
+
+/// Every 2004 battle whose mission names a team's order to return has that line ready to stream.
+#[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+fn every_order_to_return_has_a_voice_line() {
+    let root = std::env::var("BFE_CONTENT_DIR").unwrap();
+    let mut maps: Vec<String> = std::fs::read_dir(std::path::Path::new(&root).join("maps")).unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    maps.sort();
+    let battles: Vec<(&str, &str)> = maps.iter().flat_map(|map| ["rep", "all"].map(|side| (map.as_str(), side))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let lines: usize = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+            let mut lines = 0;
+            while let Some((map, side)) = battles.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                lines += orders_ready(&root, map, side);
+            }
+            lines
+        })).collect();
+        workers.into_iter().map(|worker| worker.join().unwrap()).sum()
+    });
+    assert!(lines > 0);
+}
+
+/// How many teams' orders a battle has ready, every one its mission names; none where the map has no such battle.
+fn orders_ready(root: &str, map: &str, side: &str) -> usize {
+    let args = ["--local", map, root, "--side", side].map(String::from);
+    let options = crate::local::options::Options::parse(&args, None).unwrap().unwrap();
+    let Ok(launch) = crate::local::launch::Prepared::new(&options) else { return 0 };
+    let bank = bfe_content_native::Loader::new(root, bfe_family::GameFamily::Swbf1).load(map, &launch.admission.query).unwrap();
+    let mission = bank.content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(bfe_content::Value::as_str).unwrap_or("");
+    let (level, manifest) = crate::online::sound_data::read_manifest(|path| bank.textures.read(path), mission, map).unwrap();
+    let named = manifest.get("mission").and_then(|m| m.get("outOfBounds")).and_then(bfe_content::Value::as_object)
+        .map_or(0, |teams| teams.entries().count());
+    let prepared = Prepared::new(&bank).unwrap();
+    let p = &prepared.runtime.phase;
+    let ready = p.director.bounds.iter().filter(|&&s| s != NONE && p.streams.has_playable_segment(&p.engine, s)).count();
+    assert_eq!(ready, named, "{map} {side}");
+    println!("{map} {side} {level}: {ready} lines");
+    ready
+}

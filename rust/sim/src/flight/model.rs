@@ -683,12 +683,12 @@ impl Hull {
         let authority = if self.flight.boosting { t.boost_turn } else { 1.0 };
         self.yaw_rate += (-response(sx) * c.turn_rate * authority - self.yaw_rate) * min(1.0, c.turn_filter * dt);
         self.tilt_rate += (response(sy) * pitch_rate * authority - self.tilt_rate) * min(1.0, c.pitch_filter * dt);
-        self.flight.roll_lock = truthy(input.roll_lock);
-        // A/D roll the frame; let go, its wings level (not in space), and
-        // the roll lock holds the roll as it is.
+        self.flight.roll_lock = c.manual_roll && truthy(input.roll_lock);
+        // In 2004 the wings level automatically. Direction still selects
+        // the side of an explicit barrel trick in either game.
         let roll_rate = if self.flight.roll_lock {
             0.0
-        } else if truthy(roll) {
+        } else if c.manual_roll && truthy(roll) {
             roll * t.roll_rate
         } else if env.space || self.flight.trick.on() {
             0.0
@@ -751,7 +751,7 @@ impl Hull {
             recovery = true;
             self.flight.warning = Message::Ceiling;
         }
-        if let Some((lo, hi)) = env.bounds {
+        if let Some((lo, hi)) = env.bounds.or(env.extent.filter(|_| truthy(input.bot))) {
             let (min_v, max_v) = (Vector3::new(lo[0], lo[1], lo[2]), Vector3::new(hi[0], hi[1], hi[2]));
             let p = self.position;
             if p.x < min_v.x || p.x > max_v.x || p.z < min_v.z || p.z > max_v.z || env.space && (p.y < min_v.y || p.y > max_v.y) {

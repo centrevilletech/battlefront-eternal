@@ -24,8 +24,9 @@ the buildings itself. So:
   station is a sound emitter of its own (`rust/bfe-client`
   (`online::sound`)).
 - The repair lock is also a plain field, carried in the unit's entity state:
-  `l{i}` for a building or `v{j}` for a vehicle, which the client resolves
-  without running the lock itself (`rust/bfe-client` (`online::hud_feed`)).
+  `l{i}` for a building or `v{id}` for a vehicle's entity id, which the
+  client resolves against the live entity rows without running the lock
+  itself (`rust/bfe-client` (`online::hud_feed`, `online::hud`)).
   The second health bar (the target's health, a pad's build progress) shows
   because of this.
 - The cutter's sparks (`MuzzleFlashEffect`, `repairkit`) are the client's:
@@ -204,10 +205,12 @@ and TurretCamera, `rust/sim` (`seats`) TurretSeats).
   where his chase camera rests, brought forward to the eye's plane. The
   client and the world (for a network human, whose view arrives with his
   input) aim from the same point (`rust/sim` (`seats::turrets`)), so the gun
-  turns to what lies under his crosshair on either. The client's reticle
-  points from the drawn camera at that point, so it stays on it while a wall
-  pulls the camera in off its rest or the camera eases after a turn. Bots aim from the gun's fire point along their own
-  aim.
+  turns to what lies under his crosshair on either. Both use projectile
+  collision and ignore the turret's own body. In Battlefront II this lets
+  the player aim through soldier-only barriers and at shields that stop
+  bolts. The reticle follows that point as walls push the camera forward
+  or the camera eases after a turn. Bots aim from the gun's fire point and
+  keep the soldier collision ray.
 - **The gun** (`AimerNodeName`) turns toward the aim point from its rest pose
   within `AimerYawLimits` and `AimerPitchLimits`, which the aimer reads up
   positive (±30 and ±45 degrees unless set). The port widens its pitch limits

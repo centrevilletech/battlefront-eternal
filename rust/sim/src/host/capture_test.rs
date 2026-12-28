@@ -321,3 +321,49 @@ fn landed_transport_spawn_choices_are_registered_posts() {
     assert!(transports > 0, "Bespin Platforms in the Clone Wars has landing transports");
     context.dispose().unwrap();
 }
+
+/// Every live vehicle's repair lock key names its immutable entity id
+/// (`v<target_id>`), not its vehicles-list index or spawn pad index. On Bespin
+/// Platforms (`bes1a`), pad 0 is unspawned at start so every vehicle's list
+/// index differs from its pad slot; late-activated variants also get their own
+/// entity id key from the pre-interned table.
+#[test]
+fn vehicle_repair_lock_keys_match_entity_ids_across_mismatched_pads_and_variants() {
+    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let context = Context::new();
+    let options = Options { map: "bes1".into(), side: "imp".into(), enhanced: false, seed: 1, heroes: false, unit: None, name: None, bots: Default::default(), ..Default::default() };
+    let files = bfe_content::files::DirFiles::new(std::path::Path::new(&content), bfe_family::GameFamily::Swbf1);
+    context.world_admit(&files, &options).expect("admission");
+    let (live, mismatched, prepared) = context.owned(|w| {
+        let mut live = 0usize;
+        let mut mismatched = 0usize;
+        for (index, &r) in w.sim.store.vehicles.vehicles.iter().enumerate() {
+            let v = w.sim.store.vehicle.get(r).expect("live vehicle");
+            let key = crate::units::f3_hulls::lock_key_in(&w.units, r);
+            let text = String::from_utf16_lossy(w.sim.strings.units(key));
+            assert_eq!(text, format!("v{}", v.target_id as u32), "live vehicle {index} on pad {}", v.slot_index);
+            if index != v.slot_index as usize {
+                mismatched += 1;
+            }
+            live += 1;
+        }
+        // Activate a prepared (unborn) team variant and verify its key also matches its new entity id.
+        let unborn = w.sim.store.vehicle.iter().find_map(|(r, _)| (!w.sim.store.vehicles.vehicles.contains(&r)).then_some(r));
+        let mut prepared = 0usize;
+        if let Some(r) = unborn {
+            let index = w.sim.store.vehicles.vehicles.len();
+            w.sim.store.vehicles.vehicles.push(r);
+            crate::units::f3_hulls::activate_in(w, r, index);
+            let v = w.sim.store.vehicle.get(r).expect("activated vehicle");
+            let key = crate::units::f3_hulls::lock_key_in(&w.units, r);
+            let text = String::from_utf16_lossy(w.sim.strings.units(key));
+            assert_eq!(text, format!("v{}", v.target_id as u32), "activated variant on pad {}", v.slot_index);
+            assert_ne!(text, format!("v{index}"), "activated variant key must be target_id, not list index");
+            prepared += 1;
+        }
+        (live, mismatched, prepared)
+    }).unwrap();
+    assert!(live > 0 && mismatched > 0, "bes1a must have live vehicles with mismatched pad/index (live={live}, mismatched={mismatched})");
+    assert!(prepared > 0, "bes1a must have prepared variants to activate");
+    context.dispose().unwrap();
+}

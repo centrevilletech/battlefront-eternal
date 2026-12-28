@@ -103,6 +103,9 @@ pub mod buildings;
 pub mod animated_props;
 
 mod space_doors;
+
+#[cfg(test)]
+mod mounted_gun_tests;
 pub(crate) mod ground_doors;
 #[cfg(test)]
 mod swbf2_guns_census;

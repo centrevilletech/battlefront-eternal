@@ -546,7 +546,7 @@ impl TurretSide {
 pub fn turret_aim_point<W: SeatWorld + ?Sized>(w: &mut W, t: &mut TurretSide, first_person: bool, direction: &Vector3, collide: bool, exclude: Option<u32>) -> Vector3 {
     let (yaw, pitch) = (t.yaw, t.pitch);
     let from = t.aim_origin(first_person, yaw, pitch);
-    let wall = if collide { w.cast(&from, direction, AIM_REACH, t.desc.body) } else { None };
+    let wall = if collide { w.cast_sight(&from, direction, AIM_REACH, t.desc.body) } else { None };
     let mut far = match wall {
         Some(h) => h.distance,
         None => AIM_REACH,
@@ -824,7 +824,13 @@ impl Crews {
         // own page aims, a bot's from the gun's fire point.
         let from = if person { t.aim_origin(facts.combat.first_person, t.yaw, t.pitch) } else { muzzle };
         let body = t.desc.body;
-        let hit = if collide { foreign!(self, st, w, w.cast(&from, &view, AIM_REACH, body)) } else { None };
+        let hit = if !collide {
+            None
+        } else if person {
+            foreign!(self, st, w, w.cast_sight(&from, &view, AIM_REACH, body))
+        } else {
+            foreign!(self, st, w, w.cast(&from, &view, AIM_REACH, body))
+        };
         let mut far = hit.map_or(AIM_REACH, |hit| hit.distance);
         if person {
             if let Some(distance) = foreign!(self, st, w, w.raycast_units(&from, &view, far, unit)) { far = distance; }

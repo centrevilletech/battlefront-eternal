@@ -4,10 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Choose which monitor the fullscreen game fills, under VIDEO OPTIONS, MONITOR. Thanks to pagea-dev, who built it.
-New: Discord can show the map and server you are playing. It stays off until you say yes, and you can share only the game's name. Thanks to Dylan (nalyDzzz), who built it.
-New: On a Steam Deck and other small screens the menus fit, and a controller can reach every field, list and button.
-New: RESOLUTION shows the size that AUTOMATIC uses.
-Fixed: A large INTERFACE SCALE no longer pushes titles, lists and buttons off the screen. Your chosen scale is kept for larger displays.
-Fixed: Long lists in Options, Instant Action, Multiplayer and the pause menu follow the selected row.
-Fixed: The Discord row in Options says CONNECTED only when Discord has answered, and the activity clears when you quit.
+New: GAMEPLAY TOOLTIPS can be turned off in both games. Suggested by davidshort3266 and Muffin Man, built by Dylan (nalyDzzz).
+New: Battlefront II chat has its own space, so a burst of kills no longer pushes messages away. Built by Dylan (nalyDzzz).
+New: Bug reports can carry a nickname for public credit. It stays off until you choose it.
+New: Linux sound follows your desktop's chosen output (thanks joshadams1134), and MOVEMENT THRESHOLD tames a sensitive movement stick (built by Dylan, suggested by Varsyn).
+Fixed: Tanks, walkers and turrets hit what the reticle points at. Walkers steer and tread properly, and the AT-TE's guns have their sounds and flashes back.
+Fixed: Battlefront (2004) starfighters fly without manual roll, reach the edge of the map, and no longer smear when you switch views.
+Fixed: Starfighters can be boarded in every Battlefront II space mode, and troopers find their way out of the Geonosis bunker.
+Fixed: Interrupted Battlefront II setups recover, gunshots no longer go missing, and close cameras no longer show a face on a backpack.
