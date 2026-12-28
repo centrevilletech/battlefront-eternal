@@ -4,9 +4,9 @@ Every aircraft uses the same flight model, regardless of the map's source game.
 Each craft flies as its own ODF has it in the 2004 game: its speeds, how fast
 it turns and pitches, how it leans into a turn and levels its wings, its lift
 off a pad and its landing (see [Movement](#movement)) and its pilot's chase
-camera and fields of view (see [Camera](#camera)). A/D roll, boost, tricks,
+camera and fields of view (see [Camera](#camera)). Boost, tricks,
 the landing prompt and the combat assists are the port's own tuning, shared
-by class.
+by class. Manual roll and roll lock are available only in Battlefront II.
 Imported meshes, seats, hardpoints, weapons and collision geometry remain
 assets.
 
@@ -57,12 +57,12 @@ uses the game's existing play-session pointer capture.
 
 | Action | Default |
 | --- | --- |
-| Roll | A / D |
+| Roll (Battlefront II) | A / D |
 | Throttle / brake; release returns to cruise | W / S |
 | Boost | Shift + W |
 | Barrel roll / loop | Alt or Right Ctrl + direction / double tap |
 | Immelmann | Caps Lock |
-| Hold roll lock | Z or middle mouse |
+| Hold roll lock (Battlefront II) | Z or middle mouse |
 | Take off / land | Space |
 | Target lock (Battlefront II: next target / hold to release) | Q or Mouse 4 |
 | Primary / secondary | Left / right mouse |
@@ -70,7 +70,7 @@ uses the game's existing play-session pointer capture.
 | Enter / exit | E; in flight E bails out |
 | Next / previous seat | 1 / 2 or wheel |
 
-Gamepad: left stick yaw/pitch, right stick X roll and Y throttle/brake,
+Gamepad: left stick yaw/pitch, right stick X roll (Battlefront II) and Y throttle/brake,
 right-stick click boost, button 0 trick. Normal difficulty enables small-cone
 auto-target assistance, shot correction and sticky input; Elite disables them.
 
@@ -125,7 +125,7 @@ class, has its mutable source of truth in `rust/sim` (`flight`). Add
 `?flightDebug` to show live controls and diagnostic geometry; the controls'
 commands carry tuning changes to the simulation.
 
-| Class | A/D roll |
+| Class | Battlefront II A/D roll |
 | --- | ---: |
 | Multi-purpose fighter | 2.8 |
 | Scout fighter | 3.4 |
@@ -139,7 +139,8 @@ presses the key) shows over ground within 18 m under the hull flatter than
 0.9375, where a landing soon settles; the key lands anywhere. Power capacity 100, boost
 drain 25/s, recharge 12/s; tricks cost 30, shared cooldown 1 s, input window
 .3 s. Barrel roll .6 s with 12 m lateral displacement; loop 1.8 s; Immelmann
-1.5 s. The view blends .25 s between chase and cockpit.
+1.5 s. A 2004 pilot switches views immediately. A Battlefront II ground-map
+flyer blends between chase and cockpit over .25 s.
 
 In Battlefront I each of a craft's weapons finds its own target, by the same
 search a soldier's launcher uses ([weapon targeting](weapon-targeting.md)),
@@ -214,8 +215,9 @@ either.
     for the snowspeeder turning hard at cruise, 69° at full speed), eased at
     BankFilter;
     the frame the craft flies by, which the chase camera follows, does not
-    lean. A/D roll the frame (the port's; the 2004 game has no roll key) and
-    the wings level again when let go; space maps don't level.
+    lean. In 2004 the wings level even when a roll key is held. In Battlefront II
+    A/D roll the frame and the wings level again on release over a ground map.
+    A direction still selects the side of a barrel trick in either game.
   - *The lift.* Space starts it: the craft rises at TakeoffSpeed, an eighth of
     it on its pad and all of it TakeoffHeight up. Once its origin is
     TakeoffHeight above where it rests (LandedHeight) it goes over to flight
@@ -324,7 +326,8 @@ Its field of view is ThirdPersonFOV across, 48° unless the section sets one,
 the vertical following the window's shape; it does not change with speed or
 boost, and no motion blur is drawn aboard a craft. In the cockpit the eye is
 EyePointOffset on the drawn hull, looking along the nose, at FirstPersonFOV.
-The port blends a switch between the two over .25 s. The pilot's reticle
+In 2004 a view switch cuts directly to the eye or the unobstructed part
+of the chase boom. Normal chase easing resumes from there. The pilot's reticle
 marks where the nose points, above the middle of the screen by TiltValue.
 
 | Craft | TrackCenter | TrackOffset | TiltValue | AimTension | MoveTension | FOV, chase / cockpit |
@@ -570,12 +573,11 @@ leaves that track out.
   the fire points are read, and so does the render pass that `Vehicles.update`
   runs on every host after it. The gear is the craft's flight state there and
   in the pilot's own replay (`rust/sim/src/client/hulls.rs`) and
-  correction. A client has every other craft only from its records, which
-  carry its flight state but not its gear: the gear follows that state by the
-  world's own rule (the same ray down for the lift, 1/`TakeoffTime` stowing,
-  the landing's ease over its time), so another player's or a bot's craft
-  shows what its pilot sees within a tick (`followFlightState`, called by
-  `rust/sim` (`wire`)). Nothing new goes on the wire.
+  correction. For other pilots and bots, the client translates the flight
+  state in each vehicle record into the animation state. A craft first seen
+  flying starts with its gear stowed. During takeoff the gear follows the
+  same ground check and timing as the pilot's. It lowers over `LandingTime`.
+  The gear position itself never goes on the wire.
 - **Content.** The clips are in each battle's vehicle pack, after every
   walker's so their offsets are unchanged, and the network fingerprint leaves a
   flyer's clips out (`rust/sim` (`wire`)): a pack prepared before
@@ -632,14 +634,14 @@ not an imported capital-ship playthrough.
 | 3 | Cruise/brake/boost | Release returns to cruise, brake respects minimum, boost exhausts the meter |
 | 4 | Vertical loop/camera | Full inversion; the camera's largest step stays near .025 rad (about 1.4°), no snap |
 | 5 | Banked pull-up | A 90° roll makes local pitch turn horizontally |
-| 6 | Flat turn/lean/level | A turn keeps the frame level and its height while the drawn hull leans; after an A/D roll, ground settles to .0005 rad, space keeps .99 |
-| 7 | Roll lock | Holds orientation for two seconds, resumes leveling on release |
+| 6 | Flat turn/lean/level | A turn keeps the frame level and its height while the drawn hull leans; 2004 ignores manual roll, Battlefront II accepts it |
+| 7 | Roll lock | Battlefront II holds orientation for two seconds, resumes leveling on release |
 | 8 | Tricks | All three complete and spend power; Immelmann reverses level, including a smooth exit from a 90° bank |
 | 9 | Collisions | A thin wall is hit by the sweep; glancing contact damages without killing, head-on destroys |
 | 10 | Boundaries | Ceiling, ground edge and space bounds warn and recover gradually |
 | 11 | Landing | Lands at speed on flat ground, a pad and in a space map's zone, and from 120 m up; a space map refuses outside its zones |
 | 12 | Lock/missiles | Explicit lock, dwell, LOS grace; at 250 m and full throttle (X-wing speeds), straight flight is hit and barrel and Immelmann evade (Battlefront II craft over a ground map) |
-| 13 | Views | .25 s cockpit blend, near plane .03 m, chase pulls inside wall obstruction |
+| 13 | Views | Immediate switch in 2004, .25 s blend on Battlefront II ground maps, near plane .03 m, chase pulls inside wall obstruction |
 | 14 | Frame rates | Identical position, quaternion and power at 30/60/144 fps |
 
 Further checks cover every locally extracted vehicle class (initialization,

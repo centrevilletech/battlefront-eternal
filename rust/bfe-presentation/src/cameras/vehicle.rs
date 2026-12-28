@@ -426,8 +426,8 @@ impl Vehicle {
     // cockpit, the eye (EyePointOffset) on the drawn hull looks along the nose.
     // The field of view across is ThirdPersonFOV behind and FirstPersonFOV in
     // the cockpit (48 degrees unless the section sets one); it does not change
-    // with speed, and nothing blurs. The port blends a switch between the two
-    // views over cameraBlendTime.
+    // with speed, and nothing blurs. A 2004 view change cuts directly to
+    // the other camera. The 2005 flyer keeps its timed blend.
     // The eased spot can lag behind a new wall: check where it will draw.
     // The way between the two views stays out of walls.
 
@@ -435,14 +435,17 @@ impl Vehicle {
     // The flight frame excludes the display bank that belongs to hull posing.
     // Pilot look and preview aim are applied in their original frames.
     // Chase turn follows AimTension; signed movement uses six MoveTensions.
-    // Cockpit/chase changes blend from the view and lens currently on screen.
-    // The blend is eased over the class's cameraBlendTime, when supplied.
+    // When supplied, cameraBlendTime eases a switch from the view
+    // and lens currently on screen.
     // A collision resolution follows blending so the transition stays clear.
     // Boost and low-health oscillations retain the vehicle's age clock.
     // They consume no cosmetic random stream and never perturb world RNG.
     // First-person near plane is restored on every cockpit frame.
     fn flight<T: Math, C: Cast>(&mut self, i: &Input, cam: &mut Camera, dt: f64, world: &mut C) {
-        let fresh = !self.set || self.last_id != i.id;
+        // Starting a chase from the cockpit would ease through the hull
+        // even without a timed blend. Start at the cleared boom instead.
+        let cut = self.first != i.first && i.blend_duration == 0.0;
+        let fresh = !self.set || self.last_id != i.id || cut;
         if !fresh && self.first != i.first {
             self.blend_p = cam.p;
             self.blend_q = cam.q;
@@ -783,6 +786,38 @@ mod tests {
             rates: [30.0; 6],
             aim: 30.0,
         }
+    }
+
+    #[test]
+    fn a_flyer_without_a_view_blend_cuts_in_both_directions() {
+        let mut craft = pilot_input(false, seat_spec([0., 2., -4.], [0., 2., 6.], 5.));
+        craft.flying = true;
+        let (mut chase, mut cam) = (Vehicle::new(), base_camera());
+        for first in [false, true, false, true] {
+            craft.first = first;
+            craft.position.z += 1.;
+            chase.frame::<V8, _>(&craft, &mut cam, 1. / 144., &mut OpenWorld);
+            let mut fresh = base_camera();
+            Vehicle::new().frame::<V8, _>(&craft, &mut fresh, 1. / 144., &mut OpenWorld);
+            assert_eq!(cam.p, fresh.p, "first={first}");
+            assert_eq!(cam.q, fresh.q);
+            assert_eq!(cam.fov, fresh.fov);
+            craft.reset = false;
+        }
+    }
+
+    #[test]
+    fn a_timed_cockpit_switch_keeps_the_2005_blend() {
+        let mut craft = pilot_input(false, seat_spec([0., 2., -4.], [0., 2., 6.], 5.));
+        craft.flying = true;
+        craft.blend_duration = 0.25;
+        let (mut chase, mut cam) = (Vehicle::new(), base_camera());
+        chase.frame::<V8, _>(&craft, &mut cam, 1. / 60., &mut OpenWorld);
+        let start = cam.p;
+        craft.reset = false;
+        craft.first = true;
+        chase.frame::<V8, _>(&craft, &mut cam, 0.125, &mut OpenWorld);
+        assert!(cam.p.distance_to(&mix(start, craft.view.eye, 0.5)) < 1e-9);
     }
 
     #[test]

@@ -683,12 +683,12 @@ impl Hull {
         let authority = if self.flight.boosting { t.boost_turn } else { 1.0 };
         self.yaw_rate += (-response(sx) * c.turn_rate * authority - self.yaw_rate) * min(1.0, c.turn_filter * dt);
         self.tilt_rate += (response(sy) * pitch_rate * authority - self.tilt_rate) * min(1.0, c.pitch_filter * dt);
-        self.flight.roll_lock = truthy(input.roll_lock);
-        // A/D roll the frame; let go, its wings level (not in space), and
-        // the roll lock holds the roll as it is.
+        self.flight.roll_lock = c.manual_roll && truthy(input.roll_lock);
+        // In 2004 the wings level automatically. Direction still selects
+        // the side of an explicit barrel trick in either game.
         let roll_rate = if self.flight.roll_lock {
             0.0
-        } else if truthy(roll) {
+        } else if c.manual_roll && truthy(roll) {
             roll * t.roll_rate
         } else if env.space || self.flight.trick.on() {
             0.0

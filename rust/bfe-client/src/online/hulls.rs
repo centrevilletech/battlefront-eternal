@@ -54,6 +54,20 @@ pub(super) fn hull_heading(row: &[f64]) -> f64 {
 pub(super) fn lean_angle(code: f64) -> f64 {
     code * std::f64::consts::PI / 32767.
 }
+
+/// The wire starts with Landed. The gear animator reserves zero for Other.
+fn gear_state(state: f64) -> f64 {
+    use bfe_presentation::layout::vehicle_flight_state as pose;
+    use bfe_sim::gen::FlightState;
+    f64::from(match FlightState::from_u8(state as u8) {
+        Some(FlightState::Landed) => pose::LANDED,
+        Some(FlightState::TakingOff) => pose::TAKING_OFF,
+        Some(FlightState::Flying) => pose::FLYING,
+        Some(FlightState::Landing) => pose::LANDING,
+        Some(FlightState::Destroyed) | None => pose::OTHER,
+    })
+}
+
 fn seat_aim(row: &[f64], mount: &[f64], seat_no: usize) -> [f64; 2] {
     // Sampled mount history uses radians. Before the first sample for a
     // seat, the vehicle row still carries the signed snapshot codes.
@@ -677,7 +691,7 @@ impl Hulls {
                 walking,
                 bike: defs.names.text(class.name).contains("speederbike"),
                 max_speed: motion.speed,
-                camera_blend: if flying {
+                camera_blend: if flying && content.family == bfe_family::GameFamily::Swbf2 {
                     bfe_sim::flight::config::Tuning::of(bfe_sim::flight::config::flight_class(defs.names.text(class.name))).camera_blend_time
                 } else {
                     0.
@@ -1049,7 +1063,7 @@ impl Hulls {
             x.fill(0.);
             x[e::RIG] = s.rig as f64;
             x[e::MODE] = if row[r::STATE] == 6. { mode::DYING } else { mode::ALIVE } as f64;
-            x[e::FLIGHT_STATE] = row[r::STATE].min(4.);
+            x[e::FLIGHT_STATE] = gear_state(row[r::STATE]);
             x[e::GEAR_FOLLOW] = m.flying as u8 as f64;
             x[e::GEAR_GENERATION] = row[r::GENERATION];
             x[e::GROUND_FROM..e::GROUND_FROM + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
@@ -1547,6 +1561,23 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn other_pilots_gear_follows_the_replicated_flight_state() {
+        use bfe_presentation::layout::vehicle_flight_state as pose;
+        use bfe_sim::gen::FlightState;
+        for (state, expected) in [
+            (FlightState::Flying, pose::FLYING),
+            (FlightState::Landing, pose::LANDING),
+            (FlightState::Landed, pose::LANDED),
+            (FlightState::TakingOff, pose::TAKING_OFF),
+            (FlightState::Destroyed, pose::OTHER),
+        ] {
+            assert_eq!(gear_state(state as u8 as f64), f64::from(expected), "{state:?}");
+        }
+        assert_eq!(gear_state(5.), f64::from(pose::OTHER)); // Ground vehicle
+        assert_eq!(gear_state(6.), f64::from(pose::OTHER)); // Dying
+    }
 
     #[test]
     fn mounted_barrel_uses_its_own_aimer_and_can_override_seat_limits() {
