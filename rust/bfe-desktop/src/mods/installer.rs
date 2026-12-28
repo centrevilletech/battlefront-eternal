@@ -16,7 +16,8 @@
 //!
 //! The archive's paths are relative to the game folder the player picks in the installer
 //! (`GameData`): `addon/...`, `data/_lvl_pc/...`. The package reader handles selected
-//! legacy Inno Setup payloads separately in `package/inno.rs`. Unsupported formats
+//! legacy Inno Setup payloads separately in `package/inno.rs`, and those with data files
+//! beside the program in `package/inno_set.rs`. Unsupported formats
 //! get a message explaining how to add the game files instead.
 
 use std::collections::VecDeque;
@@ -70,7 +71,7 @@ impl InstallerKind {
             Self::SevenZipSfx => "7-Zip self-extractor",
             Self::RarSfx => "WinRAR self-extracting archive",
             Self::ZipSfx => "ZIP self-extracting archive",
-            Self::Inno => "legacy Inno Setup package",
+            Self::Inno => "Inno Setup package",
         }
     }
 
@@ -131,12 +132,12 @@ fn le16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
-fn le32(bytes: &[u8], at: usize) -> Option<u32> {
+pub(super) fn le32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 /// An 8-byte little-endian length, when it fits this computer's address width.
-fn le_len(bytes: &[u8], at: usize) -> Option<usize> {
+pub(super) fn le_len(bytes: &[u8], at: usize) -> Option<usize> {
     let low = usize::try_from(le32(bytes, at)?).ok()?;
     let high = usize::try_from(le32(bytes, at.checked_add(4)?)?).ok()?;
     if high == 0 {

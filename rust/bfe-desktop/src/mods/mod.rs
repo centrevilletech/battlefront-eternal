@@ -1145,7 +1145,9 @@ impl ModContext {
         for layer in &new_layers {
             let path = match &layer.source {
                 package::LayerSource::Installer(p) | package::LayerSource::Plain(p) => p,
-                package::LayerSource::Inside { archive, .. } | package::LayerSource::Inno { archive, .. } => archive,
+                package::LayerSource::Inside { archive, .. }
+                | package::LayerSource::Inno { archive, .. }
+                | package::LayerSource::InnoSet { archive, .. } => archive,
                 package::LayerSource::Installed(_) => continue,
             };
             if path.is_file() && !downloads.contains_key(path) {
@@ -1191,7 +1193,9 @@ impl ModContext {
             }
         };
         for layer in &mut layers {
-            if let package::LayerSource::Inside { archive, .. } | package::LayerSource::Inno { archive, member: Some(_) } = &layer.source {
+            if let package::LayerSource::Inside { archive, .. }
+                | package::LayerSource::Inno { archive, member: Some(_) }
+                | package::LayerSource::InnoSet { archive, .. } = &layer.source {
                 layer.part.download_sha256 = downloads.get(archive).map(|(_, hash)| hash.clone());
             }
             if let package::LayerSource::Installer(p) | package::LayerSource::Plain(p)
@@ -2750,6 +2754,162 @@ mod tests {
         assert!(ctx.inspect_source(&bundle).unwrap_err().contains("additional installers"));
         fs::write(&exe, invented_inno(true)).unwrap();
         assert!(ctx.inspect_source(&exe).unwrap_err().contains("r130 ZIP"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// An invented Inno Setup program and its three data files, holding `files` (path, bytes,
+    /// components). The list is packed with LZMA and the files with LZMA2 as one run.
+    fn invented_inno_set(files: &[(&str, &[u8], &str)]) -> (Vec<u8>, Vec<Vec<u8>>) {
+        use crate::mods::installer::tests::program;
+        use sha1::Digest as _;
+        use std::io::Write as _;
+        fn le(out: &mut Vec<u8>, n: usize) {
+            out.extend(u32::try_from(n).unwrap().to_le_bytes());
+        }
+        fn long(out: &mut Vec<u8>, n: usize) {
+            le(out, n);
+            le(out, 0);
+        }
+        fn text(out: &mut Vec<u8>, text: &str) {
+            le(out, text.encode_utf16().count() * 2);
+            out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        }
+        let options = lzma_rust2::Lzma2Options::with_preset(1);
+        let window = options.lzma_options.dict_size;
+        let mut packer = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
+        files.iter().for_each(|(_, data, _)| packer.write_all(data).unwrap());
+        let mut run = vec![u8::try_from((window.ilog2() - 12) * 2).unwrap()];
+        run.extend(packer.finish().unwrap());
+
+        let (mut list, mut places, mut at) = (Vec::new(), Vec::new(), 0);
+        for index in 0..34 {
+            text(&mut list, if index == 1 { "Invented Overhaul v2" } else { "" });
+        }
+        for count in [0, 0, 0, 0, 0, 0, 0, files.len(), files.len()] {
+            le(&mut list, count);
+        }
+        list.extend([7; 90]);
+        for (index, (path, data, components)) in files.iter().enumerate() {
+            for field in ["", &format!("{{app}}\\{path}"), "", "", components, "", "", "", "", ""] {
+                text(&mut list, field);
+            }
+            list.extend([0; 20]);
+            le(&mut list, index);
+            list.extend([0; 19]);
+            for n in [0, 2, 12] {
+                le(&mut places, n);
+            }
+            for n in [at, data.len(), run.len()] {
+                long(&mut places, n);
+            }
+            places.extend(sha1::Sha1::digest(data));
+            places.extend([0; 16]);
+            places.extend([if path.ends_with("dll") { 0x90 } else { 0x80 }, 0]);
+            at += data.len();
+        }
+        let mut lzma = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &lzma_rust2::LzmaOptions::with_preset(1), true).unwrap();
+        lzma.write_all(&list).unwrap();
+        let mut packed = vec![lzma.props()];
+        packed.extend(window.to_le_bytes());
+        packed.extend(lzma.finish().unwrap());
+
+        let mut setup = program(&[(".text", 0x200, 0x200)], &[]);
+        setup[0x300..0x30a].copy_from_slice(b"Inno Setup");
+        let header = setup.len();
+        setup.extend(b"Inno Setup Setup Data (6.1.0) (u)");
+        setup.resize(header + 64, 0);
+        for (block, flag) in [(packed, 1), (places, 0)] {
+            let mut body = Vec::new();
+            for part in block.chunks(4096) {
+                body.extend(crc32fast::hash(part).to_le_bytes());
+                body.extend(part);
+            }
+            let mut head = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+            head.push(flag);
+            setup.extend(crc32fast::hash(&head).to_le_bytes());
+            setup.extend(head);
+            setup.extend(body);
+        }
+        let mut loader = b"rDlPtS\xcd\xe6\xd7\x7b\x0b\x2a".to_vec();
+        for n in [1, setup.len(), setup.len(), 0, 0, header, 0] {
+            le(&mut loader, n);
+        }
+        loader.extend(crc32fast::hash(&loader).to_le_bytes());
+        setup[0x210..0x210 + 44].copy_from_slice(&loader);
+
+        let stream = [b"zlb\x1a", &run[..]].concat();
+        let slices = stream.chunks(stream.len().div_ceil(3)).map(|part| {
+            let mut slice = b"idska32\x1a".to_vec();
+            le(&mut slice, part.len() + 12);
+            slice.extend(part);
+            slice
+        });
+        (setup, slices.collect())
+    }
+
+    #[test]
+    fn an_inno_package_with_data_files_beside_it_installs_without_its_launcher() {
+        let root = temp("inno-set");
+        let ctx = context(&root, [true, true]);
+        let noise: Vec<u8> = (0..70_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+        let files: [(&str, &[u8], &str); 9] = [
+            ("crashlog.dll", b"MZ invented", ""),
+            ("Launcher.exe", b"MZ invented", ""),
+            ("GameData\\AddOn\\abc\\addme.script", b"ucfb \x1bLua\x40 invented", ""),
+            ("GameData\\AddOn\\abc\\Data\\_lvl_pc\\abc\\abc.lvl", &noise, ""),
+            ("GameData\\Plugins\\Colours.dll", b"MZ invented", ""),
+            ("GameData\\Data\\_LVL_PC\\SIDE\\rep.lvl", b"ucfb invented", ""),
+            ("GameData\\Data\\_LVL_PC\\Common\\ENG\\common.lvl", b"ucfb words", ""),
+            ("GameData\\Data\\_LVL_PC\\FPM\\ALL\\allfalcon.lvl", b"ucfb hands", ""),
+            ("GameData\\Data\\_LVL_PC\\FPM\\IMP\\imptroop.lvl", b"ucfb hands", ""),
+        ];
+        let (setup, slices) = invented_inno_set(&files);
+        assert_eq!(slices.len(), 3);
+        let names = ["My Mod/Setup v2.exe", "My Mod/Setup v2-1.bin", "My Mod/Setup v2-2.bin", "My Mod/Setup v2-3.bin"];
+        let entries: Vec<(&str, &[u8])> = names.into_iter().zip([&setup[..], &slices[0], &slices[1], &slices[2]]).collect();
+        let archive = root.join("my download.7z");
+        seven_zip(&archive, &entries);
+        let folder = root.join("unpacked");
+        fs::create_dir_all(folder.join("My Mod")).unwrap();
+        entries.iter().for_each(|(name, data)| fs::write(folder.join(name), data).unwrap());
+
+        // From the download, its unpacked folder, or the setup program picked by itself.
+        for (path, id) in [(&archive, "archive"), (&folder, "folder"), (&folder.join(names[0]), "program")] {
+            let seen = ctx.inspect_source(path).unwrap();
+            assert_eq!((seen.game, seen.parts.len(), seen.parts[0].title.as_str()), (GameFamily::Swbf1, 1, "Invented Overhaul v2"));
+            assert_eq!((seen.addon_dirs.len(), seen.replaces.len(), seen.left_out.len()), (1, 4, 3), "{id}");
+            let installed = install(&ctx, path, Some(id));
+            let source = installed.dir.join("source");
+            assert_eq!(fs::read(source.join("GameData/AddOn/abc/Data/_lvl_pc/abc/abc.lvl")).unwrap(), noise);
+            assert_eq!(fs::read(source.join("GameData/Data/_LVL_PC/SIDE/rep.lvl")).unwrap(), b"ucfb invented");
+            assert_eq!(archive_io::list_source_files(&source).unwrap().files.len(), 6);
+            assert!(!installed.dir.join(".installers").exists());
+        }
+
+        // A cancelled install, a damaged data file and a missing one leave the mods as they were.
+        let cancel = CancelToken::new();
+        let stopped = ctx.install_from_path(&archive, None, &cancel, |p| {
+            if p.phase == ModInstallPhase::Extracting && p.done_bytes > 0. {
+                cancel.cancel();
+            }
+        });
+        assert_eq!(stopped.unwrap_err(), CANCELLED_MSG);
+        let mut damaged = slices[1].clone();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0x55;
+        fs::write(folder.join(names[2]), &damaged).unwrap();
+        ctx.install_from_path(&folder, None, &CancelToken::new(), |_| {}).unwrap_err();
+        fs::write(folder.join(names[2]), &slices[1][..middle]).unwrap();
+        assert!(ctx.install_from_path(&folder, None, &CancelToken::new(), |_| {}).unwrap_err().contains("incomplete"));
+        fs::remove_file(folder.join(names[3])).unwrap();
+        assert!(ctx.inspect_source(&folder).unwrap_err().contains("3 data files, and 2"));
+        assert_eq!(ctx.list_installed().unwrap().len(), 3);
+        assert!(fs::read_dir(&ctx.mods_dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")));
+
+        // Files that depend on a setup choice are never guessed at.
+        let (setup, _) = invented_inno_set(&[files[2], files[3], ("GameData\\Data\\_LVL_PC\\SIDE\\rep.lvl", b"ucfb", "loud")]);
+        fs::write(folder.join(names[0]), setup).unwrap();
+        assert!(ctx.inspect_source(&folder).unwrap_err().contains("setup choices"));
         let _ = fs::remove_dir_all(root);
     }
 

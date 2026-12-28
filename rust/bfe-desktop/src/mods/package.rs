@@ -12,6 +12,7 @@
 //! place in the order whatever order the parts arrive in.
 
 mod inno;
+mod inno_set;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +46,8 @@ pub enum LayerSource {
     Inside { archive: PathBuf, format: SourceFormat, rel: String },
     /// A supported legacy Inno data stream, standalone or a named ZIP member.
     Inno { archive: PathBuf, member: Option<String> },
+    /// An Inno Setup program and its data files, in an archive or folder (their paths there).
+    InnoSet { archive: PathBuf, format: SourceFormat, program: String, slices: Vec<String> },
     /// A plain archive or folder (a part of a package that is not an installer).
     Plain(PathBuf),
     /// A layer installed before, kept when another part is added (its folder).
@@ -162,6 +165,9 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         let mut reader = BufReader::with_capacity(1 << 16, file);
         let opened = installer::open_installer(&mut reader, len)?;
         if matches!(opened, Opened::Other(Some(installer::INNO))) {
+            if let Some(layer) = inno_set::beside(path)? {
+                return Ok(Some(number(vec![layer], part)));
+            }
             return Ok(Some(number(vec![inno::layer(path, &name, None, len as f64, false)?], part)));
         }
         let info = installer::archive_info(opened)?;
@@ -196,7 +202,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         return Ok(None);
     }
     // Installers and part archives are known by their contents, whatever their names.
-    let candidates: BTreeSet<String> =
+    let mut candidates: BTreeSet<String> =
         listing.files.iter().filter(|f| may_be_package_file(&f.rel_path)).map(|f| f.rel_path.clone()).collect();
     if candidates.is_empty() {
         return Ok(None);
@@ -215,6 +221,14 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         }
     }
     let mut layers = Vec::new();
+    // A setup program with data files beside it: the data files are read only at install.
+    for (program, slices) in inno_set::find(listing.files.iter().map(|f| f.rel_path.as_str())) {
+        let size = slices.iter().chain([&program]).filter_map(|rel| sizes.get(rel.as_str())).sum();
+        if let Some(layer) = inno_set::layer(path, format, program.clone(), slices.clone(), Some(&name), size)? {
+            layers.push(layer);
+            candidates.retain(|rel| *rel != program && !slices.contains(rel));
+        }
+    }
     let mut refused: Option<String> = None;
     let mut launcher: Option<String> = None;
     // RAR archives (and WinRAR self-extractors) need all their bytes to be listed: read again
@@ -587,6 +601,8 @@ pub fn layer_bytes(layer: &Layer, skip: &BTreeSet<String>) -> f64 {
     let kept: f64 = layer.listing.files.iter().filter(|f| !skip.contains(&f.rel_path)).map(|f| f.size_bytes).sum();
     match layer.source {
         LayerSource::Inside { .. } => kept + layer.part.bytes,
+        // Its data files are taken out of the download first.
+        LayerSource::InnoSet { format, .. } if format != SourceFormat::Directory => kept + layer.part.bytes,
         // The solid reader writes the data tree before removing optional files.
         LayerSource::Inno { .. } => layer.listing.total_bytes,
         _ => kept,
@@ -640,6 +656,12 @@ pub fn unpack_layers(
     for layer in layers.iter() {
         if let LayerSource::Inside { archive, format, rel } = &layer.source {
             by_archive.entry(archive.clone()).or_insert_with(|| (*format, BTreeSet::new())).1.insert(rel.clone());
+        }
+        if let LayerSource::InnoSet { archive, format, program, slices } = &layer.source {
+            if *format != SourceFormat::Directory {
+                let wanted = &mut by_archive.entry(archive.clone()).or_insert_with(|| (*format, BTreeSet::new())).1;
+                wanted.extend(slices.iter().chain([program]).cloned());
+            }
         }
     }
     if !by_archive.is_empty() {
@@ -714,6 +736,19 @@ pub fn unpack_layers(
                 result?;
             }
             LayerSource::Inno { .. } => inno::unpack(layer, work, &dest, &skip, cancel, &mut report)?,
+            LayerSource::InnoSet { archive, format, program, slices } => {
+                let mut place = |rel: &String| {
+                    if *format == SourceFormat::Directory {
+                        return Ok(archive.join(rel));
+                    }
+                    taken
+                        .remove(&(archive.clone(), rel.clone()))
+                        .ok_or_else(|| format!("{} could not be taken out of its download.", file_name_of(rel)))
+                };
+                let program = place(program)?;
+                let slices = slices.iter().map(place).collect::<Result<Vec<_>, String>>()?;
+                inno_set::unpack(layer, &program, &slices, &dest, &skip, cancel, &mut report)?;
+            }
             LayerSource::Installed(dir) => link_tree(dir, &dest, &layer.listing, &skip)?,
         }
         let kept: f64 = layer.listing.files.iter().filter(|f| !skip.contains(&f.rel_path)).map(|f| f.size_bytes).sum();
