@@ -1006,6 +1006,16 @@ fn the_chase_camera_pulls_in_from_inside_a_body_of_the_class_size() {
     assert!(close(chase_pivots(0.6, true), [[0., 0.627, 0.15], [0., 0.627, 0.15], [0., 0.3465, 0.2875]]));
 }
 
+// Terrain triangles can be hit from either side.
+struct Slope(f64, f64);
+impl Cast for Slope {
+    fn cast(&mut self, p: Vector3, d: Vector3, far: f64, _: bool) -> Option<f64> {
+        let height = |v: Vector3| v.y - self.0 * v.x - self.1 * v.z;
+        let t = -height(p) / height(d);
+        (0.0..=far).contains(&t).then_some(t)
+    }
+}
+
 #[test]
 fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
     use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
@@ -1054,16 +1064,8 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
 
     input.feet = Vector3::default();
     input.yaw = 0.;
-    // Terrain triangles can be hit from either side. On a cross-slope even
-    // a ray starting beside the pivot at the same height can be underground.
-    struct Slope(f64, f64);
-    impl Cast for Slope {
-        fn cast(&mut self, p: Vector3, d: Vector3, far: f64, _: bool) -> Option<f64> {
-            let height = |v: Vector3| v.y - self.0 * v.x - self.1 * v.z;
-            let t = -height(p) / height(d);
-            (0.0..=far).contains(&t).then_some(t)
-        }
-    }
+    // On a cross-slope even a ray starting beside the pivot at the same
+    // height can be underground.
     for (x, z, hz) in [(0.52, 0.24, 60.), (0., 0.15, 144.), (0., 0., 360.)] {
         let mut slope = Slope(x, z);
         camera.reset(&def);
@@ -1142,6 +1144,75 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         assert!(camera.reach < 1., "missed {obstacle:?}");
         assert!(cam.p.z < -0.5 && cam.p.y < 1., "eye at {:?}", cam.p);
         world.boxes.pop();
+    }
+}
+
+#[test]
+fn prone_chase_clears_a_slope_when_the_other_corner_hits_cover() {
+    use bfe_presentation::cameras::{lens::Lens, math::{add, rotate, DEG}, motion::Motion, soldier, Camera};
+    struct Covered(Slope, BoxWorld);
+    impl Cast for Covered {
+        fn cast(&mut self, p: Vector3, d: Vector3, far: f64, s: bool) -> Option<f64> {
+            let wall = self.1.cast(p, d, far, s);
+            self.0.cast(p, d, wall.unwrap_or(far), s).or(wall)
+        }
+    }
+    let mut def = soldier::Def::default();
+    def.sections[2] = soldier::Section {
+        center: [0., 0.54, 0.], offset: [0., 0., 3.2], tilt: 0.1, ..Default::default()
+    };
+    let mut camera = soldier::Soldier::new();
+    camera.chase = Some(1.);
+    camera.lens = Lens::player(1., 1., 1.);
+    let mut cam = Camera {
+        p: Vector3::default(), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.),
+        fov: 65., aspect: 16. / 9., near: 0.3, far: 1000.,
+    };
+    let input = soldier::Input {
+        feet: Vector3::new(0., 0.08, 0.), yaw: 0., pitch: 0.08, posture: 2, zoom: 1., first: false,
+        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+    };
+    for (x, left, right) in [(0.8, -2., -0.3), (-0.8, 0.3, 2.)] {
+        let boxes = vec![([left, -1., -2.5], [right, 0.6, -1.1])];
+        let mut world = Covered(Slope(x, 0.), BoxWorld { boxes });
+        camera.reset(&def);
+        camera.frame::<V8, _>(1. / 60., &input, &def, &Motion::default(), &mut cam, &mut world);
+        let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
+        for dx in [-top * cam.aspect, top * cam.aspect] {
+            let corner = add(cam.p, rotate(Vector3::new(dx, -top, -cam.near), cam.q));
+            let height = corner.y - x * corner.x;
+            assert!(height >= -1e-8, "covered slope: corner {height} m above ground");
+            assert!(corner.x <= left + 1e-8 || corner.x >= right - 1e-8 || corner.y >= 0.6 - 1e-8 || corner.z >= -1.1 - 1e-8,
+                "corner inside cover at {corner:?}");
+        }
+    }
+}
+
+#[test]
+fn rising_from_prone_at_a_wall_keeps_the_eye_continuous() {
+    use bfe_presentation::cameras::{math::DEG, motion::Motion, soldier, Camera};
+    let mut def = soldier::Def::default();
+    def.sections[2] = soldier::Section {
+        center: [0., 0.5, 0.], offset: [0., 0., 3.], tilt: 5. * DEG, ..Default::default()
+    };
+    let mut camera = soldier::Soldier::new();
+    camera.chase = Some(1.);
+    let mut cam = Camera {
+        p: Vector3::default(), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.),
+        fov: 65., aspect: 16. / 9., near: 0.3, far: 1000.,
+    };
+    let mut input = soldier::Input {
+        feet: Vector3::default(), yaw: 0., pitch: 5. * DEG, posture: 2, zoom: 1., first: false,
+        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+    };
+    let mut world = BoxWorld { boxes: vec![([-8., -1., -2.], [8., 6., -1.05])] };
+    for frame in 0..60 {
+        input.posture = if frame == 0 { 2 } else { 0 };
+        let last = cam.p.z;
+        camera.frame::<V8, _>(1. / 144., &input, &def, &Motion::default(), &mut cam, &mut world);
+        if frame > 0 {
+            assert!((last - cam.p.z).abs() < 0.04, "wall jump frame {frame}: {last} to {}", cam.p.z);
+        }
     }
 }
 
@@ -1233,8 +1304,8 @@ fn a_soldier_backed_against_a_wall_is_never_seen_from_inside() {
             let mut world = Counting { world: &mut walls, casts: 0 };
             camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
             if !swbf2 && posture == 2 {
-                // Five main rays and at most two checks per lower corner.
-                assert!((5..=9).contains(&world.casts), "prone rays: {}", world.casts);
+                // Five main rays and at most three checks per lower corner.
+                assert!((5..=11).contains(&world.casts), "prone rays: {}", world.casts);
             } else {
                 assert_eq!(world.casts, if swbf2 { 1 } else { 5 }, "rays a frame");
             }
