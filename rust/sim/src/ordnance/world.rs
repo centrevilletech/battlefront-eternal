@@ -117,7 +117,7 @@ impl From<GuardProjectile> for Shot {
 
 /// What a damage call's definition is: the round's class, a beam's
 /// copy of it carrying this step's share of the Damage (Beam.damage), or
-/// an ordnance class with a flight-age scaled direct damage override.
+/// an ordnance class with direct damage adjusted for charge or flight time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DefArg {
     Ordnance(DefId),

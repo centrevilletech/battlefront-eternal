@@ -20,7 +20,7 @@ use bfe_content_native::{
     BattleContent,
 };
 use bfe_presentation::{
-    cameras::motion::Keys as MotionKeys,
+    cameras::motion::{Keys as MotionKeys, RollClock},
     network_layout::{net_kind as k, net_record as r},
 };
 use bfe_render::instances as draw;
@@ -270,11 +270,24 @@ impl ThrowStyle {
     }
 }
 
-/// A weapon whose press is a throw: grenades, dispensers, detpacks and
-/// recon droids (the bases the battle itself treats as thrown), and any
-/// weapon in the grenade bank.
-fn is_thrown(base: &str, bank: &str) -> bool {
-    matches!(base, "grenade" | "dispenser" | "detonator" | "remote") || bank == "grenade"
+fn weapon_pose(
+    base: &str,
+    bank: &str,
+    hide_on_fire: Option<f64>,
+    max_pressed: f64,
+    fire_anim: bool,
+) -> (usize, Option<ThrowStyle>) {
+    // Honor an explicitly authored grenade bank. Infer it from the throw
+    // timer only for weapons that leave the hand.
+    if bank == "grenade" || super::lightning::thrown_weapon_kind(Some(base), hide_on_fire).is_some() {
+        return (SET_GRENADE, Some(ThrowStyle::for_weapon(base, max_pressed, fire_anim)));
+    }
+    let set = match bank {
+        "bazooka" => SET_BAZOOKA,
+        "rifle" => SET_RIFLE,
+        _ => SET_TOOL,
+    };
+    (set, None)
 }
 
 fn build_bank_sets(bank_name: &str, clips: &[Clip]) -> ([[usize; SLOT_COUNT]; SET_COUNT], Option<usize>) {
@@ -1200,17 +1213,7 @@ impl Prepared {
                 .unwrap_or("rifle")
                 .to_ascii_lowercase();
             let offhand = odf_flag(weapon.record.get("OffhandWeapon"));
-            let thrown = is_thrown(&base, &bank);
             let repair = base == "repair";
-            let set = if thrown {
-                SET_GRENADE
-            } else if bank == "bazooka" {
-                SET_BAZOOKA
-            } else if bank == "rifle" {
-                SET_RIFLE
-            } else {
-                SET_TOOL
-            };
             let channel = bfe_content::odf::num(weapon.record.get("channel"), 0.0).max(0.0) as usize;
             let no_fire_anim = odf_flag(weapon.record.get("NoFirstPersonFireAnim"));
             let prop_last = |key: &str| -> Option<&str> {
@@ -1283,10 +1286,12 @@ impl Prepared {
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(0.0);
             let registry_id = weapon.registry_id.map_or(0, usize::from);
+            let hide_on_fire = weapon.record.get("HideOnFire").and_then(Source::as_f64);
+            let (set, thrown) = weapon_pose(&base, &bank, hide_on_fire, max_pressed, fire_anim);
             weapons.push(PreparedWeapon {
                 channel,
                 set,
-                thrown: thrown.then(|| ThrowStyle::for_weapon(&base, max_pressed, fire_anim)),
+                thrown,
                 repair,
                 no_fire_anim,
                 offhand,
@@ -1421,7 +1426,6 @@ impl Prepared {
             root_world: Matrix4::default(),
             poses: Poses::new(), rendered: false, last_flash: None,
             motion_time: std::array::from_fn(|i| self.camera_motions[i].time.iter().sum()),
-            curves: self.camera_motions,
             cloak_fade: 0.0,
             fade_blends: std::cell::RefCell::new(crate::characters::near::Blends::default()),
         })
@@ -2213,7 +2217,6 @@ pub struct Views {
     rendered: bool,
     last_flash: Option<(usize, f64)>,
     motion_time: [f64; 7],
-    curves: [MotionKeys; 7],
     cloak_fade: f64,
     fade_blends: std::cell::RefCell<crate::characters::near::Blends>,
 }
@@ -2228,20 +2231,16 @@ fn on_foot(own: &super::receiver::Own) -> bool {
 }
 
 impl Views {
-    pub(crate) fn roll_motion(&self, shown: f64) -> Option<(Vector3, Quaternion)> {
-        let (left, right, alpha, _) = self.poses.bracket(shown)?;
-        let roll = if alpha >= 1. { right.roll? } else { left.roll? };
-        let key = match roll.direction {
-            RollDirection::Left => 0,
-            RollDirection::Right => 1,
-            _ => return None,
-        };
-        let elapsed = match (left.roll, right.roll) {
-            (Some(a), Some(b)) if a.direction == b.direction && b.elapsed >= a.elapsed =>
-                a.elapsed + (b.elapsed - a.elapsed) * alpha,
-            _ => roll.elapsed,
-        };
-        Some(bfe_presentation::cameras::motion::Motion::sample_authored(&self.curves, key, elapsed))
+    /// The side roll drawn at the `shown` tick, if any, and the tick the poses are drawn at.
+    pub(crate) fn side_roll(&self, shown: f64) -> Option<(Option<SideRoll>, f64)> {
+        let (left, right, alpha, shown) = self.poses.bracket(shown)?;
+        // A roll's first published tick is one tick into it: the frames before that tick show its start.
+        let pose = if alpha >= 1. || left.roll.is_none() { right } else { left };
+        let roll = pose.roll.and_then(|roll| {
+            let dive = side_roll_dive(Some(roll));
+            (dive != 0.).then_some(SideRoll { dive, start: pose.tick - roll.elapsed * 60. })
+        });
+        Some((roll, shown))
     }
 
     pub(crate) fn class_fov(&self, class: usize) -> Option<f64> {
@@ -2836,6 +2835,30 @@ impl Prepared {
     }
 }
 
+/// A side roll on screen: its `FirstPersonMotion` dive input and the tick it began at.
+#[derive(Clone, Copy)]
+pub(crate) struct SideRoll {
+    dive: f64,
+    start: f64,
+}
+
+/// The camera motion's input from frame to frame. The motion outlasts the roll,
+/// so the roll it belongs to is remembered after the soldier is up again.
+#[derive(Default)]
+pub(crate) struct RollInput(Option<SideRoll>);
+
+impl RollInput {
+    /// This frame's dive input, and the last roll against the displayed battle's time.
+    pub(crate) fn frame(&mut self, drawn: Option<(Option<SideRoll>, f64)>) -> (f64, Option<RollClock>) {
+        let Some((roll, shown)) = drawn else {
+            self.0 = None;
+            return (0., None);
+        };
+        self.0 = roll.or(self.0);
+        (roll.map_or(0., |roll| roll.dive), self.0.map(|last| RollClock { dive: last.dive, start: last.start / 60., now: shown / 60. }))
+    }
+}
+
 /// Helper for 2005 side-roll direction conversion into `FirstPersonMotion` dive input.
 pub fn side_roll_dive(roll: Option<bfe_sim::movement::soldier::swbf2::Roll>) -> f64 {
     match roll.map(|r| r.direction) {
@@ -3211,17 +3234,49 @@ mod tests {
     }
 
     #[test]
-    fn every_thrown_base_is_a_throw_in_the_first_person_view() {
+    fn hand_thrown_weapons_use_the_grenade_set_and_launchers_keep_their_own_bank() {
         // The recon droid (base remote, no grenade bank in the 2005 data)
         // must take the thrown set like a detonator or a dispenser, or its
         // press never starts a throw and the gun stays in the view.
         for base in ["grenade", "dispenser", "detonator", "remote"] {
-            assert!(is_thrown(base, "rifle"), "{base} is thrown");
+            let (set, thrown) = weapon_pose(base, "rifle", None, 0., false);
+            assert_eq!(set, SET_GRENADE);
+            assert!(thrown.is_some(), "{base} is thrown");
         }
-        assert!(is_thrown("cannon", "grenade"));
-        assert!(!is_thrown("cannon", "rifle"));
-        assert!(!is_thrown("launcher", "bazooka"));
-        assert!(!is_thrown("repair", "tool"));
+        assert_eq!(weapon_pose("cannon", "grenade", None, 0., false).0, SET_GRENADE);
+        assert_eq!(weapon_pose("cannon", "rifle", None, 0., false).0, SET_RIFLE);
+        assert_eq!(weapon_pose("launcher", "bazooka", None, 0., false).0, SET_BAZOOKA);
+        let (set, thrown) = weapon_pose("remote", "bazooka", Some(0.), 0., false);
+        assert_eq!(set, SET_BAZOOKA);
+        assert!(thrown.is_none());
+        assert_eq!(weapon_pose("repair", "tool", None, 0., false).0, SET_TOOL);
+    }
+
+    #[test]
+    fn a_grenade_launcher_shoots_from_the_rifle_pose_at_rest_and_on_the_move() {
+        for velocity in [[0.; 3], [0., 0., 3.], [2., 0., 0.]] {
+            let mut view = fixture::admitted();
+            let gun = &mut view.weapons[0];
+            (gun.set, gun.thrown) = weapon_pose("grenade", "rifle", Some(0.), 0.6, false);
+            let mut receiver = Receiver::new(json!({}));
+            receiver.own = super::super::receiver::Own {
+                id: 6., generation: 3., class: 1, alive: true, tick: 40., velocity, ..Default::default()
+            };
+            receiver.own_fact[r::WEAPON] = 5.;
+            view.observe(&receiver);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::COMBAT as f64;
+            row[r::SCHEMA] = 8.;
+            row[r::ID] = 17.;
+            row[r::GENERATION] = 1.;
+            row[r::TICK] = 40.;
+            receiver.publications.push(&row, br#"{"kind":"shot","ownerId":6,"ownerGeneration":3,"weaponId":5}"#);
+            receiver.own.tick += 1.;
+            view.observe(&receiver);
+            assert_eq!(view.controller.clip, view.banks[0].sets[SET_RIFLE][SLOT_SHOOT]);
+            assert!(!view.controller.tossing);
+            assert_eq!(view.last_flash, Some((0, 40.)));
+        }
     }
 
     #[test]
@@ -3591,6 +3646,209 @@ mod tests {
             side_roll_dive(Some(Roll { direction: RollDirection::Right, elapsed: 0.1 })),
             1.0
         );
+    }
+
+    /// A local battle's published side rolls and the camera motion they drive, frame by frame.
+    struct RollDisplay {
+        view: Views,
+        receiver: Receiver,
+        input: RollInput,
+        motion: bfe_presentation::cameras::motion::Motion,
+        keys: Vec<MotionKeys>,
+        direction: RollDirection,
+        /// The first tick of each roll.
+        rolls: Vec<u32>,
+        published: u32,
+        speed: f64,
+    }
+
+    impl RollDisplay {
+        const TICKS: u32 = 24;
+
+        fn new(direction: RollDirection, rolls: &[u32], speed: f64) -> Self {
+            let mut receiver = Receiver::new(json!({}));
+            receiver.own = super::super::receiver::Own { id: 6., generation: 3., class: 1, alive: true, ..Default::default() };
+            Self { view: fixture::admitted(), receiver, input: Default::default(), motion: bfe_presentation::cameras::motion::Motion::new(),
+                keys: side_roll_curves(), direction, rolls: rolls.to_vec(), published: 0, speed }
+        }
+
+        /// One frame `dt` seconds after the last, showing the battle at the `shown` tick.
+        fn frame(&mut self, dt: f64, shown: f64, eyes: bool) -> Vector3 {
+            use bfe_sim::{movement::soldier::swbf2::Roll, units::infantry::Sample};
+            while f64::from(self.published) < shown {
+                self.published += 1;
+                let roll = self.rolls.iter().filter_map(|start| self.published.checked_sub(*start)).find(|tick| *tick < Self::TICKS)
+                    .map(|tick| Roll { direction: self.direction, elapsed: f64::from(tick + 1) / 60. });
+                self.receiver.own.tick = f64::from(self.published);
+                self.receiver.own.posture = usize::from(roll.is_some());
+                self.receiver.infantry = Some(Sample { jump_count: 0, land_cooldown: 0., tumble: None, tumble_state: None, id: 6,
+                    generation: 3., energy: 1., exhausted: false, sprint: false, sprint_time: None, roll, roll_seconds: 0.4,
+                    combo: None, state_time: 0., anim_time: 0., blades_off: 0, turn_factor: 1., swing_turn: 0., saber: None,
+                    combo_state: None, buttons_armed: 0, saber_locked: false });
+                self.view.observe(&self.receiver);
+            }
+            let (dive, clock) = self.input.frame(self.view.side_roll(shown));
+            self.motion.roll = clock;
+            // The drawn body takes its posture from the later of the two ticks around the frame.
+            let posture = self.receiver.own.posture;
+            self.motion.update(dt, posture, 0, dive, Vector3::new(self.speed, 0., 0.), eyes, &self.keys);
+            self.motion.offset()
+        }
+    }
+
+    /// Three seconds of side rolls at `hz` by a soldier who was already moving, so his head
+    /// bobs, and who stops after them: each frame's tick and the motion's eye offset.
+    fn drawn_side_rolls(direction: RollDirection, rolls: &[u32], hz: f64) -> Vec<(f64, Vector3)> {
+        let mut display = RollDisplay::new(direction, rolls, 6.);
+        (1..=(3. * hz) as u32)
+            .map(|frame| {
+                let shown = f64::from(frame) * 60. / hz;
+                if shown >= 110. { display.speed = 0.; }
+                (shown, display.frame(1. / hz, shown, true))
+            })
+            .collect()
+    }
+
+    /// Invented curves: a side roll's camera motion of 0.6 s, longer than the roll itself, and a
+    /// getting-up motion that would show if it played after one.
+    fn side_roll_curves() -> Vec<MotionKeys> {
+        let mut keys: Vec<MotionKeys> = (0..7).map(|_| MotionKeys::default()).collect();
+        for (key, side) in [(0, -0.2), (1, 0.2)] {
+            keys[key] = MotionKeys {
+                position: vec![[side, -0.4, 0.], [0.; 3]],
+                slope: vec![[0.; 3]; 2],
+                turn: vec![[0.; 3]; 2],
+                turn_slope: vec![[0.; 3]; 2],
+                time: vec![0.3, 0.3],
+            };
+        }
+        keys[5] = MotionKeys {
+            position: vec![[0., 0.9, 0.], [0.; 3]],
+            slope: vec![[0.; 3]; 2],
+            turn: vec![[0.; 3]; 2],
+            turn_slope: vec![[0.; 3]; 2],
+            time: vec![0.1, 0.1],
+        };
+        keys
+    }
+
+    #[test]
+    fn a_side_roll_plays_its_whole_camera_motion_alone_and_returns_without_a_jump() {
+        for (direction, side) in [(RollDirection::Left, -0.2), (RollDirection::Right, 0.2)] {
+            for hz in [30.0_f64, 60., 144., 500.] {
+                let drawn = drawn_side_rolls(direction, &[30], hz);
+                let frame = 60. / hz;
+                // These curves, joined from the top of the bob, move the eye less than 3.5 m/s.
+                for pair in drawn.windows(2) {
+                    let step = pair[0].1.distance_to(&pair[1].1);
+                    assert!(step < 3.5 / hz, "{direction:?} at {hz} Hz: {step} m in the frame at tick {}", pair[1].0);
+                }
+                let at = |tick: f64| drawn.iter().find(|(shown, _)| *shown >= tick - 1e-9).unwrap().1;
+                // First key: 0.3 s after the roll's first tick, to a frame. No bob on top of it.
+                let low = drawn.iter().map(|(_, eye)| eye.y).fold(f64::INFINITY, f64::min);
+                assert!((low + 0.4).abs() < 0.01, "{hz} Hz: lowest {low}");
+                assert!((at(46.).x - side).abs() < 0.03, "{hz} Hz: {}", at(46.).x);
+                // The roll's last tick is 53. Its motion is still bringing the eye back up.
+                let end = at(55. + frame).y;
+                assert!(end < -0.1, "{hz} Hz: the motion was cut at the roll's end: {end}");
+                // Back at the eye with nothing left over, and never above the bob's 0.1 m.
+                assert!(drawn.iter().all(|(_, eye)| eye.y < 0.13), "{hz} Hz: another motion played");
+                assert!(drawn.last().unwrap().1.length() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn a_roll_held_into_the_next_restarts_the_camera_motion_at_every_frame_rate() {
+        for hz in [24.0_f64, 30., 60., 144., 500.] {
+            // One tick between the two rolls, which a slow display can step over.
+            let drawn = drawn_side_rolls(RollDirection::Right, &[30, 55], hz);
+            let low = |from: f64, to: f64| drawn.iter().filter(|(tick, _)| (from..to).contains(tick)).map(|(_, eye)| eye.y).fold(f64::INFINITY, f64::min);
+            assert!((low(30., 55.) + 0.4).abs() < 0.05, "{hz} Hz: {}", low(30., 55.));
+            assert!((low(68., 82.) + 0.4).abs() < 0.05, "{hz} Hz: {}", low(68., 82.));
+            for pair in drawn.windows(2) {
+                assert!(pair[0].1.distance_to(&pair[1].1) < 4. / hz, "{hz} Hz at tick {}", pair[1].0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_paused_battle_holds_the_side_rolls_camera_motion_where_it_was() {
+        // In the roll (ticks 30 to 53), and in the part of the motion that follows it.
+        for hold in [40.0_f64, 58.] {
+            for hz in [30.0_f64, 60., 144.] {
+                let mut played = RollDisplay::new(RollDirection::Left, &[30], 0.);
+                let mut paused = RollDisplay::new(RollDirection::Left, &[30], 0.);
+                for frame in 1..=(hz * 1.5) as u32 {
+                    let shown = f64::from(frame) * 60. / hz;
+                    let want = played.frame(1. / hz, shown, true);
+                    let eye = paused.frame(1. / hz, shown, true);
+                    assert!(eye.distance_to(&want) < 1e-9, "{hz} Hz, held at {hold}, tick {shown}");
+                    if (shown - hold).abs() < 30. / hz {
+                        assert!(eye.y < -0.1, "{hz} Hz: held in the motion, not at rest");
+                        // Frames go on being drawn for five seconds while the battle stands still.
+                        for _ in 0..(5. * hz) as u32 {
+                            assert!(paused.frame(1. / hz, shown, true).distance_to(&eye) < 1e-9, "{hz} Hz, held at {hold}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn entering_first_person_during_a_side_roll_joins_its_camera_motion_in_progress() {
+        for direction in [RollDirection::Left, RollDirection::Right] {
+            for hz in [30.0_f64, 60., 144.] {
+                let mut always = RollDisplay::new(direction, &[30], 0.);
+                let mut switched = RollDisplay::new(direction, &[30], 0.);
+                for frame in 1..=(hz * 1.5) as u32 {
+                    let shown = f64::from(frame) * 60. / hz;
+                    // His own eyes, the chase view, and his own eyes again within one roll.
+                    let eyes = !(20. ..34.).contains(&shown) && !(38. ..44.).contains(&shown);
+                    let want = always.frame(1. / hz, shown, true);
+                    let eye = switched.frame(1. / hz, shown, eyes);
+                    if eyes {
+                        assert!(eye.distance_to(&want) < 1e-9, "{direction:?} at {hz} Hz, tick {shown}: {} for {}", eye.y, want.y);
+                    } else {
+                        assert_eq!(eye.length(), 0.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn returning_to_first_person_after_a_side_roll_joins_what_is_left_of_its_camera_motion() {
+        for direction in [RollDirection::Left, RollDirection::Right] {
+            for hz in [30.0_f64, 60., 144.] {
+                // The roll is over after tick 53 and its camera motion after tick 65.
+                for back in [58.0_f64, 70.] {
+                    let mut always = RollDisplay::new(direction, &[30], 0.);
+                    let mut switched = RollDisplay::new(direction, &[30], 0.);
+                    let mut first = None;
+                    for frame in 1..=(hz * 1.5) as u32 {
+                        let shown = f64::from(frame) * 60. / hz;
+                        let eyes = !(52. ..back).contains(&shown);
+                        let want = always.frame(1. / hz, shown, true);
+                        let eye = switched.frame(1. / hz, shown, eyes);
+                        if eyes {
+                            assert!(eye.distance_to(&want) < 1e-9, "{direction:?} at {hz} Hz, tick {shown}: {} for {}", eye.y, want.y);
+                            if shown >= back { first.get_or_insert(eye); }
+                        } else {
+                            assert_eq!(eye.length(), 0.);
+                        }
+                    }
+                    let first = first.unwrap();
+                    if back < 65. {
+                        assert!(first.y < -0.1 && first.y > -0.15, "{direction:?} at {hz} Hz: joined at {}", first.y);
+                        assert_eq!(first.x < 0., matches!(direction, RollDirection::Left), "{direction:?}: the wrong side");
+                    } else {
+                        assert_eq!(first.length(), 0., "{direction:?} at {hz} Hz: a finished motion played again");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

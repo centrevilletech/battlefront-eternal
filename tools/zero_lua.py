@@ -347,8 +347,10 @@ def mission_setup(chunk):
             setup["attacker"] = int(literal[0])
         elif name == "AddDeathRegion" and literal:
             setup["deathRegions"].append(literal[0])
-        elif name == "ReadDataFile" and literal and isinstance(literal[0], str) and data_path(literal[0]).upper().startswith("SIDE\\"):
-            setup["sides"].append(literal[0].split("\\")[-1].rsplit(".", 1)[0].lower())
+        elif name == "ReadDataFile" and literal and isinstance(literal[0], str):
+            path = data_path(literal[0]).replace("\\", "/")
+            if path.lower().startswith("side/"):
+                setup["sides"].append(path.split("/")[-1].rsplit(".", 1)[0].lower())
         elif name == "SetSpawnDelay" and len(literal) >= 2:
             setup["spawnDelay"] = [literal[0], literal[1]]
         elif name == "SetMaxFlyHeight" and literal and literal[0] is not None:

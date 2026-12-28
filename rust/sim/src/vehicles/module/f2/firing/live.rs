@@ -562,7 +562,7 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
     else if let Some(def) = ordnance {
         let flight = flying_missiles(world_ctx.movement.family(), flying).then_some((firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).class_names[class.unwrap_or_default() as usize], config.missile_lifetime, config.missile_speed));
         fire_round_in(world_ctx, def, v3(&muzzle), v3(&direction), owner, Some(body), emitter, channel, target_id, target_generation,
-            flight, services);
+            flight, None, services);
     }
     // Vehicle.emitShot captures its weapon state and muzzle before another
     // barrel advances. Game's fired observer is a journal/presentation notice;
@@ -594,10 +594,10 @@ fn flying_missiles(family: bfe_family::GameFamily, flying: bool) -> bool {
 #[allow(clippy::too_many_arguments)]
 // Both stationary crews and hull weapons execute Ordnance.fire natively.
 pub(crate) fn fire_round_in(world_ctx: &mut crate::world::owner::World, def: crate::store::DefId, origin: Vec3, direction: Vec3, owner: OrdnanceOwner, body: Option<Ref<Body>>,
-    emitter: BeamSource, channel: f64, target: f64, generation: f64, flight: Option<(StrId, f64, f64)>, services: Option<WorldServices<'_>>) -> Option<crate::ordnance::world::Shot> {
+    emitter: BeamSource, channel: f64, target: f64, generation: f64, flight: Option<(StrId, f64, f64)>, bolt_damage: Option<f64>, services: Option<WorldServices<'_>>) -> Option<crate::ordnance::world::Shot> {
     let mut world = crate::ordnance::module::JsWorld::with_services(world_ctx, services);
     let mut cx = crate::ordnance::Cx::new(&mut world);
-    let round = cx.fire_round(def, origin, direction, owner, None, body, emitter, channel, Some(target), Some(generation));
+    let round = cx.fire_round_with_damage(def, origin, direction, owner, None, body, emitter, channel, Some(target), Some(generation), bolt_damage);
     if let Some((class, lifetime, speed)) = flight { if let Some(crate::ordnance::world::Shot::Round(r)) = round {
         if cx.s().round.get(r).is_some_and(|r| r.kind == RoundKind::Missile) { cx.flight_missile(r, Some(class), lifetime, speed); }
     } }

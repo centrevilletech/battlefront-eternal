@@ -496,6 +496,61 @@ mod tests {
         assert!(Frame::read(&data, &mut runs).is_none());
     }
 
+    /// One shared map image, dark at its left edge and clear at its right, drawn up to its
+    /// right edge as a scope's quarter is: only the repeating handle shows the left edge.
+    #[test]
+    #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+    fn a_clamped_map_image_ends_at_its_edge_and_a_repeating_one_wraps() {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: if cfg!(target_os = "macos") { Backends::METAL } else { Backends::VULKAN },
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let pipeline = Pipeline::new(&device);
+        let art = materials::texture(
+            &device, "shared scope", [4, 1], materials::COLOR, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST, 1,
+        );
+        materials::write(&queue, &art, &[[0u8, 0, 0, 255], [0; 4], [0; 4], [0; 4]].concat());
+        let alphas = [false, true].map(|clamp| {
+            let mut images = Images::default();
+            images.enable();
+            images.insert(3, 1, 1, &[255; 4]);
+            images.material(8, 0, clamp);
+            images.resolve(&[art.create_view(&Default::default())]);
+            let texture = materials::texture(
+                &device, "scope readback", [64, 4], materials::COLOR, TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, 1,
+            );
+            let data = input(&[[0., 6., 8., 3., 0.]]);
+            let position = [-1., -1., -0.5, 1., -1., -0.5, -1., 1., -0.5, 1., 1., -0.5];
+            let uv = [0., 0.5, 1., 0.5, 0., 0.5, 1., 0.5];
+            let mask = [[0.5f32; 2]; 4];
+            let tint = [[1f32; 4]; 4];
+            let batch = Batch { input: &data, streams: [&position, &uv, mask.as_flattened(), tint.as_flattened()] };
+            assert!(Resident::default().draw_batch(
+                &device, &queue, &pipeline, batch, &mut images, &texture.create_view(&Default::default()),
+            ));
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("scope pixels"), size: 256 * 4, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                TexelCopyBufferInfo { buffer: &buffer, layout: TexelCopyBufferLayout { bytes_per_row: Some(256), ..Default::default() } },
+                texture.size(),
+            );
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(MapMode::Read, |result| result.unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            let pixels = buffer.slice(..).get_mapped_range().unwrap();
+            // Alpha across the first row: the outer edge, the middle and the inner edge.
+            [0, 32, 63].map(|x| pixels[x * 4 + 3])
+        });
+        assert!(alphas[0][2] > 100, "repeating: {alphas:?}");
+        assert_eq!((alphas[1][2], alphas[1][1], alphas[0][1]), (0, 0, 0), "{alphas:?}");
+        assert_eq!(alphas[1][0], 255, "{alphas:?}");
+    }
+
     #[test]
     #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
     fn hud_readback_is_bottom_up_masked_and_premultiplied_after_fallback() {
@@ -524,7 +579,7 @@ mod tests {
             1,
         );
         materials::write(&queue, &blue, &[0, 0, 255, 128]);
-        images.material(8, 0);
+        images.material(8, 0, false);
         images.resolve(&[blue.create_view(&Default::default())]);
         let texture = materials::texture(
             &device,

@@ -7,6 +7,8 @@ pub mod riders;
 pub(super) mod strikes;
 #[cfg(test)]
 mod steering_tests;
+#[cfg(test)]
+mod gun_mount_tests;
 pub use crate::vehicles::f2_delta as delta;
 
 use super::*;

@@ -468,11 +468,14 @@ fn thrown_grenades_predict_ahead_while_emitter_lightning_stays_server_driven() {
     }
     assert!(!predicts_ahead(Some("emitterordnance")));
     assert!(!predicts_ahead(None));
-    assert_eq!(thrown_weapon_kind(Some("grenade")), Some(true));
-    assert_eq!(thrown_weapon_kind(Some("dispenser")), Some(false));
-    assert_eq!(thrown_weapon_kind(Some("detonator")), Some(false));
-    assert_eq!(thrown_weapon_kind(Some("remote")), Some(false));
-    assert_eq!(thrown_weapon_kind(Some("cannon")), None);
+    assert_eq!(thrown_weapon_kind(Some("grenade"), None), Some(true));
+    assert_eq!(thrown_weapon_kind(Some("grenade"), Some(1.)), Some(true));
+    assert_eq!(thrown_weapon_kind(Some("grenade"), Some(0.)), None);
+    assert_eq!(thrown_weapon_kind(Some("dispenser"), None), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("detonator"), None), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("remote"), None), Some(false));
+    assert_eq!(thrown_weapon_kind(Some("remote"), Some(0.)), None);
+    assert_eq!(thrown_weapon_kind(Some("cannon"), None), None);
 }
 
 #[test]

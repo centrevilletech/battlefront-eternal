@@ -45,6 +45,7 @@ The extractor writes, all gitignored (retail-derived):
 """
 
 import argparse
+from contextlib import contextmanager
 import array
 import json
 import os
@@ -53,7 +54,7 @@ import sys
 from pathlib import Path
 
 from ucfb import chunks, cstr_at, iter_archives
-from zero_addon import data_file, is_sound_request, normalize_addon_path
+from zero_addon import data_file, is_sound_request, normalize_addon_path, readable_archive
 from zero_hash import fnv1a
 from zero_lua import data_path
 
@@ -762,7 +763,7 @@ def write_streams(stream_calls, out_dir, root=None):
     written = {}
     for file, name in stream_calls:
         path = sound_file(file, root)
-        if name in written or not path.exists():
+        if name in written or not readable_archive(path):
             continue
         done = WRITTEN_STREAMS.get((Path(out_dir), name))
         if done and done[0] == Path(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
@@ -860,6 +861,21 @@ def _pack_samples(wanted, by_id):
     return pcm, samples, missing
 
 
+@contextmanager
+def addon_audio(public, map_id, mission, addon):
+    """A bad bank costs its battle's sound. Keep the reason across a resumed
+    preparation, and let output or storage errors reach the installer."""
+    try:
+        yield
+    except (ValueError, IndexError, KeyError, struct.error) as error:
+        if not addon:
+            raise
+        path = public / "maps" / map_id / "sound-problems.json"
+        notes = json.loads(path.read_bytes()) if path.is_file() else []
+        notes.append(f"{map_id} ({mission}): skipped unreadable sound ({error})")
+        atomic_write(path, json.dumps(notes).encode(), "sound", sync=True)
+
+
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
                 class_sections=None, world_spans=None, *, mission_reader=read_mission_audio,
                 config_reader=config_objects, class_reader=class_sounds, manifest_writer=write_manifest,
@@ -886,7 +902,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         if file_part.lower() == "tat.lvl":
             loads_tat = True
         path = sound_file(bank_req, root)
-        if not path or not path.is_file():
+        if not readable_archive(path):
             continue
         bdata = read_archive(path)
         contents = archive_contents(bdata)
@@ -1055,7 +1071,7 @@ def extract_audio(map_name, side="rep", mission=None, *, manifest_writer=write_m
         audio_setup.update(voice_setup(rules, mission))
     sides = setup["sides"]
     return write_audio(map_name, mission, mission_calls, sides, read_archive(map_archive(map_name)),
-                       [read_archive(side_archive(s)) for s in sides if side_archive(s).exists()],
+                       [read_archive(side_archive(s)) for s in sides if readable_archive(side_archive(s))],
                        read_archive(common_archive()), root=mission_root(mission, GAME_DIR),
                        mission_reader=lambda _: audio_setup, manifest_writer=manifest_writer)
 

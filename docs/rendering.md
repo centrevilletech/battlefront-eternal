@@ -233,12 +233,14 @@ the admitted capacity. Heat haze uses its own smaller limit.
 Worlds prepared from 2005 content draw through declared extended entries in the
 same closed program catalog, warmed ahead of drawing so no shaders compile
 mid-frame. 2004 worlds stay on their original catalog keys, pass schedule, and
-clip planes. Both games share raised per-frame instance limits (`1024` records,
-`2048` draw rows, `512` blended items, with a `256`-skin shadow caster pool) so
-busy battles no longer leave buildings, items, projectiles, and debris undrawn;
-if a scene still exceeds a limit, excess draws are counted in the renderer
-overflow state and surfaced in the developer stats overlay (`showStats`) and
-stderr log rather than dropped silently.
+clip planes. Both games share raised per-frame instance limits (`4096` records,
+`8192` draw rows clamped to each device's texture size, `1024` blended items,
+with a `256`-skin shadow caster pool) so busy battles no longer leave
+buildings, items, projectiles, and debris undrawn; soldiers claim the shared
+record bank before buildings and craft, the player's own soldier first among
+them. If a scene still exceeds a limit, excess draws are counted in the
+renderer overflow state and surfaced in the developer stats overlay
+(`showStats`) and stderr log rather than dropped silently.
 The 2004 velocity pass keeps its 256-record input, history, upload rows and
 frame packet. It samples scene records first and places first-person masks in the
 remaining slots. A 2005 scene reserves the larger banks during admission and

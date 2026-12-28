@@ -549,18 +549,19 @@ impl History {
         };
         let length = current.length_at(tick, edge.turn_on_time);
         let [base, tip] = edge.emitter.ends(hand, length);
-        let blade = if let Some(matrix) = edge
-            .emitter
-            .blade_strip([base, tip], eye)
-            .filter(|_| *count < draw::MAX_RECORDS)
-        {
+        // A strip the full bank leaves out is counted there, as emit does.
+        let strip = edge.emitter.blade_strip([base, tip], eye);
+        if strip.is_some() && *count >= draw::MAX_RECORDS {
+            bridge.r.instances.overflow.note_record_drop(1);
+        }
+        let blade = if let Some(matrix) = strip.filter(|_| *count < draw::MAX_RECORDS) {
             emit(bridge, count, &with_fade(edge.blade, fade), &matrix, None, id, part);
             let s = shimmer(id.0.wrapping_mul(31) ^ part as u32, tick);
-            if let Some(glow_matrix) = edge
-                .emitter
-                .glow_strip([base, tip], eye, s)
-                .filter(|_| *count < draw::MAX_RECORDS)
-            {
+            let glow_strip = edge.emitter.glow_strip([base, tip], eye, s);
+            if glow_strip.is_some() && *count >= draw::MAX_RECORDS {
+                bridge.r.instances.overflow.note_record_drop(1);
+            }
+            if let Some(glow_matrix) = glow_strip.filter(|_| *count < draw::MAX_RECORDS) {
                 let glow = with_fade(*edge.glow_row(pool.enhanced), fade);
                 emit(bridge, count, &glow, &glow_matrix, None, id, part + 1);
             }
@@ -788,9 +789,17 @@ impl Pool {
                 )
             })
             .count();
-        let room = draw::MAX_BLENDED
-            .saturating_sub(blended)
-            .min(draw::MAX_RECORDS - *records);
+        let blended_room = draw::MAX_BLENDED.saturating_sub(blended);
+        let room = blended_room.min(draw::MAX_RECORDS - *records);
+        if self.jobs.len() > room {
+            // Charge the refusal to the bank that refused it, as the
+            // renderer's packing does, so the next diagnosis is not misled.
+            if blended_room <= draw::MAX_RECORDS - *records {
+                bridge.r.instances.overflow.note_blended_drop(self.jobs.len() - room);
+            } else {
+                bridge.r.instances.overflow.note_record_drop(self.jobs.len() - room);
+            }
+        }
         let mut triangles = 0;
         let ribbons = self.jobs.len().min(room);
         for (job, &geometry) in self.jobs.iter_mut().take(room).zip(&self.geometries) {

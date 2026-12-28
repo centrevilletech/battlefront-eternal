@@ -197,8 +197,15 @@ pub(crate) fn page_body(world: &mut World, cx: &mut Cx, parts: &bodies::prepare:
     } else {
         // buildBody for a soldier: the client body module constructs the
         // actor's rig from the class record as JSON.stringify spells it.
-        let json = bfe_content::js::json_stringify(Some(parts.def));
-        let construct = Call { args: vec![0.0, json.len() as f64], scratch: json.into_bytes(), ..Default::default() };
+        let scratch = match &cx.soldier_class {
+            Some((class, bytes)) if class.same(parts.def) => bytes.clone(),
+            _ => {
+                let bytes = bfe_content::js::json_stringify(Some(parts.def)).into_bytes();
+                cx.soldier_class = Some((parts.def.clone(), bytes.clone()));
+                bytes
+            }
+        };
+        let construct = Call { args: vec![0.0, scratch.len() as f64], scratch, ..Default::default() };
         if dispatch(world, cx, calls, "body_construct", construct)? == Returned::Refused { return Err(refused("body_construct")); }
     }
     Ok(())

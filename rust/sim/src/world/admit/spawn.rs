@@ -275,7 +275,11 @@ mod tests {
         world.reserve_spawn_bodies(8);
         let mut cx=Cx::new(&content,&defs,&files,&options,world.sim.strings.clone());
         cx.ids.battle=Some(Facts {gameplay:0,..Default::default()});
-        let first=prepare(&mut world,&mut cx,"a").unwrap();
+        let (first, second) = super::super::rows::combat::for_stock(&mut cx, |cx| {
+            let first = prepare(&mut world, cx, "a")?;
+            let second = prepare(&mut world, cx, "a")?;
+            Ok((first, second))
+        }).unwrap();
         assert_eq!(first.stage.cookie,0);
         let names=first.calls.iter().map(|(_,name,_)|*name).collect::<Vec<_>>();
         let at=|name|names.iter().position(|candidate|*candidate==name).unwrap();
@@ -283,7 +287,6 @@ mod tests {
         assert!(at("f3_weapon_services")<at("f3_adopt"));
         assert!(at("f3_adopt")<at("f3_dispenser_binding"));
         assert!(at("f3_dispenser_binding")<at("f3_factory_stage"));
-        let second=prepare(&mut world,&mut cx,"a").unwrap();
         assert_eq!(second.stage.cookie,1);
         assert!(!second.calls.iter().any(|(_,name,_)|matches!(*name,"cmb_class"|"cmb_weapon"|"f3_weapon_services"|"f3_unit_items"|"clip_new")));
         let alias=prepare(&mut world,&mut cx,"alias").unwrap();

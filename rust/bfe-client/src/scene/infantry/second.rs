@@ -37,7 +37,7 @@ impl Second {
             .as_mut()
             .expect("2005 presentation selected at admission");
         state.arms.observe(receiver);
-        let cue = resources.cameras.frame_infantry(
+        resources.cameras.frame_infantry(
             receiver,
             replay,
             &mut resources.hulls,
@@ -48,13 +48,7 @@ impl Second {
             dt,
             &state.arms,
             &state.weapons,
-        );
-        if resources.cameras.eye_view && receiver.own.mount.is_none() && !receiver.uses_flight_controls() {
-            if let Some((offset, turn)) = state.arms.roll_motion(receiver.clock.shown) {
-                camera.apply_arm_motion(offset, turn);
-            }
-        }
-        cue
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -487,19 +481,6 @@ impl Scene {
 }
 
 impl MapCamera {
-    fn apply_arm_motion(&mut self, offset: three::Vector3, turn: three::Quaternion) {
-        let mut world = three::Matrix4::default();
-        world.elements.copy_from_slice(&self.view.values[16..32]);
-        world.invert();
-        let mut motion = three::Matrix4::default();
-        motion.compose(&offset, &turn, &three::Vector3::new(1., 1., 1.));
-        world.multiply(&motion);
-        self.position.copy_from_slice(&world.elements[12..15]);
-        self.view.values[self.slots[1]..self.slots[1] + 3].copy_from_slice(&self.position);
-        world.invert();
-        self.view.values[16..32].copy_from_slice(&world.elements);
-    }
-
     /// A class's horizontal angle describes a 4:3 viewport. Zoom has already
     /// been applied by the camera. Keep vertical coverage when the window widens.
     /// `widened`: the camera's lens already kept the 4:3 picture's height (the

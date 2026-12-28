@@ -110,6 +110,8 @@ pub struct Soldier {
 /// The near distance of both games' scene camera on foot, in metres (their
 /// maps' NearSceneRange sets it).
 pub const CHASE_NEAR: f64 = 0.5;
+/// The nearest a prone soldier's chase camera draws when the ground is right at its lens, as a cockpit's does.
+const LEAST_NEAR: f64 = 0.03;
 /// Where each posture's chase camera pulls in from (stand, crouch, prone), in
 /// the soldier's frame: a point inside the body of a soldier of the class's
 /// CollisionRootScale, the same for every class of that size in both games. The
@@ -257,11 +259,24 @@ impl Soldier {
             // The soldier's own chase camera: a droideka's tracker (a
             // following camera) keeps its own solver.
             let chase = self.chase.filter(|_| input.follow <= 0.0);
+            let mut torso = self.inner;
+            let mut fan_lower = false;
             if let Some(scale) = chase {
                 cam.near = CHASE_NEAR;
-                let want = v(chase_pivots(scale, self.near_clearance)[input.posture.min(2)]);
+                let pivots = chase_pivots(scale, self.near_clearance);
+                let want = v(pivots[input.posture.min(2)]);
                 let k = 1.0 - M::exp(-15.0 * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
                 self.inner = if fresh { want } else { mix(self.inner, want, k) };
+                torso = self.inner;
+                if !self.near_clearance {
+                    // A mouse turn uphill can put the head below ground before
+                    // the next collision step lifts the body. Keep casting
+                    // from the torso all the way to the shared upright offset,
+                    // even when the pivot is high enough for parallel rays.
+                    torso.z = v8math::min(torso.z, pivots[0][2]);
+                    fan_lower = input.posture == 2
+                        || (self.inner.z - pivots[2][2]).abs() < (self.inner.z - pivots[1][2]).abs();
+                }
             }
             let pivot = pivot::<M>(input.feet, input.yaw, self.center);
             cam.q = euler::<M>(input.pitch - section.tilt, input.yaw + PI, 0.0, false);
@@ -297,14 +312,14 @@ impl Soldier {
                 // The rays and the pull-in start inside the body as it stands
                 // now, never at a trailed point behind a wall.
                 let from = match chase {
-                    Some(_) => self::pivot::<M>(input.feet, input.yaw, self.inner),
+                    Some(_) => self::pivot::<M>(input.feet, input.yaw, torso),
                     None => followed,
                 };
                 let rail = match chase {
                     Some(_) => sub(plus(followed, boom, 1.0), from),
                     None => boom,
                 };
-                self.reach = self.pull(world, from, rail, cam, dt, !self.near_clearance);
+                self.reach = self.pull::<M, _>(world, from, rail, cam, dt, fan_lower);
                 cam.p = plus(from, rail, self.reach);
                 if chase.is_none() {
                     // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
@@ -482,21 +497,23 @@ impl Soldier {
     ///
     /// - A ray runs from `from` toward the wanted eye less the near distance
     ///   (length `L - near`), moved sideways by one of [`RAY_OFFSETS`] in the
-    ///   camera's right and up axes. With `every` (the 2004 game) all five are
-    ///   cast each call; otherwise one, the offsets taken in turn, so a full
+    ///   camera's right and up axes. In the 2004 game all five are cast
+    ///   each call; otherwise one, the offsets taken in turn, so a full
     ///   sweep takes five drawn frames (the 2005 game, in a single-player
-    ///   battle).
+    ///   battle). The unzoomed 2004 prone camera checks the eye and fans
+    ///   its lower rays. A shortened boom needs up to three extra checks
+    ///   per lower corner.
     /// - Each offset keeps the clear fraction of its last ray (1 when clear);
     ///   the smallest of the five is filtered over frames: a smaller value is
     ///   taken at once; a larger one is ignored while the view is still
     ///   obstructed and within [`CLEAR_HOLD`] of the current one; any other is
     ///   approached at [`CLEAR_EASE_RATE`] a second.
-    /// - The eye goes at `near + s * (L - near)` from `from`: the near plane,
-    ///   not the eye, stops at the nearest hit, and the eye never comes closer
-    ///   to `from` than the near distance.
+    /// - The eye goes at `near + s * (L - near)` from `from`. Even with no
+    ///   space for the whole near plane, the eye stays at least the near
+    ///   distance from the body pivot.
     ///
     /// A boom shorter than 1 cm has no pullback. No heap allocation.
-    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, every: bool) -> f64 {
+    fn pull<M: Math, C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &mut Camera, dt: f64, fan_lower: bool) -> f64 {
         let len = boom.length();
         if len * len <= 1e-4 {
             return 1.0;
@@ -507,14 +524,32 @@ impl Soldier {
         let seg = len - near;
         let right = rotate(V::new(1.0, 0.0, 0.0), cam.q);
         let up = rotate(V::new(0.0, 1.0, 0.0), cam.q);
-        let reach = seg.abs();
-        for _ in 0..if every { 5 } else { 1 } {
+        let prone = fan_lower && seg > 0.0;
+        let half_height = if prone { near * M::tan(DEG * 0.5 * cam.fov) } else { 0.0 };
+        for _ in 0..if self.near_clearance { 1 } else { 5 } {
             let slot = usize::from(self.clear_slot % 5);
             let (ox, oy) = RAY_OFFSETS[slot];
-            let start = plus(plus(from, right, ox), up, oy);
-            let frac = if reach <= 0.0 {
+            // The prone pivot is lower than the corner offset. Even a sideways
+            // offset can start underground on a slope and hit the floor on exit.
+            // Fan from the pivot to the lower corners, guarding at least
+            // the usual ray offsets even with a narrow lens.
+            let frac = if prone && oy < 0.0 {
+                let width = half_height * cam.aspect;
+                let guard = V::new(ox.signum() * v8math::max(width, ox.abs()), -v8math::max(half_height, -oy), -near);
+                let ray = add(boom, rotate(guard, cam.q));
+                let reach = ray.length();
+                world.cast(from, norm(ray), reach, false).map_or(1., |d| (d / reach).clamp(0., 1.))
+            } else if prone && slot == 0 {
+                // Looking up can put the eye below a slope even when the
+                // near plane clears it. Keep the 2004 camera's 8 cm skin
+                // so the corner checks start on the visible side of a hit.
+                let skin = 0.08;
+                world.cast(from, dir, len + skin, false).map_or(1., |d| ((d - skin - near) / seg).clamp(0., 1.))
+            } else if seg == 0.0 {
                 1.0
             } else {
+                let start = plus(plus(from, right, ox), up, oy);
+                let reach = seg.abs();
                 world
                     .cast(start, scale(dir, seg.signum()), reach, false)
                     .map_or(1.0, |d| (d / reach).clamp(0.0, 1.0))
@@ -534,6 +569,38 @@ impl Soldier {
             // Hold small increases while still obstructed.
         } else {
             self.clear_smooth = (self.clear_smooth + CLEAR_EASE_RATE * dt.max(0.0)).min(min_frac);
+        }
+        // The fan narrows when the camera retracts or eases back out. The
+        // rendered near plane stays full size. Only sweep a corner along
+        // the rail if it is blocked at the eased eye: a sweep starting
+        // underground would otherwise pull in on the way out of the floor.
+        if prone && self.clear_smooth < 1. {
+            let width = half_height * cam.aspect;
+            let closest = plus(from, dir, near);
+            let offsets = [-width, width].map(|x| rotate(V::new(x, -half_height, -near), cam.q));
+            let travel = self.clear_smooth * seg;
+            let eye = plus(closest, dir, travel);
+            let fit = |world: &mut C, eye, offset: V| {
+                let far = offset.length();
+                world.cast(eye, norm(offset), far, false).filter(|&d| d > 0. && d < far - 1e-8)
+                    .map_or(near, |d| v8math::max(near * d / far, LEAST_NEAR))
+            };
+            for offset in offsets {
+                let limit = fit(world, eye, offset);
+                if limit < near {
+                    if let Some(hit) = (travel > 0.).then(|| world.cast(add(closest, offset), dir, travel, false)).flatten() {
+                        self.clear_smooth = (hit / seg).clamp(0., self.clear_smooth);
+                    } else {
+                        cam.near = v8math::min(cam.near, limit);
+                    }
+                }
+            }
+            // Pulling in for cover on one side can bury the opposite
+            // corner on a cross-slope. Fit both at the same final eye.
+            if self.clear_smooth * seg < travel {
+                let final_eye = plus(closest, dir, self.clear_smooth * seg);
+                cam.near = v8math::min(fit(world, final_eye, offsets[0]), fit(world, final_eye, offsets[1]));
+            }
         }
         (near + self.clear_smooth * seg) / len
     }

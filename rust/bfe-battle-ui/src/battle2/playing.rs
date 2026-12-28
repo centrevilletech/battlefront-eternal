@@ -47,6 +47,8 @@ pub(super) fn draw(
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
+    let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
+    let mut flight_rings = ([0., 0.], CENTRE);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -86,12 +88,16 @@ pub(super) fn draw(
         );
         if v.vehicle.is_none() && !scoped {
             if let Some(body) = body {
-                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat);
+                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat, None);
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
         if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
-            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat);
+            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
+        } else if flying {
+            // The chase camera looks below the nose. Keep the projected aim for the
+            // craft's rings, which draw after its equipment and use the same stereo pivot.
+            flight_rings = (offset, pivot);
         }
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
@@ -101,7 +107,6 @@ pub(super) fn draw(
     } else {
         memory.panel = TargetPanel::Hidden;
     }
-    let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
     // A craft that flies and a ship's gun chair read far targets on their own scale; a ground
     // hull's seat does not. The lock panel is theirs too.
     let ship = flying || v.vehicle.is_some_and(|seat| seat.ground.is_none());
@@ -114,7 +119,7 @@ pub(super) fn draw(
     }
     memory.missile.draw(p, v.missile.filter(|_| v.vehicle.is_some()), v.tick, f);
     if let Some(vehicle) = v.vehicle.as_ref() {
-        super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
+        super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat, flight_rings);
     } else if let Some(body) = body {
         let first = p.surface.batch_mut().count;
         let awarded = body.role == Role::AwardedHero;
@@ -1310,7 +1315,11 @@ pub(super) fn weapon_rings(
     f: f32,
     offset: [f64; 2],
     overheat: &mut Pulse,
+    flight_pivot: Option<[f64; 2]>,
 ) {
+    // On foot and in ground seats the caller marks the whole reticle together.
+    // Flight draws the rings separately, either side of a fixed warning.
+    let mut first = p.surface.batch_mut().count;
     let layout = &p.catalog.layout;
     if let Some(primary) = slots[0] {
         if let Some(clip) = primary.clip {
@@ -1356,8 +1365,17 @@ pub(super) fn weapon_rings(
                 } else {
                     &w.text
                 };
+                if let Some(pivot) = flight_pivot {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
+                    first = p.surface.batch_mut().count;
+                }
                 p.place(w.pin);
                 p.game_label(w, w.at, col, Caption::Key(key));
+                if flight_pivot.is_some() {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
+                    first = p.surface.batch_mut().count;
+                    p.place(CENTRE);
+                }
             }
         }
     }
@@ -1370,6 +1388,9 @@ pub(super) fn weapon_rings(
                 }
             }
         }
+    }
+    if let Some(pivot) = flight_pivot {
+        p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
 }
 
@@ -1701,11 +1722,20 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         (dx.hypot(dy) * r <= r - half).then_some((c, r * dx, r * dy, half))
     });
     for (c, dx, dy, half) in visible.take(128) {
+        let color = team_color(c.team == v.team);
+        let texture = p.art(c.icon);
+        if let Some(yaw) = c.yaw.filter(|_| texture != 0) {
+            // The arrow points up at rest. Turn it on the chart, which already
+            // follows the viewer on the small map and stays north-up on the large one.
+            let angle = std::f64::consts::PI - f64::from(yaw.angle_at(f));
+            let face = rotate_z(translate(local, dx, dy, 0.), angle);
+            p.projected_image(face, [-half, -half, half, half], texture, UV, color, 0);
+            continue;
+        }
         let [dx, dy] = rotate(dx, dy);
         let (u, w) = (x + dx, y + dy);
-        let color = team_color(c.team == v.team);
-        if p.art(c.icon) != 0 {
-            p.icon([u - half, w - half, 2. * half, 2. * half], c.icon, color);
+        if texture != 0 {
+            p.image([u - half, w - half, 2. * half, 2. * half], texture, UV, color, 0);
         } else {
             p.solid([u - 2., w - 2., 4., 4.], color);
         }

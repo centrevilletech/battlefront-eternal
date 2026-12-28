@@ -224,8 +224,10 @@ pub struct Hull {
     pub hover_class: Option<HoverClass>,
     pub legs: Option<Legs>,
     /// A 2005 walker's turn speeds (radians a second): standing, pushed by
-    /// its stick, boosting. None: it turns at its turn rate.
+    /// its stick, boosting. None: it turns at `walker_turn`, or at its turn rate.
     pub turn_speeds: Option<[f64; 3]>,
+    /// A 2004 walker's `HullClass::walker_turn`.
+    pub walker_turn: Option<f64>,
     /// How far a walker's driver looks away from its heading (`HullClass::steer_arc`). None: not a walker.
     pub steer_arc: Option<[f64; 2]>,
     /// A 2005 walker's `HullClass::side_bearing`.
@@ -498,6 +500,12 @@ impl Hull {
         }
     }
 
+    /// The driver's view before a tick: his look, a walker's no further off its heading than its arc.
+    pub(crate) fn driver_view(&self) -> f64 {
+        let aim = self.seats[0].aim_yaw;
+        self.steer_arc.map_or(aim, |arc| walker::within(arc, self.yaw, aim))
+    }
+
     /// The driver's aim, and in the look it came from (where one is kept) the turn he has asked for past it.
     pub(crate) fn set_driver_aim(&mut self, aim: f64, owed: f64) {
         let seat = &mut self.seats[0];
@@ -538,12 +546,13 @@ impl Hull {
         }
     }
 
-    /// The most a hull turns a second. A 2005 walker turns as that game
+    /// The most a hull turns a second. A 2004 walker always turns at twice its
+    /// StoppedTurnSpeed. A 2005 walker turns as that game
     /// turns one: at twice its StoppedTurnSpeed with no thrust on its stick,
     /// its ForwardTurnSpeed while the stick pushes it (more than a tenth of
     /// the way), its BoostTurnSpeed while it boosts.
     pub(crate) fn turn_speed(&self, input: &Input) -> f64 {
-        let Some([stopped, forward, boost]) = self.turn_speeds else { return self.turn_rate };
+        let Some([stopped, forward, boost]) = self.turn_speeds else { return self.walker_turn.unwrap_or(self.turn_rate) };
         2.0 * if self.boosting { boost } else if pushed(input) { forward } else { stopped }
     }
 

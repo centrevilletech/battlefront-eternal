@@ -63,21 +63,28 @@ pub const REC_SPECULAR: usize = REC_EXTRA + 4;
 pub const KIND_BLENDED: f64 = 3.0;
 pub const KIND_BLENDED_RIGID: f64 = 4.0;
 // Per-frame instance limits shared by both 2004 and 2005 worlds.
-// Logical rows pack up to PACK_COLS_MAX per physical texture scanline so
-// MAX_ROWS fits within the desktop GL 3.3 minimum GL_MAX_TEXTURE_SIZE (1024),
-// and the row texture starts at INITIAL_ROWS (256 KiB) and grows lazily only
-// when a frame draws more than INITIAL_ROWS visible GPU rows.
-pub const MAX_RECORDS: usize = 1024;
-pub const MAX_ROWS: usize = 2048;
+// Logical rows pack up to PACK_COLS_MAX per physical texture scanline. The
+// row texture is PACK_COLS_MAX * ROW_TEXELS texels wide and as tall as the
+// packed rows need, so `row_layout` clamps MAX_ROWS to each device's own
+// GL_MAX_TEXTURE_SIZE (4096 rows at the desktop GL 3.3 minimum of 1024);
+// the texture starts at INITIAL_ROWS (256 KiB) and grows lazily only when a
+// frame draws more than INITIAL_ROWS visible GPU rows, so a larger limit
+// costs no upload in an ordinary frame. The bone texture is likewise
+// clamped by `bone_layout` (1024 x BONE_ROWS at the minimum). A busy 2005
+// Space Assault frame writes over 1500 records (static ship parts, live
+// buildings and turrets, the fighter fleet, soldiers and debris across the
+// near and far banks), which the old 1024-record bank silently truncated.
+pub const MAX_RECORDS: usize = 4096;
+pub const MAX_ROWS: usize = 8192;
 pub const INITIAL_ROWS: usize = 512;
 pub const PACK_COLS_MAX: usize = 4;
-pub const MAX_BLENDED: usize = 512;
+pub const MAX_BLENDED: usize = 1024;
 pub const LOG_INTERVAL_FRAMES: u32 = 300;
 // Skinned shadow caster texture pool; assigned dynamically only to skinned
 // shadow casters so raising MAX_RECORDS does not create extra skin targets.
 pub const MAX_CASTER_SKINS: usize = 256;
 pub const BONE_TEXELS: usize = 1024; // a bone texture row
-pub const BONE_ROWS: usize = 64;
+pub const BONE_ROWS: usize = 128;
 pub const MAX_BONES: usize = BONE_TEXELS * BONE_ROWS / 4;
 // The inputs this pass needs (core.rs input and bones).
 pub const INPUT_LEN: usize = IN_RECORDS + MAX_RECORDS * REC_STRIDE;
@@ -903,6 +910,68 @@ mod limit_tests {
         assert_eq!(overflow.dropped_blended, 7);
         assert!(!overflow.finish_frame());
         assert_eq!(overflow.overflow_frames, 2);
+    }
+
+    #[test]
+    fn a_space_assault_scale_frame_packs_without_drops_at_minimum_texture_sizes() {
+        // A busy 2005 Space Assault frame at the hangar writes well over the
+        // old 1024-record bank (a reported frame attempted 1527 records and
+        // dropped 503). This scale of frame, mixed as such a battle mixes
+        // it, must pack whole even on a device at the desktop GL minimum
+        // texture size, where the row and bone layouts clamp to 4096 rows
+        // and 32768 bones.
+        let (pack_cols, _, max_tex_height, max_rows) = row_layout(1024, MAX_ROWS, INITIAL_ROWS);
+        assert_eq!((pack_cols * ROW_TEXELS, max_tex_height), (128, 1024));
+        assert_eq!(max_rows, 4096);
+        let (bone_texels, bone_rows, max_bones) = bone_layout(1024, MAX_BONES);
+        assert_eq!((bone_texels, bone_rows, max_bones), (1024, 128, 32768));
+
+        let opaque = 2000usize;
+        let blended_count = 300usize;
+        let skinned = 300usize;
+        let bones_per_skin = 40usize;
+        let total = opaque + blended_count + skinned;
+        assert!(total > 1024 && total <= MAX_RECORDS);
+        assert!(skinned * bones_per_skin <= max_bones);
+
+        let mut input = vec![0.0; INPUT_LEN];
+        input[shader::FRAME_OFFSETS[18] + 1] = 1000.0;
+        for i in 0..opaque {
+            write_record(&mut input, i, 2.0, 1);
+        }
+        for i in 0..blended_count {
+            write_record(&mut input, opaque + i, KIND_BLENDED_RIGID, 1);
+        }
+        for i in 0..skinned {
+            let at = opaque + blended_count + i;
+            write_record(&mut input, at, 1.0, 1);
+            let row = &mut input[IN_RECORDS + at * REC_STRIDE..IN_RECORDS + (at + 1) * REC_STRIDE];
+            row[REC_BONES] = bones_per_skin as f64;
+            row[REC_BONE_AT] = (i * bones_per_skin) as f64;
+        }
+
+        let camera = identity_camera();
+        let bones = vec![0.0f32; BONES_LEN];
+        let mut draws = Vec::with_capacity(max_rows);
+        let mut templates = Vec::with_capacity(MAX_RECORDS);
+        let mut blended = Vec::with_capacity(MAX_BLENDED);
+        let mut blended_templates = Vec::with_capacity(MAX_BLENDED);
+        let mut rows = vec![0.0f32; max_rows * ROW_TEXELS * 4];
+        let mut bone_upload = vec![0.0f32; max_bones * 16];
+        let mut overflow = InstanceOverflow::default();
+        overflow.begin_frame();
+        let (used, bone_cursor) = pack_instance_batch(
+            &input, &bones, &camera, total, 1, 1, 1, max_rows, max_bones,
+            &mut draws, &mut templates, &mut blended, &mut blended_templates,
+            &mut rows, &mut bone_upload, &mut overflow,
+        );
+        assert_eq!(draws.len(), opaque + skinned);
+        assert_eq!(blended.len(), blended_count);
+        assert_eq!(used, total);
+        assert_eq!(bone_cursor, skinned * bones_per_skin);
+        assert_eq!(overflow.total_drops(), 0, "{overflow:?}");
+        assert!(!overflow.finish_frame());
+        assert_eq!(overflow.peak_records, total);
     }
 
     #[test]

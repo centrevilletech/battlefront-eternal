@@ -12,7 +12,7 @@ use bfe_sim::collision::{CollisionOwner, Ray};
 use bfe_sim::combat::page_targeting::{Query, TARGETS};
 use bfe_sim::gen::{PageTargetFrame as F, PageTargetRow as R};
 use bfe_sim::units::shapes::{
-    bound_shapes, soldier_shapes, Bounds, Half, HitPosture, HitShape, ShapePart, ShapeType, DROIDEKA_BALL, DROIDEKA_ORD_AT,
+    arr, bound_shapes, segment_shape, soldier_shapes, v3, Bounds, Half, HitPosture, HitShape, ShapePart, ShapeType, DROIDEKA_BALL, DROIDEKA_ORD_AT,
     DROIDEKA_ORD_HALF, DROIDEKA_ORD_RADIUS,
 };
 use three::{Matrix4, Quaternion, Vector3};
@@ -129,7 +129,7 @@ fn hit_posture(state: u32, posture: f64) -> HitPosture {
 
 /// How tall a unit stands now, for the name the game sets over it: the top of its hit shapes,
 /// a soldier's in his posture at his class's CollisionRootScale (a Wookiee's taller, a crouched
-/// soldier's lower), a droideka's deployed shape (its record does not say when it rolls).
+/// soldier's lower), a droideka's deployed shape.
 pub fn unit_height(kind: u32, state: u32, posture: f64, scale: f64) -> f64 {
     if kind == k::DROIDEKA {
         return DROIDEKA_ORD_AT[1] + DROIDEKA_ORD_HALF;
@@ -253,7 +253,7 @@ pub struct Found {
 // and how near its centre a ray into a placed building may end.
 #[derive(Clone, Copy, Default)]
 struct Sight {
-    body: i32,
+    body: Option<i32>,
     reach: f64,
     kind: u32,
     source: usize,
@@ -265,6 +265,10 @@ struct Sight {
 }
 
 impl Sight {
+    fn infantry(&self) -> bool {
+        matches!(self.kind, k::SOLDIER | k::DROIDEKA)
+    }
+
     fn hovered(&self) -> Hovered {
         Hovered {
             key: self.key,
@@ -277,17 +281,56 @@ impl Sight {
     }
 }
 
+// The same two shapes supply both the search bounds and a direct hit under the reticle.
+fn infantry_shapes(fact: &[f64; r::STRIDE], scale: f64) -> [HitShape; 2] {
+    let [x, y, z] = [fact[r::POSITION], fact[r::POSITION + 1], fact[r::POSITION + 2]];
+    let (sin, cos) = fact[r::YAW].sin_cos();
+    if fact[r::KIND] as u32 == k::DROIDEKA {
+        // The reticle ranks a droideka by its deployed bounds, even while rolling.
+        let [_, up, ahead] = DROIDEKA_ORD_AT;
+        return [
+            HitShape {
+                r#type: ShapeType::Sphere, part: ShapePart::Body,
+                center: [x, y + DROIDEKA_BALL, z], radius: DROIDEKA_BALL, ..Default::default()
+            },
+            HitShape {
+                r#type: ShapeType::Cylinder, part: ShapePart::Body,
+                center: [x + sin * ahead, y + up, z + cos * ahead],
+                radius: DROIDEKA_ORD_RADIUS, half: Half::F64(DROIDEKA_ORD_HALF), ..Default::default()
+            },
+        ];
+    }
+    let posture = hit_posture(fact[r::STATE] as u32, fact[r::POSTURE]);
+    soldier_shapes(posture, scale).map(|part| {
+        let [left, up, ahead] = part.at;
+        HitShape {
+            r#type: part.kind, part: part.part,
+            center: [x + cos * left + sin * ahead, y + up, z - sin * left + cos * ahead],
+            radius: part.radius, half_size: part.half_box, yaw: fact[r::YAW],
+            half: if part.kind == ShapeType::Box { Half::Vec3(part.half_box) } else { Half::F64(part.half) },
+        }
+    })
+}
+
+struct SightLine<'a> {
+    receiver: &'a Receiver,
+    hulls: &'a [u32],
+    collision: &'a mut CollisionOwner,
+    world: u32,
+    ray: ([f64; 3], [f64; 3]),
+    craft: &'a [Ship<'a>],
+}
+
 pub struct Targets {
     query: Box<Query>,
     classes: Vec<Class>,
     turrets: Vec<(usize, [f64; 3], f64)>,
     sights: Vec<Sight>,
-    shapes: [HitShape; 2],
 }
 
 impl Targets {
     pub fn new(classes: Vec<Class>, turrets: Vec<(usize, [f64; 3], f64)>) -> Self {
-        Self { query: Box::new(Query::new()), classes, turrets, sights: Vec::with_capacity(TARGETS), shapes: Default::default() }
+        Self { query: Box::new(Query::new()), classes, turrets, sights: Vec::with_capacity(TARGETS) }
     }
     /// A class as a target (`scale` 1 and a person for a class it does not know).
     pub fn class(&self, id: usize) -> Class {
@@ -333,6 +376,7 @@ impl Targets {
         craft: &[Ship<'_>],
     ) -> Found {
         self.rows(receiver, teams, bodies, viewer);
+        let mut line = SightLine { receiver, hulls: bodies.kernels(), collision, world, ray, craft };
         let mut found = Found { relations: [NOTHING; 2], hover: None };
         for (channel, aimed) in weapons.iter().enumerate() {
             let Some(aimed) = aimed else { continue };
@@ -340,7 +384,17 @@ impl Targets {
             let kept = self.sights.iter().position(|sight| {
                 sight.key.0 as f64 == aimed.lock.0 && sight.key.1 as f64 == aimed.lock.1 && sight.alive
             });
-            let Some(target) = kept.or_else(|| self.search(bodies, collision, world, ray, &aimed.reticle, craft)) else { continue };
+            let target = if let Some(index) = kept {
+                // A weapon can keep its lock and diamond while cover hides the soldier's
+                // health and relation. Leave the target row in place for the diamond.
+                if self.sights[index].infantry() && !self.visible(index, &mut line, aimed.reticle.first_game) {
+                    continue;
+                }
+                index
+            } else {
+                let Some(index) = self.search(&mut line, &aimed.reticle) else { continue };
+                index
+            };
             let sight = self.sights[target];
             let code = super::hud_feed::relation_code(sight.relation);
             found.relations[channel] = code;
@@ -382,7 +436,6 @@ impl Targets {
                 ..Default::default()
             };
             let mut sight = Sight {
-                body: -1,
                 kind,
                 source: fact[r::CLASS_ID] as usize,
                 team: fact[r::TEAM] as u8,
@@ -396,42 +449,11 @@ impl Targets {
             row.category = class.category;
             let mut bounds = Bounds::default();
             match kind {
-                k::SOLDIER => {
-                    // Unit.hitPosture and updateSpheres: the
-                    // posture's two shapes about his feet, turned with him.
-                    let posture = hit_posture(state, fact[r::POSTURE]);
-                    let (sin, cos) = fact[r::YAW].sin_cos();
-                    for (shape, part) in self.shapes.iter_mut().zip(soldier_shapes(posture, class.scale)) {
-                        let [x, y, z] = part.at;
-                        shape.center = [position[0] + cos * x + sin * z, position[1] + y, position[2] - sin * x + cos * z];
-                        shape.r#type = part.kind;
-                        shape.part = part.part;
-                        shape.radius = part.radius;
-                        shape.half_size = part.half_box;
-                        shape.half = if part.kind == ShapeType::Box { Half::Vec3(part.half_box) } else { Half::F64(part.half) };
-                        shape.yaw = fact[r::YAW];
+                k::SOLDIER | k::DROIDEKA => {
+                    bound_shapes(&infantry_shapes(fact, class.scale), 2, &mut bounds);
+                    if kind == k::DROIDEKA {
+                        row.category = 2;
                     }
-                    bound_shapes(&self.shapes, 2, &mut bounds);
-                }
-                k::DROIDEKA => {
-                    // Deployed: the ball and the upright cylinder ahead of
-                    // its root. A rolled droideka is its ball alone in the
-                    // browser; the record here does not say which it is.
-                    let (sin, cos) = fact[r::YAW].sin_cos();
-                    let [ball, ord] = &mut self.shapes;
-                    ball.r#type = ShapeType::Sphere;
-                    ball.part = ShapePart::Body;
-                    ball.center = [position[0], position[1] + DROIDEKA_BALL, position[2]];
-                    ball.radius = DROIDEKA_BALL;
-                    ball.half = Half::F64(0.);
-                    let [_, y, z] = DROIDEKA_ORD_AT;
-                    ord.r#type = ShapeType::Cylinder;
-                    ord.part = ShapePart::Body;
-                    ord.center = [position[0] + sin * z, position[1] + y, position[2] + cos * z];
-                    ord.radius = DROIDEKA_ORD_RADIUS;
-                    ord.half = Half::F64(DROIDEKA_ORD_HALF);
-                    bound_shapes(&self.shapes, 2, &mut bounds);
-                    row.category = 2;
                 }
                 k::VEHICLE => {
                     // VehicleTarget: the hull's collision box where it is,
@@ -453,7 +475,7 @@ impl Targets {
                     row.min = [b[0], b[1], b[2]];
                     row.max = [b[3], b[4], b[5]];
                     row.matrix = matrix.elements;
-                    sight.body = body as i32;
+                    sight.body = i32::try_from(body).ok();
                 }
                 _ => {
                     // TurretTarget: a building (category 4), by its sphere.
@@ -477,10 +499,10 @@ impl Targets {
     // findReticleTarget for one weapon: the query proposes each candidate
     // that would beat the best so far, and reticleLos answers whether the
     // way to it is clear.
-    fn search(&mut self, bodies: &Bodies, collision: &mut CollisionOwner, world: u32, ray: ([f64; 3], [f64; 3]), reticle: &Reticle, craft: &[Ship<'_>]) -> Option<usize> {
+    fn search(&mut self, line: &mut SightLine<'_>, reticle: &Reticle) -> Option<usize> {
         F {
-            origin: ray.0,
-            direction: ray.1,
+            origin: line.ray.0,
+            direction: line.ray.1,
             far: reticle.far,
             // The query reads its cone, in degrees, from this field.
             yaw: reticle.angle,
@@ -493,37 +515,76 @@ impl Targets {
         .put(&mut self.query.frame, &mut Vec::new());
         self.query.first_game = reticle.first_game;
         self.query.begin();
-        let hulls = if reticle.first_game { bodies.kernels() } else { Vec::new() };
         let mut visible = false;
         loop {
             let candidate = self.query.resume(visible);
             if candidate < 0 {
                 break;
             }
-            let point = F::take(&self.query.frame, &[]).point;
-            visible = if reticle.first_game {
-                let row = R::take(&self.query.rows[candidate as usize * R::WORDS..][..R::WORDS], &[]);
-                clear_swbf1(&hulls, collision, world, ray.0, point, row.radius)
-            } else {
-                // Craft have no body in this world: the hull a round would meet hides a target too.
-                clear(collision, world, ray.0, point, &self.sights[candidate as usize])
-                    && first_craft(&collision.state, ray.0, point, craft).is_none()
-            };
+            visible = self.visible(candidate as usize, line, reticle.first_game);
         }
         usize::try_from(F::take(&self.query.frame, &[]).best).ok()
+    }
+
+    fn visible(&self, index: usize, line: &mut SightLine<'_>, first_game: bool) -> bool {
+        let sight = &self.sights[index];
+        let row = R::take(&self.query.rows[index * R::WORDS..][..R::WORDS], &[]);
+        let (from, direction) = line.ray;
+        let mut reaches = |start, to| {
+            if first_game {
+                // An infantry targeting sphere can stick through a wall.
+                let inset = if sight.infantry() { 0. } else { row.radius };
+                clear_swbf1(line.hulls, line.collision, line.world, start, to, inset)
+            } else {
+                // Craft have no body in this world: the hull a round would meet hides a target too.
+                clear(line.collision, line.world, start, to, sight)
+                    && first_craft(&line.collision.state, start, to, line.craft).is_none()
+            }
+        };
+        let center = reaches(from, row.point);
+        if center || !sight.infantry() {
+            return center;
+        }
+        // Low cover can hide the centre while the reticle is on an exposed head.
+        let Some(fact) = line.receiver.record(sight.kind, sight.key.0.into(), sight.key.1.into()) else { return false };
+        let mut dir = v3(direction);
+        if dir.length_sq() == 0. {
+            return false;
+        }
+        dir.normalize();
+        let origin = v3(from);
+        let mut to_center = v3(row.point);
+        to_center.sub(&origin);
+        let far = to_center.length() + row.radius;
+        let shapes = infantry_shapes(fact, self.class(sight.source).scale);
+        // As in the shot scene, a folded droideka has only the ball.
+        let count = if sight.kind == k::DROIDEKA && fact[r::MODE] >= 11. { 1 } else { 2 };
+        let Some(distance) = shapes[..count].iter()
+            .filter_map(|shape| segment_shape(&origin, &dir, far, shape))
+            .reduce(f64::min) else {
+            return false;
+        };
+        // A hit shape can poke through a wall. Follow the actual aim ray at
+        // least to the unit's depth before turning towards its centre, so
+        // we don't cut through low cover under an exposed head. The short
+        // segment catches a wall running parallel to a grazing shot.
+        let mut point = origin;
+        point.add_scaled_vector(&dir, distance.max(to_center.dot(&dir)));
+        let point = arr(&point);
+        reaches(from, point) && reaches(point, row.point)
     }
 }
 
 // The 2004 game's sight line: only the ground, scenery and buildings hide a target, never a
-// hull, and the line ends the target's radius short of its middle.
-fn clear_swbf1(hulls: &[u32], collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3], radius: f64) -> bool {
+// hull. For hulls and turrets the line still ends one radius short of the middle.
+fn clear_swbf1(hulls: &[u32], collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3], inset: f64) -> bool {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if length - radius < 1e-6 {
+    if length - inset < 1e-6 {
         return true;
     }
     let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
-    collision.ray_hit_ignoring(world, ray, length - radius, hulls, bfe_content::collision::mask::ORDNANCE).is_none()
+    collision.ray_hit_ignoring(world, ray, length - inset, hulls, bfe_content::collision::mask::ORDNANCE).is_none()
 }
 
 // reticleLos: nothing between the eye and the point, or the
@@ -539,13 +600,212 @@ fn clear(collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3
     let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
     match collision.ray_hit_masked(world, ray, length, -1, bfe_content::collision::mask::ORDNANCE) {
         None => true,
-        Some((body, hit)) => body == sight.body || (sight.reach > 0. && hit.distance >= length - sight.reach),
+        // Negative codes (including STATIC = -1) can never be the target's hull.
+        Some((body, hit)) => sight.body == Some(body) || (sight.reach > 0. && hit.distance >= length - sight.reach),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The wall at z = 0 ends at x = 2. Step through the opening to see
+    // the soldier, then back while his health changes out of sight.
+    fn cover(family: bfe_family::GameFamily, behind: f64, lock: (f64, f64)) {
+        use bfe_content::install::CollisionKernel;
+        let mut collision = Box::new(CollisionOwner::new());
+        let vertices = [-8., -8., 0., 2., -8., 0., 2., 8., 0., -8., 8., 0.];
+        let indices = [0, 1, 2, 0, 2, 3];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let geometry = super::super::collision::Geometry { class: 7, tree, bounds: [-8., -8., 0., 2., 8., 0.], leans: false };
+        let bodies = Bodies::new(&mut collision, world, &[geometry], 0);
+        let mut relations = [[0.; 8]; 8];
+        relations[1][1] = 1.;
+        relations[1][2] = -1.;
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        receiver.own.team = 1;
+        receiver.control_family = family;
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
+        let aimed = Aimed { reticle: Reticle::new_for_family(family, &def), lock };
+        for (team, relation) in [(2., 2.), (1., 1.)] {
+            let mut row = [0.; r::STRIDE];
+            (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., team);
+            row[r::POSITION] = 1.5;
+            row[r::POSITION + 2] = -behind;
+            let mut look = |ray, health: f64| {
+                row[r::HEALTH] = health;
+                receiver.set_test_row(1, row);
+                targets.find(&receiver, &teams, &bodies, &mut collision, world, ray, (0, 1), [Some(aimed), None], &[])
+            };
+            let chest = ([1.5, 1., 10.], [0., 0., -1.]);
+            let head = ([1.41, 1.65, 10.], [0., 0., -1.]);
+            let grazing = ([-8., 1., 0.05], [1., 0., 0.]);
+            for ray in [chest, head, grazing] {
+                let hidden = look(ray, 100.);
+                assert!(hidden.hover.is_none(), "fresh identification through cover: {ray:?} {:?}", hidden.hover);
+                assert_eq!(hidden.relations, [NOTHING; 2]);
+            }
+            // Stand beside the edge so even a soldier pressed against the wall is visible.
+            let opening = [5., 1., 0.05];
+            let seen = look((opening, [-3.5, 0., -behind - opening[2]]), 80.);
+            assert_eq!(seen.relations, [relation, NOTHING]);
+            assert_eq!(seen.hover.map(|h| (h.key, h.health)), Some(((3, 1), 80.)));
+            let (lost, allocations) = bfe_test_alloc::measure_thread(|| look(chest, 30.));
+            assert!(lost.hover.is_none(), "do not refresh a fading panel behind cover");
+            assert_eq!(lost.relations, [NOTHING; 2]);
+            assert_eq!(allocations, 0);
+            if lock.0 >= 0. {
+                assert!(targets.point((3, 1)).is_some(), "the lock diamond still has its point");
+                assert!(targets.radius((3, 1)).is_some_and(|r| r > 0.));
+                // From the opening, look past him. Only a lock on this life
+                // still identifies him outside the fresh search cone.
+                let stale = Aimed { lock: (3., 0.), ..aimed };
+                let kept = targets.find(&receiver, &teams, &bodies, &mut collision, world,
+                    (opening, [0., 0., -1.]), (0, 1), [Some(aimed), Some(stale)], &[]);
+                assert_eq!(kept.relations, [relation, NOTHING]);
+            }
+        }
+    }
+
+    #[test]
+    fn cover_hides_a_2004_soldier_even_when_his_target_sphere_crosses_the_wall() {
+        cover(bfe_family::GameFamily::Swbf1, 0.6, (-1., 0.));
+    }
+
+    #[test]
+    fn cover_hides_a_2005_soldier_behind_static_scenery() {
+        cover(bfe_family::GameFamily::Swbf2, 10., (-1., 0.));
+    }
+
+    #[test]
+    fn a_kept_infantry_lock_preserves_the_diamond_without_seeing_through_cover() {
+        cover(bfe_family::GameFamily::Swbf1, 0.6, (3., 1.));
+        cover(bfe_family::GameFamily::Swbf2, 10., (3., 1.));
+    }
+
+    #[test]
+    fn protruding_hit_shapes_do_not_reveal_a_soldier_through_a_wall() {
+        // Both the 0.35 m torso and the forward-offset head cross the wall.
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for behind in [0.1, 0.27] {
+                cover(family, behind, (-1., 0.));
+                cover(family, behind, (3., 1.));
+            }
+        }
+    }
+
+    fn low_wall(collision: &mut CollisionOwner, [left, right]: [f32; 2]) -> (u32, u32) {
+        use bfe_content::install::CollisionKernel;
+        let vertices = [-2., 0., 0., 2., 0., 0., 2., right, 0., -2., left, 0.];
+        let indices = [0, 1, 2, 0, 2, 3];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        (tree, collision.world(tree, -1, -1))
+    }
+
+    fn aim_over_cover(top: [f32; 2], behind: f64, posture: f64, yaw: f64, ray: ([f64; 3], [f64; 3]), exposed: bool) {
+        use bfe_content::{collision::mask, install::CollisionKernel};
+        let mut collision = Box::new(CollisionOwner::new());
+        let (tree, world) = low_wall(&mut collision, top);
+        let bodies = Bodies::new(&mut collision, world, &[], 0);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        receiver.own.team = 1;
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., 2.);
+        row[r::POSITION + 2] = -behind;
+        row[r::POSTURE] = posture;
+        row[r::YAW] = yaw;
+        row[r::HEALTH] = 80.;
+        receiver.set_test_row(1, row);
+        let mut relations = [[0.; 8]; 8];
+        relations[1][2] = -1.;
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            receiver.control_family = family;
+            let reticle = Reticle::new_for_family(family, &def);
+            let mut look = |collision: &mut CollisionOwner, lock| {
+                targets.find(&receiver, &teams, &bodies, collision, world, ray, (0, 1), [Some(Aimed { reticle, lock }), None], &[])
+            };
+            // Each ray qualifies for the search when the wall only blocks movement.
+            collision.tree_masks(tree, &[mask::SOLDIER; 2]);
+            assert_eq!(look(&mut collision, (-1., 0.)).relations, [2., NOTHING]);
+            collision.tree_masks(tree, &[mask::ORDNANCE; 2]);
+            for lock in [(-1., 0.), (3., 1.)] {
+                let (found, allocations) = bfe_test_alloc::measure_thread(|| look(&mut collision, lock));
+                assert_eq!(found.relations, [if exposed { 2. } else { NOTHING }, NOTHING], "{family:?} {lock:?} {ray:?}");
+                assert_eq!(found.hover.map(|h| (h.key, h.health)), exposed.then_some(((3, 1), 80.)));
+                assert_eq!(allocations, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn low_cover_allows_direct_aim_at_an_exposed_head_but_not_a_near_miss() {
+        // Both high rays clear the wall and enter the targeting sphere. Only one hits.
+        for (x, y, exposed) in [(0.3, 1.65, false), (-0.09, 1.65, true), (0., 1., false)] {
+            aim_over_cover([1.4; 2], 0.6, 0., 0., ([x, y, 10.], [0., 0., -10.]), exposed);
+        }
+    }
+
+    #[test]
+    fn sloped_cover_blocks_the_ray_to_a_crouched_head() {
+        // The top is 1.28 + 0.5x, at 1.405 m where we aim. Reversing the slope exposes the head.
+        let ray = ([0.25, 1.365, 10.], [0., 0., -1.]);
+        aim_over_cover([0.28, 2.28], 0.6, 1., std::f64::consts::FRAC_PI_2, ray, false);
+        aim_over_cover([2.28, 0.28], 0.6, 1., std::f64::consts::FRAC_PI_2, ray, true);
+    }
+
+    #[test]
+    fn upward_aim_reaches_an_exposed_head_above_low_cover() {
+        // Aiming at the head centre (-0.09, 1.65, -0.44) crosses the wall at 1.567 m.
+        let ray = ([-0.09, 1., 3.], [0., 0.65, -3.44]);
+        aim_over_cover([1.55; 2], 0.6, 0., 0., ray, true);
+        aim_over_cover([1.58; 2], 0.6, 0., 0., ray, false);
+    }
+
+    #[test]
+    fn the_head_can_clear_low_cover_even_when_its_near_face_crosses_the_wall() {
+        let ray = ([-0.09, 1.65, 10.], [0., 0., -1.]);
+        for behind in [0.1, 0.27] {
+            aim_over_cover([1.55; 2], behind, 0., 0., ray, true);
+            aim_over_cover([1.75; 2], behind, 0., 0., ray, false);
+        }
+    }
+
+    #[test]
+    fn low_cover_hides_a_folded_droideka_but_exposes_the_deployed_cylinder() {
+        let mut collision = Box::new(CollisionOwner::new());
+        let (_, world) = low_wall(&mut collision, [1.4; 2]);
+        let bodies = Bodies::new(&mut collision, world, &[], 0);
+        let mut relations = [[0.; 8]; 8];
+        relations[1][2] = -1.;
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
+        let mut row = [0.; r::STRIDE];
+        (row[r::ID], row[r::GENERATION], row[r::TEAM], row[r::HEALTH]) = (3., 1., 2., 80.);
+        row[r::KIND] = k::DROIDEKA as f64;
+        row[r::POSITION + 2] = -2.;
+        let mut droid = Box::new(Receiver::new(serde_json::Value::Null));
+        droid.own.team = 1;
+        droid.control_family = bfe_family::GameFamily::Swbf2;
+        let aimed = Aimed { reticle: Reticle::new_for_family(droid.control_family, &def), lock: (-1., 0.) };
+        for (mode, exposed) in [(0., true), (12., false)] {
+            row[r::MODE] = mode;
+            droid.set_test_row(1, row);
+            let found = targets.find(&droid, &teams, &bodies, &mut collision, world,
+                ([0., 1.65, 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[]);
+            assert_eq!(found.hover.is_some(), exposed);
+        }
+    }
 
     #[test]
     fn a_reticle_reads_its_range_cone_and_lock_from_the_definition() {
@@ -664,10 +924,12 @@ mod tests {
         bodies.frame(&receiver, &mut collision, world);
         let hulls = bodies.kernels();
         let from = [0., 0., 10.];
-        assert!(!clear(&mut collision, world, from, [0., 0., 2.], &Sight { body: -1, ..Default::default() }), "the hull is in the way");
-        assert!(clear_swbf1(&hulls, &mut collision, world, from, [0., 0., 2.], 0.5));
-        assert!(!clear_swbf1(&hulls, &mut collision, world, from, [0., 0., -3.], 0.5), "the wall is in the way");
-        assert!(clear_swbf1(&hulls, &mut collision, world, from, [0., 0., -3.], 3.5), "its ball reaches this side");
+        assert!(!clear(&mut collision, world, from, [0., 0., 2.], &Sight::default()), "the hull is in the way");
+        let hull = Sight { body: i32::try_from(bodies.hull((5, 9)).unwrap().0).ok(), ..Default::default() };
+        assert!(clear(&mut collision, world, from, [0., 0., 2.], &hull), "the hull itself is visible");
+        assert!(clear_swbf1(hulls, &mut collision, world, from, [0., 0., 2.], 0.5));
+        assert!(!clear_swbf1(hulls, &mut collision, world, from, [0., 0., -3.], 0.5), "the wall is in the way");
+        assert!(clear_swbf1(hulls, &mut collision, world, from, [0., 0., -3.], 3.5), "its ball reaches this side");
     }
 
     #[test]

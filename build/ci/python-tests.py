@@ -44,6 +44,7 @@ POSIX_ONLY = {
     "test_extract_swbf2.ExtractSwbf2Tests.test_navigation_records_keep_their_world_layer_and_source_order": MAPPED_INPUT,
     "test_outputs2.InventoryTests.test_a_reused_stream_is_read_from_its_2005_archive": MAPPED_INPUT,
     "test_zero_fp2.ZeroFp2Tests.test_requested_roster_distinguishes_geometry_from_an_absent_class": MAPPED_INPUT,
+    "test_mission_export.VehicleTests.test_mod_vehicle_pack_skips_unknown_and_unmodelled_choices": MAPPED_INPUT,
 }
 
 

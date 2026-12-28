@@ -122,8 +122,15 @@ uses the original's search with the cone test and score above
 - The ball about a hull is generous close by: a tank 6.66 m in radius locks
   from 15 m with the reticle 30 degrees off its centre, as in the original.
 
-The reticle's colour, the enemy health bar and the lock diamond use the same
-test in 2004 battles.
+The 2004 reticle and enemy health bar use the same search. In both games,
+the HUD checks sight all the way to a soldier's or droideka's centre, since
+the targeting sphere can reach through a wall. If cover hides the centre,
+the reticle can still identify an exposed head. The weapon's aim must
+intersect a body part. The HUD follows that ray to the hit or the depth
+of the unit's centre, whichever is farther, then checks the short line
+back to the centre. Both segments must be clear so a hit shape poking
+through a wall cannot reveal the soldier. These checks also apply while
+a weapon holds a lock. The lock and its diamond keep their own rules.
 
 **Everything else** (2005 battles, and turrets in both games) takes the hull
 itself: `span` measures the smallest angle between the reticle line and
