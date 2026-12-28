@@ -305,3 +305,129 @@ fn a_droidekas_guns_start_each_life_on_the_clips_line() {
     pose(&mut units, 1.0);
     assert!(off(&units) < 1e-6, "the same body alive again starts on the line: {}", off(&units));
 }
+
+// A seat can show its rider and name a pilot animation the banks lack (the
+// gunship passenger's `standing`). He stands on the deck: the hull's speed
+// is not his to run at, and its turns move neither his feet nor his chest.
+#[test]
+fn a_rider_without_his_seats_clip_stands_on_the_moving_deck() {
+    use bfe_presentation::rider_sources::{Props, Source, Vehicles};
+    use std::{cell::RefCell, rc::Rc};
+    use three::{Euler, EulerOrder, Matrix4, Quaternion, Vector3};
+    // A clip that holds every bone at one turn: idle none, a stride 0.5 rad.
+    let held = |turn: f64, idle: bool| ClipInput {
+        data: (0..8).flat_map(|_| [(turn / 2.0).sin(), 0.0, 0.0, (turn / 2.0).cos(), 0.0, 0.1, 0.0]).map(|x| x as _).collect(),
+        idle,
+        ..clip()
+    };
+    let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    for (own, running) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("own {own}, running {running}");
+        let mut units = Units::new();
+        let mut table = tables();
+        // The idle, then every gait and turn in place.
+        table.sets = [[Some(0), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1)]; 3];
+        table.alert = table.sets[0];
+        table.upper = vec![vec![0, 1]];
+        let content = units.load(Input { bones: bones(), clips: vec![held(0.0, true), held(0.5, false)], tables: table, walker: None });
+        assert_eq!(units.actor(content, &[identity; 4]), 0);
+        let vehicles = Rc::new(RefCell::new(Vehicles::default()));
+        units.rider_sources.bind(&vehicles, &Rc::new(RefCell::new(Props::default())));
+        vehicles.borrow_mut().rig(2);
+        units.input[f::VERSION] = VERSION as f64;
+        units.input[f::ACTORS] = 1.0;
+        units.input[f::SOURCES] = 1.0;
+        units.input[f::DT] = 1.0 / 60.0;
+        units.input[f::FIRST_PERSON] = -1.0;
+        let row = f::STRIDE..f::STRIDE + i::STRIDE;
+        let input = &mut units.input[row.clone()];
+        for (key, value) in [(i::ID, 7.0), (i::GENERATION, 1.0), (i::PRESENT, 1.0), (i::ALPHA, 1.0), (i::HELD_CLIP, -1.0),
+            (i::ROOT_QUATERNION + 3, 1.0), (i::DIVE_TIME, 0.6), (i::SOURCE_PROP, -1.0), (i::SOURCE_TURRET, -1.0),
+            (i::OWN, f64::from(u8::from(own)))] {
+            input[key] = value;
+        }
+        let walk = |units: &mut Units, yaw: f64, speed: [f64; 2]| {
+            let input = &mut units.input[row.clone()];
+            input[i::YAW] = yaw;
+            for (axis, speed) in [(0, speed[0]), (2, speed[1])] {
+                input[i::VELOCITY + axis] = speed;
+                input[i::PREVIOUS_VELOCITY + axis] = speed;
+            }
+        };
+        let mount = |units: &mut Units, seat: Option<usize>, clip: f64, reset: bool| {
+            let input = &mut units.input[row.clone()];
+            let on = f64::from(u8::from(seat.is_some()));
+            for key in [i::MOUNT_PRESENT, i::MOUNT_ALIVE, i::SEAT, i::RIDER_KIND] {
+                input[key] = on;
+            }
+            input[i::RIDER] = 0.0;
+            input[i::LEASE_FACTS] = 0.0;
+            input[i::RIDER_SEAT] = seat.unwrap_or(0) as f64;
+            input[i::RIDER_CLIP] = clip;
+            input[i::RIDER_TIMED] = 1.0;
+            input[i::RIDER_RESET] = f64::from(u8::from(reset));
+        };
+        let layers = |units: &Units| units.actor_animation(0).unwrap().base_layers().map(|(clip, ..)| clip).collect::<Vec<_>>();
+        // On foot: a diagonal run, or at rest.
+        walk(&mut units, 0.4, if running { [4.0, 4.0] } else { [0.0; 2] });
+        for _ in 0..30 {
+            units.frame();
+        }
+        assert_eq!(layers(&units).contains(&1), running, "{case}");
+        // The hull climbs, banks and turns faster than a soldier's feet hold.
+        let mut yaw = 0.4;
+        let mut fly = |units: &mut Units, seat: usize, clip: f64, frames: usize| {
+            for frame in 0..frames {
+                yaw += 0.03;
+                let mut turn = Quaternion::default();
+                turn.set_from_euler(&Euler::new(0.2, yaw, -0.3, EulerOrder::YXZ));
+                let mut deck = Matrix4::default();
+                deck.compose(&Vector3::new(yaw * 10.0, 40.0, 2.0), &turn, &Vector3::new(1.0, 1.0, 1.0));
+                vehicles.borrow_mut().epoch += 1.0;
+                vehicles.borrow_mut().publish(0, seat, Source { frame: deck, shown: true, yaw, ..Default::default() });
+                walk(units, yaw, [30.0 * yaw.sin(), 30.0 * yaw.cos()]);
+                mount(units, Some(seat), clip, frame == 0);
+                units.frame();
+                if clip >= 0.0 {
+                    assert!(units.actor_animation(0).unwrap().gunning.is_some(), "{case}: a seat's own clip still plays");
+                    continue;
+                }
+                assert_eq!(layers(units), [0], "{case}, frame {frame}: he only stands");
+                let (_, rig) = units.rider_source(0).unwrap();
+                let root = rig.tree.node(rig.root);
+                let same = root.quaternion.x * turn.x + root.quaternion.y * turn.y + root.quaternion.z * turn.z + root.quaternion.w * turn.w;
+                assert!(same.abs() > 1.0 - 1e-9, "{case}, frame {frame}: he turns with the deck");
+                assert!((root.position.x - yaw * 10.0).abs() < 1e-9);
+                for &bone in &rig.bones {
+                    let q = rig.tree.node(bone).quaternion;
+                    assert!(q.w.abs() > 1.0 - 1e-6, "{case}, frame {frame}: a bone left the standing pose: {q:?}");
+                }
+            }
+            yaw
+        };
+        fly(&mut units, 0, -1.0, 90);
+        // To a seat with a clip of its own, and back.
+        fly(&mut units, 1, 1.0, 10);
+        let deck = fly(&mut units, 0, -1.0, 30);
+        if running {
+            // He gets out and runs on, his body the way he goes.
+            mount(&mut units, None, -1.0, false);
+            walk(&mut units, 0.0, [0.0, 6.0]);
+            for _ in 0..30 {
+                units.frame();
+            }
+            assert_eq!(layers(&units), [1], "{case}: he runs again");
+            let animation = units.actor_animation(0).unwrap();
+            assert!(animation.gunning.is_none() && animation.legs.abs() < 1e-6 && animation.facing == 0.0, "{case}");
+        } else {
+            // Killed aboard: his body keeps the heading it rode at.
+            mount(&mut units, None, -1.0, false);
+            walk(&mut units, deck, [0.0; 2]);
+            units.input[f::STRIDE + i::DEAD] = 1.0;
+            units.frame();
+            let animation = units.actor_animation(0).unwrap();
+            let off = animation.facing + animation.legs - deck;
+            assert!(off.sin().abs() < 1e-6 && off.cos() > 0.0, "{case}: the corpse turned by {off}");
+        }
+    }
+}
