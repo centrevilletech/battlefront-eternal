@@ -22,7 +22,7 @@ use std::path::Path;
 use crc32fast::Hasher as Crc32Hasher;
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
 
-use crate::archive::{read_u16, read_u32, read_zip_entries_up_to, safe_path, ZipEntryInfo};
+use crate::archive::{read_u16, read_u32, read_zip_entries_up_to, safe_path, ZipEntryInfo, EOCD_NOT_FOUND};
 use crate::mods::installer::{self, InstallerKind, Opened, Window};
 use crate::mods::volumes::{self, Joined};
 use crate::mods::{size_text, CancelToken, SourceFormat};
@@ -319,7 +319,9 @@ fn walk_dir(
 type ZipContents = (BTreeMap<String, ZipEntryInfo>, Vec<(String, String)>, SourceListing);
 
 fn validate_zip_entries<R: Read + Seek>(file: &mut R) -> Result<ZipContents, String> {
-    let entries = read_zip_entries_up_to(file, MAX_MOD_FILES + 4096)?;
+    let entries = read_zip_entries_up_to(file, MAX_MOD_FILES + 4096).map_err(|e| {
+        if e == EOCD_NOT_FOUND { "This ZIP is damaged or incomplete: download it again.".to_string() } else { e }
+    })?;
     let archive_len = file
         .seek(SeekFrom::End(0))
         .map_err(|e| format!("Failed reading archive metadata: {e}"))?;
