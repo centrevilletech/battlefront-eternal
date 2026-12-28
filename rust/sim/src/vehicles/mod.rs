@@ -104,6 +104,11 @@ pub trait VehicleWorld {
     /// CollisionWorld.cast: the first hit along a ray within `far`, leaving
     /// out `ignore`.
     fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Hit>;
+    /// A player's gun sight follows projectile collision. Worlds without
+    /// separate collision categories can use their ordinary ray.
+    fn cast_sight(&mut self, origin: &Vector3, direction: &Vector3, far: f64, hull: BodyId) -> Option<Hit> {
+        self.cast(origin, direction, far, Some(hull))
+    }
     /// A hull's wall probes pushed out of the walls they meet
     /// (VehiclesWorld.pushWalls): `position` and `velocity` as they leave
     /// them; true when a push went deeper than 0.15 m.

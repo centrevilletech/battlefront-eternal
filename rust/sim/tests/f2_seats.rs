@@ -18,6 +18,7 @@ enum Event { Board(u32), Move(u32, usize), Leave(u32, Reason), Kill(u32), Drop(u
 struct World {
     events: Vec<Event>,
     casts: usize,
+    sights: Vec<(Option<Ref<Body>>, f64)>,
     overlaps: usize,
     // 0 clear floor, 1 no floor, 2 floor but every path out is blocked.
     collision: u8,
@@ -45,6 +46,10 @@ impl SeatWorld for World {
             return Some(Hit { point: Vector3::new(p.x, 0.0, p.z), normal: Vector3::new(0.0, 1.0, 0.0), distance: p.y, body: None });
         }
         (self.collision == 2).then_some(Hit { point: *p, normal: Vector3::new(0.0, 1.0, 0.0), distance: far * 0.5, body: None })
+    }
+    fn cast_sight(&mut self, _: &Vector3, _: &Vector3, far: f64, mount: Option<Ref<Body>>) -> Option<Hit> {
+        self.sights.push((mount, far));
+        None
     }
     fn overlaps_sphere(&mut self, _: &Vector3, _: f64, _: Option<Ref<Body>>) -> bool { self.overlaps += 1; false }
     fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<f64> { None }
@@ -358,6 +363,31 @@ fn a_command_marks_only_its_hull_for_publication() {
     assert_eq!(p.changed.hulls, [h.vehicle]);
     assert!(!p.changed.hulls.contains(&other.vehicle));
     assert_eq!(p.changed.units, [a.unit]);
+}
+
+#[test]
+fn only_a_player_at_a_turret_uses_the_projectile_sight() {
+    for person in [false, true] {
+        let mut st = Store::default();
+        let mut p = Phase::default();
+        let mut w = World::default();
+        let turret = Ref::new(4, 1);
+        let mount = Some(Ref::new(8, 2));
+        let rig = TurretRig::new(&Matrix4::default().elements, &[], None);
+        let desc = bfe_sim::seats::turrets::TurretDesc { body: mount, up: Vector3::new(0., 1., 0.), ..Default::default() };
+        p.add_turret(TurretSide { turret, alive: true, rig, desc, ..Default::default() });
+        p.crews.collide = true;
+        let gunner = unit(&mut st, 1, person);
+        assert!(p.man(&mut st, &mut w, gunner, turret));
+        p.turret_tick(&mut st, &mut w, 1. / 60.);
+        if person {
+            assert_eq!(w.sights, [(mount, 512.)]);
+            assert_eq!(w.casts, 0);
+        } else {
+            assert!(w.sights.is_empty());
+            assert_eq!(w.casts, 1);
+        }
+    }
 }
 
 #[test]
