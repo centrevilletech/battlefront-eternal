@@ -329,7 +329,7 @@ pub fn run_stages(world: &mut World, content: &Content, cx: &mut Cx, rows: &mut 
             // reserves the factory and prepares the stock (rows/battle/stock.rs).
             Stage::World => {
                 let (mut calls, mut stages) = (Vec::new(), Vec::new());
-                let result = rows::battle::stock::run(world, cx, &mut calls, &mut stages);
+                let result = rows::combat::for_stock(cx, |cx| rows::battle::stock::run(world, cx, &mut calls, &mut stages));
                 rows.cold_stages.extend(stages);
                 rows.calls.push((stage, calls));
                 result?;
@@ -419,7 +419,7 @@ pub fn run_stages(world: &mut World, content: &Content, cx: &mut Cx, rows: &mut 
                 // The stock's instrumentation reads the battle facts (the
                 // gameplay stream's binding) as the factory stands now.
                 cx.ids.battle = Some(rows::battle::stock::facts(world, cx)?);
-                rows.calls.push((stage, super::stock::build(world, cx)?));
+                rows.calls.push((stage, rows::combat::for_stock(cx, |cx| super::stock::build(world, cx))?));
                 // createNativeAI imports the posts, the mobile posts and the
                 // battle before its first call (rows/battle/posts.rs).
                 let mut imports = Vec::new();
