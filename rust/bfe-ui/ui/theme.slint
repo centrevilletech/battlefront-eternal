@@ -177,7 +177,13 @@ export global Theme {
     out property <length> body-gap: 1.6 * self.vh;
     out property <length> head-gap: 3.6 * self.vh;
     out property <length> footer-gap: self.vw;
-    out property <length> footer-bottom: 3 * self.vh;
+    // Leave a clear strip below the buttons even when the pad takes over from
+    // the mouse. Switching input must not move a button under the pointer.
+    // Spawn has a 2.8vh inset and the boards have 3vh. Keep the hint inside
+    // both, without moving the native buttons or their pointer targets.
+    out property <length> pad-hint-height: max(16px, 2.5 * self.vh);
+    out property <length> footer-bottom: max(3 * self.vh, self.pad-hint-height + 3px);
+    out property <length> frame-bottom: self.footer-bottom + self.button-small-height + 3 * self.vh;
     out property <length> popup-gap: 3.2 * self.vh;
     out property <length> slider-height: 8px;
     out property <length> slider-thumb-width: 14px;

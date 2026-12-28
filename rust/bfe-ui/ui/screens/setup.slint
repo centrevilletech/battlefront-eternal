@@ -4,6 +4,7 @@ import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "../components/interaction.slint";
 import { Surface, ChamferStyle } from "../components/surface.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
+import { PageScroll } from "../components/list.slint";
 import { ReleaseNotesList } from "../components/dialog.slint";
 import { Wordmark } from "../components/typography.slint";
 import { BackdropMovies } from "../components/media.slint";
@@ -94,6 +95,9 @@ export global SetupModel {
     in-out property <[SetupActionItem]> action-row-2: [];
     in-out property <[SetupActionItem]> action-row-3: [];
     in-out property <int> selected-action: 0;
+    // The default action may be lit even while the player reads the top of
+    // the page. Scroll only when a key or the pad moves focus to the buttons.
+    in property <int> focused-action: -1;
     in-out property <bool> details-visible: false;
     in-out property <bool> show-details: false;
     // The link's own words when it is not the log's (SHOW FOLDERS); empty for SHOW/HIDE DETAILS.
@@ -525,6 +529,10 @@ export component SetupScreen inherits Rectangle {
     property <length> max-panel-height: max(180px, root.height - root.panel-y - 5 * Theme.vh);
     property <length> natural-panel-height: panel-body.preferred-height;
     property <bool> want-panel: SetupModel.panel-visible;
+    // A new card starts at its heading. Updating progress or logs on the
+    // current card leaves a manual scroll alone.
+    property <string> panel-title: SetupModel.title;
+    changed panel-title => { panel-scroll.content-y = 0px; }
     property <bool> panel-shown: false;
     property <bool> panel-kick: false;
     property <float> panel-enter: root.panel-shown ? 1.0 : 0.0;
@@ -539,6 +547,7 @@ export component SetupScreen inherits Rectangle {
     }
     changed want-panel => {
         if (root.want-panel) {
+            panel-scroll.content-y = 0px;
             root.panel-shown = true;
         } else {
             root.panel-kick = false;
@@ -569,12 +578,11 @@ export component SetupScreen inherits Rectangle {
         animate y { duration: 350ms; easing: ease; }
 
         // #panel is `overflow-y: auto` and shrinks to the screen: past that height it scrolls.
-        panel-scroll := Flickable {
+        panel-scroll := PageScroll {
             x: 0px; y: 0px;
             width: parent.width;
             height: parent.height;
-            viewport-width: self.width;
-            viewport-height: max(self.height, panel-body.preferred-height);
+            content-height: panel-body.preferred-height;
             panel-body := VerticalLayout {
                 x: 0px;
                 y: 0px;
@@ -745,6 +753,11 @@ export component SetupScreen inherits Rectangle {
                         width: root.inner-width;
                         checked: SetupModel.sound-checked;
                         focused-item: SetupModel.sound-focused;
+                        changed focused-item => {
+                            if (self.focused-item) {
+                                panel-scroll.show-region(self.absolute-position.y - panel-body.absolute-position.y, self.height);
+                            }
+                        }
                         description: SetupModel.sound-description;
                         activated => { SetupModel.sound-toggled(); }
                     }
@@ -768,6 +781,12 @@ export component SetupScreen inherits Rectangle {
                         }
                         for copy in SetupModel.other-copies: Rectangle {
                             width: root.inner-width;
+                            property <bool> focused: copy.focused;
+                            changed focused => {
+                                if (self.focused) {
+                                    panel-scroll.show-region(self.absolute-position.y - panel-body.absolute-position.y, self.height);
+                                }
+                            }
                             height: max(50px, copy-info.preferred-height + 16px);
                             Rectangle {
                                 x: 0px; y: 0px; width: parent.width; height: 1px;
@@ -956,6 +975,10 @@ export component SetupScreen inherits Rectangle {
 
                 // Actions (.actions)
                 if root.has-actions: VerticalLayout {
+                    property <int> focused: SetupModel.focused-action;
+                    changed focused => {
+                        if (self.focused >= 0) { panel-scroll.show-region(self.y, self.height); }
+                    }
                     padding-top: root.actions-margin;
                     spacing: min(12px, max(8px, 1.2 * Theme.vh));
                     HorizontalLayout {
@@ -1014,6 +1037,10 @@ export component SetupScreen inherits Rectangle {
 
                 // Details toggle link (.link) and log viewer (#log)
                 if SetupModel.details-visible: VerticalLayout {
+                    property <bool> focused: SetupModel.details-focused;
+                    changed focused => {
+                        if (self.focused) { panel-scroll.show-region(self.y, self.height); }
+                    }
                     padding-top: min(18px, max(12px, 2 * Theme.vh));
                     spacing: 10px;
                     HorizontalLayout {
@@ -1066,15 +1093,6 @@ export component SetupScreen inherits Rectangle {
                     }
                 }
             }
-        }
-        // The thin scrollbar, shown only when the panel overflows.
-        if panel-scroll.viewport-height > panel-scroll.height + 0.5px: Rectangle {
-            x: parent.width - 7px;
-            y: (-panel-scroll.viewport-y / panel-scroll.viewport-height) * panel-scroll.height;
-            width: 4px;
-            height: max(16px, panel-scroll.height * panel-scroll.height / panel-scroll.viewport-height);
-            background: Theme.bfe-scroll;
-            border-radius: 2px;
         }
     }
 

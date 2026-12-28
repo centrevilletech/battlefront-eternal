@@ -105,6 +105,14 @@ impl Key {
             _ => return None,
         })
     }
+
+    fn list_step(self) -> Option<i32> {
+        match self {
+            Self::Up | Self::Left | Self::Lb => Some(-1),
+            Self::Down | Self::Right | Self::Rb => Some(1),
+            _ => None,
+        }
+    }
 }
 
 /// Whether Steam (or the player) asked games to leave a device alone, by the variables
@@ -553,7 +561,6 @@ pub(super) struct Pad {
     synthetic: bool,
     last_frame: Instant,
     nav: Option<Key>,
-    list_cursor: Option<i32>,
     cursor: Option<[f64; 2]>,
     lock_seen: Option<(bool, bool)>,
     /// The map and scoreboard button held: its physical key, its logical key, since, scoreboard shown.
@@ -596,7 +603,6 @@ impl Pad {
             synthetic: false,
             last_frame: Instant::now(),
             nav: None,
-            list_cursor: None,
             cursor: None,
             lock_seen: None,
             board: None,
@@ -729,46 +735,86 @@ fn direction(x: f32, y: f32) -> Option<Key> {
     }
 }
 
-/// Steps the open list's choice by `delta` and chooses it as a click would. With no list
-/// open on Instant Action: the game. A ready-made list keeps the pad's own cursor, since
-/// the screen shows its heading again after each choice.
-fn step_open_list(ui: &super::slint_ui::SlintHost, delta: i32, cursor: &mut Option<i32>) {
+/// A held direction at an edge must not keep applying the same playlist or resetting a map.
+fn step_choice(rows: usize, current: i32, delta: i32, select: impl FnOnce(i32)) {
+    if rows == 0 {
+        return;
+    }
+    let next = (current + delta).clamp(0, rows as i32 - 1);
+    if next != current {
+        select(next);
+    }
+}
+
+/// The pause menu doesn't have a shell Page. Its picker uses the same
+/// three looks and the same confirmation callback as a pointer click.
+pub(super) fn pause_theme_key(model: &super::slint_ui::BattleModel, key: Key) {
+    if let Some(delta) = key.list_step() {
+        model.set_theme_index((model.get_theme_index() + delta).rem_euclid(3));
+    } else if matches!(key, Key::South | Key::West | Key::Start | Key::East | Key::Back | Key::North) {
+        if matches!(key, Key::South | Key::West | Key::Start) {
+            model.invoke_pause_theme_changed(model.get_theme_index());
+        }
+        model.set_theme_picker_open(false);
+    }
+}
+
+/// The ready-made lists replace the entire playlist. Browse them without
+/// applying any of the intervening rows, and let Back keep the custom list.
+pub(super) fn ready_list_key(ia: &super::slint_ui::IaModel, key: Key) {
+    use slint::Model;
+    if let Some(delta) = key.list_step() {
+        step_choice(ia.get_setup_ready_options().row_count(), ia.get_setup_ready_index(), delta, |at| {
+            ia.set_setup_ready_index(at);
+        });
+    } else if matches!(key, Key::South | Key::Start | Key::East | Key::Back) {
+        let at = ia.get_setup_ready_index();
+        if matches!(key, Key::South | Key::Start) && at > 0 && (at as usize) < ia.get_setup_ready_options().row_count() {
+            ia.invoke_setup_ready_selected(at);
+        }
+        ia.set_setup_ready_open(false);
+        ia.set_setup_ready_index(0);
+    }
+}
+
+/// Update the visible row and use the same callback as a click. With no list open on
+/// Instant Action the shoulders still switch games.
+fn step_open_list(ui: &super::slint_ui::SlintHost, delta: i32) {
     use super::slint_ui::{IaModel, MpModel};
     use slint::{ComponentHandle, Model};
-    let step = |rows: usize, at: i32| (at + delta).clamp(0, (rows as i32 - 1).max(0));
     let (ia, mp) = (ui.root.global::<IaModel>(), ui.root.global::<MpModel>());
     if ui.root.get_active_screen() == "ia" {
-        if ia.get_setup_ready_open() {
-            let at = step(ia.get_setup_ready_options().row_count(), cursor.unwrap_or(0));
-            *cursor = Some(at);
-            ia.set_setup_ready_index(at);
-            ia.invoke_setup_ready_selected(at);
-        } else {
-            ia.invoke_setup_game_selected(step(ia.get_setup_games().row_count(), ia.get_setup_game_index()));
+        step_choice(ia.get_setup_games().row_count(), ia.get_setup_game_index(), delta, |at| {
+            ia.set_setup_game_index(at);
+            ia.invoke_setup_game_selected(at);
+        });
+    } else if mp.get_browser_active() {
+        if mp.get_source_open() {
+            step_choice(mp.get_source_options().row_count(), mp.get_source_index(), delta, |at| {
+                mp.set_source_index(at);
+                mp.invoke_source_selected(at);
+            });
+        } else if mp.get_map_open() {
+            step_choice(mp.get_map_options().row_count(), mp.get_map_index(), delta, |at| {
+                mp.set_map_index(at);
+                mp.invoke_map_selected(at);
+            });
+        } else if mp.get_era_open() {
+            step_choice(mp.get_era_options().row_count(), mp.get_era_index(), delta, |at| {
+                mp.set_era_index(at);
+                mp.invoke_era_selected(at);
+            });
+        } else if mp.get_ping_open() {
+            step_choice(mp.get_ping_options().row_count(), mp.get_ping_index(), delta, |at| {
+                mp.set_ping_index(at);
+                mp.invoke_ping_selected(at);
+            });
+        } else if mp.get_mods_open() {
+            step_choice(mp.get_mods_options().row_count(), mp.get_mods_index(), delta, |at| {
+                mp.set_mods_index(at);
+                mp.invoke_mods_selected(at);
+            });
         }
-    } else if mp.get_host_active() && mp.get_host_ready_open() {
-        let at = step(mp.get_host_ready_options().row_count(), cursor.unwrap_or(0));
-        *cursor = Some(at);
-        mp.set_host_ready_index(at);
-        mp.invoke_host_ready_selected(at);
-    } else if mp.get_host_active() && mp.get_host_games_open() {
-        mp.invoke_host_game_selected(step(mp.get_host_game_options().row_count(), mp.get_host_game_index()));
-    } else if mp.get_browser_active() && mp.get_source_open() {
-        let at = step(mp.get_source_options().row_count(), mp.get_source_index());
-        mp.set_source_index(at);
-        mp.invoke_source_selected(at);
-    } else if mp.get_browser_active() && mp.get_map_open() {
-        let at = step(mp.get_map_options().row_count(), mp.get_map_index());
-        mp.set_map_index(at);
-        mp.invoke_map_selected(at);
-    } else if mp.get_browser_active() && mp.get_era_open() {
-        let at = step(mp.get_era_options().row_count(), mp.get_era_index());
-        mp.set_era_index(at);
-        mp.invoke_era_selected(at);
-    } else if mp.get_browser_active() && mp.get_ping_open() {
-        let at = step(mp.get_ping_options().row_count(), mp.get_ping_index());
-        mp.set_ping_index(at);
-        mp.invoke_ping_selected(at);
     }
 }
 
@@ -892,11 +938,20 @@ impl StandaloneWindowApp {
             && self
                 .slint_ui
                 .as_ref()
-                .is_some_and(|u| u.root.get_profile_editing() || u.mp_text_focused())
+                .is_some_and(|u| !u.root.get_theme_picker_open() && (u.root.get_profile_editing() || u.mp_text_focused()))
             || matches!(&self.state, AppState::Battle(b) if b.chat.is_open() || b.bug_message_lit())
     }
 
     fn pad_type(&mut self, key: Key, el: &ActiveEventLoop) -> bool {
+        // Return in a host text box submits the form. A pad's Start only
+        // advances to the next field, leaving launch on the explicit button.
+        if key == Key::Start && matches!(self.state, AppState::Shell) {
+            if let Some(shell) = &mut self.shell {
+                if shell.app.current_screen() == bfe_shell::screens::ScreenId::HostDialog {
+                    return shell.app.host_key("Tab", false);
+                }
+            }
+        }
         let p = &mut self.pad;
         let alphabet = LETTERS[p.alphabet];
         let text = match key {
@@ -988,7 +1043,7 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        if down && key == Key::Start && self.pad_can_edit() {
+        if down && key == Key::Start && self.pad_can_edit() && !self.pad_theme_open() {
             self.open_controller_options();
             return;
         }
@@ -1023,6 +1078,14 @@ impl StandaloneWindowApp {
         if down {
             self.pad.pointer = false;
             self.cursor_seen = false;
+            if self.pad_theme_open() {
+                if let (Some(ui), AppState::Battle(battle)) = (&mut self.slint_ui, &mut self.state) {
+                    ui.set_keyboard_nav(true);
+                    pause_theme_key(&slint::ComponentHandle::global::<super::slint_ui::BattleModel>(&ui.root), menu_key);
+                    ui.drain_battle_actions(battle, &mut self.settings);
+                    return;
+                }
+            }
             if !gameplay && self.pad_text() && self.pad_type(menu_key, el) {
                 return;
             }
@@ -1040,15 +1103,15 @@ impl StandaloneWindowApp {
                 return;
             }
         }
-        if !gameplay && self.pad_list_key(menu_key, down, el) {
-            return;
-        }
         let Some(mut code) = menu_key.menu() else { return };
 
         if let Some(ui) = &mut self.slint_ui {
             if down {
                 ui.set_keyboard_nav(true);
             }
+        }
+        if !gameplay && self.pad_list_key(menu_key, down, el) {
+            return;
         }
         let leave_join = down && code == "Escape" && self.join_can_be_left();
         match &mut self.state {
@@ -1094,6 +1157,14 @@ impl StandaloneWindowApp {
             }
             AppState::Shell if down => {
                 if let Some(shell) = &mut self.shell {
+                    // Host Server keeps the same dropdown cursor for keys, pad and pointer.
+                    if shell.app.current_screen() == bfe_shell::screens::ScreenId::HostDialog
+                        && shell.app.host_form.choice.is_some()
+                    {
+                        if let Some(step) = menu_key.list_step() {
+                            code = if step < 0 { "ArrowUp" } else { "ArrowDown" };
+                        }
+                    }
                     let next = shell.handle_key_with_shift(
                         code,
                         key == Key::Lb,
@@ -1345,34 +1416,34 @@ impl StandaloneWindowApp {
         }
     }
 
-    /// An open list (a game, ready-made list or browser filter) takes the pad: the d-pad
-    /// steps its choice as a click would choose it, A or B closes it, and nothing reaches
-    /// the screen behind. On Instant Action the shoulders step the game without the list.
+    /// An open Instant Action list or browser filter takes the pad: the d-pad
+    /// steps the highlight, A confirms and B closes the list. On Instant Action
+    /// the shoulders step the game without the list.
     fn pad_list_key(&mut self, key: Key, down: bool, el: &ActiveEventLoop) -> bool {
         let Some(ui) = &self.slint_ui else { return false };
-        let open = ui.picker_list_open() || ui.browser_list_open();
-        if !open {
-            self.pad.list_cursor = None;
+        // The Host Server screen routes dropdown keys through ShellApp::host_key.
+        if !matches!(self.state, AppState::Shell) || ui.root.get_active_screen() == "host"
+            || ui.root.get_modal_open() || ui.root.get_theme_picker_open() || ui.root.get_replays_open()
+        {
+            return false;
         }
-        // The shell keeps Instant Action as its screen behind a battle started from it: the
-        // shoulders step its game only while the shell is shown (in a battle they step the
-        // spawn screen's command posts).
+        let open = ui.picker_list_open() || ui.browser_list_open();
         let shoulder = matches!(key, Key::Lb | Key::Rb)
-            && matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "ia"
             && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none());
         if !open && !shoulder {
             return false;
         }
         if down {
-            match key {
-                Key::Up | Key::Left | Key::Lb => step_open_list(ui, -1, &mut self.pad.list_cursor),
-                Key::Down | Key::Right | Key::Rb => step_open_list(ui, 1, &mut self.pad.list_cursor),
-                Key::South | Key::Start | Key::East | Key::Back => {
-                    ui.close_picker_lists();
-                    ui.close_browser_lists();
-                }
-                _ => {}
+            use slint::ComponentHandle;
+            let ia = ui.root.global::<super::slint_ui::IaModel>();
+            if ui.root.get_active_screen() == "ia" && ia.get_setup_ready_open() {
+                ready_list_key(&ia, key);
+            } else if let Some(delta) = key.list_step() {
+                step_open_list(ui, delta);
+            } else if matches!(key, Key::South | Key::Start | Key::East | Key::Back) {
+                ui.close_picker_lists();
+                ui.close_browser_lists();
             }
             if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
                 let next = ui.drain_actions(shell, &mut self.settings, &self.audio_router);
@@ -1381,6 +1452,17 @@ impl StandaloneWindowApp {
             self.pad.last_hint = None;
         }
         true
+    }
+
+    fn pad_theme_open(&self) -> bool {
+        let Some(ui) = &self.slint_ui else { return false };
+        match &self.state {
+            AppState::Shell => ui.root.get_theme_picker_open(),
+            AppState::Battle(battle) if battle.pause_menu.is_open => {
+                slint::ComponentHandle::global::<super::slint_ui::BattleModel>(&ui.root).get_theme_picker_open()
+            }
+            _ => false,
+        }
     }
 
     fn pad_can_edit(&self) -> bool {
@@ -1466,8 +1548,11 @@ impl StandaloneWindowApp {
         }
         let Some(ui) = &self.slint_ui else { return };
         let menu = !self.pad_gameplay();
+        let host = matches!(self.state, AppState::Shell)
+            && ui.root.get_active_screen() == "host"
+            && !ui.root.get_modal_open();
         let [a, b, x, y_button] = self.pad.menu_glyphs();
-        let mode = if self.pad.browser.is_some() {
+        let mode = if self.pad.browser.is_some() || self.pad_theme_open() {
             6
         } else if self.pad.rebind.is_some() {
             5
@@ -1481,8 +1566,16 @@ impl StandaloneWindowApp {
             || matches!(self.state, AppState::BattleLoading { .. } | AppState::HostStarting { .. })
         {
             0
+        } else if host && ui.picker_list_open()
+            || matches!(self.state, AppState::Shell) && ui.root.get_active_screen() == "ia"
+                && slint::ComponentHandle::global::<super::slint_ui::IaModel>(&ui.root).get_setup_ready_open()
+        {
+            // These lists are only applied on confirmation.
+            6
         } else if ui.picker_list_open() || ui.browser_list_open() {
             7
+        } else if host {
+            if self.pad_text() { 20 } else { 19 }
         } else if matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "ia"
             && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none())
@@ -1552,6 +1645,9 @@ impl StandaloneWindowApp {
                 format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
             } else if mode == 18 {
                 format!("{b} Back    {start} Pause    R stick Pointer")
+            } else if mode == 19 {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                format!("{lb} {shoulder} Fields    {a} Select    {b} Back    R stick Pointer")
             } else if mode == 0 {
                 String::new()
             } else if mode == 7 {
@@ -1565,8 +1661,14 @@ impl StandaloneWindowApp {
                     format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {b} Back")
                 }
             } else if self.pad_text() {
+                let actions = if host {
+                    let lb = settings::glyph(Key::Lb, self.pad.face());
+                    format!("{lb} {shoulder} Fields    {start} Next")
+                } else {
+                    format!("{start} Done")
+                };
                 format!(
-                    "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {start} Done",
+                    "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}",
                     char::from(LETTERS[self.pad.alphabet][self.pad.letter])
                 )
             } else if matches!(&self.state, AppState::Battle(b) if b.overlay_route().spawn_visible() && !b.pause_menu.is_open)
@@ -1617,6 +1719,24 @@ fn mods_pad_hint_mode(active_screen: &str, join_open: bool, sheet_open: bool, de
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropdown_steps_follow_the_visible_choice_and_stop_at_each_end() {
+        // ALL SERVERS, NO MODS, WITH MODS. A held direction repeats at each edge.
+        let mut current = 0;
+        let mut selected = Vec::new();
+        for key in [Key::Up, Key::Down, Key::Rb, Key::Right, Key::Left, Key::Lb, Key::Up] {
+            step_choice(3, current, key.list_step().unwrap(), |at| {
+                current = at;
+                selected.push(at);
+            });
+        }
+        assert_eq!(selected, [1, 2, 1, 0]);
+        assert_eq!(Key::South.list_step(), None);
+        assert_eq!(Key::East.list_step(), None);
+        step_choice(0, 0, 1, |_| panic!("an empty dropdown has no choice"));
+        step_choice(1, 0, 1, |_| panic!("reselecting the only game resets its map"));
+    }
 
     // Steam Input's own variables: a listed device is skipped, and with an EXCEPT list only
     // the listed devices are used. Invented ids.

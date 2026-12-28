@@ -147,6 +147,8 @@ pub(super) struct MpModels {
     pub(super) info_facts: Rc<VecModel<FactItem>>,
     pub(super) host_network: Rc<VecModel<SharedString>>,
     pub(super) host_relay: Rc<VecModel<SharedString>>,
+    /// Last dropdown sent to Slint, to distinguish a pointer toggle from a host key.
+    host_choice_shown: Option<usize>,
     pub(super) host_game: Rc<VecModel<SharedString>>,
     pub(super) host_maps: Rc<VecModel<ListEntry>>,
     pub(super) host_modes: Rc<VecModel<PickTick>>,
@@ -223,6 +225,7 @@ impl MpModels {
             info_facts: Rc::new(VecModel::default()),
             host_network: Rc::new(VecModel::default()),
             host_relay: Rc::new(VecModel::default()),
+            host_choice_shown: None,
             host_game: Rc::new(VecModel::default()),
             host_maps: Rc::new(VecModel::default()),
             host_modes: Rc::new(VecModel::default()),
@@ -392,6 +395,35 @@ pub(super) fn moved_value(control: &match_pages::Control, fraction: f32) -> Opti
     }
 }
 
+/// A key changing the form wins over the last frame. Otherwise a newly opened
+/// field takes focus from a previous one that is still open in Slint.
+fn host_choice(shown: Option<usize>, form: Option<usize>, fields: [(usize, bool); 4]) -> Option<usize> {
+    if shown != form {
+        return form;
+    }
+    fields.into_iter()
+        .filter_map(|(field, open)| open.then_some(field))
+        .max_by_key(|&field| Some(field) != shown)
+}
+
+#[test]
+fn host_dropdown_follows_keys_pointer_and_dismissal() {
+    let closed = [(1, false), (5, false), (9, false), (10, false)];
+    for (i, (field, _)) in closed.into_iter().enumerate() {
+        let mut open = closed;
+        open[i].1 = true;
+        let choice = Some(field);
+        assert_eq!(host_choice(None, choice, closed), choice, "key opens");
+        assert_eq!(host_choice(None, None, open), choice, "pointer opens");
+        assert_eq!(host_choice(choice, choice, open), choice, "cursor moves");
+        assert_eq!(host_choice(choice, None, open), None, "key closes");
+        assert_eq!(host_choice(choice, choice, closed), None, "pointer closes");
+    }
+    let both = [(1, true), (5, true), (9, false), (10, false)];
+    assert_eq!(host_choice(Some(1), Some(1), both), Some(5));
+    assert_eq!(host_choice(Some(5), Some(5), both), Some(1));
+}
+
 #[derive(Debug)]
 pub(super) enum MpAction {
     /// The password prompt's field, tick and buttons.
@@ -422,6 +454,7 @@ pub(super) enum MpAction {
     HostNameEdited(String),
     /// The page's password as typed (a `Secret`: its Debug prints nothing).
     HostPasswordEdited(bfe_shell::screens::password::Secret),
+    HostFieldFocused(i32),
     HostNetworkSelected(i32),
     HostRelaySelected(i32),
     HostGameSelected(i32),
@@ -604,6 +637,7 @@ impl SlintHost {
                 mp.$setter(move |$($arg),*| q.borrow_mut().push(UiAction::Mp($action)));
             }};
         }
+        host_callback!(on_host_field_focused, |idx| MpAction::HostFieldFocused(idx));
         host_callback!(on_host_network_selected, |idx| MpAction::HostNetworkSelected(idx));
         host_callback!(on_host_relay_selected, |idx| MpAction::HostRelaySelected(idx));
         host_callback!(on_host_game_selected, |idx| MpAction::HostGameSelected(idx));
@@ -707,25 +741,33 @@ impl SlintHost {
             || mp.get_notice_active()
     }
 
-    /// The shared picker's game or ready-made list is open, on the host page or in Instant Action.
+    /// An Instant Action or Host Server dropdown owns the menu keys.
     pub(super) fn picker_list_open(&self) -> bool {
         let (mp, ia) = (self.root.global::<MpModel>(), self.root.global::<super::slint_ui::IaModel>());
         // Only on the screen that shows the picker: a list left open on a screen that has gone
         // never takes another screen's Escape.
-        (mp.get_host_active() && (mp.get_host_games_open() || mp.get_host_ready_open()))
+        (mp.get_host_active() && (mp.get_host_network_open() || mp.get_host_relay_open()
+            || mp.get_host_games_open() || mp.get_host_ready_open()))
             || (self.root.get_active_screen() == "ia" && (ia.get_setup_games_open() || ia.get_setup_ready_open()))
     }
 
-    /// Closes the shared picker's open lists (Escape), leaving the screen as it is.
-    pub(super) fn close_picker_lists(&self) {
-        let (mp, ia) = (self.root.global::<MpModel>(), self.root.global::<super::slint_ui::IaModel>());
+    fn close_host_lists(&self) {
+        let mp = self.root.global::<MpModel>();
+        mp.set_host_network_open(false);
+        mp.set_host_relay_open(false);
         mp.set_host_games_open(false);
         mp.set_host_ready_open(false);
+    }
+
+    /// Closes the open dropdown (Escape), leaving the screen as it is.
+    pub(super) fn close_picker_lists(&self) {
+        self.close_host_lists();
+        let ia = self.root.global::<super::slint_ui::IaModel>();
         ia.set_setup_games_open(false);
         ia.set_setup_ready_open(false);
     }
 
-    /// One of the server browser's lists (INTERNET or LAN, maps, eras, ping) is open on the browser.
+    /// One of the server browser's lists (source, maps, eras, ping, mods) is open.
     pub(super) fn browser_list_open(&self) -> bool {
         let mp = self.root.global::<MpModel>();
         mp.get_browser_active()
@@ -752,6 +794,7 @@ impl SlintHost {
     /// screens or dialogs may stay on, and their state starts fresh the next time the shell shows.
     pub(super) fn hide_mp(&mut self) {
         self.close_browser_lists();
+        self.close_picker_lists();
         let mp = self.root.global::<MpModel>();
         mp.set_browser_active(false);
         mp.set_modal_open(false);
@@ -826,9 +869,13 @@ impl SlintHost {
             || shell.steam_offer.open;
 
         let mp = self.root.global::<MpModel>();
-        // A list left open on a browser that has gone is closed: it never opens with the browser again.
-        if !(mp_active && !host_active) {
+        // No dropdown behind a dialog or a different page may keep taking the controller.
+        if !mp_active || host_active || any_modal || shell.app.password_prompt.is_some() {
             self.close_browser_lists();
+        }
+        if mp.get_host_active() && !host_active {
+            self.close_host_lists();
+            self.mp_models.host_choice_shown = None;
         }
         // The Host Server screen is a page of its own: the browser is not drawn under it.
         mp.set_browser_active(mp_active && !host_active);
@@ -953,7 +1000,11 @@ impl SlintHost {
             bfe_online::ModsFilter::ModdedOnly => 2,
         };
         mp.set_mods_index(mods_idx);
-        mp.set_mods_filter_shown(mods_idx != 0 || browser.inner.servers().iter().any(|s| !s.mods.is_empty()));
+        let show_mods = mods_idx != 0 || browser.inner.servers().iter().any(|s| !s.mods.is_empty());
+        mp.set_mods_filter_shown(show_mods);
+        if !show_mods {
+            mp.set_mods_open(false);
+        }
 
         mp.set_hide_full(filters.hide_full);
         mp.set_hide_empty(filters.hide_empty);
@@ -1303,8 +1354,36 @@ impl SlintHost {
         mp.set_footer_focus(shell.page.browser.focus as i32);
     }
 
-    fn sync_mp_host(&mut self, shell: &ShellHost) {
+    fn sync_mp_host(&mut self, shell: &mut ShellHost) {
         let mp = self.root.global::<MpModel>();
+        // A pointer can toggle a SelectField directly. The keyboard and pad instead open
+        // the host form's select and move its cursor. Publish just one open list either way.
+        let choice = if mp.get_modal_open() {
+            None
+        } else {
+            host_choice(
+                self.mp_models.host_choice_shown,
+                shell.app.host_form.choice,
+                [
+                    (1, mp.get_host_network_open()),
+                    (5, mp.get_host_relay_open()),
+                    (9, mp.get_host_games_open()),
+                    (10, mp.get_host_ready_open()),
+                ],
+            )
+        };
+        if shell.app.host_form.choice != choice {
+            if let Some(field) = choice {
+                shell.app.host_control(HostControl::Select(field));
+            } else {
+                shell.app.host_form.choice = None;
+            }
+        }
+        self.mp_models.host_choice_shown = choice;
+        mp.set_host_network_open(choice == Some(1));
+        mp.set_host_relay_open(choice == Some(5));
+        mp.set_host_games_open(choice == Some(9));
+        mp.set_host_ready_open(choice == Some(10));
         let app = &shell.app;
         let form = &app.host_form;
         let config = &app.host_config;
@@ -1320,6 +1399,9 @@ impl SlintHost {
             mp.set_host_name(config.server_name.clone().into());
         }
         let index_of = |field: usize| {
+            if choice == Some(field) {
+                return form.choice_cursor as i32;
+            }
             app.host_choices(field).iter().position(|(v, _)| v == app.host_value(field)).unwrap_or(0) as i32
         };
         let upper = |choices: Vec<(String, String)>| -> Vec<SharedString> {
@@ -1409,7 +1491,8 @@ impl SlintHost {
         let mut ready: Vec<SharedString> = vec![browser_label("TAKE A READY-MADE LIST")];
         ready.extend(host::ReadyMade::ALL.iter().map(|r| browser_label(r.label())));
         sync_rows(&self.mp_models.host_ready, &ready);
-        mp.set_host_ready_index(0);
+        // Slint shows a prompt before the form's zero-based list of playlists.
+        mp.set_host_ready_index(if choice == Some(10) { form.choice_cursor as i32 + 1 } else { 0 });
 
         // SETTINGS: the pages down the left and the controls of the one shown.
         let pages = match_pages::Page::of(true);
@@ -1591,6 +1674,9 @@ impl SlintHost {
             MpAction::HostPasswordEdited(typed) => {
                 sh.app.host_config.password = typed;
                 sh.app.host_form.error = None;
+            }
+            MpAction::HostFieldFocused(field) => {
+                sh.app.host_control(HostControl::Field(field as usize));
             }
             MpAction::HostNetworkSelected(idx) => {
                 sh.app.host_form.choice = Some(1);

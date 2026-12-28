@@ -22,7 +22,7 @@ use crate::hotkeys::{
 use crate::input::{MenuInput, MenuInputEvent};
 use crate::options::{
     format_option_value, option_entry, option_note, options_for, reset_page, say, step_option,
-    OptionKind, PAGES,
+    OptionKind, AUTOMATIC_MODE, PAGES,
 };
 use crate::popup::{confirm_popup, key_popup, ok_popup, KeyCaptureOutcome};
 use crate::screen::MenuScreen;
@@ -151,7 +151,7 @@ pub struct OptionsContext {
     pub top_layout: RowsLayout,
     /// Virtual surface height in interface units (typically `768.0` at 4:3 or scaled for widescreen).
     pub surface_height: f64,
-    /// Current physical viewport pixel dimensions `[width, height]` used by `renderScale` notes.
+    /// Physical viewport dimensions for the resolution label and scale notes.
     pub viewport: Option<[u32; 2]>,
     /// Active adapter name for the QUALITY PRESET row's GPU note (empty when unknown).
     pub gpu_renderer: String,
@@ -386,7 +386,14 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             continue;
         }
         let label = say(&ctx.strings, spec.label_key, spec.label);
-        let value_text = format_option_value(&spec, settings, &ctx.strings);
+        let mut value_text = format_option_value(&spec, settings, &ctx.strings);
+        // In full screen at the display's own mode the window is the display ("AUTOMATIC (1280x800)").
+        let automatic_resolution = spec.key == "displayMode" && value_text == AUTOMATIC_MODE.label;
+        if automatic_resolution {
+            if let Some([w, h]) = ctx.viewport.filter(|size| size.iter().all(|v| *v > 0)) {
+                value_text = format!("{value_text} ({w}x{h})");
+            }
+        }
         // Compute normalized `[0.0, 1.0]` fill ratio for slider bars.
         let ratio = if spec.kind == OptionKind::Slider {
             let v = settings.get_f64(spec.key);
@@ -401,6 +408,8 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         let no_voices = voice_note.is_some() && spec.choices.len() == 1;
         let note = if let Some(note) = voice_note {
             note.into()
+        } else if automatic_resolution {
+            "AUTOMATIC USES YOUR SCREEN'S OWN RESOLUTION".into()
         } else if spec.key == "performancePreset" {
             // `note: () => gpuNote(pageGpu())`: the GPU, never the generic timing note.
             crate::gpu_note::gpu_note(&ctx.gpu_renderer).unwrap_or_default()
@@ -1629,6 +1638,37 @@ mod tests {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720)], (1920, 1080));
         let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
         ctrl.open_page("video");
+        // The default names the display's own size; what is saved does not change.
+        let shown = |ctrl: &OptionsController| {
+            let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+            let row = opts.items.iter().find(|item| item.id == "displayMode").unwrap();
+            (row.value_text.clone(), row.note.clone())
+        };
+        assert_eq!(ctrl.settings.get_string("displayMode"), "desktop");
+        assert!(shown(&ctrl).1.starts_with("AUTOMATIC USES"));
+        for (size, label) in [
+            (None, "AUTOMATIC"),
+            (Some([1920, 1080]), "AUTOMATIC (1920x1080)"),
+            // Undocked: the window's new size, without the list of modes being read again.
+            (Some([1280, 800]), "AUTOMATIC (1280x800)"),
+        ] {
+            ctrl.context.viewport = size;
+            ctrl.refresh_active_screen();
+            assert_eq!(shown(&ctrl).0, label);
+        }
+        // A mode saved on another display runs as AUTOMATIC here and stays saved.
+        ctrl.settings.set("displayMode", "2560x1440");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl).0, "AUTOMATIC (1280x800)");
+        assert!(shown(&ctrl).1.starts_with("AUTOMATIC USES"));
+        assert_eq!(ctrl.settings.get_string("displayMode"), "2560x1440");
+        ctrl.settings.set("displayMode", "desktop");
+        ctrl.settings.set("fullscreen", false);
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl).0, "WINDOWED");
+        assert!(!shown(&ctrl).1.contains("AUTOMATIC"));
+        ctrl.settings.set("fullscreen", true);
+        ctrl.refresh_active_screen();
         ctrl.apply_event(MenuInputEvent::StepOption { key: "displayMode".into(), dir: 1 });
         assert_eq!(ctrl.settings.get_string("displayMode"), "1920x1080");
         assert_eq!(ctrl.stack.top().unwrap().id, "confirm");
@@ -1646,7 +1686,7 @@ mod tests {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720), (1280, 960)], (1920, 1080));
         let spec = crate::options::option_entry("displayMode").unwrap();
         let labels: Vec<_> = crate::options::choices_of(spec).iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["DESKTOP", "1920x1080", "1280x720", "1280x960 4:3"]);
+        assert_eq!(labels, ["AUTOMATIC", "1920x1080", "1280x720", "1280x960 4:3"]);
 
         // Leaving fullscreen via F11 while trying a mode keeps the last confirmed
         // choice and returns focus to the toggle above the now-disabled resolution.

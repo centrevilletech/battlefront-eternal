@@ -254,6 +254,12 @@ pub(super) fn sync_ia(
         return;
     }
 
+    // Changing pages can remove the picker without the player closing its dropdown.
+    if shell.app.current_screen() != ScreenId::InstantAction || shell.app.ia_setup.page.is_some() {
+        ia.set_setup_games_open(false);
+        ia.set_setup_ready_open(false);
+    }
+
     let id = if shell.app.current_screen() == ScreenId::Popup {
         shell.app.stack.last().copied().unwrap_or(ScreenId::Main)
     } else {
@@ -415,7 +421,10 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     let mut ready: Vec<SharedString> = vec![browser_label("TAKE A READY-MADE LIST")];
     ready.extend(host::ReadyMade::ALL.iter().map(|r| browser_label(r.label())));
     sync_rows(&models.ready, &ready);
-    ia.set_setup_ready_index(0);
+    // Keep the controller's highlight until the list closes, then restore its heading.
+    if !ia.get_setup_ready_open() {
+        ia.set_setup_ready_index(0);
+    }
 
     let pages = ShellApp::ia_pages();
     let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(super::text_language::caption(p.label()))).collect();

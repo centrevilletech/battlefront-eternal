@@ -1,6 +1,6 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
-import { PageListRow } from "list.slint";
+import { PageListRow, PageScroll } from "list.slint";
 
 // TextInput owns OS text composition, clipboard, selection and caret movement.
 // SelectField keeps the page look's closed value box and row-list popup.
@@ -43,6 +43,7 @@ export component InputField inherits Rectangle {
         height: parent.height;
         width: parent.width - 2 * self.x;
         text: root.placeholder;
+        overflow: elide;
         font-family: Theme.font-family;
         font-size: root.font-size;
         font-weight: 600;
@@ -160,9 +161,12 @@ export component SelectField inherits Interaction {
     in property <bool> uppercase: true;
     // The accent-filled select of the server browser's source (INTERNET / LAN).
     in property <bool> accent-style: false;
+    in property <bool> highlighted: false;
     in property <length> font-size: root.uppercase || root.accent-style ? Theme.field-font-size : Theme.page-theme-select-font-size;
     in-out property <bool> open: false;
     in property <length> popup-width: self.width;
+    in property <bool> align-popup-right: false;
+    in property <bool> compact: false;
     // The list opens above the box: for a box at the foot of a column, whose list would
     // otherwise run under what lies below it.
     in property <bool> open-up: false;
@@ -173,12 +177,15 @@ export component SelectField inherits Interaction {
     height: self.preferred-height;
     // The value keeps a small button's room from the box's left edge, as the screen's labels do;
     // the arrow keeps its own room at the right.
-    property <length> inset: Theme.label-inset;
+    property <length> inset: root.compact ? 0.7 * root.font-size : Theme.label-inset;
     property <length> arrow-room: 18px;
     preferred-width: root.uppercase ? max(120px, (root.fit-widest ? widest.preferred-width : label-text.preferred-width) + root.inset + 3.1 * Theme.field-font-size - 10px) : (root.fit-widest ? widest.preferred-width + root.inset + root.arrow-room + 8px : 230px);
     width: self.preferred-width;
     opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
     activated => { root.open = !root.open; }
+    // The rows leave focus on their field. Clicking a second field must
+    // dismiss the first list so only one of them can take the next pad key.
+    changed has-focus => { if (!self.has-focus) { root.open = false; } }
     stepped(delta) => {
         if (root.choices.length > 0) {
             if (root.disabled-choices.length == 0) {
@@ -191,8 +198,8 @@ export component SelectField inherits Interaction {
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: root.accent-style ? Theme.bfe-accent-fill : root.uppercase ? Theme.dialog-input-bg : Theme.page-theme-select-bg;
-        border-width: root.visual-state == ControlState.focused || root.open ? 2px : 1px;
-        border-color: root.visual-state == ControlState.focused || root.open
+        border-width: root.visual-state == ControlState.focused || root.highlighted || root.open ? 2px : 1px;
+        border-color: root.visual-state == ControlState.focused || root.highlighted || root.open
             ? (root.uppercase ? Theme.bfe-accent : Theme.dialog-input-focus-border)
             : root.visual-state == ControlState.hover
             ? Theme.bfe-accent
@@ -222,7 +229,7 @@ export component SelectField inherits Interaction {
         font-family: Theme.font-family;
         font-size: root.font-size;
         font-weight: root.uppercase || root.accent-style ? 700 : 600;
-        letter-spacing: (root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04) * self.font-size;
+        letter-spacing: (root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04) * self.font-size;
         color: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
         vertical-alignment: center;
         overflow: elide;
@@ -236,23 +243,24 @@ export component SelectField inherits Interaction {
         MoveTo { x: 0; y: 0; } LineTo { x: 4; y: 4; } LineTo { x: 8; y: 0; }
     }
     if root.open: Rectangle {
-        x: 0px; y: root.open-up ? -self.height : root.height;
+        x: root.align-popup-right ? root.width - self.width : 0px;
+        y: root.open-up ? -self.height : root.height;
         width: root.popup-width;
-        height: min(320px, root.choices.length * Theme.list-row-height + 8px);
+        height: min(floor(312px / Theme.list-row-height), root.choices.length) * Theme.list-row-height + 8px;
         z: 100;
         background: root.uppercase ? Theme.bfe-dialog-bg : Theme.page-theme-option-bg;
         border-width: 1px;
         border-color: root.uppercase ? Theme.bfe-dialog-button-border : Theme.page-theme-select-border;
         clip: true;
         // Long lists (the map filter) scroll inside the popup.
-        Flickable {
+        choices-scroll := PageScroll {
             x: 4px; y: 4px;
             width: parent.width - 8px;
             height: parent.height - 8px;
-            content-width: self.width;
+            selected-index: root.current-index;
             content-height: root.choices.length * Theme.list-row-height;
             VerticalLayout {
-                x: 0px; y: 0px; width: parent.width;
+                x: 0px; y: 0px; width: choices-scroll.row-width;
                 spacing: 0px;
                 for choice[index] in root.choices: PageListRow {
                     cells: [choice];
