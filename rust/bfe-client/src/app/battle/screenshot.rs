@@ -192,6 +192,27 @@ mod tests {
     }
 
     #[test]
+    fn every_notice_fits_the_stats_line_in_letters_the_game_fonts_have() {
+        // Both games' fonts stop at Latin-1: a typographic apostrophe draws nothing.
+        for file in [
+            include_str!("../catalogue-de.json"),
+            include_str!("../catalogue-fr.json"),
+        ] {
+            let words: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(file).unwrap();
+            for notice in [
+                "Screenshot saved",
+                "Screenshot cancelled",
+                "Could not save screenshot",
+            ] {
+                let text = &words[notice];
+                assert!(text.chars().all(|c| u8::try_from(c).is_ok()), "{text}");
+                assert!(text.chars().count() <= 64, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn one_readback_per_request_and_errors_stay_local() {
         let profile = tempfile::tempdir().unwrap();
         let mut shots = Screenshots::default();

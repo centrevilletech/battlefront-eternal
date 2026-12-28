@@ -2506,8 +2506,6 @@ impl ApplicationHandler for StandaloneWindowApp {
                 if let Some(code) = keycode_to_dom_code(key).filter(|code| {
                     self.score_replay.is_none() && battle.screenshot_key(code, &self.settings)
                 }) {
-                    let modified = self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
-                    battle.set_modifiers(self.modifiers.shift_key() || self.modifiers.control_key(), modified);
                     let down = event.state == ElementState::Pressed;
                     battle.keyboard_key(code, down, event.repeat || *is_synthetic, &mut self.settings);
                     return;

@@ -30,12 +30,13 @@ impl UtilityContext {
 
     /// Only the top-level pause menu accepts the alternate pause key,
     /// including the key-up that finishes Resume. Camera and replay keys
-    /// retain their normal meaning while those controls are active.
-    pub fn route(self, keys: &Keys, code: &str, down: bool, repeat: bool, modified: bool) -> Utility {
+    /// retain their normal meaning while those controls are active. Ctrl and
+    /// Alt may be held for crouch, fire or roll lock, so they don't matter here.
+    pub fn route(self, keys: &Keys, code: &str, down: bool, repeat: bool) -> Utility {
         if keys.pause.as_deref() == Some(code) && (!self.covered || self.pause_main) && !self.reserved(code) {
-            if down && (repeat || modified) { Utility::Consume } else { Utility::Pause }
+            if down && repeat { Utility::Consume } else { Utility::Pause }
         } else if self.screenshot_key(keys, code) {
-            if down && !repeat && !modified { Utility::Screenshot } else { Utility::Consume }
+            if down && !repeat { Utility::Screenshot } else { Utility::Consume }
         } else {
             Utility::Pass
         }
@@ -113,7 +114,7 @@ mod tests {
         let (_, allocations) = bfe_test_alloc::measure_thread(|| {
             let play = UtilityContext::default();
             let press = |code, covered, pause_main| UtilityContext { covered, pause_main, ..play }
-                .route(&keys, code, true, false, false);
+                .route(&keys, code, true, false);
             assert_eq!(press("F12", false, false), Utility::Pass);
             assert_eq!(press("F8", false, false), Utility::Screenshot);
             assert_eq!(press("KeyP", false, false), Utility::Pause);
@@ -121,12 +122,11 @@ mod tests {
             assert_eq!(press("F8", true, true), Utility::Pass);
             for key in ["F8", "KeyP"] {
                 assert_eq!(press(key, true, false), Utility::Pass);
-                assert_eq!(play.route(&keys, key, true, true, false), Utility::Consume);
-                assert_eq!(play.route(&keys, key, true, false, true), Utility::Consume);
+                assert_eq!(play.route(&keys, key, true, true), Utility::Consume);
             }
-            assert_eq!(play.route(&keys, "F8", false, false, false), Utility::Consume);
+            assert_eq!(play.route(&keys, "F8", false, false), Utility::Consume);
             let pause = UtilityContext { covered: true, pause_main: true, ..play };
-            assert_eq!(pause.route(&keys, "KeyP", false, false, true), Utility::Pause);
+            assert_eq!(pause.route(&keys, "KeyP", false, false), Utility::Pause);
         });
         assert_eq!(allocations, 0);
     }
@@ -145,7 +145,7 @@ mod tests {
                 if !play.screenshot_key(&keys, "F12") {
                     input.release_controller();
                 }
-                let action = play.route(&keys, "F12", down, repeat, false);
+                let action = play.route(&keys, "F12", down, repeat);
                 assert_eq!(action, if tick == 1 { Utility::Screenshot } else { Utility::Consume });
                 assert!(input.controller_primary_only());
                 let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
@@ -166,13 +166,13 @@ mod tests {
         ] {
             for key in controls {
                 let keys = Keys { screenshot: Some("F12".into()), pause: Some(key.into()) };
-                assert_eq!(play.route(&keys, key, true, false, false), Utility::Pause);
-                assert_eq!(context.route(&keys, "F12", true, false, false), Utility::Screenshot);
+                assert_eq!(play.route(&keys, key, true, false), Utility::Pause);
+                assert_eq!(context.route(&keys, "F12", true, false), Utility::Screenshot);
                 for down in [true, false] {
-                    assert_eq!(context.route(&keys, key, down, false, false), Utility::Pass);
+                    assert_eq!(context.route(&keys, key, down, false), Utility::Pass);
                 }
                 let keys = Keys { screenshot: Some(key.into()), pause: None };
-                assert_eq!(context.route(&keys, key, true, false, false), Utility::Pass);
+                assert_eq!(context.route(&keys, key, true, false), Utility::Pass);
             }
         }
     }

@@ -248,10 +248,16 @@ fn the_last_controls_tab_is_reachable_with_long_labels_and_large_text() {
     let clicked = Rc::new(Cell::new(-1));
     let hit = clicked.clone();
     model.on_tab_selected(move |i| hit.set(i));
-    for scale in [1., 2.] {
-        menu.resize([1280, 800], scale);
+    let french = ["INFANTERIE", "VÉHICULE", "CHASSEUR STELLAIRE", "JEDI", "TOURELLE", "OUTILS"];
+    let german = ["INFANTERIE", "FAHRZEUG", "RAUMJÄGER", "JEDI", "GESCHÜTZTURM", "EXTRAS"];
+    for (size, scale, labels, look) in [([1280, 800], 1.), ([1280, 800], 2.), ([1280, 720], 1.125), ([960, 720], 1.)]
+        .into_iter()
+        .flat_map(|(size, scale)| [french, german].map(|labels| (size, scale, labels)))
+        .flat_map(|(size, scale, labels)| ["bf1", "bf2", "eternal"].map(|look| (size, scale, labels, look)))
+    {
+        menu.root.global::<Theme>().set_menu_theme(look.into());
+        menu.resize(size, scale);
         menu.page("options-controls", 1, 3);
-        let labels = ["INFANTERIE", "VÉHICULE", "CHASSEUR STELLAIRE", "JEDI", "TOURELLE", "OUTILS"];
         sync_rows(&menu.models.tabs, &labels.map(|label| OptionsTabItem {
             id: label.into(),
             label: label.into(),
@@ -259,13 +265,13 @@ fn the_last_controls_tab_is_reachable_with_long_labels_and_large_text() {
         menu.settle();
         let y = menu.panel()[0] + model.get_panel_pad_y() + 24.;
         clicked.set(-1);
-        for x in (0..(1280. / scale) as usize).step_by(10) {
+        for x in (0..(size[0] as f32 / scale) as usize).step_by(10) {
             menu.click(x as f32, y);
             if clicked.get() == 5 {
                 break;
             }
         }
-        assert_eq!(clicked.get(), 5, "last reachable tab at {scale}x");
+        assert_eq!(clicked.get(), 5, "last reachable tab at {size:?} / {scale} in {look}");
     }
 }
 

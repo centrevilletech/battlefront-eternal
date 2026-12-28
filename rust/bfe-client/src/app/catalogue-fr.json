@@ -390,7 +390,7 @@
   "KEY IN USE. CHOOSE ANOTHER KEY.": "TOUCHE DÉJÀ ATTRIBUÉE. CHOISISSEZ UNE AUTRE TOUCHE.",
   "Screenshot saved": "Capture enregistrée",
   "Screenshot cancelled": "Capture annulée",
-  "Could not save screenshot": "Impossible d’enregistrer la capture",
+  "Could not save screenshot": "Capture non enregistrée",
   "PERSPECTIVE:": "CHANGER DE VUE :",
   "PICK A COMMAND POST": "CHOISISSEZ UN POSTE DE COMMANDEMENT",
   "PICK A SERVER TO SEE ITS GAME INFO": "SÉLECTIONNEZ UN SERVEUR POUR AFFICHER SES DÉTAILS",

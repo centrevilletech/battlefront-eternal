@@ -5319,7 +5319,7 @@ impl BattleController {
     pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
         use shortcuts::Utility;
         self.sync_input_settings(settings);
-        match self.utility_context().route(&self.utilities, code, down, repeat, self.modifiers_chat) {
+        match self.utility_context().route(&self.utilities, code, down, repeat) {
             Utility::Screenshot => self.screenshots.request(),
             Utility::Pause => self.handle_key("Escape", down, repeat, settings),
             Utility::Consume => {}
