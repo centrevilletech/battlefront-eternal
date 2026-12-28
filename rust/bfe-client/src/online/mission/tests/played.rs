@@ -116,13 +116,14 @@ impl Player {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
         let folder = GameFamily::Swbf2.content_dir(root);
         let content = crate::scene::Scene::online_content_swbf2(&folder, &selection.map, &query, textures, selection.pinned.take())?;
-        let replay = Replay::new(&content)?;
+        let mut replay = Replay::new(&content)?;
         let defs = content.defs()?;
         let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
         let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).map_err(|e| e.to_string())?;
         let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
         receiver.clock = crate::online::clock::Clock::online();
         receiver.control_family = GameFamily::Swbf2;
+        receiver.ground_doors = replay.ground_doors.take();
         if let Some(space) = &replay.space {
             let meta = space.meta.clone();
             receiver.space = Some(crate::local::space::History::new(meta.counts));
