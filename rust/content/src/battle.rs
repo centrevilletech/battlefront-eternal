@@ -2449,7 +2449,8 @@ fn swbf2_unit_definition_with_classes(
     }
     if let Some(weapons) = raw.get("weapons").and_then(Value::as_array) {
         let base = raw.get("base").and_then(Value::as_str);
-        let allow_guided_droid = matches!(base, Some("soldier" | "walkerdroid"));
+        // A steered rocket flies as a droid, except from the craft whose space flight has its own rules for it.
+        let allow_guided_droid = !matches!(base, Some("flyer" | "commandflyer"));
         let authored_channels = if base == Some("soldier") {
             soldier_authored_channels(&pairs)
         } else {
@@ -4026,6 +4027,41 @@ mod swbf2_tests {
         assert_eq!(destruct.get("Damage").and_then(Value::as_f64), Some(110.0));
         let critical = droid.get("explosionCritical").expect("critical explosion resolved");
         assert_eq!(critical.get("Damage").and_then(Value::as_f64), Some(310.0));
+
+        // So does the steered rocket of a walker's seat.
+        let raw_walker = crate::json::parse(
+            r#"{
+                "class": "test_walker",
+                "base": "walker",
+                "properties": [["MaxHealth", "8000"]],
+                "weapons": [{
+                    "class": "test_walker_rocket",
+                    "base": "remote",
+                    "SwitchImmediately": "1",
+                    "FirePointExtraOffset": "-2 -3 10",
+                    "ordnance": {
+                        "class": "test_walker_rocket_ord",
+                        "base": "flyer",
+                        "GuidedMissile": "1",
+                        "GeometryName": "com_weap_missile",
+                        "MinSpeed": "29.8",
+                        "MaxSpeed": "35.0",
+                        "BoostSpeed": "80.0",
+                        "ExplosionDestruct": "test_noncrit_exp",
+                        "ExplosionCritical": "test_crit_exp"
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let walker = materialize_swbf2_unit_with_classes(&raw_walker, Some(&side_classes));
+        let walker_gun = &walker.get("weapons").unwrap().as_array().unwrap()[0];
+        assert!(walker_gun.get("ordnance").is_none());
+        let walker_droid = walker_gun.get("droid").expect("walker guided missile promoted to weapon.droid");
+        assert_eq!(walker_droid.get("base").and_then(Value::as_str), Some("droid"));
+        assert_eq!(walker_droid.get("GuidedMissile").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(walker_droid.get("explosion").and_then(|e| e.get("Damage")).and_then(Value::as_f64), Some(110.0));
+        assert_eq!(walker_droid.get("explosionCritical").and_then(|e| e.get("Damage")).and_then(Value::as_f64), Some(310.0));
 
         // A starfighter/gunship remote guided rocket keeps its `ordnance` intact for space flight.
         let raw_craft = crate::json::parse(

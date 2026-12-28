@@ -312,6 +312,7 @@ pub fn build(stage: Stage, cx: &mut Cx) -> Result<Calls, AdmitError> {
             calls.extend(finished?);
             calls.extend(recon::build(cx)?);
             calls.extend(items::placed(cx)?);
+            calls.extend(units::prepare_vehicle_recon(cx)?);
             Ok(calls)
         }
         Stage::Policies => weapon_policies::build(cx),

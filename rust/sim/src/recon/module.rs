@@ -86,13 +86,18 @@ impl World for NativeWorld<'_, '_> {
             normal: h.normal,
         })
     }
-    fn cast_unit(
+    fn cast_guided(&mut self, origin: Vector3, direction: Vector3, far: f64, launcher: Option<Ref<Body>>) -> Option<(Hit, Option<Ref<Body>>)> {
+        native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units), a(origin), a(direction), far, launcher, false, false)
+            .map(|h| (Hit { distance: h.distance, point: v(h.point), normal: v(h.normal) }, h.body))
+    }
+    fn cast_unit_from(
         &mut self,
         store: &mut Store,
         origin: Vector3,
         direction: Vector3,
         far: f64,
         owner: Ref<OwnerSnapshot>,
+        launcher: Option<Ref<Body>>,
     ) -> Option<GuidedUnitHit> {
         std::mem::swap(store, &mut self.w.sim.store);
         let hit = crate::units::f3_sensors::ordnance_raycast_in(
@@ -102,7 +107,7 @@ impl World for NativeWorld<'_, '_> {
             far,
             OrdnanceOwner::OwnerSnapshot(owner),
             None,
-            None,
+            launcher,
             None,
             true,
         )
@@ -117,6 +122,21 @@ impl World for NativeWorld<'_, '_> {
         });
         std::mem::swap(store, &mut self.w.sim.store);
         hit
+    }
+    fn direct_hit_body(&mut self, authority: &mut Authority, store: &mut Store, body: Ref<Body>, damage: f64,
+        at: Vector3, direction: Vector3, owner: Ref<OwnerSnapshot>) {
+        if !damage.is_finite() || damage <= 0.0 {
+            return;
+        }
+        std::mem::swap(store, &mut self.w.sim.store);
+        let packet = crate::combat::impacts::HitPacket { damage, scales: [1.0; 5], shield: 1.0 };
+        let services = f3::WorldServices {
+            ai: self.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks),
+            recon: authority,
+            queries: self.queries,
+        };
+        crate::combat::live::hit_body_packet_in(self.w, body, packet, OrdnanceOwner::OwnerSnapshot(owner), Some(direction), Some(at), services);
+        std::mem::swap(store, &mut self.w.sim.store);
     }
     fn cast_turret(&mut self, store: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
         let dir = a(direction);
@@ -840,3 +860,37 @@ pub(crate) fn reserve_unit_slots_in(world_ctx: &mut crate::world::owner::World, 
 
 pub(crate) fn piloted_in(units:&crate::units::owner::Units,s: &crate::gen::Store, owner: Ref<Unit>) -> Option<Ref<ReconDroid>>{ piloted_in_in(f3::recon_services_ref(units), s, owner) }
 
+
+/// A rocket fired from a vehicle seat. A person's gunner steers it from here on; a bot's flies straight.
+/// None: nothing launched.
+pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weapon: DefId, origin: Vector3, direction: Vector3,
+    unit: Ref<Unit>, body: Ref<Body>, mut services: f3::WorldServices<'_>) -> Option<Ref<ReconDroid>> {
+    let (class, immediate) = weapon_opt_in(world_ctx, weapon)?;
+    let u = world_ctx.sim.store.unit.get(unit)?;
+    let (life, team, owner) = (u.generation, u.team, F3UnitKey::of(unit, u));
+    if !world_ctx.remote_publishable(class) {
+        world_ctx.record_fault(crate::world::owner::FaultKind::UnpublishableRemote, "recon droid class absent from wire registry");
+        return None;
+    }
+    let context = context_for_in(world_ctx, unit, life);
+    let yaw = v8math::atan2(direction.x, direction.z);
+    let authority = &mut *services.recon;
+    let token = authority.reserve(&world_ctx.sim.store)?;
+    let ai = services.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks);
+    let launched = with_native(world_ctx, None, authority, services.queries, ai, |authority, store, world| match context {
+        Some(context) => authority.launch(store, world, context, token, class, weapon.0, origin, direction, yaw, team, immediate),
+        None => authority.launch_by_bot(store, world, owner, token, class, weapon.0, origin, direction, yaw, team),
+    });
+    match launched {
+        Ok(droid) => {
+            authority.set_launcher(droid, body);
+            publish_active_in(world_ctx, authority);
+            publish_in(world_ctx, authority);
+            Some(droid)
+        }
+        Err(_) => {
+            authority.cancel(token);
+            None
+        }
+    }
+}
