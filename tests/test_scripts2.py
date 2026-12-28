@@ -2,7 +2,9 @@
 Rebuild each fixture in that directory with `luac -s -o name.luac name.lua`.
 """
 
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -663,6 +665,7 @@ class TwoMapPreparation(unittest.TestCase):
     pieces_fail = False
     attached_fail = False
     track_attached = False
+    private_files = {}
 
     def manifest(self, map_id, script=None):
         name = f"{map_id}c_spin"
@@ -693,6 +696,8 @@ class TwoMapPreparation(unittest.TestCase):
             events.append((kind, fields.get("key"), fields.get("status")))
             if kind == "plan":
                 self.plans.append({step["key"]: step.get("status") for step in fields["steps"]})
+            if kind == "finished":
+                self.finished = fields
 
         def extract(tool, *args, env=None):
             if tool == "enhance_audio.py" and args[0] == "--plan-streams":
@@ -739,6 +744,8 @@ class TwoMapPreparation(unittest.TestCase):
                 ran.append(f"{stage}:{side}")
                 if stage == "side":
                     put_file(out, f"sides/{side}/units.json", b'{"units": {}}')
+                    for name, content in self.private_files.get(f"side:{side}", {}).items():
+                        put_file(out, f"sides/{side}/{name}", content)
                     return True
                 if self.pieces_fail:
                     return False
@@ -754,6 +761,8 @@ class TwoMapPreparation(unittest.TestCase):
             chain.write(out)
             map_dir = out / "maps" / map_id
             put_file(out, f"maps/{map_id}/geom.bin", f"{map_id} ground".encode())
+            for name, content in self.private_files.get(f"map:{map_id}", {}).items():
+                put_file(out, f"maps/{map_id}/{name}", content)
             if stop == ("extract", map_id):
                 raise Stop()
             vehicle_files = write_pack(map_dir, {"classes": {}, "models": {}})
@@ -922,6 +931,8 @@ class MapWriterOrderTests(TwoMapPreparation):
                         ran, _ = self.prepare(game, updated, stream_bytes=streams)
                     self.assertEqual([key for key in ran if key in self.MAPS], ["loom", "spool"])
                     self.assertEqual(sum(call.args[1] == target for call in replace.call_args_list), writes)
+                    backups = (updated / ".locks").glob(f"retired-*/{rel}.bak")
+                    self.assertEqual([p.read_bytes() for p in backups], [prior] if writes else [])
                     if not writes:
                         self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns),
                                          (before.st_ino, before.st_mtime_ns))
@@ -977,6 +988,255 @@ class PiecesStepTests(StopAndResumeTests):
     def receipt(self):
         return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
 
+    def test_a_stopped_upgrade_retires_only_recorded_files_and_matches_a_clean_library(self):
+        import prepare_server
+        from zero_mission2 import PREPARED_VERSION
+
+        self.private_files = {"side:weave": {"actors/old.bin": b"actor", "textures/Silk.ktx2": b"silk"},
+                              "map:spool": {"textures/obsolete.ktx2": b"brick"}}
+        with mock.patch("zero_mission2.PREPARED_VERSION", 20):
+            self.prepare(self.game, self.root)
+        self.private_files = {"side:weave": {"textures/silk.ktx2": b"silk", "actors/new.bin": b"new"}}
+        clean = self.game / "clean"
+        self.prepare(self.game, clean)
+        self.prepare(self.game, self.root, stop=("extract", "spool"))
+        saved = self.receipt()
+        self.assertIn("side:weave", saved["done"])
+        self.assertNotIn("map:spool", saved["done"])
+        old = ["maps/spool/textures/obsolete.ktx2", 5]
+        self.assertIn(old, saved["previousOutputs"]["map:spool"])
+        # Even a second stop, before planning, must retain that step's last inventory.
+        with mock.patch.object(self, "listed", side_effect=ValueError("unreadable list")):
+            self.prepare(self.game, self.root, expect=1)
+        self.assertIn(old, self.receipt()["previousOutputs"]["map:spool"])
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("side:weave", ran)
+        self.assertIn("spool", ran)
+        self.assertEqual(self.receipt()["swbf2Version"], PREPARED_VERSION)
+        self.assertNotIn("previousOutputs", self.receipt())
+        self.assertEqual(self.tree(self.root), self.tree(clean))
+        self.assertTrue(prepare_server.current(self.root))
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
+    def test_a_rebuilt_map_keeps_a_backup_even_without_a_matching_inventory(self):
+        name = "textures/thread.ktx2"
+        rel = f"maps/spool/{name}"
+        for case in ("interrupted", "truncated", "edited", "generation8", "other-copy"):
+            with self.subTest(case=case):
+                self.root = self.game / case
+                self.private_files = {"map:spool": {name: b"original"}}
+                stop = ("install", "spool") if case == "interrupted" else None
+                self.prepare(self.game, self.root, stop=stop)
+                saved = self.receipt()
+                if stop:
+                    self.assertNotIn("map:spool", saved["outputs"])
+                elif case == "generation8":
+                    saved["swbf2Version"] = 8
+                    del saved["outputs"], saved["sharedFiles"]
+                elif case == "other-copy":
+                    other = self.game / "another"
+                    other.mkdir()
+                    saved["game"] = str(other)
+                else:
+                    saved["swbf2Version"] = 20
+                    (self.root / rel).write_bytes(b"x" if case == "truncated" else b"player edit")
+                if not stop:
+                    (self.root / ".prepare-swbf2.json").write_text(json.dumps(saved))
+                before = (self.root / rel).read_bytes()
+                self.private_files = {"map:spool": {name: b"newer"}}
+                self.assertIn("spool", self.prepare(self.game, self.root)[0])
+                self.assertTrue(self.receipt()["complete"])
+                self.assertIn([rel, 5], self.receipt()["outputs"]["map:spool"])
+                self.assertEqual((self.root / rel).read_bytes(), b"newer")
+                self.assertEqual(self.prepare(self.game, self.root)[0], [])
+                backup, = (self.root / ".locks").glob(f"retired-*/{rel}.bak")
+                self.assertEqual(backup.read_bytes(), before)
+
+    def check_conflicts(self, files):
+        with redirect_stdout(io.StringIO()) as log:
+            _, events = self.prepare(self.game, self.root, expect=1)
+        saved = self.receipt()
+        self.assertFalse(saved["complete"])
+        self.assertCountEqual(saved["failed"], set(files.values()))
+        self.assertEqual(self.finished["failed"], saved["failed"])
+        self.assertEqual(self.finished["failures"], saved["failures"])
+        self.assertCountEqual([f["file"] for f in saved["failures"]], files.keys())
+        messages = [line.strip() for line in log.getvalue().splitlines()]
+        self.assertNotIn("TRY AGAIN", log.getvalue())
+        for failure in saved["failures"]:
+            rel = failure["file"]
+            self.assertEqual(failure["id"], files[rel])
+            self.assertEqual(failure["cause"], "conflict")
+            self.assertIn(rel, failure["error"])
+            self.assertIn("Move", failure["error"])
+            self.assertNotIn("TRY AGAIN", failure["error"])
+            self.assertEqual(messages.count(rel), 1)
+            self.assertEqual((self.root / rel).read_bytes(), b"mine")
+        return events
+
+    def test_extra_files_are_reported_together_and_never_become_products(self):
+        self.private_files = {"side:weave": {"actors/old.bin": b"actor", "actors/kept.bin": b"old"}}
+        self.prepare(self.game, self.root)
+        before = self.receipt()["outputs"]["side:weave"]
+        self.private_files = {"side:weave": {"actors/new.bin": b"updated", "actors/kept.bin": b"current"}}
+        side = self.root / "sides/weave"
+        (side / "actors/kept.bin").write_bytes(b"edited")
+        files = {f"sides/weave/textures/own{i}.ktx2": "side:weave" for i in range(6)}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        for _ in range(2):
+            events = self.check_conflicts(files)
+            self.assertEqual(events.count(("step", "side:weave", "failed")), 1)
+            saved = self.receipt()
+            self.assertNotIn("side:weave", saved["outputs"])
+            self.assertEqual(saved["previousOutputs"]["side:weave"], before)
+            self.assertEqual((side / "actors/old.bin").read_bytes(), b"actor")
+            self.assertEqual((side / "actors/kept.bin").read_bytes(), b"edited")
+            self.assertFalse((side / "actors/new.bin").exists())
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
+        self.prepare(self.game, self.root)
+        self.assertTrue(self.receipt()["complete"])
+        self.assertFalse((side / "actors/old.bin").exists())
+        self.assertEqual((side / "actors/new.bin").read_bytes(), b"updated")
+        self.assertEqual((side / "actors/kept.bin").read_bytes(), b"current")
+        backup, = (self.root / ".locks").glob("retired-*/sides/weave/actors/kept.bin.bak")
+        self.assertEqual(backup.read_bytes(), b"edited")
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
+    def test_shared_conflicts_postpone_cleanup_even_when_all_steps_are_cached(self):
+        self.prepare(self.game, self.root)
+        obsolete = "audio/earlier.bin"
+        put_file(self.root, obsolete, b"old")
+        saved = self.receipt()
+        saved["outputs"]["*"].append([obsolete, 3])
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(saved))
+        extra = "audio/own.bin"
+        put_file(self.root, extra, b"mine")
+        self.check_conflicts({extra: "*"})
+        self.assertEqual((self.root / obsolete).read_bytes(), b"old")
+        # This same-size edit still matches the earlier inventory on retry.
+        (self.root / obsolete).write_bytes(b"new")
+        (self.root / extra).rename(self.game / "own.bin")
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+        self.assertFalse((self.root / obsolete).exists())
+        backup, = (self.root / ".locks").glob(f"retired-*/{obsolete}.bak")
+        self.assertEqual(backup.read_bytes(), b"new")
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_an_unrecorded_shared_stream_survives_a_failed_upgrade_and_retry(self):
+        stream = "audio/streams/weft.bin"
+        self.prepare(self.game, self.root, stop=("extract", "loom"))
+        put_file(self.root, stream, b"mine")
+        extra = "sides/weave/own.bin"
+        put_file(self.root, extra, b"mine")
+        self.check_conflicts({extra: "side:weave"})
+        self.assertEqual((self.root / stream).read_bytes(), b"reed")
+        (self.root / extra).rename(self.game / "own.bin")
+        self.prepare(self.game, self.root)
+        backup, = (self.root / ".locks").glob(f"retired-*/{stream}.bak")
+        self.assertEqual(backup.read_bytes(), b"mine")
+        self.assertFalse(list((self.root / ".locks").glob("retired-*/audio/index.json.bak")))
+
+    def test_an_older_spelling_of_a_shared_stream_is_never_retired_after_install(self):
+        with mock.patch("zero_mission2.PREPARED_VERSION", 16):
+            self.prepare(self.game, self.root)
+        new, old = "audio/streams/weft.bin", "audio/streams/Weft.bin"
+        (self.root / new).rename(self.root / old)
+        receipt = self.receipt()
+        for row in receipt["outputs"]["*"]:
+            if row[0] == new:
+                row[0] = old
+        for files in receipt["sharedFiles"].values():
+            if new in files:
+                files[files.index(new)] = old
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(receipt))
+        self.prepare(self.game, self.root)
+        self.assertEqual((self.root / new).read_bytes(), b"reed")
+        self.assertIn([new, 4], self.receipt()["outputs"]["*"])
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+        self.assertFalse(list((self.root / ".locks").glob("retired-*/audio/streams/*.bak")))
+
+    def test_a_stop_after_backing_up_a_shared_stream_can_resume(self):
+        import zero_outputs2
+        with mock.patch("zero_mission2.PREPARED_VERSION", 16):
+            self.prepare(self.game, self.root)
+        stream = "audio/streams/weft.bin"
+        (self.root / stream).write_bytes(b"edit")
+        move = zero_outputs2.replace
+
+        def interrupt(source, target):
+            move(source, target)
+            if source == self.root / stream:
+                raise Stop()
+
+        with mock.patch.object(zero_outputs2, "replace", side_effect=interrupt), self.assertRaises(Stop):
+            self.prepare(self.game, self.root)
+        self.assertFalse((self.root / stream).exists())
+        self.prepare(self.game, self.root)
+        self.assertEqual((self.root / stream).read_bytes(), b"reed")
+        backup, = (self.root / ".locks").glob(f"retired-*/{stream}.bak")
+        self.assertEqual(backup.read_bytes(), b"edit")
+        self.assertEqual(self.prepare(self.game, self.root)[0], [])
+
+    def test_active_removed_and_shared_conflicts_are_identified_together(self):
+        self.prepare(self.game, self.root)
+        files = {"sides/weave/own.bin": "side:weave", "sides/earlier/remark.txt": "side:earlier",
+                 "audio/extra.bin": "*"}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        self.check_conflicts(files)
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
+        self.prepare(self.game, self.root)
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_an_unfinished_map_may_still_need_the_unlisted_shared_files(self):
+        self.prepare(self.game, self.root, stop=("extract", "loom"))
+        # Loom has a candidate stream but must wait for spool's result.
+        stream = "audio/streams/weft.bin"
+        put_file(self.root, stream, b"edit")
+        files = {"maps/spool/notes.txt": "map:spool", "sides/earlier/own.bin": "side:earlier"}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        shared = "audio/unlisted.bin"
+        put_file(self.root, shared, b"mine")
+        self.check_conflicts(files)
+        self.assertEqual((self.root / shared).read_bytes(), b"mine")
+        self.assertEqual((self.root / stream).read_bytes(), b"edit")
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
+        self.check_conflicts({shared: "*"})
+        self.assertEqual((self.root / stream).read_bytes(), b"reed")
+        backup, = (self.root / ".locks").glob(f"retired-*/{stream}.bak")
+        self.assertEqual(backup.read_bytes(), b"edit")
+
+    def test_a_file_blocking_a_folder_names_the_file_and_the_other_conflicts(self):
+        self.prepare(self.game, self.root)
+        self.private_files = {"side:weave": {"textures/nested/new.bin": b"new"}}
+        files = {"sides/weave/Textures": "side:weave", "sides/weave/own.bin": "side:weave"}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        self.check_conflicts(files)
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
+        self.prepare(self.game, self.root)
+        self.assertEqual((self.root / "sides/weave/textures/nested/new.bin").read_bytes(), b"new")
+
+    def test_one_shared_blocker_is_listed_once_without_blaming_dependent_sound_steps(self):
+        self.prepare(self.game, self.root, stop=("extract", "loom"))
+        rel = "audio/streams"
+        put_file(self.root, rel, b"mine")
+        with redirect_stdout(io.StringIO()) as log:
+            self.prepare(self.game, self.root, expect=1)
+        self.assertCountEqual([(f["id"], f.get("file")) for f in self.receipt()["failures"]],
+                              [("map:loom", rel), ("map:spool", rel)])
+        self.assertEqual(log.getvalue().count(rel), 1)
+        self.assertEqual((self.root / rel).read_bytes(), b"mine")
+        (self.root / rel).rename(self.game / "mine")
+        self.prepare(self.game, self.root)
+        self.assertTrue(self.receipt()["complete"])
+
     def test_pieces_are_built_listed_with_the_shared_files_and_kept_out_of_the_plan(self):
         ran, _ = self.prepare(self.game, self.root)
         self.assertIn("side:weave", ran)
@@ -1028,14 +1288,26 @@ class PiecesStepTests(StopAndResumeTests):
     def test_a_side_no_mission_loads_any_more_leaves_the_done_list(self):
         # The client asks for pieces from the receipt's done sides: a side the listed missions no longer load
         # leaves that list at the next run, so it is not asked for again at every start.
+        import prepare_server
         self.prepare(self.game, self.root)
         self.assertIn("side:weave", self.receipt()["done"])
         self.with_side = False
+        files = {"sides/weave/notes.txt": "side:weave", "sides/weave/other.txt": "side:weave",
+                 "audio/one.bin": "*", "audio/two.bin": "*"}
+        for rel in files:
+            put_file(self.root, rel, b"mine")
+        self.check_conflicts(files)
+        units = self.root / "sides/weave/units.json"
+        self.assertTrue(units.is_file())
+        for rel in files:
+            (self.root / rel).rename(self.game / Path(rel).name)
         ran, _ = self.prepare(self.game, self.root)
         self.assertNotIn("pieces:weave", ran)
         done = self.receipt()["done"]
         self.assertNotIn("side:weave", done)
         self.assertNotIn("pieces:weave", done)
+        self.assertFalse(units.exists())
+        self.assertTrue(prepare_server.current(self.root))
 
 
 class ReticleStepTests(StopAndResumeTests):

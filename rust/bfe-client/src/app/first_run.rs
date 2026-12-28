@@ -118,16 +118,48 @@ pub fn failure_message_for(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
+    let mut lines = Vec::new();
+    let mut failures = state["failures"].as_array().cloned().unwrap_or_default();
+    // Another extraction cannot resolve a file the 2005 tools could not account for.
+    // Give the location once, with the same relative names the preparation log lists.
+    if family == bfe_family::GameFamily::Swbf2 {
+        let mut seen = std::collections::HashSet::new();
+        let conflicts: Vec<_> = failures.iter()
+            .filter(|item| item["cause"] == "conflict")
+            .filter_map(|item| item["file"].as_str())
+            .filter(|name| bfe_desktop::archive::safe_path(name, false).is_ok())
+            .filter(|name| seen.insert(*name))
+            .collect();
+        if !conflicts.is_empty() {
+            let dir = bfe_content::layout::family_dir(target, family);
+            lines.push(format!("Preparation could not verify these files or folders in {} and left them in place.", dir.display()));
+            lines.extend(conflicts.iter().take(3).map(|name| name.to_string()));
+            if conflicts.len() > 3 {
+                lines.push(format!(
+                    "and {} more. SHOW DETAILS lists recent files. Choose OPEN LOG FOLDER for the full list in prepare.log.",
+                    conflicts.len() - 3
+                ));
+            }
+            lines.push("Move the listed files or folders to a backup outside the prepared folder, then choose TRY AGAIN.".into());
+        }
+        failures.retain(|item| item["cause"] != "conflict");
+    }
     if let Some(skipped) = state["skipped"].as_array().filter(|s| !s.is_empty()) {
         let names = skipped
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        return format!("Some of the tools preparation needs are missing ({names}). See the preparation log for details.");
+        let missing = format!("Some of the tools preparation needs are missing ({names}). See the preparation log for details.");
+        if lines.is_empty() {
+            return missing;
+        }
+        lines.push(missing);
     }
-    let failures = state["failures"].as_array().cloned().unwrap_or_default();
     if failures.is_empty() {
+        if !lines.is_empty() {
+            return lines.join("\n");
+        }
         return snapshot.error.clone().unwrap_or_else(|| "Game data could not be fully updated. Retry preparation before playing. See the preparation log for details.".into());
     }
     // Whose fault each failure most likely is, as the tools say it (`cause`): the copy's (a file
@@ -145,11 +177,11 @@ pub fn failure_message_for(
     } else {
         Blame::Unknown
     };
-    let mut lines = vec![match blame {
+    lines.push(match blame {
         Blame::Copy => "These parts of the game could not be prepared from your copy:",
         _ => "These parts of the game could not be prepared:",
     }
-    .to_string()];
+    .to_string());
     for item in failures.iter().take(3) {
         // The 2004 receipt names a failure `key` and `reason`; the 2005 one `id` and `error`.
         let key = item["key"].as_str().or_else(|| item["id"].as_str()).unwrap_or("");
@@ -173,6 +205,9 @@ pub fn failure_message_for(
     }
     match blame {
         Blame::Copy => {
+            if causes.contains(&"computer") {
+                lines.push("Check that the drive has free space and no other program is holding the game's files.".into());
+            }
             lines.push("A game file is probably missing, changed or damaged, for example by a mod. Repair the copy, then choose TRY AGAIN, or CHOOSE FOLDER to use another copy.".into());
             lines.push(REPAIR.into());
         }
@@ -634,7 +669,9 @@ impl Setup {
             };
             if self.back.is_some() || matches!(self.stop, StopKind::Partial { .. }) {
                 actions.push(button("GAME CONTENT", Action::ManageContent));
-                if self.back.is_some() && !matches!(self.stop, StopKind::Partial { .. }) {
+                if matches!(self.stop, StopKind::Partial { .. }) {
+                    actions.push(button("OPEN LOG FOLDER", Action::OpenLogs));
+                } else {
                     actions.push(button("BACK TO MENU", Action::MainMenu));
                 }
             } else {
@@ -2956,6 +2993,22 @@ mod tests {
         // One failure of the copy among others decides: repairing it comes before a report.
         let mixed = receipt(r#"[{"id":"common","label":"Shared","error":"x","cause":"program"},{"id":"side:rep","label":"rep","error":"y","cause":"copy"}]"#);
         assert!(mixed.contains(REPAIR), "{mixed}");
+        let conflict = receipt(r#"[{"id":"side:weave","cause":"conflict","file":"sides/weave/actors/extra.bin"},
+            {"id":"map:loom","cause":"conflict","file":"../elsewhere"}]"#);
+        assert!(conflict.contains(&bf2_dir.display().to_string()) && conflict.contains("sides/weave/actors/extra.bin"));
+        assert!(conflict.contains("Move the listed files") && conflict.contains("TRY AGAIN"));
+        assert!(!conflict.contains("elsewhere") && !conflict.contains(REPAIR));
+        let several = receipt(r#"[{"id":"side:weave","cause":"conflict","file":"sides/weave/a.bin"},
+            {"id":"side:weave","cause":"conflict","file":"sides/weave/b.bin"},
+            {"id":"side:weave","cause":"conflict","file":"sides/weave/c.bin"},
+            {"id":"map:loom","cause":"conflict","file":"audio/streams"},
+            {"id":"map:spool","cause":"conflict","file":"audio/streams"},
+            {"id":"map:loom","cause":"computer","error":"drive full"},
+            {"id":"common","cause":"copy","error":"file missing"}]"#);
+        assert!(several.contains("sides/weave/c.bin") && several.contains("and 1 more"), "{several}");
+        assert!(several.contains("SHOW DETAILS") && several.contains("prepare.log"), "{several}");
+        assert!(several.contains("drive full") && several.contains("free space"), "{several}");
+        assert!(several.contains("file missing") && several.contains(REPAIR), "{several}");
         // A failure with no label (the game's list of battles) is still named.
         let bare = receipt(r#"[{"id":"missions","error":"mission.lvl: unexpected end"}]"#);
         assert!(bare.contains("\nmissions: mission.lvl: unexpected end\n"), "{bare}");
@@ -3013,6 +3066,8 @@ mod tests {
         assert!(partial_actions.contains(&Action::Retry));
         assert!(partial_actions.contains(&Action::MainMenu));
         assert!(partial_actions.contains(&Action::ManageContent));
+        assert!(partial_actions.contains(&Action::OpenLogs));
+        assert!(partial_actions.contains(&Action::Details));
 
         // 4. General failure with existing library offers TRY AGAIN, CHOOSE FOLDER, GAME CONTENT, BACK TO MENU.
         let mut general = Setup::stopped_with(
