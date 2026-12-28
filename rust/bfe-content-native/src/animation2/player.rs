@@ -539,7 +539,8 @@ impl Player {
         let follows = f64::from(u8::from(follows));
         let follow = if previous.is_some() {
             let old = self.follow[self.newest];
-            old + (follows - old) * (4.5 * advance).min(1.)
+            let part = 4.5 * advance;
+            if part < 1. { old + (follows - old) * part } else { follows }
         } else {
             follows
         };
