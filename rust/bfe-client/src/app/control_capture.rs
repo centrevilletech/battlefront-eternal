@@ -1,5 +1,6 @@
 //! Translate a raw pointer press or scroll before Slint handles the paused options window.
-use bfe_interface::option_pages::CapturePointer;
+use bfe_family::GameFamily;
+use bfe_interface::{option_pages::CapturePointer, MenuInputEvent, OptionsController};
 use winit::{event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent}, keyboard::PhysicalKey};
 
 /// Battlefront II capture and gameplay use the same scroll direction for wheels and touchpads.
@@ -39,7 +40,26 @@ pub(super) fn key(physical: PhysicalKey, state: ElementState, repeat: bool, synt
     super::keycode_to_dom_code(code)
 }
 
-pub(super) fn pointer(event: &WindowEvent) -> Option<CapturePointer> {
+pub(super) fn capture_pointer(ctrl: &mut OptionsController, event: &WindowEvent) -> bool {
+    let Some(pointer) = pointer(event) else { return false };
+    if ctrl.controls_family() == GameFamily::Swbf2 {
+        return ctrl.capture_swbf2_pointer(pointer);
+    }
+    // The 2004 front end passes clicks through to ShellHost. The pause screen
+    // claims the whole window, so give its open prompt the press before Slint.
+    let CapturePointer::Button(button) = pointer else { return false };
+    if !ctrl.context.in_battle {
+        return false;
+    }
+    let event = ctrl.input.on_mouse_button(&mut ctrl.stack, button);
+    if event == MenuInputEvent::None {
+        return false;
+    }
+    ctrl.apply_event(event);
+    true
+}
+
+fn pointer(event: &WindowEvent) -> Option<CapturePointer> {
     match event {
         WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
             Some(CapturePointer::Button(match button {
@@ -68,10 +88,104 @@ pub(super) fn pointer(event: &WindowEvent) -> Option<CapturePointer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bfe_interface::{widgets::{Widget, WidgetAction}, OptionsContext, Settings};
     use winit::{
         dpi::PhysicalPosition,
         event::{DeviceId, TouchPhase},
     };
+
+    fn click(ctrl: &mut OptionsController, button: MouseButton, state: ElementState) -> bool {
+        capture_pointer(ctrl, &WindowEvent::MouseInput { device_id: DeviceId::dummy(), state, button })
+    }
+
+    fn begin(ctrl: &mut OptionsController, id: &str) {
+        // The menu activates the binding row after the opening press has passed capture.
+        assert!(!click(ctrl, MouseButton::Left, ElementState::Pressed));
+        let Some(Widget::List(list)) = ctrl.stack.top().unwrap().widget("bindings") else { panic!() };
+        let row = list.rows.iter().find(|row| row.id == id).unwrap();
+        ctrl.apply_event(MenuInputEvent::Action(row.action.clone().unwrap()));
+        assert!(!click(ctrl, MouseButton::Left, ElementState::Released));
+        assert_eq!(ctrl.stack.top().unwrap().key_capture.as_ref().unwrap().action, id);
+    }
+
+    #[test]
+    fn paused_2004_binding_takes_the_next_mouse_press_before_the_menu() {
+        use crate::{app::settings::AppSettingsStore, generated_input::ClientAction, input::BattleInput};
+        use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
+        use bfe_shell::{data::ShellData, screens::ShellApp};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = resolve_desktop_paths(&DesktopPathsOptions {
+            home: Some(dir.path().to_owned()),
+            env: [("BFE_USER_DATA_DIR".into(), dir.path().to_str().unwrap().into())].into(),
+            ..Default::default()
+        });
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(ShellData::default(), None);
+        store.apply_to_shell_app(&mut app);
+        let context = OptionsContext { in_battle: true, ..Default::default() };
+        let mut ctrl = OptionsController::new(store.interface.clone(), context);
+        ctrl.open_battle_controls(GameFamily::Swbf1);
+        begin(&mut ctrl, "presses.zoom");
+        ctrl.on_key_down("Escape", false);
+        assert!(!store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+
+        for (id, button, code) in [
+            ("presses.zoom", MouseButton::Right, "Mouse2"),
+            ("presses.reload", MouseButton::Left, "Mouse0"),
+        ] {
+            begin(&mut ctrl, id);
+            assert!(click(&mut ctrl, button, ElementState::Pressed));
+            assert!(!click(&mut ctrl, button, ElementState::Released));
+            assert_eq!(ctrl.stack.top().unwrap().id, "options-controls");
+            assert_eq!(ctrl.settings.get_bindings_ref("keyBindings").unwrap()[id], [code]);
+            assert!(store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+        }
+        // The page must show where both buttons went, including the remaining secondary key.
+        let Some(Widget::List(list)) = ctrl.stack.top().unwrap().widget("bindings") else { panic!() };
+        let keys = |id: &str| list.rows.iter().find(|row| row.id == id).unwrap().cells[1].as_str();
+        assert_eq!(keys("presses.zoom"), "MOUSE BUTTON 2");
+        assert_eq!(keys("presses.reload"), "MOUSE BUTTON 1");
+        assert_eq!(keys("holds.firePrimary"), "");
+        assert_eq!(keys("holds.fireSecondary"), bfe_interface::key_name("AltLeft"));
+
+        let reopened = AppSettingsStore::load(paths.clone());
+        for settings in [&store.interface, &reopened.interface] {
+            let mut input = BattleInput::default();
+            input.set_profile(GameFamily::Swbf1, settings);
+            for (tick, button, action) in [
+                (1, MouseButton::Right, ClientAction::Zoom),
+                (2, MouseButton::Left, ClientAction::Reload),
+            ] {
+                input.mouse(button, true);
+                let ((cmd, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                assert_eq!((cmd.actions, cmd.held), (1 << action as u8, 0));
+                input.mouse(button, false);
+            }
+        }
+
+        ctrl.apply_event(MenuInputEvent::Action(WidgetAction::ResetPage("controls".into())));
+        assert!(store.capture_from_interface_settings(&ctrl.settings, &mut app).unwrap());
+        assert!(AppSettingsStore::load(paths).interface.get_bindings_ref("keyBindings").unwrap().is_empty());
+    }
+
+    #[test]
+    fn front_end_keeps_2004_clicks_and_2005_capture_uses_its_own_bindings() {
+        use bfe_interface::hotkeys::ControlContext;
+        let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
+        ctrl.open_page("controls");
+        begin(&mut ctrl, "presses.zoom");
+        assert!(!click(&mut ctrl, MouseButton::Left, ElementState::Pressed));
+        let event = ctrl.input.on_mouse_button(&mut ctrl.stack, 0);
+        ctrl.apply_event(event);
+        assert_eq!(ctrl.settings.get_bindings_ref("keyBindings").unwrap()["presses.zoom"], ["Mouse0"]);
+
+        ctrl.apply_event(MenuInputEvent::StepOption { key: "controlsFamily".into(), dir: 1 });
+        begin(&mut ctrl, "presses.zoom");
+        assert!(click(&mut ctrl, MouseButton::Right, ElementState::Pressed));
+        assert_eq!(ControlContext::Infantry.bindings(&ctrl.settings)["presses.zoom"], ["Mouse2"]);
+        assert_eq!(ctrl.settings.get_bindings_ref("keyBindings").unwrap()["presses.zoom"], ["Mouse0"]);
+    }
 
     #[test]
     fn battle_menus_keep_their_scroll_direction_with_either_input_unit() {
