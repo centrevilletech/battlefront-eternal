@@ -5,7 +5,7 @@
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: Utilities keys for screenshots, pause and stats in Control Options. F12 saves a picture without pausing. Built by Dylan (nalyDzzz).
-New: Every server you can reach shows a ping, and more servers can be joined without port forwarding.
+New: Servers show their ping through a relay or a closed port too, and more of them can be joined once their host updates.
 New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004), and blasts in the water float dead ones up.
 New: Mac setup helps you download either classic Battlefront from Steam.
 Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
