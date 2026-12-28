@@ -1,6 +1,6 @@
 // The sun's shadow cascades, drawn by the renderer in place of three's shadow
 // pass: graphics.js draws each cascade's static cache the frame its window
-// lands and, every frame (the last cascade every other one), its live map:
+// lands and, every frame, its live map:
 // the cache's depth copied in, then the moving casters over it. For each such
 // pass the client walks the scene as three's shadow pass walks it
 // and writes a draw a caster: three's program for

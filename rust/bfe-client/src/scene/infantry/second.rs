@@ -144,9 +144,6 @@ impl Scene {
         camera_dt: f64,
     ) {
         let timer = self.bridge.r.core.profile.clock();
-        if let Some(shadows) = &mut self.shadows {
-            shadows.frame_time(dt);
-        }
         if let Some(resources) = &mut self.online {
             camera.drop_lift();
             crate::app::bench::apply_camera(camera);
