@@ -900,7 +900,8 @@ pub(crate) fn reserve_unit_slots_in(world_ctx: &mut crate::world::owner::World, 
 pub(crate) fn piloted_in(units:&crate::units::owner::Units,s: &crate::gen::Store, owner: Ref<Unit>) -> Option<Ref<ReconDroid>>{ piloted_in_in(f3::recon_services_ref(units), s, owner) }
 
 
-/// A rocket fired from a vehicle seat. A bot keeps the target it had at launch.
+/// A rocket fired from a vehicle seat. An Enhanced bot steers it at the target it had at launch. A Classic bot
+/// never chooses this weapon, but its trigger can still go off: that rocket flies straight on, as it always did.
 /// None: nothing launched.
 pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weapon: DefId, origin: Vector3, direction: Vector3,
     unit: Ref<Unit>, body: Ref<Body>, mut services: f3::WorldServices<'_>) -> Option<Ref<ReconDroid>> {
@@ -915,7 +916,7 @@ pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weap
         return None;
     }
     let context = context_for_in(world_ctx, unit, life);
-    let target = services.ai.as_ref().filter(|_| context.is_none()).and_then(|ai| {
+    let target = services.ai.as_ref().filter(|ai| context.is_none() && ai.enhanced_swbf2()).and_then(|ai| {
         let hint = ai.weapon_hint_in(world_ctx, unit, control);
         Some((hint.target?, hint.life))
     });

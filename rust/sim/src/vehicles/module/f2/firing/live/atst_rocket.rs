@@ -281,6 +281,49 @@ fn an_enhanced_gunner_chooses_and_steers_the_atst_rocket_2005() {
     }
 }
 
+/// A gunner's trigger can go off without the weapon choice. Only an Enhanced gunner steers that rocket.
+#[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+fn a_classic_gunner_does_not_steer_a_stray_rocket_2005() {
+    use crate::ai::{combat::world::Ref as Aim, owned::entities::Entity};
+    for enhanced in [false, true] {
+        let mut rig = Rig::with_options(true, enhanced);
+        rig.ai = true;
+        for _ in 0..5 { rig.tick([false; 2], None); }
+        rig.ai = false;
+        let (gunner, walker) = (rig.gunner, rig.hull);
+        rig.c.owned(|w| {
+            // He aims at a Rebel on foot. The rocket leaves above the walker, some 20 degrees aside.
+            let st = &w.sim.store;
+            let (enemy, at, life) = st.units.list.iter().find_map(|&m| match m {
+                Member::Unit(r) => st.unit.get(r).filter(|u| u.alive && u.team == 2. && u.seat.is_none()).map(|u| (r, u.position(), u.generation)),
+                _ => None,
+            }).unwrap();
+            let control = st.seat_lease.get(st.unit.get(gunner).unwrap().seat.unwrap()).unwrap().controllable.unwrap();
+            let body = st.vehicle.get(walker).unwrap().body;
+            let ai = &mut w.ai.battle_mut().unwrap().state;
+            let (key, obj) = (ai.controls.controller_key(control).unwrap(), ai.entities.find(Entity::Unit(enemy)).unwrap());
+            ai.controllers.write(&ai.entities, key).unwrap().perception.as_mut().unwrap().fire.weapon_target = Some(Aim { obj, generation: life });
+            let mut from = super::geometry_in(w, walker, |h, _| h.aim_origin(1));
+            from.y += 15.;
+            let (x, z) = (at.x - from.x, at.z - from.z);
+            let aside = *three::Vector3::new(x - z * 0.4, 0., z + x * 0.4).normalize();
+            let firing = w.fleet.firing.as_ref().unwrap();
+            let mount = firing.crafts[walker.slot as usize].as_ref().unwrap().seats[1][0];
+            let weapon = firing.weapons.get(mount).unwrap().state.def;
+            crate::units::f3::with_services_in(w, |w, services| {
+                crate::recon::module::launch_mounted_in(w, weapon, from, aside, gunner, body, services.unwrap()).expect("a rocket");
+            });
+        }).unwrap();
+        let path: Vec<_> = (0..20).map(|_| rig.tick([false; 2], None).expect("the rocket flies on").at).collect();
+        let way = |i: usize| [0, 1, 2].map(|k| (path[i + 1][k] - path[i][k]) / apart(path[i], path[i + 1]));
+        let turned = apart(way(0), way(18));
+        println!("stray rocket enhanced={enhanced} turned {turned}");
+        assert_eq!(turned > 0.1, enhanced);
+        assert!(enhanced || turned < 1e-6, "a Classic rocket flies straight on");
+    }
+}
+
 /// With no AI target, a forced shot flies straight on. It ends if the gunner dies.
 #[test]
 #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]

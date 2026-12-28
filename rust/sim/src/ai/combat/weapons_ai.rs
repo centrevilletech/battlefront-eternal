@@ -1474,7 +1474,7 @@ pub fn consume_fire_held<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controll
                 request = burst_request(w, &cx.weapons, controller, unit, index, request, now);
             }
         }
-        if request && protected_veto(w, controller, unit, Some(index)) {
+        if request && protected_veto(w, controller, unit, Some(index), cx.enhanced_swbf2) {
             request = false;
         }
         if request && w.uses_swbf2() && line_veto(w, controller, unit) {
@@ -1881,12 +1881,12 @@ pub fn rebuild_protected_humans<W: World + ?Sized>(w: &mut W) {
     }
 }
 
-/// `protectedVeto(controller, unit, weapon)`.
-pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>) -> bool {
+/// `protectedVeto(controller, unit, weapon)`. Enhanced 2005 counts a mounted rocket among the weapons that can hurt.
+pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>, enhanced_swbf2: bool) -> bool {
     if weapon.is_some_and(|i| {
         let def = def_at(w, unit, i);
         matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility"))
-            && !mounted_rocket(w, unit, &def)
+            && !(enhanced_swbf2 && mounted_rocket(w, unit, &def))
     }) {
         return false;
     }
@@ -2586,6 +2586,21 @@ mod swbf2_cadence_tests {
         w.shooter.vehicle = None;
         w.shooter.kind = 0.;
         assert_eq!(choose(&mut w, &mut shared), Some(0), "a soldier on foot");
+    }
+
+    #[test]
+    fn a_mounted_rocket_waits_for_a_protected_human_only_in_enhanced() {
+        let droid = Js::Obj(Rc::new(JsObj { fields: vec![("GuidedMissile".into(), Js::Num(1.))], def: None }));
+        let rocket = super::super::world::WeaponView {
+            def: Rc::new(JsObj { fields: vec![("base".into(), Js::Str("remote".into())), ("droid".into(), droid)], def: None }),
+            ..Default::default()
+        };
+        let mut w = grenade_world(vec![rocket], 10.);
+        w.shooter.vehicle = Some(3);
+        w.shooter.position.x = -5.;
+        fire_mut(&mut w, 10).unwrap().protected.push(Ref { obj: 2, generation: 1. });
+        assert!(!protected_veto(&mut w, 10, 1, Some(0), false), "Classic fires a remote past him");
+        assert!(protected_veto(&mut w, 10, 1, Some(0), true));
     }
 
     #[test]
