@@ -17,6 +17,8 @@ const STANDING: f64 = 0.7;
 const SWEEP: f64 = 0.25;
 /// A soldier a hull has hurt can be hurt by it again only once they are this far apart (m).
 const APART: f64 = 0.1;
+/// A hull holds a soldier up only while it is this close under him (m); above that he is falling onto it.
+const RESTING: f64 = 0.01;
 
 /// The buffers the pass keeps between ticks.
 #[derive(Default)]
@@ -33,6 +35,9 @@ pub(super) fn step_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut s
         return;
     }
     let mut own = world_ctx.fleet.strikes.take().unwrap_or_default();
+    // A hull or soldier that is gone leaves no contact behind for the next one in its place.
+    let store = &world_ctx.sim.store;
+    own.struck.retain(|&(hull, unit)| store.vehicle.contains(hull) && store.unit.contains(unit));
     for i in 0..world_ctx.sim.store.vehicles.vehicles.len() {
         let r = world_ctx.sim.store.vehicles.vehicles[i];
         hull_in(world_ctx, &mut own, r, dt, &mut services);
@@ -155,7 +160,7 @@ impl Meeting {
             let at = std::array::from_fn(|i| center[i] + way[i] * back);
             for (n, far) in touches(polygons, at, radius + APART) {
                 self.near = true;
-                self.standing |= feet && step == 0 && n[1] > STANDING;
+                self.standing |= feet && step == 0 && n[1] > STANDING && far <= radius + RESTING;
                 if far < radius {
                     self.hurt = v8math::max(self.hurt, hurt(n));
                 }
@@ -240,6 +245,7 @@ mod tests {
         let deck = |y: f64, z: [f64; 2]| Polygon { id: 1.0, moving: true, prop: false, closed_prop: false, done: false, tris: vec![
             tri([-2.0, y, z[0]], [2.0, y, z[1]], [2.0, y, z[0]]), tri([-2.0, y, z[0]], [-2.0, y, z[1]], [2.0, y, z[1]])] };
         assert!(met(&[deck(0.0, [-3.0, 3.0])], 25.0).standing);
+        assert!(!met(&[deck(-0.09, [-3.0, 3.0])], 25.0).standing, "he is still in the air above it");
         // A nose that strikes him, its lip just under his head.
         let mut nose = front(-0.5);
         nose.push(deck(0.95, [-3.0, 0.3]));
