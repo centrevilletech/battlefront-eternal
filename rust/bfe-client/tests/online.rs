@@ -499,7 +499,7 @@ fn reading_who_sits_where_allocates_nothing_per_frame() {
         TRACK.with(|t| t.set(true));
         let mut pilots = 0;
         for _ in 0..100 {
-            receiver.leases(|(_, life, seat), team| pilots += usize::from((life, seat, team) == (4, 0, 2)));
+            receiver.leases(|(_, life, seat), team, _| pilots += usize::from((life, seat, team) == (4, 0, 2)));
         }
         let whole = receiver.network.borrow().completed().filter(|whole| whole.vehicle(119, 4).is_some_and(|row| row[0] == f64::from(k::VEHICLE))).count();
         TRACK.with(|t| t.set(false));

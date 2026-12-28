@@ -617,6 +617,25 @@ fn a_command_vehicle_destroyed_before_its_new_owner_is_drawn_is_that_owners_loss
 }
 
 #[test]
+fn a_command_vehicle_retaken_and_destroyed_between_two_frames_is_its_last_crews_loss() {
+    for left in [false, true] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        // The enemy takes ours and gets out.
+        for crew in [Some((20, 0)), None] {
+            world.tick(&mut receiver, false, &walkers([crew, None], STANDING));
+            assert_eq!(owners(&mut hud, &mut model, &receiver), [2, 2]);
+        }
+        // Before the next frame one of ours takes it back, by any seat, and it is lost, with him aboard or just out.
+        world.tick(&mut receiver, false, &walkers([None, Some((20, 1))], STANDING));
+        if left {
+            world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+        }
+        world.tick(&mut receiver, false, &walkers([None; 2], BURNING));
+        assert_eq!(frame(&mut hud, &mut model, &receiver).0, [(1, WALKER as usize)], "left: {left}");
+    }
+}
+
+#[test]
 fn a_boarding_overtaken_by_the_next_tick_is_not_missed() {
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
     // Our tank is at 100 m, out of sensor range.
@@ -695,12 +714,10 @@ fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
     let now = receiver.latest;
     shot(&mut receiver, now, 2, 20);
     assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
-    // A shot that outruns the record of who boarded waits for it, and then shows them.
+    // A shot that outruns the record of who boarded waits for it, and then shows them,
+    // even if the hull was first drawn, empty, when the tick they boarded in was in part here.
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
-    for _ in 0..3 {
-        world.tick(&mut receiver, false, &rows(None));
-        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
-    }
+    world.tick(&mut receiver, false, &rows(None));
     let late = world.publish(&rows(enemy));
     receiver.publications.clear();
     arrive(&mut receiver, late.tick, &[late.own]);

@@ -100,8 +100,8 @@ player changes sides. Its fade and earlier flashes belong to the side that held
 it, so an enemy who takes our empty vehicle unseen is not on the map until a
 sensor, a shot, Easy or few tickets shows it. A shot's record may come up to 120
 ticks late. It flashes the hull only if the shooter's team still holds it, and
-fired after the last team to hold it before them was first seen there, and after
-the player joined his side.
+fired after the last tick the team before them is known to have held it, and
+after the player joined his side.
 
 A command vehicle is a post, crewed or not. It belongs to the last team to
 board it, and to the team it spawned for before that, until another hull
@@ -112,7 +112,8 @@ from the crews it sees. The server's list of the posts the player may spawn at
 corrects it while the vehicle is empty: a listed one is the player's, and one
 left out is the other army's. The list and the vehicle are read together from
 the newest whole tick it was alive in, so a list sent once and not again still
-counts, and a vehicle destroyed since is still the loss of whoever held it. A
+counts, and a vehicle destroyed since is still the loss of whoever held it: of
+its last crew in a whole tick, if one came after the crew last drawn. A
 list is up to five ticks older than its tick, so the vehicle must have been
 empty for longer. A player who joins late therefore sees an empty captured one
 under the team it spawned for during his first six ticks or so. The list cannot
