@@ -17,6 +17,9 @@ pub struct HullClass {
     pub legs: Option<Legs>,
     /// A 2005 walker's turn speeds (`walk.turn`): standing, pushed, boosting.
     pub turn_speeds: Option<[f64; 3]>,
+    /// The most a 2004 walker's hull turns (radians a second): twice its StoppedTurnSpeed, walking or not. Its
+    /// MaxTurnSpeed is how far past his arc a driver's look must go in a second to ask for all of it.
+    pub walker_turn: Option<f64>,
     /// How far a walker's driver looks away from its heading (seat 0's YawLimits, none authored: not at all).
     /// Seat 0's own yaw limits stay open: a look past this arc is what turns the hull. None: not a walker.
     pub steer_arc: Option<[f64; 2]>,
@@ -170,6 +173,8 @@ impl HullClass {
             final_offset,
             turn_speeds: def.get("walk").and_then(|w| w.get("turn")).and_then(Value::as_array).filter(|a| a.len() == 3)
                 .map(|a| [number(a.first()), number(a.get(1)), number(a.get(2))]),
+            walker_turn: matches!(def.get("base").and_then(Value::as_str), Some("walker" | "commandwalker"))
+                .then(|| 2.0 * n("StoppedTurnSpeed", 0.1)),
             steer_arc: crate::rig::construction::steer_arc(def),
             side_bearing: n("ThrustAngleToStrafe", 87.0) * std::f64::consts::PI / 180.0,
             boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {

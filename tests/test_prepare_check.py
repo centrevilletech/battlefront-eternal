@@ -216,6 +216,123 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([(entry["code"], entry["path"]) for entry in found], [("program", "GameData/Battlefront.exe")])
         self.assertIn("is missing", found[0]["message"])
 
+    def test_mod_manager_keeps_maps_with_optional_armies_or_audio_and_names_a_missing_world(self):
+        import zero_mod1
+        folders = [self.install.add_on(name, name + "1", name, "aux", files=parts)
+                   for name, parts in (("aaa", ("world",)), ("bbb", ("world", "sound")), ("ccc", ()))]
+        write(folders[1] / "Data/_LVL_PC/sound/bbb.lvl", b"ucfb")
+        write(folders[1] / "Data/_LVL_PC/core.lvl", b"ucfb")
+        write(folders[2] / "Data/_LVL_PC/mission.lvl",
+              scripts(ccc1r=battle("dc:XXX/room.lvl", "dc:sound/ccc.lvl", "SIDE/rep.lvl", "dc:SIDE/other.lvl")))
+        with mock.patch.dict(os.environ, {zero_addon.MOD_ADDONS: os.pathsep.join(map(str, folders))}):
+            maps, notes = zero_mod1.mod_maps(zero_addon.mod_add_ons(), set(), zero_addon.missions(self.game),
+                                            prepare_check.mission_roots(self.game), self.game)
+        self.assertEqual(maps, {"aaa1": "aaa", "bbb1": "bbb"})
+        for name, piece in (("aaa1", "SIDE/aux.lvl"), ("aaa1", "sound/aaa.lvl"),
+                            ("bbb1", "sound/bbb.lvl"), ("bbb", "core.lvl"),
+                            ("ccc1", "SIDE/other.lvl"), ("ccc1", "XXX/room.lvl")):
+            self.assertTrue(any(name in note and piece in note for note in notes), notes)
+
+    def test_only_a_named_content_problem_can_skip_a_step(self):
+        for detail, status in [("", -9), ("Missing army model", -9), ("Missing army model", 127),
+                               ("FileNotFoundError: missing program", 1), ("NameError: missing vehicle", 1),
+                               ("TypeError: missing army", 1), ("AttributeError: missing effect", 1),
+                               ("ImportError: cannot read world.lvl", 1), ("Missing program", 1),
+                               ("ValueError: broken code", 1), ("Disk full", 1)]:
+            with self.subTest(detail=detail, status=status):
+                self.assertFalse(prepare.addon_content_error(prepare.Ran(False, [detail], status)))
+        for detail in ("ValueError: unsupported terrain patch 1 layer list",
+                       "struct.error: unpack_from requires a buffer of at least 24 bytes for unpacking 4 bytes at offset 20",
+                       "ValueError: Collision polygon cannot be triangulated (degenerate or self-intersecting)",
+                       "ValueError: scenery exceeds map geometry file capacity",
+                       "no archive for sca1: expected GameData/AddOn/SCA/sca1.lvl"):
+            with self.subTest(detail=detail):
+                self.assertTrue(prepare.addon_content_error(prepare.Ran(False, [detail], 1)))
+
+    def test_mod_manager_publishes_only_playable_battles_after_a_partial_import(self):
+        import zero_mod1
+        from types import SimpleNamespace
+        folders = [self.install.add_on(name, name + "1", name, "aux", files=("world",))
+                   for name in ("aaa", "bbb", "ccc")]
+        base, out = self.install.root / "base", self.install.root / "out"
+        write(base / "common/shell/shell.json", b'{"maps":[]}')
+        write(base / "sides/rep/units.json", b'{"units":{"rep_guard":{}}}')
+        write(base / "sides/cis/units.json", b'{"units":{"cis_guard":{}}}')
+
+        write(folders[0] / "Data/_LVL_PC/SIDE/rep.lvl", ARCHIVE)
+        write(folders[0] / "Data/_LVL_PC/mission.lvl",
+              scripts(aaa1r=battle("dc:AAA/aaa1.lvl", "dc:sound/aaa.lvl", "dc:SIDE/rep.lvl")))
+        broken = prepare.Ran(False, ["Could not read CCC/ccc1.lvl"], 1)
+
+        def produce(tool, *args, **kwargs):
+            if tool == "zero_shell.py":
+                entries = [{"id": key, "eras": {"cw": {"teams": ["rep", "cis"], "mission": key + "r",
+                            "extracted": (out / "maps" / key / "map.json").is_file()}}} for key in ("aaa1", "bbb1", "ccc1")]
+                write(out / "common/shell/shell.json", json.dumps({"maps": entries}).encode())
+            elif tool == "extract.py":
+                key = args[0]
+                self.assertNotIn("aux", args)
+                if key == "--only":
+                    return prepare.Ran(False, ["Missing army model"], 1)
+                if key == "ccc1" and broken is not None:
+                    write(out / "maps/ccc1/partial.bin")
+                    return broken
+                team = "aux_guard" if key == "bbb1" else "cis_guard"
+                setup = {"sides": ["rep", "cis", "aux"], "teams": {
+                    "1": {"classes": [["aux_guard", 1], ["rep_guard", 1]]}, "2": {"classes": [[team, 1]]}}}
+                world = {"meshes": [1], "commandPosts": [1], "missions": {key + "r": {"mission": setup}}}
+                write(out / "maps" / key / "map.json", json.dumps(world).encode())
+            elif tool == "zero_environment.py":
+                write(out / "maps" / args[0] / "environment/partial.bin")
+                return prepare.Ran(False, ["Unreadable fire effect"])
+            return prepare.Ran(True)
+
+        env = {"BFE_BASE_CONTENT": str(base), zero_addon.MOD_ADDONS: os.pathsep.join(map(str, folders))}
+        with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod1, "GAME", self.game), \
+                mock.patch.object(zero_mod1, "PUBLIC", out), mock.patch.object(prepare, "PUBLIC", out), \
+                mock.patch("prepare.emit"), mock.patch("prepare.say"), mock.patch("prepare.run_tool", side_effect=produce):
+            def attempt():
+                status = zero_mod1.prepare_mod(SimpleNamespace(jobs=2))
+                return status, json.loads((out / zero_mod1.RECEIPT).read_bytes())
+
+            status, receipt = attempt()
+            self.assertFalse((out / "maps/ccc1").exists())
+            self.assertEqual([m["id"] for m in json.loads((out / "common/shell/shell.json").read_bytes())["maps"]], ["aaa1"])
+            self.assertTrue(any("game's SIDE/rep.lvl instead" in p for p in receipt["problems"]), receipt)
+            for run in (receipt, attempt()[1]):
+                self.assertTrue(all(p.startswith("Map left out: ") for p in run["problems"][:2]), run)
+                self.assertTrue(any("CCC/ccc1.lvl" in p for p in run["problems"][:2]), run)
+            for broken in (prepare.Ran(False, [], -9), prepare.Ran(False, ["NameError: unknown variable"], 1)):
+                code, failed = attempt()
+                self.assertEqual(code, 1)
+                self.assertFalse(failed["complete"] or failed["nothingToPrepare"])
+                self.assertEqual([e["id"] for e in failed["failures"]], ["map:ccc1"])
+            broken = None
+            code, recovered = attempt()
+            self.assertEqual(code, 0)
+            self.assertEqual([m["map"] for m in recovered["missions"] if m["plays"]], ["aaa1", "ccc1"])
+            self.assertFalse(any("CCC/ccc1.lvl" in p for p in recovered["problems"]))
+        self.assertEqual(status, 0, receipt)
+        self.assertEqual([m["map"] for m in receipt["missions"] if m["plays"]], ["aaa1"])
+        self.assertFalse((out / "maps/aaa1/environment").exists())
+        ready = json.loads((out / "maps/aaa1/map.json").read_bytes())["missions"]["aaa1r"]["mission"]
+        self.assertEqual(ready["teams"]["1"]["classes"], [["rep_guard", 1]])
+        for terms in (("bbb1r", "team 2", "SIDE/aux.lvl"), ("ccc1", "CCC/ccc1.lvl"), ("aaa1", "fire effect")):
+            self.assertTrue(any(all(t in p for t in terms) for p in receipt["problems"]), receipt)
+
+    def test_a_primary_team_without_a_roster_cannot_start_a_2004_battle(self):
+        import zero_mod1
+        out = self.install.root / "out"
+        mission = {"teams": {"1": {"classes": []}, "2": {"classes": [["guard", 1]]}}, "sides": ["rep"]}
+        write(out / "maps/abc/map.json", json.dumps({"missions": {"abcr": {"mission": mission}}}).encode())
+        write(out / "sides/rep/units.json", b'{"units":{"guard":{}}}')
+        row = {"plays": True, "prepared": True, "script": "abcr", "map": "abc", "mapName": "Town"}
+        notes = []
+        with mock.patch.object(zero_mod1, "PUBLIC", out):
+            zero_mod1.check_battles(out, [row], notes)
+        self.assertFalse(row["plays"] or row["prepared"])
+        self.assertEqual(notes, ["Town (abcr): team 1 has no soldiers listed in mission.lvl."])
+
     def test_add_ons_are_reported_and_never_fail_the_check(self):
         self.install.add_on("Abc", "abc1", "ABC: GOOD", "abc")
         self.install.add_on("Brk", "brk1", "BRK: NO ARMY", "brk", files=("world", "sound"))

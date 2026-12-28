@@ -421,6 +421,7 @@
         "offset": "vec3|null",
         "merge": "f64",
         "impact": "rec:Impact|null",
+        "chargeDamage": { "type": "f64|undefined", "mirror": false, "import": false },
         "previousFlown": "f64|undefined",
         "previousDrawn": "f64|undefined"
       },

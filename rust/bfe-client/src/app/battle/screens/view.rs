@@ -405,6 +405,7 @@ pub(super) fn observed<R>(
                 });
             let (icon, icon_scale) = class.map_or(("", 1.), |class| hud.map_icon(class));
             Some(Contact {
+                yaw: Some(sample(b.before.yaw, b.now.yaw)),
                 post_number: None,
                 subject: subject(b),
                 team: b.team,
@@ -419,6 +420,7 @@ pub(super) fn observed<R>(
             let (icon, icon_scale) = hud.map_icon(row[r::CLASS_ID] as usize);
             let at = [row[r::POSITION] as f32, row[r::POSITION + 2] as f32];
             Contact {
+                yaw: None,
                 post_number: None,
                 subject: Subject { id, generation },
                 team,
@@ -435,6 +437,7 @@ pub(super) fn observed<R>(
                 .map(|m| {
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {
+                        yaw: None,
                         post_number: m.map_number,
                         icon_scale: 1.,
                         subject: Subject { id: m.id as u32, generation: 0 },

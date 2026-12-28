@@ -227,6 +227,13 @@ fn a_correction_the_class_could_not_produce_is_refused_whole() {
     let compact = 2 + body::compact_len(&rolling.bytes[2..]).unwrap();
     let mut actor = UnitBody::Soldier(class());
     let mut swbf2 = (tuning, State::new(&tuning));
+    // The same compact body and suffix can only be replayed under the matching prediction rule.
+    assert_eq!(&rolling.bytes[..2], &[2, 0]);
+    for revision in [1u16, 3] {
+        let mut bytes = rolling.bytes.clone();
+        bytes[..2].copy_from_slice(&revision.to_le_bytes());
+        assert!(restore_swbf2(&mut actor, &bytes, &mut swbf2).is_err());
+    }
     // A soldier body without its suffix, with a stray byte, or for a class whose
     // roll is shorter than the one in flight.
     for bytes in [rolling.bytes[..compact].to_vec(), [rolling.bytes.clone(), vec![0]].concat()] {

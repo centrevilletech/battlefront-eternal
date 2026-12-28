@@ -116,8 +116,8 @@ def export(name):
         print(f'{name}: no attached effects')
         return None
     library = {n: effect(archives, n) for n in sorted({i['effect'] for i in instances})}
+    missing = set()
     if zero_addon.is_mod_run():
-        missing = set()
         library = {key: drawable_emitters(defs, models, missing) for key, defs in library.items()}
         if missing:
             print(f'{name}: skipped emitters with missing FX geometry: {sorted(missing)}')
@@ -140,6 +140,8 @@ def export(name):
         print(f'{name}: missing FX textures: {sorted(wanted - paths.keys())}')
     packed = write_meshes(models, sorted(geometry), out, 'models')
     result = dict(version=2, instances=instances, basins=basins, effects=library, textures=paths, models=packed)
+    if missing:
+        result["problems"] = [f"{name}: skipped effects with missing models: {', '.join(sorted(missing))}"]
     write_text_lf(out / 'effects.json', json.dumps(result, separators=(',', ':')))
     print(f'{name}: {len(instances)} attachments of {len(library)} effects, {len(basins)} basins, {len(paths)} textures, {len(packed)} FX meshes')
     return out

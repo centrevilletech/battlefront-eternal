@@ -1,5 +1,6 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
+import { ScrollThumb } from "scroll-thumb.slint";
 
 export struct ListEntry { cells: [string], badge: string, disabled: bool, label-color: color }
 // A row retains column weights, end alignment and badges. Selection and
@@ -158,13 +159,17 @@ export component PageScroll inherits Rectangle {
         content-height: max(self.height, root.content-height);
         @children
     }
-    if root.overflowing: Rectangle {
-        x: root.width - 5px + root.thumb-outset;
-        y: clamp(-root.content-y / max(1px, root.content-height - root.height), 0, 1) * (root.height - self.height);
-        width: 4px;
-        height: min(root.height, max(16px, root.height * (root.height / max(1px, root.content-height))));
-        background: Theme.bfe-scroll;
-        border-radius: 2px;
+    // The strip takes the gutter beside the rows, and reaches further where the thumb stands
+    // outside them.
+    if root.overflowing: ScrollThumb {
+        thumb-x: root.thumb-outset > 0px ? 4px : 2px;
+        x: root.width - 5px + root.thumb-outset - self.thumb-x;
+        y: 0px;
+        width: self.thumb-x + 7px;
+        height: root.height;
+        content-height: root.content-height;
+        content-y: root.content-y;
+        scrolled(y) => { root.content-y = y; }
     }
 }
 

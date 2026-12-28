@@ -3,6 +3,14 @@
 //! the window stalled.
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+static HID_SCAN_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(any(windows, test))]
+pub(super) fn hid_scan(elapsed: Duration) {
+    HID_SCAN_MS.fetch_max(elapsed.as_millis().try_into().unwrap_or(u32::MAX), std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Other,
@@ -62,6 +70,8 @@ impl FrameLog {
     }
 
     fn flush(&mut self, now: Instant) {
+        #[cfg(any(windows, test))]
+        let scan = HID_SCAN_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
         let name = match self.phase {
             Phase::Other => None,
             Phase::Loading => Some("loading".to_string()),
@@ -76,6 +86,8 @@ impl FrameLog {
             Phase::Play => None,
         };
         if let (Some(name), Some(line)) = (name, summary(&mut self.ms)) {
+            #[cfg(any(windows, test))]
+            let line = if scan > 0 { format!("{line}, background HID scan max={scan} ms") } else { line };
             eprintln!("frame times: {name} {:.1} s {line}{}", now.duration_since(self.started).as_secs_f64(), memory());
         }
         self.ms.clear();

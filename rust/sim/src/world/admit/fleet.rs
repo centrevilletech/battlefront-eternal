@@ -1000,6 +1000,32 @@ fn construct_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), AdmitErro
     Ok(())
 }
 
+/// The flattened bolt has only the last damage value. Preserve the curve
+/// as pairs of (fraction of a full hold, damage), including its start at 0.
+fn turret_charge_damage(def: &Value) -> Vec<f64> {
+    let Some(bolt) = def.get("ordnance").filter(|o| o.get("base").and_then(Value::as_str) == Some("bolt")) else {
+        return Vec::new();
+    };
+    let mut curve = Vec::new();
+    let mut damage = f64::NAN;
+    let mut at = 0.0;
+    for (key, value) in bfe_content::map::read_property_pairs(bolt.get("properties")) {
+        match key.as_str() {
+            "Damage" | "MaxDamage" => damage = string_to_number(&value),
+            "NextCharge" => {
+                let next = string_to_number(&value);
+                if !damage.is_finite() || !next.is_finite() || next <= at { return Vec::new(); }
+                curve.extend([at, damage]);
+                at = next;
+            }
+            _ => {}
+        }
+    }
+    if curve.is_empty() || !damage.is_finite() { return Vec::new(); }
+    curve.extend([at, damage]);
+    curve
+}
+
 /// TurretSeats after attachF2: every armed building a
 /// TurretTarget in the registry (attachUnits), then F2Seats.attachTurrets
 ///: its weapon class registered with its
@@ -1032,10 +1058,15 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
         let unbuilt = desc.get("unbuilt").filter(|u| u.truthy());
         // Building.show: the unbuilt look first where there is one.
         let built = unbuilt.is_none();
+        let mut charges = Vec::new();
         let (weapon, ordnance, definition) = match desc.get("weapon").filter(|w| w.truthy()) {
             Some(def) => {
                 let ((def, weapon_id, ordnance_id), registration) = super::rows::combat::prepare_vehicle_weapon(cx, def, Stage::Fleet)?;
                 calls.extend(registration);
+                let limit = to_number(def.get("MaxPressedTime"));
+                if swbf2 && limit.is_finite() && limit > 0.0 {
+                    charges = turret_charge_damage(&def);
+                }
                 (Some(weapon_state(&def, weapon_id)), ordnance_id, Some(def))
             }
             None => (None, None, None),
@@ -1067,7 +1098,9 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
         // Its registry target is on its first life (TurretTarget, generation 1).
         let binding = bodies::TurretBinding { turret: Ref::new(index as u32, 1), life: 1.0, alive: built, body, center: [center.x, center.y, center.z], radius, ordnance, collide: true };
         let birth = bodies::turret_birth(geometry, binding, weapon, definition.as_ref())?;
-        calls.push((Stage::Fleet, "f2_turret_adopt", units::call(crate::gen::F2TurretBirth::WORDS, |row, heap| birth.put(row, heap))));
+        let mut adopt = units::call(crate::gen::F2TurretBirth::WORDS, |row, heap| birth.put(row, heap));
+        adopt.args = charges;
+        calls.push((Stage::Fleet, "f2_turret_adopt", adopt));
         sequence::replay(world, Stage::Fleet, &calls, cx)?;
         world.fleet.turret_classes.push(desc.get("class").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase());
         rows.calls.push((Stage::Fleet, std::mem::take(&mut calls)));

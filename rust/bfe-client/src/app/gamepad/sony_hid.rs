@@ -4,9 +4,9 @@
 //! understands within two seconds, or stops answering is handed back (`Event::Failed`):
 //! the seat then reads it through the standard path, as before this reader existed.
 use super::sony::{self, Change, Model, Reader};
+use super::sony_scan::Discovery;
 use std::time::{Duration, Instant};
 
-const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// How long an opened pad may take to send its first report the reader understands.
 const FIRST_REPORT: Duration = Duration::from_secs(2);
 
@@ -19,10 +19,11 @@ struct Open {
     understood: bool,
 }
 
+type Scan = Result<(Open, String), Event>;
+
 pub(super) struct Hid {
-    api: hidapi::HidApi,
+    discovery: Discovery<Scan>,
     pad: Option<Open>,
-    next_scan: Instant,
     changes: std::collections::VecDeque<Change>,
     /// The pad left or was handed back: its releases go first, then this.
     ending: Option<Event>,
@@ -30,6 +31,7 @@ pub(super) struct Hid {
 
 /// What the reader has for the seat.
 pub(super) enum Event {
+    Unavailable,
     Attached(String),
     Change(Change),
     /// The pad stopped answering (unplugged, or lost while plugged in): maker, product.
@@ -39,32 +41,43 @@ pub(super) enum Event {
 }
 
 impl Hid {
-    pub fn open() -> Option<Self> {
-        let api = hidapi::HidApi::new()
-            .map_err(|e| eprintln!("PlayStation controller reports unavailable, using the standard path: {e}"))
-            .ok()?;
-        Some(Self { api, pad: None, next_scan: Instant::now(), changes: Default::default(), ending: None })
+    pub fn open(ignore: Option<String>, except: Option<String>) -> Option<Self> {
+        let mut api: Option<hidapi::HidApi> = None;
+        let discovery = Discovery::start(move |handed| {
+            // Creating the context already enumerates all devices. Use that
+            // first list, then restrict subsequent scans to Sony.
+            let api = match &mut api {
+                Some(api) => {
+                    api.reset_devices().ok()?;
+                    api.add_devices(sony::VENDOR, 0).ok()?;
+                    api
+                }
+                None => match hidapi::HidApi::new() {
+                    Ok(new) => api.insert(new),
+                    Err(e) => {
+                        eprintln!("PlayStation controller reports unavailable, using the standard path: {e}");
+                        return Some(Err(Event::Unavailable));
+                    }
+                },
+            };
+            Self::scan(api, &|v, p| {
+                handed.iter().any(|&(a, b, _)| (a, b) == (v, p))
+                    || super::ignored(ignore.as_deref(), except.as_deref(), v, p)
+            })
+        })?;
+        Some(Self { discovery, pad: None, changes: Default::default(), ending: None })
     }
 
-    /// Opens a PlayStation pad when one is plugged in: its name for the Options pages.
-    /// `skip`: a pad Steam (or the player) asked games to leave alone, or one handed back.
-    fn scan(&mut self, skip: &dyn Fn(u16, u16) -> bool) -> Option<Event> {
-        let now = Instant::now();
-        if now < self.next_scan {
-            return None;
-        }
-        self.next_scan = now + SCAN_EVERY;
-        self.api.reset_devices().ok()?;
-        self.api.add_devices(sony::VENDOR, 0).ok()?;
-        let (info, model) = self.api.device_list().find_map(|info| {
+    fn scan(api: &hidapi::HidApi, skip: &dyn Fn(u16, u16) -> bool) -> Option<Scan> {
+        let (info, model) = api.device_list().find_map(|info| {
             let ids = (info.vendor_id(), info.product_id());
             let pad = info.usage_page() == 0x01 && info.usage() == 0x05 && !skip(ids.0, ids.1);
-            sony::model(ids.0, ids.1).filter(|_| pad).map(|m| (info.clone(), m))
+            sony::model(ids.0, ids.1).filter(|_| pad).map(|m| (info, m))
         })?;
         let ids = (info.vendor_id(), info.product_id());
-        let device = match info.open_device(&self.api).and_then(|d| d.set_blocking_mode(false).map(|()| d)) {
+        let device = match info.open_device(api).and_then(|d| d.set_blocking_mode(false).map(|()| d)) {
             Ok(device) => device,
-            Err(e) => return Some(Event::Failed(ids.0, ids.1, format!("could not be opened ({e})"))),
+            Err(e) => return Some(Err(Event::Failed(ids.0, ids.1, format!("could not be opened ({e})")))),
         };
         let name = info.product_string().filter(|s| !s.trim().is_empty()).map_or_else(
             || match model {
@@ -73,8 +86,8 @@ impl Hid {
             },
             |s| s.trim().to_owned(),
         );
-        self.pad = Some(Open { device, ids, model, reader: Reader::default(), opened: now, understood: false });
-        Some(Event::Attached(name))
+        let pad = Open { device, ids, model, reader: Reader::default(), opened: Instant::now(), understood: false };
+        Some(Ok((pad, name)))
     }
 
     /// Ends the open pad with `event`: its held controls are let go first.
@@ -84,7 +97,7 @@ impl Hid {
             pad.reader.release(&mut out);
             self.changes.extend(out);
         }
-        self.next_scan = Instant::now() + SCAN_EVERY;
+        self.discovery.retry_later(Instant::now());
         self.ending = Some(event);
         self.pop()
     }
@@ -103,12 +116,23 @@ impl Hid {
         out
     }
 
-    pub fn next(&mut self, skip: &dyn Fn(u16, u16) -> bool) -> Option<Event> {
+    pub fn next(&mut self, free: bool, handed: &[(u16, u16, bool)]) -> Option<Event> {
         if let Some(event) = self.pop() {
             return Some(event);
         }
         let Some(pad) = self.pad.as_mut() else {
-            return self.scan(skip);
+            let Ok(result) = self.discovery.poll(Instant::now(), free, handed) else {
+                return Some(Event::Unavailable);
+            };
+            return match result? {
+                Ok((mut pad, name)) => {
+                    // The first report is due from here on, however long the result waited.
+                    pad.opened = Instant::now();
+                    self.pad = Some(pad);
+                    Some(Event::Attached(name))
+                }
+                Err(event) => Some(event),
+            };
         };
         let mut buf = [0u8; 128];
         let mut out = Vec::new();

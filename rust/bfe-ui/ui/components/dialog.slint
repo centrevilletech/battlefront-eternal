@@ -3,6 +3,7 @@ import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { PageText, TextRole } from "typography.slint";
+import { ScrollThumb } from "scroll-thumb.slint";
 
 // Grouped release headlines under small "NEW" and "BUG FIXES" headings.
 // Either group is omitted when it has no lines.
@@ -265,13 +266,16 @@ export component PopupBox inherits Surface {
                     fix-items: root.notes-fixes;
                 }
             }
-            if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: Rectangle {
-                x: parent.width - 5px;
-                y: clamp(-notes-scroll.viewport-y / max(1px, notes-scroll.viewport-height - notes-scroll.height), 0, 1) * (notes-scroll.height - self.height);
-                width: 4px;
-                height: max(18px, notes-scroll.height * (notes-scroll.height / max(1px, notes-scroll.viewport-height)));
-                background: Theme.bfe-scroll;
-                border-radius: 2px;
+            if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: ScrollThumb {
+                x: parent.width - 10px;
+                y: 0px;
+                width: 10px;
+                height: notes-scroll.height;
+                thumb-x: 5px;
+                min-thumb: 18px;
+                content-height: notes-scroll.content-height;
+                content-y: notes-scroll.content-y;
+                scrolled(y) => { notes-scroll.content-y = y; }
             }
         }
 

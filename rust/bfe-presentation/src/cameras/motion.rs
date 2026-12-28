@@ -28,8 +28,6 @@ use crate::layout::{camera_limits as limit, camera_motion as id};
 use serde::Deserialize;
 use three::{Quaternion, Vector3};
 
-mod authored;
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Keys {
@@ -43,6 +41,15 @@ pub struct Keys {
     pub turn_slope: Vec<[f64; 3]>,
     #[serde(rename = "Time")]
     pub time: Vec<f64>,
+}
+/// The 2005 side roll last shown, in seconds of the battle as it is displayed:
+/// its side (negative left, positive right), when it began, and now. A paused
+/// battle's clock stands still.
+#[derive(Clone, Copy, Debug)]
+pub struct RollClock {
+    pub dive: f64,
+    pub start: f64,
+    pub now: f64,
 }
 #[derive(Default)]
 pub struct Motion {
@@ -60,6 +67,12 @@ pub struct Motion {
     air_time: f64,
     impact: f64,
     was: Option<(usize, usize, f64)>,
+    /// Set by a 2005 battle's host before each frame. Without it (the 2004
+    /// game) a dive starts and runs on the frame's own time.
+    pub roll: Option<RollClock>,
+    // The start of the roll whose curve plays, and how far into it he is.
+    rolled: Option<f64>,
+    roll_time: f64,
     pub cue: f64,
     pub skipped: u64,
 }
@@ -154,6 +167,25 @@ impl Motion {
         self.bob_wanted = false;
         self.value.fill(0.0);
         self.slope.fill(0.0);
+        self.rolled = None;
+    }
+    /// Whether the roll shown is one whose curve should start: a new roll, or
+    /// the same one when the view has just become his own eyes. The curve
+    /// outlasts the roll, so he may be up again by then, but it must not be over.
+    fn new_roll(&self, roll: RollClock, keys: &[Keys]) -> bool {
+        // A roll's start is worked out from a published tick: the same to rounding.
+        let rounding = 0.5 / 60.0;
+        let key = Self::roll_key(roll.dive);
+        let length: f64 = (0..Self::count(key, keys)).map(|i| Self::duration(key, i, keys)).sum();
+        (-rounding..length).contains(&(roll.now - roll.start))
+            && self.rolled.is_none_or(|start| (roll.start - start).abs() > rounding)
+    }
+    fn roll_key(dive: f64) -> usize {
+        if dive < 0.0 {
+            id::ROLL_LEFT as usize
+        } else {
+            id::ROLL_RIGHT as usize
+        }
     }
     /// Another body, or a seat taken or left: the old one's fall and stance are not this one's landing.
     pub fn forget_body(&mut self) {
@@ -203,17 +235,16 @@ impl Motion {
             self.reset();
             return;
         }
+        let mut dt = dt;
         if let Some((p, a, d)) = was {
-            if dive != 0.0 && d == 0.0 {
-                self.trigger(
-                    if dive < 0.0 {
-                        id::ROLL_LEFT as usize
-                    } else {
-                        id::ROLL_RIGHT as usize
-                    },
-                    1.0,
-                    keys,
-                )
+            let rolls = match self.roll {
+                Some(roll) => self.new_roll(roll, keys).then_some(roll.dive),
+                None => (dive != 0.0 && d == 0.0).then_some(dive),
+            };
+            if let Some(side) = rolls {
+                self.rolled = self.roll.map(|roll| roll.start);
+                self.roll_time = 0.0;
+                self.trigger(Self::roll_key(side), 1.0, keys)
             } else if a != 0 && air == 0 && (a == 1 || self.impact >= 3.0 || self.air_time > 0.35) {
                 self.trigger(
                     id::LAND as usize,
@@ -243,6 +274,13 @@ impl Motion {
         }
         if self.key == NONE && self.bob_wanted {
             self.play(BOB, self.bob_scale, keys)
+        }
+        // A 2005 roll's curve keeps the displayed battle's time to its end,
+        // past the roll itself.
+        if let Some(roll) = self.roll.filter(|_| matches!(self.key, 0 | 1)) {
+            let time = (roll.now - roll.start).max(self.roll_time);
+            dt = time - self.roll_time;
+            self.roll_time = time;
         }
         self.step(dt, keys);
     }

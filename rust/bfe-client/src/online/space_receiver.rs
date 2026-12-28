@@ -22,7 +22,7 @@ use bfe_sim::{
     space::{
         bounds::SpaceBounds,
         flight::{
-            SpaceFlightProfile, SpaceFlightState, SpaceFighter, SpaceLockTargetKind,
+            SpaceFlightProfile, SpaceFlightState, SpaceFighter, SpaceLockTargetKind, SpaceTrick,
             SpaceVehiclePad,
         },
         local::{
@@ -1099,7 +1099,8 @@ impl OnlineSpace {
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
-                // Boost speed, trick, bank, gear and the pilot flag are not on the wire.
+                // Boost speed, trick, bank, gear and the pilot flag are not on the wire
+                // (the own craft's trick comes with its prediction).
                 ..Default::default()
             });
         }
@@ -1376,6 +1377,7 @@ pub struct SpacePredictor {
     gunner_aim: Option<[f64; 3]>,
     airspeed: f64,
     flight_state: SpaceFlightState,
+    trick: SpaceTrick,
     active_chair: Option<(u16, Chair)>,
     prev_chair_aim: [f64; 2],
     cur_chair_aim: [f64; 2],
@@ -1477,6 +1479,7 @@ impl SpacePredictor {
             gunner_aim: None,
             airspeed: 0.0,
             flight_state: SpaceFlightState::Landed,
+            trick: SpaceTrick::None,
             active_chair: None,
             prev_chair_aim: [0.0; 2],
             cur_chair_aim: [0.0; 2],
@@ -1820,6 +1823,7 @@ impl SpacePredictor {
         self.gunner_aim = gunner_dir;
         self.airspeed = fighter.airspeed;
         self.flight_state = fighter.state;
+        self.trick = fighter.trick;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1976,6 +1980,7 @@ impl SpacePredictor {
                 fighter_id: usize::from(fighter_id),
                 class,
                 matrix,
+                trick: self.trick,
                 gunner_aim: self.gunner_aim,
             });
         } else if let Some((_tb, chair)) = self.active_chair {
@@ -2331,6 +2336,84 @@ mod tests {
             assert_eq!(predictor.corrections, 0);
             assert!(predictor.worst_error < 1e-6);
         }
+    }
+
+    /// The reversing craft stays in the online pilot's picture: his own
+    /// prediction carries the manoeuvre the fighter snapshots leave out.
+    #[test]
+    fn an_online_immelmann_keeps_the_predicted_craft_in_frame() {
+        use crate::local::flight_view::{tests::synthetic_fighter_def, Fleet};
+        const DELAY: usize = 8;
+        let (meta, collision) = test_meta();
+        let (profile, pad) = (&meta.data.profiles[0], &meta.data.pads[0]);
+        let mut predictor = SpacePredictor::new(meta.clone(), collision.clone(), 0);
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut history = History::new(meta.counts);
+        let mut fleet = Fleet::of_one(meta.profile_hashes[0], &synthetic_fighter_def(), collision, 0);
+        let mut camera = crate::scene::MapCamera::new([0.0; 3], [1280, 720]).unwrap();
+
+        let mut server = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, profile, 0.0, None, None);
+        server.state = SpaceFlightState::Flying;
+        server.airspeed = 72.0;
+        server.velocity = [0.0, 0.0, 72.0];
+        server.pilot = Some(bfe_sim::space::flight::SpacePilotId {
+            owner: bfe_sim::store::Ref::new(0, 1),
+            team: 1,
+            is_human: true,
+            repair_capable: false,
+        });
+        let mut col = CollisionOwner::new();
+        let _ = make_empty_world(&mut col);
+        let (mut flags, mut stick, mut boarding, mut taps) = (vec![0u8; 8], [0.0; 2], false, DoubleTapDetector::default());
+        let mut sent = Vec::new();
+        let mut delayed = std::collections::VecDeque::new();
+        let (mut turned, mut reversing) = (false, 0);
+        for tick in 1..=360u32 {
+            let controls = PilotControls {
+                flight: SpacePilotInput { trick_flip: if tick == 180 { 2 } else { 0 }, ..Default::default() },
+                ..Default::default()
+            };
+            sent.push((tick, tick, 1, controls));
+            let controls = quantize_pilot_controls(controls);
+            server.pending_input = advance_pilot_stick(&mut stick, &mut boarding, &mut taps, true, controls, STEP_DT);
+            server.step_tick(STEP_DT, profile, pad, &meta.data.bounds, &mut col, 0, &mut flags);
+            let mut own = Vec::new();
+            write_own_pilot(&server, profile, 0, None, stick, boarding, [0.0; 2], false, &taps, &mut own).unwrap();
+            let mut craft = REVISION.to_le_bytes().to_vec();
+            bfe_sim::wire::space::write_fighter_chunk(0, std::slice::from_ref(&server), &PositionBounds::default(), &mut craft).unwrap();
+            delayed.push_back((tick, controls, own, craft));
+            if delayed.len() <= DELAY {
+                continue;
+            }
+            let (ack, held, own, craft) = delayed.pop_front().unwrap();
+            let OwnSpaceBody::Pilot(own) = space.receive_own(&own, ack, ack).unwrap() else { unreachable!() };
+            // Snapshots of the whole battle come every third tick.
+            if ack % 3 == 1 {
+                space.receive_field(FIGHTER_SCHEMA, 0, &craft).unwrap();
+                space.publish_snapshot_headless(ack, 1, &mut history);
+            }
+            predictor.reconcile_pilot(&own, 1, 1, &space, held, true, &sent[ack as usize..]);
+            predictor.present(1.0, STEP_DT);
+            assert_eq!(predictor.trick, server.trick, "tick {tick}");
+            fleet.sample(&history, f64::from(ack), &mut camera, STEP_DT, predictor.override_pose.as_ref(), None);
+            if tick < 180 {
+                continue;
+            }
+            reversing += u32::from(server.trick == SpaceTrick::Immelmann);
+            turned |= server.forward()[2] < -0.99;
+            let values = &camera.snapshot().values;
+            let Some(OwnSpaceOverride::Pilot { matrix, .. }) = predictor.override_pose else { unreachable!() };
+            for corner in 0..8 {
+                let side = |bit: usize, reach: f64| if corner >> bit & 1 == 0 { -reach } else { reach };
+                let mut point = Vector3::new(side(0, 3.0), side(1, 2.0), side(2, 4.0));
+                point.apply_matrix4(&matrix);
+                let view = Matrix4 { elements: std::array::from_fn(|i| values[16 + i]) };
+                point.apply_matrix4(&view);
+                assert!(-point.z > 0.3 && (point.x * values[0]).abs() < -point.z && (point.y * values[5]).abs() < -point.z,
+                    "tick {tick}: the hull left the picture at {point:?}");
+            }
+        }
+        assert!(turned && reversing > 30, "the craft never reversed");
     }
 
     #[test]

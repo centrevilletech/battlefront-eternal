@@ -361,8 +361,10 @@ fn write_record(input: &mut [f64], index: usize, kind: f64, groups: usize, tx: f
 fn renderer_respects_1024_and_128_max_texture_size_and_grows_lazily() {
     let mut r = synthetic_renderer(1024);
     assert_eq!(r.instances.instance_texture_size(), (128, 128));
-    assert_eq!(r.instances.row_capacity(), I::MAX_ROWS);
-    assert_eq!(r.instances.bone_texture_size(), (1024, 64));
+    // At the 1024 minimum the row layout clamps the 8192-row limit to the
+    // 4096 rows a 128 x 1024 texture holds.
+    assert_eq!(r.instances.row_capacity(), 4096);
+    assert_eq!(r.instances.bone_texture_size(), (1024, 128));
     assert_eq!(r.instances.bone_capacity(), I::MAX_BONES);
     MOCK.with_borrow(|d| {
         assert!(!d.dim_exceeded_max, "initial texture exceeded 1024 limit");
@@ -382,15 +384,17 @@ fn renderer_respects_1024_and_128_max_texture_size_and_grows_lazily() {
     assert_eq!(r.instances.instance_texture_size(), (128, 128));
     assert_eq!(r.instances.overflow.total_drops(), 0);
 
-    // Full 2048 rows (1024 records x 2 groups): grows lazily to 128x512, still <= 1024.
-    for i in 0..I::MAX_RECORDS {
+    // A full row bank at this texture limit (2048 records x 2 groups = 4096
+    // rows): grows lazily to 128x1024, still within the 1024 limit.
+    let full = r.instances.row_capacity() / 2;
+    for i in 0..full {
         write_record(&mut r.core.input, i, 2.0, 2, 0.0);
     }
     r.instances.overflow.begin_frame();
-    r.instances.draw(&mut r.core, &camera, I::MAX_RECORDS);
-    assert_eq!(r.instances.instance_texture_size(), (128, 512));
+    r.instances.draw(&mut r.core, &camera, full);
+    assert_eq!(r.instances.instance_texture_size(), (128, 1024));
     assert_eq!(r.instances.overflow.total_drops(), 0);
-    assert_eq!(r.instances.overflow.peak_rows, I::MAX_ROWS);
+    assert_eq!(r.instances.overflow.peak_rows, r.instances.row_capacity());
     MOCK.with_borrow(|d| {
         assert!(!d.dim_exceeded_max, "grown texture exceeded 1024 limit");
         assert!(!d.sub_exceeded_tex, "texSubImage2D exceeded allocated texture");
@@ -425,11 +429,14 @@ fn instance_draw_and_overflow_path_performs_zero_heap_allocations() {
     r.core.input[shader::FRAME_OFFSETS[18] + 1] = 1000.0;
     let camera = identity_camera();
 
-    // Full opaque + blended overflow batch (500 x 4 opaque = 2000 rows + 524 blended).
-    for i in 0..500 {
+    // Full opaque + blended overflow batch: enough 4-group opaque records
+    // to exceed this device's row capacity on their own, then blended
+    // records filling the rest of the record bank.
+    let opaque = r.instances.row_capacity() / 4 + 200;
+    for i in 0..opaque {
         write_record(&mut r.core.input, i, 2.0, 4, 0.0);
     }
-    for i in 500..I::MAX_RECORDS {
+    for i in opaque..I::MAX_RECORDS {
         write_record(&mut r.core.input, i, I::KIND_BLENDED_RIGID, 1, 0.0);
     }
 
@@ -463,39 +470,47 @@ fn mixed_row_and_blend_exhaustion_charges_each_omitted_item_once() {
     r.core.input[shader::FRAME_OFFSETS[18] + 1] = 1000.0;
     let camera = identity_camera();
 
-    // 509 opaque records x 4 groups = 2036 opaque rows + 25 blended records.
-    // Only 12 blended rows fit in MAX_ROWS (2048); 13 blended items are omitted solely by row cap.
-    for i in 0..509 {
+    // Opaque rows leaving only 12 rows of this device's row capacity, plus
+    // 25 blended records: 13 blended items are omitted solely by row cap.
+    let capacity = r.instances.row_capacity();
+    let opaque = (capacity - 12) / 4;
+    assert_eq!(opaque * 4, capacity - 12);
+    for i in 0..opaque {
         write_record(&mut r.core.input, i, 2.0, 4, 0.0);
     }
-    for i in 509..(509 + 25) {
+    for i in opaque..(opaque + 25) {
         write_record(&mut r.core.input, i, I::KIND_BLENDED_RIGID, 1, 0.0);
     }
     r.instances.overflow.begin_frame();
-    r.instances.draw(&mut r.core, &camera, 509 + 25);
+    r.instances.draw(&mut r.core, &camera, opaque + 25);
     assert_eq!(r.instances.overflow.dropped_rows, 13);
     assert_eq!(r.instances.overflow.dropped_blended, 0);
     assert_eq!(r.instances.overflow.frame_drops, 13);
     assert_eq!(r.instances.overflow.total_drops(), 13);
 
-    // Mixed cap exhaustion: 500 opaque x 4 = 2000 rows, plus 524 blended records.
-    // 12 omitted by MAX_BLENDED (512), then 464 of the remaining 512 omitted by MAX_ROWS (only 48 rows left).
-    // Total omitted = 524 - 48 = 476, charged once each (12 + 464 = 476).
+    // Mixed cap exhaustion: opaque rows leaving 96 rows, plus
+    // MAX_BLENDED + 12 blended records. 12 are omitted by MAX_BLENDED,
+    // then all but 96 of the remaining MAX_BLENDED by the row cap; every
+    // omitted item is charged once.
     let mut mixed = synthetic_renderer(1024);
     register_basic_draw_targets(&mut mixed);
     mixed.core.input[shader::FRAME_OFFSETS[18] + 1] = 1000.0;
-    for i in 0..500 {
+    let mixed_opaque = (mixed.instances.row_capacity() - 96) / 4;
+    assert_eq!(mixed_opaque * 4, mixed.instances.row_capacity() - 96);
+    let blended_records = I::MAX_BLENDED + 12;
+    for i in 0..mixed_opaque {
         write_record(&mut mixed.core.input, i, 2.0, 4, 0.0);
     }
-    for i in 500..(500 + 524) {
+    for i in mixed_opaque..(mixed_opaque + blended_records) {
         write_record(&mut mixed.core.input, i, I::KIND_BLENDED_RIGID, 1, 0.0);
     }
     mixed.instances.overflow.begin_frame();
-    mixed.instances.draw(&mut mixed.core, &camera, 500 + 524);
+    mixed.instances.draw(&mut mixed.core, &camera, mixed_opaque + blended_records);
+    let by_rows = (I::MAX_BLENDED - 96) as u32;
     assert_eq!(mixed.instances.overflow.dropped_blended, 12);
-    assert_eq!(mixed.instances.overflow.dropped_rows, 464);
-    assert_eq!(mixed.instances.overflow.frame_drops, 476);
-    assert_eq!(mixed.instances.overflow.total_drops(), 476);
+    assert_eq!(mixed.instances.overflow.dropped_rows, by_rows);
+    assert_eq!(mixed.instances.overflow.frame_drops, 12 + by_rows);
+    assert_eq!(mixed.instances.overflow.total_drops(), 12 + by_rows);
 }
 
 /// A texture the renderer has not seen yet.
@@ -838,7 +853,7 @@ fn native_motion_reserves_first_person_slots_and_counts_overflow() {
 
 #[test]
 fn temporal_history_reserves_two_pose_buffers_for_the_admitted_sources() {
-    for (extended, records) in [(false, 256), (true, 1024)] {
+    for (extended, records) in [(false, 256), (true, I::MAX_RECORDS)] {
         let mut r = synthetic_renderer(1024);
         if extended { r.motion.enable_extended_records(); }
         let bytes = records * std::mem::size_of::<[f64; I::REC_STRIDE]>();

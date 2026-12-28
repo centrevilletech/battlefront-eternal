@@ -136,6 +136,8 @@ SIDE_EXPORT_VERSION = CONTENT_VERSION["sides"]
 MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted mesh collision rules. 2: collision filed under the model a class draws. 3: every battle of a map (both eras), vehicle effects and sounds, posts' map icons. 4: haze, dust, snow, sky models and attached effects on every map. 5: turrets' damage effects and pieces, walkers' dying explosions. 6: geometry attached to placed props' hardpoints (Jabba, the rancor, sarlacc tentacles). 7: animated props and doors live, with their clips (props_anims.bin). 8: their bone-hung collision shapes (the closed trapdoor is solid). 9: soft-skinned props keep their bones' weights (the sarlacc tentacle, Jabba, the rancor), every Animation, AnimationTrigger and AttachTrigger of an animated prop, and the death regions a battle's script names (the sarlacc pit's Sarlac01). Hover suspension springs and walker foot bottoms/rules. 10: destructible command posts live (the shield generator, the Techno Union ships, the forward command center, the bunker control panel), their death clips and kill regions, the objective map icon and Info voice-over. 11: walker aimer and barrel records as the original game groups them, leg pairs (walkers stand on their legs), FireOutsideLimits per aimer. 12: traps live (Endor's Ewok log traps: their swing and build clips, build pad and DeathEffect), no longer baked; the power-ups the world places (props.json items; Yavin 4: Arena's health power-up). 13: the same bits on every platform: spawn paths' and posts' yaws, the sun's direction, foliage and collision shapes turned by tools/portable_math.py, not the platform's sin, cos and atan2 (Windows' differ from glibc's in the last bit), and an add-on map's recorded paths spelled as on disk. 14: flyers' takeoff clips (landing gear, gear doors, the X-wing's S-foils), drawn by flight state and left out of the content fingerprint. 15: the sky's flyers (SkyObject: sky/ beside map.json, for the battles that load their models; presentation only, outside the content fingerprint, so map.json and every fingerprinted file come out as at 14). 16: the Enhanced sky's flyers: every class of a battle's era (sky/flyers.json `enhanced`, with each class's era) and their models from the side archives, Bespin: Platforms' among them; presentation only, so the fingerprinted files come out as at 15.
 # Map generation 17 keeps the 2004 Detail surfaces stationary while Scroll
 # surfaces continue to animate. Existing maps are refreshed on update.
+# Map generation 18 restores 2004 command post holograms on maps whose
+# first objective has no hologram.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
 # turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]
@@ -359,6 +361,24 @@ def cause(result):
     if str(GAME) in text:
         return "copy"
     return "program"
+
+
+def addon_content_error(result):
+    """Only a diagnostic identifying bad input may leave out an add-on
+    product (struct.error: a record cut short or of the wrong size). An
+    unexpected tool exit, including a signal, fails the run."""
+    if getattr(result, "returncode", None) not in (None, 1) or cause(result) == "computer":
+        return False
+    message = why(result).lower().removeprefix("extraction failed: ").removeprefix("valueerror: ")
+    if message.startswith(("it came out empty: no world", "its army ", "no archive for ",
+                            "struct.error: ", "collision polygon cannot be triangulated",
+                            "scenery exceeds map geometry file capacity", "nonfinite world position", "invalid treeline placement",
+                            "invalid model identifier", "invalid particle framesize", "expected a ucfb archive")):
+        return True
+    if message.startswith(("unsupported ", "invalid ", "incomplete ", "truncated ", "terrain patch ",
+                           "missing ", "unreadable ", "could not read ", "cannot read ")):
+        return bool(re.search(r"\.lvl\b|\b(terrain|model|army|archive|effect|geometry|vehicle|texture)\b", message))
+    return message.endswith(": not a valid ucfb map archive") and ".lvl" in message
 
 
 def plainly(error, during):
