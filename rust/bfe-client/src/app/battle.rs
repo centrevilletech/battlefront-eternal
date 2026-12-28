@@ -1843,6 +1843,8 @@ pub struct BattleController {
     pub overlay_was_active: bool,
     /// Last synced `settings.interface.revision` for zero-allocation binding/flight updates.
     pub settings_revision: u64,
+    /// The take-off button's name while the game pad is in use; none on keyboard and mouse.
+    pad_takeoff: Option<&'static str>,
     /// Whether the window's own state (no interface over the battle) lets this frame draw straight into the window.
     pub direct_allowed: bool,
     /// True when `Shift` or `Ctrl` is held (`overlayChord` guard for `Backquote`).
@@ -2698,6 +2700,7 @@ impl BattleController {
             launcher_started: false,
             overlay_was_active: true,
             settings_revision: u64::MAX,
+            pad_takeoff: None,
             direct_allowed: false,
             modifiers_shift_or_ctrl: false,
             modifiers_chat: false,
@@ -3298,11 +3301,7 @@ impl BattleController {
         if let Some(live) = &mut self.mission_screen {
             live.apply_bindings(&settings.interface);
         }
-        let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
-        let caption = super::control_strings::takeoff_caption(family, &settings.interface, |key| {
-            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
-        });
-        self.scene.set_flight_hud_key(&caption);
+        self.refresh_flight_caption(settings);
         // The 2004 change-unit prompt names the player's own Use key.
         let use_key = bfe_interface::player_bindings(settings.interface.get_bindings_ref("keyBindings"))
             .get("presses.use").and_then(|codes| codes.first().cloned()).unwrap_or_default();
@@ -3468,22 +3467,25 @@ impl BattleController {
         self.rate_turret().then(|| self.scene.online.as_ref()?.turrets.gunner_share).flatten()
     }
 
-    pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
-        self.scene.set_flight_hud_key(takeoff);
+    pub(super) fn set_pad_captions(&mut self, captions: [&'static str; 3], hints: Vec<String>) {
+        self.pad_takeoff = Some(captions[0]);
+        self.scene.set_flight_hud_key(captions[0]);
         if let Some(live) = &mut self.mission_screen {
-            live.screens.takeoff_key = takeoff.into();
-            live.screens.hero_keys = [accept.into(), decline.into()];
-            live.screens.pad_hints = hints;
+            screens::set_pad_captions(&mut live.screens, captions, hints);
         }
     }
 
     pub(super) fn restore_control_captions(&mut self, settings: &AppSettingsStore) {
+        self.pad_takeoff = None;
         if let Some(live) = &mut self.mission_screen {
-            screens::apply_screen_bindings(&mut live.screens, &settings.interface);
-            live.screens.pad_hints.clear();
+            screens::restore_key_captions(&mut live.screens, &settings.interface);
         }
-        let strings = self.scene.online.as_ref().map(|r| &r.hud.strings);
-        let caption = super::control_strings::takeoff_caption(self.authority.family(), &settings.interface, |key| {
+        self.refresh_flight_caption(settings);
+    }
+
+    fn refresh_flight_caption(&mut self, settings: &AppSettingsStore) {
+        let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
+        let caption = super::control_strings::flight_caption(self.pad_takeoff, self.authority.family(), &settings.interface, |key| {
             strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
