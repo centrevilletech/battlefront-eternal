@@ -421,6 +421,9 @@ single root map uses this fallback. Its archives can be in
 The Mod Manager records missing optional armies, sound and effects in the
 preparation notes. A failed add-on world leaves other maps available.
 Preparation retries omitted maps on resume. A tool crash fails the run.
+Before it finishes, every prepared file must still be as its last writer left
+it, and the error names the first that is not. Maps that share a sound can
+spell its name in different letter case. On Windows and macOS that is one file.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
