@@ -421,6 +421,32 @@ fn bank_joints<'a>(meta: &'a Value, bank: &str) -> Option<&'a [Value]> {
     Some(tree.and_then(|(_, tree)| tree.get("joints")).and_then(Value::as_array).unwrap_or(&[]))
 }
 
+/// The one plan every class on a body asks for, by its joint tree (None for a
+/// class that takes the body as it is). Classes that share a tree share the
+/// plan: each tree is planned once, and only the first plan is kept.
+fn agreed_plan<'a, P: PartialEq>(
+    classes: impl Iterator<Item = Option<&'a [Value]>>, mut plan: impl FnMut(&[Value]) -> Result<Option<P>, String>,
+) -> Result<Option<P>, String> {
+    let mut agreed: Option<Option<P>> = None;
+    let mut seen: Vec<&[Value]> = Vec::new();
+    for joints in classes {
+        let next = match joints {
+            Some(joints) if seen.iter().any(|tree| std::ptr::eq(*tree, joints)) => continue,
+            Some(joints) => {
+                seen.push(joints);
+                plan(joints)?
+            }
+            None => None,
+        };
+        match &agreed {
+            None => agreed = Some(next),
+            Some(first) if *first != next => return Err("its classes need different joints".into()),
+            Some(_) => {}
+        }
+    }
+    Ok(agreed.flatten())
+}
+
 /// Puts back the joints a droideka's body leaves out (`restored_joints`).
 /// Every class on a body shares its bones, so the body changes only when all
 /// of them ask for the same joints: another class, or another bank, would
@@ -429,22 +455,17 @@ fn bank_joints<'a>(meta: &'a Value, bank: &str) -> Option<&'a [Value]> {
 fn restore_walker_joints(side: &str, units: &crate::value::Object, meta: &Value, actors: &mut [(String, Actor)]) {
     for (key, actor) in actors {
         let Some(model) = key.strip_prefix(side).and_then(|k| k.strip_prefix('/')) else { continue };
-        let mut plans = Vec::new();
-        for (_, def) in units.entries().filter(|(_, def)| def.get("model").and_then(Value::as_str) == Some(model)) {
-            match walker_bank(def) {
-                None => plans.push(Ok(None)),
-                Some((_, bank)) => plans.extend(bank_joints(meta, bank).map(|joints| actor.restored_joints(joints))),
-            }
+        let classes = units.entries().filter(|(_, def)| def.get("model").and_then(Value::as_str) == Some(model))
+            .filter_map(|(_, def)| match walker_bank(def) {
+                None => Some(None),
+                // A droideka without a bank has no keys to move.
+                Some((_, bank)) => bank_joints(meta, bank).map(Some),
+            });
+        match agreed_plan(classes, |joints| actor.restored_joints(joints)) {
+            Ok(Some(bones)) => actor.bones = bones,
+            Ok(None) => {}
+            Err(refused) => eprintln!("{key}: left-out joints not put back: {refused}"),
         }
-        let refused = match plans.iter().find(|plan| plan.is_err()) {
-            Some(Err(error)) => error.clone(),
-            _ if plans.windows(2).all(|two| two[0] == two[1]) => {
-                if let Some(Ok(Some(bones))) = plans.pop() { actor.bones = bones; }
-                continue;
-            }
-            _ => "its classes need different joints".to_string(),
-        };
-        eprintln!("{key}: left-out joints not put back: {refused}");
     }
 }
 
@@ -1007,5 +1028,25 @@ mod craft_rig_tests {
         // No rig for the model: nothing new to draw.
         let (name, drawn) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
         assert_eq!((name.as_str(), drawn.len()), ("made_up_walker", 0));
+    }
+}
+
+#[cfg(test)]
+mod walker_plan_tests {
+    use super::*;
+
+    #[test]
+    fn classes_that_share_a_bank_share_one_repair_plan() {
+        let trees = [vec![Value::Null], vec![Value::Null; 2]];
+        let mut built = 0;
+        let mut ask = |classes: Vec<Option<&[Value]>>| {
+            built = 0;
+            let plan = agreed_plan(classes.into_iter(), |joints| { built += 1; Ok(Some(joints.len().min(1))) });
+            (plan, built)
+        };
+        assert_eq!(ask(vec![Some(&trees[0]); 1000]), (Ok(Some(1)), 1));
+        assert_eq!(ask(vec![Some(&trees[0]), Some(&trees[1]), Some(&trees[0])]), (Ok(Some(1)), 2));
+        assert!(ask(vec![Some(&trees[0]), None]).0.is_err());
+        assert_eq!(ask(vec![None, None]), (Ok(None), 0));
     }
 }
