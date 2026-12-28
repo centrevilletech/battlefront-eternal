@@ -303,6 +303,12 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     Some(Fact { label: "PACKAGE".into(), value: line, warn })
 }
 
+/// The ZIP guide already names the missing parts and how to recover. Keep other
+/// warnings, including mixed releases and any errors from a previous preparation.
+pub(super) fn package_notes(notes: &[String], guided: bool) -> impl Iterator<Item = &String> {
+    notes.iter().filter(move |note| !guided || !bfe_desktop::mods::is_missing_parts_note(note))
+}
+
 /// Where an install's files come from.
 #[derive(Clone, Debug)]
 pub(super) enum Source {
@@ -1757,9 +1763,9 @@ impl ModsManager {
         };
         let mut facts = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
-        if let Some(package) = catalogue_entry.as_ref().and_then(|entry| package_fact(entry, &inspection.parts)) {
-            facts.push(package);
-        }
+        let package = catalogue_entry.as_ref().and_then(|entry| package_fact(entry, &inspection.parts));
+        let guided = package.as_ref().is_some_and(|p| p.warn);
+        facts.extend(package);
         if let Some((file, matched)) = found {
             facts.push(fact("FOUND", file.clone()));
             if !matched {
@@ -1810,7 +1816,7 @@ impl ModsManager {
         if inspection.impact == ModImpact::SimulationAffecting {
             facts.push(fact("ONLINE", "Changes what a battle plays: on servers without it, it is turned off for you there."));
         }
-        warnings.extend(inspection.warnings.iter().cloned());
+        warnings.extend(package_notes(&inspection.warnings, guided).cloned());
         if !inspection.left_out.is_empty() {
             let shown: Vec<&str> = inspection.left_out.iter().take(4).map(String::as_str).collect();
             let more = inspection.left_out.len().saturating_sub(4);
@@ -3331,7 +3337,19 @@ mod tests {
         std::fs::create_dir_all(other.join("side")).unwrap();
         std::fs::write(other.join("side/aaa.lvl"), b"ucfb invented").unwrap();
         let source = Source::Path(other.clone());
-        assert!(inspect_mod(&manager.ctx, source.clone(), None, None, None).unwrap().catalogue_entry.is_none());
+        let mut looked = inspect_mod(&manager.ctx, source.clone(), None, None, None).unwrap();
+        assert!(looked.catalogue_entry.is_none());
+        // A partial download used to ask for separate files and a PREPARE button
+        // that does not exist on the confirmation sheet.
+        let missing = "Still to add from the mod's page: Part 2: sides. Choose PREPARE to try the parts you already have.";
+        assert!(bfe_desktop::mods::is_failure(missing));
+        looked.inspection.warnings = vec![missing.into(), "Preparation: example error".into()];
+        assert_eq!(package_notes(&looked.inspection.warnings, false).count(), 2);
+        looked.catalogue_entry = Some(entry.clone());
+        manager.show_confirm(looked);
+        let (facts, warnings) = manager.confirm_facts();
+        assert!(facts.iter().any(|p| p.warn && p.value.contains(file) && p.value.contains("Part 2: sides")));
+        assert_eq!(warnings, ["Preparation: example error"]);
         let found = Some(("Another mod".into(), entry_matches_file(&other, &entry)));
         let refusal = inspect_mod(&manager.ctx, source, None, Some(entry.clone()), found).err().unwrap();
         assert!(refusal.contains(file) && refusal.contains("separately"));

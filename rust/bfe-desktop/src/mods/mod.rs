@@ -2548,12 +2548,17 @@ const PARTS_STILL_TO_ADD: &str = "Still to add from the mod's page: ";
 /// How a package's note starts while its parts come from different releases.
 const PARTS_FROM_RELEASES: &str = "Its parts come from different releases of the package";
 
+/// A generic request to add missing parts. A catalogue can give more specific instructions.
+pub fn is_missing_parts_note(entry: &str) -> bool {
+    entry.starts_with(PARTS_STILL_TO_ADD)
+}
+
 /// Whether `entry`, one of a record's `problems`, keeps the mod from playing as made: its
 /// preparation failed, or parts of its package are still to add or come from different
 /// releases. The others are notes on how it was read (programs never run, menus this engine
 /// draws itself, files no battle reads): shown with the mod, but nothing wrong with it.
 pub fn is_failure(entry: &str) -> bool {
-    [PREPARATION_FAILED, PARTS_STILL_TO_ADD, PARTS_FROM_RELEASES].iter().any(|start| entry.starts_with(start))
+    is_missing_parts_note(entry) || entry.starts_with(PREPARATION_FAILED) || entry.starts_with(PARTS_FROM_RELEASES)
 }
 
 /// The name a downloaded archive is saved under, from its address's extension.
