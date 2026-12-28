@@ -2631,6 +2631,16 @@ fn resolve_swbf2_unit_banks(
     Ok((banks, clip_names))
 }
 
+/// The shared banks a class's request loads, as the 2005 game does: the bank of that name, else each of
+/// its numbered parts. Every soldier has the parts of `human` already, so a request for it adds only one.
+fn requested_human_banks<'a>(shared: &'a [String], name: &str) -> Vec<&'a str> {
+    if let Some(whole) = shared.iter().find(|bank| bank.eq_ignore_ascii_case(name)) {
+        return vec![whole];
+    }
+    let parts = shared.iter().filter(|bank| crate::clips::bank_stem(bank).eq_ignore_ascii_case(name));
+    parts.take(if name.eq_ignore_ascii_case("human") { 1 } else { usize::MAX }).map(String::as_str).collect()
+}
+
 /// Resolve bank precedence and the ordered action aliases for each clip.
 pub fn swbf2_side_banks(
     side_name: &str, class_name: &str, def: &Value, base: &str,
@@ -2664,11 +2674,10 @@ pub fn swbf2_side_banks(
         if let Some(val) = def.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
             if let Some(hit) = find_side_bank(val) {
                 push_unique(&mut explicit_banks, hit);
-            } else if let Some(hit) = common_human_banks
-                .iter()
-                .find(|k| k.eq_ignore_ascii_case(val) || crate::clips::bank_stem(k).eq_ignore_ascii_case(val))
-            {
-                push_unique(&mut explicit_banks, hit);
+            } else if let shared @ [_, ..] = &*requested_human_banks(common_human_banks, val) {
+                for hit in shared {
+                    push_unique(&mut explicit_banks, hit);
+                }
             } else if base == "soldier" {
                 return Err(format!(
                     "/sides/{side_name}/units.json: soldier '{class_name}' {key} '{val}' is absent from /sides/{side_name}/anim_banks.json and /common/anim_banks.json"
@@ -2714,8 +2723,12 @@ pub fn swbf2_side_banks(
             .unwrap_or(&[])
         {
             if let Some(bank) = binding.get("bank").and_then(Value::as_str) {
-                if let Some(hit) = combo_bank(bank) {
+                if let Some(hit) = find_side_bank(bank) {
                     push_unique(&mut combo_common_banks, hit);
+                } else {
+                    for hit in requested_human_banks(common_human_banks, bank) {
+                        push_unique(&mut combo_common_banks, hit);
+                    }
                 }
             }
             if let Some(timing_map) = binding.get("clipTiming").and_then(Value::as_object) {
@@ -3096,6 +3109,24 @@ mod swbf2_tests {
         assert_eq!(banks("{}"), ["human_0", "human_12"]);
         assert_eq!(banks(r#"{"AnimationName":"human_club"}"#), ["human_0", "human_12", "human_club"]);
         assert_eq!(banks(r#"{"CustomAnimationBank":"human_bow"}"#), ["human_0", "human_12", "human_bow_1"]);
+    }
+
+    #[test]
+    fn a_requested_shared_bank_in_parts_loads_every_part() {
+        let common = ["human_0", "human_1", "human_bow_0", "human_bow_1", "human_club"].map(String::from);
+        let banks = |raw: &str| {
+            let def = crate::json::parse(raw).unwrap();
+            resolve_swbf2_unit_banks(
+                "moor", "scout", &def, "soldier", &["bone_r_upperarm".into()], &common, &Value::Null, &[],
+            ).unwrap().0
+        };
+        let all = ["human_0", "human_1", "human_bow_0", "human_bow_1"];
+        assert_eq!(banks(r#"{"CustomAnimationBank":"human_bow"}"#), all);
+        assert_eq!(banks(r#"{"AnimationName":"Human_Bow"}"#), all);
+        assert_eq!(banks(r#"{"weapons":[{"comboBindings":[{"bank":"human_bow"}]}]}"#), all);
+        assert_eq!(banks(r#"{"CustomAnimationBank":"human_bow_1"}"#), ["human_0", "human_1", "human_bow_1"]);
+        // The default parts are not raised over the class's own banks as a whole.
+        assert_eq!(banks(r#"{"AnimationName":"human"}"#), ["human_1", "human_0"]);
     }
 
     #[test]
