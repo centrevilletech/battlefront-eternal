@@ -911,6 +911,69 @@ fn a_late_empty_tick_leaves_what_was_found_of_the_crew_after_it() {
 }
 
 #[test]
+fn a_shot_that_comes_before_the_record_of_its_crew_keeps_showing_them() {
+    // Drawn empty first. The boarders' shot flashes a hull of their own side at once, and one of ours when their record comes.
+    for (class, side) in [(TANK, 1.), (TANK, 2.), (WALKER, 1.), (WALKER, 2.)] {
+        let what = format!("class {class} of {side}");
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &crewed(class, side, 100., None));
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), usize::from(side == 1.), "{what}");
+        let boarding = world.publish(&crewed(class, side, 100., Some(2)));
+        receiver.publications.clear();
+        arrive(&mut receiver, boarding.tick, &[boarding.own]);
+        shot(&mut receiver, boarding.tick, 2, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+        receiver.publications.clear();
+        arrive(&mut receiver, boarding.tick, &boarding.parts);
+        for _ in 0..3 {
+            let shown = draw(&mut hud, &mut model, &receiver).hulls;
+            assert_eq!(shown.len(), 1, "{what}");
+            assert!(shown[0][0] > shown[0][1] && shown[0][3] < 1., "theirs, and it fades: {what}, {shown:?}");
+        }
+    }
+    // The last crew's shot of the tick they got out in is not the next crew's, though it comes the same way.
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    world.tick(&mut receiver, false, &crewed(TANK, 2., 100., Some(2)));
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+    let left = world.publish(&crewed(TANK, 2., 100., None));
+    receiver.publications.clear();
+    arrive(&mut receiver, left.tick, &left.parts);
+    shot(&mut receiver, left.tick, 2, 20);
+    assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "the hull they left");
+    receiver.publications.clear();
+    arrive(&mut receiver, left.tick, &[left.own]);
+    world.tick(&mut receiver, false, &crewed(TANK, 2., 100., Some(3)));
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+}
+
+#[test]
+fn a_shot_ruled_out_by_the_next_crew_stays_so_when_they_get_out() {
+    // The tick in which the hull stood empty between the two crews is drawn, or not.
+    for (class, seen) in [(TANK, false), (TANK, true), (WALKER, false), (WALKER, true)] {
+        let what = format!("class {class}, seen: {seen}");
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., Some(2)));
+        let fired = receiver.latest;
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., None));
+        if seen {
+            assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        }
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., Some(3)));
+        let now = receiver.latest;
+        shot(&mut receiver, fired, 2, 20);
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        for _ in 0..3 {
+            world.tick(&mut receiver, false, &crewed(class, 2., 100., None));
+            assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        }
+        // A late one of the crew that got out last still shows the hull they left.
+        shot(&mut receiver, now, 3, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+    }
+}
+
+#[test]
 fn an_incomplete_exit_does_not_let_an_old_shot_show_the_next_crew() {
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
     let rows = |gunner, driver| vec![rider(OWN, 1., None), rider(2, 2., gunner), rider(3, 2., driver), hull(20, 1, TANK, 1., 100., 2)];

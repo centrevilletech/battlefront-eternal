@@ -98,12 +98,14 @@ his own icon off the map while he sits in something.
 
 A hull is discovered anew whenever someone boards it empty or it changes hands,
 and so is every hull when the player changes sides. One whose crew gets out is
-still the hull he found, and fades on. Its fade and earlier flashes belong to the crew that held
-it, so an enemy who takes our empty vehicle unseen is not on the map until a
-sensor, a shot, Easy or few tickets shows it. A shot's record may come up to 120
-ticks late. It flashes the hull only if the shooter's team still holds it, and
-fired after the last tick the team before them is known to have held it, and
-after the player joined his side. Every tick is read once when it has come whole,
+still the hull he found, and fades on. Its fade and earlier flashes belong to
+the crew that held it, so an enemy who takes our empty vehicle unseen is not on
+the map until a sensor, a shot, Easy or few tickets shows it. A shot's record
+may come up to 120 ticks late. It flashes the hull only if the shooter's team
+still holds it, and fired after the player joined his side and after the last
+tick known to be before the present crew, or before the last one if the hull is
+empty (`Hull::before`). One that comes before the record of its crew's boarding
+still counts as theirs. Every tick is read once when it has come whole,
 drawn or not and however late (`Session::completed_since`). One in which the
 other side held the hull, or it stood empty, therefore ends an earlier crew's
 fade, flashes and late shots even if the next crew is of the same side, whose
