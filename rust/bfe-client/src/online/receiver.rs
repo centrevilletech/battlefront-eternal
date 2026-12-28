@@ -2146,7 +2146,7 @@ impl Receiver {
             .then_some((f64::from(level) / 255.0, flags & 1 != 0, flags & 2 != 0))
     }
 
-    /// Whether `(slot, life)` is currently stealthed past its invisibility trigger.
+    /// Whether `(slot, life)` is stealthed: any invisibility above zero.
     pub fn swbf2_stealthed(&self, id: (u32, u32)) -> bool {
         self.swbf2_cloak(id).is_some_and(|(_, stealthed, _)| stealthed)
     }
