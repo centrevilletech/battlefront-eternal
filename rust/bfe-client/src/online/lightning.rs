@@ -142,6 +142,8 @@ pub struct Guns {
     pub flash_lights: Vec<Option<([f64; 3], f64, f64)>>,
     /// Mounted vehicle/turret muzzle flash and light settings, by wire weapon id.
     pub mounted_flashes: Vec<Option<MountedFlash>>,
+    /// Mounted weapon primary ordnance combat id, by wire weapon id.
+    pub mounted_rounds: Vec<usize>,
     pub colors: Vec<Option<[f64; 4]>>,
     pub holds: Vec<f64>,
     pub casters: Vec<Option<(usize, f64)>>,
@@ -235,25 +237,26 @@ fn charge_up_effect_name(
 
 /// Read authored `MuzzleFlash`, `FlashLength`, `FlashColor`, and `FlashLight*`
 /// for a mounted vehicle or turret weapon. Returns `None` when the weapon
-/// authors neither a muzzle flash preset nor a flash light.
+/// authors neither a known muzzle flash preset nor a flash light.
 pub(crate) fn mounted_flash_of(record: &Value) -> Option<MountedFlash> {
-    let scale = match record.get("MuzzleFlash").and_then(Value::as_str).map(str::trim) {
-        Some(p) if p.eq_ignore_ascii_case("small_muzzle_flash") => 0.6,
-        Some(p) if p.eq_ignore_ascii_case("med_muzzle_flash") => 1.0,
-        Some(p)
-            if p.eq_ignore_ascii_case("large_muzzle_flash")
-                || p.eq_ignore_ascii_case("lrg_weap_discharge") =>
-        {
-            1.8
-        }
-        _ => 0.0,
+    // 2004 presets set both scale and default length (small 0.1 s, med 0.15 s,
+    // large 0.3 s) with default yellow tint (255, 255, 50). Unknown names
+    // (such as `lrg_weap_discharge`) draw no mesh flash in the original game.
+    let (scale, default_length) = match record.get("MuzzleFlash").and_then(Value::as_str).map(str::trim) {
+        Some(p) if p.eq_ignore_ascii_case("small_muzzle_flash") => (0.6, 0.1),
+        Some(p) if p.eq_ignore_ascii_case("med_muzzle_flash") => (1.0, 0.15),
+        Some(p) if p.eq_ignore_ascii_case("large_muzzle_flash") => (1.8, 0.3),
+        _ => (0.0, 0.1),
     };
+    // Prepared 2004 data writes FlashLength 0.1 whenever a weapon omits it;
+    // treat 0.1 as unset so the preset's length applies, while any other
+    // authored positive value overrides it.
     let length = record
         .get("FlashLength")
         .and_then(Value::as_f64)
-        .filter(|l| l.is_finite() && *l > 0.)
-        .unwrap_or(0.1);
-    let mut color = [1.; 4];
+        .filter(|l| l.is_finite() && *l > 0. && (*l - 0.1).abs() > 1e-6)
+        .unwrap_or(default_length);
+    let mut color = [1., 1., 50. / 255., 1.];
     if let Some(Value::Array(list)) = record.get("FlashColor") {
         for (slot, value) in color.iter_mut().zip(list.iter()) {
             *slot = value.as_f64().unwrap_or(255.) / 255.;
@@ -287,6 +290,7 @@ impl Guns {
             flashes: vec![(0.1, [1.; 4]); weapons],
             flash_lights: vec![None; weapons],
             mounted_flashes: vec![None; weapons],
+            mounted_rounds: vec![0; weapons],
             colors: vec![None; weapons],
             holds: vec![0.; weapons],
             casters: vec![None; defs.registry.classes.len() + 1],
@@ -419,6 +423,11 @@ impl Guns {
                 guns.ahead[id] |= predicts_ahead(base);
                 if guns.mounted_flashes[id].is_none() {
                     guns.mounted_flashes[id] = mounted_flash_of(weapon);
+                }
+                if guns.mounted_rounds[id] == 0 {
+                    if let Some(round) = weapon.get("ordnance").and_then(|o| defs.combat_id(o)) {
+                        guns.mounted_rounds[id] = round as usize;
+                    }
                 }
             }
         }

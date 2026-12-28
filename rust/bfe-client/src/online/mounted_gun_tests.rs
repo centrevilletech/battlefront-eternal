@@ -67,15 +67,26 @@ fn audit_all_vehicles(content: &bfe_content_native::BattleContent, sp: &SoundPre
                 }
                 let wid = seat.weapon_ids.get(wi).copied().flatten().map(usize::from).unwrap_or(0);
                 if content.family == GameFamily::Swbf1 && wid != 0 {
-                    let has_authored_flash = def
+                    let has_known_preset = def
                         .get("MuzzleFlash")
                         .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                        || def.get("FlashLightRadius").and_then(Value::as_f64).is_some_and(|r| r > 0.0);
-                    if has_authored_flash {
+                        .map(str::trim)
+                        .is_some_and(|p| {
+                            p.eq_ignore_ascii_case("small_muzzle_flash")
+                                || p.eq_ignore_ascii_case("med_muzzle_flash")
+                                || p.eq_ignore_ascii_case("large_muzzle_flash")
+                        });
+                    let has_light = def.get("FlashLightRadius").and_then(Value::as_f64).is_some_and(|r| r > 0.0)
+                        && def.get("FlashLightDuration").and_then(Value::as_f64).is_some_and(|d| d > 0.0);
+                    if has_known_preset || has_light {
                         assert!(
                             guns.mounted_flashes.get(wid).copied().flatten().is_some(),
                             "BF1 {vname} seat {si} weapon {wi} ({wcls}) missing mounted_flash"
+                        );
+                    } else {
+                        assert!(
+                            guns.mounted_flashes.get(wid).copied().flatten().is_none(),
+                            "BF1 {vname} seat {si} weapon {wi} ({wcls}) unexpectedly got mounted_flash"
                         );
                     }
                 }

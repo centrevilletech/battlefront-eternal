@@ -809,9 +809,38 @@ impl Replicas {
                             field.row[r::TICK],
                         );
                     if !claimed {
+                        let round_def = self.guns.mounted_rounds.get(source.weapon_id).copied().unwrap_or(0);
                         let direction = self
                             .combat
-                            .latest_launch_direction((source.owner_id, source.owner_generation))
+                            .launch_direction_for(
+                                (source.owner_id, source.owner_generation),
+                                round_def,
+                                field.row[r::TICK],
+                            )
+                            .or_else(|| {
+                                let mount = (source.mount_id, source.mount_generation);
+                                if receiver
+                                    .record(k::VEHICLE, source.mount_id as f64, source.mount_generation as f64)
+                                    .is_some()
+                                {
+                                    self.hulls.barrel_direction(mount, source.seat, source.channel)
+                                } else if receiver
+                                    .record(k::TURRET, source.mount_id as f64, source.mount_generation as f64)
+                                    .is_some()
+                                {
+                                    self.turrets
+                                        .gun_pose(super::super::replay::MountedGun {
+                                            kind: k::TURRET,
+                                            identity: mount,
+                                            seat: 0,
+                                            slot: 0,
+                                            barrel: 0,
+                                        })
+                                        .map(|(_, d)| d)
+                                } else {
+                                    None
+                                }
+                            })
                             .unwrap_or([0., 0., 1.]);
                         if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
                             self.presented.mounted_flashes.remove(0);

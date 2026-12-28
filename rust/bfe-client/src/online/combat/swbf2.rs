@@ -548,25 +548,24 @@ impl MissionEffects {
         tick: f64,
         effects: &mut Spawner,
     ) -> bool {
-        let Some(flash) = self.round_flash.get(definition) else {
-            return false;
+        let mut out = LaunchOut {
+            weapon_flash: &self.weapon_flash,
+            round_flash: &self.round_flash,
+            barrel_flashes: &mut self.barrel_flashes,
+            stopping: &mut self.stopping,
+            bursts: &mut self.bursts,
+            refused: &mut self.refused,
         };
-        if flash.muzzle.radius <= 0. && flash.groups.is_empty() {
-            return false;
-        }
-        let end = tick + flash.muzzle.ticks;
-        let launch = PendingLaunch {
-            slot: 0,
-            id: 0,
-            generation: 0,
+        observe_predicted_mounted_in(
+            &mut self.owners,
+            &mut out,
             owner,
-            weapon: 0,
-            end,
-            source: FlashSource::Round(definition),
-        };
-        let before = self.barrel_flashes.len() + self.stopping.len();
-        self.emit_launch(launch, 0, position, direction, tick, effects);
-        self.barrel_flashes.len() + self.stopping.len() > before
+            definition,
+            position,
+            direction,
+            tick,
+            effects,
+        )
     }
 
     pub(super) fn frame(
@@ -753,6 +752,46 @@ struct LaunchOut<'a> {
     stopping: &'a mut Vec<Stopping>,
     bursts: &'a mut u32,
     refused: &'a mut u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_predicted_mounted_in(
+    owners: &mut Vec<SalvoFlash>,
+    out: &mut LaunchOut<'_>,
+    owner: (u32, u32),
+    definition: usize,
+    position: [f64; 3],
+    direction: [f64; 3],
+    tick: f64,
+    effects: &mut Spawner,
+) -> bool {
+    let Some(flash) = out.round_flash.get(definition) else {
+        return false;
+    };
+    if flash.muzzle.radius <= 0. && flash.groups.is_empty() {
+        return false;
+    }
+    // Deduplicate same-barrel multi-pellet salvos (e.g. modded mounted shotguns)
+    // while still flashing separated twin barrels fired on the same tick.
+    if duplicate_salvo_origin(owners, owner, tick, definition, position) {
+        return true;
+    }
+    if owners.len() < owners.capacity() {
+        owners.push((owner, tick, definition, position));
+    }
+    let end = tick + flash.muzzle.ticks;
+    let launch = PendingLaunch {
+        slot: 0,
+        id: 0,
+        generation: 0,
+        owner,
+        weapon: 0,
+        end,
+        source: FlashSource::Round(definition),
+    };
+    let before = out.barrel_flashes.len() + out.stopping.len();
+    emit_launch_in(out, launch, 0, position, direction, tick, effects);
+    out.barrel_flashes.len() + out.stopping.len() > before
 }
 
 fn emit_launch_in(
@@ -962,5 +1001,65 @@ mod tests {
         owners.push((shooter, 63.0, 131, right_barrel));
         // Retransmission of either barrel on the same tick is suppressed.
         assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
+    }
+
+    #[test]
+    fn observe_predicted_mounted_deduplicates_shotgun_pellets_and_flashes_twin_barrels() {
+        let content: bfe_presentation::Content =
+            serde_json::from_value(serde_json::json!({"definitions": [], "groups": [[]]})).unwrap();
+        let mut effects = Spawner::new(bfe_presentation::Presentation::new(
+            content,
+            bfe_presentation::Limits { effects: 16, emitters: 16, particles: 32, commands: 64, events: 64 },
+        ));
+        let round_flash = [Flash {
+            groups: Vec::new(),
+            muzzle: rounds::Muzzle {
+                radius: 0.45,
+                ticks: 9.,
+                color: [1.; 4],
+                light: None,
+            },
+        }];
+        let mut owners = Vec::with_capacity(16);
+        let mut barrel_flashes = Vec::with_capacity(16);
+        let mut stopping = Vec::new();
+        let (mut bursts, mut refused) = (0u32, 0u32);
+        let mut out = LaunchOut {
+            weapon_flash: &[],
+            round_flash: &round_flash,
+            barrel_flashes: &mut barrel_flashes,
+            stopping: &mut stopping,
+            bursts: &mut bursts,
+            refused: &mut refused,
+        };
+        let shooter = (7u32, 1u32);
+        let barrel_a = [1.0, 2.0, 3.0];
+        let barrel_b = [3.0, 2.0, 3.0];
+        // Five shotgun pellets from one barrel emit only one barrel flash.
+        for _ in 0..5 {
+            assert!(observe_predicted_mounted_in(
+                &mut owners,
+                &mut out,
+                shooter,
+                0,
+                barrel_a,
+                [0., 0., 1.],
+                40.,
+                &mut effects,
+            ));
+        }
+        assert_eq!(out.barrel_flashes.len(), 1);
+        // A second barrel 2 m away on the same tick emits a second barrel flash.
+        assert!(observe_predicted_mounted_in(
+            &mut owners,
+            &mut out,
+            shooter,
+            0,
+            barrel_b,
+            [0., 0., 1.],
+            40.,
+            &mut effects,
+        ));
+        assert_eq!(out.barrel_flashes.len(), 2);
     }
 }

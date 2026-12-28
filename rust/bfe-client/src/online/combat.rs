@@ -761,13 +761,23 @@ impl Combat {
             .map(|b| (b.position, b.flight))
     }
 
-    /// Direction of the newest active round `owner` fired, for aligning
-    /// mounted barrel muzzle flashes when only the shot event carries position.
-    pub fn latest_launch_direction(&self, owner: (u32, u32)) -> Option<[f64; 3]> {
+    /// Direction of an active round `owner` fired matching `definition` (when non-zero)
+    /// within two ticks of `shot_tick`, for aligning replicated mounted barrel flashes.
+    pub fn launch_direction_for(
+        &self,
+        owner: (u32, u32),
+        definition: usize,
+        shot_tick: f64,
+    ) -> Option<[f64; 3]> {
         self.bolts[..self.top.min(self.bolts.len())]
             .iter()
-            .filter(|b| b.active && b.owner == owner)
-            .max_by(|a, b| a.flight.total_cmp(&b.flight))
+            .filter(|b| {
+                b.active
+                    && b.owner == owner
+                    && (definition == 0 || b.definition == definition)
+                    && (b.flight - shot_tick).abs() <= 2.
+            })
+            .min_by(|a, b| (a.flight - shot_tick).abs().total_cmp(&(b.flight - shot_tick).abs()))
             .map(|b| b.direction)
     }
 
@@ -2136,13 +2146,33 @@ impl Combat {
                     // sample puts it, moving and turned as it is. The owner
                     // then says where the trail is each frame.
                     if fresh && bytes[8] as u32 != nt::BEAM {
+                        let position = std::array::from_fn(|i| x[n::POSITION + i]);
+                        let velocity = std::array::from_fn(|i| x[n::VELOCITY + i]);
                         let look = &self.styles[style];
                         let trail = if self.enhanced_rockets { look.enhanced_trail.or(look.trail) } else { look.trail };
                         if let Some(group) = trail {
-                            let position = std::array::from_fn(|i| x[n::POSITION + i]);
-                            let velocity = std::array::from_fn(|i| x[n::VELOCITY + i]);
                             let turn = std::array::from_fn(|i| x[n::QUATERNION + i]);
                             self.net[slot].trail = self.effects.start_turned(group, position, velocity, turn, id);
+                        }
+                        if bytes[8] as u32 == nt::ROUND {
+                            let definition = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                            let launch_tick = u32::from_le_bytes(bytes[21..25].try_into().unwrap()) as f64;
+                            let is_mounted = self.launchers[self.infantry_weapons..]
+                                .iter()
+                                .flatten()
+                                .flatten()
+                                .any(|l| l.definition == definition);
+                            if is_mounted && (stamp - launch_tick).abs() <= 4. {
+                                if let Some(mission) = &mut self.mission_effects {
+                                    let owner = (
+                                        u32::from_le_bytes(bytes[9..13].try_into().unwrap()),
+                                        u32::from_le_bytes(bytes[13..17].try_into().unwrap()),
+                                    );
+                                    let speed = (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]).sqrt();
+                                    let direction = if speed > 1e-6 { velocity.map(|v| v / speed) } else { [0., 0., 1.] };
+                                    mission.observe_predicted_mounted(owner, definition, position, direction, launch_tick, &mut self.effects);
+                                }
+                            }
                         }
                     }
                     let mut flags = 0;

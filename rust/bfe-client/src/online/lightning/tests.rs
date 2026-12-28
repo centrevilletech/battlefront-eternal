@@ -449,6 +449,7 @@ fn guns_firing(shooters: Vec<Vec<(usize, usize)>>) -> Guns {
         flashes: vec![(0.1, [1.; 4]); weapons],
         flash_lights: vec![None; weapons],
         mounted_flashes: vec![None; weapons],
+        mounted_rounds: vec![0; weapons],
         colors: vec![None; weapons],
         holds: vec![0.; weapons],
         casters: vec![None; 3],
@@ -582,13 +583,25 @@ fn stock_arc_casters_have_a_gun_and_a_drawable_bolt() {
 
 #[test]
 fn mounted_flash_of_reads_2004_vehicle_presets_and_lights() {
+    let yellow = [1., 1., 50. / 255., 1.];
+
+    let small = bfe_content::json::parse(
+        r#"{"MuzzleFlash":"small_muzzle_flash","FlashLength":0.1}"#,
+    )
+    .unwrap();
+    let flash = mounted_flash_of(&small).expect("small preset flash");
+    assert_eq!(flash.scale, 0.6);
+    assert_eq!(flash.length, 0.1);
+    assert_eq!(flash.color, yellow);
+
     let atte_turret = bfe_content::json::parse(
         r#"{"MuzzleFlash":"med_muzzle_flash","FlashLength":0.1}"#,
     )
     .unwrap();
     let flash = mounted_flash_of(&atte_turret).expect("AT-TE turret cannon flash");
     assert_eq!(flash.scale, 1.0);
-    assert_eq!(flash.length, 0.1);
+    assert_eq!(flash.length, 0.15);
+    assert_eq!(flash.color, yellow);
     assert!(flash.light.is_none());
 
     let atat_chin = bfe_content::json::parse(
@@ -597,11 +610,23 @@ fn mounted_flash_of_reads_2004_vehicle_presets_and_lights() {
     .unwrap();
     let flash = mounted_flash_of(&atat_chin).expect("AT-AT chin cannon flash");
     assert_eq!(flash.scale, 1.8);
+    assert_eq!(flash.length, 0.3);
+    assert_eq!(flash.color, yellow);
     let (_, radius, duration) = flash.light.expect("AT-AT flash light");
     assert_eq!((radius, duration), (6.0, 0.25));
 
+    // Authored non-0.1 FlashLength and FlashColor override the preset defaults.
+    let custom = bfe_content::json::parse(
+        r#"{"MuzzleFlash":"med_muzzle_flash","FlashLength":0.22,"FlashColor":[128,255,64,200]}"#,
+    )
+    .unwrap();
+    let flash = mounted_flash_of(&custom).expect("custom flash overrides");
+    assert_eq!(flash.length, 0.22);
+    assert_eq!(flash.color, [128. / 255., 1., 64. / 255., 200. / 255.]);
+
+    // Original 2004 ignores non-preset names like lrg_weap_discharge.
     let aat_launcher = bfe_content::json::parse(r#"{"MuzzleFlash":"lrg_weap_discharge"}"#).unwrap();
-    assert_eq!(mounted_flash_of(&aat_launcher).map(|f| f.scale), Some(1.8));
+    assert!(mounted_flash_of(&aat_launcher).is_none());
 
     // AT-TE 2004 front and rear guns author neither MuzzleFlash nor FlashLightRadius.
     let no_flash = bfe_content::json::parse(r#"{"FlashLength":0.1}"#).unwrap();
