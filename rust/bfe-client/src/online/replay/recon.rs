@@ -2,7 +2,7 @@
 //! Replays pending commands through `ClientMode::Recon` over the client's
 //! native collision world so movement, yaw/pitch, zoom and primary shots
 //! respond at the same latency as moving on foot, both offline and online.
-use super::{History, Loose, Receiver, Sender, Shot, COMMANDS, SNAP};
+use super::{recon_shots::ReconShots, History, Loose, Receiver, Sender, Shot, COMMANDS, SNAP};
 use crate::generated_input::{ClientAction, ClientHeld};
 use crate::online::receiver::Own;
 use bfe_content::{Object, Value};
@@ -115,6 +115,8 @@ impl History {
 /// A round fired by the player's piloted recon droid during client prediction.
 #[derive(Clone, Copy, Debug)]
 pub struct ReconShot {
+    /// This round in the replay's account of them (`ReconShots`).
+    pub serial: u32,
     /// Combat registry definition id of the bolt ordnance.
     pub round: usize,
     pub channel: u32,
@@ -173,7 +175,10 @@ pub(super) struct ReconReplay {
     before: Option<ClientReconState>,
     current: Option<ClientReconState>,
     active_class: Option<usize>,
-    last_shot_tick: f64,
+    /// The droid the rounds shown so far belong to. It outlives a frame
+    /// without a usable checkpoint, so no press is shown again after one.
+    droid: Option<([f64; 3], (u16, u32, usize))>,
+    droids: u32,
     weapons_scratch: Vec<Weapon>,
 }
 
@@ -182,6 +187,8 @@ impl ReconReplay {
         let defs = content.defs()?;
         let mut classes: Vec<Option<ReconClass>> = (0..=defs.registry.combat.len()).map(|_| None).collect();
         let mut words = Vec::new();
+        // The world's droids ride on its water: the same cells the hulls use.
+        let water = crate::online::hull_replay::build_map_rules(&content.content.battle.world, -500.)?.water;
         for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
             if def.get("base").and_then(Value::as_str) != Some("droid") {
                 continue;
@@ -226,9 +233,10 @@ impl ReconReplay {
             header.put(&mut words[..ClientReconClass::WORDS], &mut Vec::new());
 
             let mut owner = ClientPrediction::default();
-            if owner.configure_recon(&words).is_err() {
+            if owner.configure_recon(&words, content.content.battle.family).is_err() {
                 continue;
             }
+            owner.set_recon_water(water.clone());
             let mut guns = Vec::with_capacity(count);
             let mut strikes = Vec::new();
             let mut ok = true;
@@ -277,7 +285,8 @@ impl ReconReplay {
             before: None,
             current: None,
             active_class: None,
-            last_shot_tick: 0.,
+            droid: None,
+            droids: 0,
             weapons_scratch: Vec::with_capacity(4),
         })
     }
@@ -290,7 +299,6 @@ impl ReconReplay {
         self.before = None;
         self.current = None;
         self.active_class = None;
-        self.last_shot_tick = 0.;
     }
 
     pub(super) fn active(&self) -> bool {
@@ -305,8 +313,10 @@ impl ReconReplay {
         words: &mut Vec<f64>,
         flags: &[f64],
         world: u32,
+        water_level: Option<f64>,
         collision: &mut CollisionState,
         out_shots: &mut Vec<Shot>,
+        account: &mut ReconShots,
     ) -> bool {
         let Some(remote @ (_, _, rdef)) = r.own.remote else {
             self.reset();
@@ -429,7 +439,10 @@ impl ReconReplay {
             self.smoother.reset();
             self.before = None;
             self.current = None;
-            self.last_shot_tick = r.own.tick;
+        }
+        if self.droid != Some(key) {
+            self.droid = Some(key);
+            self.droids = self.droids.wrapping_add(1).max(1);
         }
         let prev_tick = self.shown_tick;
         let prev_before = self.before.take();
@@ -459,8 +472,8 @@ impl ReconReplay {
             view_first: None,
             view_aspect: aspect,
             has_view_aspect: false,
-            water_level: 0.,
-            has_water_level: false,
+            water_level: water_level.unwrap_or(0.),
+            has_water_level: water_level.is_some(),
             needs_aim: true,
         };
 
@@ -500,6 +513,7 @@ impl ReconReplay {
             epoch: r.epoch,
             identity: r.own.id,
             generation: r.own.generation,
+            source: f64::from(self.droids),
             authority_tick: r.own.tick,
             world,
             ignored: -1.,
@@ -552,20 +566,14 @@ impl ReconReplay {
         self.current = Some(current);
         self.active_class = Some(rdef);
 
-        // Emit shots newly produced on ticks past our last emitted shot tick.
-        let since = self.last_shot_tick.max(r.own.tick);
-        let mut max_tick = since;
         for shot in class.owner.recon_shots() {
-            if shot.tick <= since || out_shots.len() == out_shots.capacity() {
-                continue;
-            }
-            let Some(gun) = class.guns.get(shot.weapon as usize) else {
+            let Some(gun) = class.guns.get(shot.weapon as usize).filter(|gun| gun.round != 0) else {
                 continue;
             };
-            if gun.round == 0 {
-                continue;
+            if out_shots.len() == out_shots.capacity() {
+                break;
             }
-            max_tick = max_tick.max(shot.tick);
+            let serial = account.fired(r.own.generation, gun.round, shot.channel, shot.tick, shot.sequence);
             out_shots.push(Shot {
                 tick: shot.tick,
                 weapon: shot.weapon as usize,
@@ -581,6 +589,7 @@ impl ReconReplay {
                 gun: 0.,
                 vehicle: None,
                 recon: Some(ReconShot {
+                    serial,
                     round: gun.round,
                     channel: shot.channel,
                     origin: shot.origin,
@@ -591,7 +600,6 @@ impl ReconReplay {
                 direction: std::cell::Cell::new(Some(shot.direction)),
             });
         }
-        self.last_shot_tick = max_tick;
         true
     }
 
@@ -607,8 +615,8 @@ impl ReconReplay {
             Some(before) => std::array::from_fn(|i| before.position[i] + (current.position[i] - before.position[i]) * a),
             None => current.position,
         };
-        for i in 0..3 {
-            position[i] += self.smoother.offset[i];
+        for (axis, offset) in position.iter_mut().zip(self.smoother.offset) {
+            *axis += offset;
         }
         let zoom = if current.zoom && class.controls.can_zoom { class.controls.zoom } else { 1. };
         let mut aim = [current.yaw, current.pitch];

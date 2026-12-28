@@ -321,7 +321,6 @@ pub struct Sound {
     // The client's replay ran for the player's own body this frame.
     replaying: bool,
     mounted_feedback: super::mounted_feedback::MountedFeedback,
-    recon_feedback: super::mounted_feedback::MountedFeedback,
     assets: super::stream_assets::Assets,
     pub decoded: u64,
     pub voice_decoded: u64,
@@ -461,7 +460,6 @@ impl Sound {
             turret_seats: Vec::new(),
             replaying: false,
             mounted_feedback: Default::default(),
-            recon_feedback: Default::default(),
             assets: prepared.streams,
             decoded: 0,
             voice_decoded: 0,
@@ -1299,7 +1297,6 @@ impl Sound {
             self.reset_space |= self.space_tick.is_some();
             self.pending.clear();
             self.mounted_feedback = Default::default();
-            self.recon_feedback = Default::default();
             self.pending_effects.clear();
             self.held.clear();
             for row in &mut self.post_counts {
@@ -1444,13 +1441,6 @@ impl Sound {
                         .copied()
                         .filter(|&c| c != usize::MAX && self.definition_known(recon.round));
                     if let Some(class) = class {
-                        self.recon_feedback.remember(
-                            receiver.own.generation as u32,
-                            (0, 0, 0),
-                            recon.round,
-                            recon.channel as usize,
-                            shot.tick,
-                        );
                         if self.pending_effects.len() == self.pending_effects.capacity() {
                             self.pending_effects.remove(0);
                             self.refused += 1;
@@ -1589,17 +1579,9 @@ impl Sound {
                 && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
             {
                 let definition = self.cosmetic.definition as usize;
-                let owner_id = u32::from_le_bytes(field.bytes[8..12].try_into().unwrap());
-                let owner_gen = self.cosmetic.owner_generation as u32;
-                let claimed = owner_id as f64 == receiver.own.id
-                    && owner_gen as f64 == receiver.own.generation
-                    && self.recon_feedback.claim(
-                        owner_gen,
-                        (0, 0, 0),
-                        definition,
-                        self.cosmetic.channel as usize,
-                        self.cosmetic.execution_tick,
-                    );
+                // His own droid's round was heard at his trigger press.
+                let key = (field.row[r::ID] as u32, field.row[r::GENERATION] as u32);
+                let claimed = prediction.is_some_and(|p| p.recon_shots.answers(key));
                 if !claimed {
                     let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
                     if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
@@ -5375,9 +5357,13 @@ mod batch_tests {
     }
 
     fn step(sound: &mut Sound, receiver: &mut Receiver) {
+        step_with(sound, receiver, None);
+    }
+
+    fn step_with(sound: &mut Sound, receiver: &mut Receiver, prediction: Option<&super::super::replay::Replay>) {
         let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
         sound.advance_test_clock(800);
-        sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100.; 4], false, 0));
+        sound.frame_for_test(receiver, &listener, 1.0 / 60.0, prediction, ([100.; 4], false, 0));
         receiver.publications.clear();
         sound.drain_test_mailbox();
     }
@@ -5417,46 +5403,49 @@ mod batch_tests {
     }
 
     #[test]
-    fn predicted_recon_shot_plays_once_and_claims_returning_bolt() {
+    fn a_droid_round_shown_at_the_trigger_is_heard_once_however_late_it_returns() {
+        use super::super::replay::{recon_shots::tests::launch, Replay, ReconShot, Shot};
+        let dir = std::env::temp_dir().join(format!("bfe-client-recon-sound-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::super::replay::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
         let (mut sound, mut receiver, path) = hero_fixture(true, true, "recon-claim");
         sound.turret_fire = vec![usize::MAX, usize::MAX, 1];
         sound.combat_count = 2;
-        receiver.own.id = 7.;
-        receiver.own.generation = 2.;
-        // Advance one empty frame to establish epoch 0 before recording a predicted shot.
-        step(&mut sound, &mut receiver);
-        // Simulate remembering a predicted recon shot at tick 10, then receiving
-        // our own returning bolt (claimed -> no duplicate) and another player's bolt (plays).
-        sound.recon_feedback.remember(2, (0, 0, 0), 2, 0, 10.);
-        let mut row = [0.; r::STRIDE];
-        row[r::KIND] = k::COMBAT as f64;
-        row[r::SCHEMA] = 1.;
-        row[r::TICK] = 22.;
-        let mut bolt = [0u8; 130];
-        bolt[..4].copy_from_slice(&60u32.to_le_bytes());
-        bolt[4..8].copy_from_slice(&2u32.to_le_bytes());
-        bolt[8..12].copy_from_slice(&7u32.to_le_bytes());
-        bolt[12..16].copy_from_slice(&2u32.to_le_bytes()); // owner_generation = 2
-        bolt[20..28].copy_from_slice(&10f64.to_le_bytes()); // launch_tick = 10
-        bolt[117..125].copy_from_slice(&1f64.to_le_bytes()); // merge = 1
-        bolt[125..129].copy_from_slice(&10u32.to_le_bytes()); // execution_tick = 10
-        row[r::ID] = 1.;
-        receiver.publications.push(&row, &bolt);
-        // Same owner, second shot (not predicted) must play.
-        row[r::ID] = 2.;
-        bolt[20..28].copy_from_slice(&22f64.to_le_bytes());
-        bolt[125..129].copy_from_slice(&22u32.to_le_bytes());
-        receiver.publications.push(&row, &bolt);
-        // Different owner at tick 10 must also play.
-        row[r::ID] = 3.;
-        bolt[8..12].copy_from_slice(&9u32.to_le_bytes());
-        bolt[20..28].copy_from_slice(&10f64.to_le_bytes());
-        bolt[125..129].copy_from_slice(&10u32.to_le_bytes());
-        receiver.publications.push(&row, &bolt);
-        step(&mut sound, &mut receiver);
-        assert_eq!(sound.event_counts[event_kind::TURRET_FIRE], 2);
+        (receiver.own.id, receiver.own.generation, receiver.own.alive) = (7., 2., true);
+        let mut heard = |receiver: &mut Receiver, replay: &mut Replay| {
+            replay.recon_shots.frame(receiver);
+            step_with(&mut sound, receiver, Some(replay));
+            replay.shots.clear();
+            sound.event_counts[event_kind::TURRET_FIRE]
+        };
+        receiver.latest = 100.;
+        assert_eq!(heard(&mut receiver, &mut replay), 0);
+        let serial = replay.recon_shots.fired(2., 2, 0, 105., 40.);
+        replay.shots.push(Shot {
+            tick: 105., weapon: 0, level: 0, button: 0, spread: [0.; 2], position: [0.; 3], aim: [0.; 2], fire: [0.; 2],
+            posture: 0, air: false, walker: false, gun: 0., vehicle: None,
+            recon: Some(ReconShot { serial, round: 2, channel: 0, origin: [0.; 3], direction: [0., 0., 1.] }),
+            suppressed: Default::default(), origin: Default::default(), direction: Default::default(),
+        });
+        assert_eq!(heard(&mut receiver, &mut replay), 1, "at the trigger");
+        // The world fires it 40 ticks later, and sends it twice.
+        for _ in 0..2 {
+            let (row, bolt) = launch(1, 2, [7, 2], 145);
+            receiver.publications.push(&row, &bolt);
+            assert_eq!(heard(&mut receiver, &mut replay), 1, "his own round again");
+        }
+        // One he was not shown, and another player's, are heard as they come.
+        for (id, owner, total) in [(2, 7, 2), (3, 9, 3)] {
+            let (row, bolt) = launch(id, 2, [owner, 2], 146);
+            receiver.publications.push(&row, &bolt);
+            assert_eq!(heard(&mut receiver, &mut replay), total);
+        }
         drop(sound);
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

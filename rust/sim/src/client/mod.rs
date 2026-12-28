@@ -296,15 +296,25 @@ impl ClientPrediction {
 
     // Recon has its own bounded mutable context, while collision geometry
     // stays in this module's shared world. Setup never installs authority.
-    pub fn configure_recon(&mut self, words: &[f64]) -> Result<(), &'static str> {
+    pub fn configure_recon(&mut self, words: &[f64], family: bfe_family::GameFamily) -> Result<(), &'static str> {
         commands::reserve(&mut self.command_rows);
-        self.recon = Some(recon::Session::new(words)?);
+        self.recon = Some(recon::Session::new(words, family)?);
         self.configured = true;
         self.output.reserve(4096);
         Ok(())
     }
 
-    /// Shots fired during the last `ClientMode::Recon` replay.
+    /// The battlefield's water cells, which lift a droid over them. Their
+    /// level comes with every frame (`ClientReconState::water_level`).
+    pub fn set_recon_water(&mut self, water: Option<crate::vehicles::native::Water>) {
+        if let Some(recon) = &mut self.recon {
+            recon.set_water(water);
+        }
+    }
+
+    /// Shots of the last `ClientMode::Recon` replay that no earlier replay
+    /// of this droid returned: each round comes back once, however often
+    /// corrections move the press that fires it.
     pub fn recon_shots(&self) -> &[ReconShot] {
         self.recon.as_ref().map_or(&[], recon::Session::shots)
     }

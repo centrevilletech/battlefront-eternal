@@ -12,6 +12,7 @@ use bfe_sim::{
 };
 use std::{cell::RefCell, rc::Rc};
 mod recon;
+pub(crate) mod recon_shots;
 pub(crate) use recon::{ReconShot, ReconTurn, ReconView};
 pub const COMMANDS: usize = 128;
 /// A correction this far (metres, counting the offset still easing) snaps the drawn body to the prediction.
@@ -571,6 +572,8 @@ pub struct Replay {
     /// The pose shared by the recon droid, its camera and its instruments.
     pub(crate) recon: Option<ReconView>,
     recon_replay: Box<recon::ReconReplay>,
+    /// The droid's rounds shown ahead of the world, and the world's answers.
+    pub(crate) recon_shots: recon_shots::ReconShots,
     // The zoom the prediction will divide the next tick's look by, while it predicts the body.
     predicted_zoom: Option<f64>,
     life: [f64; 3],
@@ -825,7 +828,7 @@ impl Replay {
             class: usize::MAX,
             body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
             smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
-            walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, predicted_zoom: None, life: [0.; 3],
+            walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, recon_shots: Default::default(), predicted_zoom: None, life: [0.; 3],
             ticks: 0,
             weapon_at: 0,
             weapon_count: 0,
@@ -964,7 +967,10 @@ impl Replay {
         if let Some(space) = &mut self.space {
             space.present(alpha, dt);
         }
-        self.recon = self.recon_replay.present(alpha, dt, loose);
+        // Without a prediction, `follow` eases on from the pose shown last.
+        if let Some(view) = self.recon_replay.present(alpha, dt, loose) {
+            self.recon = Some(view);
+        }
         self.present_body(alpha, dt);
         if let Some(shown) = &mut self.displayed {
             turn_by_loose(&self.owner, loose, shown, zoom);
@@ -1032,6 +1038,10 @@ impl Replay {
     /// On foot in a local 2005 battle, draw the same movement interval we
     /// already replay for firing. Keep the sender's per-frame mouse preview.
     pub(crate) fn present_local(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
+        self.present_local_view(r, sender, dt);
+        self.recon_shots.frame(r);
+    }
+    fn present_local_view(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
         let on_foot = r.own.alive && r.own.mount.is_none() && r.own.vehicle == 0.
             && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
         // Local space presents authoritative records without running predict().
@@ -1125,11 +1135,14 @@ impl Replay {
     pub fn frame(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = false;
         self.local_prediction = false;
-        let Err(reason) = self.predict(r, sender) else {
+        let predicted = self.predict(r, sender);
+        self.recon_shots.frame(r);
+        let Err(reason) = predicted else {
             self.note_restored_repair(r, sender);
             return;
         };
         self.restored_repair_note = None;
+        self.recon_replay.reset();
         self.body = None;
         self.displayed = None;
         self.predicted_zoom = None;
@@ -1196,8 +1209,10 @@ impl Replay {
                 &mut self.words,
                 &self.fleet.bodies.flags,
                 self.world,
+                self.fleet.water_level(),
                 &mut collision.state,
                 &mut self.shots,
+                &mut self.recon_shots,
             );
             return Ok(());
         }
@@ -1551,7 +1566,7 @@ pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, 
 
 #[cfg(test)]
 #[path = "../../../bfe-server/tests/common/mod.rs"]
-mod invented_content;
+pub(crate) mod invented_content;
 
 #[cfg(test)]
 mod restored_repair_tests {

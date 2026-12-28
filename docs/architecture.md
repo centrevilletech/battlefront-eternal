@@ -309,6 +309,10 @@ soldiers stay on the world display clock. Non-guided recon droids in both
 games replay pending movement, aim, zoom and primary shots over the local
 collision world, interpolating the last two predicted ticks and orbiting
 the predicted pivot directly while keeping obstruction and lens easing.
+A droid's round is shown once for each trigger press, named by its command.
+The client keeps one account of those rounds. Each round the world sends back
+answers at most one of them, in order, and the bolt, the sound and the flash
+all follow that answer. A round the world never fired stops being drawn.
 Seats, droidekas, guided missiles, space battles and frames without a
 usable prediction keep the local world's body samples. The chase view uses the released five-ray obstruction test.
 When an obstruction pulls the near plane into the local soldier's bounds,

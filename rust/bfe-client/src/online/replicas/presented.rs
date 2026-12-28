@@ -264,7 +264,8 @@ pub struct Presented {
     // 2004 vehicle/turret muzzle flashes & flash lights, plus prediction claim table.
     pub(super) mounted_flashes: Vec<MountedShotFlash>,
     mounted_feedback: super::super::mounted_feedback::MountedFeedback,
-    recon_feedback: super::super::mounted_feedback::MountedFeedback,
+    // Decodes the launches of droid guns, reused by every one of them.
+    bolt: bfe_sim::wire::cosmetics::Compact,
     // The server epoch the kept records belong to.
     epoch: f64,
     // `Math.random()` for the blast and its bone; it decides nothing shared.
@@ -325,7 +326,7 @@ impl Presented {
             swbf2_bones: Vec::new(),
             mounted_flashes: Vec::with_capacity(MOUNTED_FLASHES),
             mounted_feedback: Default::default(),
-            recon_feedback: Default::default(),
+            bolt: bfe_sim::wire::cosmetics::Compact { offset: Vec::with_capacity(3), ..Default::default() },
             epoch: f64::NAN,
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -569,7 +570,6 @@ impl Replicas {
             self.presented.own_throw = None;
             self.presented.mounted_flashes.clear();
             self.presented.mounted_feedback = Default::default();
-            self.presented.recon_feedback = Default::default();
         }
         for field in receiver.publications.iter() {
             if field.row[r::KIND] != k::SUMMARY as f64 || field.row[r::SCHEMA] != 6. {
@@ -761,13 +761,6 @@ impl Replicas {
                     && !shot.suppressed.get()
                     && self.guns.recon_flashes.get(recon.round).copied().flatten().is_some()
                 {
-                    self.presented.recon_feedback.remember(
-                        own.1,
-                        (0, 0, 0),
-                        recon.round,
-                        recon.channel as usize,
-                        shot.tick,
-                    );
                     if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
                         self.presented.mounted_flashes.remove(0);
                     }
@@ -819,37 +812,23 @@ impl Replicas {
             if field.row[r::KIND] != k::COMBAT as f64 {
                 continue;
             }
-            if classic_mounted_flashes && field.row[r::SCHEMA] == 1. {
+            if field.row[r::SCHEMA] == 1. {
                 let bytes = &field.bytes[..field.length];
-                let mut compact = bfe_sim::wire::cosmetics::Compact::default();
-                if bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], bytes, &mut compact).is_ok() {
-                    let round = compact.definition as usize;
-                    if self.guns.recon_flashes.get(round).copied().flatten().is_some() {
-                        let owner_id = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-                        let owner_gen = compact.owner_generation as u32;
-                        let claimed = (owner_id, owner_gen) == own
-                            && self.presented.recon_feedback.claim(
-                                owner_gen,
-                                (0, 0, 0),
-                                round,
-                                compact.channel as usize,
-                                compact.execution_tick,
-                            );
-                        if !claimed {
-                            if let (Some(position), Some(direction)) = (compact.view.position, compact.view.direction) {
-                                if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
-                                    self.presented.mounted_flashes.remove(0);
-                                }
-                                self.presented.mounted_flashes.push(MountedShotFlash {
-                                    position,
-                                    direction,
-                                    fired: compact.launch_tick,
-                                    weapon: round,
-                                    lit: false,
-                                    recon: true,
-                                });
-                            }
+                let round = bytes.get(4..8).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+                let key = (field.row[r::ID] as u32, field.row[r::GENERATION] as u32);
+                // His own droid's flash showed at his trigger press.
+                if classic_mounted_flashes
+                    && self.guns.recon_flashes.get(round).copied().flatten().is_some()
+                    && !prediction.recon_shots.answers(key)
+                    && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], bytes, &mut self.presented.bolt).is_ok()
+                {
+                    let bolt = &self.presented.bolt;
+                    if let (Some(position), Some(direction)) = (bolt.view.position, bolt.view.direction) {
+                        let flash = MountedShotFlash { position, direction, fired: bolt.launch_tick, weapon: round, lit: false, recon: true };
+                        if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
+                            self.presented.mounted_flashes.remove(0);
                         }
+                        self.presented.mounted_flashes.push(flash);
                     }
                 }
                 continue;

@@ -1080,6 +1080,7 @@ impl Replicas {
             };
             effects.frame(history, receiver.clock.shown, own, &mut probe, &mut self.combat);
         }
+        self.combat.note_recon(&prediction.recon_shots);
         self.combat.frame(receiver, tick, dt);
         // The Space rounds' models, and their trails into the effects player's batch the
         // combat frame has just opened.
@@ -1110,11 +1111,8 @@ impl Replicas {
             if let Some(recon) = shot.recon {
                 let (collision, world) = (&self.collision, self.world);
                 self.combat.predict_recon(
-                    recon.round,
+                    &recon,
                     shot.tick,
-                    recon.channel,
-                    recon.origin,
-                    recon.direction,
                     &mut |from, direction, far| {
                         let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: direction[0], dy: direction[1], dz: direction[2] };
                         collision
