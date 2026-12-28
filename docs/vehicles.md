@@ -481,6 +481,11 @@ the player included: `VehicleDriver.presentRider` hides his body there every
 frame, since each correction from the world shows it again (otherwise it
 stands on top of the droid starfighter on Bespin: Platforms).
 
+A hull seat can name a pilot animation the prepared banks lack: of the stock
+2004 hulls only the gunship's passenger does (`standing`) without a stand-in
+clip. Its rider plays his own standing idle, still on the deck whatever the
+hull's speed and turns (`rust/bfe-presentation`, `units.rs`).
+
 In both games, an enclosed first-person camera hides the exterior hull and
 the protected riders aboard that particular vehicle. This keeps the rear
 gunner out of the snowspeeder pilot's view. Open seats such as a roof gun
