@@ -13,6 +13,9 @@ pub(crate) const LOBBY: &str = "lobby";
 const WINDOW: Duration = Duration::from_secs(25);
 const VALID: Duration = Duration::from_secs(5);
 const LIMIT: usize = bfe_transport::turn::MAX_PERMISSIONS;
+// A browser whose query or answer was lost asks again in the same window.
+const AGAIN: Duration = Duration::from_secs(2);
+const ASKS: u8 = 3;
 
 #[derive(Clone, Copy)]
 pub(crate) enum BrowserSource {
@@ -44,6 +47,7 @@ struct Request {
     ip: Option<Ipv4Addr>,
     until: Instant,
     waiting: bool,
+    asks: u8,
 }
 
 struct Ticket {
@@ -97,14 +101,23 @@ impl UdpGameServer {
         let ip = source.ip();
         let version = match source { BrowserSource::Standard(_) => 1, BrowserSource::Private(_) => 2 };
         let lobby = &mut self.lobby;
-        if lobby.requests.len() >= LIMIT || lobby.requests.iter().any(|r| r.peer == peer) {
-            return false;
-        }
         let first = *lobby.window.get_or_insert(now);
         if now.duration_since(first) >= WINDOW { return false; }
+        if let Some(i) = lobby.requests.iter().position(|r| r.peer == peer) {
+            let r = &mut lobby.requests[i];
+            // The same browser from the same address only: its relay permission stands.
+            if r.asks >= ASKS || r.ip != ip || r.version != version || now + VALID < r.until + AGAIN { return false; }
+            r.asks += 1;
+            r.nonce = nonce.into();
+            r.until = now + VALID;
+            r.waiting = ip.is_some();
+            if let Some(addr) = endpoint { lobby.answer(master, i, addr, false); }
+            return false;
+        }
+        if lobby.requests.len() >= LIMIT { return false; }
         let i = lobby.requests.len();
         lobby.requests.push(Request {
-            peer: peer.into(), nonce: nonce.into(), version, ip, until: now + VALID, waiting: ip.is_some(),
+            peer: peer.into(), nonce: nonce.into(), version, ip, until: now + VALID, waiting: ip.is_some(), asks: 1,
         });
         if let Some(addr) = endpoint {
             lobby.answer(master, i, addr, false);
@@ -255,3 +268,7 @@ mod tests {
 #[cfg(test)]
 #[path = "lobby_route_test.rs"]
 mod routing;
+
+#[cfg(test)]
+#[path = "lobby_paths_test.rs"]
+mod paths;
