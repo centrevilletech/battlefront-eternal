@@ -647,7 +647,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
           vec4 texel = texture(map, (ground - farOrigin) / layerScales);
         #else
           #ifdef TERRAIN_LAYERS
-            vec4 texel = paintedGround(vWorld, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
+            vec4 texel = paintedGround(vWorld, terrainShade, vDepth);
           #else
             vec4 texel = mix(texture(map, ground / layerScales.x), texture(layer1Map, ground / layerScales.y), vColor.a);
           #endif

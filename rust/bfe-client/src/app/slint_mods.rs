@@ -472,7 +472,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         } else {
             String::new()
         };
-        let adds = if !e.adds.is_empty() { e.adds.join("; ") } else { e.description.clone() };
+        let adds = if e.main_zip().is_some() || e.adds.is_empty() { e.description.clone() } else { e.adds.join("; ") };
         // A card shows the start of it; the detail shows all of it.
         let adds = match adds.char_indices().nth(240) {
             Some((cut, _)) => format!("{}...", adds[..cut].trim_end()),
@@ -591,7 +591,9 @@ fn sync_detail(
             };
             list.push(fact("NEEDS", line));
         }
-        if !e.version.is_empty() {
+        let guide = super::mods_manager::featured_guide(e);
+        model.set_detail_zip_guide(guide.is_some());
+        if guide.is_none() && !e.version.is_empty() {
             list.push(fact("VERSION", e.version.clone()));
         }
         let size = size_line(e);
@@ -634,7 +636,7 @@ fn sync_detail(
             byline(&e.authors),
             badge,
             kind,
-            e.description.clone(),
+            guide.unwrap_or_else(|| e.description.clone()),
             pic.clone(),
             initials(&e.name),
             game_tag(e.game),
@@ -647,6 +649,11 @@ fn sync_detail(
             return;
         };
         let r = &m.record;
+        if let Some(package) = mgr.catalogue.iter().find(|e| e.id == r.id)
+            .and_then(|e| super::mods_manager::package_fact(e, &r.parts))
+        {
+            list.push(package);
+        }
         if let Some(generation) = r.prepared_generation {
             let label = if r.prepared_stale {
                 "Previous install"

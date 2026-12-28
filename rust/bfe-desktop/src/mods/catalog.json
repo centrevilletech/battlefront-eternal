@@ -1,12 +1,13 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-27T14:50:00Z",
+  "updated_at": "2026-12-28T15:30:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
       "game": "swbf2",
       "name": "STAR WARS Battlefront 2 Remaster",
-      "version": "Installer, November 2026 update",
+      "version": "Battlefront 2 Remaster Installer (NOV 2026)",
+      "main_zip_release": "231126",
       "authors": [
         "Harrisonfog"
       ],
@@ -16,7 +17,7 @@
         "side",
         "sound"
       ],
-      "page_url": "https://www.moddb.com/mods/hd-graphics-mod",
+      "page_url": "https://www.moddb.com/mods/hd-graphics-mod/downloads/battlefront-2-remaster-installer-10",
       "download_urls": [],
       "sha256": null,
       "size_bytes": 0,
@@ -112,7 +113,7 @@
       "supported_from_level": 2,
       "licence": "Terms are silent on the mod's page (ModDB copy of 4 Nov 2026).",
       "picture_url": "https://media.moddb.com/images/mods/1/33/32011/Star_Wars_Battlefront_II_2005.14.png",
-      "description": "Harrisonfog's overhaul of the ground and space maps includes Improved Sides Mod 3.0 and the BF2 Sound Remaster. The main ZIP contains all three parts. Umbara is a separate download.",
+      "description": "One ZIP from ModDB includes all three parts (maps and menu, sides, space). Umbara DLC is optional and can be added later.",
       "adds": [
         "Replaces every stock ground map with a high detail version",
         "Replaces the Clone Wars and Galactic Civil War space maps",
@@ -123,7 +124,7 @@
       "tested_with": "Dec 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
-        "Download the main ZIP from ModDB and select it in Add a Mod. Keep all three main parts on the same release. You can add the Umbara download separately.",
+        "For a fresh install without Umbara, select the main ZIP in a folder by itself. Updating the main ZIP keeps installed add-ons.",
         "If you already have this mod, let the game data refresh, then choose Prepare or Prepare Again under Installed.",
         "Battlefront Eternal reads the installer as data and uses its own menus. The built-in renderer applies Harrisonfog's Shader Patch preset by default. You can turn it off in the mod's options.",
         "Some campaign events, scripted asteroid fields and standalone vehicle texture switches have limited support. The AT-XT uses the fallback cockpit view.",

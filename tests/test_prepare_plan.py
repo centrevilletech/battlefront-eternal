@@ -354,9 +354,10 @@ class ImportMigrationTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / '.prepare.json'
-            preserved = ['catalog', 'side:rep', 'common', 'shell', 'hud', 'movies', 'audio:yav1cw']
+            preserved = ['catalog', 'side:rep', 'shell', 'hud', 'movies', 'audio:yav1cw']
+            # The shared step runs again too: it holds the vehicle crews' squad orders since generation 19.
             path.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': str(prepare.GAME), 'addOns': prepare.add_on_names(),
-                'done': preserved + ['map:yav1', 'catalog-update', 'environment', 'textures'], 'complete': True, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION, 'commonVersion': prepare.COMMON_VERSION}))
+                'done': preserved + ['common', 'map:yav1', 'catalog-update', 'environment', 'textures'], 'complete': True, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION, 'commonVersion': prepare.COMMON_VERSION}))
             state = prepare.State(path)
             self.assertEqual(state.data['done'], preserved)
             self.assertEqual(state.data['mapImportVersion'], prepare.MAP_IMPORT_VERSION)

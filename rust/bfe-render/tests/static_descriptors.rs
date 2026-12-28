@@ -169,7 +169,10 @@ fn painted_terrain_binds_local_axes_and_the_whole_map_overview() {
     for spec in bfe_render::programs::specs().iter().filter(|s| s.fragment_prefix.contains("#define TERRAIN_LAYERS ")) {
         let (_, fragment) = bfe_render::programs::sources(spec);
         assert!(fragment.contains("vec4 paintedGround(vec3 p,"), "{}", spec.key);
-        assert!(fragment.contains("paintedGround(vWorld,"), "{}", spec.key);
+        // Both games pass the Enhanced switch and depth separately. Distance
+        // blends patch colours, never the gradients used to select a mip.
+        assert!(fragment.contains("paintedGround(vWorld, terrainShade, vDepth)"), "{}", spec.key);
+        assert!(fragment.contains("if (variation <= 0.0) return textureGrad(layer, uv, du, dv);"), "{}", spec.key);
         assert!(spec.uniforms.contains(&("terrainOverview", 4)), "{}", spec.key);
     }
 }

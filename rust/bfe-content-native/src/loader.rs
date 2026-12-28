@@ -151,6 +151,13 @@ impl BattleContent {
         let _ = self.defs.set(std::rc::Rc::clone(&defs));
         Ok(defs)
     }
+    /// Reads the battle by a recording's own list of combat definitions. Call before any [`Self::defs`].
+    pub fn follow_recorded(&mut self, named: &[&str]) -> Result<(), String> {
+        let mut defs = bfe_content::defs::Defs::build(&self.content)?;
+        defs.registry.follow_recorded(named);
+        self.defs = std::rc::Rc::new(defs).into();
+        Ok(())
+    }
 }
 pub struct EnvironmentInstance {
     /// An attachment in dome-local space rather than on a placed world object.
