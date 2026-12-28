@@ -1215,7 +1215,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             };
             let water = if sinking == Some(true) { None } else { self.w.water_crossing(previous, position) };
             // A spear carries direct damage and no blast. Only its first flight
-            // can hit a soldier. After a bounce or immersion it is an ordinary grenade.
+            // can deal damage. After a bounce or immersion it is an ordinary grenade.
             let direct = swbf2 && sinking != Some(true) && self.grenade(r).touched != Some(true)
                 && self.ord(def).direct_throw();
             if direct {
@@ -1280,6 +1280,17 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             let damage = self.scaled_def(def, age + hit.distance / math::length(velocity));
             self.w.hit_unit(hit.unit, damage, Point::UnitHit(hit.point), owner, hit.part, ray);
         } else if let Some(hit) = wall {
+            // Scenery can have a collision body too. Only game objects
+            // receive the direct hit, with their usual health and team scales.
+            if let Some(body) = hit.body.filter(|&body| self.w.hull_of(body).is_some() || self.w.building_state(body).is_some()) {
+                let g = self.grenade(r);
+                g.position = hit.point;
+                g.gone = Some(true);
+                self.w.impact(Shot::Grenade(r), &ImpactInfo::Plain { point: hit.point, normal: hit.normal, surface: 1.0 });
+                let damage = self.scaled_def(def, age + hit.distance / math::length(velocity));
+                self.w.hit(body, damage, owner, ray, hit.point);
+                return;
+            }
             self.bounce_at(r, hit);
         }
     }
@@ -1472,6 +1483,7 @@ mod beam_tests {
         water: Option<Vec3>,
         // Where each blast went off.
         blasts: Vec<Vec3>,
+        body_hits: Vec<(Ref<Body>, DefArg)>,
     }
 
     impl World for FakeBeamWorld {
@@ -1511,7 +1523,9 @@ mod beam_tests {
         fn waver(&mut self) -> f64 { 0.0 }
         fn spin(&mut self) -> f64 { 0.0 }
         fn explosion(&mut self, _: &Field, at: Vec3, _: OrdnanceOwner) { self.blasts.push(at); }
-        fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {}
+        fn hit(&mut self, body: Ref<Body>, def: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {
+            self.body_hits.push((body, def));
+        }
         fn hit_unit(&mut self, unit: Ref<Unit>, def: DefArg, _: Point, _: OrdnanceOwner, _: Nullable<HitPart>, _: Vec3) {
             let dmg = match def {
                 DefArg::Beam(r) => self.store.beam.get(r).and_then(|b| b.damage).unwrap_or(0.0),
@@ -1568,7 +1582,7 @@ mod beam_tests {
                 UnitHit { unit: u3, distance: 75.0, point: [0.0, 1.0, 75.0], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) },
             ],
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(),
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1604,7 +1618,7 @@ mod beam_tests {
             let static_hit = floor.map(|y| Hit { distance: 1. - y, point: [0., y, 0.], normal: UP, terrain: true, body: None });
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
-                hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new() };
+                hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new(), body_hits: Vec::new() };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 1., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
             cx.update(1. / 60.);
@@ -1625,6 +1639,37 @@ mod beam_tests {
                 } else {
                     assert_eq!(g.sinking, Some(true));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_direct_throw_hits_a_hull_or_building_once_but_bounces_off_scenery() {
+        let body = Ref::new(1, 1);
+        for (hull, building) in [(true, None), (false, Some(crate::battle::props::State::Built)), (false, None)] {
+            let mut defs = Defs::default();
+            defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                "base" => Field::Str("sticky".into()),
+                "Velocity" => Field::Num(60.),
+                "Gravity" => Field::Num(0.),
+                "Damage" => Field::Num(200.),
+                "LifeSpan" => Field::Num(2.),
+                _ => Field::Undefined,
+            }));
+            let static_hit = Some(Hit { distance: 0.5, point: [0., 0., 0.], normal: UP, terrain: false, body: Some(body) });
+            let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                static_hit, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
+                hull: hull.then(|| Ref::new(2, 1)), building, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+            let mut cx = Cx::new(&mut world);
+            cx.fire_round(DefId(0), [0., 0.5, 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+            cx.update(1. / 60.);
+            cx.update(1. / 60.);
+            if hull || building.is_some() {
+                assert!(matches!(world.body_hits.as_slice(), [(hit, DefArg::Ordnance(DefId(0)))] if *hit == body));
+                assert!(world.store.ordnance.grenades.is_empty());
+            } else {
+                assert!(world.body_hits.is_empty());
+                assert_eq!(world.store.ordnance.grenades.len(), 1);
             }
         }
     }
@@ -1651,7 +1696,7 @@ mod beam_tests {
                 normal: [0., 0., -1.], part: Nullable::Value(HitPart::Body) };
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit: None, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(family),
-                hull: None, building: None, water: None, blasts: Vec::new() };
+                hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 1., 0.], [0., 0., 1.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
             cx.update(1. / 60.);
@@ -1686,7 +1731,7 @@ mod beam_tests {
         let static_hit = floor.map(|_| Hit { distance: 0.2, point: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], terrain, body: body.then(|| Ref::new(1, 1)) });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None, static_hit,
             pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building, water,
-            blasts: Vec::new() };
+            blasts: Vec::new(), body_hits: Vec::new() };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 0.3, 0.0], [0.0, -1.0, 0.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
         cx.update(1.0 / 60.0);
@@ -1713,7 +1758,7 @@ mod beam_tests {
             FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit: wall.then_some(Hit { distance: 1.0, point: [0.0, 1.0, 1.0], normal: [0.0, 0.0, -1.0], terrain: false, body: None }),
                 pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None,
-                blasts: Vec::new() }
+                blasts: Vec::new(), body_hits: Vec::new() }
         };
         let fly = |world: &mut FakeBeamWorld| {
             let mut cx = Cx::new(world);
@@ -1801,7 +1846,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
         let near = stand_turret(&mut world, 20.0);
         let far = stand_turret(&mut world, 40.0);
         let mut cx = Cx::new(&mut world);
@@ -1823,7 +1868,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning::default());
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1847,7 +1892,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { acceleration: 0.0, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1883,7 +1928,7 @@ mod beam_tests {
             static_hit: None,
             pierce_hits: Vec::new(),
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(),
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 1.0, None, None);
