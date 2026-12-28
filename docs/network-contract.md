@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-61`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-62`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -363,7 +363,7 @@ player's vehicle guns from the view that player is using, so shots land where
 the reticle points. Bots aim as before. Update clients and servers together.
 Protocol 5 and the record layouts are unchanged.
 
-**Battlefront II launcher poses.** In `bfe-sim-61`, launchers that use throw
+**Battlefront II launcher poses.** In `bfe-sim-62`, launchers that use throw
 timing but stay in hand (`HideOnFire` set to zero) publish a `shot` without
 the extra `weaponAction` that starts a hand throw. This shifts later combat
 record IDs and changes the publication digest. Hand throws keep their
