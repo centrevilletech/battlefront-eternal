@@ -315,7 +315,7 @@ impl Phase {
 
     /// Queues a VO sound respecting 2005 logical stream-group sharing (`AudioStreamAppendSegments`).
     pub(crate) fn swbf2_queue_vo(&mut self, sound: usize, position: Option<Point>, positional: bool) -> bool {
-        if !self.streams.has_playable_segment(&self.engine, sound) {
+        if self.frame[f::OVER] != 0. || !self.streams.has_playable_segment(&self.engine, sound) {
             return false;
         }
         let (stream, mode3d) = match self.engine.sounds.get(sound) {
@@ -479,6 +479,16 @@ impl Phase {
                 }
             } else if let Some(swbf2) = self.swbf2_mut() {
                 swbf2.director.track_played[id] = 0.0;
+            }
+        }
+
+        // The result takes precedence even while a script track is loading or playing.
+        if self.frame[f::OVER] != 0.0 {
+            self.stop_in_game_music(0.05);
+        } else if self.swbf2_mut().unwrap().director.over_elapsed.take().is_some() {
+            // A new round can reuse the same director.
+            for id in 0..n_tracks {
+                self.force_stop_track(id);
             }
         }
 
@@ -779,6 +789,10 @@ impl Phase {
     /// 2005 voice-over director: broadcast VO, hero VO, low reinforcements, bleeding, post info.
     pub(crate) fn swbf2_voice_over(&mut self, dt: f64) {
         if self.frame[f::OVER] != 0.0 {
+            if let Some(sw) = self.swbf2_mut() {
+                sw.director.broadcast_len = 0;
+                sw.director.hero_vo_len = 0;
+            }
             return;
         }
         let own = (self.frame[f::TEAM] as usize).clamp(1, 2);

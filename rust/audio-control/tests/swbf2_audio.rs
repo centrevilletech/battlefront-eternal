@@ -2026,7 +2026,7 @@ fn swbf2_stream_trigger_region_respects_logical_vo_stream_group() {
     {
         let sw = rt.phase.swbf2_mut().unwrap();
         sw.ambience.triggers[0].sound = 29;
-        sw.ambience.triggers[0].enabled = true;
+        sw.ambience.triggers[0].enabled = false;
     }
 
     // Start an active broadcast VO on stream 1 (same logical group 1).
@@ -2036,7 +2036,11 @@ fn swbf2_stream_trigger_region_respects_logical_vo_stream_group() {
     let mut stream1_loads = 0usize;
     let mut stream2_loads = 0usize;
     let mut overlapped = false;
-    for _ in 0..(3 * 60) {
+    for tick in 0..(3 * 60) {
+        if tick == 1 {
+            assert!(rt.phase.streams.has_active_sound(28));
+            rt.phase.swbf2_mut().unwrap().ambience.triggers[0].enabled = true;
+        }
         t += dt;
         rt.clear_output();
         rt.phase.frame[frame::DT] = dt;
@@ -2075,4 +2079,65 @@ fn swbf2_stream_trigger_region_respects_logical_vo_stream_group() {
         stream2_loads, 1,
         "stream trigger must wait for logical group 1 to clear instead of burning its 30 s PlayInterval"
     );
+}
+
+#[test]
+fn swbf2_result_replaces_script_music_and_ignores_late_chatter() {
+    for (result, track) in [(1., Some(1)), (2., Some(2)), (3., None)] {
+        let mut rt = make_synth_swbf2();
+        rt.phase.director.victory[1] = 1;
+        rt.phase.director.defeat[1] = 2;
+        rt.phase.play_in_game_music(zero_hash("synth_music_once"));
+        let t = step_n(&mut rt, 1, 0.);
+        assert!(rt.phase.streams.has_active_sound(27));
+        rt.phase.frame[frame::OVER] = result;
+        let t = step_n(&mut rt, 1, t);
+        assert!(!rt.phase.streams.has_active_sound(27));
+        assert_eq!(rt.phase.director.tracks.iter().position(|tr| tr.playing()), track);
+        rt.phase.broadcast_voice_over(zero_hash("synth_vo_alpha"), 0);
+        let mut late = [0.; event::STRIDE];
+        late[event::KIND] = event_kind::SOUND as f64;
+        late[event::SOUND] = f64::from(zero_hash("synth_late_loop"));
+        rt.phase.sound_names.push((zero_hash("synth_late_loop"), 35));
+        rt.events.push(late);
+        let t = step_n(&mut rt, 1, t);
+        rt.events.clear();
+        rt.phase.push_door_event(DoorEvent::Open {
+            class_hash: zero_hash("synth_actor"),
+            position: [0.; 3],
+        });
+        assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.sound == 35));
+        assert!(!rt.phase.streams.has_active_sound(28));
+        let t = step_n(&mut rt, 460, t);
+        assert!(rt.phase.director.tracks.iter().all(|tr| !tr.playing()));
+        rt.phase.frame[frame::OVER] = 0.;
+        let t = step_n(&mut rt, 2, t);
+        assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.sound == 17));
+        assert!(!rt.phase.streams.has_active_sound(28));
+        rt.phase.frame[frame::OVER] = 1.;
+        step_n(&mut rt, 1, t);
+        assert!(rt.phase.director.tracks[1].playing());
+    }
+}
+
+#[test]
+fn swbf2_speaker_follows_live_body_and_keeps_cooldown_across_reentry() {
+    let mut rt = make_synth_swbf2();
+    rt.phase.engine.sounds[29].interval = 30.;
+    let tr = &mut rt.phase.swbf2_mut().unwrap().ambience.triggers[0];
+    tr.sound = 29;
+    tr.enabled = true;
+    rt.phase.frame[frame::PX] = 40.;
+    let t = step_n(&mut rt, 1, 0.);
+    assert!(rt.phase.streams.has_active_sound(29));
+    rt.phase.emitters[1][emitter::X] = 40.;
+    let t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
+    stand(&mut rt, 0., 0.);
+    let t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
+    rt.phase.engine.sounds[29].next = 0.;
+    rt.phase.emitters[1][emitter::ALIVE] = 0.;
+    step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(29));
 }

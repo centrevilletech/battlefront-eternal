@@ -172,6 +172,13 @@ impl Default for Swbf2WeaponBank {
 }
 
 impl Swbf2WeaponBank {
+    pub(super) fn discard_inputs(&mut self) {
+        self.inputs_len = 0;
+        self.audio_events_len = 0;
+        self.ordnance_pending = false;
+        self.ordnance_inputs_len = 0;
+    }
+
     pub fn push(&mut self, input: SpaceWeaponInput) {
         if self.inputs_len < MAX_SPACE_WEAPONS {
             self.inputs[self.inputs_len] = Some(input);
@@ -919,10 +926,7 @@ impl Phase {
             }
         }
         if let Some(swbf2) = self.swbf2_mut() {
-            swbf2.weapons.inputs_len = 0;
-            swbf2.weapons.audio_events_len = 0;
-            swbf2.weapons.ordnance_pending = false;
-            swbf2.weapons.ordnance_inputs_len = 0;
+            swbf2.weapons.discard_inputs();
         }
     }
 }

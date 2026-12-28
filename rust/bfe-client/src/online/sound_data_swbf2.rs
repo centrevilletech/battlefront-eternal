@@ -1374,18 +1374,17 @@ fn build_trigger_region(
     }
     let shape = parse_shape(&source.kind);
     let direct = sound_index(names, Some(&Value::str(name)));
-    let snd = if direct != NONE {
-        direct
-    } else {
-        resolve_trigger_region_sound(data, names, name, team_sides)
-    };
+    // Authored Region groups start enabled. A bare sound name is a script
+    // target only and must not start a continuous sound just by loading a map.
+    let grouped = resolve_trigger_region_sound(data, names, name, team_sides);
+    let snd = if grouped != NONE { grouped } else { direct };
     Some(TriggerRegion {
         hash: zero_hash(name),
         matrix: source.matrix,
         size: source.size,
         shape,
         sound: snd,
-        enabled: true,
+        enabled: grouped != NONE,
         was_active: false,
         voice: audio_control::engine::SILENT,
         is_stream: false,
@@ -3698,6 +3697,9 @@ mod tests {
             .expect("valid soundtrigger region");
         assert!(tr.enabled, "world soundtrigger regions must start enabled");
         assert_eq!(tr.sound, 11);
+        let bare = build_trigger_region(&source, &snd_h, &data, &names, &["", "Rep", "Cis"]).unwrap();
+        assert_eq!(bare.sound, 11);
+        assert!(!bare.enabled);
     }
 
     #[test]

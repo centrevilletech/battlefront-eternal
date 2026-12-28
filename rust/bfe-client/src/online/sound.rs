@@ -429,6 +429,7 @@ pub struct Sound {
     vo_asked: Vec<(String, u64)>,
     // 2005 space battle audio tracking (pre-allocated, zero steady-state heap allocations).
     space_tick: Option<u32>,
+    reset_space: bool,
     space_hull_lives: Box<[Option<u32>; MAX_SPACE_HULLS]>,
     space_hull_tricks: Box<[bfe_sim::space::flight::SpaceTrick; MAX_SPACE_HULLS]>,
     space_ordnance_scratch: Vec<audio_control::swbf2::weapons::SpaceOrdnanceInput>,
@@ -541,6 +542,7 @@ impl Sound {
             enhanced_loaded: 0,
             headphones: prepared.headphones,
             space_tick: None,
+            reset_space: false,
             space_hull_lives: Box::new([None; MAX_SPACE_HULLS]),
             space_hull_tricks: Box::new([bfe_sim::space::flight::SpaceTrick::None; MAX_SPACE_HULLS]),
             space_ordnance_scratch: Vec::with_capacity(
@@ -1292,9 +1294,7 @@ impl Sound {
             self.hero_lives.fill(None);
             self.announced_hero_spawns.clear();
             self.announced_hero_defeats.clear();
-            self.space_tick = None;
-            self.space_hull_lives.fill(None);
-            self.space_hull_tricks.fill(bfe_sim::space::flight::SpaceTrick::None);
+            self.reset_space |= self.space_tick.is_some();
             self.pending.clear();
             self.mounted_feedback = Default::default();
             self.pending_effects.clear();
@@ -1730,7 +1730,13 @@ impl Sound {
                 self.enhanced_loaded += 1;
             }
         }
-        runtime.clear_output();
+        self.runtime.clear_output();
+        // A device stall can span the epoch change. Send stops in the first
+        // batch the device can actually accept, before observing new hulls.
+        if self.reset_space {
+            self.reset_space_audio();
+        }
+        let runtime = &mut self.runtime;
         // GameAudio.frame contributes settings and listener facts verbatim.
         // Native control retains voice ranking, attenuation, occlusion and
         // music selection; it receives no preselected voice or panning result.
@@ -2509,6 +2515,19 @@ impl Sound {
         } else {
             None
         };
+    }
+
+    fn reset_space_audio(&mut self) {
+        let phase = &mut self.runtime.phase;
+        phase.reset_space_audio();
+        for (id, life) in self.space_hull_lives.iter_mut().enumerate() {
+            if life.take().is_some() {
+                retire_space_hull(phase, OWN + 1 + self.stations.len() + id);
+            }
+        }
+        self.space_hull_tricks.fill(bfe_sim::space::flight::SpaceTrick::None);
+        self.space_tick = None;
+        self.reset_space = false;
     }
 
     /// Feeds 2005 space battle facts (all fighters, turrets, weapons, hits,
@@ -4078,6 +4097,7 @@ mod batch_tests {
         };
         let mut r0 = [-1.; class::STRIDE];
         r0[class::DEATH] = 8.;
+        r0[class::ENGINE] = 9.;
         let mut e0 = Swbf2Class::default();
         e0.trick_sound = 1;
         register(&mut runtime, "craft_alpha", r0, e0);
@@ -4277,6 +4297,7 @@ mod batch_tests {
                 "expected sound {expected} active in {active_sounds:?}"
             );
         }
+        assert!(active_sounds.contains(&9));
         let started_after_tick1 = sound.runtime.phase.engine.stats[2];
 
         // A second render frame on the exact same sim tick (144 Hz vs 60 Hz) must not re-fire one-shots.
@@ -4298,16 +4319,29 @@ mod batch_tests {
         let before_launch = sound.runtime.phase.engine.stats[2];
         step_once(&mut sound, &history, 0.05, 1.0 / 60.0, 2.0);
         let after_launch = sound.runtime.phase.engine.stats[2];
-        assert!(
-            after_launch > before_launch,
-            "online frame.launches must trigger FireSound"
-        );
+        assert_eq!(after_launch, before_launch + 1, "one launch, one FireSound");
+        assert!(!sound.runtime.phase.engine.voices.iter().any(|v| !v.done && v.sound == 9),
+            "a missing hull must retire its engine");
         step_once(&mut sound, &history, 0.06, 1.0 / 144.0, 2.0);
         assert_eq!(
             sound.runtime.phase.engine.stats[2],
             after_launch,
             "online frame.launches must not double-fire on same sim tick"
         );
+
+        let mut next = Frame::reserved(Counts { fighters: 1, ..Default::default() });
+        next.tick = 3;
+        next.hulls.push(Hull {
+            id: 0, generation: 2, class: zero_hash("craft_alpha"), piloted: true,
+            ..Default::default()
+        });
+        history.publish(&mut next);
+        step_once(&mut sound, &history, 0.08, 1. / 60., 3.);
+        assert!(sound.runtime.phase.engine.voices.iter().any(|v| !v.done && v.sound == 9));
+        sound.reset_space_audio();
+        assert!(sound.space_tick.is_none());
+        assert!(!sound.runtime.phase.engine.voices.iter().any(|v| !v.done && v.sound == 9));
+        assert_eq!(sound.runtime.phase.emitters[OWN + 1][emitter::KIND], 0.);
     }
 
     #[test]
