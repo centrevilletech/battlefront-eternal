@@ -463,6 +463,9 @@ pub struct Clip {
     pub stride_scale: f64,
     /// Horizontal displacement of the authored root over one cycle.
     pub travel: [f64; 2],
+    /// The body joint of a clip without the travel mark that carries the body away all the same: where it
+    /// begins and the level way it goes.
+    carries: Option<(usize, Vector3, [f64; 2])>,
     pub tracks: Vec<usize>,
     channels: Vec<Channel>,
     samples: Rc<[f32]>,
@@ -516,6 +519,7 @@ impl Clip {
             speed: 0.,
             stride_scale,
             travel: [0.; 2],
+            carries: None,
             tracks,
             channels: vec![Channel::Absent; rig.joints.len()],
             samples: archive.samples.clone(),
@@ -550,6 +554,20 @@ impl Clip {
             let last = clip.key(root, frames - 1).position;
             clip.travel = [last.x - first.x, last.z - first.z];
             clip.speed = v8math::hypot(clip.travel[0], clip.travel[1]) / clip.duration();
+        }
+        if let Some((body, track)) = rig
+            .joint("bone_root")
+            .and_then(|b| Some((b, clip.tracks.iter().position(|&i| i == b)?)))
+            .filter(|_| !root_motion)
+        {
+            let first = clip.key(track, 0).position;
+            let last = clip.key(track, frames - 1).position;
+            let way = [last.x - first.x, last.z - first.z];
+            let far = v8math::hypot(way[0], way[1]);
+            // A body that falls over or leans ends no farther away than it stood high.
+            if far > first.y.abs() {
+                clip.carries = Some((body, first, way.map(|w| w / far)));
+            }
         }
         Ok(clip)
     }
@@ -614,6 +632,12 @@ impl Clip {
             p.rotation.slerp(&b.rotation, frame.fract());
             p.rotation.normalize();
             p.position.lerp(&b.position, frame.fract());
+            // The soldier's own place carries him: the clip's travel comes off.
+            if let Some((_, from, way)) = self.carries.filter(|c| c.0 == i) {
+                let gone = (p.position.x - from.x) * way[0] + (p.position.z - from.z) * way[1];
+                p.position.x -= gone * way[0];
+                p.position.z -= gone * way[1];
+            }
             if j.bind_length {
                 p.position = j.bind.position;
             }
@@ -837,5 +861,71 @@ mod tests {
         let clip = Clip::read(&archive, &rig, &desc, 0, 1.).unwrap();
         // Horizontal travel of (1,5) for one second, after V8's scale and square root.
         assert_eq!(clip.speed.to_bits(), 0x4014_6565_5f12_2ff7);
+    }
+
+    #[test]
+    fn a_body_stays_at_its_soldiers_place_when_an_unmarked_clip_carries_it_away() {
+        let names = ["DummyRoot", "bone_root"].map(zero_hash::crc);
+        let joint = |crc, parent, scale_translation| Joint {
+            crc,
+            parent,
+            bind: Local::default(),
+            scale: Vector3::new(1., 1., 1.),
+            inverse: Matrix4::default(),
+            bind_length: false,
+            scale_translation,
+        };
+        let rig = Rig {
+            joints: vec![joint(names[0], None, false), joint(names[1], Some(0), true)],
+            order: vec![0, 1],
+            mesh_joints: 2,
+            root_scale: 1.,
+            root: Some(1),
+            aim: None,
+            spine: [None; 3],
+            head_chain: [None; 2],
+            torso: None,
+            thighs: [None; 2],
+            upper: vec![false; 2],
+            by_crc: HashMap::from([(names[0], 0), (names[1], 1)]),
+        };
+        let meta = bfe_content::json::parse(r#"{"fps":1}"#).unwrap();
+        // The body's place in each of three keys; the root above it stands still.
+        let place = |keys: [[f32; 3]; 3], flags: u32, time: f64| {
+            let mut bytes = Vec::new();
+            for at in [[[0_f32; 3]; 3], keys].concat() {
+                for value in [0., 0., 0., 1., at[0], at[1], at[2]] {
+                    bytes.extend(value.to_le_bytes());
+                }
+            }
+            let archive = Archive::new(&meta, &bytes).unwrap();
+            let desc = bfe_content::json::parse(&format!(
+                r#"{{"crc":"01","frames":3,"flags":{flags},"offset":0,"tracks":["{:08x}","{:08x}"]}}"#,
+                names[0], names[1]
+            ))
+            .unwrap();
+            let clip = Clip::read(&archive, &rig, &desc, 0, 1.).unwrap();
+            let mut local = [Local::default(); 2];
+            clip.apply(&rig, time, false, Mask::All, &mut local);
+            assert_eq!(clip.speed, 0., "what the clip does to the pace of the feet is as it was");
+            let p = local[1].position;
+            [p.x, p.y, p.z]
+        };
+        // A roll that takes the body 5 m forward. Its dip and its sway to the side stay.
+        let roll = [[0., 1., 0.25], [0.125, 0.5, 4.], [0., 0.75, 5.25]];
+        assert_eq!(place(roll, 0, 0.), [0., 1., 0.25]);
+        assert_eq!(place(roll, 0, 1.), [0.125, 0.5, 0.25]);
+        assert_eq!(place(roll, 0, 2.), [0., 0.75, 0.25]);
+        // The same the other way about, and between two keys.
+        let back = roll.map(|[x, y, z]| [x, y, -z]);
+        assert_eq!(place(back, 0, 1.5), [0.0625, 0.625, -0.25]);
+        // Backward and to the side at once: all of the way comes off.
+        let aside = [[0., 1., 0.], [1.5, 0.5, -2.], [3., 0.75, -4.]];
+        assert!(place(aside, 0, 2.).iter().zip([0., 0.75, 0.]).all(|(a, b)| (a - b).abs() < 1e-9));
+        // A body that falls over goes no farther than it stood high: drawn as it is.
+        let fall = [[0., 1., 0.], [0., 0.75, 0.5], [0., 0.25, 1.]];
+        assert_eq!(place(fall, 0, 2.), [0., 0.25, 1.]);
+        // A clip with the travel mark keeps its body as it is: its root's travel is what comes off.
+        assert_eq!(place(roll, 1, 1.), [0.125, 0.5, 4.]);
     }
 }
