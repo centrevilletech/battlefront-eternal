@@ -997,6 +997,43 @@ fn native_goal_masks_keep_the_source_distinction_from_navigation_integer_masks()
     }
 }
 
+/// Inside an enemy post's capture region an Enhanced soldier keeps capturing. A 2004 hero takes no posts, so he
+/// goes for the enemy he sees or is hit by there instead of standing among them.
+#[test]
+fn an_enhanced_bot_who_takes_no_posts_fights_at_an_enemy_post() {
+    use bfe_sim::ai::{control::{agents::{Agent,AgentKind,Helper,ObjectiveAgent,ObjectiveFlavor},controller::{Controller,EnhancedMemory},fsm::Fsm,
+        policy::{self,Input,Scene},world::{ResponseState,UKey}},nav::math::Vec3};
+    struct Post {enemy:Vec3}
+    impl Scene for Post {
+        fn time(&self)->f64 {1.} fn kind(&self,_:UKey)->f64 {0.}
+        fn position(&self,unit:UKey)->Vec3 {if unit==0 {Vec3::default()}else{self.enemy}}
+        fn identity(&self,unit:UKey)->(UKey,UKey) {(unit,1)} fn post_contains(&self,_:usize,_:Vec3)->bool {true}
+        fn hint_forward(&self,_:usize)->Vec3 {Vec3::new(0.,0.,1.)}
+        fn can_engage(&mut self,_:UKey)->bool {true} fn board_policy(&mut self,_:UKey)->bool {true}
+        fn near_fighting(&mut self,_:UKey)->f64 {0.} fn emit_charge(&mut self,_:UKey) {}
+        fn new_memory(&mut self)->EnhancedMemory {EnhancedMemory::new()}
+    }
+    let answers=|captures:bool,enemy:Vec3| {
+        let mut objective=ObjectiveAgent::new(ObjectiveFlavor::Trooper,true,Some(0),true);
+        objective.captures=captures;
+        objective.patrol.post=Some(0);
+        objective.patrol.fsm=Fsm {state:2.,pending:0.};
+        let mut controller=Controller::new(0);
+        controller.unit=Some(0);
+        controller.agent=Some(Agent {fsm:Fsm {state:2.,pending:0.},unit:Some(0),goal:None,interrupts:Default::default(),
+            helper:Helper::default(),kind:AgentKind::Objective(objective)});
+        let input=Input::read(&controller);
+        let mut state=ResponseState {interrupts:Default::default(),enhanced:None,secondary_wait_until:0.};
+        let mut post=Post {enemy};
+        (policy::accepts_target(input,&mut state,&mut post,1),policy::accepts_alert(input,&mut state,&mut post,true,enemy),
+            policy::accepts_acoustic(input,&mut state,&mut post,1))
+    };
+    for enemy in [Vec3::new(4.,0.,0.),Vec3::new(40.,0.,0.)] {
+        assert_eq!(answers(true,enemy),(false,false,false),"a soldier taking the post holds it");
+        assert_eq!(answers(false,enemy),(true,true,true),"a hero has no post to take");
+    }
+}
+
 #[test]
 fn native_acceptance_callbacks_keep_classic_and_enhanced_policy_boundaries() {
     use bfe_sim::ai::{control::{policy::{self,Input,Kind,Scene},controller::EnhancedMemory,world::{ResponseState,UKey}},nav::math::Vec3};
@@ -1022,7 +1059,7 @@ fn native_acceptance_callbacks_keep_classic_and_enhanced_policy_boundaries() {
     world.now=11.;assert!(policy::accepts_acoustic(input,&mut state,&mut world,1));assert_eq!(world.engagements,2);
     let far=Vec3::new(30.,0.,0.);assert!(!policy::accepts_alert(input,&mut state,&mut world,true,far));
     assert_eq!(state.enhanced.as_ref().unwrap().look_point,far);assert_eq!(state.enhanced.as_ref().unwrap().look_until,13.5);
-    world.capture=true;let capturing=Input {helper:1,patrol_moving:true,patrol_post:Some(0),state:2.,..input};
+    world.capture=true;let capturing=Input {helper:1,patrol_taking:true,patrol_post:Some(0),state:2.,..input};
     assert!(!policy::accepts_target(capturing,&mut state,&mut world,1));
     // The combat subclass owns its tracker: a candidate must not replace
     // its own active machine through the base Agent acceptance fallback.

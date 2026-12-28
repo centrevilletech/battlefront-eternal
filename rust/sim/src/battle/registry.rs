@@ -14,6 +14,10 @@ impl Registry {
         self.captures.resize(self.captures.len().max(def.0 as usize + 1), None);
         self.captures[def.0 as usize] = Some(captures);
     }
+    /// Whether a class captures posts; one never prepared does.
+    pub fn captures(&self, def: DefId) -> bool {
+        self.captures.get(def.0 as usize).copied().flatten().unwrap_or(true)
+    }
     /// No Store or unit borrow survives the visitor. A preceding capture or
     /// death can change the next member, including the registry's live length.
     pub fn visit(&self, s: &mut Store, player: Option<Ref<Unit>>, mounted: bool, targets: &mut impl Targets,

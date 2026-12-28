@@ -30,7 +30,8 @@ pub struct Input {
     pub enhanced: bool,
     pub swbf2: bool,
     pub helper: u8,
-    pub patrol_moving: bool,
+    /// Going to, or standing in, a post he is to take.
+    pub patrol_taking: bool,
     pub patrol_post: Option<usize>,
     pub snipe_full: bool,
     pub snipe_hint: Option<usize>,
@@ -83,7 +84,9 @@ impl Input {
                         0
                     }
                 };
-                out.patrol_moving = o.patrol.fsm.state == 2.;
+                // A hero who takes no posts has nothing to hold still for: at an enemy post he fights as
+                // Classic does.
+                out.patrol_taking = o.patrol.fsm.state == 2. && o.captures;
                 out.patrol_post = o.patrol.post;
                 out.snipe_full = o.snipe.full;
                 out.snipe_hint = o.snipe.hint;
@@ -102,11 +105,11 @@ impl Input {
         }
     }
     fn on_run(self) -> bool {
-        self.state == self.approach() || (self.helper == 1 && self.patrol_moving)
+        self.state == self.approach() || (self.helper == 1 && self.patrol_taking)
     }
     fn capturing(self, w: &dyn Scene) -> bool {
         self.helper == 1
-            && self.patrol_moving
+            && self.patrol_taking
             && self
                 .unit
                 .zip(self.patrol_post)

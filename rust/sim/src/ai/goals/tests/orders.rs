@@ -352,3 +352,55 @@ fn a_2005_classic_bot_patrolling_its_friendly_post_does_not_churn_every_5_second
         "re-picking the same friendly post must not tear down and restart patrol every 5 s"
     );
 }
+
+/// A 2004 hero takes no command posts. At an enemy post with nobody about, Classic keeps the game's wait and
+/// Enhanced walks about the region, looking for enemies.
+#[test]
+fn a_2004_hero_stands_at_an_enemy_post_in_classic_and_walks_about_it_in_enhanced() {
+    use crate::gen::{AiPostPolicy, Built, F4UnitClass, Post, PostRef, RegionType, SpawnPost};
+    use crate::store::DefId;
+    // The longest stand within 1.5 m, in ticks, over half a minute at the post.
+    let longest_stand = |enhanced: bool| {
+        let mut arena = Arena::build_2004(&[rifle(1.0, -10.0, 0.0), rifle(2.0, 140.0, 140.0)], enhanced);
+        arena.w.sim.calls.result(F4UnitClass::WORDS, |row, heap| {
+            F4UnitClass { def: DefId(0), captures: false, ..Default::default() }.put(row, heap);
+        });
+        f4_tail::f4_tail_unit_class_in(&mut arena.w);
+        let post = arena.w.sim.store.post.insert(Post {
+            active: true,
+            team: 2.0,
+            position: [0.0; 3],
+            radius: Some(12.0),
+            capture: Some(Built { r#type: RegionType::Sphere, radius: 12.0, half: [12.0; 3], ..Default::default() }),
+            ..Default::default()
+        });
+        arena.w.sim.store.command_posts.posts.push(post);
+        let policy = AiPostPolicy {
+            post: SpawnPost::Post(post),
+            attack: [10.0; 6],
+            defend: [10.0; 6],
+            bans: 0.0,
+            spawn: true,
+            ally: false,
+            class_spawn_points: 1.0,
+        };
+        let battle = arena.w.ai.battle_mut().unwrap();
+        battle.state.posts.register(&arena.w.sim.store, &mut battle.state.population, policy, Default::default()).unwrap();
+        let ch = arena.w.sim.store.character.iter().next().unwrap().0;
+        arena.w.sim.store.character.get_mut(ch).unwrap().objective = PostRef::Post(post);
+        arena.activate();
+        let (mut from, mut stood, mut longest) = (arena.unit_pos(0), 0, 0);
+        for _ in 0..1800 {
+            arena.step_one();
+            let at = arena.unit_pos(0);
+            stood = if v8math::hypot(at[0] - from[0], at[2] - from[2]) > 1.5 { from = at; 0 } else { stood + 1 };
+            longest = longest.max(stood);
+        }
+        let at = arena.unit_pos(0);
+        assert!(v8math::hypot(at[0], at[2]) < 14.0, "he is at the post, at {at:?}");
+        longest
+    };
+    let (classic, enhanced) = (longest_stand(false), longest_stand(true));
+    assert!(classic > 1200, "Classic waits at the post, longest stand {classic} ticks");
+    assert!(enhanced < 600, "Enhanced walks about it, longest stand {enhanced} ticks");
+}
