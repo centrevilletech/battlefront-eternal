@@ -587,6 +587,91 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
     assert_eq!(rt.phase.swbf2().unwrap().vehicles.buildings[0].voice, SILENT);
 }
 
+fn live_engine_voices(rt: &Runtime) -> usize {
+    rt.phase.engine.voices.iter().filter(|v| !v.done && v.sound == 20).count()
+}
+
+fn hull_row(id: f64, class: f64, generation: f64, piloted: bool) -> [f64; emitter::STRIDE] {
+    let mut row = [0.0; emitter::STRIDE];
+    row[emitter::ID] = id;
+    row[emitter::KIND] = 3.0;
+    row[emitter::CLASS] = class;
+    row[emitter::ALIVE] = 1.0;
+    row[emitter::GENERATION] = generation;
+    row[emitter::PILOTED] = piloted as u8 as f64;
+    row[emitter::SPEED_LIMIT] = 100.0;
+    row[emitter::HEALTH] = 100.0;
+    row[emitter::MAX_HEALTH] = 100.0;
+    row[emitter::X] = 20.0;
+    row
+}
+
+#[test]
+fn swbf2_vehicle_engine_ends_when_the_hull_disappears() {
+    for enhanced in [true, false] {
+        let mut rt = make_synth_swbf2();
+        rt.phase.frame[frame::ENHANCED] = if enhanced { 1.0 } else { 0.0 };
+        // A second hull nearby whose engine is a plain looping sound, not parameterized.
+        rt.phase.classes[1][class::ENGINE] = 20.0;
+        rt.phase.observe_emitter(&hull_row(3.0, 1.0, 1.0, true));
+        let t = step_n(&mut rt, 3, 0.0);
+        assert_eq!(live_engine_voices(&rt), 2, "both engines run (enhanced={enhanced})");
+
+        // The first hull is destroyed and leaves the feed entirely, the way a
+        // hull with no dying span goes: no dead row, its slot is retired.
+        let mut gone = rt.phase.emitters[2];
+        gone[emitter::KIND] = 0.0;
+        rt.phase.observe_emitter(&gone);
+        let t = step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "destroyed hull's engine ends (enhanced={enhanced})");
+        assert!(!rt.phase.playing(rt.phase.entity_state[2].primary));
+
+        // A replacement hull in the same slot, unpiloted, starts no engine;
+        // piloted, exactly one engine runs for it.
+        rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, false));
+        let t = step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "parked replacement is silent (enhanced={enhanced})");
+        rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, true));
+        let t = step_n(&mut rt, 5, t);
+        assert_eq!(live_engine_voices(&rt), 2, "replacement has only its own engine (enhanced={enhanced})");
+
+        // The plain-engine hull disappearing ends its loop too.
+        let mut gone = rt.phase.emitters[3];
+        gone[emitter::KIND] = 0.0;
+        rt.phase.observe_emitter(&gone);
+        step_n(&mut rt, 3, t);
+        assert_eq!(live_engine_voices(&rt), 1, "plain engine ends on disappearance (enhanced={enhanced})");
+    }
+}
+
+#[test]
+fn swbf2_vehicle_engine_death_and_driver_loss() {
+    let mut rt = make_synth_swbf2();
+    let t = step_n(&mut rt, 3, 0.0);
+    assert_eq!(live_engine_voices(&rt), 1);
+
+    // The driver is killed and the hull survives: it turns off where it sits.
+    rt.phase.emitters[2][emitter::PILOTED] = 0.0;
+    let t = step_n(&mut rt, 10, t);
+    assert_eq!(live_engine_voices(&rt), 0, "unpiloted hull turns off");
+    assert_eq!(rt.phase.emitters[2][emitter::KIND], 3.0);
+
+    // Destroyed after its driver was killed: nothing restarts, ever.
+    let mut gone = rt.phase.emitters[2];
+    gone[emitter::KIND] = 0.0;
+    rt.phase.observe_emitter(&gone);
+    let t = step_n(&mut rt, 120, t);
+    assert_eq!(live_engine_voices(&rt), 0);
+
+    // A fresh piloted hull in the slot, then a dead row: the engine ends.
+    rt.phase.observe_emitter(&hull_row(2.0, 0.0, 2.0, true));
+    let t = step_n(&mut rt, 3, t);
+    assert_eq!(live_engine_voices(&rt), 1);
+    rt.phase.emitters[2][emitter::ALIVE] = 0.0;
+    step_n(&mut rt, 3, t);
+    assert_eq!(live_engine_voices(&rt), 0, "a dead row ends the engine");
+}
+
 /// The player (own emitter 1) and the camera over him both move to (x, 0, z).
 fn stand(rt: &mut Runtime, x: f64, z: f64) {
     rt.phase.frame[frame::PX] = x;

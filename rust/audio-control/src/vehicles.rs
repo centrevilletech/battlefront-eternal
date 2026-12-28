@@ -105,7 +105,7 @@ impl Phase {
         for id in 0..self.turret_count { if index(self.turrets[id][t::OWNER]) == NONE && self.turrets[id][t::PRESENT] != 0.0 { self.turret(id, dt, true); } }
     }
     fn hull_turrets(&mut self, owner: usize, dt: f64, near: bool) { for id in 0..self.turret_count { if index(self.turrets[id][t::OWNER]) == owner && self.turrets[id][t::PRESENT] != 0.0 { self.turret(id, dt, near); } } }
-    fn quiet_hull_turrets(&mut self, owner: usize) {
+    pub(crate) fn quiet_hull_turrets(&mut self, owner: usize) {
         for id in 0..self.turret_count { if index(self.turrets[id][t::OWNER]) == owner { let mut s = self.turret_state[id]; self.quiet_turret(&mut s); s.initialized = false; self.turret_state[id] = s; } }
     }
     fn quiet_turret(&mut self, s: &mut Turret) { for a in &mut s.axes { self.stop(a.voice, 0.05); a.voice = SILENT; a.q = None; a.was_turning = false; a.retry.reset(); } }
