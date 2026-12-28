@@ -80,6 +80,7 @@ export global BattleModel {
     in-out property <bool> page-score-look: false;
     in-out property <bool> spawn-visible: false;
     in-out property <bool> scoreboard-visible: false;
+    in-out property <bool> classic-score-visible: false;
     in-out property <bool> pause-open: false;
     in-out property <bool> waiting-prompt-visible: false;
     // A line from the server in the middle of the screen (its "Waiting for players ..." while the
@@ -167,7 +168,8 @@ export global BattleModel {
     // Scoreboard properties
     in-out property <string> score-page: "table"; // "table" | "details" | "awards"
     in-out property <bool> score-is-end: false;
-    out property <bool> results-chat: !Stats2Model.active && self.score-is-end && !self.pause-open
+    out property <bool> results-chat: !Stats2Model.active && !self.pause-open
+        && (self.scoreboard-visible || self.classic-score-visible)
         && (self.chat-open || self.chat-lines.length > 0);
     in-out property <bool> score-show-ping: false;
     in-out property <string> score-sort-key: "kills";
@@ -621,14 +623,15 @@ component ResultsChat inherits Rectangle {
     in property <length> column;
     property <length> size: clamp(2.3 * Theme.vh, 14px, 22px);
     // Clip on whole lines, including the two that fit above a 640 by 400 Classic board.
-    property <length> pitch: round(self.size * 1.5 / 1px) * 1px;
+    property <length> pitch: round(self.size * Theme.font-natural-line / 1px) * 1px;
+    property <int> lines: max(1, floor(self.height / self.pitch));
     opacity: BattleModel.chat-opacity;
     clip: true;
     if BattleModel.chat-lines.length > 0: Rectangle {
         x: 0px;
         y: parent.height - self.height;
         width: root.column;
-        height: min(log.preferred-height, floor(root.height / root.pitch) * root.pitch);
+        height: min(log.preferred-height, root.lines * root.pitch);
         clip: true;
         background: Theme.bfe-dim;
         log := VerticalLayout {
@@ -644,9 +647,11 @@ component ResultsChat inherits Rectangle {
                 font-family: Theme.font-family;
                 font-size: root.size;
                 font-weight: 400;
-                line-height-factor: root.pitch / (root.size * Theme.font-natural-line);
                 min-width: 0px;
                 wrap: word-wrap;
+                // Keep the sender and opening words even when one message fills the strip.
+                max-lines: root.lines;
+                overflow: elide;
             }
         }
     }

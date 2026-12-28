@@ -22,7 +22,6 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);
     let board = ui.global::<BattleModel>();
-    board.set_score_is_end(true);
     board.set_chat_prompt("TEAM: ".into());
     board.set_chat_color(Color::from_rgb_u8(80, 255, 112));
 
@@ -32,8 +31,10 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
         (1280, 800, "eternal", "awards"),
         (1920, 1080, "eternal", "table"),
         (640, 400, "eternal", "classic"),
+        (1280, 800, "eternal", "peek"),
+        (640, 400, "bf1", "classic-peek"),
     ] {
-        let classic = page == "classic";
+        let classic = page.starts_with("classic");
         window.set_size(PhysicalSize::new(w, h));
         let theme = ui.global::<Theme>();
         theme.set_menu_theme(look.into());
@@ -41,7 +42,12 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
         theme.set_viewport_height(h as f32);
         board.set_page_score_look(!classic);
         board.set_scoreboard_visible(!classic);
-        board.set_score_page(page.into());
+        board.set_classic_score_visible(classic);
+        board.set_score_is_end(!page.ends_with("peek"));
+        board.set_score_page(match page {
+            "details" | "awards" => page.into(),
+            _ => "table".into(),
+        });
         board.set_chat_open(false);
         board.set_chat_draft("a long draft ".repeat(18).into());
         board.set_chat_lines(ModelRc::default());
@@ -55,12 +61,28 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             pixels
         };
         let empty = render();
-        // A single long message must wrap inside the header, even with no word breaks.
-        board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
-            text: "Test".repeat(60).into(),
-            color: Color::from_rgb_u8(255, 255, 64),
-        }])));
-        let wrapped = render();
+        // Changing only the sender or opening words must change the visible text.
+        // Changing just the end of a 240-character message must not.
+        let long = |name: &str, opening: &str, end: &str| {
+            board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
+                text: format!("{name}: {opening} {} {end}", "Test".repeat(57)).into(),
+                color: Color::from_rgb_u8(255, 255, 64),
+            }])));
+            render()
+        };
+        let wrapped = long("Pilot 1", "Meet at", "one");
+        assert!(
+            wrapped != long("Pilot 2", "Meet at", "one"),
+            "sender lost on {page}"
+        );
+        assert!(
+            wrapped != long("Pilot 1", "Wait at", "one"),
+            "opening lost on {page}"
+        );
+        assert!(
+            wrapped == long("Pilot 1", "Meet at", "two"),
+            "showing tail on {page}"
+        );
         let mut rows = wrapped
             .chunks_exact(w as usize)
             .enumerate()
@@ -114,13 +136,36 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
                 board.set_chat_caret_visible(true);
             }
         }
+
+        // Closing the board must restore the regular in-play chat position.
+        board.set_scoreboard_visible(false);
+        board.set_classic_score_visible(false);
+        board.set_score_is_end(false);
+        assert!(!board.get_results_chat());
+        board.set_chat_open(false);
+        board.set_chat_lines(ModelRc::default());
+        let live = render();
+        board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
+            text: "Pilot: back in play".into(),
+            color: Color::from_rgb_u8(255, 255, 64),
+        }])));
+        let y = render()
+            .iter()
+            .zip(&live)
+            .position(|(pixel, old)| pixel != old)
+            .expect("missing in-play chat") as u32
+            / w;
+        assert!(
+            (h / 5..h / 5 + 40).contains(&y),
+            "in-play chat moved to {y}"
+        );
     }
 
+    board.set_scoreboard_visible(true);
     board.set_pause_open(true);
     assert!(!board.get_results_chat());
     board.set_pause_open(false);
-    board.set_score_is_end(false);
-    assert!(!board.get_results_chat());
+    assert!(board.get_results_chat());
     board.set_score_is_end(true);
     ui.global::<Stats2Model>().set_active(true);
     assert!(!board.get_results_chat());
