@@ -88,6 +88,12 @@ at the drawn muzzle within 24 ticks of execution. Sniper streaks then fade at
 the shortened endpoint. Own predicted hits retain immediate feedback. Dynamic
 projectiles coast between samples and end at the terminal tick.
 
+For Battlefront II automatic infantry weapons with base spread, the client
+draws a predicted bolt when replay supplies its angular offsets. Held fire
+can return two zero offsets because replay lacks the battle's random draws.
+In that case the client draws the battle's launch when it arrives. The firing
+animation and sound still start on the local shot.
+
 Accepted explosion events wait for the visual clock, independently of newer
 snapshot receipt. Once received within their wire lifetime, they display once
 on the initial eligible rendered frame, including after a slow frame. Expired

@@ -158,6 +158,7 @@ fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired
 #[derive(Clone, Copy)]
 struct Barrel {
     mounted: bool,
+    needs_spread: bool,
     definition: usize,
     style: usize,
     speed: f64,
@@ -165,6 +166,21 @@ struct Barrel {
     fade: f64,
     elevate: f64,
 }
+
+impl Barrel {
+    // Only a press carries a spread seed. For held repeats the replay takes
+    // the middle of every draw, so each pair subtracts to zero. Drawing that
+    // straight bolt would claim and hide the battle's actual launch.
+    fn can_predict(self, spread: [f64; 2]) -> bool {
+        !self.needs_spread || spread != [0.; 2]
+    }
+}
+
+fn needs_spread(record: &bfe_content::Value, charge: Option<&bfe_content::Value>, swbf2: bool, mounted: bool) -> bool {
+    let field = |key| charge.and_then(|c| c.get(key)).or_else(|| record.get(key)).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
+    swbf2 && !mounted && field("TriggerSingle") <= 0. && (field("YawSpread") > 0. || field("PitchSpread") > 0.)
+}
+
 // What a weapon's rocket, shell or grenade needs to be drawn ahead of the
 // world: its round's wire class and style, its speed at launch, acceleration
 // and top speed (a 2005 missile leaves at MinSpeed and speeds up to Velocity),
@@ -1087,6 +1103,7 @@ impl Combat {
                         let or = |n: f64, default: f64| if n != 0. && !n.is_nan() { n } else { default };
                         Some(Barrel {
                             mounted,
+                            needs_spread: needs_spread(record, charge, swbf2, mounted),
                             definition,
                             style: definitions.get(definition).copied().flatten()?,
                             speed: or(number(round, "Velocity"), 100.).clamp(1., 2000.),
@@ -1338,7 +1355,7 @@ impl Combat {
             }
             return;
         };
-        if self.cosmetics.len() == COSMETICS {
+        if self.cosmetics.len() == COSMETICS || !barrel.can_predict(spread) {
             return;
         }
         // The spread: a turn about the vertical, then a tip about the
@@ -2990,6 +3007,25 @@ impl Combat {
 
 #[cfg(test)]
 mod record_tests {
+    #[test]
+    fn a_2005_rifle_waits_for_the_battles_ray_when_replay_has_no_spread() {
+        use super::{needs_spread, Barrel};
+        let def = bfe_content::json::parse(r#"{"YawSpread":0.4,"PitchSpread":0.3}"#).unwrap();
+        let exact = bfe_content::json::parse(r#"{"YawSpread":0,"PitchSpread":0}"#).unwrap();
+        let rifle = Barrel {
+            mounted: false, needs_spread: needs_spread(&def, None, true, false),
+            definition: 1, style: 1, speed: 100., span: 1., fade: 0., elevate: 0.,
+        };
+        assert!(!rifle.can_predict([0., 0.]));
+        assert!(rifle.can_predict([0., 0.001]));
+        let single = bfe_content::json::parse(r#"{"TriggerSingle":1}"#).unwrap();
+        assert!(!needs_spread(&def, Some(&single), true, false));
+        assert!(!needs_spread(&def, Some(&exact), true, false));
+        assert!(needs_spread(&exact, Some(&def), true, false));
+        assert!(!needs_spread(&def, None, true, true));
+        assert!(!needs_spread(&def, None, false, false));
+    }
+
     #[test]
     fn mounted_round_keeps_bound_ordnance_and_infantry_keeps_charge_and_elevation() {
         let def = bfe_content::json::parse(r#"{"ordnance":{"base":"bolt"},"ShotElevate":0.4}"#).unwrap();
