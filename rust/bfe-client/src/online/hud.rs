@@ -1736,6 +1736,7 @@ impl Hud {
             if by_crew && kind == k::VEHICLE {
                 let holder = self.feed.holder(row[r::ID] as u32, row[r::GENERATION] as u32);
                 let (team, vacant) = holder.map_or((row[r::TEAM], true), |(team, vacant)| (f64::from(team), vacant));
+                // Zero keeps the unit's own team. Each change of crew gets a new nonzero value.
                 let changes = self.feed.changes(row[r::ID] as u32, row[r::GENERATION] as u32);
                 (input[U::TEAM], input[U::VACANT], input[U::TEAM_BY_CREW]) = (team, f64::from(vacant), 1. + f64::from(changes));
             }
