@@ -1065,10 +1065,11 @@ fn contact_effects(record: &Value, strings: &mut crate::store::Strings) -> conta
             .filter(|n| !n.is_empty())
             .map(|n| strings.intern_str(n))
     };
+    let hit = name(melee, "HitEffect").or_else(|| name(melee, "AddHitEffect"));
     contact::ContactEffects {
-        hit: name(melee, "HitEffect").or_else(|| name(melee, "AddHitEffect")),
+        hit,
         deflect: name(melee, "DeflectEffect"),
-        thrown_hit: name(thrown, "ImpactEffect"),
+        thrown_hit: name(thrown, "ImpactEffect").or(hit),
     }
 }
 
@@ -1941,6 +1942,34 @@ impl Infantry {
             .is_some_and(|hero| hero.attacked)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_empty(capacity: usize) -> Self {
+        Self {
+            power_kits: Vec::new(),
+            classes: Vec::new(),
+            lives: (0..capacity).map(|_| None).collect(),
+            bot_inputs: bot_input::BotInputs::new(capacity),
+            mailbox: 0,
+            player: 0,
+            weapons: Vec::new(),
+            heroes: (0..capacity).map(|_| None).collect(),
+            sample: None,
+            contacts: Contacts::default(),
+            strike: None,
+            bolts: Vec::new(),
+            bullets: Vec::new(),
+            observed: vec![None; capacity],
+            life_serial: 0,
+            tick: 0,
+            flag_carriers: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_test_contact(&mut self, contact: contact::Contact) {
+        self.contacts.push(contact);
+    }
+
     fn combo_turn_factor(&self, slot: u32, class_index: usize) -> f64 {
         let Some(hero) = self
             .heroes
@@ -2660,6 +2689,34 @@ mod presentation_tests {
         assert_eq!(
             fx.hit.map(|s| String::from_utf16_lossy(strings.units(s))),
             Some("saber_spark_fallback".into())
+        );
+
+        // A 2005 saber throw ordnance omits ImpactEffect and uses the wielded melee HitEffect.
+        let stock_hero = bfe_content::json::parse(
+            r#"{"weapons":[
+                {"base":"melee","class":"blade","HitEffect":"com_sfx_sabrehit","DeflectEffect":"com_sfx_sabredeflect","comboBindings":[{"mode":"melee"}]},
+                {"base":"meleethrow","class":"toss","ordnance":{"ImpactEffectWater":"com_sfx_watersplash_ord"}}
+            ]}"#,
+        )
+        .unwrap();
+        let stock_fx = contact_effects(&stock_hero, &mut strings);
+        assert_eq!(
+            stock_fx.thrown_hit.map(|s| String::from_utf16_lossy(strings.units(s))),
+            Some("com_sfx_sabrehit".into()),
+            "saber throw without ordnance ImpactEffect must fall back to melee HitEffect"
+        );
+        // An authored ordnance ImpactEffect still takes precedence over melee HitEffect.
+        let mod_hero = bfe_content::json::parse(
+            r#"{"weapons":[
+                {"base":"melee","class":"blade","HitEffect":"com_sfx_sabrehit","comboBindings":[{"mode":"melee"}]},
+                {"base":"meleethrow","class":"toss","ordnance":{"ImpactEffect":"mod_throw_spark"}}
+            ]}"#,
+        )
+        .unwrap();
+        let mod_fx = contact_effects(&mod_hero, &mut strings);
+        assert_eq!(
+            mod_fx.thrown_hit.map(|s| String::from_utf16_lossy(strings.units(s))),
+            Some("mod_throw_spark".into())
         );
 
         // Dead soldier in Thrown -> Tumble -> Landed -> RestDead publishes 1 -> 2 -> 3 -> 6.

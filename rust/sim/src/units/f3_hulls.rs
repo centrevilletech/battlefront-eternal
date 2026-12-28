@@ -299,25 +299,26 @@ pub(crate) fn mutate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehic
 /// Vehicles.struck accepts only the actual hull collision owner. A stale body
 /// reference must not redirect a projectile to a recycled vehicle slot.
 pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner,
-    point: Option<Vector3>, services: WorldServices<'_>) {
-    let Some(r) = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten() else { return };
-    let Some(v) = world_ctx.sim.store.vehicle.get(r).filter(|v| v.body == body) else { return };
+    point: Option<Vector3>, services: WorldServices<'_>) -> bool {
+    let Some(r) = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten() else { return false };
+    let Some(v) = world_ctx.sim.store.vehicle.get(r).filter(|v| v.body == body) else { return false };
     // Vehicles.struck multiplies the authored health scale before friendly
     // fire. Keep that order even when either factor happens to be zero.
     let typed = packet.scales[binding(world_ctx.units.hulls.get_or_insert_with(Hulls::default), r).health as usize];
     let (team, human, _) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, v.team.unwrap_or(0.0), false, f3::friendly_fire_in(&world_ctx.units));
     let spot = point.map_or(1.0, |point| weak_spot(world_ctx, v, &point));
-    let (before, hull_team) = (v.health, v.team);
+    let (was_alive, before, hull_team) = (v.alive, v.health, v.team);
     let amount = packet.damage * typed * scale * spot;
     if !amount.is_finite() {
         world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle strike damage");
-        return;
+        return false;
     }
     // Take `firing` before `mutate_in` so any nested wreck explosion sees None and can never
     // credit a second hull to the launching weapon.
     let firing = world_ctx.units.hulls.as_mut().and_then(|hulls| hulls.firing.take());
     mutate_in(world_ctx, r, amount, Some(owner), services);
+    let hurt = was_alive && world_ctx.sim.store.vehicle.get(r).is_none_or(|v| v.health < before);
     if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         strike_in(world_ctx, r, owner, before, spot > 1.0);
         // The round that destroyed the hull: its weapon's medal counts the kill (Demolition).
@@ -330,6 +331,7 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
             }
         }
     }
+    hurt
 }
 
 /// The weapon and credit of the round or its own impact blast that follows (None after it).

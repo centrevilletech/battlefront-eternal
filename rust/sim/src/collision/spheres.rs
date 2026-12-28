@@ -7,6 +7,7 @@
 
 use crate::collision::{apply_matrix4, dot, f32_at, grid_raycast, js_max, js_min, sub, tree_mask_matches, triangle_normal, Corner, Corners, Ray, State, Tree, MAX_BODIES};
 use super::CollisionOwner;
+use crate::combat::combo::sweep::nearest_on_triangle;
 
 /// BLOCKER_POLYGONS: the vehicle-only barriers' polygon numbers
 /// are their own plus this.
@@ -760,20 +761,52 @@ fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radi
 
 fn visit_tree(s: &State, tree: usize, bounds: &Bounds, category: u8,
     mut visit: impl FnMut([f64; 3], [f64; 3], [f64; 3]) -> bool) -> bool {
+    visit_faces(s, tree, bounds, category, |_, a, b, c| visit(a, b, c))
+}
+
+fn visit_faces(s: &State, tree: usize, bounds: &Bounds, category: u8,
+    mut visit: impl FnMut(usize, [f64; 3], [f64; 3], [f64; 3]) -> bool) -> bool {
     let t = &s.trees[tree];
     let mut node = |n: &Bounds| box_intersects(n, bounds);
     match &s.positions[t.positions] {
         Corners::F32(p) => shapecast(t, &mut node, &mut |i| {
             if !tree_mask_matches(t, i, category) { return false; }
             let (a, b, c) = corners(t, p.as_slice(), i);
-            visit(a, b, c)
+            visit(i, a, b, c)
         }),
         Corners::F64(p) => shapecast(t, &mut node, &mut |i| {
             if !tree_mask_matches(t, i, category) { return false; }
             let (a, b, c) = corners(t, p.as_slice(), i);
-            visit(a, b, c)
+            visit(i, a, b, c)
         }),
     }
+}
+
+/// Where a blade from `from` to `to` meets the body in `slot`, the place nearest `eye` if there are
+/// more: its line crosses a face, or, on a vehicle's hull, its `radius` reaches a triangle marked as
+/// a volume (`mask::VOLUME`). A hull without marks has no volumes.
+pub(crate) fn blade_meets_body(s: &State, slot: usize, from: [f64; 3], to: [f64; 3], radius: f64, eye: [f64; 3]) -> Option<[f64; 3]> {
+    use bfe_content::collision::mask;
+    let body = &s.bodies[slot];
+    let hull = body.moving && !body.prop && !s.trees[body.tree].masks.is_empty();
+    let radius = if hull { radius } else { 0.0 };
+    let around = |a: [f64; 3], b: [f64; 3], r: f64| -> Bounds {
+        std::array::from_fn(|i| if i < 3 { js_min(a[i], b[i]) - r } else { js_max(a[i - 3], b[i - 3]) + r })
+    };
+    if !box_intersects(&body.bounds, &around(from, to, radius)) { return None; }
+    let local = |p| if body.moving { apply_matrix4(&body.inverse, p) } else { p };
+    let (from, to, eye) = (local(from), local(to), local(eye));
+    let mut met: Option<([f64; 3], f64)> = None;
+    let masks = &s.trees[body.tree].masks;
+    visit_faces(s, body.tree, &around(from, to, radius), mask::ORDNANCE, |i, a, b, c| {
+        // An absent or zero category mask accepts shots, but has no volume mark.
+        let limit = if masks.get(i).is_some_and(|m| m & mask::VOLUME != 0) { radius } else { 0.0 };
+        let (point, near) = nearest_on_triangle(from, to, a, b, c);
+        let far = distance_sq(point, eye);
+        if near <= limit * limit && met.is_none_or(|(_, best)| far < best) { met = Some((point, far)); }
+        false
+    });
+    met.map(|(point, _)| if body.moving { apply_matrix4(&body.matrix, point) } else { point })
 }
 
 /// The closest point on a surface inside the sphere. A grazing item needs

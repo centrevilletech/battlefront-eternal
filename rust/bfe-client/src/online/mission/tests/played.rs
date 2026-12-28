@@ -3854,4 +3854,5 @@ mod flight;
 mod herospawn;
 mod modded;
 mod repair;
+mod saber_trail;
 mod spacesnap;

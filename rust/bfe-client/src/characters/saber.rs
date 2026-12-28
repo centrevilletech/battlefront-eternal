@@ -272,6 +272,21 @@ impl Edge {
     pub fn socket(&self) -> &Matrix4 {
         &self.emitter.socket
     }
+    /// The edge a class's data gives, with nothing registered for drawing.
+    #[cfg(test)]
+    pub fn unregistered(data: &assets::Edge) -> Self {
+        let row = [0.; draw::REC_STRIDE];
+        Self {
+            emitter: data.emitter,
+            turn_on_time: data.turn_on_time,
+            blade: row,
+            glow: row,
+            glow_tinted: row,
+            trail_row: row,
+            trail: data.trail.map(|_| 1),
+            own: data.own,
+        }
+    }
 
     fn glow_row(&self, enhanced: bool) -> &Row {
         if enhanced && !self.own {
@@ -569,61 +584,68 @@ impl History {
         } else {
             false
         };
-        let lifetime = pool.trail_lifetime_for(edge);
-        if let Some(texture) = edge
-            .trail
-            .filter(|_| pool.jobs.len() < MAX_RIBBONS && self.recent_attack(tick, lifetime))
-        {
-            let mut ribbon = Job::new(with_fade(edge.trail_row, fade), texture, base, id, part + 2, lifetime);
-            let mut samples = [([Vector3::default(); 2], 0.0_f64); MAX_SAMPLES];
-            let mut n = 0usize;
-            if current.active {
-                samples[0] = ([base, tip], 0.);
-                n = 1;
-            }
-            let mut last = [base, tip];
-            let mut last_age = 0.;
-            let mut active = current.active;
-            for p in std::iter::once(&current).chain(past) {
-                let age = (tick - f64::from(p.tick)).max(0.);
-                if age > last_age && active && p.active {
-                    let mut older = p.ends;
-                    if age > lifetime {
-                        for (dst, from) in older.iter_mut().zip(last) {
-                            let mut end = from;
-                            end.lerp(dst, (lifetime - last_age) / (age - last_age));
-                            *dst = end;
-                        }
-                    }
-                    if n == 0 {
-                        samples[0] = (last, last_age);
-                        n = 1;
-                    }
-                    if n < MAX_SAMPLES {
-                        samples[n] = (older, age.min(lifetime));
-                        n += 1;
-                    }
-                } else if n >= 2 {
-                    ribbon.emit_hermite(&samples[..n]);
-                    n = 0;
-                } else if age > last_age && (!active || !p.active) {
-                    n = 0;
-                }
-                if age >= lifetime {
-                    break;
-                }
-                last = p.ends;
-                last_age = age;
-                active = p.active;
-            }
-            if n >= 2 {
-                ribbon.emit_hermite(&samples[..n]);
-            }
-            if ribbon.segments > 0 {
-                pool.jobs.push(ribbon);
-            }
+        if pool.jobs.len() < MAX_RIBBONS {
+            pool.jobs.extend(self.trail(edge, hand, fade, tick, (id, part), pool.trail_lifetime_for(edge)));
         }
         blade
+    }
+    /// How far the trail drawn at `tick` reaches, in metres from the blade: none without one.
+    #[cfg(test)]
+    pub fn trail_reach(&self, edge: &Edge, hand: &Matrix4, tick: f64, lifetime: f64) -> Option<f64> {
+        Some(self.trail(edge, hand, 0., tick, ((0, 0), 0), lifetime)?.radius.sqrt())
+    }
+    /// The swing or flight trail behind the blade as it is at `tick`, held or flying at `hand`.
+    fn trail(&self, edge: &Edge, hand: &Matrix4, fade: f64, tick: f64, (id, part): ((u32, u32), usize), lifetime: f64) -> Option<Job> {
+        let texture = edge.trail.filter(|_| self.recent_attack(tick, lifetime))?;
+        let mut past = self.newest_first().skip_while(|p| f64::from(p.tick) > tick);
+        let current = past.next().or_else(|| self.newest_first().last())?;
+        let [base, tip] = edge.emitter.ends(hand, current.length_at(tick, edge.turn_on_time));
+        let mut ribbon = Job::new(with_fade(edge.trail_row, fade), texture, base, id, part + 2, lifetime);
+        let mut samples = [([Vector3::default(); 2], 0.0_f64); MAX_SAMPLES];
+        let mut n = 0usize;
+        if current.active {
+            samples[0] = ([base, tip], 0.);
+            n = 1;
+        }
+        let mut last = [base, tip];
+        let mut last_age = 0.;
+        let mut active = current.active;
+        for p in std::iter::once(current).chain(past) {
+            let age = (tick - f64::from(p.tick)).max(0.);
+            if age > last_age && active && p.active {
+                let mut older = p.ends;
+                if age > lifetime {
+                    for (dst, from) in older.iter_mut().zip(last) {
+                        let mut end = from;
+                        end.lerp(dst, (lifetime - last_age) / (age - last_age));
+                        *dst = end;
+                    }
+                }
+                if n == 0 {
+                    samples[0] = (last, last_age);
+                    n = 1;
+                }
+                if n < MAX_SAMPLES {
+                    samples[n] = (older, age.min(lifetime));
+                    n += 1;
+                }
+            } else if n >= 2 {
+                ribbon.emit_hermite(&samples[..n]);
+                n = 0;
+            } else if age > last_age && (!active || !p.active) {
+                n = 0;
+            }
+            if age >= lifetime {
+                break;
+            }
+            last = p.ends;
+            last_age = age;
+            active = p.active;
+        }
+        if n >= 2 {
+            ribbon.emit_hermite(&samples[..n]);
+        }
+        (ribbon.segments > 0).then_some(ribbon)
     }
 }
 struct Job {
@@ -1034,5 +1056,27 @@ mod tests {
         off_at_idle.publish(20, &hand, &edge, false, false, false);
         let both_mid = off_at_idle.newest_first().next().unwrap().length_at(23., edge.turn_on_time);
         assert!((both_mid - 0.75 * 0.5).abs() < 1e-6, "combined {both_mid}");
+    }
+
+    #[test]
+    fn a_blades_trail_is_counted_for_its_lifetime_in_classic_and_enhanced() {
+        let mut edge = test_edge(DEFAULT_TURN_ON_TIME);
+        edge.trail = Some(1);
+        let mut h = History::default();
+        for t in 10..=14u32 {
+            let mut m = Matrix4::default();
+            m.elements[12] = f64::from(t - 10) * 0.4;
+            h.publish(t, &m, &edge, true, true, true);
+        }
+        // Active during motion in both Classic (7.2 ticks) and Enhanced (12.0 ticks).
+        assert_eq!(h.budget(&edge, 14., CLASSIC_TRAIL_LIFETIME), (2, 1));
+        assert_eq!(h.budget(&edge, 14., ENHANCED_TRAIL_LIFETIME), (2, 1));
+        // After 8 ticks (past Classic 7.2, within Enhanced 12.0): Classic expires, Enhanced persists.
+        let mut end = Matrix4::default();
+        end.elements[12] = 1.6;
+        h.publish(15, &end, &edge, true, true, false);
+        assert_eq!(h.budget(&edge, 22., CLASSIC_TRAIL_LIFETIME), (2, 0));
+        assert_eq!(h.budget(&edge, 22., ENHANCED_TRAIL_LIFETIME), (2, 1));
+        assert_eq!(h.budget(&edge, 27., ENHANCED_TRAIL_LIFETIME), (2, 0));
     }
 }

@@ -13,8 +13,12 @@ use crate::combat::impacts::HealthScale;
 use crate::gen::{HitShape, ShapeType};
 use crate::ordnance::math::{self as om, V3};
 
-/// Maximum number of distinct targets stored in one attack's hit list.
+/// Maximum number of distinct targets of one kind stored in one attack's hit list.
 pub const MAX_TARGETS_PER_ATTACK: usize = 8;
+
+/// Soldiers and bodies each have their own [`MAX_TARGETS_PER_ATTACK`] places in the list, so the
+/// vehicles and buildings an attack meets never take a soldier's.
+pub const MAX_LISTED_TARGETS: usize = 2 * MAX_TARGETS_PER_ATTACK;
 
 /// Maximum number of concurrent active per-attack hit lists tracked per hero
 /// without heap allocation.
@@ -293,7 +297,7 @@ impl Default for TargetId {
 }
 
 /// Per-attack (or shared nonzero low-20-bit `AttackId`) hit list storing up to
-/// [`MAX_TARGETS_PER_ATTACK`] struck or blocked targets until
+/// [`MAX_TARGETS_PER_ATTACK`] struck or blocked targets of each kind until
 /// `expires_at + HIT_LIST_LINGER_SECS` on the current state's evaluation clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitListRecord {
@@ -304,7 +308,7 @@ pub struct HitListRecord {
     pub shared_id: u32,
     /// Stored attack window end time on the current state's evaluation clock.
     pub expires_at: f64,
-    targets: [TargetId; MAX_TARGETS_PER_ATTACK],
+    targets: [TargetId; MAX_LISTED_TARGETS],
     len: u8,
 }
 
@@ -320,7 +324,7 @@ impl HitListRecord {
             attack_key,
             shared_id,
             expires_at,
-            targets: [TargetId::Life(0); MAX_TARGETS_PER_ATTACK],
+            targets: [TargetId::Life(0); MAX_LISTED_TARGETS],
             len: 0,
         }
     }
@@ -331,7 +335,11 @@ impl HitListRecord {
         expires_at: f64,
         slice: &[TargetId],
     ) -> Option<Self> {
-        if slice.len() > MAX_TARGETS_PER_ATTACK {
+        if slice.len() > MAX_LISTED_TARGETS {
+            return None;
+        }
+        let bodies = slice.iter().filter(|id| matches!(id, TargetId::Body { .. })).count();
+        if bodies > MAX_TARGETS_PER_ATTACK || slice.len() - bodies > MAX_TARGETS_PER_ATTACK {
             return None;
         }
         let mut rec = Self::new(attack_key, shared_id, expires_at);
@@ -353,11 +361,11 @@ impl HitListRecord {
     }
 
     pub fn is_full(&self) -> bool {
-        (self.len as usize) >= MAX_TARGETS_PER_ATTACK
+        (self.len as usize) >= MAX_LISTED_TARGETS
     }
 
     pub fn targets(&self) -> &[TargetId] {
-        let n = (self.len as usize).min(MAX_TARGETS_PER_ATTACK);
+        let n = (self.len as usize).min(MAX_LISTED_TARGETS);
         &self.targets[..n]
     }
 
@@ -366,13 +374,14 @@ impl HitListRecord {
     }
 
     pub fn record_target(&mut self, target_id: TargetId) -> bool {
-        if self.has_target(target_id) {
+        if self.is_full() || self.has_target(target_id) {
             return false;
         }
-        let n = (self.len as usize).min(MAX_TARGETS_PER_ATTACK);
-        if n >= MAX_TARGETS_PER_ATTACK {
+        let body = |t: &TargetId| matches!(t, TargetId::Body { .. });
+        if self.targets().iter().filter(|t| body(t) == body(&target_id)).count() >= MAX_TARGETS_PER_ATTACK {
             return false;
         }
+        let n = self.targets().len();
         self.targets[n] = target_id;
         self.len = (n + 1) as u8;
         true
@@ -478,7 +487,7 @@ impl<const N: usize> HitLists<N> {
             .is_some_and(|idx| self.lists[idx].has_target(target_id))
     }
 
-    /// Record a struck or blocked target in the attack's own 8-target hit list
+    /// Record a struck or blocked target in the attack's hit list
     /// without affecting any unrelated attack list or extending an already
     /// scheduled expiry time.
     pub fn record(
@@ -889,6 +898,12 @@ fn segment_intersects_triangle(s0: V3, s1: V3, a: V3, b: V3, c: V3) -> Option<V3
     } else {
         None
     }
+}
+
+/// The point of triangle `(a, b, c)` nearest segment `(s0, s1)`, and their squared distance.
+pub(crate) fn nearest_on_triangle(s0: V3, s1: V3, a: V3, b: V3, c: V3) -> (V3, f64) {
+    let (_, point, distance_sq) = closest_segment_triangle(s0, s1, a, b, c);
+    (point, distance_sq)
 }
 
 /// Exact minimum squared distance between segment `(s0, s1)` and triangle `(a, b, c)`.

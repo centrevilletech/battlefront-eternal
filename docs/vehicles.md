@@ -1363,7 +1363,8 @@ Soldiers' shots and bots' sight end at a craft's bodies for shots, parked or
 flying; a bot aboard one sees past it, and past the craft its target is aboard.
 A shot hurts the craft at the next step of the battlefield, by its scale for
 vehicles and the friendly-fire rule; a craft it destroys loses its crew, to the
-shooter's credit. The blasts of soldiers' weapons do not reach craft yet.
+shooter's credit. The blasts of soldiers' weapons reach craft the same way, by
+the same falloff, cover and friendly-fire rules as a craft round's own blast.
 
 Ship self-turrets test range, line of sight, angle and warm-up before firing. A
 ship gun's placed class, its weapon, the weapon's ordnance and the ordnance's

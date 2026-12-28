@@ -233,6 +233,9 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
         if unit.removed || !(unit.alive || unit.dead) {
             return None;
         }
+        // Craft crew ride in the space battlefield's seats, outside the ground seat table.
+        // The blast reaches them through destruction of their craft.
+        if self.w.in_space_craft(r) { return None; }
         if unit.seat.is_some() && !crate::units::live_pose::blastable_in(self.w, r.slot) { return None; }
         Some(r)
     }
@@ -268,6 +271,8 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
     fn blast_hulls(&mut self, packet: &super::impacts::BlastPacket, at: &Vector3, _: Attacker) {
         crate::units::f3_hulls::blast_in(self.w, *packet, *at, self.owner,
             crate::units::f3::required_services!(&mut self.w.units; self.recon.as_mut(),()).reborrow());
+        // 2005 space battles only: the blast reaches craft as it reaches hulls.
+        if self.w.space.is_some() { crate::space::blast_in(self.w, *packet, [at.x, at.y, at.z], self.owner); }
     }
     fn blast_items(&mut self, _: &super::impacts::BlastPacket, at: &Vector3) {
         // Items.blast marks a mine gone before its own explosion. The same
@@ -330,12 +335,14 @@ pub(crate) fn blow_apart_in(w: &mut crate::world::owner::World, reference: Ref<U
 /// Game.onHit visits prop owners before hulls, for both ordinary rounds and
 /// heroes' fixed melee packet. A blade's absent direction remains absent in
 /// Turret.onDamaged rather than fabricating a known directional damage source.
+/// Whether a building or a ground hull lost health or shield to it.
 pub(crate) fn hit_body_packet_in(w: &mut crate::world::owner::World, body: Ref<crate::gen::Body>, packet: super::impacts::HitPacket,
-    owner: OrdnanceOwner, direction: Option<Vector3>, point: Option<Vector3>, mut services: f3::WorldServices<'_>) {
-    crate::units::f3_props::struck_in(w, body, packet, owner, direction, services.reborrow());
-    crate::units::f3_hulls::struck_in(w, body, packet, owner, point, services.reborrow());
+    owner: OrdnanceOwner, direction: Option<Vector3>, point: Option<Vector3>, mut services: f3::WorldServices<'_>) -> bool {
+    let prop = crate::units::f3_props::struck_in(w, body, packet, owner, direction, services.reborrow());
+    let hull = crate::units::f3_hulls::struck_in(w, body, packet, owner, point, services.reborrow());
     // 2005 space battles only: a craft's body.
-    if w.space.is_some() { crate::space::struck_in(w, body, packet, owner); }
+    if w.space.is_some() { crate::space::struck_in(w, body, packet, owner, None); }
+    prop || hull
 }
 
 /// OrdnanceWorld.hitUnit resolves a beam's current Damage override separately

@@ -875,19 +875,26 @@ pub(crate) fn building_state_in(units: &mut super::owner::Units, body: Ref<Body>
     let entry = &props.entries[index];
     entry.bodies.contains(&Some(body)).then_some(entry.geometry_state)
 }
-pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) {
-    let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return };
+pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) -> bool {
+    let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return false };
     let swbf2 = swbf2_buildings(world_ctx);
     let (matches_body, collidable, target_team) = {
         let entry = &f3::props_read(&world_ctx.units).entries[index];
         (entry.bodies.contains(&Some(body)), entry.collidable, entry.team)
     };
-    if !matches_body || (swbf2 && !collidable) { return; }
+    if !matches_body || (swbf2 && !collidable) { return false; }
     let (team, human, attacker) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, target_team, false, f3::friendly_fire_in(&world_ctx.units));
     let typed = packet.scales[HealthScale::Building as usize];
     let hit = Some(HitInfo { direction, amount: packet.damage * scale, typed, generic: packet.shield });
+    let left = |w: &crate::world::owner::World| {
+        let entry = &f3::props_read(&w.units).entries[index];
+        (entry.frame(&w.battle).health, entry.shields.current)
+    };
+    let before = left(world_ctx);
     mutate_in(world_ctx, index, packet.damage * typed * scale, Some(attacker), hit, services);
+    let after = left(world_ctx);
+    after.0 < before.0 || after.1 < before.1
 }
 // OrdnanceWorld.hit uses a following beam's current damage override while
 // retaining its immutable health and shield factors from the prepared class.

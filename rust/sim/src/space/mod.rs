@@ -42,6 +42,7 @@ use crate::collision::spheres::Bounds;
 use crate::collision::{CollisionOwner, Hit, Ray, MISS};
 use crate::combat::impacts::team_damage;
 use crate::gen::{Attacker, OrdnanceOwner, UnitBody};
+use crate::units::infantry::contact::BladeMark;
 use crate::units::{f3, f3_props};
 use crate::world::admit::rows::Cx;
 use crate::world::owner::World;
@@ -118,6 +119,8 @@ struct PendingBlast {
     emitter: Option<combat::EmittingBody>,
     weapon_index: u8,
     explosion: bool,
+    /// A soldier's blast: it has already hurt everyone and everything but the craft.
+    craft_only: bool,
 }
 
 /// What a soldier's shot did to a craft, until the battlefield's next step.
@@ -126,6 +129,8 @@ struct PendingHit {
     fighter: usize,
     generation: u32,
     packet: SpaceDamagePacket,
+    /// What a blade's strike shows, if it does damage.
+    blade: Option<BladeMark>,
 }
 
 /// No fewer than the shots soldiers can have in flight at once.
@@ -1979,6 +1984,7 @@ impl SpaceBattlefield {
                             emitter: Some(combat::EmittingBody::Building { index: building_index, life: f3_props::owner_in(world, building_index).life }),
                             weapon_index: 0,
                             explosion: true,
+                            craft_only: false,
                         });
                     }
                 }
@@ -1998,6 +2004,7 @@ impl SpaceBattlefield {
                 emitter: proj.emitter,
                 weapon_index: proj.weapon_index,
                 explosion: false,
+                craft_only: false,
             });
         }
     }
@@ -2063,6 +2070,9 @@ impl SpaceBattlefield {
                 world,
             );
             self.record_blast(&blast, SpaceImpactTarget::Fighter { index: fidx, generation }, outcome);
+        }
+        if blast.craft_only {
+            return;
         }
         for soldier in self.soldier_cache.iter().copied() {
             soldier_blast(world, soldier, &blast, ff_enabled, weapon);
@@ -2475,6 +2485,7 @@ impl SpaceBattlefield {
                                 emitter: Some(combat::EmittingBody::Building { index: bidx, life }),
                                 weapon_index: 0,
                                 explosion: true,
+                                craft_only: false,
                             });
                         }
                     }
@@ -3077,6 +3088,10 @@ impl SpaceBattlefield {
                 continue;
             }
             let outcome = self.damage_fighter_inner(hit.fighter, &hit.packet, ff_enabled, world);
+            if let Some(mut mark) = hit.blade.filter(|_| outcome.hull_loss > 0.0 || outcome.shield_loss > 0.0) {
+                mark.contact.tick = mark.contact.tick.saturating_add(1);
+                mark.show(world);
+            }
             self.record_impact(SpaceImpact {
                 cause: SpaceImpactCause::Round { weapon: 0 },
                 emitter: None,
@@ -3625,15 +3640,9 @@ pub(crate) fn craft_body_in(world: &World, unit: crate::store::Ref<crate::gen::U
     world.fleet.collision.as_ref()?.kernel_reference(body as usize)
 }
 
-/// A soldier's shot or blade struck `body`. What it does to a craft waits for
-/// the battlefield's next step: a craft it destroys loses its crew, and their
-/// deaths need the services the soldiers' own phases hold meanwhile.
-pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner) {
-    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return; };
-    let Some((fighter, generation)) = world.space().and_then(|space| match space.body_owner(kernel as i32) {
-        SpaceBodyOwner::Fighter(f) => Some((f, space.fighters[f].generation)),
-        _ => None,
-    }) else { return; };
+/// Whose shot or blast it was, in the battlefield's own terms: the retained
+/// launch life to credit, its team and whether a bot set it off.
+fn blast_attacker(world: &mut World, owner: OrdnanceOwner) -> (Option<SpaceOwner>, i32, bool) {
     let (team, human, _) = crate::combat::live::owner_facts_in(&world.sim, &mut world.units, owner);
     let unit = match owner {
         OrdnanceOwner::Unit(unit) => Some(unit),
@@ -3645,17 +3654,70 @@ pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::B
         (_, Some(key)) => world.space_owner_of(&key),
         _ => None,
     };
+    (attacker_unit, team as i32, !human)
+}
+
+/// Whether `body` is a craft's hull, for a blade that met it.
+pub(crate) fn is_craft_body_in(world: &World, body: crate::store::Ref<crate::gen::Body>) -> bool {
+    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return false };
+    world.space().is_some_and(|space| matches!(space.body_owner(kernel as i32), SpaceBodyOwner::Fighter(_)))
+}
+
+/// A soldier's shot or blade struck `body`. What it does to a craft waits for
+/// the battlefield's next step: a craft it destroys loses its crew, and their
+/// deaths need the services the soldiers' own phases hold meanwhile. A `blade`
+/// that hurts it shows its contact then.
+pub(crate) fn struck_in(world: &mut World, body: crate::store::Ref<crate::gen::Body>, packet: crate::combat::impacts::HitPacket, owner: OrdnanceOwner,
+    blade: Option<BladeMark>) {
+    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return; };
+    let Some((fighter, generation)) = world.space().and_then(|space| match space.body_owner(kernel as i32) {
+        SpaceBodyOwner::Fighter(f) => Some((f, space.fighters[f].generation)),
+        _ => None,
+    }) else { return; };
+    let (attacker_unit, attacker_team, attacker_is_ai) = blast_attacker(world, owner);
     let packet = SpaceDamagePacket {
         raw_damage: packet.damage,
         scales: packet.scales,
         shield_scale: packet.shield,
         attacker_unit,
-        attacker_team: team as i32,
-        attacker_is_ai: !human,
+        attacker_team,
+        attacker_is_ai,
     };
     let Some(space) = world.space_mut() else { return; };
     if space.pending_hits.len() < space.pending_hits.capacity() {
-        space.pending_hits.push(PendingHit { fighter, generation, packet });
+        space.pending_hits.push(PendingHit { fighter, generation, packet, blade });
+    }
+}
+
+/// A soldier's blast went off at `at`. What it does to the craft it reaches, and to them only,
+/// waits for the battlefield's next step, like a shot that struck one: the
+/// same queue a craft round's own blast drains by, with the same falloff,
+/// cover and friendly-fire rules.
+pub(crate) fn blast_in(world: &mut World, packet: crate::combat::impacts::BlastPacket, at: [f64; 3], owner: OrdnanceOwner) {
+    let blast = SpaceExplosionSpec {
+        damage: packet.hit.damage,
+        inner_radius: packet.inner,
+        outer_radius: packet.outer,
+        scales: packet.hit.scales,
+        shield_scale: packet.hit.shield,
+    };
+    if !blast.hurts() {
+        return;
+    }
+    let (attacker_unit, attacker_team, attacker_is_ai) = blast_attacker(world, owner);
+    let Some(space) = world.space_mut() else { return; };
+    if space.blast_queue.len() < space.blast_queue.capacity() {
+        space.blast_queue.push(PendingBlast {
+            position: at,
+            blast,
+            attacker_unit,
+            attacker_team,
+            attacker_is_ai,
+            emitter: None,
+            weapon_index: 0,
+            explosion: false,
+            craft_only: true,
+        });
     }
 }
 
@@ -5827,6 +5889,57 @@ pub(crate) mod tests {
         assert!(hidden(&w).is_empty());
     }
 
+    /// A soldier's blast hurts the craft it reaches, parked or flying, by its
+    /// scale for vehicles and the friendly-fire rule, at the next step.
+    #[test]
+    fn a_soldiers_blast_hurts_the_craft_it_reaches_parked_or_flying() {
+        use crate::gen::F3BlastBinding;
+        // An enemy craft and a friend's 4 m behind it, both inside the blast.
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0]), (1, [0.0, 0.0, 24.0])], true, |_| vec![]);
+        name_craft(&mut w);
+        let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+        let bystander = add_synthetic_soldier(&mut w, 2.0, [3.0, 0.0, 20.0]);
+        let pilot = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 20.0]);
+        prepare_synthetic_tail(&mut w);
+        let key = w.space_unit_key(pilot).unwrap();
+        w.space_mut().unwrap().fighters[0].state = SpaceFlightState::Landed;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        w.space_board_seat(&key, 0, 0).unwrap();
+        // Hardy enough to live through every blast here.
+        let combat = &mut w.sim.store.unit.get_mut(bystander).unwrap().combat;
+        (combat.health, combat.max_health) = (5000.0, 5000.0);
+        // A prepared explosion of 200 within 4 m, to nothing at 5 m.
+        let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|name| w.sim.strings.intern_str(name));
+        let words = [7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.];
+        w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
+        crate::combat::module::cmb_explosion_in(&mut w, 0);
+        w.sim.calls.result(F3BlastBinding::WORDS, |r, h| F3BlastBinding::default().put(r, h));
+        f3::f3_blast_binding_in(&mut w);
+        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
+            {
+                let space = w.space_mut().unwrap();
+                for f in &mut space.fighters {
+                    f.alive = true;
+                    f.health = f.max_health;
+                    f.state = state;
+                }
+            }
+            let health = w.space().unwrap().fighters[0].health;
+            f3::with_services_in(&mut w, |w, services| {
+                crate::combat::live::blast_in(w, crate::store::DefId(0), [0.0, 0.0, 20.0], crate::gen::OrdnanceOwner::Unit(shooter), services);
+            });
+            // The blast itself hurts soldiers and buildings: the craft's turn must not repeat that.
+            let hurt = w.sim.store.unit.get(bystander).unwrap().combat.health;
+            assert!(hurt < 5000.0);
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            let craft = &w.space().unwrap().fighters;
+            assert_eq!((health - craft[0].health, health - craft[1].health), (200.0, 0.0), "{state:?}");
+            assert_eq!(w.sim.store.unit.get(bystander).unwrap().combat.health, hurt, "{state:?}");
+            assert_eq!(w.sim.store.unit.get(pilot).unwrap().combat.health, 117., "{state:?}");
+            assert!(w.in_space_craft(pilot));
+        }
+    }
+
     // A destroyed enclosed space craft kills its spawn-protected human pilot before hiding dead
     // crew (never leaving a living invisible soldier), while a space weapon hitting a protected
     // human soldier on foot deals no damage until protection ends.
@@ -6309,7 +6422,7 @@ pub(crate) mod tests {
     }
 
     /// A soldier of `team` whose middle is at `at`.
-    fn add_synthetic_soldier(w: &mut World, team: f64, at: [f64; 3]) -> crate::store::Ref<Unit> {
+    pub(crate) fn add_synthetic_soldier(w: &mut World, team: f64, at: [f64; 3]) -> crate::store::Ref<Unit> {
         let mut body = crate::units::class::soldier_body(&Value::Null, 117.0, 0.0, 0.0);
         body.position = [at[0], at[1] - 0.9, at[2]];
         let mut unit = Unit { alive: true, team, soldier: UnitBody::Soldier(body), ..Default::default() };
