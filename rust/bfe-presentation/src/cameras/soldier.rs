@@ -304,7 +304,8 @@ impl Soldier {
                     Some(_) => sub(plus(followed, boom, 1.0), from),
                     None => boom,
                 };
-                self.reach = self.pull(world, from, rail, cam, dt, !self.near_clearance);
+                let prone = !self.near_clearance && input.posture == 2 && input.zoom <= 1.0;
+                self.reach = self.pull(world, from, rail, cam, dt, prone);
                 cam.p = plus(from, rail, self.reach);
                 if chase.is_none() {
                     // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
@@ -482,8 +483,8 @@ impl Soldier {
     ///
     /// - A ray runs from `from` toward the wanted eye less the near distance
     ///   (length `L - near`), moved sideways by one of [`RAY_OFFSETS`] in the
-    ///   camera's right and up axes. With `every` (the 2004 game) all five are
-    ///   cast each call; otherwise one, the offsets taken in turn, so a full
+    ///   camera's right and up axes. In the 2004 game all five are cast
+    ///   each call; otherwise one, the offsets taken in turn, so a full
     ///   sweep takes five drawn frames (the 2005 game, in a single-player
     ///   battle).
     /// - Each offset keeps the clear fraction of its last ray (1 when clear);
@@ -496,7 +497,7 @@ impl Soldier {
     ///   to `from` than the near distance.
     ///
     /// A boom shorter than 1 cm has no pullback. No heap allocation.
-    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, every: bool) -> f64 {
+    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, prone: bool) -> f64 {
         let len = boom.length();
         if len * len <= 1e-4 {
             return 1.0;
@@ -507,16 +508,24 @@ impl Soldier {
         let seg = len - near;
         let right = rotate(V::new(1.0, 0.0, 0.0), cam.q);
         let up = rotate(V::new(0.0, 1.0, 0.0), cam.q);
-        let reach = seg.abs();
-        for _ in 0..if every { 5 } else { 1 } {
+        for _ in 0..if self.near_clearance { 1 } else { 5 } {
             let slot = usize::from(self.clear_slot % 5);
             let (ox, oy) = RAY_OFFSETS[slot];
-            let start = plus(plus(from, right, ox), up, oy);
+            let side = plus(from, right, ox);
+            // The prone pivot is lower than the corner offset. A parallel
+            // bottom ray can start underground and hit the floor on its way
+            // out. Start level with the pivot but keep the same far corner.
+            let (start, direction, reach) = if prone && oy < 0.0 && seg > 0.0 {
+                let ray = plus(scale(dir, seg), up, oy);
+                (side, norm(ray), ray.length())
+            } else {
+                (plus(side, up, oy), scale(dir, seg.signum()), seg.abs())
+            };
             let frac = if reach <= 0.0 {
                 1.0
             } else {
                 world
-                    .cast(start, scale(dir, seg.signum()), reach, false)
+                    .cast(start, direction, reach, false)
                     .map_or(1.0, |d| (d / reach).clamp(0.0, 1.0))
             };
             self.clear_slots[slot] = frac;

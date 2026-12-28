@@ -1006,6 +1006,69 @@ fn the_chase_camera_pulls_in_from_inside_a_body_of_the_class_size() {
     assert!(close(chase_pivots(0.6, true), [[0., 0.627, 0.15], [0., 0.627, 0.15], [0., 0.3465, 0.2875]]));
 }
 
+#[test]
+fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
+    use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
+
+    let mut def = soldier::Def::default();
+    def.sections[1].center[1] = 1.2;
+    def.sections[2] = soldier::Section {
+        center: [0., 0.54, 0.],
+        offset: [0., 0., 3.2],
+        tilt: 0.1,
+        ..Default::default()
+    };
+    let mut camera = soldier::Soldier::new();
+    camera.chase = Some(1.);
+    let mut cam = Camera {
+        p: Vector3::default(), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.),
+        fov: 65., aspect: 16. / 9., near: 0.3, far: 1000.,
+    };
+    let mut input = soldier::Input {
+        feet: Vector3::default(), yaw: 0., pitch: -0.06, posture: 0, zoom: 1., first: false,
+        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+    };
+    let motion = Motion::default();
+    let mut world = BoxWorld { boxes: vec![([-20., -1., -20.], [20., 0., 20.])] };
+    // With only a floor, the whole boom stays clear through both stance changes,
+    // including a full turn and a crawl. A ray exiting the floor counts as a hit.
+    for frame in 0..420 {
+        input.posture = match frame {
+            0..60 | 360.. => 0,
+            60..120 => 1,
+            _ => 2,
+        };
+        if (180..360).contains(&frame) {
+            input.yaw += std::f64::consts::TAU / 180.;
+            input.feet.x += 0.01 * input.yaw.sin();
+            input.feet.z += 0.01 * input.yaw.cos();
+        }
+        TRACK.with(|f| f.set(true));
+        let before = ALLOCS.with(Cell::get);
+        camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut world);
+        TRACK.with(|f| f.set(false));
+        assert_eq!(ALLOCS.with(Cell::get), before);
+        let behind = (input.feet.x - cam.p.x) * input.yaw.sin() + (input.feet.z - cam.p.z) * input.yaw.cos();
+        assert!(behind > 3., "frame {frame}: eye only {behind} m behind the soldier");
+    }
+
+    // Only the bottom corners meet the lip, only the top corners meet the roof.
+    input.posture = 2;
+    input.feet = Vector3::default();
+    input.yaw = 0.;
+    for obstacle in [
+        ([-1., 0., -1.6], [1., 0.55, -1.5]),
+        ([-1., 1., -3.], [1., 2., -0.1]),
+    ] {
+        world.boxes.push(obstacle);
+        camera.reset(&def);
+        camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut world);
+        assert!(camera.reach < 1., "missed {obstacle:?}");
+        assert!(cam.p.z < -0.5 && cam.p.y < 1., "eye at {:?}", cam.p);
+        world.boxes.pop();
+    }
+}
+
 // A low tunnel (a 2.3 m roof, walls 0.9 m either side) whose mouth is a couple of metres behind the soldier: the
 // camera's rays start inside his chest, so the roof stops them and the eye stays under it, between the walls. The old
 // rays started at the point above his head, where the corner rays already lay above a roof this low and missed it,
