@@ -3,6 +3,10 @@ use bfe_sim::battle::{props, supply::{Key, Prepared, Targets, World}};
 use bfe_sim::gen::*;
 use bfe_sim::store::{DefId, Nullable, Ref};
 use three::Vector3;
+
+#[global_allocator]
+static ALLOCATOR: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
+
 #[derive(Default)]
 struct Notices { units: usize, hulls: usize, served: usize, sounds: usize, gave: u8 }
 impl World for Notices {
@@ -32,6 +36,55 @@ fn unit(s: &mut Store) -> Ref<Unit> {
         ..Unit::default() })
 }
 fn prepared() -> Prepared { let mut p = Prepared::default(); p.class(DefId(0), true); p.weapon(DefId(0), vec![2.0, 10.0]); p }
+
+#[test]
+fn awarded_hero_gets_only_ammo_from_stations_without_allocating() {
+    let mut s = Store::default();
+    let r = unit(&mut s);
+    let u = s.unit.get_mut(r).unwrap();
+    u.human = true;
+    u.hero = true;
+    let mut targets = Targets::new(1, 0);
+    let mut station = station();
+    let mut notices = Notices::default();
+    let mut prepared = Prepared::for_family(bfe_family::GameFamily::Swbf2);
+    prepared.class(DefId(0), false);
+    prepared.weapon(DefId(0), vec![2., 10.]);
+    let mut rates = supply();
+    rates.ammo = 0.;
+    targets.begin(&s, Some(r), false, &[], &[]);
+    targets.pulse(&mut station, 1., &rates, &mut s, &prepared, &mut notices);
+    assert_eq!((notices.units, notices.served, notices.sounds), (0, 0, 0));
+    assert!(!station.served_player && !station.served_health);
+
+    // A remote human is reached in the factory traversal.
+    targets.begin(&s, None, false, &[r], &[]);
+    let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+        targets.pulse(&mut station, 1., &supply(), &mut s, &prepared, &mut notices);
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!((notices.units, notices.served, notices.sounds, notices.gave), (1, 1, 1, 2));
+    let combat = &s.unit.get(r).unwrap().combat;
+    assert_eq!((combat.health, combat.weapons[0].reserve), (50., 7.));
+
+    s.unit.get_mut(r).unwrap().hero = false;
+    targets.pulse(&mut station, 1., &rates, &mut s, &prepared, &mut notices);
+    assert_eq!(s.unit.get(r).unwrap().combat.health, 60.);
+    assert_eq!(notices.gave, 1);
+
+    // The 2004 game and AI heroes retain their existing supply rules.
+    let u = s.unit.get_mut(r).unwrap();
+    u.hero = true;
+    u.human = false;
+    targets.pulse(&mut station, 1., &rates, &mut s, &prepared, &mut notices);
+    assert_eq!(s.unit.get(r).unwrap().combat.health, 70.);
+    s.unit.get_mut(r).unwrap().human = true;
+    let mut classic = Prepared::default();
+    classic.class(DefId(0), false);
+    targets.pulse(&mut station, 1., &rates, &mut s, &classic, &mut notices);
+    assert_eq!(s.unit.get(r).unwrap().combat.health, 80.);
+}
+
 #[test]
 fn local_viewpoint_keeps_soldier_rates_while_held_and_stationary_mounted() {
     let mut s = Store::default(); let r = unit(&mut s);
