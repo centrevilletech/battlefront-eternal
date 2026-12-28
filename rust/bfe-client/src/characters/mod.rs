@@ -2050,10 +2050,8 @@ impl Characters {
             let state = body_visible.unwrap_or_else(|| s.actor.state_at(shown));
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
-                let addon = m.addon.as_ref().filter(|_| !s.flying_wings);
-                let extra = addon.map_or(0, addon::Mount::count);
-                let body_parts = m.body.len() + addon.map_or(0, |a| a.rows.len());
-                if bones + count + extra <= draw::MAX_BONES && records + body_parts <= draw::MAX_RECORDS {
+                let extra = m.addon.as_ref().map_or(0, addon::Mount::count);
+                if bones + count + extra <= draw::MAX_BONES && records + m.body_parts() <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
                     let world = s.place(m, shown, &mut pose);
                     if self.telemetry {
@@ -2089,7 +2087,10 @@ impl Characters {
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
-                    drawn.body_parts += body_parts;
+                    // Reserve the complete model as on the ground, but count
+                    // only the parts drawn while the flying wings replace the addon.
+                    let addon = m.addon.as_ref().filter(|_| !s.flying_wings);
+                    drawn.body_parts += m.body.len() + addon.map_or(0, |a| a.rows.len());
                     bones += count;
                     // Moving cloth replaces the skinned rest shape of the same pieces.
                     let moved = if m.cloth.is_empty() {

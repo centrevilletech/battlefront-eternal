@@ -2127,7 +2127,7 @@ impl Replicas {
             }
         }
         self.jets.finish(self.soft, &mut self.lights, bridge);
-        self.presented.shown[13] = self.jets.draws + self.combat.jets.started;
+        self.presented.shown[13] = self.jets.draws.saturating_add(self.combat.jets.started.into());
     }
     // updateFlashes, for every body: the flash model sits at the
     // muzzle of the gun in his hand (0.6 of its size, FLASH_SCALE) while the

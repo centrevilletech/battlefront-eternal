@@ -21,7 +21,7 @@ struct Jet {
 
 pub(in crate::online) struct JetEffects {
     entries: Vec<Jet>,
-    pub(in crate::online) started: u64,
+    pub(in crate::online) started: u32,
 }
 
 impl JetEffects {
@@ -69,7 +69,7 @@ impl JetEffects {
                 Some(handle) => effects.sync(handle, jet.position, Some(jet.turn), Some(jet.velocity)),
                 None => {
                     jet.handle = effects.start_turned(jet.group, jet.position, jet.velocity, jet.turn, jet.unit.0);
-                    self.started += jet.handle.is_some() as u64;
+                    self.started = self.started.saturating_add(u32::from(jet.handle.is_some()));
                 }
             }
             at += 1;

@@ -4,7 +4,7 @@
 //! little-endian doubles, so a client restores the same bits the authority
 //! stepped and replays from them.
 //!
-//! Revision 2 changes prediction for winged hover soldiers without JetAcceleration.
+//! Revision 2 changes prediction for soldiers without an explicit JetAcceleration.
 //! The bytes after the revision are unchanged.
 //!
 //! Suffix: `energy:f64` (from the class's floor to its capacity),

@@ -474,8 +474,8 @@ replayed weapons both apply the same answer for the same tick.
 
 **Soldier body `0x82`** (kind 2) is a 2005 soldier's own-body correction
 inside the own correction envelope (schema 11). Ground and Space matches
-require revision 2. It changes how a winged hover soldier accelerates
-horizontally when his class omits `JetAcceleration`. A peer using revision 1
+require revision 2. All soldier classes now use 20 for horizontal jet
+acceleration when they omit `JetAcceleration`. A peer using revision 1
 would replay the same correction differently, so either side refuses a
 mismatch at the hello.
 

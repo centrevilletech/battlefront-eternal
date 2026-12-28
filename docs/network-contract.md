@@ -335,8 +335,9 @@ combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
 
 **Battlefront II winged flight.** In `bfe-sim-62`, the authority and the
-predicting client both use the hover class's legacy `Acceleraton` when
-`JetAcceleration` is absent. The required 2005 soldier body record advances
+predicting client use 20 for any soldier class that omits `JetAcceleration`.
+An explicit value, including zero, takes precedence over that default.
+The required 2005 soldier body record advances
 to revision 2 for this prediction change. The byte layout is unchanged.
 Upgrade clients and servers together.
 
