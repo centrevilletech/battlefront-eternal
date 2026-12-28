@@ -110,10 +110,12 @@ fn extension_of(name: &str) -> String {
 /// Whether a listing holds files either game reads (so it is a mod of its own, not a package
 /// of installers).
 fn holds_game_files(listing: &SourceListing) -> bool {
-    listing.files.iter().any(|f| {
-        let name = file_name_of(&f.rel_path).to_ascii_lowercase();
-        name == "addme.script" || matches!(extension_of(&name).as_str(), "lvl" | "mvs" | "bnk")
-    })
+    listing.files.iter().any(|f| is_game_file(file_name_of(&f.rel_path)))
+}
+
+/// Whether a file of this name is one either game reads.
+pub(super) fn is_game_file(name: &str) -> bool {
+    name.eq_ignore_ascii_case("addme.script") || matches!(extension_of(name).as_str(), "lvl" | "mvs" | "bnk")
 }
 
 /// The record entry for an installer.

@@ -1971,6 +1971,7 @@ impl ModContext {
         if let Some(files) = catalogue_parts_beside(entry, path) {
             return self.install_package_files(entry, &files, cancel, &mut on_progress);
         }
+        not_the_main_zip(entry)?;
         if let Some(pinned) = entry.sha256.as_deref() {
             let (_, sha) = hash_file(path)?;
             if !sha.eq_ignore_ascii_case(pinned) {
@@ -1989,6 +1990,7 @@ impl ModContext {
     pub fn inspect_catalogue_file(&self, entry: &CatalogueEntry, path: &Path) -> Result<ModInspection, String> {
         let prepared = self.prepared_games();
         let Some(files) = catalogue_parts_beside(entry, path) else {
+            not_the_main_zip(entry)?;
             let (mut inspection, _) = inspect_mod_source(path, prepared)?;
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
@@ -2284,6 +2286,14 @@ fn catalogue_parts_beside(entry: &CatalogueEntry, path: &Path) -> Option<Vec<Pac
     let mut files = if launcher { Vec::new() } else { vec![file(chosen)] };
     files.extend(beside.into_iter().map(|(m, _)| file(m)));
     Some(files)
+}
+
+/// Refuses a file that is not `entry`'s when all its required parts come in one ZIP, so another
+/// mod never installs under its name.
+fn not_the_main_zip(entry: &CatalogueEntry) -> Result<(), String> {
+    entry.main_zip().map_or(Ok(()), |(main, _)| {
+        Err(format!("This doesn't match {}. In ADD A MOD, select the complete {main}, still zipped.", entry.name))
+    })
 }
 
 /// The release an install of a package's layers is of: the first one the given layers say (in
@@ -3627,14 +3637,28 @@ mod tests {
         let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
         let unrelated = root.join("BF2_Remaster_Compatibility.zip");
         zip(&unrelated, &[("side/aaa.lvl", b"invented")]);
-        assert_eq!(ctx.catalogue_part_entry(&unrelated).unwrap().id, entry.id, "the pattern matches");
-        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
-        assert!(refusal.contains("No package installers") && refusal.contains(&entry.file_names[0]));
         let nested = fs::read(&unrelated).unwrap();
-        zip(&unrelated, &[("Part 1.zip", &nested)]);
+        // Named after the Remaster, or holding a file that is: still mods of their own.
+        let own: [&[(&str, &[u8])]; 3] = [
+            &[("side/aaa.lvl", b"invented")],
+            &[("side/aaa.lvl", b"invented"), ("BF2 Remaster Configurator.exe", b"MZ")],
+            &[("Part 1.zip", &nested)],
+        ];
+        for files in own {
+            zip(&unrelated, files);
+            assert!(ctx.catalogue_part_entry(&unrelated).is_none());
+            assert_ne!(ctx.inspect_source(&unrelated).unwrap().suggested_id, entry.id);
+        }
+        // Picked while the Remaster is awaited, or under its exact file name, it is refused.
         let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
-        assert!(refusal.contains("Part 1.zip") && refusal.contains(&entry.file_names[0]), "{refusal}");
+        assert!(refusal.contains("doesn't match") && refusal.contains(&entry.file_names[0]), "{refusal}");
         assert!(ctx.install_catalogue_file(&entry, &unrelated, &CancelToken::new(), |_| {}).is_err());
+        let exact = root.join(&entry.file_names[0]);
+        zip(&exact, &[("side/aaa.lvl", b"invented")]);
+        assert_eq!(ctx.catalogue_part_entry(&exact).unwrap().id, entry.id);
+        assert!(ctx.inspect_catalogue_file(&entry, &exact).unwrap_err().contains("No package installers"));
+        zip(&exact, &[("Part 1.zip", &nested)]);
+        assert!(ctx.inspect_catalogue_file(&entry, &exact).unwrap_err().contains("Part 1.zip is not a recognized part"));
         assert!(ctx.list_installed().unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }

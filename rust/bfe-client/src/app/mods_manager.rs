@@ -273,7 +273,7 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
             if name == Some(item.name.as_str()) {
                 present = true;
                 if !item.optional {
-                    releases.insert(part.version.as_deref().unwrap_or("unversioned"));
+                    releases.insert(part.version.as_deref().unwrap_or_default());
                 }
             }
         }
@@ -295,7 +295,8 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     if releases.len() > 1 {
         line.push_str(" Main parts are from different releases. Preparation waits until they match.");
     } else if let Some(other) = releases.first().filter(|v| **v != expected) {
-        line.push_str(&format!(" Main parts report {other}. The featured release is {expected}."));
+        let said = if other.is_empty() { "give no release number".to_string() } else { format!("report {other}") };
+        line.push_str(&format!(" Main parts {said}. The featured release is {expected}."));
     }
     if warn {
         line.push_str(&format!(" Put {file} in a folder by itself. Select it in ADD A MOD, still zipped."));
@@ -3371,6 +3372,11 @@ mod tests {
         }
         let older = status(&parts);
         assert!(older.warn && older.value.contains("010526") && older.value.contains("231126") && !older.value.contains("Missing"));
+        // The installers of May 2026 are programs that say no release.
+        for part in &mut parts[..3] {
+            part.version = None;
+        }
+        assert!(status(&parts).value.contains("Main parts give no release number."));
     }
 
     #[test]

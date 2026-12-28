@@ -26,6 +26,7 @@ use crate::archive::{hex_encode, random_hex_suffix};
 use crate::mods::archive_io::{check_free_space, CANCELLED_MSG};
 use crate::mods::identify::{self, Said, SaidKind};
 use crate::mods::installer;
+use crate::mods::package;
 use crate::mods::{CancelToken, ModInstallPhase, ModInstallProgress};
 
 /// Default remote catalogue URL hosted on battlefronteternal.com.
@@ -573,8 +574,14 @@ impl CatalogueEntry {
     /// name, the names in an archive), else a listed name, else a name pattern; a program or a
     /// part archive known only by a pattern must also read as one. Size is never asked.
     fn recognise(&self, name: &str, said: &Said) -> Option<(bool, Option<u32>)> {
-        let lower = name.to_ascii_lowercase();
-        let program_or_part = NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end));
+        let program_or_part = is_program_or_part(name);
+        // A mod of its own can be named after this one or hold a file that is. It is added
+        // as itself, not taken for a package of installers it does not hold.
+        if self.main_zip().is_some() && said.kind == SaidKind::Archive && !self.lists(name)
+            && (said.names.iter().any(|n| package::is_game_file(n))
+                || !said.names.iter().any(|n| is_program_or_part(n) || self.lists(n))) {
+            return None;
+        }
         let identify = self.identify.as_ref();
         let content = identify.is_some_and(|id| id.knows(said))
             || (said.kind == SaidKind::Archive && said.names.iter().any(|inner| self.lists(inner)));
@@ -706,6 +713,11 @@ const DOWNLOAD_ENDINGS: [&str; 3] = [".zip", ".7z", ".rar"];
 /// Endings of an installer program and of a package's part archives: such a download is never
 /// matched by its size alone.
 const NAME_ONLY_ENDINGS: [&str; 2] = [".exe", ".bin"];
+
+fn is_program_or_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end))
+}
 
 /// The files directly in `dir` that are catalogue mods' page downloads (a browser's partial
 /// download is passed over): known by what the file says of itself (an entry's `identify`: a
