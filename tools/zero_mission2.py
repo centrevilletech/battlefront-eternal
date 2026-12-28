@@ -53,6 +53,7 @@ REMASTER_VERSION = 21
 # effects also need the meshes and explosions requested only by script.
 SCRIPTED_FIELDS_VERSION = 22
 MOD_SIDES_VERSION = 23
+HUD_POSE_VERSION = 24
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -68,6 +69,7 @@ GENERATION_RULES = {
     REMASTER_VERSION: "maps, armies, mission effects, scenery and shared first-person and HUD data",
     SCRIPTED_FIELDS_VERSION: "stock Space maps and mission effects (path groups and asteroid fields)",
     MOD_SIDES_VERSION: "mod sides and missions, plus shared data with missing font pages (checked by catalog)",
+    HUD_POSE_VERSION: "shared HUD and map overrides with unposed weapon art (checked by catalog)",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 

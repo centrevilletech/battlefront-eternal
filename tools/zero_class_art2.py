@@ -7,7 +7,7 @@ import tempfile
 
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
-from zero_hud_icon import equipment, extent, parts, raster
+from zero_hud_icon import equipment, extent, hard_skin, parts, pose_weapon, raster
 from zero_model import material_textures
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
@@ -75,20 +75,30 @@ def bitmap_images(names, textures, game):
     return images, ambiguous
 
 
-def named_models(names, sources, game):
+def named_models(names, sources, game, weapons):
     """Read the actual icon segments, including models without a HUD name prefix."""
-    models = {}
+    models, rotations = {}, {}
     budget = ArchiveBudget()
     for data, sections in sources:
+        placements = None
         for name, body, stop in named_nodes(data, sections, b"modl", names - models.keys()):
             if name not in models:
                 fields = list(checked_chunks(data, body, stop, budget))
-                models[name] = [parts(data, fields, budget)]
+                model = parts(data, fields, budget)
+                models[name] = [model]
+                if name in weapons and any(map(hard_skin, model)):
+                    # A map can re-export the shared weapon. Its posed vertices need
+                    # the same view as the HUD, not the two longest model axes.
+                    from zero_battle_ui2 import weapon_placements, weapon_rotation
+                    if placements is None:
+                        placements = weapon_placements(data, sections)
+                    if name in placements and pose_weapon(data, body, stop, name, model):
+                        rotations[name] = weapon_rotation(name, placements)
     # Keep the alternatives until they have been projected with their diffuse art.
     for name, data in installed_nodes(game, b"modl", names - models.keys()):
         fields = list(checked_chunks(data, 0, len(data), budget))
         models.setdefault(name, []).append(parts(data, fields, budget))
-    return models
+    return models, rotations
 
 
 def check_art_directory(directory):
@@ -158,7 +168,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
     names = references(classes, BITMAP_FIELDS) | {name.lower() for name in loose}
     tags = references(classes, MODEL_FIELDS)
     weapons = references({"wpnc": classes.get("wpnc", {})}, MODEL_FIELDS)
-    models = named_models(tags, sources, game)
+    models, rotations = named_models(tags, sources, game, weapons)
     diffuse = {part["texture"].lower() for choices in models.values() for model in choices
                for part in model if part["texture"]}
     bitmaps, ambiguous = bitmap_images(names | diffuse | (tags - models.keys()), textures, game)
@@ -175,7 +185,8 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
             continue
         # Map art takes precedence over the shared battle pictures. Keep its
         # own visible plane, texture and vertex alpha on weapon overrides.
-        choices = (equipment(model, bitmaps.get, extent(model)) if name in weapons
+        rotation = rotations.get(name)
+        choices = (equipment(model, bitmaps.get, extent(model, rotation), rotation) if name in weapons
                    else raster(model, bitmaps.get) for model in models[name])
         projection = next(choices)
         if any(other != projection for other in choices):
@@ -188,7 +199,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
             key = "mesh." + key
         aliases[name] = key
         images[key] = projection
-        extents[key] = extent(models[name][0])
+        extents[key] = extent(models[name][0], rotation)
         absent = {part["texture"].lower() for model in models[name] for part in model
                   if part["texture"] and part["texture"].lower() not in bitmaps}
         if absent:

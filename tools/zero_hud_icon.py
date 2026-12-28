@@ -3,8 +3,9 @@ import math
 import struct
 
 from portable_math import cos, sin
+from ucfb import child, chunks, iter_all_archives
 from zero_hud_chunks2 import ConfigError, checked_chunks
-from zero_model import model_box, parse_segment
+from zero_model import _inside, model_bounds, model_box, parse_segment, parse_skeleton, pose_part
 
 
 class _CoverageLimit(ConfigError):
@@ -42,6 +43,52 @@ def parts(data, fields, budget):
         if part:
             output.append(part)
     return output
+
+
+def hard_skin(part):
+    return part.get("skin") and part.get("bmap") and not part.get("softSkin")
+
+
+def pose_weapon(data, body, end, name, model):
+    """Place hard-skinned equipment in model space before projecting its picture and bounds.
+
+    Soft skins already use model space. Some hard skins do too, so use the placed
+    box from INFO to require evidence that the bone transforms improve the fit.
+    """
+    hard = [p for p in model if hard_skin(p)]
+    if not hard:
+        return False
+    box = model_bounds(data, body, end, swbf2=True).get("box")
+    if not box:
+        return False
+    # Skeletons belong to the model's package, including in nested archives.
+    section = max(((a, z) for a, z in iter_all_archives(data) if a <= body and end <= z), default=None)
+    if section is None:
+        return False
+    key = name.encode("latin1") + b"\0"
+    for tag, start, stop in chunks(data, *section):
+        if tag != b"skel":
+            continue
+        info = child(data, start, stop, b"INFO")
+        if not info or info[1] - info[0] < len(key) + 2:
+            continue
+        if data[info[0]:info[0] + len(key)].lower() != key:
+            continue
+        count = struct.unpack_from("<H", data, info[0] + len(key))[0]
+        if not 1 <= count <= 256:
+            raise ConfigError("invalid icon skeleton size")
+        rig = parse_skeleton(data, start, stop)
+        if not rig:
+            return False
+        changed = False
+        for part in hard:
+            trial = dict(part)
+            pose_part(trial, rig)
+            if _inside(trial["positions"], box) > _inside(part["positions"], box):
+                part.update(trial)
+                changed = True
+        return changed
+    return False
 
 
 def extent(parts, rotation=None):
