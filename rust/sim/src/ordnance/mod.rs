@@ -1225,7 +1225,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 }
             }
             // A surface that turned the throw before the water kept it dry.
-            if water.is_some() && !(direct && self.grenade(r).touched == Some(true)) {
+            let enters_water = water.is_some() && !(direct && self.grenade(r).touched == Some(true));
+            if enters_water {
                 let g = self.grenade(r);
                 g.sinking = Some(true);
                 g.velocity = [0.0, sink, 0.0];
@@ -1233,7 +1234,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                     g.fuse = Some(fuse_life);
                 }
             }
-            if !direct {
+            // The dry sweep ends at the waterline. The usual grenade sweep
+            // still has to catch the bottom on the very step it enters water.
+            if !direct || enters_water {
                 self.bounce(r);
             }
             let g = self.grenade(r);
@@ -1483,7 +1486,7 @@ mod beam_tests {
         fn definitions(&self) -> &Defs { &self.defs }
         fn cast(&mut self, _: Vec3, _: Vec3, far: f64, _: Out, _: Nullable<Ref<Body>>, _: Option<bool>) -> Option<Hit> {
             self.cast_far = Some(far);
-            self.static_hit
+            self.static_hit.filter(|hit| hit.distance <= far)
         }
         fn cast_moving(&mut self, _: Vec3, _: Vec3, _: f64, _: Out, _: Nullable<Ref<Body>>) -> Option<Hit> { None }
         fn raycast_units(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>, _: Option<Ref<Vehicle>>, _: bool) -> Option<UnitHit> {
@@ -1584,7 +1587,7 @@ mod beam_tests {
     #[test]
     fn a_direct_throw_can_hit_only_before_crossing_water_and_uses_the_age_at_impact() {
         let unit = Ref::new(2, 1);
-        for distance in [0.25, 0.75] {
+        for (distance, floor) in [(0.25, None), (0.75, None), (0.75, Some(0.2)), (0.75, Some(0.7))] {
             let mut defs = Defs::default();
             defs.ordnance.push(OrdnanceDef::read(|k| match k {
                 "base" => Field::Str("sticky".into()),
@@ -1598,8 +1601,9 @@ mod beam_tests {
                 damage_final: Some(0.), damage_transition_period: 1. / 60., ..Default::default()
             });
             let hit = UnitHit { unit, distance, point: [0., 1. - distance, 0.], normal: UP, part: Nullable::Value(HitPart::Body) };
+            let static_hit = floor.map(|y| Hit { distance: 1. - y, point: [0., y, 0.], normal: UP, terrain: true, body: None });
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-                static_hit: None, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
+                static_hit, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
                 hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new() };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 1., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
@@ -1610,7 +1614,17 @@ mod beam_tests {
             } else {
                 assert!(world.damaged.is_empty());
                 let g = world.store.grenade.get(world.store.ordnance.grenades[0]).unwrap();
-                assert_eq!(g.sinking, Some(true));
+                if let Some(y) = floor {
+                    assert_eq!(g.position[1], y + 0.1);
+                    assert_eq!(g.touched, Some(true));
+                    assert_eq!(g.sinking == Some(true), y < 0.4);
+                    assert_eq!(g.velocity[1], RESTITUTION * if y < 0.4 { 2. } else { 60. });
+                    if y > 0.4 {
+                        assert_eq!(world.cast_far, Some(0.6), "a dry bounce must not cast again");
+                    }
+                } else {
+                    assert_eq!(g.sinking, Some(true));
+                }
             }
         }
     }
