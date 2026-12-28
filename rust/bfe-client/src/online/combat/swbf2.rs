@@ -169,6 +169,38 @@ fn flash(groups: &Groups, owner: &str) -> Vec<usize> {
     }
     result
 }
+/// The flash each round leaves its gun with, by wire definition id. A round
+/// that guns with different flashes share has none of its own. A recon droid
+/// names its own guns, whatever else fires a round of that class.
+fn round_flashes(pack: &Value, definitions: &[&Value], make_flash: impl Fn(&str) -> Flash) -> Vec<Flash> {
+    let mut by_round: BTreeMap<String, Option<Flash>> = BTreeMap::new();
+    if let Some(links) = pack.get("links").and_then(Value::as_object) {
+        for (weapon, fields) in links.entries().filter(|(k, _)| k.starts_with("wpnc/")) {
+            let found = make_flash(weapon);
+            for round in values(fields, "OrdnanceName") {
+                let slot = by_round.entry(round.to_owned()).or_insert_with(|| Some(found.clone()));
+                if slot.as_ref() != Some(&found) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    let name = |def: &Value| def.get("class").or_else(|| def.get("name")).and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut flashes: Vec<Flash> = std::iter::once(Flash::default())
+        .chain(definitions.iter().map(|def| {
+            by_round.get(&format!("ordc/{}", name(def))).and_then(Option::as_ref).cloned().unwrap_or_default()
+        }))
+        .collect();
+    for droid in definitions.iter().filter(|def| def.get("base").and_then(Value::as_str) == Some("droid")) {
+        for gun in bfe_sim::world::admit::rows::recon::droid_guns(droid).and_then(Value::as_array).unwrap_or_default() {
+            let round = gun.get("ordnance").and_then(|round| definitions.iter().position(|def| def.same(round)));
+            if let (Some(at), Some(class)) = (round, gun.get("class").and_then(Value::as_str)) {
+                flashes[at + 1] = make_flash(&format!("wpnc/{class}"));
+            }
+        }
+    }
+    flashes
+}
 pub(in crate::online) fn hit_groups(def: &Value, names: &[(String, usize)]) -> [Option<usize>; 6] {
     let field = |key| {
         def.get(key)
@@ -250,21 +282,10 @@ impl MissionEffects {
             }
             weapon_flash.push((make_flash(&owner), ids));
         }
-        let mut by_round: BTreeMap<String, Option<Flash>> = BTreeMap::new();
-        if let Some(links) = pack.get("links").and_then(Value::as_object) {
-            for (weapon, fields) in links.entries().filter(|(k, _)| k.starts_with("wpnc/")) {
-                let found = make_flash(weapon);
-                for round in values(fields, "OrdnanceName") {
-                    let slot = by_round
-                        .entry(round.to_owned())
-                        .or_insert_with(|| Some(found.clone()));
-                    if slot.as_ref() != Some(&found) {
-                        *slot = None;
-                    }
-                }
-            }
-        }
-        let mut round_flash = vec![Flash::default()];
+        // The deployed rounds (an auto turret's, a recon droid's) follow the
+        // combat ones, as their wire ids do.
+        let definitions: Vec<&Value> = defs.registry.definitions().map(|(_, def)| def).collect();
+        let round_flash = round_flashes(pack, &definitions, make_flash);
         for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
             let name = def
                 .get("class")
@@ -272,13 +293,6 @@ impl MissionEffects {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let owner = format!("ordc/{name}");
-            round_flash.push(
-                by_round
-                    .get(&owner)
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .unwrap_or_default(),
-            );
             if let Some(style) = combat.definitions[i + 1] {
                 for key in [
                     "ImpactEffect",
@@ -1002,6 +1016,26 @@ mod tests {
         owners.push((shooter, 63.0, 131, right_barrel));
         // Retransmission of either barrel on the same tick is suppressed.
         assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
+    }
+
+    #[test]
+    fn a_deployed_droids_round_has_its_own_guns_flash() {
+        // Definition 1 is a rifle's bolt, 2 the droid and 3 the droid's bolt,
+        // which registers with the deployed definitions after the combat ones.
+        let read = |text: &str| bfe_content::json::parse(text).unwrap();
+        let pack = read(r#"{"links":{"wpnc/rifle":{"OrdnanceName":["ordc/rifle_bolt"]},
+            "wpnc/pistol":{"OrdnanceName":["ordc/droid_bolt"]},"wpnc/droid_gun":{"OrdnanceName":["ordc/droid_bolt"]}}}"#);
+        let droid = read(r#"{"base":"droid","class":"scout","weapons":[
+            {"class":"droid_gun","ordnance":{"base":"bolt","class":"droid_bolt"}}]}"#);
+        let guns = bfe_sim::world::admit::rows::recon::droid_guns(&droid).and_then(Value::as_array).unwrap();
+        let bolt = guns[0].get("ordnance").unwrap().clone();
+        let rifle = read(r#"{"base":"bolt","class":"rifle_bolt"}"#);
+        let radius = |weapon: &str| match weapon { "wpnc/rifle" => 1., "wpnc/droid_gun" => 2., _ => 3. };
+        let flashes = round_flashes(&pack, &[&rifle, &droid, &bolt], |weapon| Flash {
+            muzzle: rounds::Muzzle { radius: radius(weapon), ..Default::default() },
+            ..Default::default()
+        });
+        assert_eq!(flashes.iter().map(|f| f.muzzle.radius).collect::<Vec<_>>(), [0., 1., 0., 2.]);
     }
 
     #[test]
