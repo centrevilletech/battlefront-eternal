@@ -140,6 +140,8 @@ MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted
 # first objective has no hologram.
 # Map generation 19 keeps the middle of each collision part a vehicle marks
 # for missiles to steer for.
+# Map generation 20 keeps the fish each battle's script puts in the water, and
+# their pictures; only drawn, and outside the play digest.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
 # turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]

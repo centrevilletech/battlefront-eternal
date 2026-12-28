@@ -69,7 +69,7 @@ class ServerLibrary(unittest.TestCase):
         self.receipt(server.SWBF2, self.data)
         path = self.data / ".prepare-swbf2.json"
         record = json.loads(path.read_bytes())
-        for version, supported in [(16, True), (17, True), (18, True), (15, False), (999, False), (None, False)]:
+        for version, supported in [(16, True), (17, True), (18, True), (19, True), (15, False), (999, False), (None, False)]:
             with self.subTest(version=version):
                 path.write_text(json.dumps(dict(record, mapImportVersion=version)))
                 self.assertEqual(server.current(self.data, [server.SWBF2]), supported)

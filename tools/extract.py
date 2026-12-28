@@ -42,7 +42,7 @@ from zero_font import collect_fonts, incomplete_hud_fonts, normalize_hud_font_ke
 from zero_foliage import foliage_layers, terrain_foliage
 from zero_fx import effect, effects, textures as effect_textures
 from zero_locl import localization, localize
-from zero_lua import calls as lua_calls, data_path, global_tables, load as load_lua, mission_scripts, mission_setup
+from zero_lua import calls as lua_calls, data_path, global_tables, load as load_lua, mission_fish, mission_scripts, mission_setup
 from zero_model import ADDITIVE, HARD_EDGED, LIT, SPECULAR, STATIC_LIGHTING, TRANSPARENT, collect_models
 from zero_model import BOUNDS as MODEL_BOUNDS, bind_bones
 from zero_odf import FOLIAGE, entity_classes, property_name, soldier_class
@@ -485,6 +485,20 @@ def map_missions(name):
         if world and not same_world(world, name):
             setup["world"] = world
         found[mission] = setup
+    return found
+
+
+def map_fish(name):
+    """The fish of each battle that has any, by mission name. Beside the
+    missions, whose rows both ends of a match must agree on."""
+    found = {}
+    for mission, chunk in map_scripts(name).items():
+        try:
+            fish = mission_fish(chunk)
+        except Exception:  # noqa: BLE001 - one odd script must not stop the rest
+            continue
+        if fish:
+            found[mission] = fish
     return found
 
 
@@ -1616,6 +1630,8 @@ def extract_map(name, shared, sides):
     wanted |= {c["Texture"] for c in foliage_classes.values() if c.get("Texture")}
     if water:
         wanted |= water_textures(water)
+    fish = map_fish(name)
+    wanted |= {kind["texture"] for kinds in fish.values() for kind in kinds}
     if low_res:
         wanted.add(low_res)
     for m in meshes:
@@ -1692,6 +1708,7 @@ def extract_map(name, shared, sides):
         },
         "post": post_effects(configs(data, b"fx__")),
         "water": water,
+        **({"fish": fish} if fish else {}),
         "weather": weather,
         "atmosphere": atmosphere,
         "foliage": {"classes": foliage_classes, "instances": foliage} if foliage else None,

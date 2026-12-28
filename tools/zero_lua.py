@@ -361,5 +361,17 @@ def mission_setup(chunk):
     return setup
 
 
+def mission_fish(chunk):
+    """The fish a mission puts in its map's water: each type's picture and
+    length in metres (SetNumFishTypes, SetFishType), only ever drawn."""
+    count, kinds = 0, {}
+    for name, args in calls(load(chunk)):
+        if name == "SetNumFishTypes" and args and args[0] is not None:
+            count = min(max(int(args[0]), 0), 3)
+        elif name == "SetFishType" and len(args) >= 3 and None not in args[:3]:
+            kinds[int(args[0])] = {"texture": args[2], "size": round(args[1], 6)}
+    return [kinds[i] for i in range(count) if i in kinds]
+
+
 # Memory pools a mission can size, by the item base they hold.
 POOLS = {"PowerupItem": "powerupitem", "EntityMine": "mine"}

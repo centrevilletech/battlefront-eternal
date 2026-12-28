@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import extract  # noqa: E402
+import zero_lua  # noqa: E402
 import zero_shell  # noqa: E402
 import zero_spawn_screen  # noqa: E402
 import zero_vehicle  # noqa: E402
@@ -294,6 +295,17 @@ class ShellAndScreenTests(unittest.TestCase):
                          {'nab2a': 'nab2a', 'nab2c': 'nab2c', 'nab2c_h': None})
         self.assertNotIn('spawnScreen', world)
 
+    def test_each_battle_keeps_its_own_fish_beside_its_setup(self):
+        kind = lambda *args: ('SetFishType', list(args))
+        calls = {
+            'pon1a': [('SetNumFishTypes', [2.0]), kind(1.0, 0.5, 'minnow'), kind(0.0, 0.8, 'fish'), kind(2.0, 1.0, 'uncounted')],
+            'pon1c': [('SetNumFishTypes', [1.0]), kind(0.0, None, 'fish')],
+            'pon1i': [kind(0.0, 0.8, 'fish')], 'pon1r': [('SetTeamName', [1.0, 'all'])],
+        }
+        with mock.patch.object(zero_lua, 'load', lambda chunk: chunk), mock.patch.object(zero_lua, 'calls', calls.get), \
+                mock.patch.object(extract, 'map_scripts', lambda name: {m: m for m in [*calls, 'broken']}):
+            self.assertEqual(extract.map_fish('pon1'), {'pon1a': [{'texture': 'fish', 'size': 0.8}, {'texture': 'minnow', 'size': 0.5}]})
+
 
 STOCK = ['bes1', 'bes2', 'end1', 'geo1', 'hot1', 'kam1', 'kas1', 'kas2', 'nab1', 'nab2', 'rhn1', 'rhn2', 'tat1', 'tat2', 'yav1', 'yav2']
 
@@ -321,6 +333,11 @@ class RetailMissions(unittest.TestCase):
                         self.assertEqual((picked['era'], picked['historical']), (era, False), f'{side} picks {mission}')
         self.assertEqual([m for m, e in eras.items() if e == ['cw', 'gcw']],
                          [m for m in eras if m not in ('end1', 'geo1', 'hot1', 'kam1')], 'both eras where the shell lists both')
+
+    def test_the_docks_and_the_temple_are_the_maps_with_fish(self):
+        fish = {mission: kinds for name in STOCK for mission, kinds in extract.map_fish(name).items()}
+        self.assertEqual(sorted(fish), ['kas2c', 'kas2c_h', 'kas2i', 'yav1c', 'yav1i', 'yav1i_h'])
+        self.assertTrue(all(kinds == [{'texture': 'fish', 'size': 0.8}] for kinds in fish.values()), fish)
 
 
 if __name__ == '__main__':
