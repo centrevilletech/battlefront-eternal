@@ -617,6 +617,21 @@ fn a_command_vehicle_destroyed_before_its_new_owner_is_drawn_is_that_owners_loss
 }
 
 #[test]
+fn an_empty_command_vehicle_keeps_the_crew_that_boarded_and_left_between_frames() {
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    // The enemy takes our walker and leaves. There is no spawn list to correct the map.
+    for crew in [Some((20, 0)), None] {
+        world.tick(&mut receiver, false, &walkers([crew, None], STANDING));
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [2, 2]);
+    }
+    world.tick(&mut receiver, false, &walkers([None, Some((20, 1))], STANDING));
+    for _ in 0..8 {
+        world.tick(&mut receiver, false, &walkers([None; 2], STANDING));
+        assert_eq!(owners(&mut hud, &mut model, &receiver), [1, 2]);
+    }
+}
+
+#[test]
 fn a_command_vehicle_retaken_and_destroyed_between_two_frames_is_its_last_crews_loss() {
     for left in [false, true] {
         let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
@@ -728,6 +743,28 @@ fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
     let shown = draw(&mut hud, &mut model, &receiver).hulls;
     assert_eq!(shown.len(), 1);
     assert!(shown[0][0] > shown[0][1], "{shown:?}");
+}
+
+#[test]
+fn an_incomplete_exit_does_not_let_an_old_shot_show_the_next_crew() {
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    let rows = |gunner, driver| vec![rider(OWN, 1., None), rider(2, 2., gunner), rider(3, 2., driver), hull(20, 1, TANK, 1., 100., 2)];
+    world.tick(&mut receiver, false, &rows(Some((20, 0)), None));
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+    // New information about the seated shooter, then his exit. Both own packets are still missing.
+    let mut changed = rows(Some((20, 0)), None);
+    changed[1][0].position = Some([1., 0., 0.]);
+    let fired = world.publish(&changed);
+    arrive(&mut receiver, fired.tick, &fired.parts);
+    assert_eq!(receiver.record(k::SOLDIER, 2., 1.).unwrap()[r::TICK], fired.tick);
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+    let left = world.publish(&rows(None, None));
+    arrive(&mut receiver, left.tick, &left.parts);
+    same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GRAY], "left");
+    // Another enemy takes the tank. The previous occupant's shot arrives while he is on foot.
+    world.tick(&mut receiver, false, &rows(None, Some((20, 0))));
+    shot(&mut receiver, fired.tick, 2, 20);
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
 }
 
 #[test]

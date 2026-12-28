@@ -165,9 +165,8 @@ struct Hull {
     aboard: u16,
     crew: Option<(usize, u8, f64)>,
     team: u8,
-    // The newest tick this team, and the one before it, is known to have held
-    // it (-inf: none), and the newest tick received when it was first seen
-    // empty since its crew.
+    // The latest evidence for the current holder, the latest tick of any
+    // previous holder, and when the hull was first seen empty since its crew.
     since: f64,
     before: f64,
     empty: Option<f64>,
@@ -178,7 +177,11 @@ struct Hull {
 impl Hull {
     fn take(&mut self, team: u8, tick: f64) {
         if self.team != team {
-            (self.team, self.before, self.since) = (team, self.since, f64::NEG_INFINITY);
+            // An exit can arrive before its tick is complete. Falling back to
+            // an older whole tick must not admit shots we already ruled out.
+            self.before = self.before.max(self.since);
+            self.team = team;
+            self.since = f64::NEG_INFINITY;
         }
         self.since = self.since.max(tick);
     }
@@ -440,16 +443,16 @@ impl Feed {
         let network = receiver.network.borrow();
         for hull in self.hulls.iter_mut().filter(|hull| hull.command && !hull.lost) {
             let Some(mut empty) = hull.empty else { continue };
-            if !hull.living {
-                // Destroyed since the last frame: whoever took it in a tick between is in no list yet.
-                let crew = network.completed().take_while(|whole| whole.tick() > hull.since).find_map(|whole| {
-                    let aboard = whole.riders().filter(|rider| (rider.lease.0, rider.lease.1) == hull.key);
-                    aboard.min_by_key(|rider| rider.lease.2).map(|rider| (rider.team, whole.tick()))
-                });
-                if let Some((team, tick)) = crew {
-                    hull.take(team, tick);
-                    empty = tick;
-                }
+            // A crew can board and leave (or lose the hull) between frames,
+            // before the spawn list has caught up. Use the most recent crew.
+            let crew = network.completed().take_while(|whole| whole.tick() > hull.since).find_map(|whole| {
+                let aboard = whole.riders().filter(|rider| (rider.lease.0, rider.lease.1) == hull.key);
+                aboard.min_by_key(|rider| rider.lease.2).map(|rider| (rider.team, whole.tick()))
+            });
+            if let Some((team, tick)) = crew {
+                hull.take(team, tick);
+                empty = empty.max(tick);
+                hull.empty = Some(empty);
             }
             let alive = network.completed().take_while(|whole| empty < whole.tick() - LIST_AGE).find_map(|whole| {
                 let row = whole.vehicle(hull.key.0, hull.key.1)?;
