@@ -62,11 +62,28 @@ impl LeavingFeed {
         self.warning.frame();
         self.warning.row[w::ALPHA]
     }
+
+    /// Whether he went out on the frame `alpha` last worked out: his team's order to return plays.
+    pub fn started(&self) -> bool {
+        self.warning.row[w::STARTED] != 0.
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_to_return_starts_with_the_warning_once_each_time_he_goes_out() {
+        let square = |x: f64, z: f64| Vec3 { x, y: 0., z };
+        let boundary = Boundary::new(&[vec![square(0., 0.), square(0., 100.), square(100., 100.), square(100., 0.)]]);
+        let mut feed = LeavingFeed { boundary, warning: Warning::default() };
+        let (inside, outside) = (Some([50., 0., 50.]), Some([500., 0., 50.]));
+        // Out, still out on the same and later ticks, back, out again, dead, and out in the next life.
+        let orders: Vec<(bool, bool)> = [inside, outside, outside, outside, inside, outside, None, outside].into_iter().zip([1., 2., 2., 3., 4., 5., 6., 7.])
+            .map(|(place, tick)| (feed.alpha(tick, place) > 0., feed.started())).collect();
+        assert_eq!(orders, [(false, false), (true, true), (true, false), (true, false), (false, false), (true, true), (false, false), (true, true)]);
+    }
 
     #[test]
     fn a_point_outside_every_polygon_starts_the_flashing_warning() {

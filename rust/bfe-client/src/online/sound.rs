@@ -351,6 +351,8 @@ pub struct Sound {
     built: Vec<bool>,
     // The mission voice-overs this battle has played.
     voices_heard: crate::local::mission_view::VoicesHeard,
+    // Whether the 2005 mission view last showed the player outside the battlefield.
+    outside: bool,
     pub event_counts: [u64; 28],
     pub foot_counts: [u64; 2],
     saber_state: Option<(u32, u32, u32, u8)>,
@@ -482,6 +484,7 @@ impl Sound {
             built: vec![true; prepared.stations.len()],
             stations: prepared.stations,
             voices_heard: Default::default(),
+            outside: false,
             event_counts: [0;28],
             foot_counts: [0;2],
             saber_state: None, saber_contact: 0,
@@ -783,6 +786,10 @@ impl Sound {
             self.swbf2_broadcast_voice_over(audio_control::swbf2::zero_hash(sound), filter);
         });
         self.voices_heard = heard;
+        if view.leaving && !self.outside {
+            self.leaving_battlefield();
+        }
+        self.outside = view.leaving;
     }
     pub fn swbf2_play_in_game_music(&mut self, sound_hash: u32) {
         self.runtime.phase.play_in_game_music(sound_hash);
@@ -826,6 +833,12 @@ impl Sound {
     /// picture (1 full, 0 silent).
     pub fn set_fade(&mut self, level: f64) {
         self.fade = if level.is_finite() { level.clamp(0., 1.) } else { 1. };
+    }
+
+    /// The player has just gone outside the battlefield: his team's order to return
+    /// (the mission's `SetOutOfBoundsVoiceOver`), once each time he goes out.
+    pub fn leaving_battlefield(&mut self) {
+        self.ui_event(event_kind::LEAVING, "", 0., 0.);
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -5187,6 +5200,34 @@ mod batch_tests {
         view.score.target = None;
         sound.swbf2_mission_voices(&view);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.mode_score_progress, None);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_order_to_return_is_spoken_once_each_time_the_player_goes_out() {
+        use crate::local::mission_view::{Admission, Observation};
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "leaving");
+        receiver.own.team = 1;
+        sound.runtime.phase.director.bounds[1] = 0;
+        let score = bfe_sim::battle::script::MissionScore {
+            script_tick: 1, teams: [100; 2], target: None,
+            outcome: None, over: false, game_over: false, finished: false, faulted: false,
+        };
+        let mut view = Observation::new(std::sync::Arc::new(Admission { teams: Default::default() }), score, 4);
+        let orders: Vec<usize> = [false, true, true, true, false, false, true, true].into_iter().map(|outside| {
+            view.leaving = outside;
+            let before = sound.pending_effects.len();
+            sound.swbf2_mission_voices(&view);
+            assert!(sound.pending_effects[before..].iter().all(|e| e[event::KIND] == event_kind::LEAVING as f64));
+            sound.pending_effects.len() - before
+        }).collect();
+        assert_eq!(orders, [0, 1, 0, 0, 0, 0, 1, 0]);
+        // The first frame only opens the battle's sound.
+        step(&mut sound, &mut receiver);
+        sound.leaving_battlefield();
+        step(&mut sound, &mut receiver);
+        assert!(vo_active_or_queued(&sound, 0), "the team's line is on its way");
         drop(sound);
         let _ = std::fs::remove_file(path);
     }
