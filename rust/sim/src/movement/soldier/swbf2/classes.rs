@@ -52,6 +52,16 @@ pub fn jetpack(record: &Value) -> Result<Option<Jetpack>, String> {
     let push = number("JetPush")?;
     if jump == 0. && push == 0. { return Ok(None); }
     let hover = get("JetType").is_some_and(|v| v.eq_ignore_ascii_case("hover"));
+    // The winged hover class has its own legacy Acceleraton but inherits a
+    // different ground Acceleration. With no JetAcceleration, a zero step
+    // would clamp both flight axes to zero. Keep any explicit jet rate.
+    let acceleration = if hover && get("JetAcceleration").is_none()
+        && get("AnimatedAddon").is_some_and(|kind| kind.eq_ignore_ascii_case("wings"))
+    {
+        number("Acceleraton")?
+    } else {
+        number("JetAcceleration")?
+    };
     Ok(Some(Jetpack {
         physics: Jet {
             jump, push,
@@ -61,7 +71,7 @@ pub fn jetpack(record: &Value) -> Result<Option<Jetpack>, String> {
             min_border: number("JetFuelMinBorder")?,
             hover,
         },
-        acceleration: number("JetAcceleration")?,
+        acceleration,
         energy_cost: number("JetEnergyDrain")?,
         force_jump: has_melee_weapon(record) && !hover,
     }))
@@ -461,6 +471,21 @@ mod tests {
             let rows = [("JetJump", "4"), (key, value)];
             assert_eq!(with(&rows).unwrap_err(), format!("invalid infantry property {key}"), "{key} {value}");
         }
+    }
+
+    #[test]
+    fn winged_hover_uses_the_legacy_rate_only_when_jet_acceleration_is_absent() {
+        let mut rows = vec![("JetPush", "6"), ("Acceleraton", "23"), ("JetType", "Hover")];
+        let rate = |rows: &[(&str, &str)]| jetpack(&record(rows)).unwrap().unwrap().acceleration;
+        assert_eq!(rate(&rows), 0.);
+        rows.push(("animatedaddon", "Wings"));
+        assert_eq!(rate(&rows), 23.);
+        rows.push(("JetAcceleration", "0"));
+        assert_eq!(rate(&rows), 0.);
+        rows.push(("jetacceleration", "17"));
+        assert_eq!(rate(&rows), 17.);
+        rows.push(("JetAcceleration", "-1"));
+        assert!(jetpack(&record(&rows)).is_err());
     }
 
     // The body takes the class's last readable Acceleration; the soldier

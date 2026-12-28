@@ -4,6 +4,55 @@ use crate::gen::{Air as BodyAir, MoveInput, Soldier, UnitBody};
 use crate::prediction::actors::Session;
 use crate::units::soldier::tick_soldier_in;
 
+#[test]
+fn winged_hover_steers_from_rest_and_reverses_in_authority_and_prediction() {
+    let record = bfe_content::json::parse(r#"{"properties":[
+        ["Acceleration","64"],["ControlSpeed","jet 1.2 0.9 1"],["JetJump","4"],
+        ["JetType","hover"],["AnimatedAddon","WINGS"],["Acceleraton","24"]
+    ]}"#).unwrap();
+    let class = classes::tuning(&record, 0, 1., 1.).unwrap();
+    let mut body = classes::soldier_body(&record, 120., 1., 1.);
+    body.grounded = true;
+    body.fuel = 1.;
+    let mut state = State::new(&class);
+    let (world, mut collision) = ground(false);
+    let mut owner = MovementOwner::new();
+    owner.select_family(GameFamily::Swbf2).unwrap();
+    let (peer_world, mut peer) = ground(false);
+    let mut actor = Session::default();
+    actor.configure_for_family(&[0.], GameFamily::Swbf2).unwrap();
+    actor.unit.soldier = UnitBody::Soldier(body.clone());
+    let mut life = state;
+    for tick in 0..115 {
+        let input = MoveInput {
+            jump: matches!(tick, 0 | 6),
+            forward: if (7..37).contains(&tick) { 1. } else { 0. },
+            right: match tick { 37..67 => 1., 67.. => -1., _ => 0. },
+            ..Default::default()
+        };
+        tick_soldier_in(&mut owner, &mut collision, &mut body, &input, DT, world as usize, -1,
+            Some(Step { actions: Actions::default(), tuning: &class, state: &mut state, override_: None })).unwrap();
+        actor.unit.input = input;
+        actor.step(&mut peer, peer_world as usize, -1, &[], DT, (0., V3::ZERO, false),
+            true, false, false, false, false, false, 0., Some(Step {
+                actions: Actions::default(), tuning: &class, state: &mut life, override_: None,
+            })).unwrap();
+        let UnitBody::Soldier(predicted) = &actor.unit.soldier else { panic!("soldier") };
+        assert_eq!(predicted.position, body.position, "tick {tick}");
+        assert_eq!(predicted.velocity, body.velocity, "tick {tick}");
+        if tick >= 6 {
+            assert_eq!(body.air, Some(BodyAir::Jet));
+            assert_eq!(predicted.air, body.air);
+        }
+        match tick {
+            36 => assert!(body.position[2] > 1., "forward: {:?}", body.position),
+            66 => assert!(body.position[0] < -1., "right: {:?}", body.position),
+            114 => assert!(body.velocity[0] > 1., "left: {:?}", body.velocity),
+            _ => {}
+        }
+    }
+}
+
 fn command(tick: usize, class: &Tuning) -> (MoveInput, Actions, Tuning, MovementOverride) {
     let input = MoveInput { forward: if tick < 17 { 1. } else { 0. },
         turn: 0.13, jump: matches!(tick, 57 | 64), ..Default::default() };

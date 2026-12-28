@@ -172,13 +172,7 @@ fn line(key: &str, value: f64, unit: &str, how: &str) {
     println!("BEHAVIOUR {{\"game\":\"2005\",\"map\":\"{map}\",\"key\":\"{key}\",\"value\":{value:.3},\"unit\":\"{unit}\",\"how\":\"{how}\"}}");
 }
 
-#[test]
-fn a_scripted_soldier_measures_how_he_moves() {
-    let Some(root) = std::env::var_os("BFE_SWBF2_PREPARED") else { return };
-    let case = std::env::var("BFE_BEHAVIOUR_CASE").unwrap_or_else(|_| "tat2:cw:con|1|rep_inf_ep3_rifleman".into());
-    let parts: Vec<&str> = case.split('|').collect();
-    let [mission, team, soldier] = parts[..] else { panic!("case is mission|team|soldier") };
-    let team: u8 = team.parse().unwrap();
+fn spawn(root: &std::path::Path, mission: &str, team: u8, soldier: &str, side: &str, ai: &str) -> Player {
     let mut m = mission.split(':');
     let (map, era, mode) = (m.next().unwrap(), m.next().unwrap(), m.next().unwrap());
     MAP.with(|m| *m.borrow_mut() = map.to_string());
@@ -186,15 +180,16 @@ fn a_scripted_soldier_measures_how_he_moves() {
         family: bfe_content::GameFamily::Swbf2,
         map: map.into(),
         mode: mode.into(),
-        side: soldier.split('_').next().unwrap_or("rep").into(),
+        side: side.into(),
         seed: 1,
-        bots: Bots::read("classic", "medium", "full"),
+        enhanced: ai == "enhanced",
+        bots: Bots::read(ai, "medium", "full"),
         ..Default::default()
     };
     let selection = MissionSelection { family: options.family, map: map.into(), era: era.into(), mode: mode.into(), seed: 1 };
     let preferences = MissionPreferences { bots_per_team: Some(0), ..Default::default() };
     let context = Context::new();
-    let (prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
+    let (prepared, _) = Prepared::developer_mission_in(context.clone(), root, &options, &selection, preferences)
         .unwrap_or_else(|e| panic!("admission: {e}"));
     let mut slot = PublicationSlot::new_preallocated();
     let runtime = Runtime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot).unwrap();
@@ -231,6 +226,49 @@ fn a_scripted_soldier_measures_how_he_moves() {
     }
     assert!(alive, "the soldier spawns at {post}");
     p.idle(120);
+    p
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II Geonosis Hunt (BFE_SWBF2_PREPARED)"]
+fn geonosian_hunt_flight_changes_direction_after_takeoff() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    let mut p = spawn(std::path::Path::new(&root), "geo1:cw:hunt", 2, "geo_inf_geonosian", "cis", "enhanced");
+    p.idle(120);
+    let ground = p.position().unwrap();
+    let (sin, cos) = p.yaw().sin_cos();
+    p.tick(JUMP, JUMP_PRESS);
+    p.idle(8);
+    p.tick(JUMP, JUMP_PRESS);
+    p.idle(20);
+    let start = p.position().unwrap();
+    let mut fly = |key| {
+        let track = p.hold(key, 0, 48);
+        assert_eq!(track.len(), 48);
+        assert!(track.iter().all(|at| at[1] > ground[1] + 1.), "flight ended at {:?}", track.last());
+        track[47]
+    };
+    let forward = fly(FORWARD);
+    let right = fly(RIGHT);
+    let left = fly(LEFT);
+    let across = |at: [f64; 3]| -at[0] * cos + at[2] * sin;
+    let ahead = (forward[0] - start[0]) * sin + (forward[2] - start[2]) * cos;
+    let strafe = across(right) - across(forward);
+    let reverse = across(left) - across(right);
+    println!("Geonosis Hunt airborne metres forward={ahead:.3} right={strafe:.3} reverse={reverse:.3}");
+    p.runtime.close();
+    assert!(ahead > 1. && strafe > 1. && reverse < -1.);
+}
+
+#[test]
+fn a_scripted_soldier_measures_how_he_moves() {
+    let Some(root) = std::env::var_os("BFE_SWBF2_PREPARED") else { return };
+    let case = std::env::var("BFE_BEHAVIOUR_CASE").unwrap_or_else(|_| "tat2:cw:con|1|rep_inf_ep3_rifleman".into());
+    let parts: Vec<&str> = case.split('|').collect();
+    let [mission, team, soldier] = parts[..] else { panic!("case is mission|team|soldier") };
+    let team: u8 = team.parse().unwrap();
+    let side = soldier.split('_').next().unwrap_or("rep");
+    let mut p = spawn(std::path::Path::new(&root), mission, team, soldier, side, "classic");
     let full = p.energy();
 
     // The clearest heading: of eight, the one a five-second run carries farthest along. Every trial starts back at

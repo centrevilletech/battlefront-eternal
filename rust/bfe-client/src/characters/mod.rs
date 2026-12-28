@@ -335,6 +335,8 @@ struct Slot {
     cloak_fade: f64,
     /// True when a stealthed enemy should hide attached buff glows from this viewer.
     cloak_hidden: bool,
+    /// This frame's flight effect replaces the folded wing accessory.
+    flying_wings: bool,
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Drawn {
@@ -783,6 +785,7 @@ impl Characters {
                 died_at: None,
                 cloak_fade: 0.,
                 cloak_hidden: false,
+                flying_wings: false,
             })
             .collect();
         Ok(Self {
@@ -1942,6 +1945,7 @@ impl Characters {
         dt: f64,
     ) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.flying_wings = false;
             let Some(id) = slot.id else { continue };
             let shown = clock_of(self.ahead, self.shown, slot.id);
             let model = &self.models[slot.model];
@@ -1967,7 +1971,8 @@ impl Characters {
             jets.update(id, class, active, position, turn, state.velocity, dt);
             if active && !jets.enhanced_for(class) {
                 if let Some(group) = jets.classic(class) {
-                    combat.flame(id, group, position, state.velocity, turn);
+                    let playing = combat.flame(id, group, position, state.velocity, turn);
+                    slot.flying_wings = playing && jets.shows_wings(class);
                 }
             }
         }
@@ -2016,8 +2021,10 @@ impl Characters {
             let state = body_visible.unwrap_or_else(|| s.actor.state_at(shown));
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
-                let extra = m.addon.as_ref().map_or(0, addon::Mount::count);
-                if bones + count + extra <= draw::MAX_BONES && records + m.body_parts() <= draw::MAX_RECORDS {
+                let addon = m.addon.as_ref().filter(|_| !s.flying_wings);
+                let extra = addon.map_or(0, addon::Mount::count);
+                let body_parts = m.body.len() + addon.map_or(0, |a| a.rows.len());
+                if bones + count + extra <= draw::MAX_BONES && records + body_parts <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
                     let world = s.place(m, shown, &mut pose);
                     if self.telemetry {
@@ -2053,7 +2060,7 @@ impl Characters {
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
-                    drawn.body_parts += m.body_parts();
+                    drawn.body_parts += body_parts;
                     bones += count;
                     // Moving cloth replaces the skinned rest shape of the same pieces.
                     let moved = if m.cloth.is_empty() {
@@ -2090,7 +2097,7 @@ impl Characters {
                             part_i,
                         );
                     }
-                    if let Some(addon) = &m.addon {
+                    if let Some(addon) = addon {
                         let mut parent = pose.world[addon.joint];
                         if let Some(offset) = reaction {
                             offset.place(addon.joint, &mut parent);

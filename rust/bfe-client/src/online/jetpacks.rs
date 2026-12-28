@@ -33,13 +33,15 @@ struct Class {
     definitions: String,
     exhaust: bool,
     classic: Option<usize>,
+    // The attached effect animates the wings in place of the folded accessory.
+    wings: bool,
     // An enabled mod changed the class's jet: the Enhanced nozzles step aside for it.
     own: bool,
 }
 impl Class {
     fn new(source: Option<&bfe_content::Value>, classic: Option<usize>) -> Self {
         let Some(source) = source else {
-            return Self { definitions: "[]".into(), exhaust: false, classic, own: false };
+            return Self { definitions: "[]".into(), exhaust: false, classic, wings: false, own: false };
         };
         let definitions = authored_json(source);
         // The volume owner has fallback outlets. Only illuminate an authored exhaust.
@@ -50,7 +52,7 @@ impl Class {
         }));
         let definitions = definitions.to_string();
         let exhaust = exhaust && serde_json::from_str::<Vec<Definition>>(&definitions).is_ok();
-        Self { definitions, exhaust, classic, own: false }
+        Self { definitions, exhaust, classic, wings: false, own: false }
     }
 
     fn light(&self, owner: &Jetpack, lights: &mut super::lights::SceneLights) {
@@ -80,8 +82,12 @@ pub struct Jetpacks {
     pub draws: u64,
 }
 fn swbf2_jet_effect(record: &bfe_content::Value) -> Option<&str> {
+    swbf2_property(record, "JetEffect")
+}
+
+fn swbf2_property<'a>(record: &'a bfe_content::Value, key: &str) -> Option<&'a str> {
     record
-        .get("JetEffect")
+        .get(key)
         .and_then(bfe_content::Value::as_str)
         .or_else(|| {
             record
@@ -91,7 +97,7 @@ fn swbf2_jet_effect(record: &bfe_content::Value) -> Option<&str> {
                 .rev()
                 .filter_map(bfe_content::Value::as_array)
                 .find_map(|pair| {
-                    (pair.first()?.as_str()?.eq_ignore_ascii_case("JetEffect"))
+                    (pair.first()?.as_str()?.eq_ignore_ascii_case(key))
                         .then(|| pair.get(1)?.as_str())
                         .flatten()
                 })
@@ -141,7 +147,11 @@ fn resolve_swbf2_class(
         .find(|(known, _)| known == name)
         .or_else(|| effects.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)))
         .map(|(_, group)| *group);
-    Some(Class::new(source, classic))
+    // The wing models are timed emitters in JetEffect. Passing them to the
+    // Enhanced pack would replace the whole sequence with two fallback jets.
+    let mut class = Class::new(source, classic);
+    class.wings = swbf2_property(record, "AnimatedAddon").is_some_and(|kind| kind.eq_ignore_ascii_case("wings"));
+    Some(class)
 }
 
 fn resolve_class(
@@ -221,9 +231,13 @@ impl Jetpacks {
     pub fn classic(&self, class: usize) -> Option<usize> {
         self.classes.get(class)?.as_ref()?.classic
     }
-    /// Whether `class` jets with the Enhanced nozzles: the setting, unless an enabled mod changed its jet.
+    /// Hide the folded accessory only if there is a flight effect to replace it.
+    pub(crate) fn shows_wings(&self, class: usize) -> bool {
+        self.classes.get(class).and_then(Option::as_ref).is_some_and(|known| known.wings && known.classic.is_some())
+    }
+    /// Wings and modded effects keep their authored group in either mode.
     pub fn enhanced_for(&self, class: usize) -> bool {
-        self.enhanced && !self.classes.get(class).and_then(Option::as_ref).is_some_and(|known| known.own)
+        self.enhanced && !self.classes.get(class).and_then(Option::as_ref).is_some_and(|known| known.own || known.wings)
     }
     /// Whether this unit currently holds an active or decaying jetpack slot.
     pub fn tracks(&self, unit: (u32, u32)) -> bool {
@@ -246,7 +260,7 @@ impl Jetpacks {
         let held = self.packs.iter().position(|pack| pack.unit == Some(unit));
         let at = match held {
             Some(at) => at,
-            None if active && self.enhanced && !known.own => {
+            None if active && self.enhanced_for(class) => {
                 let Some(at) = self.packs.iter().position(|pack| pack.unit.is_none()) else {
                     return;
                 };
@@ -357,6 +371,84 @@ impl Jetpacks {
 mod tests {
     use super::*;
 
+    fn with_class(class: Class, enhanced: bool) -> Jetpacks {
+        Jetpacks {
+            enhanced,
+            classes: vec![Some(class)],
+            packs: vec![Pack { owner: Jetpack::default(), unit: None, class: usize::MAX, seen: false }],
+            flame: 0,
+            wakes: [0; 3],
+            data: 0,
+            rng: jsrt::rng::ClassicRandom::new(1.),
+            draws: 0,
+        }
+    }
+
+    #[test]
+    fn wing_flight_plays_the_authored_group_without_claiming_a_flame_slot() {
+        let parse = |s| bfe_content::json::parse(s).unwrap();
+        let flyer = parse(r#"{"properties":[["JetEffect","flap"],["AnimatedAddon","WINGS"]]}"#);
+        let pack = parse(r#"{"effects":{"flap":[{"name":"wings","geometry":{"type":"geometry","model":"tip"}}]}}"#);
+        let effects = [("flap".to_string(), 3)];
+        for enhanced in [false, true] {
+            let class = resolve_swbf2_class(&flyer, None, &pack, &effects).unwrap();
+            let mut jets = with_class(class, enhanced);
+            jets.update((1, 2), 0, true, [0.; 3], [0., 0., 0., 1.], [0.; 3], 0.04);
+            assert!(!jets.tracks((1, 2)), "enhanced={enhanced}");
+            assert!(!jets.enhanced_for(0));
+            assert!(jets.shows_wings(0));
+            assert_eq!(jets.classic(0), Some(3));
+        }
+        let missing = resolve_swbf2_class(&flyer, None, &bfe_content::Value::Null, &[]).unwrap();
+        let jets = with_class(missing, true);
+        assert!(!jets.shows_wings(0) && !jets.enhanced_for(0));
+    }
+
+    #[test]
+    #[ignore = "requires prepared Battlefront II Geonosis Hunt (BFE_SWBF2_PREPARED)"]
+    fn geonosian_hunt_wings_cycle_through_the_mission_models_on_the_moving_body() {
+        use bfe_presentation::{layout::{self, draw as d, draw_kind, frame as f, header as h}, Limits, Presentation};
+        let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+        let read = |path: &str| {
+            let bytes = std::fs::read(std::path::Path::new(&root).join(path)).unwrap();
+            bfe_content::json::parse_bytes(&bytes).unwrap()
+        };
+        let side = read("sides/geo/units.json");
+        let record = side.get("units").unwrap().get("geo_inf_geonosian").unwrap();
+        let pack = read("maps/geo1/effects/geo1c_hunt/effects.json");
+        let library = bfe_content_native::effects::Effects::compile(pack.get("effects").unwrap()).unwrap();
+        let mut content: bfe_presentation::Content = serde_json::from_value(library.descriptor).unwrap();
+        content.swbf2_particle_axes = true;
+        let limits = Limits { effects: 4, emitters: 16, particles: 16, commands: 4, events: 64 };
+        for enhanced in [false, true] {
+            let class = resolve_swbf2_class(record, None, &pack, &library.handles).unwrap();
+            let jets = with_class(class, enhanced);
+            assert!(!jets.enhanced_for(0));
+            let group = jets.classic(0).unwrap();
+            let mut fx = super::super::effects::Spawner::new(Presentation::new(content.clone(), limits));
+            let handle = fx.start_turned(group, [0.; 3], [0.; 3], [0., 0., 0., 1.], 1).unwrap();
+            let mut frames = Vec::new();
+            for tick in 1..=24 {
+                let chest = [f64::from(tick), 1., 2.];
+                fx.owner.input[f::VERSION] = layout::VERSION as f64;
+                fx.owner.input[f::DT] = 1. / 60.;
+                fx.owner.input[f::PRESENT] = 1.;
+                fx.sync(handle, chest, None, None);
+                fx.frame();
+                assert!(fx.playing(handle), "wings stopped at tick {tick}");
+                fx.owner.input[f::COMMANDS] = 0.;
+                for row in fx.owner.draws.chunks_exact(d::STRIDE).take(fx.owner.header[h::DRAWS] as usize) {
+                    assert_eq!(row[d::KIND], f64::from(draw_kind::MODEL));
+                    assert_eq!(&row[d::POSITION..d::POSITION + 3], &chest);
+                    frames.push(row[d::DEFINITION] as usize);
+                }
+            }
+            frames.dedup();
+            let cycle = &content.groups[group];
+            assert!(cycle.len() > 1 && frames.starts_with(&cycle.repeat(2)), "enhanced={enhanced} frames={frames:?}");
+        }
+    }
+
     #[test]
     fn resolves_swbf2_jet_effect_from_property_list_and_builds_nozzles() {
         let parse = |s| bfe_content::json::parse(s).unwrap();
@@ -409,6 +501,11 @@ mod tests {
         resolved.light(&owner, &mut lights);
         lights.frame(0.04, [0.; 3], 50.);
         assert_eq!(lights.count, 0);
+        let mut jets = with_class(resolved, true);
+        jets.update((1, 2), 0, true, [0.; 3], [0., 0., 0., 1.], [0.; 3], 0.04);
+        assert!(jets.enhanced_for(0) && jets.tracks((1, 2)));
+        assert!(!jets.shows_wings(0));
+        assert_eq!(jets.packs[0].owner.input[j::NOZZLES], 2.);
     }
 
     #[test]

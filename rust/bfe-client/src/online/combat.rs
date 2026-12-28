@@ -1211,19 +1211,23 @@ impl Combat {
             self.refused += 1;
         }
     }
-    /// A body jetting with the Classic look this frame: its class's
-    /// JetExhaust effect plays at its ribcage and follows it
+    /// A body using its authored JetEffect this frame (including wings).
+    /// The effect plays at its ribcage and follows it
     /// (`effects.play(name, flameAt, null, velocity, flameTurn)`, then
     /// `jetFlame.move(...)`), from the next frame's batch on. A frame
     /// without this call stops it. The effect's emitters stay where it
     /// authors them; the client also moves each to the pack's nearest
-    /// outlet (attachNozzles).
-    pub fn flame(&mut self, unit: (u32, u32), group: usize, position: [f64; 3], velocity: [f64; 3], turn: [f64; 4]) {
+    /// outlet (attachNozzles). A queued or refused effect cannot yet
+    /// replace the folded wings, so report whether it is playing now.
+    pub fn flame(&mut self, unit: (u32, u32), group: usize, position: [f64; 3], velocity: [f64; 3], turn: [f64; 4]) -> bool {
         if let Some(flame) = self.flames.iter_mut().find(|flame| flame.unit == unit) {
             (flame.position, flame.velocity, flame.turn, flame.seen) = (position, velocity, turn, true);
-        } else if self.flames.len() < self.flames.capacity() {
+            return flame.handle.is_some_and(|handle| self.effects.playing(handle));
+        }
+        if self.flames.len() < self.flames.capacity() {
             self.flames.push(Flame { unit, group, position, velocity, turn, handle: None, seen: true });
         }
+        false
     }
     /// PredictedShots.fire for a round the client's replay just fired:
     /// `weapon` (its place in the battle's weapon list) at charge `level` on trigger `channel`
