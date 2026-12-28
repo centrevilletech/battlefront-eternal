@@ -329,6 +329,11 @@ recipient. A private `player-report` event uses the existing reliable JSON lane.
 The 2004 source traffic limit now matches 2005. A `bfe-sim-47` peer gets the
 update message. Update clients and dedicated servers together.
 
+**Walkers.** In `bfe-sim-62`, a walker moves only along its own heading, and
+a 2004 walker turns at twice its class's `StoppedTurnSpeed`. The driver's view
+turns with the hull on both ends. Update clients and servers together.
+Protocol 5 and the record layouts are unchanged.
+
 **Battlefront II spears.** In `bfe-sim-62`, a thrown spear stops at the
 first soldier, vehicle or building it hits before cover. It deals direct damage
 once using the appropriate health scale. Update clients and servers together.
