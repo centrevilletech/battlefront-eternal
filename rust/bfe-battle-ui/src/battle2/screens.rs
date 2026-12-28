@@ -30,7 +30,8 @@ pub struct Screens {
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     playing: super::playing::Memory,
-    /// The aiming reticle's look (the reticleEffects setting) and its motion's state.
+    /// The aiming reticle's look (the reticleEffects setting) and its motion's state. The HUD has no
+    /// other Classic and Enhanced choice, so the message list follows this one too.
     pub reticle: super::playing::ReticleStyle,
 }
 
@@ -92,7 +93,7 @@ impl Screens {
         let mut p = Painter::new(surface, &self.catalog, viewport);
         // Chat has already been addressed to this client. There are no combat notices here.
         let list = super::playing::MessageList { tick, player: 0, team: 0, mode: super::Mode::Other, events };
-        super::playing::chat_list(&mut p, &list, fraction, band);
+        super::playing::chat_list(&mut p, &list, fraction, band, self.reticle.enhanced);
         self.draw_entry(&mut p);
     }
 

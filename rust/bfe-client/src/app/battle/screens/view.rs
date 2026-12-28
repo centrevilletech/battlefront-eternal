@@ -232,7 +232,7 @@ pub(super) fn slot_icons<'a>(
 const LISTED: usize = 32 + 8;
 
 /// Adds the chat lines to the kill messages and notices, in the order they came. The screen
-/// draws the chat on rows of its own.
+/// lists them together in Classic and draws the chat on rows of its own in Enhanced.
 pub(super) fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
     events.extend(chat.iter().zip(0u32..).filter_map(|(line, sequence)| {
         Some(Event {

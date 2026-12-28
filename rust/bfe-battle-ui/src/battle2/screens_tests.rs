@@ -1294,7 +1294,7 @@ const MESSAGE_LIST: &str = r#"{"name":"MultilineText","values":["notes"],"childr
             {"name":"format","values":["Format"],"children":[{"name":"TextBox","values":[0.5,0.25]},{"name":"TextFont","values":["gamefont_small"]},
                 {"name":"color","values":[223,32,32]},{"name":"FadeInTime","values":[0.25]},{"name":"fadeouttime","values":[0.25]}]}]}"#;
 
-/// A HUD of that list alone, each tested letter its own page.
+/// An Enhanced HUD of that list alone, each tested letter its own page.
 fn chat_hud() -> (Screens, OwnedUiSurface) {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
@@ -1307,7 +1307,9 @@ fn chat_hud() -> (Screens, OwnedUiSurface) {
     for (ch, page) in [(b'K', 961), (b'C', 962), (b'S', 963), (b'A', 964)] {
         surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
     }
-    (Screens::new(catalog), surface)
+    let mut screens = Screens::new(catalog);
+    screens.reticle.enhanced = true;
+    (screens, surface)
 }
 
 /// The top (down the screen), tint and bottom of the leading glyph drawn from `page`, after the
@@ -1455,7 +1457,8 @@ fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
     let mut v = view();
     v.events = &events;
     let size = [1920., 1080.];
-    for tick in [108, 400, 1007, 1200] {
+    for (enhanced, tick) in [false, true].into_iter().flat_map(|e| [108, 400, 1007, 1200].map(|tick| (e, tick))) {
+        screens.reticle.enhanced = enhanced;
         v.tick = tick;
         surface.batch.begin();
         screens.set_chat_entry(Some(ChatEntry { team: true, draft: "Cedar", cursor: true }));
@@ -1469,6 +1472,11 @@ fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
         // The entry line is where it was. The menu shows no kills, so its chat starts at the top
         // of the list and lies higher.
         let page = letters(&surface);
+        if !enhanced {
+            // Classic keeps one list, in the same place on both.
+            assert_eq!(page, live);
+            continue;
+        }
         assert_eq!(page[..2], live[..2]);
         assert_eq!(page[2].is_some(), live[2].is_some());
         if let (Some(page), Some(live)) = (page[2], live[2]) {
@@ -1592,6 +1600,7 @@ fn chat_covers_none_of_a_full_jetpack_bar_or_the_statistics() {
         {{"name":"FadeHoldTime","values":[5]}},{{"name":"Bitmap","values":["player1statspoints.icon"],"children":[
         {{"name":"Bitmap","values":["star"]}},{{"name":"BitmapRect","values":[40,40]}},{{"name":"position","values":[0,-546.4]}}]}}]}},"#
     ));
+    screens.reticle.enhanced = true;
     screens.catalog.push_language([("game.infomsg.killed", "%s got %s")]);
     let (_, mut surface) = chat_hud();
     surface.textures.extend([("fillpic".into(), 941), ("strippic".into(), 942), ("mesh.field".into(), 943), ("mesh.plate".into(), 944), ("star".into(), 945)]);
@@ -1768,6 +1777,177 @@ fn chat_and_kills_both_stay_on_the_screen_wherever_a_mod_puts_the_list() {
         }
     }
     assert!(drawn > 60, "{drawn}");
+}
+
+#[test]
+fn classic_lists_chat_and_kills_together_as_the_game_does() {
+    let (mut screens, mut surface) = chat_hud();
+    screens.reticle.enhanced = false;
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'.')).unwrap().page = 965;
+    let step = (21. * super::paint::TEXT_SCALE) as f32;
+    let mut at = |events: &[Event<'_>], tracked: bool| {
+        surface.batch.begin();
+        surface.batch.track_anchors = tracked;
+        screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick: 400, events, ..view() }, [1024., 768.], 0.);
+        [961, 962, 964, 965].map(|page| inked(&surface, page))
+    };
+    for tracked in [false, true] {
+        // The eight newest lines, whatever they are.
+        for (kills, listed) in [(0, (0, 5)), (3, (3, 5)), (4, (4, 4)), (7, (7, 1)), (8, (8, 0)), (32, (8, 0))] {
+            let [kill, chat, ..] = at(&busy(kills), tracked);
+            assert_eq!((kill.2, chat.2), listed, "{tracked} {kills}");
+        }
+    }
+    // In the order they came, a row each.
+    let kill = Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None };
+    let chat = |sender, text| Message::Chat { sender, text };
+    let [kill_at, chat_at, admin_at, _] = at(&[said(0, 100, kill), said(1, 110, chat(Some("Cedar"), "hold")), said(2, 120, chat(None, "soon"))], false);
+    assert!((kill_at.0 - chat_at.0 - step).abs() < 1.5 && (chat_at.0 - admin_at.0 - step).abs() < 1.5);
+    let [_, _, first, _] = at(&[said(0, 100, chat(None, "soon")), said(1, 110, kill)], false);
+    assert!((first.0 - kill_at.0).abs() < 1e-3);
+    // A long line that no longer fits loses its first rows, and says nothing of it.
+    let long = "maple ".repeat(20);
+    let mut events = vec![said(0, 100, chat(None, &long))];
+    events.extend((1..8).map(|i| said(i, 100 + i, kill)));
+    let [kills, _, first, dots] = at(&events, false);
+    assert_eq!((kills.2, first.2, dots.2), (7, 0, 0));
+    assert!((kills.0 - (kill_at.0 - step)).abs() < 1.5);
+}
+
+/// The message list at `position` (as the definition writes it) of `rows` rows, its text broken at
+/// `width` and shadowed or not, before the elements `after` (each led by its comma).
+fn list_at(position: &str, rows: usize, width: u32, shadow: bool, after: &str) -> Layout {
+    // The definition gives the text box as a share of the plane.
+    let share = f64::from(width) / 1024.;
+    let style = if shadow { r#"{"name":"TextStyle","values":["Shadow"]},"# } else { "" };
+    let text = format!(r#"{{"file":"1playerhud","entries":[{{"name":"MultilineText","values":["notes"],"children":[
+        {{"name":"position","values":[{position}]}},{{"name":"Rect","values":[{width},200]}},{{"name":"NumLines","values":[{rows}]}},
+        {{"name":"EventText","values":["player1.message"]}},{{"name":"format","values":["Format"],"children":[{style}
+        {{"name":"TextBox","values":[{share},0.25]}},{{"name":"TextFont","values":["gamefont_small"]}}]}}]}}{after}]}}"#);
+    Layout::read(text.as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap()
+}
+
+#[test]
+fn kills_fill_a_tall_list_until_this_player_is_spoken_to() {
+    let (mut screens, mut surface) = chat_hud();
+    screens.catalog.layout = list_at(r#"0.01,0.08,0,"Viewport""#, 28, 512, false, "");
+    let mut at = |events: &[Event<'_>]| {
+        surface.batch.begin();
+        screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick: 400, events, ..view() }, [1024., 768.], 0.);
+        [961, 962].map(|page| inked(&surface, page).2)
+    };
+    let mut events = busy(32);
+    assert_eq!(at(&events[5..]), [28, 0]);
+    assert_eq!(at(&events), [22, 5]);
+    // Talk for someone else takes no rows.
+    for line in &mut events[..5] {
+        line.audience = Audience::Player(view().player + 1);
+    }
+    assert_eq!(at(&events), [28, 0]);
+}
+
+#[test]
+fn long_chat_leaves_room_for_the_newest_kill_the_warning_and_the_line_being_typed() {
+    use super::playing::LEAVING_KEY;
+    let (mut screens, mut surface) = chat_hud();
+    screens.catalog.layout = list_at(r#"0.01,0.08,0,"Viewport""#, 8, 1000, true, "");
+    let warning = "Return to the battlefield";
+    screens.catalog.push_language([(LEAVING_KEY, warning)]);
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'i')).unwrap().advance = 3.;
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'Z')).unwrap().page = 966;
+    for glyph in surface.fonts[3].glyphs.values_mut() {
+        glyph.page = 967;
+    }
+    let long = "i".repeat(160);
+    let mut events: Vec<_> = (0..6).map(|i| said(i, 100 + i, Message::Chat { sender: Some("Cedar"), text: &long })).collect();
+    let kill = |killer| Message::Kill { killer, victim: "Wren", weapon: "", weapon_name: None };
+    events.extend((0..31).map(|i| said(i, 110 + i, kill("heron"))));
+    events.push(said(31, 141, kill("Kestrel")));
+    for tracked in [false, true] {
+        surface.batch.begin();
+        surface.batch.track_anchors = tracked;
+        screens.set_chat_entry(Some(ChatEntry { team: true, draft: &"Z".repeat(62), cursor: true }));
+        let v = BattleView { mode: Mode::Other, tick: 400, events: &events, leaving: true, ..super::layout_tests::soldier_view() };
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        // Each letter with its shadow; the warning has none.
+        let [chat, kill, typed, warned] = [962, 961, 966, 967].map(|page| inked(&surface, page).2);
+        assert!(chat >= if tracked { 2 } else { 8 }, "{tracked}: {chat}");
+        assert_eq!((kill, typed, warned), (2, 124, warning.len()), "{tracked}");
+    }
+}
+
+#[test]
+fn a_message_that_partly_fits_keeps_who_said_it() {
+    let (mut screens, mut surface) = chat_hud();
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'.')).unwrap().page = 965;
+    let long = "maple maple maple maple maple maple maple maple maple Stone";
+    let mut events = vec![said(9, 90, Message::Chat { sender: Some("Aspen"), text: long })];
+    events.extend(busy(8));
+    let v = BattleView { mode: Mode::Other, tick: 400, events: &events, ..view() };
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    let [first, last, dots, short] = [964, 963, 965, 962].map(|page| inked(&surface, page));
+    assert_eq!((first.2, last.2, dots.2, short.2), (1, 0, 3, 5));
+    assert!(first.1 > short.0);
+}
+
+#[test]
+fn the_dots_of_a_cut_message_stay_inside_its_width() {
+    let (mut screens, mut surface) = chat_hud();
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'.')).unwrap().page = 965;
+    let events = [said(0, 100, Message::Chat { sender: Some("Cedar"), text: "maple maple maple" })];
+    let mut most = 0;
+    for width in 13..80 {
+        screens.catalog.layout = list_at("10,60", 1, width, false, "");
+        let mut draw = |events: &[Event<'_>]| {
+            surface.batch.begin();
+            screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick: 400, events, ..view() }, [1024., 768.], 0.);
+            boxes(&surface)
+        };
+        // The message is drawn after the rest of the HUD.
+        let rest = draw(&[]).len();
+        let right = draw(&events)[rest..].iter().map(|(_, [_, right, ..])| *right).fold(f32::MIN, f32::max);
+        assert!(right <= 10. + width as f32 - 512. + 0.01, "{width}: {right}");
+        let dots = inked(&surface, 965).2;
+        assert!(dots >= most && dots > 0, "{width}: {dots}");
+        most = dots;
+    }
+    assert_eq!(most, 3);
+}
+
+#[test]
+fn chat_skips_rows_that_would_cover_an_instrument_in_an_unusual_place() {
+    let (mut screens, mut surface) = chat_hud();
+    surface.fonts[1].height = 17.;
+    surface.textures.extend([("star".into(), 945), ("fillpic".into(), 941), ("disc".into(), 946), ("chart".into(), 947)]);
+    let icon = r#",{"name":"group","values":["player1stats"],"children":[{"name":"position","values":[30,887]},{"name":"FadeHoldTime","values":[5]},
+        {"name":"Bitmap","values":["player1statspoints.icon"],"children":[{"name":"Bitmap","values":["star"]},{"name":"BitmapRect","values":[40,40]},
+        {"name":"position","values":[0,-546.4]}]}]}"#;
+    let bar = r#",{"name":"group","values":["player1jetpackbar"],"children":[{"name":"position","values":[145,250]},{"name":"FadeHoldTime","values":[2]},{"name":"BarBitmap","values":["fuel"],
+        "children":[{"name":"Bitmap","values":["fillpic"]},{"name":"EventValue","values":["player1.jetFuelFraction"]},{"name":"BitmapRect","values":[15,180]}]}]}"#;
+    let map = r#",{"name":"map","values":["player1map"],"children":[{"name":"position","values":[105,324]},{"name":"Scale","values":[0.82,0.82,0.82]},
+        {"name":"BackdropSmall","values":["BackdropSmall"],"children":[{"name":"MASK","values":["disc"]},{"name":"texcoords","values":[0,0,0.5,0.5]}]}]}"#;
+    let scores = [ScoreRow { player: 4, team: 7, name: "Kite", score: 3, kills: 2, deaths: 0, assists: 0, ping: None }];
+    let events = busy(32);
+    for (after, page, rows) in [(icon, 945, 14), (bar, 941, 8), (map, 947, 8)] {
+        screens.catalog.layout = list_at(r#"0.01,0.08,0,"Viewport""#, rows, 512, false, after);
+        let mut v = BattleView { mode: Mode::Other, events: &events, scores: &scores, map_image: "chart", ..super::layout_tests::soldier_view() };
+        v.jet = Some(JetFuel { fuel: 1., threshold: 0.25 });
+        for tick in [400, 410] {
+            v.tick = tick;
+            surface.batch.begin();
+            screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        }
+        let all = boxes(&surface);
+        let [left, right, bottom, top] = all.iter().find(|(texture, _)| *texture == page).unwrap_or_else(|| panic!("no {page}")).1;
+        let (kills, chat) = (inked(&surface, 961), inked(&surface, 962));
+        assert!(chat.2 >= 3 && kills.2 >= 3, "{page}: {chat:?} {kills:?}");
+        assert!(chat.0 < kills.1, "{page}: {chat:?} {kills:?}");
+        // No letter of the text font lies on it.
+        let clear = |[l, r, b, t]: &[f32; 4]| *l >= right || *r <= left || *b >= top || *t <= bottom;
+        for (texture, quad) in all.iter().filter(|(_, q)| q[1] - q[0] < 12. && q[3] - q[2] > 12. && q[0] < 0.) {
+            assert!(*texture == page || !matches!(texture, 1 | 961..=964) || clear(quad), "{page}: {quad:?}");
+        }
+    }
 }
 
 fn lock_target(range: f32) -> Target<'static> {

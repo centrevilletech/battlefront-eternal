@@ -636,7 +636,8 @@ impl<'a> Painter<'a> {
     }
 
     /// [`Painter::set_wrapped`] from the text's row `skip` on: the rows before it are left out.
-    /// With `mark`, a text that goes on past the last row ends in "...".
+    /// With `mark`, a text that goes on past the last row ends in "...", or as many of the dots as
+    /// the row has room for.
     pub fn set_wrapped_after(
         &mut self,
         setting: Setting<'_>,
@@ -696,6 +697,9 @@ impl<'a> Painter<'a> {
         let mut start = 0;
         let mut row = 0;
         let mut width = rows.width;
+        let dots = [glyph(font, '.'); 3];
+        // The dots the last row ends in, once it is known not to be the end of the text.
+        let mut marks = 0;
         while row < rows.count + skip {
             while start < text.len() && text[start] == space {
                 start += 1;
@@ -732,16 +736,18 @@ impl<'a> Painter<'a> {
                 end = last_space.filter(|&b| b > start).unwrap_or(fit.max(start + 1));
             }
             if mark && row + 1 == rows.count + skip {
-                let dots = [glyph(font, '.'); 3];
-                if width < rows.width {
-                    // Broken again with room for the mark, which takes the place of the rest.
-                    end = end.min(text.len().saturating_sub(dots.len())).max(start);
-                    let stop = (end + dots.len()).min(text.len());
+                if marks > 0 {
+                    // Broken again with room for the dots, which take the place of the rest.
+                    end = last_space.unwrap_or(fit).min(text.len().saturating_sub(marks)).max(start);
+                    let stop = (end + marks).min(text.len());
                     text[end..stop].copy_from_slice(&dots[..stop - end]);
                     end = stop;
                 } else if text[end..].iter().any(|&ch| ch != space) {
-                    width -= font.width(&dots, scale, spacing).max(1.);
-                    continue;
+                    marks = (1..=dots.len()).rev().find(|&n| font.width(&dots[..n], scale, spacing) <= width).unwrap_or(0);
+                    if marks > 0 {
+                        width -= font.width(&dots[..marks], scale, spacing);
+                        continue;
+                    }
                 }
             }
             if let Some(color) = color.filter(|_| row >= skip) {

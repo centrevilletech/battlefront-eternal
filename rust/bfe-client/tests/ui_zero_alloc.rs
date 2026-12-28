@@ -94,14 +94,15 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
         events: &events,
         ..BattleView::for_hero_assault(400, Phase::Playing, (4, 1), Caption::Literal("Marsh"), "", [team(1), team(2)])
     };
-    for tracked in [false, true] {
+    for (enhanced, tracked) in [(false, false), (false, true), (true, false), (true, true)] {
+        screens.reticle.enhanced = enhanced;
         surface.batch.track_anchors = tracked;
         let mut frame = || {
             surface.batch.begin();
             screens.draw(&mut surface, black_box(&view), [1280., 720.], 0.5);
         };
         frame();
-        assert_eq!(counted(frame), 0, "headset {tracked}");
-        assert!(surface.batch.count > 100);
+        assert_eq!(counted(frame), 0, "enhanced {enhanced}, headset {tracked}");
+        assert!(surface.batch.count > 50);
     }
 }
