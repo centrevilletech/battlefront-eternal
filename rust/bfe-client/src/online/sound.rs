@@ -339,7 +339,7 @@ pub struct Sound {
     item_timers: Vec<Option<f64>>,
     item_lives: Vec<Option<f64>>,
     item_fed: Vec<usize>,
-    // A 2005 auto turret round's gun's sound class, by wire definition id.
+    // A 2005 auto turret or recon droid gun's sound class, by round id.
     turret_fire: Vec<usize>,
     // Ids past the combat registry (deployed ones) sound only while the
     // server names this client's deployed paths (`deployed_ok`, each frame).
@@ -1541,8 +1541,8 @@ impl Sound {
                     }
                 }
             }
-            // A 2005 auto turret has no soldier to fire: each of its rounds
-            // plays its gun's FireSound where the round leaves.
+            // Both listeners hear a deployed gun at the bolt's origin. The
+            // class-at-a-point event needs no soldier weapon or prediction.
             if field.row[r::KIND] == k::COMBAT as f64 && field.row[r::SCHEMA] == 1. && !self.turret_fire.is_empty()
                 && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
             {
@@ -1553,7 +1553,7 @@ impl Sound {
                         self.pending_effects.remove(0);
                         self.refused += 1;
                     }
-                    self.pending_effects.push(super::sound_events::placed(event_kind::FIRE, class, at));
+                    self.pending_effects.push(super::sound_events::placed(event_kind::TURRET_FIRE, class, at));
                 }
             }
             // NetworkCombatViews dispatches the terminal's sound as well as
@@ -5149,6 +5149,32 @@ mod batch_tests {
                 .iter()
                 .flatten()
                 .any(|req| req.options.ask.sound == id)
+    }
+
+    #[test]
+    fn recon_shots_play_once_per_bolt_without_an_infantry_weapon() {
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "recon-bolt");
+        sound.turret_fire = vec![usize::MAX, usize::MAX, 1];
+        sound.combat_count = 2;
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::COMBAT as f64;
+        row[r::SCHEMA] = 1.;
+        row[r::TICK] = 5.;
+        let mut bolt = [0u8; 130];
+        bolt[..4].copy_from_slice(&60u32.to_le_bytes());
+        bolt[28..36].copy_from_slice(&4f64.to_le_bytes());
+        bolt[117..125].copy_from_slice(&1f64.to_le_bytes());
+        for (index, definition) in [2u32, 1, 2, 2].into_iter().enumerate() {
+            row[r::ID] = (index + 1) as f64;
+            bolt[4..8].copy_from_slice(&definition.to_le_bytes());
+            receiver.publications.push(&row, &bolt);
+        }
+        step(&mut sound, &mut receiver);
+        step(&mut sound, &mut receiver);
+        assert_eq!(sound.event_counts[event_kind::TURRET_FIRE], 3);
+        assert_eq!(sound.event_counts[event_kind::FIRE], 0);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

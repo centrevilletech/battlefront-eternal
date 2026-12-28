@@ -1371,6 +1371,33 @@ fn read_region_value(source: &Value) -> RawRegion {
     }
 }
 
+// The soldier's weapon deploys the device. Its own gun fires the bolt,
+// whose wire id identifies the sound even after the device is destroyed.
+fn deployed_guns(registry: &bfe_content::registry::EntityRegistry) -> Vec<(usize, String)> {
+    let mut guns = Vec::new();
+    let mut bind = |gun: &Value| {
+        let Some(round) = gun.get("ordnance") else { return };
+        if let Some(at) = registry.definitions().position(|(_, d)| d.same(round)) {
+            guns.push((at + 1, text(gun.get("class")).to_string()));
+        }
+    };
+    for (_, device) in registry.definitions() {
+        let Some(deployed) = device.get(bfe_content::battle::DEPLOYED_KEY) else { continue };
+        match text(device.get("base")) {
+            "portableturret" => {
+                if let Some(gun) = deployed.get("weapon") { bind(gun); }
+            }
+            "droid" => {
+                for gun in deployed.get("weapons").and_then(Value::as_array).unwrap_or_default() {
+                    bind(gun);
+                }
+            }
+            _ => {}
+        }
+    }
+    guns
+}
+
 fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
     let world = &content.content.battle.world;
     let mission = world
@@ -1597,14 +1624,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
-    let mut registry_turret_guns = Vec::new();
-    for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
-        let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
-        let Some(round) = gun.get("ordnance") else { continue };
-        if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
-            registry_turret_guns.push((at + 1, text(gun.get("class")).to_string()));
-        }
-    }
+    let registry_turret_guns = deployed_guns(&defs.registry);
     let registry_posts = defs.registry.posts.clone();
     let world_posts = parse_world_posts(world);
 
@@ -3278,6 +3298,29 @@ fn parse_zoom_first_person(value: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recon_shots_bind_the_deployed_gun_by_round_identity() {
+        let droid = bfe_content::json::parse_bytes(br#"{
+            "base":"droid","deployedDefinitions":{"weapons":[
+                {"class":"inv_gun","ordnance":{"class":"inv_bolt"}},
+                {"class":"inv_destruct","strike":{"class":"inv_pulse"}}
+            ]}
+        }"#).unwrap();
+        let turret = bfe_content::json::parse_bytes(br#"{
+            "base":"portableturret","deployedDefinitions":{"weapon":{"class":"inv_other","ordnance":{"class":"inv_bolt"}}}
+        }"#).unwrap();
+        let guns = droid.get(bfe_content::battle::DEPLOYED_KEY).unwrap().get("weapons").unwrap();
+        let bolt = guns.at(0).unwrap().get("ordnance").unwrap().clone();
+        let pulse = guns.at(1).unwrap().get("strike").unwrap().clone();
+        let other = turret.get(bfe_content::battle::DEPLOYED_KEY).unwrap().get("weapon").unwrap().get("ordnance").unwrap().clone();
+        let registry = bfe_content::registry::EntityRegistry {
+            combat: vec![("droid".into(), droid)],
+            deployed: vec![("strike".into(), pulse), ("turret".into(), turret), ("other".into(), other), ("bolt".into(), bolt)],
+            ..Default::default()
+        };
+        assert_eq!(deployed_guns(&registry), [(5, "inv_gun".into()), (4, "inv_other".into())]);
+    }
 
     fn flatten_section_class(tables: &[Value], section: &str, name: &str) -> Option<ClassProps> {
         let mut section_objs = Vec::new();
