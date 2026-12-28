@@ -749,7 +749,7 @@ pub fn apply_axis_angle(v: &mut Vector3, axis: &Vector3, angle: f64) {
 }
 
 #[cfg(test)]
-mod boost_tests {
+pub(crate) mod boost_tests {
     use super::{Boost, Hull};
 
     fn invented() -> Boost {
@@ -796,20 +796,20 @@ mod boost_tests {
         assert!(hull.boosting && hull.energy == 1.0);
     }
 
-    mod tick_world {
+    pub(crate) mod tick_world {
         use crate::flight::{FlightWorld, Member, Tuning};
         use crate::gen::OrdnanceOwner;
         use crate::vehicles::{Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
         use three::{Matrix4, Quaternion, Vector3};
 
         #[derive(Default)]
-        pub(super) struct RegionWorld {
-            pub(super) wall: bool,
-            pub(super) death: bool,
-            pub(super) script_death: bool,
-            pub(super) dmg_rate: f64,
-            pub(super) dmg_queries: usize,
-            pub(super) env: crate::flight::Environment,
+        pub(crate) struct RegionWorld {
+            pub(crate) wall: bool,
+            pub(crate) death: bool,
+            pub(crate) script_death: bool,
+            pub(crate) dmg_rate: f64,
+            pub(crate) dmg_queries: usize,
+            pub(crate) env: crate::flight::Environment,
         }
         impl VehicleWorld for RegionWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
@@ -865,6 +865,43 @@ mod boost_tests {
                 hull.tick(&mut world, 1.0 / 120.0, &turn(-1.0));
                 assert!(hull.yaw > 0.0, "the first free step must turn away");
             }
+        }
+    }
+
+    #[test]
+    fn only_a_bot_is_turned_back_at_the_edge_of_the_maps_collision() {
+        use super::Lease;
+        use crate::flight::{model::FlightInput, Config, Environment, FlightState};
+        let class = bfe_content::json::parse(r#"{"settings":{"MinSpeed":"50","MidSpeed":"50","MaxSpeed":"50"}}"#).unwrap();
+        let square = Some(([-100.0, -300.0, -100.0], [100.0, 200.0, 100.0]));
+        let extent = Environment { max_fly_height: 200.0, extent: square, ..Default::default() };
+        let authored = Environment { bounds: square, extent: None, ..extent.clone() };
+        // How far north the craft gets in ten seconds of level flight from the middle of the map.
+        let flown = |env: &Environment, family, seat: Lease| {
+            let mut w = tick_world::RegionWorld { env: env.clone(), ..Default::default() };
+            let mut hull = Hull { alive: true, flying: true, health: 100.0, max_health: 100.0,
+                position: three::Vector3::new(0.0, 50.0, 0.0), seats: vec![super::Seat { lease: Some(seat), ..Default::default() }], ..Hull::default() };
+            hull.flight.config = Config::for_family(&class, family);
+            hull.flight.state = Some(FlightState::Flying);
+            hull.velocity.z = 50.0;
+            let keys = FlightInput { forward: 0.0, right: 0.0, turn: 0.0, ..FlightInput::default() };
+            let mut far = 0f64;
+            for _ in 0..600 {
+                hull.flyer_tick(&mut w, 1.0 / 60.0, &keys, seat.network_human.then_some(&keys));
+                far = crate::collision::js_max(far, hull.position.z);
+            }
+            assert!(hull.alive);
+            far
+        };
+        let (player, bot) = (Lease { network_human: true, ..Default::default() }, Lease::default());
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let straight = flown(&extent, family, player);
+            assert!(straight > 490.0, "a player's craft keeps the course he gave it: {straight}");
+            let turned = flown(&extent, family, bot);
+            assert!((100.0..200.0).contains(&turned), "a bot turns back at the edge: {turned}");
+            // A box the map itself names holds for everyone.
+            let turned = flown(&authored, family, player);
+            assert!((100.0..200.0).contains(&turned), "a player turns back at an authored box: {turned}");
         }
     }
 

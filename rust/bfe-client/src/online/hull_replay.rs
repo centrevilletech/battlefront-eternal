@@ -52,9 +52,9 @@ pub struct Fleet {
     failed: f64,
     water:Option<bfe_sim::units::water::WaterState>,last_water:f64,
     /// The flight environment built from this client's files, and whether
-    /// the map authored its ceiling and bounds, for a match whose authority
-    /// names the ceiling.
-    flight: Option<(Environment, bool, bool)>,
+    /// the map authored its ceiling, for a match whose authority names the
+    /// ceiling.
+    flight: Option<(Environment, bool)>,
 }
 // A single missed update can move a fast flyer farther than the ground
 // snap limit. Use the same bounded travel allowance as a Space pilot.
@@ -93,8 +93,6 @@ impl Fleet {
         let mut hulls = Vec::new();let water=super::water::simulated(content);
         let height=content.content.battle.world.get("mission").and_then(|m|m.get("maxFlyHeight")).and_then(bfe_content::Value::as_f64).unwrap_or(200.);
         let mut flight=bfe_content::Object::new();flight.set(std::rc::Rc::from("ceiling"),bfe_content::Value::Number(height));
-        let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];for tree in std::iter::once(&content.buildings_bvh).chain(content.terrain_bvh.iter()){for root in &tree.roots{if root.len()<6{continue;}for i in 0..3{lo[i]=lo[i].min(f32::from_bits(root[i])as f64);hi[i]=hi[i].max(f32::from_bits(root[i+3])as f64);}}}
-        if lo[0].is_finite(){let mut bounds=bfe_content::Object::new();bounds.set(std::rc::Rc::from("min"),bfe_content::Value::Array(std::rc::Rc::new(vec![lo[0],-300.,lo[2]].into_iter().map(bfe_content::Value::Number).collect())));bounds.set(std::rc::Rc::from("max"),bfe_content::Value::Array(std::rc::Rc::new(vec![hi[0],height,hi[2]].into_iter().map(bfe_content::Value::Number).collect())));flight.set(std::rc::Rc::from("bounds"),bfe_content::Value::Object(std::rc::Rc::new(bounds)));}
         if let Some(authored)=content.content.battle.world.get("flight").and_then(bfe_content::Value::as_object){for(key,value)in authored.entries(){flight.set(std::rc::Rc::from(key),value.clone());}}
         let mut environment=Environment::from_content(&bfe_content::Value::Object(std::rc::Rc::new(flight)),height);environment.assists=true;
         let map_rules = build_map_rules(&content.content.battle.world, content.content.collision.kill_y)?;
@@ -188,19 +186,18 @@ impl Fleet {
         }
         let authored = content.content.battle.world.get("flight").and_then(bfe_content::Value::as_object);
         let mut fleet = Self::with(world, bodies, hulls, classes, water);
-        fleet.flight = Some((environment, authored.is_some_and(|f| f.get("ceiling").is_some()), authored.is_some_and(|f| f.get("bounds").is_some())));
+        fleet.flight = Some((environment, authored.is_some_and(|f| f.get("ceiling").is_some())));
         Ok(fleet)
     }
 
     /// A 2005 match's flight ceiling, as its welcome names it: every hull's
     /// environment is built with it where this client's files built one with
-    /// the mission's (the ceiling, the top of the flight bounds and the fly
-    /// height), and the map's own authored values stay.
+    /// the mission's (the ceiling and the fly height), and the map's own
+    /// authored values stay.
     pub fn set_flight_ceiling(&mut self, ceiling: f64) {
-        let Some((environment, authored_ceiling, authored_bounds)) = &mut self.flight else { return };
+        let Some((environment, authored_ceiling)) = &mut self.flight else { return };
         environment.max_fly_height = ceiling;
         if !*authored_ceiling { environment.ceiling = Some(ceiling); }
-        if let (false, Some((_, max))) = (*authored_bounds, &mut environment.bounds) { max[1] = ceiling; }
         for hull in &mut self.hulls { hull.owner.set_hull_environment(environment.clone()); }
     }
     fn with(world: u32, bodies: super::collision::Bodies, hulls: Vec<Hull>, classes: Vec<Option<usize>>,

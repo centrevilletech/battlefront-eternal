@@ -106,8 +106,13 @@ comes down on top of (LANDING PATH BLOCKED). On a steeper slope or over water
 pilot lifts off again; a hull it comes down on sends it back up.
 
 World metadata accepts `flight: {space, ceiling, bounds: {min, max},
-landingZones: [{min, max, floorY}]}`. Without explicit bounds the engine derives
-the horizontal extent from map collision geometry. Space omits world-up leveling.
+landingZones: [{min, max, floorY}]}`. Explicit bounds turn back every pilot. No
+stock map has them: a player's craft is never steered at the map's edge, as in
+both original games. The map's own boundary shows LEAVING BATTLEFIELD, the
+team's order to return is spoken, and the count destroys a craft that stays
+outside (docs/formats.md, "Leaving the battlefield"). Bots alone are turned back
+at the horizontal extent of the map's collision geometry. Space omits world-up
+leveling.
 
 In Battlefront I a craft takes damage from the speed into a surface before
 it slides. The hull's `CollisionThreshold` and `CollisionScale` use the
@@ -246,7 +251,7 @@ either.
     nose leaning with the throttle; no 2004 flyer sets it), a gamepad's turn
     ramp (its yaw grows from PitchRate to TurnRate over a second of the stick
     held over), and the pull-up near the floor and ceiling (the port
-    recovers from its flight ceiling and bounds instead).
+    recovers from its flight ceiling instead).
 - **Hovers** (and the Hailfire): the speed along the hull moves toward
   ForwardSpeed (ReverseSpeed backing up) and across it toward StrafeSpeed, at
   Acceleration with the stick held and Deceleration released. The hover's key
@@ -636,7 +641,7 @@ not an imported capital-ship playthrough.
 | 7 | Roll lock | Holds orientation for two seconds, resumes leveling on release |
 | 8 | Tricks | All three complete and spend power; Immelmann reverses level, including a smooth exit from a 90° bank |
 | 9 | Collisions | A thin wall is hit by the sweep; glancing contact damages without killing, head-on destroys |
-| 10 | Boundaries | Ceiling, ground edge and space bounds warn and recover gradually |
+| 10 | Boundaries | The ceiling and an authored flight box recover gradually; the map boundary only warns and counts down |
 | 11 | Landing | Lands at speed on flat ground, a pad and in a space map's zone, and from 120 m up; a space map refuses outside its zones |
 | 12 | Lock/missiles | Explicit lock, dwell, LOS grace; at 250 m and full throttle (X-wing speeds), straight flight is hit and barrel and Immelmann evade (Battlefront II craft over a ground map) |
 | 13 | Views | .25 s cockpit blend, near plane .03 m, chase pulls inside wall obstruction |

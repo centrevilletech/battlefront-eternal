@@ -156,22 +156,23 @@ fn full_synthetic_battle_builds_pack_map_tuning_classes_and_pad_json() {
 }
 
 #[test]
-fn flight_environment_uses_padded_bvh_bounds_and_authored_key_positions() {
+fn flight_environment_gives_bots_the_padded_bvh_extent_and_keeps_authored_key_positions() {
     let positions: Vec<_> = [0f32,0.,0., 10.,0.,0., 0.,0.,20.].into_iter().flat_map(f32::to_le_bytes).collect();
     let indices: Vec<_> = [0u32,1,2].into_iter().flat_map(u32::to_le_bytes).collect();
     let col = bfe_content::collision::MapCollision::load(&positions,&indices,&[0,0,0,0],&[],&[]).unwrap();
     let world = value(r#"{"mission":{"maxFlyHeight":250},"flight":{"ceiling":300,"extra":-0}}"#);
     let (text,height) = fleet::flight_environment(&world,&col).unwrap();
     assert_eq!(height,250.0);
-    assert!(text.starts_with(r#"{"ceiling":300,"bounds":{"min":[-"#));
+    assert!(text.starts_with(r#"{"ceiling":300,"extent":{"min":[-"#));
     assert!(text.ends_with(r#"},"extra":-0}"#));
     let env = value(&text);
-    let min_x = env.get("bounds").unwrap().get("min").unwrap().as_array().unwrap()[0].as_f64().unwrap();
+    assert!(env.get("bounds").is_none(), "nothing but the map's own flight box turns a player back");
+    let min_x = env.get("extent").unwrap().get("min").unwrap().as_array().unwrap()[0].as_f64().unwrap();
     assert!(min_x < 0.0);
     // The raw JSON value stays authored even though the scalar export
     // converts the same height to a number at the boundary.
     let (text,height) = fleet::flight_environment(&value(r#"{"mission":{"maxFlyHeight":"250"}}"#),&col).unwrap();
-    assert_eq!(height,250.0); assert!(text.starts_with(r#"{"ceiling":"250","bounds":"#));
+    assert_eq!(height,250.0); assert!(text.starts_with(r#"{"ceiling":"250","extent":"#));
 }
 
 #[test]

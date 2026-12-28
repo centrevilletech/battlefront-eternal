@@ -111,22 +111,22 @@ fn root_bounds(positions: &[f32], indices: &[u32]) -> Option<([f64; 3], [f64; 3]
 }
 
 /// Vehicles' flightEnvironment: ceiling, the union of building/terrain BVH
-/// bounds, then authored overrides. An override keeps an existing key's
+/// bounds as the bots' extent, then authored overrides. An override keeps an existing key's
 /// insertion position, exactly as object spread does.
 pub fn flight_environment(world: &Value, collision: &MapCollision) -> Result<(String, f64), AdmitError> {
     let height_value = nullish(world.get("mission").and_then(|m| m.get("maxFlyHeight")), number(200.0));
     let height = bfe_content::js::to_number(Some(&height_value));
-    let mut bounds = root_bounds(&collision.positions, &collision.indices);
+    let mut extent = root_bounds(&collision.positions, &collision.indices);
     if let Some((min, max)) = root_bounds(&collision.terrain_positions, &collision.terrain_indices) {
-        match &mut bounds {
+        match &mut extent {
             Some((lo, hi)) => for axis in 0..3 {
                 lo[axis] = bfe_content::js::js_min(lo[axis], min[axis]);
                 hi[axis] = bfe_content::js::js_max(hi[axis], max[axis]);
             },
-            None => bounds = Some((min, max)),
+            None => extent = Some((min, max)),
         }
     }
-    let mut environment = object([("ceiling", Some(height_value.clone())), ("bounds", bounds.map(|(min, max)| object([
+    let mut environment = object([("ceiling", Some(height_value.clone())), ("extent", extent.map(|(min, max)| object([
         ("min", Some(array([number(min[0]), number(-300.0), number(min[2])]))),
         ("max", Some(array([number(max[0]), height_value.clone(), number(max[2])]))),
     ])))]);

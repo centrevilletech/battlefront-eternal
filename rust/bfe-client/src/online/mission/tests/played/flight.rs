@@ -422,3 +422,45 @@ fn a_flown_craft_holds_still_in_the_picture() {
     }
     assert!(shaking.is_empty(), "{shaking:#?}");
 }
+
+/// A pilot who holds his course flies out of Bespin: Platforms where the map's boundary says, is
+/// not turned back, and loses the craft when the ten seconds outside are over.
+#[test]
+#[ignore = "requires BFE_CONTENT_DIR"]
+fn a_pilot_who_holds_his_course_leaves_the_battlefield_at_its_boundary() {
+    let (entry, craft) = (var("BFE_FLIGHT_ENTRY", ENTRY), var("BFE_FLIGHT_CRAFT", "_fly_"));
+    let map = entry.trim_start_matches("swbf1/").split(':').next().unwrap();
+    let nav: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join("maps").join(map).join("ai-nav.json")).unwrap()).unwrap();
+    let polygons: Vec<Vec<_>> = nav["boundary"]["references"].as_array().unwrap().iter().map(|reference| {
+        let points = nav["paths"][reference["path"].as_u64().unwrap() as usize]["points"].as_array().unwrap();
+        points.iter().map(|p| bfe_sim::ai::nav::math::Vec3 { x: p[0].as_f64().unwrap(), y: 0., z: p[2].as_f64().unwrap() }).collect()
+    }).collect();
+    let boundary = bfe_sim::ai::nav::boundary::Boundary::new(&polygons);
+    let outside = |p: [f64; 3]| boundary.outside(bfe_sim::ai::nav::math::Vec3 { x: p[0], y: p[1], z: p[2] });
+    for case in var("BFE_FLIGHT_LINKS", "solo,120").split(',') {
+        let mut pilot = if case == "solo" { Pilot::solo(&entry) } else { Pilot::online(&entry, case.parse().unwrap(), false) };
+        pilot.take_off(&craft);
+        let hands = Hands { held: 1 << Hold::Throttle as u8, ..Default::default() };
+        let heading = |f: &Frame| { let mut nose = Vector3::new(0., 0., 1.); nose.apply_quaternion(&q(f.frame)); nose.x.atan2(nose.z) };
+        let first = pilot.frame(STEP, hands).expect("a predicted craft");
+        let (mut off, mut out, mut last, mut corrected) = (0f64, None, first, 0f64);
+        for tick in 0..60 * 90 {
+            if !pilot.parts().0.own.alive { break; }
+            let Some(frame) = pilot.frame(STEP, hands) else { break };
+            let turned = heading(&frame) - heading(&first);
+            off = off.max(turned.sin().atan2(turned.cos()).abs());
+            corrected = corrected.max(frame.corrected[0]);
+            if out.is_none() && outside(frame.position) { out = Some((tick, frame.position)); }
+            last = frame;
+            if out.is_some_and(|(at, _)| tick > at + 60 * 15) { break; }
+        }
+        let (left, at) = out.unwrap_or_else(|| panic!("{case}: never left; at {:?}, turned {off:.2} rad", last.position));
+        let mut seconds = 0.;
+        while pilot.parts().0.own.alive && seconds < 15. { pilot.frame(STEP, hands); seconds += STEP; }
+        eprintln!("{case}: from {:.0?} out at {at:.0?} after {:.1} s, turned at most {off:.3} rad, last flown at {:.0?}, worst correction {corrected:.3} m",
+            first.position, f64::from(left) / 60., last.position);
+        assert!(off < 0.05, "{case}: turned {off} rad with no stick");
+        assert!(!pilot.parts().0.own.alive, "{case}: still flying long after the ten seconds");
+        assert!(gap(at, last.position) > 100., "{case}: the count must leave time to turn round");
+    }
+}
