@@ -2230,7 +2230,8 @@ fn bind_omitted(bones: &mut [Bone], joints: &[Value], clips: &[Clip], farthest: 
         let most = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
         reach.push((from + stretch * (binds + keys), stretch * most));
     }
-    if !reach.iter().all(|(far, _)| *far < f64::from(f32::MAX) / 2.) {
+    let limit = f64::from(f32::MAX) / 2.;
+    if !reach.iter().all(|(far, stretch)| *far < limit && *stretch < limit) {
         bones.iter_mut().for_each(|b| b.omitted.clear());
     }
 }
@@ -3090,6 +3091,11 @@ mod tests {
     // A joint left out above a weapon's mount, itself under a bone the rig has.
     // The heights the clip keys them at give the mount's own, and its joints put back.
     fn left_out(held: Option<f32>, omitted: f32, own: Option<f32>) -> (f64, usize) {
+        left_out_stretched(1., held, omitted, own)
+    }
+
+    /// The root stretched along x, and the mount along y.
+    fn left_out_stretched(stretch: f64, held: Option<f32>, omitted: f32, own: Option<f32>) -> (f64, usize) {
         let crc = bfe_content::zero_hash::crc;
         let names = ["dummyroot", "bone_ribcage", "bone_shoulders", "hp_weapons"];
         let bone = |name: &str, parent: i32, y: i32| json!({"name":name, "parent":parent, "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,y,0,1]});
@@ -3102,6 +3108,7 @@ mod tests {
             .map(|n| ClipTrack { bone_crc: crc(names[n + 1]), offset: n * 7 }).collect() }];
         let mut bones = parse_rig(&rig, &[], &[], &HashMap::new(), [0.; 3], "droidekafp").unwrap().bones;
         bind_tracks(&mut bones, &clips);
+        (bones[0].bind_scale.x, bones[2].bind_scale.y) = (stretch, stretch);
         bind_omitted(&mut bones, &joints, &clips, farthest(&anims));
         let mut p = [Vector3::default(); MAX_BONES];
         let mut q = [Quaternion::default(); MAX_BONES];
@@ -3123,6 +3130,9 @@ mod tests {
         let far = 2e38f32;
         assert_eq!(left_out(Some(far), far, None), (f64::from(far) + 3., 0));
         assert_eq!(left_out(None, far, Some(far)), (f64::from(far), 0));
+        // Nor may a joint turn one stretch into another.
+        assert_eq!(left_out_stretched(2e20, None, 2., None).1, 0);
+        assert_eq!(left_out_stretched(2., None, 2., None).1, 1);
     }
 
     #[test]
