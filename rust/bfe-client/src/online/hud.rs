@@ -1732,7 +1732,7 @@ impl Hud {
             input[U::ALIVE] = (row[r::DEAD] == 0. && row[r::HEALTH] > 0.) as u8 as f64;
             input[U::DEAD] = row[r::DEAD];
             input[U::HAS_POSITION] = 1.;
-            input[U::SEATED] = row[r::SEAT_PRESENT];
+            input[U::SEATED] = if by_crew && row[r::ID] != receiver.own.id { f64::from(self.feed.seated(slot)) } else { row[r::SEAT_PRESENT] };
             if by_crew && kind == k::VEHICLE {
                 let holder = self.feed.holder(row[r::ID] as u32, row[r::GENERATION] as u32);
                 let (team, vacant) = holder.map_or((row[r::TEAM], true), |(team, vacant)| (f64::from(team), vacant));

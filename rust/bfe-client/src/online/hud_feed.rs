@@ -9,6 +9,7 @@ use super::radar::Teams;
 use super::receiver::Receiver;
 use super::roster::Character;
 use bfe_content::defs::Defs;
+use bfe_presentation::network::Session;
 use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
 use bfe_render::hud_model::{layout::HudCommand as C, HudModel};
 use std::collections::HashMap;
@@ -304,6 +305,10 @@ pub struct Feed {
     // (epoch) they belong to.
     hulls: Vec<Hull>,
     by_crew: bool,
+    // The live record slots of the others who sit in something (2004).
+    seated: [bool; l::SLOTS],
+    // The newest whole tick already searched for crews that came and went.
+    searched: f64,
     // The player's team, and the newest tick received when he joined it.
     viewer: Option<(u8, f64)>,
     epoch: f64,
@@ -340,6 +345,8 @@ impl Feed {
             waiting: Vec::with_capacity(WAITING),
             hulls: Vec::with_capacity(l::SLOTS),
             by_crew: false,
+            seated: [false; l::SLOTS],
+            searched: f64::NEG_INFINITY,
             viewer: None,
             epoch: f64::NAN,
             repair: None,
@@ -361,6 +368,7 @@ impl Feed {
             self.hulls.clear();
             self.waiting.clear();
             self.viewer = None;
+            self.searched = f64::NEG_INFINITY;
             self.repair = None;
             self.buildings.clear();
             self.slots.clear();
@@ -402,7 +410,11 @@ impl Feed {
         }
         let mut whole = f64::NEG_INFINITY;
         if self.by_crew {
-            whole = receiver.leases(|(id, generation, seat), team, tick| {
+            self.seated = [false; l::SLOTS];
+            whole = receiver.leases(|(id, generation, seat), team, tick, slot| {
+                if let Some(slot) = slot {
+                    self.seated[slot] = true;
+                }
                 if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) {
                     hull.aboard |= 1u16.checked_shl(seat as u32).unwrap_or(0);
                     if hull.crew.is_none_or(|(first, ..)| seat < first) {
@@ -427,6 +439,11 @@ impl Feed {
         self.hulls.iter().find(|hull| hull.key == (id, generation)).map_or(0, |hull| hull.aboard)
     }
 
+    /// Whether another man than the player, by the slot of his live record, sits in anything (2004).
+    pub fn seated(&self, slot: usize) -> bool {
+        self.seated[slot]
+    }
+
     /// The team that holds a vehicle, and whether it stands empty and is nobody's post.
     pub fn holder(&self, id: u32, generation: u32) -> Option<(u8, bool)> {
         self.hulls.iter().find(|hull| hull.key == (id, generation)).map(|hull| (hull.team, hull.crew.is_none() && !hull.command))
@@ -441,14 +458,14 @@ impl Feed {
     /// and vehicle class, if a list can name it.
     pub fn settle(&mut self, receiver: &Receiver, post: impl Fn(f64, usize) -> Option<u16>) {
         let network = receiver.network.borrow();
+        // A tick can come whole a little after a later one has.
+        let searched = self.searched - LIST_AGE;
         for hull in self.hulls.iter_mut().filter(|hull| hull.command && !hull.lost) {
             let Some(mut empty) = hull.empty else { continue };
             // A crew can board and leave (or lose the hull) between frames,
             // before the spawn list has caught up. Use the most recent crew.
-            let crew = network.completed().take_while(|whole| whole.tick() > hull.since).find_map(|whole| {
-                let aboard = whole.riders().filter(|rider| (rider.lease.0, rider.lease.1) == hull.key);
-                aboard.min_by_key(|rider| rider.lease.2).map(|rider| (rider.team, whole.tick()))
-            });
+            let crew = network.completed().take_while(|whole| whole.tick() > hull.since.max(searched))
+                .find_map(|whole| whole.crew(hull.key.0, hull.key.1).map(|team| (team, whole.tick())));
             if let Some((team, tick)) = crew {
                 hull.take(team, tick);
                 empty = empty.max(tick);
@@ -472,6 +489,7 @@ impl Feed {
                 hull.take(3 - own.team, tick);
             }
         }
+        self.searched = network.completed().next().map_or(f64::NEG_INFINITY, |whole| whole.tick());
     }
 
     /// MobilePosts.events as a client showing a server's
@@ -528,11 +546,12 @@ impl Feed {
         self.sync_epoch(receiver.epoch);
         self.trace_tick = [receiver.latest, receiver.clock.shown];
         let lookup = |id: u32| find(receiver, id);
+        let network = receiver.network.borrow();
         let own = Own::of(receiver);
         let mut at = 0;
         while at < self.waiting.len() {
             let (expiry, shot) = self.waiting[at];
-            if expiry < receiver.clock.shown || self.shot(hud, &shot, &lookup) {
+            if expiry < receiver.clock.shown || self.shot_from(&network, hud, &shot, &lookup) {
                 self.waiting.remove(at);
             } else {
                 at += 1;
@@ -573,7 +592,7 @@ impl Feed {
                 let event = serde_json::from_slice::<Kind>(bytes).map_or("", |event| event.kind);
                 if event == "shot" {
                     if let Ok(shot) = serde_json::from_slice::<Shot>(bytes).map(|shot| Shot { tick, ..shot }) {
-                        if !self.shot(hud, &shot, &lookup) && self.waiting.len() < WAITING {
+                        if !self.shot_from(&network, hud, &shot, &lookup) && self.waiting.len() < WAITING {
                             self.waiting.push((tick + PRESENTATION_EXPIRY, shot));
                         }
                     }
@@ -682,8 +701,7 @@ impl Feed {
     // took it since; one from before the player changed sides would show him
     // his old side. It is asked again until it expires: the record of who
     // boarded can come after their first shot.
-    fn holders_shot(&self, shot: &Shot, mount: Unit, owner: Option<Unit>) -> bool {
-        let hull = self.hulls.iter().find(|hull| self.by_crew && mount.kind == k::VEHICLE && hull.key == (mount.id, mount.generation));
+    fn holders_shot(&self, shot: &Shot, hull: Option<&Hull>, owner: Option<Unit>) -> bool {
         hull.is_none_or(|hull| self.viewer.is_none_or(|(_, joined)| shot.tick > joined)
             && owner.is_none_or(|owner| owner.team == f64::from(hull.team)) && shot.tick > hull.before)
     }
@@ -691,7 +709,7 @@ impl Feed {
     // noteShot(mount || unit, weapon.def): the radar flashes the shooter's
     // icon for the weapon's ShotDelay. False while a named unit or its
     // weapon is not on this client yet, as presentEntityEvent returns it.
-    fn shot(&self, hud: &mut impl Sink, shot: &Shot, lookup: &dyn Fn(u32) -> Option<Unit>) -> bool {
+    fn shot_from(&self, network: &Session, hud: &mut impl Sink, shot: &Shot, lookup: &dyn Fn(u32) -> Option<Unit>) -> bool {
         let owner = lookup(shot.owner_id).filter(|unit| shot.owner_id != 0 && unit.generation == shot.owner_generation);
         if shot.owner_id != 0 && owner.is_none() {
             return false;
@@ -700,12 +718,24 @@ impl Feed {
         if shot.mount_id != 0 && mount.is_none() {
             return false;
         }
-        if mount.is_some_and(|mount| !self.holders_shot(shot, mount, owner)) {
+        let hull = mount.filter(|mount| self.by_crew && mount.kind == k::VEHICLE)
+            .and_then(|mount| self.hulls.iter().find(|hull| hull.key == (mount.id, mount.generation)));
+        if !self.holders_shot(shot, hull, owner) {
             return false;
         }
         let Some(delay) = self.tables.shot_delay(shot, owner, mount) else {
             return false;
         };
+        // Its crew may have left, and others of their side boarded, between two
+        // frames. The whole ticks since tell: a hull of no post is its own
+        // team's while it stands empty. Such a shot is done with, so each looks
+        // back once.
+        if hull.is_some_and(|hull| network.completed().take_while(|whole| whole.tick() >= shot.tick).any(|whole| {
+            let left = if hull.command { hull.team } else { hull.spawned };
+            whole.crew(hull.key.0, hull.key.1).unwrap_or(left) != hull.team
+        })) {
+            return true;
+        }
         // A shot with neither a mount nor an owner flashes nothing.
         if let Some(unit) = mount.or(owner).filter(|unit| unit.radar != 0) {
             hud.event(C::SHOT, unit.radar as f64, unit.generation as f64, delay, 0.);

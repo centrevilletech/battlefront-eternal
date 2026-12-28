@@ -223,6 +223,11 @@ impl<'a> Completed<'a> {
             .find(|entry| entry.get(r::KIND) == f64::from(k::VEHICLE) && entry.get(r::ID) == f64::from(id)
                 && entry.get(r::GENERATION) == f64::from(generation)).map(Entry::values)
     }
+    /// The team in the first of a vehicle's seats that is taken.
+    pub fn crew(&self, id: u32, generation: u32) -> Option<u8> {
+        self.riders().filter(|rider| (rider.lease.0, rider.lease.1) == (id, generation))
+            .min_by_key(|rider| rider.lease.2).map(|rider| rider.team)
+    }
     /// The seats as `emit_seats` publishes them, whether this tick's parts were published or not.
     pub fn riders(&self) -> impl Iterator<Item = Rider> + 'a {
         let Self { session, snapshot } = *self;

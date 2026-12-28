@@ -2253,28 +2253,30 @@ impl Receiver {
     /// Who sits where in a 2004 battle's vehicles, his team and the tick that says so, by the newest record of each man:
     /// the live one if it is newer than the last snapshot that came whole, or else that snapshot's.
     /// A part that comes after one of a later tick is not published, and once its tick is
-    /// acknowledged the server does not send it again. Returns that snapshot's tick (-inf: none yet).
-    pub fn leases(&self, mut seat: impl FnMut((u32, u32, usize), u8, f64)) -> f64 {
+    /// acknowledged the server does not send it again. The last argument is the slot of his live
+    /// record, for another man than the player. Returns that snapshot's tick (-inf: none yet).
+    pub fn leases(&self, mut seat: impl FnMut((u32, u32, usize), u8, f64, Option<usize>)) -> f64 {
         let network = self.network.borrow();
         let whole = network.completed().next();
         let tick = whole.map_or(f64::NEG_INFINITY, |whole| whole.tick());
         let live = |id: f64| [k::SOLDIER, k::DROIDEKA].iter().find_map(|&kind| self.indices.get(&(kind, id as u32)));
         for rider in whole.iter().flat_map(|whole| whole.riders()).filter(|rider| rider.id != self.own.id) {
             // Without a live record he has been removed since, or came in such a part.
-            if live(rider.id).map_or(rider.here, |&index| self.facts[index][r::TICK] <= tick) {
-                seat(rider.lease, rider.team, tick);
+            let slot = live(rider.id).copied();
+            if slot.map_or(rider.here, |slot| self.facts[slot][r::TICK] <= tick) {
+                seat(rider.lease, rider.team, tick, slot);
             }
         }
-        for (_, row) in self.active_slots() {
+        for (slot, row) in self.active_slots() {
             if row[r::TICK] > tick && row[r::ID] != self.own.id && matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA) {
                 if let Some(lease) = seat_lease(row) {
-                    seat(lease, row[r::TEAM] as u8, row[r::TICK]);
+                    seat(lease, row[r::TEAM] as u8, row[r::TICK], Some(slot));
                 }
             }
         }
         // The own correction supersedes the player's delayed public lease.
         if let Some(lease) = self.own.mount.filter(|_| self.own.mount_kind == k::VEHICLE) {
-            seat(lease, self.own.team, self.own.tick);
+            seat(lease, self.own.team, self.own.tick, None);
         }
         tick
     }

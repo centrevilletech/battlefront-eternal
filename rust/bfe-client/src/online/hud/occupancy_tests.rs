@@ -650,6 +650,44 @@ fn a_command_vehicle_retaken_and_destroyed_between_two_frames_is_its_last_crews_
     }
 }
 
+/// A tick with these rows arrives after men who walk on in the next one. The next one's first
+/// packet, with whoever was here before the crowd, never does.
+fn overtaken(world: &mut Authority, receiver: &mut Receiver, rows: impl Fn(&Authority) -> Vec<Vec<WireRecord>>) {
+    let late = rows(world);
+    let late = world.publish(&late);
+    let next = rows(world);
+    let next = world.publish(&next);
+    assert!(next.parts.len() > 1);
+    arrive(receiver, next.tick, &next.parts[1..]);
+    arrive(receiver, late.tick, &late.parts);
+    arrive(receiver, late.tick, &[late.own]);
+    assert_eq!(Publication::acknowledgement(receiver), [1., late.tick]);
+    world.acked = Some(late.state);
+}
+
+#[test]
+fn a_man_has_his_own_marker_only_on_foot_though_his_boarding_or_exit_was_overtaken() {
+    const FOOT_ICON: u32 = 42;
+    for boards in [true, false] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        hud.unit_defs[TROOPER as usize][U::TEXTURE] = FOOT_ICON.into();
+        let rows = |world: &Authority, aboard: bool| {
+            let friend = rider(2, 1., aboard.then_some((20, 0)));
+            [vec![rider(OWN, 1., None), friend, hull(20, 1, TANK, 1., 20., 2)], crowd(world.next())].concat()
+        };
+        let mut markers = |receiver: &Receiver| {
+            draw(&mut hud, &mut model, receiver);
+            model.batch.draws.iter().filter(|draw| draw.texture == FOOT_ICON).map(|draw| draw.count / 6).sum::<usize>()
+        };
+        let before = rows(&world, !boards);
+        world.tick(&mut receiver, false, &before);
+        let before = markers(&receiver);
+        overtaken(&mut world, &mut receiver, |world| rows(world, boards));
+        assert_eq!(receiver.record(k::SOLDIER, 2., 1.).unwrap()[r::SEAT_PRESENT], f64::from(u8::from(!boards)));
+        assert_eq!(markers(&receiver), if boards { before - 1 } else { before + 1 }, "boards: {boards}");
+    }
+}
+
 #[test]
 fn a_boarding_overtaken_by_the_next_tick_is_not_missed() {
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
@@ -660,17 +698,8 @@ fn a_boarding_overtaken_by_the_next_tick_is_not_missed() {
         world.tick(&mut receiver, false, &rows);
         same(&draw(&mut hud, &mut model, &receiver), 0, &[], &[GRAY], "empty");
     }
-    // An enemy boards. Men who walk on in the next tick come first, and that tick's first packet, with him, never does.
-    let boarding = rows(&world, Some((20, 1)));
-    let boarding = world.publish(&boarding);
-    let next = rows(&world, Some((20, 1)));
-    let next = world.publish(&next);
-    assert!(next.parts.len() > 1);
-    arrive(&mut receiver, next.tick, &next.parts[1..]);
-    arrive(&mut receiver, boarding.tick, &boarding.parts);
-    arrive(&mut receiver, boarding.tick, &[boarding.own]);
-    assert_eq!(Publication::acknowledgement(&receiver), [1., boarding.tick]);
-    world.acked = Some(boarding.state);
+    // An enemy boards.
+    overtaken(&mut world, &mut receiver, |world| rows(world, Some((20, 1))));
     for _ in 0..3 {
         // He sits still, so the server has nothing more to say of him: his live record is of before.
         assert_eq!(receiver.record(k::SOLDIER, 2., 1.).unwrap()[r::SEAT_PRESENT], 0.);
@@ -745,6 +774,28 @@ fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
     let shown = draw(&mut hud, &mut model, &receiver).hulls;
     assert_eq!(shown.len(), 1);
     assert!(shown[0][0] > shown[0][1], "{shown:?}");
+}
+
+#[test]
+fn a_shot_of_a_crew_that_left_between_frames_does_not_show_the_next() {
+    let rows = |gunner, driver| vec![rider(OWN, 1., None), rider(2, 2., gunner), rider(3, 2., driver), hull(20, 1, TANK, 1., 100., 2)];
+    // He fires, and gets out in the next tick or in that one.
+    for wait in [0., 1.] {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &rows(Some((20, 0)), None));
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+        let fired = receiver.latest + wait;
+        // Two ticks before the next frame: our tank stands empty, and another enemy takes it.
+        world.tick(&mut receiver, false, &rows(None, None));
+        world.tick(&mut receiver, false, &rows(None, Some((20, 0))));
+        shot(&mut receiver, fired, 2, 20);
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{wait}");
+        // His own shot shows him.
+        let now = receiver.latest;
+        world.tick(&mut receiver, false, &rows(None, Some((20, 0))));
+        shot(&mut receiver, now, 3, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{wait}");
+    }
 }
 
 #[test]
