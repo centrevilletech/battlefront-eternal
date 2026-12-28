@@ -177,7 +177,7 @@ fn texture(bridge: &mut Bridge, width: i32, height: i32, pixels: &[u8]) -> Resul
         Ok(id)
     }
 }
-fn blade_blend(texture: Option<usize>, own: bool) -> Blend {
+pub(super) fn blade_blend(texture: Option<usize>, own: bool) -> Blend {
     // Respect the authored edge coverage even over bright scenery. Keep
     // the existing treatment of modded blades and flat colour fallbacks.
     if texture.is_some() && !own { Blend::Alpha } else { Blend::Additive }

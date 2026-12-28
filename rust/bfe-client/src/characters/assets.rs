@@ -378,6 +378,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         .find_map(|side| texture_path_in_side(side, "lightsabreglow"))
         .or_else(|| c.texture_paths.get("lightsabreglow").cloned());
     let glow_changed = glow_path.as_deref().is_some_and(|path| c.mod_changes.file(path));
+    let mut coverage = crate::online::particles::Coverage::default();
     let classes = animation2::admit(c)?;
     let defs = c.defs()?;
     let mut models = Vec::new();
@@ -534,10 +535,12 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                         }
                         // The Enhanced glow and trail are drawn from the blade's look: a blade an enabled mod
                         // changed (its class's saber properties or its picture) keeps the mod's.
+                        let name = b["texture"].as_str().unwrap_or("");
+                        let texture = image(side, name, &mut c.textures)?;
                         let own = raw["class"].as_str().is_some_and(|weapon| c.mod_changes.class_look("wpnc", weapon, SABER_LOOK))
                             || glow_changed
-                            || texture_path_in_side(side, b["texture"].as_str().unwrap_or(""))
-                                .is_some_and(|path| c.mod_changes.file(&path));
+                            || texture_path_in_side(side, name).is_some_and(|path| c.mod_changes.file(&path))
+                            || texture.is_some_and(|id| !coverage.varies(&c.textures, id));
                         if own {
                             crate::online::mod_look("lightsaber", raw["class"].as_str().unwrap_or(""));
                         }
@@ -572,12 +575,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                                 blade_property(&raw, "TurnOnTime", blade_number),
                                 super::saber::DEFAULT_TURN_ON_TIME,
                             )?,
-
-                            texture: image(
-                                side,
-                                b["texture"].as_str().unwrap_or(""),
-                                &mut c.textures,
-                            )?,
+                            texture,
                         });
                         blade_number += 1;
                     }

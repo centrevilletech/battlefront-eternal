@@ -944,19 +944,27 @@ impl Combat {
         let mut styles = Vec::new();
         let mut quads = Vec::new();
         let changes = &content.mod_changes;
-        let core = |path: &str, def: &bfe_content::Value, laser: &str| {
-            def.get("base").and_then(bfe_content::Value::as_str) == Some("bolt")
-                && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
-                && !changes.picture(laser)
-                && !changes.picture("lightglow")
-                && !replaced_owner(changes, path, &content.content.battle.map, &content.content.battle.vehicle_dir)
-        };
+        let supported = |base: &str| matches!(base,
+            "bolt" | "laser" | "bullet" | "fatray" | "beam" | "shell" | "missile" | "grenade" | "sticky" | "explosion");
+        let mut coverage = particles::Coverage::default();
+        let mut cores = [false; limits::STYLES];
         let split = !swbf2 && quad_handles_fit(
             prepared.textures.get("lightglow").map(|&image| (image, false)).into_iter()
-                .chain(defs.registry.definitions().filter_map(|(path, def)| {
-                    let name = def.get("LaserTexture")?.as_str()?;
-                    Some((*prepared.textures.get(name)?, core(path, def, name)))
-                })),
+                .chain(defs.registry.definitions()
+                    .filter(|(_, def)| def.get("base").and_then(bfe_content::Value::as_str).is_some_and(supported))
+                    .take(limits::STYLES).enumerate()
+                    .filter_map(|(index, (path, def))| {
+                        let laser = def.get("LaserTexture")?.as_str()?;
+                        let image = *prepared.textures.get(laser)?;
+                        let core = def.get("base")?.as_str()? == "bolt"
+                            && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
+                            && !changes.picture(laser)
+                            && !changes.picture("lightglow")
+                            && !replaced_owner(changes, path, &content.content.battle.map, &content.content.battle.vehicle_dir)
+                            && coverage.varies(&content.textures, image);
+                        cores[index] = core;
+                        Some((image, core))
+                    })),
         );
         // Ordnance's bounded quad handles map to renderer batches. Effects may
         // already own other batches, so renderer ids are never used as slots.
@@ -984,7 +992,7 @@ impl Combat {
                 bridge.r.core.state.reset();
             }
             let base = def.get("base").and_then(bfe_content::Value::as_str).unwrap_or("");
-            if !["bolt", "laser", "bullet", "fatray", "beam", "shell", "missile", "grenade", "sticky", "explosion"].contains(&base) {
+            if !supported(base) {
                 continue;
             }
             if styles.len() == limits::STYLES {
@@ -1000,7 +1008,7 @@ impl Combat {
             // cannot add through it. Keep mod-supplied looks as authored.
             row[s::CORE_BATCH] = if laser.is_empty() {
                 -1.
-            } else if split && core(path, def, laser) {
+            } else if split && cores[index] {
                 quad(prepared.bolt_core(laser))
             } else {
                 quad(prepared.ordnance(laser))
