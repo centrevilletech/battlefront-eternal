@@ -2260,8 +2260,8 @@ def prepare_mod(args):
             problems.append(problem)
     overlay_files, replaced_banks = [], []
     if complete:
-        if not zero_mod_resume.matches(PUBLIC, state.pop("products")):
-            raise ValueError("Prepared files changed or went missing during mod preparation. Try preparing again.")
+        if wrong := zero_mod_resume.mismatch(PUBLIC, state.pop("products")):
+            raise ValueError(f"Prepared files changed or went missing during mod preparation ({wrong}). Try preparing again.")
         # Pruning and option deltas change the meaning of the inventory. Never
         # resume from partially pruned files or a subsequently linked library.
         save(receipt_path, {**state, "family": SWBF2})

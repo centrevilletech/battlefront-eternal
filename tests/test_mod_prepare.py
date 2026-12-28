@@ -1395,6 +1395,96 @@ class InterruptedMod(unittest.TestCase):
             self.assertFalse(manifest.exists())
             self.assertEqual(retry(), [])
 
+    def test_two_battles_that_spell_one_sound_bank_differently_finish_on_a_disk_that_ignores_case(self):
+        """The Conversion Pack's failure (#357): the last step passes, then the inventory cannot find both spellings."""
+        from prepare import Ran
+        import zero_mod_resume
+        replace, products = zero_mod2.replace, zero_mod_resume.products
+
+        # Windows' and macOS's rule on any test disk: every spelling of a name is the file already there.
+        def on_disk(path):
+            here = out
+            for part in path.relative_to(out).parts:
+                names = {p.name.lower(): p.name for p in here.iterdir()} if here.is_dir() else {}
+                here = here / names.get(part.lower(), part)
+            return here
+
+        def one_file(source, target):
+            target = on_disk(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return replace(source, target)
+
+        def stamped(root, paths):
+            return {path.relative_to(root).as_posix(): row for path in paths
+                    for row in products(root, [on_disk(path)]).values()}
+
+        def produce(tool, *args, env):
+            work = Path(env["BFE_CONTENT_DIR"])
+            if tool == "extract.py":
+                side = args[args.index("--side") + 1]
+                bank = {"cis": "Isle1CW", "rep": "isle1cw"}[side]
+                touch(work / "sides" / side / "units.json", b'{"units":{"droid":{}}}')
+                touch(work / "audio" / bank / "sound.json", json.dumps({"map": side}).encode())
+                touch(work / "audio" / bank / "bank.bin", side.encode() * (2 if side == "rep" else 1))
+            else:
+                touch(work / "firstperson/arms.json", b"{}")
+                if harm:
+                    harm()
+            return Ran(True)
+
+        def attempt():
+            return zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
+
+        def bank_file(name):
+            return next(p for p in out.rglob(name) if p.parent.name.lower() == "isle1cw")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base, game, out = root / "base", root / "game/GameData/data/_lvl_pc", root / "work"
+            touch(game / "mission.lvl")
+            for side in ("cis", "rep"):
+                touch(base / f"sides/{side}/units.json", b'{"requested":["droid"],"units":{"droid":{}}}')
+                touch(game / f"side/{side}.lvl")
+            replaces = {f"side/{side}.lvl": touch(root / f"{side}.lvl", side.encode()) for side in ("cis", "rep")}
+            harm = None
+            env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(base), zero_addon.MOD_ADDONS: ""}
+            with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod2, "GAME", game), \
+                    mock.patch.object(zero_mod2, "PUBLIC", out), mock.patch("prepare.emit"), mock.patch("prepare.say"), \
+                    mock.patch("zero_mod2.load_replaces", return_value=replaces), mock.patch("zero_addon.localization", return_value={}), \
+                    mock.patch("zero_mod2.read_mission_list_tables", return_value={}), mock.patch("zero_mod2.listed_missions", return_value=[]), \
+                    mock.patch("prepare.run_tool", side_effect=produce), mock.patch("zero_mod2.replace", side_effect=one_file), \
+                    mock.patch.object(zero_mod_resume, "products", side_effect=stamped), \
+                    mock.patch.object(zero_mod_resume, "ignores_case", return_value=True, create=True):
+                self.assertEqual(attempt(), 0)
+                # A file harmed by no step still stops the run, whichever spelling it has, and is named.
+                for harm, wrong in (
+                        (lambda: bank_file("bank.bin").write_bytes(b"short"), r"\(audio/\S+/bank\.bin changed after side:"),
+                        (lambda: bank_file("sound.json").unlink(), r"\(audio/\S+/sound\.json from side:\w+ is missing\)"),
+                        (lambda: touch(out / "audio/extra.bin"), r"\(audio/extra\.bin was not written by a finished step\)")):
+                    with self.assertRaisesRegex(ValueError, wrong):
+                        attempt()
+                # Preparing again after those failures, in the same folder.
+                harm = None
+                self.assertEqual(attempt(), 0)
+                receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+            self.assertTrue(receipt["complete"])
+            self.assertEqual([name.lower() for name in receipt["replacedBanks"]], ["isle1cw"])
+            self.assertEqual(len([p for p in out.rglob("bank.bin")]), 1)
+
+    def test_names_that_differ_only_in_case_stay_two_files_where_the_disk_keeps_both(self):
+        import zero_mod_resume as resume
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / ".content"
+            touch(root / "audio/Isle/bank.bin", b"one")
+            self.assertEqual(resume.ignores_case(root), (Path(folder) / ".CONTENT").exists())
+            if resume.ignores_case(root):
+                self.skipTest("this disk keeps one of them")
+            touch(root / "audio/isle/bank.bin", b"other")
+            rows = [[key, resume.products(root, [root / f"audio/{key}/bank.bin"])] for key in ("Isle", "isle")]
+            self.assertEqual(resume.mismatch(root, rows), "")
+            (root / "audio/Isle/bank.bin").unlink()
+            self.assertEqual(resume.mismatch(root, rows), "audio/Isle/bank.bin from Isle is missing")
+
     def test_retry_rechecks_side_products_and_never_saves_consumers_of_a_failed_side(self):
         from prepare import Ran
         from zero_mod_options import options_stamp
