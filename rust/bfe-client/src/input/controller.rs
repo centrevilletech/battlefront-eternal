@@ -288,10 +288,28 @@ impl<'de> Deserialize<'de> for VibrationLevel {
     }
 }
 
+const DEFAULT_MOVEMENT_THRESHOLD: u8 = 10;
+// A full diagonal has about 71% on each axis. Leave room for imperfect pushes.
+pub(crate) const MAX_MOVEMENT_THRESHOLD: u8 = 50;
+
+fn default_movement_threshold(value: &u8) -> bool {
+    *value == DEFAULT_MOVEMENT_THRESHOLD
+}
+
+// A bad value in just this field must not discard the player's button layouts.
+fn read_movement_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_f64().map_or(DEFAULT_MOVEMENT_THRESHOLD, |v| {
+        v.clamp(0., f64::from(MAX_MOVEMENT_THRESHOLD)).round() as u8
+    }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
     pub dead_zone: u8,
+    /// On foot, each direction activates past this percentage of travel after the dead zone.
+    #[serde(deserialize_with = "read_movement_threshold", skip_serializing_if = "default_movement_threshold")]
+    pub movement_threshold: u8,
     pub sensitivity: u8,
     pub invert: bool,
     pub vibration: VibrationLevel,
@@ -314,6 +332,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             dead_zone: 18,
+            movement_threshold: DEFAULT_MOVEMENT_THRESHOLD,
             sensitivity: 100,
             invert: false,
             vibration: VibrationLevel::Medium,
@@ -427,6 +446,12 @@ impl Controller {
         let left = stick(lx, ly, self.tuning);
         let right = stick(rx, ry, self.tuning);
         let (travel, aim) = if pilot { (right, left) } else { (left, right) };
+        let threshold = if matches!(seat, ControlContext::Infantry | ControlContext::Jedi) {
+            self.tuning.movement_threshold.min(MAX_MOVEMENT_THRESHOLD)
+        } else {
+            DEFAULT_MOVEMENT_THRESHOLD
+        };
+        let cutoff = f64::from(threshold) / 100.;
         let gain = f64::from(self.tuning.sensitivity.clamp(20, 220)) / 100.;
         let invert = if self.tuning.invert { -1. } else { 1. };
         if pilot {
@@ -458,10 +483,10 @@ impl Controller {
                     (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
             }
             for (on, flag) in [
-                (travel[1] < -0.1, Held::Forward),
-                (travel[1] > 0.1, Held::Backward),
-                (travel[0] > 0.1, Held::Right),
-                (travel[0] < -0.1, Held::Left),
+                (travel[1] < -cutoff, Held::Forward),
+                (travel[1] > cutoff, Held::Backward),
+                (travel[0] > cutoff, Held::Right),
+                (travel[0] < -cutoff, Held::Left),
             ] {
                 if on {
                     cmd.held |= 1 << flag as u8;
@@ -485,7 +510,10 @@ impl Controller {
                         cmd.held |= 1 << Held::Space as u8;
                     }
                     if a == Action::Crouch && tap {
-                        if second && self.moving() {
+                        // The original roll accepts any push outside the dead zone. When the
+                        // player raises the threshold, an ignored push should still crouch.
+                        let roll_cutoff = if threshold > DEFAULT_MOVEMENT_THRESHOLD { cutoff } else { 0. };
+                        if second && travel.iter().any(|v| v.abs() > roll_cutoff) {
                             extra.roll = true;
                             continue;
                         }
@@ -537,7 +565,7 @@ impl Controller {
                     None
                 }
                 Binding::Sprint => {
-                    extra.sprint |= down && travel[1] < -0.1;
+                    extra.sprint |= down && travel[1] < -cutoff;
                     Some(ComboButton::Sprint)
                 }
                 Binding::Block => {
@@ -595,6 +623,57 @@ mod tests {
     use crate::input::BattleInput;
     use ControlContext::{Infantry, Starfighter};
     use GameFamily::{Swbf1, Swbf2};
+
+    #[test]
+    fn movement_threshold_uses_travel_after_the_dead_zone_and_keeps_the_original_default() {
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, Infantry);
+        let sample = |input: &mut BattleInput, y| {
+            input.controller.axes[1] = y;
+            input.pad_button(PadKey::Ls, true);
+            input.pad_button(PadKey::East, true);
+            input.pad_button(PadKey::East, false);
+            let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
+            (cmd.held, extra.sprint, extra.roll, cmd.actions & (1 << Action::Crouch as u8) != 0)
+        };
+        let forward = 1 << Held::Forward as u8;
+        // 18% dead zone plus 10% of the remaining travel. A light push used to allow a roll.
+        assert_eq!(sample(&mut input, -0.261), (0, false, true, false));
+        assert_eq!(sample(&mut input, -0.263), (forward, true, true, false));
+        input.controller.tuning.dead_zone = 25;
+        input.controller.tuning.movement_threshold = 50;
+        assert_eq!(sample(&mut input, -0.625), (0, false, false, true));
+        assert_eq!(sample(&mut input, -0.626), (forward, true, true, false));
+        input.controller.tuning.movement_threshold = 0;
+        assert_eq!(sample(&mut input, -0.25), (0, false, false, true));
+        assert_eq!(sample(&mut input, -0.251), (forward, true, true, false));
+    }
+
+    #[test]
+    fn movement_threshold_leaves_aim_driving_turrets_and_flight_alone() {
+        for game in [Swbf1, Swbf2] {
+            for &seat in contexts(game) {
+                let sample = |threshold| {
+                    let mut input = BattleInput::default();
+                    input.controller.occupy(game, seat);
+                    input.controller.rate_turret = seat == ControlContext::Turret;
+                    input.controller.tuning.movement_threshold = threshold;
+                    input.controller.axes = [0.35, -0.35, 0.4, -0.3];
+                    let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+                    (cmd.held, (look.x, look.y, flight.pad_axes, input.controller.moving()))
+                };
+                let (held, aim) = sample(DEFAULT_MOVEMENT_THRESHOLD);
+                let (raised, same_aim) = sample(MAX_MOVEMENT_THRESHOLD);
+                assert_eq!(same_aim, aim, "{game:?} {seat:?}");
+                if matches!(seat, Infantry | ControlContext::Jedi) {
+                    assert_ne!(held, 0);
+                    assert_eq!(raised, 0);
+                } else {
+                    assert_eq!(raised, held);
+                }
+            }
+        }
+    }
 
     #[test]
     fn tap_survives_one_sample_and_unplug_releases_both_sticks() {

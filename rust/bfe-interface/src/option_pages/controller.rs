@@ -24,6 +24,8 @@ pub struct PadRow {
     pub label: String,
     pub value: String,
     pub slider: Option<f64>,
+    /// Footer help while the row is selected.
+    pub note: &'static str,
 }
 
 /// One physical button of the layout shown: its name on the connected pad and its action.
@@ -85,7 +87,7 @@ fn row(r: &PadRow) -> OptionsItem {
         disabled: false,
         dim: false,
         hidden: false,
-        note: String::new(),
+        note: r.note.into(),
         action: None,
     }
 }
@@ -296,7 +298,7 @@ mod tests {
         let mut ctrl = OptionsController::new(crate::settings::Settings::new(), Default::default());
         ctrl.pad.page = PadPage {
             device: "XBOX CONTROLLER".into(),
-            rows: vec![PadRow { id: "pad.deadZone".into(), label: "STICK DEAD ZONE".into(), value: "18%".into(), slider: Some(0.2) }],
+            rows: vec![PadRow { id: "pad.deadZone".into(), label: "STICK DEAD ZONE".into(), value: "18%".into(), slider: Some(0.2), note: "" }],
             buttons: vec![PadButton { glyph: "A".into(), action: "Jump".into() }, PadButton { glyph: "B".into(), action: "Crouch".into() }],
         };
         ctrl
