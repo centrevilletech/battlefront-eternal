@@ -530,6 +530,10 @@ pub struct Combat {
     /// definition: the blast's scale, its share of arcs, and whether it is a
     /// hull's or building's own (then it smoulders as a wreck). Empty in 2004.
     enhanced_deaths: Vec<Option<(f64, f64, bool)>>,
+    /// Each combat definition's damage radius, in a battle with fish; empty in any other.
+    fish_radii: Vec<f64>,
+    /// Position, radius and tick. Fish never take a place from a combat effect.
+    water_blasts: Vec<([f64; 3], f64, f64)>,
     /// The map's placed effects (torches, smoke, steam).
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
@@ -1249,6 +1253,9 @@ impl Combat {
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
         let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions, &content.mod_changes) } else { Vec::new() };
+        let fish_radii = if content.fish.is_empty() { Vec::new() } else {
+            std::iter::once(0.).chain(defs.registry.combat.iter().map(|(_, def)| number(def, "DamageRadiusOuter"))).collect()
+        };
         let recon_charges = if swbf2 { recon_charge_groups(&defs.registry, &effect_names) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
@@ -1343,6 +1350,8 @@ impl Combat {
             destruction,
             droid_explosions,
             enhanced_deaths,
+            fish_radii,
+            water_blasts: Vec::with_capacity(if content.fish.is_empty() { 0 } else { 2048 }),
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
@@ -1749,6 +1758,15 @@ impl Combat {
     pub fn present_effect(&mut self, group: Option<usize>, position: [f64; 3], seed: u32) {
         self.defer(group, position, seed, self.tick, false);
     }
+    pub(crate) fn present_water_blasts(&mut self, mut blast: impl FnMut([f64; 3], f64)) {
+        let tick = self.tick;
+        self.water_blasts.retain(|&(at, radius, due)| {
+            if tick < due { return true; }
+            if pending_within_window(tick, due) { blast(at, radius); }
+            false
+        });
+    }
+
     fn defer(&mut self, group: Option<usize>, position: [f64; 3], id: u32, tick: f64, rail: bool) {
         if group.is_none() {
             return;
@@ -1857,6 +1875,7 @@ impl Combat {
                 mission.contacts.clear();
             }
             self.pending.clear();
+            self.water_blasts.clear();
             self.orphans.clear();
             self.cosmetics.clear();
             self.rockets.clear();
@@ -2131,6 +2150,11 @@ impl Combat {
                 // A 2005 explosion's own pieces (NumChunks), Classic and Enhanced alike.
                 if self.debris.bursts(definition) {
                     self.defer(Some(CHUNK_BURST + definition), position, id, stamp, false);
+                }
+                if let Some(&radius) = self.fish_radii.get(definition) {
+                    if radius > 0. && self.water_blasts.len() < self.water_blasts.capacity() {
+                        self.water_blasts.push((position, radius, stamp));
+                    }
                 }
                 // Enhanced destruction (2005): a blast, or a hull's wreck, at
                 // the explosion's own tick.

@@ -280,6 +280,13 @@ so clients and servers at 14, 15 and 16 play together. A client prepares its
 maps again once on update and draws the Enhanced sky's ships after that; a
 server needs nothing new.
 
+Map generation 20 keeps the fish of the two maps that have them
+([formats.md](formats.md), "Fish in 2004 battles"). Updating a generation 19
+library reads the missions and writes only the fish files for completed
+maps. Earlier generations still need the previous map changes. Fish affect
+neither content fingerprint nor play digest. Prepared Battlefront II data
+stays as it is.
+
 ## Moving prepared content to another computer
 
 Choose **EXPORT CONTENT** on the main menu to save one `.bfepack` file. With

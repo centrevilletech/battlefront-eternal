@@ -92,6 +92,9 @@ bfeserver   install-server.sh   tools/   toolchain/   legal/   bfe-tree.json
   state in `/var/lib/bfeserver`, or `--state DIR`) and says how to configure
   it with `bfeserver`'s setup menu.
 
+For Battlefront (2004), the generation 20 installer accepts existing
+generation 19 data. The only addition is fish, which the client draws.
+
 A machine whose servers follow the channel with the updater needs none of it:
 the script says so and stops. Running it again with a newer archive updates
 the servers it set up. Removing a drop-in and restarting the unit puts that
