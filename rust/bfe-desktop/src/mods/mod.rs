@@ -2336,7 +2336,10 @@ fn catalogue_layers(
         // A name pattern alone must not turn an ordinary mod into this package.
         let problem = |reason: String| {
             let Some((main, _)) = entry.main_zip() else { return reason };
-            let addon = entry.parts.get(first.saturating_sub(1) as usize).filter(|p| p.optional);
+            // A future numbered part can share the optional add-on's position.
+            let said = identify::read(path);
+            let addon = entry.part_known_as(name, said.title.as_deref(), said.archive.as_deref())
+                .and_then(|n| entry.parts.get(n as usize - 1)).filter(|p| p.optional);
             if let Some(extra) = addon.and_then(|p| p.file_names.first()) {
                 format!("{name}: {reason} Replace this add-on with a complete {extra} beside {main}, then select the main ZIP.")
             } else {
@@ -2354,6 +2357,20 @@ fn catalogue_layers(
         for mut layer in found {
             let own = own_number(&layer.part);
             let known = entry.part_known_as(&layer.part.file_name, Some(&layer.part.title), layer.part.archive.as_deref());
+            if entry.main_zip().is_some() {
+                // open_layers also opens ordinary nested archives. A matching outer name and
+                // "Part 1.zip" inside it are not evidence of a part of the listed package.
+                let part = &layer.part;
+                let installer = layer.is_installer();
+                let described = part.archive.is_some() || part.version.is_some();
+                let identified = entry.part_of(&part.file_name).is_some() || entry.identify.as_ref().is_some_and(|id| {
+                    id.titles.iter().chain(&id.products).any(|t| identify::says_words(&part.title, t))
+                        || part.archive.as_ref().is_some_and(|a| id.archives.iter().any(|n| n.eq_ignore_ascii_case(a)))
+                });
+                if !(installer || described) || !identified {
+                    return Err(problem(format!("{} is not a recognized part of {}.", part.file_name, entry.name)));
+                }
+            }
             layer.part.listed_as =
                 known.and_then(|n| entry.part_name(n)).map(str::to_string).or_else(|| own.is_none().then(|| download_listed.clone()).flatten());
             numbered.push((own.or(known).or(*hint), layer));
@@ -3604,6 +3621,44 @@ mod tests {
     }
 
     #[test]
+    fn a_matching_download_name_cannot_turn_an_ordinary_nested_zip_into_a_remaster_part() {
+        let root = temp("unrelated-zip");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let unrelated = root.join("BF2_Remaster_Compatibility.zip");
+        zip(&unrelated, &[("side/aaa.lvl", b"invented")]);
+        assert_eq!(ctx.catalogue_part_entry(&unrelated).unwrap().id, entry.id, "the pattern matches");
+        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
+        assert!(refusal.contains("No package installers") && refusal.contains(&entry.file_names[0]));
+        let nested = fs::read(&unrelated).unwrap();
+        zip(&unrelated, &[("Part 1.zip", &nested)]);
+        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
+        assert!(refusal.contains("Part 1.zip") && refusal.contains(&entry.file_names[0]), "{refusal}");
+        assert!(ctx.install_catalogue_file(&entry, &unrelated, &CancelToken::new(), |_| {}).is_err());
+        assert!(ctx.list_installed().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_numbered_part_is_not_the_optional_addon_even_when_its_archive_is_damaged() {
+        use crate::mods::installer::tests::{part_bin, seven};
+        let root = temp("future-part");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let path = root.join("new.bin");
+        let archive = seven(&[("side/aaa.lvl", b"invented")]);
+        let info = "Archive=extra.7z\nTitle=Battlefront 2 Remaster Part 4\nVersion=150327\n";
+        fs::write(&path, part_bin(&archive, info, &[])).unwrap();
+        let seen = ctx.inspect_catalogue_file(&entry, &path).unwrap();
+        assert_eq!(seen.parts[0].listed_as, None);
+        fs::write(&path, part_bin(&archive[..10], info, &[])).unwrap();
+        assert_eq!(catalogue::match_download(&path, std::slice::from_ref(&entry)).unwrap().part, Some(4));
+        let refusal = ctx.inspect_catalogue_file(&entry, &path).unwrap_err();
+        assert!(refusal.contains(&entry.file_names[0]) && !refusal.contains("Umbara") && !refusal.contains("add-on"), "{refusal}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_complete_main_download_beats_a_loose_unversioned_neighbor_and_mixed_updates_are_flagged() {
         use crate::mods::installer::tests::{paquet, part_bin, seven};
         let root = temp("mixed-main");
@@ -3612,12 +3667,6 @@ mod tests {
         let downloads = root.join("downloads");
         fs::create_dir_all(&downloads).unwrap();
         let bundle = downloads.join(&entry.file_names[0]);
-        let unrelated = downloads.join("BF2_Remaster_Compatibility.zip");
-        zip(&unrelated, &[("side/aaa.lvl", b"invented")]);
-        assert_eq!(ctx.catalogue_part_entry(&unrelated).unwrap().id, entry.id, "the pattern matches");
-        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
-        assert!(refusal.contains("No package installers") && refusal.contains(&entry.file_names[0]));
-        fs::remove_file(unrelated).unwrap();
         let bins: Vec<_> = ["maps", "sides", "spacemaps"].iter().enumerate().map(|(index, name)| {
             let info = format!("Archive={name}.7z\nTitle=Battlefront 2 Remaster Part {}\nVersion=231126\n", index + 1);
             part_bin(&seven(&[(&format!("data/_lvl_pc/side/{name}.lvl"), b"new")]), &info, &[])
