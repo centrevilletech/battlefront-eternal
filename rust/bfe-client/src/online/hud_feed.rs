@@ -108,7 +108,7 @@ struct Squad<'a> {
 }
 
 /// A repair lock as PlayerCombat keeps it (repairLockKey):
-/// "l3" is the building numbered 3, "v1" the vehicle in slot 1, "" none.
+/// "l3" is the building numbered 3, "v12" the vehicle entity id 12, "" none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RepairLock {
     Building(usize),
@@ -262,10 +262,8 @@ pub struct Feed {
     epoch: f64,
     // The own soldier's repair lock, for the life it was reported for.
     repair: Option<((u32, u32), RepairLock)>,
-    // Each building's health by its number (NaN until its state arrives),
-    // and the hull in each vehicle slot, from the mount records.
+    // Each building's health by its number (NaN until its state arrives).
     buildings: Vec<f64>,
-    slots: Vec<Option<(u32, u32)>>,
     // BFE_HUD_TRACE names each hit, arc, kill line and message on stderr as
     // it is raised, for checking a battle's HUD against its log.
     trace: bool,
@@ -295,7 +293,6 @@ impl Feed {
             epoch: f64::NAN,
             repair: None,
             buildings: Vec::with_capacity(256),
-            slots: Vec::with_capacity(256),
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             trace_tick: [0.; 2],
             squads: true,
@@ -312,7 +309,6 @@ impl Feed {
             self.hulls.clear();
             self.repair = None;
             self.buildings.clear();
-            self.slots.clear();
         }
     }
 
@@ -364,11 +360,6 @@ impl Feed {
         self.buildings.get(building).copied().filter(|health| !health.is_nan())
     }
 
-    /// The hull the mount records last named for a vehicle slot.
-    pub fn vehicle(&self, slot: usize) -> Option<(u32, u32)> {
-        self.slots.get(slot).copied().flatten()
-    }
-
     /// The post label of a command vehicle class, empty for any other.
     pub fn post_label(&self, class: usize) -> &str {
         self.tables.posts.get(class).and_then(|label| label.as_deref()).unwrap_or("")
@@ -415,15 +406,6 @@ impl Feed {
                         }
                         self.buildings[state.0] = state.2.unwrap_or(f64::INFINITY);
                     }
-                }
-            } else if kind == k::MOUNT && field.row[r::SLOT] >= 0. {
-                // A mount record names its hull's slot among the vehicles.
-                let slot = field.row[r::SLOT] as usize;
-                if slot < 256 {
-                    if self.slots.len() <= slot {
-                        self.slots.resize(slot + 1, None);
-                    }
-                    self.slots[slot] = Some((field.row[r::ID] as u32, field.row[r::GENERATION] as u32));
                 }
             } else if kind == k::COMBAT && (schema == 3. || schema == 4.) {
                 // A record older than its expiry is refused whole.

@@ -202,7 +202,7 @@ pub fn hulls(world: &World, cx: &Cx) -> Result<Vec<units::HullBinding>, AdmitErr
         let (member, key) = if plan.prepared { (None, String::new()) } else {
             let id = *targets.get(live).ok_or_else(|| error("a live hull has no registry target"))?;
             live += 1;
-            (Some(Member::VehicleTarget(Ref::new(id, 0))), format!("v{}", live - 1))
+            (Some(Member::VehicleTarget(Ref::new(id, 0))), format!("v{id}"))
         };
         let model = def.get("model").and_then(Value::as_str).unwrap_or("");
         let sphere = cx.content.vehicle_templates.iter().find(|t| t.name == model).and_then(|t| t.rig.get("sphere")).and_then(Value::as_array);

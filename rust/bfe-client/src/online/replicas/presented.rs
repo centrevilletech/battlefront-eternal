@@ -79,7 +79,7 @@ struct State {
 // dedicated server hides the lock from everyone but its owner, and the
 // lock also stands while he simply aims his gun past something broken.
 #[derive(Clone, Copy, Default)]
-pub(super) struct RepairHand {
+pub(crate) struct RepairHand {
     weapon: usize,
     until: f64,
     // The record tick that raised it: an older shot shown late (kept
@@ -109,7 +109,7 @@ impl RepairHand {
         }
     }
     // The tool now, while the body is usable: alive and on foot.
-    fn current(&self, tick: f64, usable: bool) -> Option<usize> {
+    pub(crate) fn current(&self, tick: f64, usable: bool) -> Option<usize> {
         (usable && self.weapon != 0 && tick <= self.until).then_some(self.weapon)
     }
 }
@@ -117,9 +117,9 @@ impl RepairHand {
 // his last repair tick whose sparks are still to play, and the record
 // tick of his last ordinary shot shown.
 #[derive(Clone, Copy)]
-pub(super) struct RepairShots {
-    pub(super) hand: RepairHand,
-    pub(super) fx: (usize, f64, u32),
+pub(crate) struct RepairShots {
+    pub(crate) hand: RepairHand,
+    pub(crate) fx: (usize, f64, u32),
     last_shot: f64,
 }
 impl Default for RepairShots {
@@ -136,7 +136,7 @@ impl RepairShots {
     // unless the record is already past its time or older than his last
     // other shot. Any ordinary shot not older than the repair holding
     // the tool up puts it away at once.
-    pub(super) fn on_shot(&mut self, weapon: usize, tick: f64, now: f64, seed: u32, repair_delay: Option<f64>, ordinary: bool) {
+    pub(crate) fn on_shot(&mut self, weapon: usize, tick: f64, now: f64, seed: u32, repair_delay: Option<f64>, ordinary: bool) {
         if let Some(delay) = repair_delay {
             if self.hand.note_at(weapon, tick, delay, now, self.last_shot) {
                 self.fx = (weapon, tick.floor(), seed);
