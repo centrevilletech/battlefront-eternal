@@ -926,8 +926,25 @@ impl StandaloneWindowApp {
     /// Synchronizes OS cursor grab (`Locked` / `Confined` vs `None`) and cursor visibility
     /// with the active state: locked during 3D combat when no battle UI overlay is open,
     /// and unlocked whenever the shell, spawn screen, scoreboard, or pause menu is active.
+    /// The input method rests for the whole of live play, from the battle's first
+    /// frame: it has no field to serve there, and left on it can keep movement keys
+    /// (a hold-for-accents popup eats the raw key). Live play is the battle wanting
+    /// the pointer, so a grab the compositor refuses changes nothing; chat, pause,
+    /// spawn and board screens want no pointer and get it back. The window library
+    /// carries this to text-input on Wayland and to the input context on X11 alike.
+    fn sync_ime_now(&self) {
+        if let Some(ui) = &self.slint_ui {
+            let (rest, chat) = match &self.state {
+                AppState::Battle(battle) => (self.focused && battle.wants_pointer_lock(), battle.chat.is_open()),
+                _ => (false, false),
+            };
+            ui.sync_ime(rest, chat);
+        }
+    }
+
     fn sync_pointer_lock(&mut self) {
         self.sync_released_pointer_lock();
+        self.sync_ime_now();
         let hidden = self.focused && self.state.hides_mission_cursor();
         if let Some(window) = &self.window {
             if hidden && (!self.mission_cursor_hidden || !self.pointer_locked) {
@@ -1900,8 +1917,7 @@ impl StandaloneWindowApp {
         settings: &AppSettingsStore,
         shell: Option<&ShellHost>,
         gpu_driver: &str,
-        window: [u32; 2],
-        fullscreen: bool,
+        window_line: &str,
         hosting_log: Option<std::path::PathBuf>,
         public_credit: Option<&str>,
     ) -> bug_report::Env {
@@ -1950,10 +1966,7 @@ impl StandaloneWindowApp {
         let graphics = format!("{}; {gpu_driver}", shell.map_or("", |shell| shell.gpu_renderer()));
         let look = settings.player.shell.menu_theme.as_str();
         let display = format!(
-            "window {} x {}, {}, menu look {}",
-            window[0],
-            window[1],
-            if fullscreen { "full screen" } else { "windowed" },
+            "{window_line}, menu look {}",
             match look {
                 "bf1" => "Battlefront (2004)",
                 "bf2" => "Battlefront II (2005)",
@@ -2780,6 +2793,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                // Before the battle's first key: entering it may not have passed a
+                // lock sync yet, and the input method must already rest.
+                self.sync_ime_now();
                 let down = event.state == ElementState::Pressed;
                 if let Some(board)=&mut self.score_replay {
                     if down && !event.repeat {
@@ -4474,12 +4490,18 @@ impl StandaloneWindowApp {
                     // battle's moment to a thread that sends it; the frame only starts it.
                     if battle.take_bug_send() {
                         let hosting_log = self.host_controller.try_lock().ok().map(|host| host.log_path());
+                        let window_line = format!(
+                            "window {} x {}, {}, via {}",
+                            self.window_size.width,
+                            self.window_size.height,
+                            if self.window_mode.fullscreen { "full screen" } else { "windowed" },
+                            display_server_name(self.window.as_deref()),
+                        );
                         battle.bug.send(Self::bug_env(
                             &self.settings,
                             self.shell.as_deref(),
                             &self.gpu_driver,
-                            [self.window_size.width, self.window_size.height],
-                            self.window_mode.fullscreen,
+                            &window_line,
                             hosting_log,
                             battle.pause_menu.bug_credit(),
                         ));
@@ -4838,6 +4860,21 @@ fn map_shell_key(key: &Key) -> Option<String> {
 /// `"ArrowUp"`, etc.) for `BattleController::handle_key` and `bfe-battle-ui`.
 fn keycode_to_dom_code(code: KeyCode) -> Option<&'static str> {
     crate::input::keycode_to_dom_code(code)
+}
+
+/// The display server the window actually sits on, for a bug report: window and
+/// input behaviour differs between them, and a session can offer both.
+fn display_server_name(window: Option<&Window>) -> &'static str {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let Some(window) = window else { return "no window" };
+    match window.display_handle().map(|handle| handle.as_raw()) {
+        Ok(RawDisplayHandle::Wayland(_)) => "Wayland",
+        Ok(RawDisplayHandle::Xlib(_)) | Ok(RawDisplayHandle::Xcb(_)) => "X11",
+        Ok(RawDisplayHandle::Windows(_)) => "Windows",
+        Ok(RawDisplayHandle::AppKit(_)) => "AppKit",
+        Ok(_) => "another display server",
+        Err(_) => "unknown",
+    }
 }
 
 /// BFE_HUD_TRACE: the server's last corrected aim (and its tick) beside the
