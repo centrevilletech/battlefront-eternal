@@ -4764,8 +4764,9 @@ impl BattleController {
             // Before the menu's blur goes over it: the frame as the player saw it.
             if self.bug.picture_due() && self.pause_menu.is_open {
                 let reading = std::time::Instant::now();
+                let frame = self.scene.frame_report();
                 let pixels = self.scene.pixels();
-                self.bug.take_picture(pixels, self.scene.size);
+                self.bug.take_picture(pixels, self.scene.size, frame);
                 eprintln!("bug report: the frame behind the menu was read in {:.1} ms", reading.elapsed().as_secs_f64() * 1000.);
             }
         } else {

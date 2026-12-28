@@ -131,6 +131,8 @@ pub(super) struct BugSheet {
     /// The pause menu's opens this sheet has seen.
     opens: usize,
     moment: Moment,
+    /// Measurements of the same frame as the picture, before the pause blur.
+    frame: String,
     picture: Arc<Mutex<Picture>>,
     picture_due: bool,
     /// The message box is to be given `text` (a new battle's empty box, a message cut to the
@@ -146,6 +148,7 @@ impl Default for BugSheet {
             last_send: None,
             opens: 0,
             moment: Moment::default(),
+            frame: String::new(),
             picture: Arc::default(),
             picture_due: false,
             push_text: true,
@@ -166,6 +169,7 @@ impl BugSheet {
             return false;
         }
         self.opens = opens;
+        self.frame.clear();
         self.picture_due = true;
         *self.picture.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Picture::None;
         true
@@ -187,11 +191,28 @@ impl BugSheet {
 
     /// Takes the battle's frame (RGBA rows from the bottom up, as the graphics library reads
     /// them) and has a thread make the small PNG of it.
-    pub fn take_picture(&mut self, pixels: Result<Vec<u8>, String>, size: [i32; 2]) {
+    pub fn take_picture(&mut self, pixels: Result<Vec<u8>, String>, size: [i32; 2], frame: String) {
+        self.frame = frame;
         self.picture_due = false;
-        let (Ok(pixels), Ok(width), Ok(height)) = (pixels, usize::try_from(size[0]), usize::try_from(size[1])) else { return };
+        let pixels = match pixels {
+            Ok(pixels) => pixels,
+            Err(error) => {
+                if !self.frame.is_empty() {
+                    self.frame.push_str(", ");
+                }
+                self.frame.push_str(&format!("screenshot failed ({error})"));
+                return;
+            }
+        };
+        let (Ok(width), Ok(height)) = (usize::try_from(size[0]), usize::try_from(size[1])) else { return };
         if width == 0 || height == 0 || pixels.len() < width * height * 4 {
             return;
+        }
+        if !self.frame.is_empty() {
+            let start = height / 2 * width * 4;
+            let row = &pixels[start..start + width * 4];
+            let output = crate::graphics::diagnostics::row_summary(row, 1.);
+            self.frame.push_str(&format!(", output {output}"));
         }
         let slot = Arc::clone(&self.picture);
         *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Picture::Pending;
@@ -242,6 +263,9 @@ impl BugSheet {
         let mut facts = env.facts;
         facts.push(("battle".to_string(), self.moment.battle.clone()));
         facts.push(("player".to_string(), self.moment.player.clone()));
+        if !self.frame.is_empty() {
+            facts.push(("frame".to_string(), self.frame.clone()));
+        }
         if !self.moment.controls.is_empty() {
             facts.push(("controls".to_string(), self.moment.controls.clone()));
         }
@@ -662,6 +686,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_frame_read_keeps_the_error_in_the_report() {
+        let mut sheet = BugSheet::default();
+        assert!(sheet.opened(1));
+        sheet.take_picture(Err("native scene GL error 1282".into()), [4, 2], String::new());
+        sheet.edited("The room is black.");
+        let (tx, rx) = mpsc::channel();
+        sheet.send_with(env(), move |report| {
+            tx.send(report).unwrap();
+            Outcome::Sent { files: false }
+        });
+        let report = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(report.screenshot_png.is_none());
+        assert!(report.facts.iter().any(|(name, value)| name == "frame" && value.contains("GL error 1282")));
+    }
+
+    #[test]
     fn each_opening_of_the_menu_asks_for_one_moment_and_one_picture() {
         let mut sheet = BugSheet::default();
         assert!(!sheet.opened(0) && !sheet.picture_due());
@@ -669,14 +709,16 @@ mod tests {
         assert!(!sheet.opened(1));
         // A 4 by 2 frame, bottom row first: the picture is the same pixels with the top row first.
         let frame: Vec<u8> = (0..8u8).flat_map(|n| [n * 10, n * 10 + 1, n * 10 + 2, 255]).collect();
-        sheet.take_picture(Ok(frame), [4, 2]);
+        sheet.take_picture(Ok(frame), [4, 2], "scene".into());
+        assert_eq!(sheet.frame, "scene, output mean 56.0, dark 0/4, nonfinite 0");
         assert!(!sheet.picture_due());
         let png = wait_for(&sheet.picture).expect("a picture is made");
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         // A frame that could not be read leaves the report without a picture, and the next
         // opening asks again.
         assert!(sheet.opened(2));
-        sheet.take_picture(Err("no frame".into()), [4, 2]);
+        assert!(sheet.frame.is_empty());
+        sheet.take_picture(Err("no frame".into()), [4, 2], String::new());
         assert_eq!(wait_for(&sheet.picture), None);
         assert!(sheet.opened(3));
         sheet.picture_not_taken();
