@@ -272,10 +272,16 @@ STARFIGHTER tabs over an "ACTION: | KEYS" list, several keys joined with ", "
 in the original's key names (MOUSE BUTTON 1, SPACE, CONTROL, MOUSE WHEEL
 UP...).
 
+Both games also have a **Utilities** tab. F12 saves a PNG of the battle
+and HUD without pausing. You can change that key, add a second pause key
+and set a stats shortcut for every seat in the selected game. Esc still
+opens Pause. See [Player control settings](desktop.md#player-control-settings)
+for the screenshot folder and how existing bindings are handled.
+
 When the build enables Battlefront II (2005), the GAME row switches between
 the two games' controls. The 2005 page has Infantry, Vehicle, Starfighter,
-Jedi and Turret tabs. Its key labels distinguish left and right modifiers.
-Each 2005 tab has its own defaults, saved overrides and key conflicts. Resetting
+Jedi, Turret and Utilities tabs. Its key labels distinguish left and right modifiers.
+Each 2005 seat has its own defaults, saved overrides and key conflicts. Resetting
 a tab restores its bindings and the shared tuning. The page
 lists supported controls in their installed order. Infantry zoom and Jedi
 block both accept middle mouse. The pilot uses left Alt or right Ctrl for a
@@ -312,7 +318,7 @@ On the 2004 page the released controls work as follows.
   mouse button or wheel notch becomes that action's only key and leaves any
   other action of the same set that had it, so a key does one thing
   (`rebind`). Esc cancels. The keys the game reads itself
-  (Esc, Tab, T and Y), the window's own (F11, F12) and keys outside the
+  (Esc, Tab, T and Y), F11, the screenshot key F12 and keys outside the
   network's set (`INPUT_CODES`) are refused, and the popup waits on. It works the same in the front end
   and over a battle: keys and the mouse come through the menu stack while
   the popup is open.
@@ -408,8 +414,9 @@ table. DONE and the 30 s idle still go on to the next battle.
   battle say so, and RESTART MISSION brings them in.
 - **Esc on the scoreboard's end table** opens the pause menu (the
   original's Esc was DONE there).
-- **Not implemented:** the original's P screenshot key and its multiplayer
-  communications macros.
+- **Screenshots.** Eternal defaults to F12. You can assign P in Utilities
+  if it is free. The original's multiplayer communications macros remain
+  unavailable.
 - **The hover skin** (`border_3a_pieces`, orange) isn't drawn: the
   captures never show it.
 - **Measured against the captures** (every capture from the initial

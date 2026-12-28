@@ -84,10 +84,10 @@ Settings, Privacy & Security.
 
 ## Player control settings
 
-In **Options > Controls > Utilities**, choose a game and bind a keyboard
+In **Options > Control Options > Utilities**, choose a game and bind a keyboard
 shortcut for all its seats. **F12** saves the battle view, including the
-HUD, without opening the pause menu. A short message reports success or
-failure. Look for PNG files in the `screenshots` folder next to
+HUD, without opening the pause menu. A short message reports success,
+cancellation or failure. Look for PNG files in the `screenshots` folder next to
 `player-settings.json` (on Windows, `%APPDATA%\Battlefront Eternal\screenshots`).
 **Esc** always opens the pause menu. You can add a second pause key.
 The backquote key toggles the stats line by default. Replay and spectator
