@@ -47,6 +47,8 @@ pub(super) fn draw(
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
+    let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
+    let mut flight_rings = ([0., 0.], CENTRE);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -86,12 +88,16 @@ pub(super) fn draw(
         );
         if v.vehicle.is_none() && !scoped {
             if let Some(body) = body {
-                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat);
+                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat, None);
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
         if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
-            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat);
+            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
+        } else if flying {
+            // The chase camera looks below the nose. Keep the projected aim for the
+            // craft's rings, which draw after its equipment and use the same stereo pivot.
+            flight_rings = (offset, pivot);
         }
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
@@ -101,7 +107,6 @@ pub(super) fn draw(
     } else {
         memory.panel = TargetPanel::Hidden;
     }
-    let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
     // A craft that flies and a ship's gun chair read far targets on their own scale; a ground
     // hull's seat does not. The lock panel is theirs too.
     let ship = flying || v.vehicle.is_some_and(|seat| seat.ground.is_none());
@@ -114,7 +119,7 @@ pub(super) fn draw(
     }
     memory.missile.draw(p, v.missile.filter(|_| v.vehicle.is_some()), v.tick, f);
     if let Some(vehicle) = v.vehicle.as_ref() {
-        super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
+        super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat, flight_rings);
     } else if let Some(body) = body {
         let first = p.surface.batch_mut().count;
         let awarded = body.role == Role::AwardedHero;
@@ -1310,7 +1315,11 @@ pub(super) fn weapon_rings(
     f: f32,
     offset: [f64; 2],
     overheat: &mut Pulse,
+    flight_pivot: Option<[f64; 2]>,
 ) {
+    // On foot and in ground seats the caller marks the whole reticle together.
+    // Flight draws the rings separately, either side of a fixed warning.
+    let mut first = p.surface.batch_mut().count;
     let layout = &p.catalog.layout;
     if let Some(primary) = slots[0] {
         if let Some(clip) = primary.clip {
@@ -1356,8 +1365,17 @@ pub(super) fn weapon_rings(
                 } else {
                     &w.text
                 };
+                if let Some(pivot) = flight_pivot {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
+                    first = p.surface.batch_mut().count;
+                }
                 p.place(w.pin);
                 p.game_label(w, w.at, col, Caption::Key(key));
+                if flight_pivot.is_some() {
+                    p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
+                    first = p.surface.batch_mut().count;
+                    p.place(CENTRE);
+                }
             }
         }
     }
@@ -1370,6 +1388,9 @@ pub(super) fn weapon_rings(
                 }
             }
         }
+    }
+    if let Some(pivot) = flight_pivot {
+        p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
 }
 
