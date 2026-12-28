@@ -355,6 +355,8 @@ pub struct PauseMenu {
     pub bug_send_triggered: usize,
     /// A suggestion from the local game profile. The player can change it for one report.
     pub bug_credit_suggestion: String,
+    /// A report is being sent (kept by the client): its credit and nickname no longer change.
+    pub bug_busy: bool,
     /// Total number of times the pause menu has transitioned from closed to open.
     pub open_events: usize,
     /// History of `resume` booleans passed to each `close(resume)` call.
@@ -413,6 +415,7 @@ impl PauseMenu {
             window_close_triggered: 0,
             bug_send_triggered: 0,
             bug_credit_suggestion: String::new(),
+            bug_busy: false,
             open_events: 0,
             close_events: Vec::new(),
             sounds: Vec::with_capacity(8),
@@ -940,6 +943,7 @@ impl PauseMenu {
                         *focus = if *focus == BUG_SEND { BUG_CANCEL } else { BUG_SEND };
                     }
                     "Enter" | "NumpadEnter" | "Space" if !repeat => match *focus {
+                        BUG_CREDIT if self.bug_busy => {}
                         BUG_CREDIT => {
                             *credit = !*credit;
                             self.sounds.push("shell_menu_accept");
@@ -979,6 +983,9 @@ impl PauseMenu {
     }
 
     pub fn set_bug_credit(&mut self, enabled: bool) {
+        if self.bug_busy {
+            return;
+        }
         if let Some(PauseScreenState::BugReport { focus, credit, .. }) = self.stack.last_mut() {
             *focus = BUG_CREDIT;
             *credit = enabled;
@@ -986,6 +993,9 @@ impl PauseMenu {
     }
 
     pub fn edit_bug_nickname(&mut self, text: String) {
+        if self.bug_busy {
+            return;
+        }
         if let Some(PauseScreenState::BugReport { credit: true, nickname, .. }) = self.stack.last_mut() {
             *nickname = text;
         }

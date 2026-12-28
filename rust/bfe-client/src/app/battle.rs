@@ -3415,7 +3415,7 @@ impl BattleController {
     pub(super) fn bug_text_lit(&self) -> bool {
         use bfe_battle_ui::pause::{menu::{BUG_MESSAGE, BUG_NICKNAME}, PauseScreenState};
         matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus: BUG_MESSAGE | BUG_NICKNAME, .. }))
-            && !self.bug.view().busy
+            && !self.bug.busy()
     }
 
     /// SEND was pressed on the bug report sheet since the last call.
@@ -3434,6 +3434,7 @@ impl BattleController {
             self.bug.left();
         }
         self.bug_sheet_up = up;
+        self.pause_menu.bug_busy = self.bug.busy();
     }
 
     pub(super) fn controller_context(&self) -> ControlContext {

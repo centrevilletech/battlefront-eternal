@@ -10,7 +10,7 @@
 //! reader wants them) with two files beside it when the service takes files: the whole report as
 //! text with longer log tails, and a small picture of the battle. Public credit, if requested,
 //! travels only as a separate form field. A service that refuses files
-//! gets the fields alone. A report that cannot be sent is saved in the log folder, so nothing
+//! gets the fields alone, one that does not know the credit's field gets the report without it. A report that cannot be sent is saved in the log folder, so nothing
 //! the player typed is lost.
 
 use std::fs;
@@ -59,6 +59,8 @@ const OTHER_LOG_ROOM: usize = 4 * 1024;
 const CUT_NOTE: &str = "[earlier lines left out]\n";
 const REMOVED: &str = "[removed]";
 const ADDRESS: &str = "[address]";
+/// The form field of the public credit.
+const CREDIT_FIELD: &str = "public_credit";
 
 /// What the client hands over when the player presses SEND.
 #[derive(Clone, Debug, Default)]
@@ -155,17 +157,28 @@ impl Scrubber {
     pub fn credit_name<'a>(&self, value: &'a str) -> Option<&'a str> {
         let name = value.trim();
         if value.chars().any(char::is_control)
-            || name.chars().any(|c| matches!(c, '@' | '/' | '\\' | '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            // The invisible ones: line and paragraph separators, and the marks that turn text round.
+            || value.chars().any(|c| matches!(c, '@' | '/' | '\\' | '<' | '>' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
             || !name.chars().any(char::is_alphanumeric)
             || name.parse::<std::net::IpAddr>().is_ok()
             || name.parse::<std::net::SocketAddr>().is_ok()
-            || (name.len() >= 15 && name.bytes().all(|b| b.is_ascii_digit()))
+            || holds_a_phone_number(name)
             || self.clean(name) != name
         {
             return None;
         }
         Some(name)
     }
+}
+
+/// Whether a name is, or holds, a phone number or an account's: digits with nothing but
+/// separators between them. Seven are enough with no letter in the name or behind a `+`; beside
+/// a word it takes ten, so years, dates and squadron numbers stay names.
+fn holds_a_phone_number(name: &str) -> bool {
+    name.split(char::is_alphabetic).any(|run| {
+        let digits = run.chars().filter(|c| c.is_numeric()).count();
+        digits >= 10 || (digits >= 7 && (run.len() == name.len() || run.trim_start().starts_with('+')))
+    })
 }
 
 /// Replaces `needle` wherever it stands, whatever the case of its ASCII letters (Windows spells
@@ -582,10 +595,9 @@ pub fn prepare(report: &Report, scrubber: &Scrubber, system_version: &str) -> Pr
         "; file: bug-report.txt (the same with longer logs)"
     };
     let mut fields = build(&fitted, &dropped, files_note);
-    // Add this after building the attachment. Both delivery attempts use the
-    // same fields, including when the service declines file uploads.
+    // Added after the attachment is built: the credit is never in it.
     if let Some(name) = report.public_credit.as_deref().and_then(|s| scrubber.credit_name(s)) {
-        fields.insert(2, ("public_credit".into(), name.to_owned()));
+        fields.insert(2, (CREDIT_FIELD.into(), name.to_owned()));
     }
     Prepared { fields, files }
 }
@@ -656,23 +668,40 @@ fn post(endpoint: &str, boundary: &str, body: &[u8], timeout: Duration) -> Resul
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .header("User-Agent", "BattlefrontEternal-BugReport/1")
         .send(body)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| network_words(&error))?;
     let status = response.status().as_u16();
     let body = response.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
     Ok(Reply { status, body })
 }
 
-/// The service's own words for a refusal, when its answer has any.
-fn refusal(body: &str) -> (Option<String>, Vec<String>) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else { return (None, Vec::new()) };
-    let errors = value.get("errors").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-    let codes = errors.iter().filter_map(|error| Some(error.get("code")?.as_str()?.to_string())).collect();
-    let message = errors
-        .iter()
-        .find_map(|error| error.get("message")?.as_str())
-        .or_else(|| value.get("error").and_then(serde_json::Value::as_str))
-        .map(str::to_string);
-    (message, codes)
+/// The codes a refusal is told by. Only these fixed words are ever kept of what the service
+/// says: its own text may repeat the form, and with it a name offered for this report alone.
+const KNOWN_CODES: [&str; 14] = [
+    "NO_FILE_UPLOADS", "TOO_MANY_FILES", "FILES_TOO_BIG", UNKNOWN_FIELD, "BLOCKED", "INACTIVE", "EMPTY", "FORM_NOT_FOUND",
+    "PROJECT_NOT_FOUND", "REQUIRED_FIELD_MISSING", "REQUIRED_FIELD_EMPTY", "TYPE_EMAIL", "TYPE_NUMERIC", "TYPE_TEXT",
+];
+const FILE_CODES: [&str; 3] = ["NO_FILE_UPLOADS", "TOO_MANY_FILES", "FILES_TOO_BIG"];
+const UNKNOWN_FIELD: &str = "UNKNOWN_FIELD";
+
+/// What a refusal is about, without any of the service's own text.
+struct Refusal {
+    codes: Vec<&'static str>,
+    /// It names the public credit's field, or a field it does not know without saying which.
+    credit: bool,
+}
+
+fn refusal(body: &str) -> Refusal {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Refusal { codes: Vec::new(), credit: body.contains(CREDIT_FIELD) };
+    };
+    let errors = value.get("errors").and_then(serde_json::Value::as_array).map_or(&[][..], Vec::as_slice);
+    let code = |error: &serde_json::Value| {
+        let code = error.get("code")?.as_str()?;
+        KNOWN_CODES.into_iter().find(|known| *known == code)
+    };
+    let credit = ["errors", "error"].iter().any(|key| value.get(key).is_some_and(|said| said.to_string().contains(CREDIT_FIELD)))
+        || errors.iter().any(|error| code(error) == Some(UNKNOWN_FIELD) && error.get("field").is_none());
+    Refusal { codes: errors.iter().filter_map(code).collect(), credit }
 }
 
 /// Whether an answer means "sent": a success status, and no `ok: false` in a JSON answer.
@@ -684,21 +713,32 @@ fn accepted(reply: &Reply) -> bool {
     (200..300).contains(&reply.status) && !denied
 }
 
-/// Why a send failed, in words for the player.
+/// Why a send failed, in words for the player and the log: ours, with the service's status and
+/// known codes, never its own text.
 fn reason(reply: &Reply) -> String {
-    let (message, _) = refusal(&reply.body);
     match reply.status {
         429 => "the report service is taking no more reports for the moment. Try again in a minute.".to_string(),
         300..=399 => "the report service asked for a check that only a web browser can answer.".to_string(),
-        status => match message {
-            Some(message) => format!("the report service refused it: {message} (answer {status})"),
+        status => match refusal(&reply.body).codes.first() {
+            Some(code) => format!("the report service refused it ({code}, answer {status})."),
             None => format!("the report service refused it (answer {status})."),
         },
     }
 }
 
-/// Sends `prepared` to `endpoint`: with its files first; a service that will not take files
-/// gets the fields alone.
+/// The network's own words, for the log. An error that can quote what the service sent (a
+/// malformed header or address) is named without the quote.
+fn network_words(error: &ureq::Error) -> String {
+    use ureq::Error;
+    match error {
+        Error::Io(_) | Error::Timeout(_) | Error::HostNotFound | Error::ConnectionFailed | Error::Tls(_) | Error::Rustls(_) => error.to_string(),
+        _ => "the answer could not be read".to_string(),
+    }
+}
+
+/// Sends `prepared` to `endpoint`, whole first. A service that will not take the files, or does
+/// not know the public credit's field, gets the report again without what it refused; one that
+/// does not say which gives up the files first, then the credit. `Ok(true)`: the files went.
 fn send(prepared: &Prepared, endpoint: &str, timeout: Duration) -> Result<bool, (String, String)> {
     // The network's own words are for the log; the player reads which of the two it was.
     let no_connection = |error: String| {
@@ -710,25 +750,32 @@ fn send(prepared: &Prepared, endpoint: &str, timeout: Duration) -> Result<bool, 
         };
         (plain.to_string(), error)
     };
-    let reason = |reply: &Reply| (reason(reply), String::new());
     let boundary = boundary(prepared);
-    if !prepared.files.is_empty() {
-        let reply = post(endpoint, &boundary, &multipart(&boundary, &prepared.fields, &prepared.files), timeout).map_err(no_connection)?;
+    let mut fields = prepared.fields.clone();
+    let mut files = prepared.files.as_slice();
+    loop {
+        let reply = post(endpoint, &boundary, &multipart(&boundary, &fields, files), timeout).map_err(no_connection)?;
         if accepted(&reply) {
-            return Ok(true);
+            return Ok(!files.is_empty());
         }
-        let (_, codes) = refusal(&reply.body);
-        let files_refused = codes.iter().any(|code| matches!(code.as_str(), "NO_FILE_UPLOADS" | "TOO_MANY_FILES" | "FILES_TOO_BIG"))
-            || matches!(reply.status, 400 | 413 | 415 | 422);
-        if !files_refused {
-            return Err(reason(&reply));
+        let credited = fields.iter().any(|(name, _)| name == CREDIT_FIELD);
+        let Refusal { codes, credit } = refusal(&reply.body);
+        // Too busy, a web page's check and the service's own faults are not about the form.
+        let about_form = matches!(reply.status, 200..=299 | 400..=428 | 430..=499);
+        let files_refused = matches!(reply.status, 413 | 415) || codes.iter().any(|code| FILE_CODES.contains(code));
+        let unsaid = matches!(reply.status, 400 | 422);
+        // Each pass takes one of the two away, so there are at most three.
+        if !files.is_empty() && files_refused {
+            files = &[];
+        } else if credited && about_form && credit {
+            fields.retain(|(name, _)| name != CREDIT_FIELD);
+        } else if !files.is_empty() && unsaid {
+            files = &[];
+        } else if credited && unsaid {
+            fields.retain(|(name, _)| name != CREDIT_FIELD);
+        } else {
+            return Err((reason(&reply), String::new()));
         }
-    }
-    let reply = post(endpoint, &boundary, &multipart(&boundary, &prepared.fields, &[]), timeout).map_err(no_connection)?;
-    if accepted(&reply) {
-        Ok(false)
-    } else {
-        Err(reason(&reply))
     }
 }
 
@@ -915,6 +962,21 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_number_or_a_line_separator_is_no_nickname_and_a_name_with_digits_is() {
+        let s = scrubber();
+        for phone in [
+            "+1 202-555-0147", "2025550147", "(202) 555-0147", "202.555.0147", "202_555_0147", "555-0147", "+44\u{a0}20\u{2011}7946\u{2013}0958",
+            "\u{ff12}\u{ff10}\u{ff12}\u{ff15}\u{ff15}\u{ff15}\u{ff10}\u{ff11}\u{ff14}\u{ff17}", "Rex 202-555-0147", "Rex +1 555 0147", "12345678901234567",
+            "Blue\u{2028}Pilot", "Blue\u{2029}Pilot", "Blue Pilot\u{2028}", "\u{2029}Blue Pilot",
+        ] {
+            assert_eq!(s.credit_name(phone), None, "{phone:?}");
+        }
+        for name in ["Lúcio 7", "CT-7567", "TK-421", "1138", "501st Rex", "Rex 2004-2005", "Pilot19870412", "R2-D2 C-3PO", "4 LOM 66 88", "Blue\u{a0}Pilot"] {
+            assert_eq!(s.credit_name(name), Some(name), "{name:?}");
+        }
+    }
+
+    #[test]
     fn a_report_gathers_every_log_most_useful_first_cleaned_and_cut_to_fit() {
         let dir = folder("gather");
         let report = sample(&dir);
@@ -1067,6 +1129,79 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Sends a report with credit to a service giving `answers`; its outcome, and whether each
+    /// request had the files and the credit.
+    fn credited_send(name: &str, answers: Vec<(&'static str, &'static str)>) -> (Outcome, Vec<(bool, bool)>) {
+        let dir = folder(name);
+        let report = Report { public_credit: Some("Blue Pilot".into()), ..sample(&dir) };
+        let (endpoint, served) = service(answers);
+        let outcome = deliver(&report, &endpoint, Duration::from_secs(10));
+        let requests = served.join().unwrap();
+        let _ = fs::remove_dir_all(dir);
+        let had = requests
+            .iter()
+            .map(|request| {
+                assert!(request.contains("Fell through the floor") && request.contains("name=\"log battle-errors.log\""));
+                let files = request.contains("filename=\"bug-report.txt\"");
+                assert_eq!(files, request.contains("filename=\"screenshot.png\""));
+                let credit = request.contains("name=\"public_credit\"\r\n\r\nBlue Pilot\r\n");
+                assert_eq!(request.matches("Blue Pilot").count(), usize::from(credit));
+                (files, credit)
+            })
+            .collect();
+        (outcome, had)
+    }
+
+    #[test]
+    fn a_refused_credit_field_or_file_is_dropped_alone_and_the_report_still_goes() {
+        const OK: (&str, &str) = ("200 OK", "{\"ok\":true}");
+        const NO_FIELD: (&str, &str) =
+            ("422 Unprocessable Entity", "{\"ok\":false,\"errors\":[{\"code\":\"UNKNOWN_FIELD\",\"field\":\"public_credit\",\"message\":\"no field for Blue Pilot\"}]}");
+        const NO_FILES: (&str, &str) = ("400 Bad Request", "{\"ok\":false,\"errors\":[{\"code\":\"NO_FILE_UPLOADS\",\"message\":\"no files\"}]}");
+        const UNSAID: (&str, &str) = ("422 Unprocessable Entity", "{\"ok\":false,\"error\":\"invalid\"}");
+        let sent = |files| Outcome::Sent { files };
+        // The field alone, however the service says so: the files go again.
+        for refused in [
+            NO_FIELD,
+            ("422 Unprocessable Entity", "{\"errors\":[{\"code\":\"UNKNOWN_FIELD\"}]}"),
+            ("400 Bad Request", "{\"error\":\"unexpected public_credit\"}"),
+            ("400 Bad Request", "{\"errors\":{\"public_credit\":\"not allowed\"}}"),
+            ("400 Bad Request", "unexpected field public_credit"),
+            ("200 OK", "{\"ok\":false,\"errors\":[{\"code\":\"UNKNOWN_FIELD\",\"field\":\"public_credit\"}]}"),
+        ] {
+            assert_eq!(credited_send("field", vec![refused, OK]), (sent(true), vec![(true, true), (true, false)]), "{refused:?}");
+        }
+        // The files alone: the credit stays, also when the file's field is the unknown one.
+        for refused in [
+            NO_FILES,
+            ("413 Payload Too Large", ""),
+            ("422 Unprocessable Entity", "{\"errors\":[{\"code\":\"UNKNOWN_FIELD\",\"field\":\"report\"}]}"),
+        ] {
+            assert_eq!(credited_send("files", vec![refused, OK]), (sent(false), vec![(true, true), (false, true)]), "{refused:?}");
+        }
+        // Both, in either order, and a service that does not say what it minds.
+        assert_eq!(credited_send("both-a", vec![NO_FIELD, NO_FILES, OK]), (sent(false), vec![(true, true), (true, false), (false, false)]));
+        assert_eq!(credited_send("both-b", vec![NO_FILES, NO_FIELD, OK]), (sent(false), vec![(true, true), (false, true), (false, false)]));
+        assert_eq!(credited_send("unsaid", vec![UNSAID, UNSAID, OK]), (sent(false), vec![(true, true), (false, true), (false, false)]));
+        // Nothing left to drop: the refusal stands, in our words only.
+        let (outcome, had) = credited_send("never", vec![NO_FIELD, NO_FIELD, NO_FIELD]);
+        assert_eq!(had, [(true, true), (true, false), (false, false)]);
+        let Outcome::Failed { reason, detail, .. } = outcome else { panic!("refused three times") };
+        assert_eq!((reason.as_str(), detail.as_str()), ("the report service refused it (UNKNOWN_FIELD, answer 422).", ""));
+        // A busy service is not asked again, whatever it names.
+        let (outcome, had) = credited_send("busy", vec![("429 Too Many Requests", "{\"error\":\"public_credit\"}")]);
+        assert!(matches!(outcome, Outcome::Failed { .. }) && had == [(true, true)]);
+    }
+
+    #[test]
+    fn a_failure_never_repeats_what_the_service_sent() {
+        let reply = |body: &str| reason(&Reply { status: 422, body: body.into() });
+        assert_eq!(reply("{\"errors\":[{\"code\":\"Blue Pilot\",\"message\":\"Blue Pilot\"}]}"), "the report service refused it (answer 422).");
+        assert_eq!(reply("Blue Pilot"), "the report service refused it (answer 422).");
+        assert_eq!(network_words(&ureq::Error::BadUri("Blue Pilot".into())), "the answer could not be read");
+        assert_eq!(network_words(&ureq::Error::HostNotFound), "host not found");
+    }
+
     #[test]
     fn a_report_that_does_not_go_is_saved_with_a_plain_reason() {
         let dir = folder("fail");
@@ -1085,11 +1220,11 @@ mod tests {
         assert!(!text.contains("skywalker"), "the saved report is the cleaned one");
         assert!(!text.contains("public_credit") && !text.contains("Blue Pilot"));
         assert!(saved.with_extension("png").is_file(), "its picture beside it");
-        // A refusal with the service's words; a captcha page; nobody listening.
+        // A refusal with a known code; a captcha page; nobody listening.
         let (endpoint, served) = service(vec![("403 Forbidden", "{\"ok\":false,\"errors\":[{\"code\":\"BLOCKED\",\"message\":\"Form blocked\"}]}")]);
         let Outcome::Failed { reason, .. } = deliver(&Report { screenshot_png: None, ..report.clone() }, &endpoint, Duration::from_secs(10)) else { panic!() };
         served.join().unwrap();
-        assert_eq!(reason, "the report service refused it: Form blocked (answer 403)");
+        assert_eq!(reason, "the report service refused it (BLOCKED, answer 403).");
         let (endpoint, served) = service(vec![("302 Found", "")]);
         let Outcome::Failed { reason, .. } = deliver(&report, &endpoint, Duration::from_secs(10)) else { panic!() };
         served.join().unwrap();

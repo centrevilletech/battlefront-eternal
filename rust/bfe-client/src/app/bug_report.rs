@@ -220,7 +220,7 @@ impl BugSheet {
     }
 
     fn send_with(&mut self, env: Env, deliver: impl FnOnce(Report) -> Outcome + Send + 'static) {
-        if matches!(self.phase, Phase::Sending(_) | Phase::Sent(_)) {
+        if self.busy() {
             return;
         }
         // Keyboard and controller SEND can arrive independently of the disabled button.
@@ -301,6 +301,11 @@ impl BugSheet {
         if matches!(self.phase, Phase::Wait | Phase::Failed { .. } | Phase::Sent(_)) {
             self.phase = Phase::Editing;
         }
+    }
+
+    /// Being sent, or just sent: nothing on the sheet changes meanwhile.
+    pub fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Sending(_) | Phase::Sent(_))
     }
 
     pub fn view(&self) -> View {
@@ -396,7 +401,8 @@ mod tests {
     fn public_credit_accepts_only_a_deliberately_chosen_nickname() {
         assert_eq!(credit_name("  Lúcio 7  "), Some("Lúcio 7"));
         for private in ["", "  ", "player 1", "PLAYER 1", "pilot@example.org", "10.0.0.1", "[::1]:8080",
-                        "/home/pilot", "C:\\Users\\pilot", "Pilot\nheader", "Pilot\u{202e}X", "token=abc", "12345678901234567"] {
+                        "/home/pilot", "C:\\Users\\pilot", "Pilot\nheader", "Pilot\u{202e}X", "token=abc", "12345678901234567",
+                        "+1 202-555-0147", "2025550147", "Pilot\u{2028}X", "Pilot\u{2029}"] {
             assert_eq!(credit_name(private), None, "{private:?}");
         }
         assert!(credit_name(&"ü".repeat(32)).is_some());
@@ -418,6 +424,110 @@ mod tests {
         let form = report::prepare(&sent, &report::Scrubber::default(), "");
         assert!(form.fields.contains(&("public_credit".into(), "Green Pilot".into())));
         assert!(!String::from_utf8_lossy(&form.files[0].bytes).contains("Green Pilot"));
+    }
+
+    /// A stand-in report service on this machine: answers each request in turn with the next of
+    /// `answers` and hands back what it was sent.
+    fn service(answers: Vec<(&'static str, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/f/test", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let answer = |(status, body): (&str, String)| {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let (mut length, mut line) = (0, String::new());
+                while stream.read_line(&mut line).unwrap() > 2 {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut form = vec![0; length];
+                stream.read_exact(&mut form).unwrap();
+                write!(stream.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                String::from_utf8_lossy(&form).into_owned()
+            };
+            answers.into_iter().map(answer).collect()
+        });
+        (endpoint, served)
+    }
+
+    #[test]
+    fn a_name_the_service_repeats_never_reaches_the_log_or_the_next_report() {
+        const NAME: &str = "Echo Nova 7";
+        let _disk = crate::client_log::DISK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = std::env::temp_dir().join(format!("bfe-bug-echo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        crate::client_log::write_to(&folder, "bug-echo-test header");
+        // The first report, with credit, is refused by a service that repeats the name everywhere.
+        let echo = format!(r#"{{"ok":false,"error":"{NAME}","errors":[{{"code":"{NAME}","field":"{NAME}","message":"{NAME} is not allowed"}}]}}"#);
+        let refused = ("422 Unprocessable Entity", echo);
+        let (endpoint, served) = service(vec![refused.clone(), refused.clone(), refused, ("200 OK", r#"{"ok":true}"#.into())]);
+        let send = |sheet: &mut BugSheet, public_credit: Option<&str>| {
+            let url = endpoint.clone();
+            let env = Env { public_credit: public_credit.map(str::to_owned), log_places: vec![folder.clone()], save_dir: folder.clone(), ..env() };
+            sheet.send_with(env, move |report| report::deliver(&report, &url, Duration::from_secs(10)));
+        };
+        let mut sheet = BugSheet::default();
+        sheet.edited("The lift is stuck.");
+        send(&mut sheet, Some(NAME));
+        assert!(!settle(&mut sheet));
+        let view = sheet.view();
+        assert_eq!(view.note, "Not sent: the report service refused it (answer 422).");
+        assert!(!view.detail.contains(NAME));
+        assert!(!crate::client_log::text().contains(NAME), "the session's lines");
+        // The second, without credit, carries those lines and says nothing of the name.
+        sheet.last_send = None;
+        send(&mut sheet, None);
+        assert!(settle(&mut sheet), "the second report goes");
+        let forms = served.join().unwrap();
+        assert_eq!(forms.iter().map(|form| form.matches(NAME).count()).collect::<Vec<_>>(), [1, 1, 0, 0]);
+        assert!(forms[3].contains("filename=\"bug-report.txt\"") && forms[3].contains(report::CLIENT_LOG));
+        // And on disk: the client's log, the saved report, everything in the folder.
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(NAME), "{}", path.display());
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        assert!(names.iter().any(|name| name.starts_with("bug-report-")), "{names:?}");
+        let log = std::fs::read_to_string(folder.join(report::CLIENT_FILE)).unwrap();
+        assert!(log.contains("bug report: not sent: the report service refused it (answer 422)."), "{log}");
+        crate::client_log::stop_writing();
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_credit_rests_until_a_slow_service_has_answered() {
+        use bfe_battle_ui::pause::menu::{PauseMenu, BUG_CREDIT};
+        let surface = bfe_battle_ui::surface::OwnedUiSurface::new(1024, 768);
+        let settings = std::collections::BTreeMap::new();
+        let mut menu = PauseMenu::new();
+        menu.bug_credit_suggestion = "Green Pilot".into();
+        menu.open("key", 768.);
+        for key in ["ArrowUp", "Enter"] {
+            menu.handle_key(key, true, false, &surface, &settings);
+        }
+        menu.set_bug_credit(true);
+        let mut sheet = BugSheet::default();
+        let (answer, held) = mpsc::channel();
+        sheet.send_with(Env { public_credit: menu.bug_credit().map(str::to_owned), ..env() }, move |report| {
+            assert_eq!(report.public_credit.as_deref(), Some("Green Pilot"));
+            held.recv().unwrap()
+        });
+        let mut press = |sheet: &BugSheet| {
+            menu.bug_busy = sheet.busy();
+            menu.focus_bug_report(BUG_CREDIT);
+            menu.handle_key("Enter", true, false, &surface, &settings);
+            menu.bug_credit().map(str::to_owned)
+        };
+        for _ in 0..3 {
+            assert!(!sheet.step());
+            assert_eq!(press(&sheet).as_deref(), Some("Green Pilot"), "the name is still on its way");
+        }
+        answer.send(Outcome::Failed { reason: "busy".into(), detail: String::new(), saved: None }).unwrap();
+        assert!(!settle(&mut sheet));
+        assert_eq!(press(&sheet), None, "the switch answers again");
     }
 
     #[test]

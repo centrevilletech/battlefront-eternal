@@ -1018,6 +1018,23 @@ mod tests {
         menu.edit_bug_nickname("Test Pilot".into());
         menu.set_bug_credit(false);
         assert_eq!(menu.bug_credit(), None, "credit can be withdrawn before sending");
+        // While a report goes, no key, click or typing changes what it was sent with.
+        menu.set_bug_credit(true);
+        menu.focus_bug_report(BUG_SEND);
+        menu.bug_busy = true;
+        menu.handle_key("ArrowUp", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CREDIT));
+        menu.sounds.clear();
+        for key in ["Enter", "NumpadEnter", "Space"] {
+            assert!(menu.handle_key(key, true, false, &surface, &settings));
+        }
+        menu.set_bug_credit(false);
+        menu.edit_bug_nickname("Someone Else".into());
+        assert_eq!(menu.bug_credit(), Some("Test Pilot"));
+        assert!(menu.sounds.is_empty(), "a resting switch makes no sound");
+        menu.bug_busy = false;
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(menu.bug_credit(), None, "the switch is back once the answer is in");
         menu.focus_bug_report(BUG_CANCEL);
         assert_eq!(focus(&menu), Some(BUG_CANCEL));
         menu.press_bug_report(true);

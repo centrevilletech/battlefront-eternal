@@ -450,7 +450,7 @@ fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
         slint_battle::{register_battle_callbacks, BattleUiAction},
         slint_ui::BattleModel,
     };
-    use bfe_battle_ui::pause::menu::{BUG_CREDIT, BUG_NICKNAME};
+    use bfe_battle_ui::pause::menu::{BUG_CREDIT, BUG_MESSAGE, BUG_NICKNAME};
 
     let menu = Menu::new();
     menu.root.show().unwrap();
@@ -465,6 +465,20 @@ fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     register_battle_callbacks(&menu.root, &actions);
 
+    // The open sheet gives the message box the keys from a timer. Let it, then move on to the
+    // switch as the menu does, so that a slow run cannot mix that focus in with the clicks.
+    let began = std::time::Instant::now();
+    while !battle.get_bug_text_focused() {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "the message box never took the keys");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        menu.settle();
+    }
+    menu.settle();
+    assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugFocused(BUG_MESSAGE)]));
+    battle.set_bug_focus(BUG_CREDIT as i32);
+    menu.settle();
+    assert!(!battle.get_bug_text_focused());
+
     // The checkbox and field share a row below the message at both UI scales.
     for (size, scale, x, y) in [([1280, 720], 1., 274., 349.), ([1280, 800], 1.25, 146., 309.)] {
         menu.resize(size, scale);
@@ -473,6 +487,13 @@ fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
         assert!(battle.get_bug_credit());
         assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugCredit(true)]));
         battle.set_bug_focus(BUG_CREDIT as i32);
+        menu.settle();
+        // The switch rests while a report is being sent.
+        battle.set_bug_busy(true);
+        menu.settle();
+        menu.click(x, y);
+        assert!(battle.get_bug_credit() && actions.borrow().is_empty());
+        battle.set_bug_busy(false);
         menu.settle();
         menu.click(x + 454., y);
         assert!(matches!(actions.take().as_slice(), [BattleUiAction::BugFocused(BUG_NICKNAME)]));
