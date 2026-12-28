@@ -349,6 +349,9 @@ component ControlsOptionsPanel inherits Rectangle {
             width: parent.inner-w;
             for tab[index] in OptionsModel.tabs: PageTab {
                 label: tab.label;
+                // Make room for six localized labels without shrinking the hit height.
+                label-size: OptionsModel.tabs.length == 6 ? min(Theme.tab-font-size, tabs-bar.width / 54) : Theme.tab-font-size;
+                label-padding: min(3.6 * Theme.tab-font-size, OptionsModel.tabs.length == 6 ? 1.6 * Theme.vw : 4 * Theme.vw);
                 selected-tab: tab.id == OptionsModel.active-tab;
                 focus-on-hover: false;
                 inert: root.leaving;

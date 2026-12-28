@@ -113,8 +113,21 @@ fn controls_page_matches_the_released_tabs_rows_and_conflicts() {
     for key in ["keyBindings", "flightBindings"] {
         writeln!(actual, "{key}\t{}", ctrl.settings.get(key).to_json()).unwrap();
     }
+    // Keep the released tabs and conflicts byte-for-byte. Only the new tab
+    // and its default rows appear before the saved binding maps.
+    let expected = fixture("page.tsv").replacen(
+        "keyBindings\t",
+        concat!(
+            "options-controls\tutility\tUTILITIES\n",
+            "screenshot\tSCREENSHOT\tF12\tfalse\n",
+            "pause\tPAUSE MENU\tESC\tfalse\n",
+            "presses.stats\tSTATS LINE\t`\tfalse\n",
+            "keyBindings\t",
+        ),
+        1,
+    );
     // macOS displays the physical Alt key as Option.
-    compare("page.tsv", &actual.replace("OPTION,", "ALT,").replace("OPTION\t", "ALT\t"));
+    assert_eq!(actual.replace("OPTION,", "ALT,").replace("OPTION\t", "ALT\t"), expected, "page.tsv");
 }
 
 fn sample(input: &mut Input, tick: u32, active: bool, stream: &mut String) {

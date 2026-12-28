@@ -138,6 +138,22 @@ Settings, Privacy & Security.
 
 ## Player control settings
 
+In **Options > Control Options > Utilities**, choose a game and bind a keyboard
+shortcut for all its seats. **F12** saves the battle view, including the
+HUD, without opening the pause menu. A short message reports success,
+cancellation or failure. Look for PNG files in the `screenshots` folder next to
+`player-settings.json` (on Windows, `%APPDATA%\Battlefront Eternal\screenshots`).
+**Esc** always opens the pause menu. You can add a second pause key.
+The backquote key toggles the stats line by default. Replay and spectator
+controls take priority while those modes are active. In a binding prompt,
+press **Backspace** to clear the shortcut or **Esc** to cancel.
+
+Utilities stores only changes to screenshot and pause keys in
+`values.utilityBindings`. The 2004 keys are `screenshot` and `pause`,
+and the 2005 keys are `screenshotSwbf2` and `pauseSwbf2`. The stats line
+uses the existing `presses.stats` bindings. Different 2005 seat bindings
+stay in effect until you change that row or reset the Utilities tab.
+
 One player profile holds bindings for both games. In the `values` object of
 `player-settings.json`, `keyBindings` and `flightBindings` hold the 2004
 game's ground and starfighter overrides. The corresponding 2005 keys are

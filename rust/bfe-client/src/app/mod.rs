@@ -2502,6 +2502,19 @@ impl ApplicationHandler for StandaloneWindowApp {
         if self.window.as_ref().is_some_and(|window| window.id() != window_id) {
             return;
         }
+        // A screenshot is independent of the input device. Claim both edges
+        // before switching devices, which would release held controller inputs.
+        if let (AppState::Battle(battle), WindowEvent::KeyboardInput { event, is_synthetic, .. }) = (&mut self.state, &event) {
+            if let PhysicalKey::Code(key) = event.physical_key {
+                if let Some(code) = keycode_to_dom_code(key).filter(|code| {
+                    self.score_replay.is_none() && battle.screenshot_key(code, &self.settings)
+                }) {
+                    let down = event.state == ElementState::Pressed;
+                    battle.keyboard_key(code, down, event.repeat || *is_synthetic, &mut self.settings);
+                    return;
+                }
+            }
+        }
         // Who has the menus' highlight, settled before the screen hears of this event: a pad that
         // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
         // a key press takes it before the screen applies anything the pointer queued.
@@ -2537,7 +2550,8 @@ impl ApplicationHandler for StandaloneWindowApp {
                 && control_capture::visible(&self.state, shell.is_interface_options_active())
         }) {
             let captured = match &event {
-                WindowEvent::KeyboardInput { event, is_synthetic, .. } if shell.options_ctrl.capturing_swbf2_binding() => {
+                WindowEvent::KeyboardInput { event, is_synthetic, .. }
+                    if shell.options_ctrl.capturing_swbf2_binding() || shell.options_ctrl.capturing_utility() => {
                     let Some(code) = control_capture::key(event.physical_key, event.state, event.repeat, *is_synthetic) else { return };
                     shell.options_ctrl.on_key_down(code, self.modifiers.shift_key());
                     true
@@ -2912,7 +2926,8 @@ impl ApplicationHandler for StandaloneWindowApp {
                         );
                         if let PhysicalKey::Code(code) = event.physical_key {
                             if let Some(dom_code) = keycode_to_dom_code(code) {
-                                battle.handle_key(dom_code, down, event.repeat, &mut self.settings);
+                                // Focus replays can restore holds, never a shortcut press.
+                                battle.keyboard_key(dom_code, down, event.repeat || is_synthetic, &mut self.settings);
                             }
                         }
                         self.sync_battle_options();

@@ -63,7 +63,7 @@ impl OptionsController {
                         flipped: false,
                     })
                     .collect();
-                *widget = TabsWidget::new("tabs", items, tab, 79., 24., FONT_TINY);
+                *widget = TabsWidget::new("tabs", utility::add_tab(items), tab, 79., 24., FONT_TINY);
             }
             if let Some(Widget::List(list)) = page.widget_mut("bindings") {
                 let keys = ControlContext::from_tab(tab).map(|c| c.bindings(&self.settings)).unwrap_or_default();
@@ -84,6 +84,9 @@ impl OptionsController {
                         )
                     })
                     .collect();
+                if tab == crate::hotkeys::utility::TAB {
+                    list.rows = utility::entries(&self.settings, family, strings);
+                }
             }
             page
         } else {
@@ -157,6 +160,9 @@ impl OptionsController {
     }
 
     pub fn on_key_down(&mut self, code: &str, shift: bool) {
+        if code != "Escape" && self.capture_utility_key(code) {
+            return;
+        }
         // The released menu reserves chat and roster keys. All three are editable in Battlefront II.
         if self.capturing_swbf2_binding() && matches!(code, "KeyT" | "KeyY" | "Tab") {
             let modal = self.stack.top().unwrap().key_capture.as_ref().unwrap();
@@ -182,7 +188,7 @@ impl OptionsController {
     }
 
     pub fn apply_event(&mut self, event: MenuInputEvent) {
-        if self.pad_event(&event) {
+        if self.pad_event(&event) || self.utility_event(&event) {
             return;
         }
         if !self.game_selector {
@@ -195,7 +201,9 @@ impl OptionsController {
                 GameFamily::Swbf1 => GameFamily::Swbf2,
                 GameFamily::Swbf2 => GameFamily::Swbf1,
             };
-            self.controls_tab = "infantry".into();
+            if self.controls_tab != crate::hotkeys::utility::TAB {
+                self.controls_tab = "infantry".into();
+            }
             let mut page = self.controls_screen();
             page.focus_policy = ScreenFocus::Keep;
             self.stack.replace(page);

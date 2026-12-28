@@ -645,15 +645,17 @@ impl Input {
                 self.view_actions.perspective = true;
             }
         }
-        if !self.flight_mode {
-            if slot_matches(&self.ground.map, trig) {
-                self.view_actions.map = true;
-            }
-            if slot_matches(&self.ground.stats, trig)
-                && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote))
-            {
-                self.view_actions.stats = true;
-            }
+        // The existing stats key also works in flight unless the player's
+        // flight controls already use that trigger.
+        if slot_matches(&self.ground.stats, trig)
+            && !(suppress_stats_chord && trig == InputTrigger::Key(KeyCode::Backquote))
+            && !(self.flight_mode && (self.flight_uses(trig)
+                || matches!(trig, InputTrigger::Key(KeyCode::NumpadMultiply | KeyCode::NumpadDivide))))
+        {
+            self.view_actions.stats = true;
+        }
+        if !self.flight_mode && slot_matches(&self.ground.map, trig) {
+            self.view_actions.map = true;
         }
         // Squad orders go to the world in the command, from every seat and in
         // flight: the server decides which order the seat gives.
@@ -858,32 +860,36 @@ impl Input {
         std::mem::take(&mut self.view_actions)
     }
 
+    fn flight_uses(&self, trigger: InputTrigger) -> bool {
+        [
+            &self.flight.throttle,
+            &self.flight.brake,
+            &self.flight.roll_left,
+            &self.flight.roll_right,
+            &self.flight.boost,
+            &self.flight.trick,
+            &self.flight.immelmann,
+            &self.flight.roll_lock,
+            &self.flight.takeoff,
+            &self.flight.target_lock,
+            &self.flight.fire_primary,
+            &self.flight.fire_secondary,
+            &self.flight.perspective,
+            &self.flight.use_key,
+            &self.flight.next_primary,
+            &self.flight.prev_primary,
+        ]
+        .iter()
+        .any(|slot| slot_matches(slot, trigger))
+    }
+
     // worldKeys passes through raw codes only when neither the active map
     // nor its canonical world keys consume them. Ground Space is a brake;
     // flight remaps takeoff to the canonical Space hold instead.
     fn raw_world_key(&self, key: KeyCode) -> bool {
         let trigger = InputTrigger::Key(key);
         let mapped = if self.flight_mode {
-            [
-                &self.flight.throttle,
-                &self.flight.brake,
-                &self.flight.roll_left,
-                &self.flight.roll_right,
-                &self.flight.boost,
-                &self.flight.trick,
-                &self.flight.immelmann,
-                &self.flight.roll_lock,
-                &self.flight.takeoff,
-                &self.flight.target_lock,
-                &self.flight.fire_primary,
-                &self.flight.fire_secondary,
-                &self.flight.perspective,
-                &self.flight.use_key,
-                &self.flight.next_primary,
-                &self.flight.prev_primary,
-            ]
-            .iter()
-            .any(|slot| slot_matches(slot, trigger))
+            self.flight_uses(trigger)
         } else {
             [
                 &self.ground.forward_plus,
