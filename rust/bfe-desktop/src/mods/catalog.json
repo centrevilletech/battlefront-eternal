@@ -113,7 +113,7 @@
       "supported_from_level": 2,
       "licence": "Terms are silent on the mod's page (ModDB copy of 4 Nov 2026).",
       "picture_url": "https://media.moddb.com/images/mods/1/33/32011/Star_Wars_Battlefront_II_2005.14.png",
-      "description": "Download one ZIP from ModDB for all three required parts (maps and menu, sides, space). Umbara DLC is optional and can be added later.",
+      "description": "One ZIP from ModDB includes all three parts (maps and menu, sides, space). Umbara DLC is optional and can be added later.",
       "adds": [
         "Replaces every stock ground map with a high detail version",
         "Replaces the Clone Wars and Galactic Civil War space maps",
@@ -124,7 +124,7 @@
       "tested_with": "Dec 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
-        "Keep the ZIP intact. To install without Umbara, put the main ZIP in a folder by itself and select it in Add a Mod.",
+        "For a fresh install without Umbara, select the main ZIP in a folder by itself. Updating the main ZIP keeps installed add-ons.",
         "If you already have this mod, let the game data refresh, then choose Prepare or Prepare Again under Installed.",
         "Battlefront Eternal reads the installer as data and uses its own menus. The built-in renderer applies Harrisonfog's Shader Patch preset by default. You can turn it off in the mod's options.",
         "Some campaign events, scripted asteroid fields and standalone vehicle texture switches have limited support. The AT-XT uses the fallback cockpit view.",

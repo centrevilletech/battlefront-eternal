@@ -96,6 +96,7 @@ export global ModsModel {
     in property <string> detail-badge: "";
     in property <int> detail-badge-kind: 0;
     in property <string> detail-text: "";
+    in property <bool> detail-zip-guide: false;
     in property <[ModOptionItem]> detail-options;
     in property <string> detail-option-note: "";
     in property <bool> detail-options-can-reset: false;
@@ -548,6 +549,15 @@ component ModOptionRow inherits Interaction {
     }
 }
 
+component ModDescription inherits Text {
+    text: ModsModel.detail-text;
+    font-family: Theme.font-family;
+    font-size: Theme.note-font-size;
+    font-weight: 500;
+    color: Theme.bfe-text-dim;
+    wrap: word-wrap;
+}
+
 // The right-hand panel: a picture, the credits, options, what it adds and replaces, conflicts and problems.
 component ModDetail inherits Surface {
     in property <bool> opaque: false;
@@ -556,7 +566,10 @@ component ModDetail inherits Surface {
     in property <bool> page-lit: false;
     in property <bool> close-lit: false;
     in property <bool> closable: false;
-    property <length> pad: max(12px, 1.4 * Theme.vw);
+    // On a short window the picture and name can fill the entire scroll
+    // area. Keep the download choice in view above the page button.
+    property <bool> compact-guide: root.closable && ModsModel.detail-zip-guide && root.height < 270px;
+    property <length> pad: root.compact-guide ? 4px : max(12px, 1.4 * Theme.vw);
     // Wide: the picture on the left and the words beside it; narrow: one above the other.
     property <bool> wide: root.width > 860px;
     property <bool> has-options: !root.closable && ModsModel.detail-options.length > 0;
@@ -614,6 +627,7 @@ component ModDetail inherits Surface {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
     }
     big := ModPicture {
+        visible: !root.compact-guide;
         x: root.pad; y: root.pad;
         width: root.wide ? (root.width - 3 * root.pad) * 0.44 : root.width - 2 * root.pad;
         height: root.wide ? self.width * 9 / 16 : min(self.width * 9 / 16, root.height * (root.has-options ? 0.20 : 0.28));
@@ -633,9 +647,9 @@ component ModDetail inherits Surface {
         activated => { ModsModel.detail-closed(); }
     }
     scroll := Flickable {
-        x: root.wide ? big.x + big.width + root.pad : root.pad;
-        y: root.wide ? root.pad : big.y + big.height + 1.2 * Theme.vh;
-        width: root.width - self.x - root.pad - (root.wide && root.closable ? 44px : 0px);
+        x: root.wide && !root.compact-guide ? big.x + big.width + root.pad : root.pad;
+        y: root.wide || root.compact-guide ? root.pad : big.y + big.height + 1.2 * Theme.vh;
+        width: root.width - self.x - root.pad - ((root.wide || root.compact-guide) && root.closable ? 44px : 0px);
         height: root.height - self.y - root.pad
             - (root.show-primary ? Theme.button-small-height + 1.2 * Theme.vh : 0px)
             - (root.show-option-note ? option-note-bar.height + 0.8 * Theme.vh : 0px);
@@ -645,6 +659,7 @@ component ModDetail inherits Surface {
             spacing: 0.7 * Theme.vh;
             detail-header := VerticalLayout {
                 spacing: 0.7 * Theme.vh;
+                if root.compact-guide: ModDescription { width: col.width; }
                 HorizontalLayout {
                     spacing: 10px;
                     Text {
@@ -667,14 +682,8 @@ component ModDetail inherits Surface {
                     color: Theme.bfe-accent;
                     wrap: word-wrap;
                 }
-                if ModsModel.detail-text != "": Text {
+                if !root.compact-guide && ModsModel.detail-text != "": ModDescription {
                     width: col.width;
-                    text: ModsModel.detail-text;
-                    font-family: Theme.font-family;
-                    font-size: Theme.note-font-size;
-                    font-weight: 500;
-                    color: Theme.bfe-text-dim;
-                    wrap: word-wrap;
                 }
             }
             if root.has-options: VerticalLayout {

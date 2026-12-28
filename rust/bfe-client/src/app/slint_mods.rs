@@ -585,7 +585,8 @@ fn sync_detail(
             };
             list.push(fact("NEEDS", line));
         }
-        let guide = super::mods_manager::zip_guide(e, None);
+        let guide = super::mods_manager::featured_guide(e);
+        model.set_detail_zip_guide(guide.is_some());
         if guide.is_none() && !e.version.is_empty() {
             list.push(fact("VERSION", e.version.clone()));
         }

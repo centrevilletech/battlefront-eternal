@@ -1993,7 +1993,15 @@ impl ModContext {
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
         };
-        let (mut layers, _) = catalogue_layers(entry, &files)?;
+        // A bad download or a loose launcher can be replaced with the complete
+        // ZIP. A missing retained layer below needs its own download instead.
+        let (mut layers, _) = catalogue_layers(entry, &files).map_err(|reason| {
+            if let Some((file, _)) = entry.main_zip() {
+                format!("{reason} In ADD A MOD, select the complete {file} by itself, still zipped.")
+            } else {
+                reason
+            }
+        })?;
         let (kept, replaced) = kept_parts(&self.mods_dir.join(&entry.id), &mut layers, entry)?;
         let note = if replaced { kept_note(&kept) } else { None };
         let release = package_release(&layers, &kept);
@@ -2403,6 +2411,13 @@ fn kept_parts(
         }
         let dir = mod_dir.join("parts").join(format!("{}-{}", installed.part, installed.order));
         if !dir.is_dir() {
+            let addon = entry.parts.iter().find(|p| p.optional && part.listed_as.as_ref() == Some(&p.name));
+            if let (Some((main, _)), Some(addon)) = (entry.main_zip(), addon.filter(|p| !p.file_names.is_empty())) {
+                return Err(format!(
+                    "Missing installed part {}. The main ZIP keeps installed add-ons. Put {} beside {main} and select the main ZIP again.",
+                    addon.name, addon.file_names[0]
+                ));
+            }
             return Err(format!("Missing installed part {}. Add it again with this update.", part.file_name));
         }
         kept.push(package::installed_layer(part, &dir)?);
@@ -3653,7 +3668,9 @@ mod tests {
         assert_eq!(fs::read(prior.join("keep")).unwrap(), b"prepared");
         fs::remove_dir_all(mixed.dir.join("parts/4-1")).unwrap();
         fs::remove_file(&dlc).unwrap();
-        assert!(ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err().contains("Missing installed part"));
+        let missing = ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err();
+        assert!(missing.contains("Missing installed part Umbara DLC") && missing.contains(&entry.parts[3].file_names[0]));
+        assert!(!missing.contains("by itself"), "{missing}");
 
         let partial = context(&root.join("partial"), [true, true]);
         let side = root.join(entries[1].0);

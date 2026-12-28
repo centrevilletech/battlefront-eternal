@@ -244,16 +244,14 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
     Fact { label: label.to_string(), value: value.into(), warn: false }
 }
 
-/// The same download in Featured and while its page is open. Only the latter
-/// knows whether we can watch the browser's Downloads folder.
-pub(super) fn zip_guide(entry: &CatalogueEntry, watching: Option<bool>) -> Option<String> {
+/// The file and instructions are shared by Featured, the Downloads watch and Get and Join.
+fn zip_guide(entry: &CatalogueEntry, pick: &str) -> Option<String> {
     let (file, _) = entry.main_zip()?;
-    let pick = match watching {
-        Some(true) => "Watching Downloads. If missed, select the ZIP in ADD A MOD.",
-        Some(false) => "Drop the ZIP here or select it in ADD A MOD.",
-        None => "If it isn't picked up, select the ZIP in ADD A MOD.",
-    };
     Some(format!("{}\n{file}\n{} Keep it zipped. {pick}", entry.version, entry.description))
+}
+
+pub(super) fn featured_guide(entry: &CatalogueEntry) -> Option<String> {
+    zip_guide(entry, "If missed, select the ZIP in ADD A MOD.")
 }
 
 /// Describe the combined selection, including neighbouring and previously
@@ -266,7 +264,13 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     for item in &entry.parts {
         let mut present = false;
         for part in parts {
-            if part.listed_as.as_deref().or_else(|| entry.part_name(part.part)) == Some(item.name.as_str()) {
+            // An unlisted numbered part can occupy an optional add-on's slot.
+            let name = match &part.listed_as {
+                Some(name) => Some(name.as_str()),
+                None if !item.optional => entry.part_name(part.part),
+                None => None,
+            };
+            if name == Some(item.name.as_str()) {
                 present = true;
                 if !item.optional {
                     releases.insert(part.version.as_deref().unwrap_or("unversioned"));
@@ -473,9 +477,16 @@ fn inspect_mod(
     let catalogue_entry = match catalogue_entry {
         // A drop during a page download may be a different mod, such as its prerequisite.
         Some(expected) if matches!(found, Some((_, false))) => {
-            if let Some(other) = ctx.catalogue_part_entry(path).filter(|other| other.id != expected.id) {
+            let identified = ctx.catalogue_part_entry(path);
+            if let Some(other) = identified.as_ref().filter(|other| other.id != expected.id) {
                 let retry = expected.main_zip().map_or(expected.name.as_str(), |(file, _)| file);
                 return Err(format!("This file belongs to {}. Add it separately, then try {retry} again.", other.name));
+            }
+            if let Some((file, _)) = expected.main_zip().filter(|_| identified.is_none()) {
+                return Err(format!(
+                    "This doesn't match {}. Choose {file}, still zipped. To add another mod, use ADD A MOD separately.",
+                    expected.name
+                ));
             }
             Some(expected)
         }
@@ -490,9 +501,7 @@ fn inspect_mod(
         // This hint changes no identification or checks. The legacy Windows installer
         // is a different download from the checksum-pinned archive in Featured.
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        if let Some((file, _)) = catalogue_entry.as_ref().and_then(CatalogueEntry::main_zip) {
-            format!("{reason} In ADD A MOD, select the complete {file} by itself, still zipped.")
-        } else if name.ends_with(".exe") && name.contains("patch") && name.contains("1.3") {
+        if name.ends_with(".exe") && name.contains("patch") && name.contains("1.3") {
             format!("{reason} To get the verified ZIP directly, open FEATURED for Battlefront II, select Unofficial v1.3 Patch and choose INSTALL.")
         } else {
             reason
@@ -1175,7 +1184,13 @@ impl ModsManager {
     /// What the waiting banner says.
     pub(super) fn waiting_text(&self) -> Option<(String, String)> {
         let w = self.waiting.as_ref()?;
-        if let Some(text) = zip_guide(&w.entry, Some(w.watch.is_some())) {
+        let pick = match (matches!(self.sheet, Some(Sheet::JoinWait)), w.watch.is_some()) {
+            (true, true) => "Watching Downloads. You can also drop the ZIP here.",
+            (true, false) => "Drop the ZIP onto this window.",
+            (false, true) => "Watching Downloads. If missed, select the ZIP in ADD A MOD.",
+            (false, false) => "Drop the ZIP here or select it in ADD A MOD.",
+        };
+        if let Some(text) = zip_guide(&w.entry, pick) {
             return Some(("WAITING FOR THE MAIN ZIP".to_string(), text));
         }
         let name = entry_display_name(&w.entry);
@@ -3285,7 +3300,7 @@ mod tests {
                 assert!(text.contains(expected), "{text}");
             }
         };
-        check(&zip_guide(&entry, None).unwrap());
+        check(&featured_guide(&entry).unwrap());
         assert_eq!(manager.card_primary_label(&entry), "GET IT FROM ITS PAGE");
         for watch in [None, Some(DownloadWatch::new(dir.clone()))] {
             let watching = watch.is_some();
@@ -3293,7 +3308,20 @@ mod tests {
             let (_, text) = manager.waiting_text().unwrap();
             check(&text);
             assert_eq!(text.contains("Watching Downloads"), watching);
+            manager.sheet = Some(Sheet::JoinWait);
+            let (_, join) = manager.waiting_text().unwrap();
+            assert!(join.contains(file) && join.to_ascii_lowercase().contains("drop the zip"));
+            assert!(!join.contains("ADD A MOD"));
+            manager.sheet = None;
         }
+        let other = dir.join("Another mod");
+        std::fs::create_dir_all(other.join("side")).unwrap();
+        std::fs::write(other.join("side/aaa.lvl"), b"ucfb invented").unwrap();
+        let source = Source::Path(other.clone());
+        assert!(inspect_mod(&manager.ctx, source.clone(), None, None, None).unwrap().catalogue_entry.is_none());
+        let found = Some(("Another mod".into(), entry_matches_file(&other, &entry)));
+        let refusal = inspect_mod(&manager.ctx, source, None, Some(entry.clone()), found).err().unwrap();
+        assert!(refusal.contains(file) && refusal.contains("separately"));
         let bad = dir.join(file);
         std::fs::write(&bad, b"truncated").unwrap();
         let err = inspect_mod(&manager.ctx, Source::Path(bad), None, None, None).err().unwrap();
@@ -3319,6 +3347,9 @@ mod tests {
         let dlc = status(&parts[3..]);
         assert!(dlc.warn && dlc.value.contains("Missing Part 1: maps and menu, Part 2: sides, Part 3: space"));
         assert!(dlc.value.contains(&entry.file_names[0]));
+        parts[3].listed_as = None;
+        parts[3].part = 4;
+        assert!(!status(&parts).value.contains("Umbara"), "a new fourth part is not the DLC");
         parts[0].version = Some("010526".into());
         let mixed = status(&parts[..2]);
         assert!(mixed.warn && mixed.value.contains("different releases") && mixed.value.contains("Missing Part 3: space"));

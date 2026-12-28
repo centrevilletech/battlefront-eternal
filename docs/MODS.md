@@ -236,10 +236,12 @@ select the ZIP.
 
 The [Umbara DLC](https://www.moddb.com/members/harrisonfog/downloads/battlefront-2-remaster-dlc-installer)
 (`BF2_Remaster_DLC_Installer_Umbara_Update.zip`) is optional. You can add
-it later. For the base mod alone, put the main ZIP in a folder by itself.
+it later. For a fresh install of the base mod alone, put the main ZIP in a folder by itself.
 For both, put the two ZIPs together and select the main ZIP. Check **Package**
 before installing to see which parts the manager found, including any it
-kept from an earlier install.
+kept from an earlier install. Updating with the main ZIP alone keeps an
+installed Umbara. If its saved files are missing, put the Umbara ZIP
+beside the main ZIP and select the main ZIP again.
 
 If you see only Umbara, missing parts, or older or mixed main installers,
 select the complete main ZIP in a folder by itself through **Add a Mod**.
