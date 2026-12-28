@@ -892,8 +892,8 @@ impl Combat {
         let mut quads = Vec::new();
         // Ordnance's bounded quad handles map to renderer batches. Effects may
         // already own other batches, so renderer ids are never used as slots.
-        let mut quad = |name: &str, prepared: &mut particles::Prepared| -> f64 {
-            let Some(batch) = prepared.ordnance(name) else {
+        let mut quad = |batch: Option<usize>| -> f64 {
+            let Some(batch) = batch else {
                 return -1.;
             };
             if let Some(id) = quads.iter().position(|b| *b == batch) {
@@ -927,9 +927,21 @@ impl Combat {
             let row = &mut ordnance.style_input[..s::STRIDE];
             row.fill(0.);
             let laser = def.get("LaserTexture").and_then(bfe_content::Value::as_str).unwrap_or("");
-            row[s::CORE_BATCH] = if laser.is_empty() { -1. } else { quad(laser, &mut prepared) };
-            row[s::GLOW_BATCH] = quad("lightglow", &mut prepared);
-            row[s::BEAM_BATCH] = if base == "beam" { quad(if laser.is_empty() { "lightglow" } else { laser }, &mut prepared) } else { -1. };
+            let section = if base == "explosion" { "expc" } else { "ordc" };
+            let changes = &content.mod_changes;
+            let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
+            // The 2004 Classic bolt already has two additive glow layers.
+            // Composite its coloured core over the scene so bright ground
+            // cannot add through it. Keep mod-supplied looks as authored.
+            row[s::CORE_BATCH] = if laser.is_empty() {
+                -1.
+            } else if base == "bolt" && !swbf2 && !modded {
+                quad(prepared.bolt_core(laser))
+            } else {
+                quad(prepared.ordnance(laser))
+            };
+            row[s::GLOW_BATCH] = quad(prepared.ordnance("lightglow"));
+            row[s::BEAM_BATCH] = if base == "beam" { quad(prepared.ordnance(if laser.is_empty() { "lightglow" } else { laser })) } else { -1. };
             let clamp_len = |v: f64| if swbf2 && v.is_finite() { v.min(style::SWBF2_MAX_BOLT_LENGTH) } else { v };
             for (at, key) in [
                 (s::LASER_WIDTH, "LaserWidth"),
@@ -992,13 +1004,10 @@ impl Combat {
             }
             // A class whose look an enabled mod changed (its laser's numbers or picture) keeps it:
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
-            let section = if base == "explosion" { "expc" } else { "ordc" };
-            let changes = &content.mod_changes;
-            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
-            if swbf2 || classic {
-                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(classic) << sf::CLASSIC);
+            if swbf2 || modded {
+                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC);
             }
-            if classic && (base == "bolt" || base == "beam") {
+            if modded && (base == "bolt" || base == "beam") {
                 super::mod_look(base, class);
             }
             if swbf2 && base == "beam" {
@@ -1054,7 +1063,7 @@ impl Combat {
                 enhanced_blast,
                 rail,
                 fade_out_ticks,
-                classic,
+                classic: modded,
             });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw

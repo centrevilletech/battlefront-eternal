@@ -72,6 +72,13 @@ pub struct Recipe {
     pub bolt: bool,
     pub additive: bool,
 }
+impl Recipe {
+    // The bolt shader boosts RGB before blending. An alpha-composited
+    // core already carries the texture's full colour and coverage.
+    pub(crate) fn boosted_bolt(&self) -> bool {
+        self.bolt && self.additive
+    }
+}
 pub struct Prepared {
     pub recipes: Vec<Recipe>,
     keys: BTreeMap<(usize, bool, bool, bool), usize>,
@@ -176,6 +183,9 @@ impl Prepared {
     }
     pub fn ordnance(&mut self, name: &str) -> Option<usize> {
         self.textures.get(name).copied().map(|image| self.batch(image, false, true, true))
+    }
+    pub fn bolt_core(&mut self, name: &str) -> Option<usize> {
+        self.textures.get(name).copied().map(|image| self.batch(image, false, true, false))
     }
     pub async fn admit(
         self,
@@ -285,7 +295,7 @@ impl Prepared {
             }
             let key = if recipe.analytic {
                 "effects/particle-analytic"
-            } else if recipe.bolt {
+            } else if recipe.boosted_bolt() {
                 "effects/particle-bolt"
             } else {
                 "effects/particle-cpu"
@@ -1109,6 +1119,26 @@ fn near_eye_alpha(depth: f32, half_size: f32) -> f32 {
 #[cfg(test)]
 mod batch_capacity_tests {
     use super::*;
+
+    #[test]
+    fn bolt_core_keeps_its_texture_at_unit_gain_separate_from_additive_glow_and_particles() {
+        let mut prepared = Prepared {
+            recipes: vec![], keys: BTreeMap::new(), effect_batches: vec![], effect_models: vec![],
+            textures: BTreeMap::from([("shared".into(), 7)]), drop_shadow: None,
+        };
+        let particle = prepared.batch(7, false, false, false);
+        let glow = prepared.ordnance("shared").unwrap();
+        let core = prepared.bolt_core("shared").unwrap();
+        assert_eq!(prepared.bolt_core("shared"), Some(core));
+        assert_eq!(prepared.bolt_core("missing"), None);
+        assert_eq!(prepared.recipes.len(), 3);
+        assert_ne!(particle, core);
+        assert_eq!(prepared.recipes[core].image, 7);
+        assert!(!prepared.recipes[core].additive);
+        assert!(!prepared.recipes[core].boosted_bolt());
+        assert!(prepared.recipes[glow].additive);
+        assert!(prepared.recipes[glow].boosted_bolt());
+    }
 
     #[test]
     fn one_material_accepts_the_whole_mission_pool_and_counts_excess_rows() {
