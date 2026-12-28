@@ -20,6 +20,8 @@ pub struct HullClass {
     /// How far a walker's driver looks away from its heading (seat 0's YawLimits, none authored: not at all).
     /// Seat 0's own yaw limits stay open: a look past this arc is what turns the hull. None: not a walker.
     pub steer_arc: Option<[f64; 2]>,
+    /// The bearing off the view a 2005 walker turns to with the stick fully across (ThrustAngleToStrafe, radians).
+    pub side_bearing: f64,
     /// Each seat's (TurnRate, PitchRate) as aimCrew reads them, over the
     /// class's and, for the turn, the hull's own turn rate.
     pub seat_rates: Vec<(f64, f64)>,
@@ -172,6 +174,7 @@ impl HullClass {
                 .map(|a| [number(a.first()), number(a.get(1)), number(a.get(2))]),
             collision_inflict: n("CollisionInflict", 1.0),
             steer_arc: crate::rig::construction::steer_arc(def),
+            side_bearing: n("ThrustAngleToStrafe", 87.0) * std::f64::consts::PI / 180.0,
             boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {
                 speed: number(b.get("speed")),
                 acceleration: b.get("acceleration").and_then(Value::as_f64),

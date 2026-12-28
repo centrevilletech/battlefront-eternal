@@ -106,6 +106,10 @@ impl View {
             )
         };
         let yaw = self.yaw.or(self.steer);
+        // Past a walker driver's arc his look keeps the turn he is owed: what he sees is his aim, which stays inside.
+        if yaw.is_some() && self.yaw.is_none() {
+            x[p::HAS_LOOK_YAW] = 0.;
+        }
         x[has] = yaw.is_some() as u8 as f64;
         let arc = yaw.unwrap_or([0.; 2]);
         x[low] = arc[0];

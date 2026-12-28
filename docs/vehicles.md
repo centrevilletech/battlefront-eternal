@@ -794,22 +794,22 @@ A walker's driver looks about only as far as seat 0's `YawLimits` let him from
 the hull's heading, and straight ahead where the class sets none (the 2004
 AT-TE and riding animals). His guns take their aim from that look, so the
 reticle stays where they can fire. A look past the limit turns the hull after
-him, at most at its turn rate (`walker::steer_by_person`). The client's
-prediction runs the same rule and holds the look it has not sent yet to the
+him, at most at its turn rate (`walker::steer_by_person`). His aim never
+leaves the arc: his look keeps the turn he is still owed, up to two ticks of
+it. The client's prediction runs the same rule and holds the look it has not sent yet to the
 same arc.
 
 - **2004:** A/D turn the hull at its turn rate and the view rides along with
   it. The mouse shares what the key leaves over.
 - **2005:** the hull turns until it walks where the stick points from the view,
-  up to 87 degrees off it, while the view stays where it looks as far as the
+  up to 87 degrees off it (`ThrustAngleToStrafe`), while the view stays where it looks as far as the
   arc allows. Backing, it turns its other flank. A or D alone is full pace
   ahead, once it has turned on the spot to within half its arc of the way it
   should go. An AT-TE, whose arc is 20 degrees, therefore keeps turning on the
   spot while A or D is held.
 
 Bots keep their own steering: the hull follows their aim. Not done: the 2005
-game narrows the arc while the mouse is pushed hard, and lets a class set the
-87 degrees (`ThrustAngleToStrafe`), which no stock walker does.
+game narrows the arc while the mouse is pushed hard.
 
 ### What a moving vehicle does to a soldier
 

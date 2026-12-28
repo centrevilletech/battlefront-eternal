@@ -5,6 +5,8 @@ pub mod live_seats;
 pub mod firing;
 pub mod riders;
 pub(super) mod strikes;
+#[cfg(test)]
+mod steering_tests;
 pub use crate::vehicles::f2_delta as delta;
 
 use super::*;

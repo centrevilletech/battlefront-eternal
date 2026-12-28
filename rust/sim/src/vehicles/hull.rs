@@ -228,6 +228,8 @@ pub struct Hull {
     pub turn_speeds: Option<[f64; 3]>,
     /// How far a walker's driver looks away from its heading (`HullClass::steer_arc`). None: not a walker.
     pub steer_arc: Option<[f64; 2]>,
+    /// A 2005 walker's `HullClass::side_bearing`.
+    pub side_bearing: f64,
     /// A 2005 ground hull's boost (its class's), its energy, whether it boosts
     /// this tick and whether its bar is spent (it boosts again only once the
     /// bar has refilled to the class's threshold).
@@ -385,7 +387,7 @@ impl Hull {
             // turn: the driver's view stays where it was on the hull.
             if let Some(aim) = turn.filter(|_| self.yaw == old_yaw) {
                 self.yaw_rate = 0.0;
-                self.set_driver_aim(aim);
+                self.set_driver_aim(aim, 0.0);
             }
         }
         if self.wheeled {
@@ -496,12 +498,12 @@ impl Hull {
         }
     }
 
-    /// The driver's aim, and the look it came from where one is kept.
-    pub(crate) fn set_driver_aim(&mut self, aim: f64) {
+    /// The driver's aim, and in the look it came from (where one is kept) the turn he has asked for past it.
+    pub(crate) fn set_driver_aim(&mut self, aim: f64, owed: f64) {
         let seat = &mut self.seats[0];
         seat.aim_yaw = aim;
         if seat.look_yaw.is_some() {
-            seat.look_yaw = Some(aim);
+            seat.look_yaw = Some(aim + owed);
         }
     }
 
@@ -771,7 +773,7 @@ pub fn apply_axis_angle(v: &mut Vector3, axis: &Vector3, angle: f64) {
 }
 
 #[cfg(test)]
-pub(super) mod boost_tests {
+pub(crate) mod boost_tests {
     use super::{Boost, Hull};
 
     fn invented() -> Boost {
@@ -818,20 +820,20 @@ pub(super) mod boost_tests {
         assert!(hull.boosting && hull.energy == 1.0);
     }
 
-    pub(in crate::vehicles) mod tick_world {
+    pub(crate) mod tick_world {
         use crate::flight::{FlightWorld, Member, Tuning};
         use crate::gen::OrdnanceOwner;
         use crate::vehicles::{Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
         use three::{Matrix4, Quaternion, Vector3};
 
         #[derive(Default)]
-        pub(in crate::vehicles) struct RegionWorld {
-            pub(super) wall: bool,
-            pub(super) death: bool,
-            pub(super) script_death: bool,
-            pub(super) dmg_rate: f64,
-            pub(super) dmg_queries: usize,
-            pub(super) env: crate::flight::Environment,
+        pub(crate) struct RegionWorld {
+            pub(crate) wall: bool,
+            pub(crate) death: bool,
+            pub(crate) script_death: bool,
+            pub(crate) dmg_rate: f64,
+            pub(crate) dmg_queries: usize,
+            pub(crate) env: crate::flight::Environment,
         }
         impl VehicleWorld for RegionWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
@@ -876,7 +878,7 @@ pub(super) mod boost_tests {
                 let mut world = tick_world::RegionWorld { wall: true, ..Default::default() };
                 let seat = Seat { lease: (!predicted).then_some(Lease { network_human: true, ..Default::default() }),
                     look_yaw: Some(0.0), look_pitch: Some(0.0), ..Default::default() };
-                let mut hull = Hull { alive: true, walking: true, driver: predicted, steer_arc: Some(if keys { [0.0; 2] } else { [-0.3, 0.3] }),
+                let mut hull = Hull { alive: true, walking: true, driver: predicted, steer_arc: Some(if keys { [0.0; 2] } else { [-0.3, 0.3] }), side_bearing: 1.5,
                     turn_speeds: Some([rate; 3]), seats: vec![seat], ..Default::default() };
                 let turn = |key| if !keys { Input { right: key, ..Default::default() } }
                     else { Input { turn: key, ..Default::default() } };

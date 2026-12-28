@@ -536,6 +536,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
         legs: if creature { None } else { class.legs.clone() },
         turn_speeds: class.turn_speeds,
         steer_arc: class.steer_arc,
+        side_bearing: class.side_bearing,
         body,
         dying_span: class.dying_span,
         explosion_offset: class.explosion_offset,
