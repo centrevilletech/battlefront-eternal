@@ -257,7 +257,7 @@ impl Soldier {
             // The soldier's own chase camera: a droideka's tracker (a
             // following camera) keeps its own solver.
             let chase = self.chase.filter(|_| input.follow <= 0.0);
-            let mut fan_lower = false;
+            let mut prone_pivot = None;
             if let Some(scale) = chase {
                 cam.near = CHASE_NEAR;
                 let pivots = chase_pivots(scale, self.near_clearance);
@@ -267,7 +267,14 @@ impl Soldier {
                 // Stand and crouch share a forward offset. As the pivot rises,
                 // keep the prone rays until it is closer to that offset.
                 let still_prone = (self.inner.z - pivots[2][2]).abs() < (self.inner.z - pivots[1][2]).abs();
-                fan_lower = !self.near_clearance && input.zoom <= 1.0 && (input.posture == 2 || still_prone);
+                if !self.near_clearance && input.zoom <= 1.0 && (input.posture == 2 || still_prone) {
+                    // A mouse turn uphill can put the head below ground before
+                    // the next collision step lifts the body. Cast from over
+                    // the torso with the upright forward offset, at prone height.
+                    let mut torso = self.inner;
+                    torso.z = torso.z.min(pivots[0][2]);
+                    prone_pivot = Some(torso);
+                }
             }
             let pivot = pivot::<M>(input.feet, input.yaw, self.center);
             cam.q = euler::<M>(input.pitch - section.tilt, input.yaw + PI, 0.0, false);
@@ -303,14 +310,14 @@ impl Soldier {
                 // The rays and the pull-in start inside the body as it stands
                 // now, never at a trailed point behind a wall.
                 let from = match chase {
-                    Some(_) => self::pivot::<M>(input.feet, input.yaw, self.inner),
+                    Some(_) => self::pivot::<M>(input.feet, input.yaw, prone_pivot.unwrap_or(self.inner)),
                     None => followed,
                 };
                 let rail = match chase {
                     Some(_) => sub(plus(followed, boom, 1.0), from),
                     None => boom,
                 };
-                self.reach = self.pull(world, from, rail, cam, dt, fan_lower);
+                self.reach = self.pull(world, from, rail, cam, dt, prone_pivot.is_some());
                 cam.p = plus(from, rail, self.reach);
                 if chase.is_none() {
                     // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance

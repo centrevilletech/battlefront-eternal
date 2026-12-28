@@ -1076,8 +1076,21 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         }
     }
 
-    // Only the bottom corners meet the lip, only the top corners meet the roof.
+    // The displayed feet are still supported across the incline when the
+    // mouse turns uphill. The forward head point would enter the ground.
     input.posture = 2;
+    input.feet.y = 0.08;
+    let mut hill = Slope(0.8, 0.);
+    camera.reset(&def);
+    for yaw in [0., std::f64::consts::FRAC_PI_2] {
+        input.yaw = yaw;
+        camera.frame::<V8, _>(1. / 144., &input, &def, &motion, &mut cam, &mut hill);
+        assert!(cam.p.distance_to(&input.feet) > 3., "turn uphill: eye at {:?}", cam.p);
+    }
+
+    // Only the bottom corners meet the lip, only the top corners meet the roof.
+    input.feet = Vector3::default();
+    input.yaw = 0.;
     for obstacle in [
         ([-1., 0., -1.6], [1., 0.55, -1.5]),
         ([-1., 1., -3.], [1., 2., -0.1]),
