@@ -73,15 +73,16 @@ impl Prepared {
         super::setup::select_developer_spawn_path(&context, selection.family)?;
         let (world, journal) = context.world_mission_content_announcing(&files, options, selection, preferences, announce)
             .map_err(super::setup::describe)?;
-        if options.family == bfe_family::GameFamily::Swbf2 && options.mode == "ass" {
+        if options.family == bfe_family::GameFamily::Swbf2 {
             let seated = std::env::var_os("BFE_DEV_SWBF2_SEATED").as_deref() == Some(std::ffi::OsStr::new("1"));
             let gunner = std::env::var_os("BFE_DEV_SWBF2_GUNNER").as_deref() == Some(std::ffi::OsStr::new("1"));
             let scripted = std::env::var("BFE_DEV_SWBF2_SCRIPTED_PILOTS").as_deref() == Ok("1");
-            // The player reaches his craft seats and chairs through the seat driver every player
-            // shares; the window draws every round and shows the mission's kills.
+            // Wherever there are craft, in capture the flag as in Space Assault, the player reaches
+            // their seats and the chairs through the seat driver every player shares; the window
+            // draws every round and shows the mission's kills.
             let (player, mailbox) = (world.handles.player, world.handles.mailbox);
             context.owned(|w| {
-                if w.connect_space_pilot(player, mailbox) {
+                if w.space().is_some_and(|s| !s.fighters.is_empty()) && w.connect_space_pilot(player, mailbox) {
                     w.observe_local_space();
                     w.start_local_space_developer(player, seated, gunner, scripted);
                 }

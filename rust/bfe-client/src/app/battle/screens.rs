@@ -327,6 +327,17 @@ mod device_tests {
         let (_, flight) = tap(&mut input, &receiver, KeyCode::Space);
         assert_eq!(flight & (1 << FlightAction::Takeoff as u8), 1 << FlightAction::Takeoff as u8, "take off");
         assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), bit(Action::Use), "leave the flyer");
+        // On foot, where a parked ship is boarded: the default key, then the one the player chose for it.
+        receiver.own.mount = None;
+        receiver.own.flight = None;
+        receiver.own.mount_kind = Default::default();
+        assert_eq!(super::super::swbf2_context(&receiver, &[]), ControlContext::Infantry);
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), bit(Action::Use), "board");
+        let mut settings = bfe_interface::Settings::new();
+        ControlContext::Infantry.rebind(&mut settings, "presses.use", Some("KeyB"));
+        input.set_profile(GameFamily::Swbf2, &settings);
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyB).0 & bit(Action::Use), bit(Action::Use), "board on a key of the player's own");
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), 0, "the old key is free");
     }
 
     #[test]
