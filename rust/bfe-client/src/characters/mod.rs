@@ -413,6 +413,19 @@ impl Slot {
             None => self.actor.place_at(&model.class, shown, false, pose),
         }
     }
+
+    fn jetting(state: &State) -> bool {
+        state.air == bfe_content_native::animation2::state::Air::Jet
+            && state.action != Action::Death
+            && state.seat.is_none()
+    }
+
+    fn ribcage(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>, chest: usize) -> ([f64; 3], [f64; 4]) {
+        self.place(model, shown, pose);
+        let (mut position, mut turn, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
+        pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
+        ([position.x, position.y, position.z], [turn.x, turn.y, turn.z, turn.w])
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CarrierPose {
@@ -1938,6 +1951,27 @@ impl Characters {
         let &i = self.leases.get(&own)?;
         self.slots[i].aim_bones
     }
+    /// Wings take the place of the folded mesh in this frame's body draw.
+    /// Pose them before Combat::draw publishes the attached model particles.
+    pub(crate) fn collect_wings(
+        &mut self,
+        jets: &crate::online::jetpacks::Jetpacks,
+        combat: &mut crate::online::combat::Combat,
+    ) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(id) = slot.id else { continue };
+            let model = &self.models[slot.model];
+            let Some(group) = jets.wing_group(model.registry) else { continue };
+            let Some(chest) = model.bone_ribcage else { continue };
+            let shown = clock_of(self.ahead, self.shown, slot.id);
+            let state = slot.actor.state_at(shown);
+            if !Slot::jetting(&state) { continue; }
+            let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
+            combat.wings(id, group, position, state.velocity, turn);
+        }
+    }
+
     pub fn present_jets(
         &mut self,
         jets: &mut crate::online::jetpacks::Jetpacks,
@@ -1949,30 +1983,23 @@ impl Characters {
             let Some(id) = slot.id else { continue };
             let shown = clock_of(self.ahead, self.shown, slot.id);
             let model = &self.models[slot.model];
+            if jets.wing_group(model.registry).is_some() {
+                slot.flying_wings = combat.wings_drawn(id);
+                continue;
+            }
             let Some(chest) = model.bone_ribcage else { continue };
             let state = slot.actor.state_at(shown);
-            let active = state.air == bfe_content_native::animation2::state::Air::Jet
-                && state.action != Action::Death
-                && state.seat.is_none();
+            let active = Slot::jetting(&state);
             if !active && !jets.tracks(id) {
                 continue;
             }
             let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
-            slot.place(model, shown, &mut pose);
-            let (mut position, mut turn, mut scale) = (
-                three::Vector3::default(),
-                three::Quaternion::default(),
-                three::Vector3::default(),
-            );
-            pose.world[chest].decompose(&mut position, &mut turn, &mut scale);
-            let position = [position.x, position.y, position.z];
-            let turn = [turn.x, turn.y, turn.z, turn.w];
+            let (position, turn) = slot.ribcage(model, shown, &mut pose, chest);
             let class = model.registry;
             jets.update(id, class, active, position, turn, state.velocity, dt);
             if active && !jets.enhanced_for(class) {
                 if let Some(group) = jets.classic(class) {
-                    let playing = combat.flame(id, group, position, state.velocity, turn);
-                    slot.flying_wings = playing && jets.shows_wings(class);
+                    combat.flame(id, group, position, state.velocity, turn);
                 }
             }
         }

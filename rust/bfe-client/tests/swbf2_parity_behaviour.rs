@@ -251,13 +251,15 @@ fn geonosian_hunt_flight_changes_direction_after_takeoff() {
     let forward = fly(FORWARD);
     let right = fly(RIGHT);
     let left = fly(LEFT);
+    let back = fly(BACKWARD);
     let across = |at: [f64; 3]| -at[0] * cos + at[2] * sin;
     let ahead = (forward[0] - start[0]) * sin + (forward[2] - start[2]) * cos;
     let strafe = across(right) - across(forward);
     let reverse = across(left) - across(right);
-    println!("Geonosis Hunt airborne metres forward={ahead:.3} right={strafe:.3} reverse={reverse:.3}");
+    let backward = (back[0] - left[0]) * sin + (back[2] - left[2]) * cos;
+    println!("Geonosis Hunt airborne metres forward={ahead:.3} right={strafe:.3} reverse={reverse:.3} back={backward:.3}");
     p.runtime.close();
-    assert!(ahead > 1. && strafe > 1. && reverse < -1.);
+    assert!(ahead > 1. && strafe > 1. && reverse < -1. && backward < -1.);
 }
 
 #[test]

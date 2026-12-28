@@ -231,9 +231,9 @@ impl Jetpacks {
     pub fn classic(&self, class: usize) -> Option<usize> {
         self.classes.get(class)?.as_ref()?.classic
     }
-    /// Hide the folded accessory only if there is a flight effect to replace it.
-    pub(crate) fn shows_wings(&self, class: usize) -> bool {
-        self.classes.get(class).and_then(Option::as_ref).is_some_and(|known| known.wings && known.classic.is_some())
+    /// The class's wing models are attached before particle publication.
+    pub(crate) fn wing_group(&self, class: usize) -> Option<usize> {
+        self.classes.get(class)?.as_ref().filter(|known| known.wings)?.classic
     }
     /// Wings and modded effects keep their authored group in either mode.
     pub fn enhanced_for(&self, class: usize) -> bool {
@@ -396,18 +396,17 @@ mod tests {
             jets.update((1, 2), 0, true, [0.; 3], [0., 0., 0., 1.], [0.; 3], 0.04);
             assert!(!jets.tracks((1, 2)), "enhanced={enhanced}");
             assert!(!jets.enhanced_for(0));
-            assert!(jets.shows_wings(0));
+            assert_eq!(jets.wing_group(0), Some(3));
             assert_eq!(jets.classic(0), Some(3));
         }
         let missing = resolve_swbf2_class(&flyer, None, &bfe_content::Value::Null, &[]).unwrap();
         let jets = with_class(missing, true);
-        assert!(!jets.shows_wings(0) && !jets.enhanced_for(0));
+        assert!(jets.wing_group(0).is_none() && !jets.enhanced_for(0));
     }
 
     #[test]
     #[ignore = "requires prepared Battlefront II Geonosis Hunt (BFE_SWBF2_PREPARED)"]
     fn geonosian_hunt_wings_cycle_through_the_mission_models_on_the_moving_body() {
-        use bfe_presentation::{layout::{self, draw as d, draw_kind, frame as f, header as h}, Limits, Presentation};
         let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
         let read = |path: &str| {
             let bytes = std::fs::read(std::path::Path::new(&root).join(path)).unwrap();
@@ -419,30 +418,12 @@ mod tests {
         let library = bfe_content_native::effects::Effects::compile(pack.get("effects").unwrap()).unwrap();
         let mut content: bfe_presentation::Content = serde_json::from_value(library.descriptor).unwrap();
         content.swbf2_particle_axes = true;
-        let limits = Limits { effects: 4, emitters: 16, particles: 16, commands: 4, events: 64 };
         for enhanced in [false, true] {
             let class = resolve_swbf2_class(record, None, &pack, &library.handles).unwrap();
             let jets = with_class(class, enhanced);
             assert!(!jets.enhanced_for(0));
-            let group = jets.classic(0).unwrap();
-            let mut fx = super::super::effects::Spawner::new(Presentation::new(content.clone(), limits));
-            let handle = fx.start_turned(group, [0.; 3], [0.; 3], [0., 0., 0., 1.], 1).unwrap();
-            let mut frames = Vec::new();
-            for tick in 1..=24 {
-                let chest = [f64::from(tick), 1., 2.];
-                fx.owner.input[f::VERSION] = layout::VERSION as f64;
-                fx.owner.input[f::DT] = 1. / 60.;
-                fx.owner.input[f::PRESENT] = 1.;
-                fx.sync(handle, chest, None, None);
-                fx.frame();
-                assert!(fx.playing(handle), "wings stopped at tick {tick}");
-                fx.owner.input[f::COMMANDS] = 0.;
-                for row in fx.owner.draws.chunks_exact(d::STRIDE).take(fx.owner.header[h::DRAWS] as usize) {
-                    assert_eq!(row[d::KIND], f64::from(draw_kind::MODEL));
-                    assert_eq!(&row[d::POSITION..d::POSITION + 3], &chest);
-                    frames.push(row[d::DEFINITION] as usize);
-                }
-            }
+            let group = jets.wing_group(0).unwrap();
+            let mut frames = super::super::combat::wing_frames(&content, group);
             frames.dedup();
             let cycle = &content.groups[group];
             assert!(cycle.len() > 1 && frames.starts_with(&cycle.repeat(2)), "enhanced={enhanced} frames={frames:?}");
@@ -504,7 +485,7 @@ mod tests {
         let mut jets = with_class(resolved, true);
         jets.update((1, 2), 0, true, [0.; 3], [0., 0., 0., 1.], [0.; 3], 0.04);
         assert!(jets.enhanced_for(0) && jets.tracks((1, 2)));
-        assert!(!jets.shows_wings(0));
+        assert_eq!(jets.wing_group(0), None);
         assert_eq!(jets.packs[0].owner.input[j::NOZZLES], 2.);
     }
 
