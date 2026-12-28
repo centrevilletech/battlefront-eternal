@@ -1528,7 +1528,13 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .map(|arr| arr.iter().map(read_region_value).collect());
 
     let mut prediction_weapons_raw = Vec::new();
-    let mut push_weapon = |record: &Value| {
+    let mut push_weapon = |record: &Value, default_channel: usize| {
+        let channel = record
+            .get("channel")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .map_or(default_channel, |v| v as usize)
+            .min(1);
         prediction_weapons_raw.push(RawPredictionWeapon {
             class_name: text(record.get("class")).to_string(),
             threshold: record.get("HeatThreshold").map_or(1., |v| number(Some(v))),
@@ -1538,18 +1544,20 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
             lock_time: super::sound_data::lock_time(record),
             strike: record.get("strike").is_some_and(Value::truthy) as u8 as f64,
             zoom_first_person: parse_zoom_first_person(record.get("ZoomFirstPerson")) as u8 as f64,
-            channel: bfe_content::odf::num(record.get("channel"), 0.) as usize,
+            channel,
         });
     };
     for def in &defs.weapons {
-        push_weapon(&def.record);
+        push_weapon(&def.record, 0);
     }
     for vehicle in &defs.vehicles {
         if vehicle.registry_id.is_some() {
             for seat in &vehicle.seats {
+                let mut seat_slot = 0usize;
                 for weapon in &seat.weapons {
                     if let Some(def) = weapon.get("def") {
-                        push_weapon(def);
+                        push_weapon(def, seat_slot.min(1));
+                        seat_slot += 1;
                     }
                 }
             }
@@ -1558,7 +1566,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
     for prop in &defs.props {
         if text(prop.record.get("base")) == "armedbuilding" {
             if let Some(def) = prop.record.get("weapon") {
-                push_weapon(def);
+                push_weapon(def, 0);
             }
         }
     }

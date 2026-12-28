@@ -49,6 +49,13 @@ impl PilotControls {
         self.used = true;
     }
 
+    /// Whether these controls carry a press that only this command has.
+    pub fn has_press(&self) -> bool {
+        let f = &self.flight;
+        self.use_pressed || self.cycle_weapon != 0 || self.terminal_cycle != 0
+            || f.takeoff_or_land || f.trick_roll != 0 || f.trick_flip != 0
+    }
+
     /// Keep the presses and movement of an earlier command consumed in the
     /// same take.
     pub fn carry_edges(&mut self, previous: Self) {

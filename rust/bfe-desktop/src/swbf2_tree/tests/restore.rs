@@ -85,6 +85,22 @@ fn an_older_generation_left_unfinished_at_the_shared_step_is_healed_and_plays() 
     assert_eq!(restore_shared_step(&root, &newer), Ok(false), "once");
 }
 
+// An update to the generation that makes the weapon pictures again, stopped before the shared step: the pictures there
+// are the old ones, so the tools finish it.
+#[test]
+fn an_update_stopped_before_its_new_weapon_pictures_is_left_to_the_tools() {
+    let s = Scratch::new("restore-pictures");
+    let game = install(&s.join("game"));
+    for (generation, restored) in [(23, true), (24, false)] {
+        let root = s.join(&generation.to_string());
+        tree(&swbf2_dir(&root), &game, |fields| {
+            left_unfinished_at_the_shared_step(fields);
+            fields.insert("swbf2Version".into(), json!(generation));
+        });
+        assert_eq!(restore_shared_step(&root, &Swbf2Tools { generation, ..tools() }), Ok(restored), "{generation}");
+    }
+}
+
 #[test]
 fn a_record_is_restored_only_when_the_shared_step_alone_is_unfinished_and_whole() {
     let s = Scratch::new("restore-not");

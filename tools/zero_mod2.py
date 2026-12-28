@@ -38,7 +38,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import zero_addon
 import zero_mod_resume
@@ -78,7 +78,8 @@ RECEIPT = ".prepare-mod.json"
 # scoped per-addon sides, companion interface HUD/audio config.
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
 # 10 resolves nested side archives and the classes a mission selects from its packages.
-RECEIPT_VERSION = 10
+# 11 keeps direct Entity armies and whole-file reads alongside named packages.
+RECEIPT_VERSION = 11
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -110,13 +111,17 @@ def check_base_version(base):
         raise ValueError(problem)
 
 
-def library_units(base, side):
-    """The classes the library's prepared army holds (lower case); empty when it has none."""
+def _prepared_units(base, side):
     try:
         units = json.loads((base / "sides" / side / "units.json").read_bytes()).get("units")
     except (OSError, ValueError, AttributeError):
-        return set()
-    return {name.lower() for name in units} if isinstance(units, dict) else set()
+        return {}
+    return units if isinstance(units, dict) else {}
+
+
+def library_units(base, side):
+    """The classes the library's prepared army holds (lower case); empty when it has none."""
+    return {name.lower() for name in _prepared_units(base, side)}
 
 
 def library_lacks(base, side, names):
@@ -507,10 +512,10 @@ def _world_groups(map_id, entries):
         row, manifest, root, archive = entry
         owner = row.get("addOn")
         scope = (archive, root, owner, sky_read(manifest, owner))
-        # Some add-ons call their army folder SIDES. A direct read there
+        # Some add-ons call their army folder SIDES or Entity. A direct read there
         # is scoped by _entity_sides, never a second world for this map.
         worlds = [(path, names) for path, names in world_reads(manifest, owner)
-                  if not (path.startswith(("dc:", "addon:")) and plain_spelling(path).startswith("sides/"))]
+                  if not (path.startswith(("dc:", "addon:")) and plain_spelling(path).startswith(("sides/", "entity/")))]
         scopes.setdefault(scope, []).append((entry, worlds))
 
     convention = f"{map_id[:3]}/{map_id}.lvl"
@@ -922,7 +927,10 @@ def _include_random_files(manifest, scripts, add_on, owners, side_classes, queri
             path, names = next(data_files({"calls": [call]}))
             if path.lstrip("/").startswith(("side/", "sides/", "entity/")):
                 spelling = read_spelling(call["args"][0], add_on.name)
-                selected.setdefault(spelling, {}).update(dict.fromkeys(names))
+                if not names or spelling not in selected:
+                    selected[spelling] = dict.fromkeys(names)
+                elif selected[spelling]:
+                    selected[spelling].update(dict.fromkeys(names))
                 claimed.setdefault(spelling, set()).update(names)
     observed = frozenset(selected)
     calls = list(manifest["calls"])
@@ -937,7 +945,7 @@ def _include_random_files(manifest, scripts, add_on, owners, side_classes, queri
             raw, _, suffix = literal.partition(";")
             _, explicit = zero_addon.normalize_addon_path(raw)
             path = read_spelling(raw)
-            if re.fullmatch(r"dc:(?:sides?|entity/[a-z0-9_ -]+)/(?:[a-z0-9_ -]+/)*[a-z0-9_-]+\.lvl", path):
+            if re.fullmatch(r"dc:(?:sides?|entity)/(?:[a-z0-9_ -]+/)*[a-z0-9_-]+\.lvl", path):
                 sides.append((literal, read_spelling(raw, add_on.name), path[3:], explicit, suffix))
             elif active_lvl_pc is not None and re.fullmatch(r"side/[a-z0-9_-]{1,64}\.lvl", path):
                 sides.append((literal, path, path, None, suffix))
@@ -1127,7 +1135,7 @@ def _entity_sides(manifest, add_on, owners, joined):
             match = re.fullmatch(r"dc:(entity|sides?)/(?:([a-z0-9_ -]+(?:/[a-z0-9_ -]+)*)/)?([a-z0-9_-]+)\.lvl",
                                  read_spelling(raw))
             owner = owners.get(explicit) if explicit else add_on
-            if match and owner and (match[2] or match[1] == "sides"):
+            if match and owner and (match[2] or match[1] != "side"):
                 folder, group, side = match.groups()
                 source = _army_file(owner, read_spelling(raw)[3:])
                 if source:
@@ -1260,14 +1268,48 @@ def map_name(locl, map_id):
     return text(locl, f"mapname.name.{map_id}", map_id.upper())
 
 
-def menu_missions(rows, finished, locl):
+def _check_rosters(base, rosters, problems):
+    """Report only definite losses. An explicit spawn can select a soldier
+    outside a package, and a different roll can load another recorded army."""
+    infantry, unavailable = {}, set()
+    for (map_id, script), (manifest, sides) in rosters.items():
+        teams = {}
+        for call in manifest["calls"]:
+            args = call["args"]
+            if call["name"] != "AddUnitClass" or len(args) < 2 or args[0] not in range(1, 8):
+                continue
+            if name := clean_unit_name(args[1]):
+                teams.setdefault(int(args[0]), set()).add(name)
+        if not teams:
+            continue
+        available, files = set(), []
+        for side in sides:
+            path = f"sides/{side}/units.json"
+            files.append(path)
+            if side not in infantry:
+                root = PUBLIC if (PUBLIC / path).is_file() else base
+                infantry[side] = {name.lower() for name, unit in _prepared_units(root, side).items()
+                                  if isinstance(unit, dict) and unit.get("actor")
+                                  and unit.get("base") in ("soldier", "walkerdroid")}
+            available.update(infantry[side])
+        for team, names in teams.items():
+            if names.isdisjoint(available):
+                problems.append(f"{script}: team {team} has no usable soldiers ({', '.join(sorted(names))}). "
+                                f"Checked {', '.join(files) or 'no prepared armies'}.")
+                if team in (1, 2):
+                    unavailable.add((map_id, script))
+    return unavailable
+
+
+def menu_missions(rows, finished, locl, unavailable=()):
     """Prepare one receipt entry per mission whose setup was recorded, preferring the add-on's own entry."""
     missions = {}
     for row in rows:
         mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
         if mission_id in missions:
             continue
-        ready = f"map:{row['map']}" in finished and f"effects:{row['map']}" in finished
+        ready = (f"map:{row['map']}" in finished and f"effects:{row['map']}" in finished
+                 and (row["map"], row["script"]) not in unavailable)
         # A v1.3 change.name can be either a localization key or a literal name.
         missions[mission_id] = {
             "id": mission_id,
@@ -1411,6 +1453,7 @@ def prepare_mod(args):
     from prepare import STEP, Ran, emit, needs, run_steps, run_tool, say, step, why
     from zero_hud2 import has_hud_files, write_hud_files
     from zero_load2 import write_loading_screen
+    from zero_mission2 import data_files
 
     base = base_library()
     check_base_version(base)
@@ -1672,6 +1715,8 @@ def prepare_mod(args):
         # Second pass: each add-on mission's manifest reads its scoped sides and drops missing optional
         # archives; a mission world_plans moved is prepared on its own map, keeping the name it was written for.
         manifests, stock, sides, recorded = {}, set(), {}, []
+        whole_sides = set()
+        rosters = {}
         layer_cache = {}
         replace_map_manifests, recorded_replacements, extra_needed_sides = {}, {}, {}
         for row, manifest, _, archive in replacements + read:
@@ -1698,23 +1743,25 @@ def prepare_mod(args):
             if missing:
                 problems.append(f"{row['script']}: skipped mission with missing world layers {', '.join(missing)}")
                 continue
+            rosters[map_id, row["script"]] = (manifest, assets["sides"])
+            # The mission selector is empty for a whole read. Preparation
+            # still needs each named package, including those absent from
+            # the game's library or supplied by a replacement archive.
+            requests = extra_needed_sides if add_on is None else sides
+            for path, names in data_files(manifest):
+                archive_path = PurePosixPath(path)
+                if archive_path.parent.name == "side":
+                    units = requests.setdefault(archive_path.stem, [])
+                    units.extend(name for name in names if name not in units)
             if add_on is None:
                 replace_map_manifests.setdefault(map_id, []).append(manifest)
                 recorded_replacements[row["script"]] = row
-                for side, names in assets["sides"].items():
-                    units = extra_needed_sides.setdefault(side, [])
-                    for raw_name in names:
-                        cleaned = clean_unit_name(raw_name)
-                        if cleaned and cleaned not in units:
-                            units.append(cleaned)
                 continue
             manifests.setdefault(map_id, []).append(manifest)
             recorded.append(row)
             own |= dc_sides(manifest)
             stock |= game_sides(manifest)
-            for side, names in assets["sides"].items():
-                units = sides.setdefault(side, [])
-                units.extend(name for name in names if name not in units)
+            whole_sides.update(side for side, names in assets["sides"].items() if not names and side in own)
 
         effect_only = changed_effect_missions(
             base, active_by_map, plan, {row["script"] for row, *_ in replacements + read},
@@ -1859,6 +1906,8 @@ def prepare_mod(args):
         # Side steps.
         for side, names in sorted(prepare_sides.items()):
             flags = [v for raw_name in names if (name := clean_unit_name(raw_name)) for v in ("--unit", name)]
+            if names and side in whole_sides:
+                flags.append("--whole-side")
             def extract_side(work, s=side, f=tuple(flags)):
                 result = tool(work, "extract.py", "--only", "side", "--side", s, *f)
                 if result:
@@ -1912,13 +1961,14 @@ def prepare_mod(args):
                         cur.extend(n.lower() for n in names if n.lower() not in cur)
                     for side, names in sorted(merged_sides.items()):
                         units = library_units(PUBLIC, side) or library_units(base, side)
-                        kept = [n for n in dict.fromkeys(n.lower() for n in names) if n in units]
+                        wanted = sorted(units) if side in whole_sides else names
+                        kept = [n for n in dict.fromkeys(n.lower() for n in wanted) if n in units]
                         if kept:
                             flags += ["--side", side, *[x for n in kept for x in ("--unit", n)]]
                 else:
                     for side in fp_target_sides:
                         units = library_units(PUBLIC, side) or library_units(base, side)
-                        wanted = prepare_sides.get(side) or sides.get(side) or sorted(units)
+                        wanted = sorted(units) if side in whole_sides else prepare_sides.get(side) or sides.get(side) or sorted(units)
                         kept = [n for n in dict.fromkeys(n.lower() for n in wanted) if n in units]
                         if kept:
                             flags += ["--side", side, *[x for n in kept for x in ("--unit", n)]]
@@ -2077,7 +2127,8 @@ def prepare_mod(args):
     # the replacement overlay. A failed recording must not inherit another
     # mission's successful map and effects steps, even on a resumed run.
     added = [recorded_replacements[row["script"]] for row in added_stock_rows if row["script"] in recorded_replacements]
-    missions = menu_missions(recorded + added, finished, locl)
+    unavailable = _check_rosters(base, rosters, problems) if not failures else set()
+    missions = menu_missions(recorded + added, finished, locl, unavailable)
     shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "singleplayer", "prepared", "plays") if k in row}
                       for row in missions if "addOn" not in row]
     if shell_missions:
@@ -2127,5 +2178,6 @@ def prepare_mod(args):
                                               for p in (PUBLIC / OPTIONS_DIR).rglob("*") if p.is_file())})
     for problem in problems:
         say(f"mod: {problem}")
-    emit("finished", failed=[f["id"] for f in failures], failures=failures, addOnFailures=[], missions=len(missions))
+    emit("finished", failed=[f["id"] for f in failures], failures=failures, addOnFailures=[],
+         missions=sum(m["plays"] for m in missions))
     return 0 if complete else 1

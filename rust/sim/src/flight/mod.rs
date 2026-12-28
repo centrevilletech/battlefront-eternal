@@ -43,8 +43,12 @@ pub struct Environment {
     pub ceiling: Option<f64>,
     /// `system.maxFlyHeight`.
     pub max_fly_height: f64,
-    /// `env.bounds`: min and max.
+    /// The box a map's own `flight` names: every pilot is turned back at it.
     pub bounds: Option<([f64; 3], [f64; 3])>,
+    /// The extent of the map's collision, which turns back bots alone. It says
+    /// nothing of where the battlefield ends: the original steers no pilot at
+    /// the edge, and its boundary warns and then destroys who stays outside.
+    pub extent: Option<([f64; 3], [f64; 3])>,
     /// `Boolean(env.space)`.
     pub space: bool,
     /// `env.landingZones` (None: undefined).
@@ -60,7 +64,7 @@ impl Environment {
     pub fn from_content(env:&bfe_content::Value,max_fly_height:f64)->Self{
         use bfe_content::Value;
         let nums3 = |v: Option<&Value>| -> [f64; 3] { [0, 1, 2].map(|k| v.and_then(|a| a.at(k)).and_then(Value::as_f64).unwrap_or(f64::NAN)) };
-        let bounds = env.get("bounds").filter(|b| !matches!(b, Value::Null)).map(|b| (nums3(b.get("min")), nums3(b.get("max"))));
+        let span = |key| env.get(key).filter(|b| !matches!(b, Value::Null)).map(|b| (nums3(b.get("min")), nums3(b.get("max"))));
         let landing_zones = env.get("landingZones").filter(|z| !matches!(z, Value::Null)).map(|zones| {
             zones
                 .as_array()
@@ -79,7 +83,8 @@ impl Environment {
         Self {
             ceiling: env.get("ceiling").and_then(Value::as_f64),
             max_fly_height,
-            bounds,
+            bounds: span("bounds"),
+            extent: span("extent"),
             space: env.get("space").is_some_and(Value::truthy),
             landing_zones,
             assists: false,

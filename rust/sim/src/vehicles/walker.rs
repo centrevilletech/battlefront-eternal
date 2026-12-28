@@ -3,11 +3,71 @@
 //! it out of what it walks into, and its probes (an animal's, lying with
 //! the ground) or its legs' rays find the floor under it.
 
-use super::hull::{approach, truthy, Hull, Input, DOWN, UP};
+use super::hull::{angle, approach, or_zero, pushed, truthy, Hull, Input, DOWN, UP};
 use super::VehicleWorld;
 use crate::rig::math;
 use three::{clamp, Euler, EulerOrder, Quaternion, Vector3};
-use v8math::{hypot, max, min};
+use v8math::{abs, hypot, max, min};
+
+/// How much of a mouse turn past the arc is kept for the coming ticks (s): two ticks, so a look sampled every other
+/// tick still turns the hull at its full rate. The driver's look keeps it; his aim never leaves the arc.
+const LOOK_AHEAD: f64 = 1.0 / 30.0;
+
+/// A person steers a walker. Its driver looks about inside `arc`, measured from the hull's heading, and a look past
+/// it turns the hull after him, at most at its turn rate. A 2004 walker's side keys turn it and the view rides
+/// along. A 2005 walker turns until it walks where the stick points from the view, the view staying where it looks
+/// as far as the arc lets it; `walked` leaves with its pace: the stick's length ahead or back, or nothing while it
+/// turns on the spot first. Returns where the driver's aim goes back to if a wall vetoes the turn.
+pub(super) fn steer_by_person(v: &mut Hull, dt: f64, walked: &mut Input, arc: [f64; 2]) -> Option<f64> {
+    v.aim_player_seat();
+    let rate = v.turn_speed(walked);
+    // A look inside the arc stays exactly as it is.
+    let held = |yaw: f64, aim: f64| {
+        let off = angle(aim - yaw);
+        let inside = clamp(off, arc[0], arc[1]);
+        if inside == off { aim } else { yaw + inside }
+    };
+    let before = held(v.yaw, v.seats[0].aim_yaw);
+    // A held turn key moves the look as the mouse does.
+    let aim = v.seats[0].aim_yaw - clamp(or_zero(walked.turn), -1.0, 1.0) * rate * dt;
+    let off = angle(aim - v.yaw);
+    let past = off - clamp(off, arc[0], arc[1]);
+    let side = clamp(or_zero(walked.right), -1.0, 1.0);
+    let by_stick = v.turn_speeds.is_some() && pushed(walked);
+    let mut bearing_error = 0.0;
+    let wanted = if by_stick {
+        let forward = or_zero(walked.forward);
+        let bearing = clamp(math::atan2(side, abs(forward)), -v.side_bearing, v.side_bearing);
+        // Backing, it turns its other flank so that it still leaves toward the stick.
+        bearing_error = angle(aim + if forward < 0.0 { bearing } else { -bearing } - v.yaw);
+        let half_arc = max(abs(arc[0]), abs(arc[1])) * 0.5;
+        walked.forward = if abs(forward) < 0.5 && 0.95 * abs(bearing_error) >= half_arc {
+            0.0
+        } else {
+            min(hypot(forward, side), 1.0) * if forward < 0.0 { -1.0 } else { 1.0 }
+        };
+        clamp(bearing_error * 5.0, -rate, rate)
+    } else if v.turn_speeds.is_none() {
+        -side * rate
+    } else {
+        0.0
+    };
+    v.yaw_rate += (wanted - v.yaw_rate) * (1.0 - math::exp(-9.0 * dt));
+    let mut keyed = v.yaw_rate * dt;
+    if by_stick && keyed * bearing_error > 0.0 && abs(keyed) > abs(bearing_error) {
+        keyed = bearing_error;
+    }
+    let most = rate * dt;
+    let follow = if by_stick { 0.0 } else { clamp(past, -most, most) * if v.turn_speeds.is_none() { 1.0 - abs(side) } else { 1.0 } };
+    let turned = clamp(keyed + follow, -most, most);
+    v.yaw += turned;
+    let ridden = if v.turn_speeds.is_none() { turned - follow } else { 0.0 };
+    let look = aim + ridden;
+    let aim = held(v.yaw, look);
+    let keep = if follow == 0.0 { 0.0 } else { rate * LOOK_AHEAD };
+    v.set_driver_aim(aim, clamp(angle(look - aim), -keep, keep));
+    (turned != 0.0).then_some(before)
+}
 
 /// walkGround.
 pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &Input, driving: bool, old_yaw: f64) {
@@ -251,4 +311,181 @@ pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &s
         v.position.y += if legs.swbf2 { v.velocity.y * dt } else { max(v.velocity.y * dt, h) };
     }
     v.support_heights = heights;
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::super::hull::{angle, boost_tests::tick_world::RegionWorld, Lease, Seat};
+    use super::*;
+
+    const SUBSTEP: f64 = 1.0 / 120.0;
+    const SIDE_BEARING: f64 = 87.0 * std::f64::consts::PI / 180.0;
+
+    /// A walker a person drives, on the authority or predicted: 2005's with turn speeds, 2004's without.
+    fn walker(turn_speeds: Option<[f64; 3]>, arc: f64, predicted: bool) -> Hull {
+        let seat = Seat {
+            lease: (!predicted).then_some(Lease { network_human: true, ..Default::default() }),
+            look_yaw: Some(0.0),
+            look_pitch: Some(0.0),
+            ..Default::default()
+        };
+        Hull {
+            alive: true, walking: true, driver: predicted, turn_rate: 0.6, turn_speeds, steer_arc: Some([-arc, arc]), side_bearing: SIDE_BEARING,
+            speed: 2.5, reverse_speed: 2.5, acceleration: 8.0, deceleration: 10.0, seats: vec![seat], ..Default::default()
+        }
+    }
+
+    fn look(v: &mut Hull, by: f64) {
+        let yaw = v.seats[0].look_yaw.unwrap() + by;
+        v.seats[0].look_yaw = Some(yaw);
+    }
+
+    /// A substep over flat ground: the bare test world has none, and a hull that falls out of it dies.
+    fn step(v: &mut Hull, w: &mut RegionWorld, input: &Input) {
+        v.tick(w, SUBSTEP, input);
+        (v.position.y, v.velocity.y) = (0.0, 0.0);
+    }
+
+    fn off_heading(v: &Hull) -> f64 {
+        angle(v.seats[0].aim_yaw - v.yaw)
+    }
+
+    #[test]
+    fn a_walker_moves_only_along_its_heading_whatever_the_stick() {
+        for turn_speeds in [None, Some([0.13; 3])] {
+            for (forward, right) in [(0.0, 1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                let (mut v, mut w) = (walker(turn_speeds, 0.35, false), RegionWorld::default());
+                for _ in 0..600 {
+                    step(&mut v, &mut w, &Input { forward, right, ..Default::default() });
+                    let (x, z) = (v.velocity.x, v.velocity.z);
+                    let across = x * math::cos(v.yaw) - z * math::sin(v.yaw);
+                    assert!(abs(across) < 0.1, "sliding {across} m/s with {forward} {right}");
+                }
+                assert!(v.yaw != 0.0, "its side key turns it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drivers_look_stays_in_his_arc_and_past_it_turns_the_hull() {
+        for (turn_speeds, rate) in [(None, 0.6), (Some([0.13; 3]), 0.26)] {
+            for predicted in [false, true] {
+                for arc in [0.0, 0.35] {
+                    let (mut v, mut w) = (walker(turn_speeds, arc, predicted), RegionWorld::default());
+                    // Within the arc only the view turns.
+                    look(&mut v, arc * 0.5);
+                    step(&mut v, &mut w, &Input::default());
+                    assert_eq!((v.yaw, v.seats[0].aim_yaw), (0.0, arc * 0.5));
+                    // A long, fast sweep, sampled every other tick as at 30 frames a second.
+                    for i in 0..240 {
+                        if i % 4 == 0 {
+                            look(&mut v, 0.1);
+                        }
+                        step(&mut v, &mut w, &Input::default());
+                        assert!(abs(off_heading(&v)) <= arc + 1e-9, "the aim left the arc: {}", off_heading(&v));
+                    }
+                    assert!((v.yaw - 2.0 * rate).abs() < 0.1 * rate, "turned {} at {rate}", v.yaw);
+                    // The mouse at rest, the hull stops with the view at the arc's end.
+                    for _ in 0..60 {
+                        step(&mut v, &mut w, &Input::default());
+                    }
+                    let yaw = v.yaw;
+                    step(&mut v, &mut w, &Input::default());
+                    assert_eq!(v.yaw, yaw);
+                    assert!((off_heading(&v) - arc).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    /// The class the authority keeps (the admitted keys, written and read again) drives a walker exactly as the whole
+    /// class the client predicts with does.
+    #[test]
+    fn a_walker_drives_the_same_admitted_and_predicted() {
+        use crate::{vehicles::class::HullClass, world::admit::rows::{fleet::class_keys, vehicle_pack::json}};
+        let parse = |text: &str| bfe_content::json::parse(text).unwrap();
+        for (settings, walk, arc) in [
+            (r#"{"MaxTurnSpeed":"0.6"}"#, "null", r#"{"YawLimits":"-90 90"}"#),
+            (r#"{"MaxTurnSpeed":"0.6"}"#, "null", "{}"),
+            (r#"{"ThrustAngleToStrafe":"45"}"#, r#"{"turn":[0.13,0.2,0.3]}"#, r#"{"YawLimits":"-20 20"}"#),
+        ] {
+            let def = parse(&format!(r#"{{"base":"walker","settings":{settings},"walk":{walk},"seats":[{{"settings":{arc}}}]}}"#));
+            let made = |def: &bfe_content::value::Value, predicted| {
+                let class = HullClass::new(def, 0.6);
+                let mut v = walker(class.turn_speeds, 0.0, predicted);
+                (v.steer_arc, v.side_bearing) = (class.steer_arc, class.side_bearing);
+                v
+            };
+            let mut admitted = made(&parse(&json(&class_keys(&def)).unwrap()), false);
+            let mut predicted = made(&def, true);
+            assert!(admitted.steer_arc.is_some());
+            let (mut a, mut b) = (RegionWorld::default(), RegionWorld::default());
+            for i in 0..1200 {
+                let input = Input { forward: f64::from(i / 200 % 3) - 1.0, right: f64::from(i / 90 % 3) - 1.0, ..Default::default() };
+                for (v, w) in [(&mut admitted, &mut a), (&mut predicted, &mut b)] {
+                    if i % 2 == 0 {
+                        look(v, 0.05 * math::sin(f64::from(i) / 60.0));
+                    }
+                    step(v, w, &input);
+                }
+                assert_eq!((admitted.yaw, admitted.seats[0].aim_yaw, admitted.position.x), (predicted.yaw, predicted.seats[0].aim_yaw, predicted.position.x));
+            }
+            assert!(admitted.yaw != 0.0);
+        }
+    }
+
+    #[test]
+    fn a_2004_walkers_view_rides_with_its_side_keys() {
+        let (mut v, mut w) = (walker(None, 0.6, false), RegionWorld::default());
+        look(&mut v, 0.3);
+        for _ in 0..240 {
+            step(&mut v, &mut w, &Input { right: 1.0, ..Default::default() });
+        }
+        assert!(v.yaw < -1.0 && v.yaw > -1.2, "two seconds at 0.6 a second: {}", v.yaw);
+        assert!((off_heading(&v) - 0.3).abs() < 1e-9);
+        assert_eq!((v.velocity.x, v.velocity.z), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_2005_walker_turns_to_walk_where_its_stick_points_from_the_view() {
+        // A wide arc: the view stays, the hull turns to its side at twice its authored speed and walks off there.
+        let (mut v, mut w) = (walker(Some([0.5; 3]), 1.6, false), RegionWorld::default());
+        let left = Input { right: -1.0, ..Default::default() };
+        for _ in 0..30 {
+            step(&mut v, &mut w, &left);
+        }
+        assert_eq!((v.velocity.x, v.velocity.z), (0.0, 0.0), "it turns on the spot first");
+        for _ in 0..600 {
+            step(&mut v, &mut w, &left);
+        }
+        assert!((v.yaw - SIDE_BEARING).abs() < 0.01, "{}", v.yaw);
+        assert_eq!(v.seats[0].aim_yaw, 0.0);
+        assert!(v.velocity.x > 2.4, "at its full pace");
+        // Forward, it walks where the driver looks.
+        look(&mut v, 0.4);
+        for _ in 0..600 {
+            step(&mut v, &mut w, &Input { forward: 1.0, ..Default::default() });
+        }
+        assert!((v.yaw - 0.4).abs() < 0.01);
+        // Backing with the same key, it leaves toward the same side.
+        let from = v.position;
+        for _ in 0..600 {
+            step(&mut v, &mut w, &Input { forward: -1.0, right: -1.0, ..Default::default() });
+        }
+        assert!((v.yaw - 0.4 + math::atan2(1.0, 1.0)).abs() < 0.01, "{}", v.yaw);
+        assert!(v.position.x > from.x, "to its left");
+    }
+
+    #[test]
+    fn bots_still_steer_a_walker_by_their_own_aim() {
+        let (mut v, mut w) = (walker(Some([0.5; 3]), 0.35, false), RegionWorld::default());
+        v.seats[0].lease = Some(Lease::default());
+        v.seats[0].look_yaw = None;
+        v.seats[0].aim_yaw = 1.0;
+        for _ in 0..600 {
+            step(&mut v, &mut w, &Input::default());
+        }
+        assert_eq!(v.seats[0].aim_yaw, 1.0);
+        assert!((v.yaw - 1.0).abs() < 1e-3);
+    }
 }

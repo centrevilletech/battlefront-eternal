@@ -610,23 +610,23 @@ fn weapon_record<'a>(unit: &'a Value, class: &str) -> Option<&'a Value> {
 }
 
 fn seat_value(seat: &SeatRec, unit: &Value) -> Value {
-    let weapons = seat
-        .weapons
-        .iter()
-        .filter_map(|w| {
-            let class = w.class.as_deref()?;
-            let record = weapon_record(unit, class)?;
-            let mut def = record.as_object().cloned().unwrap_or_default();
-            def.set(Rc::from("ammo"), num(w.ammo.unwrap_or(0.0)));
-            let aimers = if w.aimers.is_empty() { &seat.aimers } else { &w.aimers };
-            Some(obj(vec![
-                ("aimers", arr(aimers.iter().map(AimerRec::value).collect())),
-                ("class", text(class)),
-                ("ammo", num(w.ammo.unwrap_or(0.0))),
-                ("def", Value::Object(Rc::new(def))),
-            ]))
-        })
-        .collect();
+    let mut weapons = Vec::new();
+    for w in &seat.weapons {
+        let Some(class) = w.class.as_deref() else { continue };
+        let Some(record) = weapon_record(unit, class) else { continue };
+        let mut def = record.as_object().cloned().unwrap_or_default();
+        def.set(Rc::from("ammo"), num(w.ammo.unwrap_or(0.0)));
+        // Prepared 2005 unit records number channels across the whole vehicle rather than per seat,
+        // leaving gunner seats with channel 2 (which wire encoding drops) or channel 1 on a primary gun.
+        def.set(Rc::from("channel"), num(weapons.len().min(1) as f64));
+        let aimers = if w.aimers.is_empty() { &seat.aimers } else { &w.aimers };
+        weapons.push(obj(vec![
+            ("aimers", arr(aimers.iter().map(AimerRec::value).collect())),
+            ("class", text(class)),
+            ("ammo", num(w.ammo.unwrap_or(0.0))),
+            ("def", Value::Object(Rc::new(def))),
+        ]));
+    }
     let mut entries = vec![
         ("name", text(&seat.name)),
         ("settings", Value::Object(Rc::new(seat.settings.clone()))),
@@ -1779,5 +1779,86 @@ mod tests {
         let mut last = factors(2);
         last.truncate(3);
         assert_eq!(last, [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn seat_value_assigns_per_seat_channels_instead_of_unit_flat_channels() {
+        let props = pairs(&[
+            ("WALKERSECTION", "BODY"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "rep_weap_walk_atte_laser"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "rep_weap_walk_atte_recoilless"),
+            ("WALKERSECTION", "TURRET1"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "rep_weap_walk_atte_turret_cannon"),
+            ("WALKERSECTION", "TURRET2"),
+            ("WeaponName", "rep_weap_walk_atte_rear_gun"),
+        ]);
+        let atte_seats = seats(&props);
+        assert_eq!(atte_seats.len(), 3);
+        let unit = crate::json::parse(
+            r#"{
+                "weapons": [
+                    {"class": "rep_weap_walk_atte_laser", "channel": 0},
+                    {"class": "rep_weap_walk_atte_recoilless", "channel": 1},
+                    {"class": "rep_weap_walk_atte_turret_cannon", "channel": 2},
+                    {"class": "rep_weap_walk_atte_rear_gun", "channel": 2}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let channels: Vec<Vec<Option<f64>>> = atte_seats
+            .iter()
+            .map(|seat| {
+                seat_value(seat, &unit)
+                    .get("weapons")
+                    .and_then(Value::as_array)
+                    .unwrap()
+                    .iter()
+                    .map(|w| w.get("def").and_then(|d| d.get("channel")).and_then(Value::as_f64))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            channels,
+            vec![vec![Some(0.0), Some(1.0)], vec![Some(0.0)], vec![Some(0.0)]]
+        );
+        // Two-seat vehicles (AAT, fighter tanks, AT-ST, combat speeder) also put channel 1 on seat 1's
+        // sole primary weapon in units.json; seat_value resets it to 0 for that seat.
+        let two_seat_props = pairs(&[
+            ("ControlSection", "BODY"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "tank_main"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "tank_secondary"),
+            ("ControlSection", "TURRET"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "tank_turret"),
+        ]);
+        let two_seats = seats(&two_seat_props);
+        let two_unit = crate::json::parse(
+            r#"{
+                "weapons": [
+                    {"class": "tank_main", "channel": 0},
+                    {"class": "tank_secondary", "channel": 1},
+                    {"class": "tank_turret", "channel": 1}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let two_channels: Vec<Vec<Option<f64>>> = two_seats
+            .iter()
+            .map(|seat| {
+                seat_value(seat, &two_unit)
+                    .get("weapons")
+                    .and_then(Value::as_array)
+                    .unwrap()
+                    .iter()
+                    .map(|w| w.get("def").and_then(|d| d.get("channel")).and_then(Value::as_f64))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(two_channels, vec![vec![Some(0.0), Some(1.0)], vec![Some(0.0)]]);
     }
 }

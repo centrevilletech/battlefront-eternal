@@ -568,6 +568,33 @@ fn retain_infantry(team: &mut crate::battle::script::state::TeamSetup, roster: &
     });
 }
 
+// Keep file paths out of the deterministic script notes. Only the log and
+// admission error need to distinguish a missing class from a missing body.
+fn unavailable_infantry(
+    battle: &Battle,
+    roster: &bfe_content::battle::RosterReport,
+    reads: &[crate::battle::script::state::DataFileRequest],
+    name: &str,
+) -> String {
+    if let Some(entry) = roster.classes.iter().find(|entry| entry.class == name) {
+        let file = format!("sides/{}/units.json", entry.side);
+        if !matches!(entry.base.as_str(), "soldier" | "walkerdroid") {
+            return format!("{file} has non-infantry or unresolved base {:?}", entry.base);
+        }
+        return format!("{file} has no actor for model {:?}", entry.model.as_deref().unwrap_or("<unset>"));
+    }
+    let files = battle.sides.iter().map(|side| format!("sides/{}/units.json", side.name))
+        .collect::<Vec<_>>().join(", ");
+    // An optional file missing at preparation time has no prepared side.
+    // Use the live script's spelling even for a renamed or nested archive.
+    let archives: Vec<_> = reads.iter().filter_map(|read| {
+        let path = read.path.split(';').next()?;
+        path.split([':', '/', '\\']).any(|part| ["side", "sides", "entity"].iter()
+            .any(|folder| part.eq_ignore_ascii_case(folder))).then_some(path)
+    }).collect();
+    format!("absent from the selected packages in {files} (army reads {archives:?})")
+}
+
 // The script's first slot can be an optional specialist or a walker droid.
 // Only an implicit selection may move to another slot, and only within the
 // player's declared team. Explicit choices keep the normal admission checks.
@@ -1044,22 +1071,29 @@ pub(super) fn prepare<T>(
     let selected = selected.to_owned();
     let roster = battle.roster_report().ok_or_else(|| error("missing prepared roster"))?;
     let host = rules.host_mut();
+    let mut selected_failure = None;
     for (&id, team) in &mut host.setup.teams {
         let before: Vec<_> = team.classes.iter().map(|c| c.class_name.clone()).collect();
         retain_infantry(team, roster);
         for name in before {
             if !team.classes.iter().any(|c| c.class_name == name) {
+                let reason = unavailable_infantry(&battle, roster, &host.setup.data_files, &name);
+                eprintln!("map {} mission {} team {id}: skipping infantry class {name:?}: {reason}",
+                    selection.map, order[0]);
+                if id == own && name == selected {
+                    selected_failure = Some(reason);
+                }
                 host.diagnostics.record_note(format!("team {id}: unavailable infantry class {name}"));
             }
         }
     }
     let setup = &rules.host().setup;
-    if !setup.teams[&own].classes.iter().any(|c| c.class_name == selected) {
+    if let Some(reason) = selected_failure {
         let available = setup.teams[&own].classes.iter().take(8)
             .map(|entry| entry.class_name.as_str()).collect::<Vec<_>>();
         return Err(error(format!(
             "map {} mission {}: selected mission soldier {selected:?} could not be loaded \
-             for team {own} (available {available:?})", selection.map, order[0],
+             for team {own} (available {available:?}): {reason}. For an add-on, choose Prepare Again.", selection.map, order[0],
         )));
     }
     let building_sources = super::rows::props::live_sources(&battle);
@@ -1536,6 +1570,14 @@ mod tests {
         assert_eq!(selected, "bay_demo");
         assert_eq!(battle.unit, selected);
         assert_eq!(battle.query.get("unit"), selected);
+        let roster = battle.roster_report().unwrap();
+        let reads = [crate::battle::script::state::DataFileRequest {
+            path: "dc:Entity/Guard.lvl;platoon".into(), args: vec![],
+        }];
+        let missing = unavailable_infantry(&battle, roster, &reads, "missing");
+        assert!(missing.contains("sides/rep/units.json") && missing.contains("dc:Entity/Guard.lvl"));
+        let guard = unavailable_infantry(&battle, roster, &reads, "guard");
+        assert!(guard.contains("sides/rep/units.json") && guard.contains("no actor"));
         // An explicit choice or a team with no available soldiers is left
         // to normal admission. Never substitute the opposing team's soldier.
         for (requested, expected) in [(Some("BAY_DEMO"), "bay_demo"), (Some("roller"), "roller"),

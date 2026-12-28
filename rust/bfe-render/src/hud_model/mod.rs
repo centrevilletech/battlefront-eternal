@@ -263,6 +263,8 @@ pub struct HudModel {
     prompt_age: f64,
     /// A cockpit is drawn over the view: the prompt stands above its instruments.
     pub in_cockpit: bool,
+    /// The gameplayTips setting: whether the control hints show. A craft's warnings always do.
+    pub tooltips: bool,
     radar: Vec<RadarState>,
     radar_icons: Vec<radar::Icon>,
 }
@@ -319,6 +321,7 @@ impl HudModel {
             prompt: 0.,
             prompt_age: 0.,
             in_cockpit: false,
+            tooltips: true,
             radar: vec![RadarState::default(); MAX_UNITS + 1],
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),
@@ -656,11 +659,13 @@ impl HudModel {
         if self.input[H::FLIGHT_PILOT] == 0. {
             // On foot facing a post his team holds, inside its region: changing unit there (an addition to the
             // 2004 game, the 2005 game's rule), in the same tool-tip line.
-            return if self.input[H::POST_CHANGE] != 0. { self.input[H::POST_CHANGE_TEXT] } else { 0. };
+            return if self.tooltips && self.input[H::POST_CHANGE] != 0. { self.input[H::POST_CHANGE_TEXT] } else { 0. };
         }
         let warning = self.input[H::FLIGHT_WARNING] as usize;
         let index = if warning > 0 {
             warning + 1
+        } else if !self.tooltips {
+            return 0.;
         } else if self.input[H::FLIGHT_STATE] == 1. {
             0
         } else if self.input[H::FLIGHT_STATE] == 2. && self.input[H::FLIGHT_CAN_LAND] != 0. {

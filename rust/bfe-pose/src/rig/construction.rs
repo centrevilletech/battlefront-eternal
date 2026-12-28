@@ -45,6 +45,14 @@ fn pair(value: Option<&Value>) -> Option<[f64; 2]> {
     let parts: Vec<f64> = split_space(&text).iter().map(|p| bfe_content::js::string_to_number(p)).collect();
     (parts.len() >= 2 && parts[..2].iter().all(|v| v.is_finite())).then(|| [parts[0],parts[1]])
 }
+/// How far a walker's driver looks away from its heading: seat 0's YawLimits, or none at all without them. A look
+/// past the arc turns the hull. None: not a walker.
+pub fn steer_arc(class: &Value) -> Option<[f64; 2]> {
+    if !matches!(to_text(class.get("base")).as_str(), "walker" | "commandwalker") { return None; }
+    let seat = class.get("seats").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("settings"));
+    let arc = pair(setting(seat, "YawLimits")).or_else(|| pair(setting(class.get("settings"), "YawLimits")));
+    Some(arc.unwrap_or([0.0; 2]).map(|v| v * DEG))
+}
 /// seatView's camera parser also honors hashed tension keys, just as
 /// cameraTension does for the flyer control section.
 fn view(s: Option<&Value>, index: usize, flying: bool, turn_rate: f64) -> Record {
@@ -115,6 +123,15 @@ pub fn turret_view(settings: Option<&Value>) -> Record {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_walkers_driver_looks_inside_his_yaw_limits_or_straight_ahead() {
+        let arc = |json: &str| super::steer_arc(&bfe_content::json::parse(json).unwrap());
+        let limited = arc(r#"{"base":"walker","seats":[{"settings":{"YawLimits":"-90 90"}}]}"#).unwrap();
+        assert!((limited[1] - super::PI / 2.0).abs() < 1e-12 && limited[0] == -limited[1]);
+        assert_eq!(arc(r#"{"base":"commandwalker","seats":[{"settings":{}}]}"#), Some([0.0; 2]));
+        assert_eq!(arc(r#"{"base":"hover","seats":[{"settings":{"YawLimits":"-90 90"}}]}"#), None);
+    }
+
+    #[test]
     fn turret_camera_scans_authored_components_in_order() {
         let settings = bfe_content::json::parse(r#"{"TrackCenter":"1 2 3","EyePointOffset":"0.0 1.5.0 -2.0","TrackOffset":"0 2.7 3"}"#).unwrap();
         let view = super::turret_view(Some(&settings));
@@ -154,6 +171,7 @@ pub fn vehicle(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let definition = class_seats.get(i);
         let mut view = view(definition.and_then(|s|s.get("settings")),i,desc.flying,input.turn_rate);
         view["turret"] = record!(seat.turret);
+        if i == 0 { view["steerArc"] = record!(steer_arc(&class)); }
         view["pivot"] = record!(xyz(seat.pivot)); view["up"] = record!(xyz(seat.up));
         view["rider"] = seat.rider.as_ref().map(|r| record!({"anim":r.anim,"clip":r.clip,"ninePose":r.nine_pose,"node":r.node,"shootable":r.shootable})).unwrap_or(Record::Null);
         // Weapon state and effects remain host resources. Native records

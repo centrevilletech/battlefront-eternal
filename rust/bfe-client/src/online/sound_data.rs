@@ -411,7 +411,7 @@ fn damaged(path: &str, error: impl std::fmt::Display) -> String {
 
 /// The sound bank folder of a battle (its `mission`, else its `map`) and that folder's parsed manifest, read through
 /// `read`; a file that is missing or does not read is a [`DAMAGED_SOUND_DATA`] error naming it.
-fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, map: &str) -> Result<(String, Value), String> {
+pub(super) fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, map: &str) -> Result<(String, Value), String> {
     const INDEX: &str = "audio/index.json";
     let index: serde_json::Value =
         serde_json::from_slice(&read(INDEX).map_err(|e| damaged(INDEX, e))?).map_err(|e| damaged(INDEX, e))?;
@@ -1095,7 +1095,7 @@ impl Prepared {
         // definition order as ClientPrediction admission. Mutable weapon
         // timers are later borrowed from that owner's generated publication.
         let mut prediction_weapons = Vec::new();
-        let mut weapon_meta = |record: &Value| {
+        let mut weapon_meta = |record: &Value, default_channel: usize| {
             let mut row = [0.; weapon::STRIDE];
             row[weapon::CLASS] = classes.get(text(record.get("class"))).map_or(-1., |id| *id as f64);
             row[weapon::THRESHOLD] = record.get("HeatThreshold").map_or(1., |v| number(Some(v)));
@@ -1105,17 +1105,25 @@ impl Prepared {
             row[weapon::LOCK_TIME] = lock_time(record);
             row[weapon::STRIKE] = record.get("strike").is_some_and(Value::truthy) as u8 as f64;
             row[weapon::ZOOM_FIRST_PERSON] = record.get("ZoomFirstPerson").is_some_and(Value::truthy) as u8 as f64;
-            prediction_weapons.push((row, bfe_content::odf::num(record.get("channel"), 0.) as usize));
+            let channel = record
+                .get("channel")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.)
+                .map_or(default_channel, |v| v as usize)
+                .min(1);
+            prediction_weapons.push((row, channel));
         };
         for def in &defs.weapons {
-            weapon_meta(&def.record);
+            weapon_meta(&def.record, 0);
         }
         for vehicle in &defs.vehicles {
             if vehicle.registry_id.is_some() {
                 for seat in &vehicle.seats {
+                    let mut seat_slot = 0usize;
                     for weapon in &seat.weapons {
                         if let Some(def) = weapon.get("def") {
-                            weapon_meta(def);
+                            weapon_meta(def, seat_slot.min(1));
+                            seat_slot += 1;
                         }
                     }
                 }
@@ -1124,7 +1132,7 @@ impl Prepared {
         for prop in &defs.props {
             if text(prop.record.get("base")) == "armedbuilding" {
                 if let Some(def) = prop.record.get("weapon") {
-                    weapon_meta(def);
+                    weapon_meta(def, 0);
                 }
             }
         }

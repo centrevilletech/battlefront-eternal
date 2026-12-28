@@ -307,7 +307,17 @@ add-on folders (`BFE_MOD_ADDONS`), the mod's folder to write
    their own copies of the shared mode scripts) and runs the game's own map,
    effects and army steps for them. A mission's `dc:` files are the add-on's;
    an army it reads with `dc:` is the add-on's own even when one of the game's
-   has the same name. Nested armies in SIDE, SIDES or Entity keep separate names.
+   has the same name. Armies directly in SIDE, SIDES or Entity and in their
+   subfolders keep separate names. A read without package names keeps the
+   whole army even if another read or mission requests just one package.
+   Preparation keeps explicit package requests for the game's armies too.
+   When an add-on package and the rest of its archive define the same
+   class, the explicitly requested package takes precedence. The receipt
+   lists any team whose declared soldiers are all missing or unusable in
+   the prepared armies. An empty primary team makes that mission unavailable.
+   Installed Battlefront II add-ons prepared before mod receipt version 11
+   suggest Prepare Again if soldiers are missing. Their existing battles
+   remain available.
    A mission can check for files in its own add-on or name another add-on
    explicitly. Soldiers and heroes declared by the script can come from
    the archive root or a package the mission loaded under a different name.
@@ -357,6 +367,11 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
+Battlefront II generation 24 corrects the weapon pictures on the battle
+display. Nothing a map borrows changed, so mods prepared with generation 23
+keep playing; their own weapon pictures are corrected when they are next
+prepared.
+
 Battlefront II generation 22 adds meshes requested by mission scripts,
 flyer route groups and ordered skin requests. Upgrading from generation 21
 rebuilds the six stock space maps and their mission effects. It keeps ground
@@ -372,7 +387,7 @@ mission's navigation graph and changes to bot behavior.
 
 A Battlefront II mod can keep a map description while borrowing the game's
 vertex and index files. These files must come from the same preparation
-generation. If an enabled mod was prepared for another generation, the client
+generation, or from generations with the same layout. If an enabled mod was prepared for one with another layout, the client
 names it at the main menu and plays Battlefront II in Classic mode. Opening
 **Mods** prepares each such mod that is on, the smallest first and once a
 start. A player who cancels can turn it off there instead, or choose
