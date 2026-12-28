@@ -325,6 +325,11 @@ impl<'a> Painter<'a> {
         self.matrix[13] = -(pin[1] * self.slack[1] - 0.5) * PLANE[1];
     }
 
+    /// How far apart on the plane `pin` leaves what `other` would leave in one place.
+    pub fn pinned_apart(&self, pin: [f64; 2], other: [f64; 2]) -> [f64; 2] {
+        std::array::from_fn(|i| (pin[i] - other[i]) * (self.viewport[i] / self.unit - PLANE[i]))
+    }
+
     pub fn viewport_point(&self, xy: [f64; 2]) -> [f64; 2] {
         std::array::from_fn(|i| (xy[i] - 0.5) * self.viewport[i] / self.unit + PLANE[i] / 2.)
     }
@@ -615,7 +620,7 @@ impl<'a> Painter<'a> {
     /// The rows `args` takes when broken at spaces to fit `rows.width` (the definition's
     /// `TextBreak Word`), at most `rows.count`.
     pub fn wrapped_rows(&mut self, setting: Setting<'_>, rows: Rows, args: Arguments<'_>) -> usize {
-        self.wrap(setting, rows, 0, None, args)
+        self.wrap(setting, rows, 0, None, false, args)
     }
 
     /// Draw `args` broken at spaces to fit `rows.width`, one row per `rows.step` downward from
@@ -627,19 +632,21 @@ impl<'a> Painter<'a> {
         color: Color,
         args: Arguments<'_>,
     ) -> usize {
-        self.wrap(setting, rows, 0, Some(color), args)
+        self.wrap(setting, rows, 0, Some(color), false, args)
     }
 
     /// [`Painter::set_wrapped`] from the text's row `skip` on: the rows before it are left out.
+    /// With `mark`, a text that goes on past the last row ends in "...".
     pub fn set_wrapped_after(
         &mut self,
         setting: Setting<'_>,
         rows: Rows,
         skip: usize,
         color: Color,
+        mark: bool,
         args: Arguments<'_>,
     ) -> usize {
-        self.wrap(setting, rows, skip, Some(color), args)
+        self.wrap(setting, rows, skip, Some(color), mark, args)
     }
 
     fn wrap(
@@ -648,6 +655,7 @@ impl<'a> Painter<'a> {
         rows: Rows,
         skip: usize,
         color: Option<Color>,
+        mark: bool,
         args: Arguments<'_>,
     ) -> usize {
         let scale = TEXT_SCALE * setting.scale;
@@ -666,7 +674,7 @@ impl<'a> Painter<'a> {
             gap: false,
         };
         let _ = line.write_fmt(args);
-        let text = &line.chars[..line.len.min(glyph_limit)];
+        let text = &mut line.chars[..line.len.min(glyph_limit)];
         let mut omitted = if color.is_some() {
             (line.len - text.len() + line.discarded) * layers
         } else {
@@ -687,6 +695,7 @@ impl<'a> Painter<'a> {
                 };
         let mut start = 0;
         let mut row = 0;
+        let mut width = rows.width;
         while row < rows.count + skip {
             while start < text.len() && text[start] == space {
                 start += 1;
@@ -703,7 +712,7 @@ impl<'a> Painter<'a> {
             let mut run_width = 0.;
             for i in start + 1..=text.len() {
                 run_width += font.width(&text[i - 1..i], scale, spacing);
-                if run_width > rows.width {
+                if run_width > width {
                     fit = i - 1;
                     break;
                 }
@@ -721,6 +730,19 @@ impl<'a> Painter<'a> {
             }
             if fit < text.len() {
                 end = last_space.filter(|&b| b > start).unwrap_or(fit.max(start + 1));
+            }
+            if mark && row + 1 == rows.count + skip {
+                let dots = [glyph(font, '.'); 3];
+                if width < rows.width {
+                    // Broken again with room for the mark, which takes the place of the rest.
+                    end = end.min(text.len().saturating_sub(dots.len())).max(start);
+                    let stop = (end + dots.len()).min(text.len());
+                    text[end..stop].copy_from_slice(&dots[..stop - end]);
+                    end = stop;
+                } else if text[end..].iter().any(|&ch| ch != space) {
+                    width -= font.width(&dots, scale, spacing).max(1.);
+                    continue;
+                }
             }
             if let Some(color) = color.filter(|_| row >= skip) {
                 let run = &text[start..end];

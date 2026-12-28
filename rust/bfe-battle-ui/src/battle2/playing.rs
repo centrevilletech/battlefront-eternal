@@ -1,7 +1,7 @@
 use super::paint::{point, Painter, Rows, Setting, WHITE};
 use super::{
     Aim, AimRelation, BattleView, Caption, ChatEntry, Event, Gauge, Lock, Message, Mode, Role, Slot,
-    SlotKind, Target, Team, MESSAGE_TICKS,
+    SlotKind, Target, Team, MESSAGE_LEAVING_TICKS, MESSAGE_TICKS,
 };
 use bfe_render::hud_model2::{Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Anchor, Color, Instrument, MessagePanel, UV};
@@ -2114,6 +2114,8 @@ const CHAT_GLYPHS: usize = 320;
 const CHAT: Color = [223. / 255., 223. / 255., 32. / 255., 1.];
 /// The entry line when speaking to the team.
 const CHAT_TEAM: Color = [32. / 255., 223. / 255., 32. / 255., 1.];
+/// The entry line's font.
+const ENTRY_FONT: &str = "gamefont_small";
 /// The game's text ids of "Say:", "Say Team:" and the server's own name.
 const SAY: &str = "3dfa66f3";
 const SAY_TEAM: &str = "aebd5182";
@@ -2131,70 +2133,144 @@ pub(super) struct MessageList<'a> {
     pub events: &'a [Event<'a>],
 }
 
-/// The chat's own rows under the kill list, half a row apart: as many as the 2005 HUD leaves
-/// free above its jetpack bar and statistics.
-const CHAT_ROWS: usize = 5;
-/// The chat's share of the headset's one message panel, whose slot has no room for a second list.
+/// The chat's own rows and the part of a row between them and the kill list: what the 2005 HUD
+/// leaves free above its statistics, and enough there for the longest text a server passes on.
+const CHAT_ROWS: usize = 6;
+const CHAT_GAP: f64 = 0.25;
+/// The chat's share of the headset's one message panel, whose slot has no room for a second list,
+/// while kills are listed.
 const HEADSET_CHAT_ROWS: usize = 4;
 
-/// One kind of line in the message list, from `first` rows under its top on at most `most` rows.
+/// One kind of line in the message list, from `first` rows under its top on at most `most` rows,
+/// each `indent` in from the list's left.
 struct Part {
     chat: bool,
     first: f64,
     most: usize,
+    indent: f64,
+}
+
+/// The message list, the element its text is set by, a row's height and how many rows it has:
+/// the definition's `NumLines`, else as many as its rect holds.
+fn message_rows<'a>(p: &Painter<'a>) -> Option<(&'a Widget, &'a Widget, f64, usize)> {
+    let layout = &p.catalog.layout;
+    let list = layout.binding("MultilineText", "player1.message")?;
+    // The list's format element carries the font, alignment, box and default colour.
+    let format = layout.child(list, "format").unwrap_or(list);
+    let step = p.surface.font(super::paint::font_role(&format.font)).height * super::paint::TEXT_SCALE;
+    let rows = if list.lines > 0 {
+        usize::from(list.lines)
+    } else {
+        ((list.rect[3] / step).floor() as usize).max(1)
+    };
+    Some((list, format, step, rows))
+}
+
+/// The rows of a `rows` row list at `top` that the kills keep, and the chat's first row and row
+/// count: under the list, else above it (`entry` is the foot of the line being typed), else a list
+/// too tall for either gives the chat its last rows.
+fn chat_place(top: f64, step: f64, rows: usize, entry: f64) -> (usize, f64, usize) {
+    let chat = rows.min(CHAT_ROWS);
+    let need = (chat as f64 + CHAT_GAP) * step;
+    if top + rows as f64 * step + need <= PLANE[1] {
+        (rows, rows as f64 + CHAT_GAP, chat)
+    } else if top - need >= entry {
+        (rows, -(chat as f64) - CHAT_GAP, chat)
+    } else {
+        let room = ((PLANE[1] - top) / step - CHAT_GAP).max(2.) as usize;
+        let chat = chat.min(room - 1);
+        let kills = rows.min(room - chat);
+        (kills, kills as f64 + CHAT_GAP, chat)
+    }
+}
+
+/// How far in from the list's left its lines between `top` and `foot` clear the jetpack bar,
+/// shown or not, so that they never move with the player's class.
+fn jetpack_indent(p: &Painter<'_>, list: &Widget, [top, foot]: [f64; 2]) -> f64 {
+    let layout = &p.catalog.layout;
+    let Some(fill) = layout.value_bindings("BarBitmap", "player1.jetFuelFraction").next() else {
+        return 0.;
+    };
+    let Some(group) = layout.named("player1jetpackbar") else {
+        return 0.;
+    };
+    // Each is pinned to the window by its own part of the screen.
+    let shift = p.pinned_apart(group.pin, list.pin);
+    let mut right = list.rect[0];
+    for w in std::iter::once(fill).chain(layout.siblings(fill)) {
+        let rect = match w.kind.as_str() {
+            "BarBitmap" => w.rect,
+            "Model3D" => match p.model_rect(&w.mesh, w.at, w.scale) {
+                Some(rect) => rect,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let (sin, cos) = w.turn.sin_cos();
+        let mut low = [f64::MAX; 2];
+        let mut high = [f64::MIN; 2];
+        for [x, y] in [[0., 0.], [rect[2], 0.], [0., rect[3]], [rect[2], rect[3]]] {
+            let (x, y) = (rect[0] + x - w.at[0], rect[1] + y - w.at[1]);
+            let at = [w.at[0] + x * cos - y * sin + shift[0], w.at[1] + x * sin + y * cos + shift[1]];
+            low = std::array::from_fn(|i| low[i].min(at[i]));
+            high = std::array::from_fn(|i| high[i].max(at[i]));
+        }
+        // A bar further in than the list's first quarter is not one to step around.
+        if low[1] < foot && high[1] > top && high[0] < list.rect[0] + list.rect[2] / 4. {
+            right = right.max(high[0] + 4.);
+        }
+    }
+    right - list.rect[0]
 }
 
 /// The kill messages and notices in the game's own list, and the chat apart from them, so that
 /// no number of kills takes a chat line off the screen before its time.
 fn message_feeds(p: &mut Painter<'_>, v: &MessageList<'_>, f: f32) {
     if p.surface.batch_mut().track_anchors {
-        // The chat keeps the panel's top, and the kills take the rows it leaves.
-        let [_, chat] = messages(p, v, Part { chat: true, first: 0., most: HEADSET_CHAT_ROWS }, f, None);
+        // The chat keeps the panel's top, and the kills take the rows it leaves. It has the
+        // whole panel while there are none.
+        let kills = v.events.iter().any(|e| {
+            !matches!(e.message, Message::Chat { .. })
+                && e.audience.includes(v.player, v.team)
+                && e.until_tick.saturating_add(MESSAGE_LEAVING_TICKS) > v.tick
+        });
+        let most = if kills { HEADSET_CHAT_ROWS } else { MessagePanel::ROWS };
+        let chat = messages(p, v, Part { chat: true, first: 0., most, indent: 0. }, f, None);
         let first = chat + chat.min(1.);
-        let most = MessagePanel::ROWS - first.ceil() as usize;
-        messages(p, v, Part { chat: false, first, most }, f, None);
-    } else {
-        let [rows, _] = messages(p, v, Part { chat: false, first: 0., most: usize::MAX }, f, None);
-        messages(p, v, Part { chat: true, first: rows + 0.5, most: CHAT_ROWS }, f, None);
+        let most = MessagePanel::ROWS.saturating_sub(first.ceil() as usize);
+        messages(p, v, Part { chat: false, first, most, indent: 0. }, f, None);
+    } else if let Some((list, _, step, rows)) = message_rows(p) {
+        let top = list.rect[1];
+        let entry = p.line_height(ENTRY_FONT) + 2. * CHAT_TOP;
+        let (kills, first, chat) = chat_place(top, step, rows, entry);
+        messages(p, v, Part { chat: false, first: 0., most: kills, indent: 0. }, f, None);
+        let indent = jetpack_indent(p, list, [first, first + chat as f64].map(|row| top + row * step));
+        messages(p, v, Part { chat: true, first, most: chat, indent }, f, None);
     }
 }
 
 /// The chat alone on the whole list, for a menu: it shows no kill messages.
 pub(super) fn chat_list(p: &mut Painter<'_>, v: &MessageList<'_>, f: f32, band: Option<f64>) {
-    messages(p, v, Part { chat: true, first: 0., most: usize::MAX }, f, band);
+    messages(p, v, Part { chat: true, first: 0., most: usize::MAX, indent: 0. }, f, band);
 }
 
 /// A part of the message list at the top left: its newest messages that fit its rows (the
 /// definition's `NumLines` at most), oldest at the top, each in its own colour. A new line fades
 /// in; a line past its time fades out and the lines under it then move up at the definition's
-/// `ScrollSpeed`. Returns the rows the part may take and the rows it takes now.
-fn messages(p: &mut Painter<'_>, v: &MessageList<'_>, part: Part, f: f32, band: Option<f64>) -> [f64; 2] {
-    let layout = &p.catalog.layout;
-    let Some(list) = layout.binding("MultilineText", "player1.message") else {
-        return [0.; 2];
+/// `ScrollSpeed`. A chat line too long for the part ends in "...". Returns the rows taken now.
+fn messages(p: &mut Painter<'_>, v: &MessageList<'_>, part: Part, f: f32, band: Option<f64>) -> f64 {
+    let Some((list, format, step, rows)) = message_rows(p) else {
+        return 0.;
     };
-    // The list's format element carries the font, alignment, box and default colour.
-    let format = layout.child(list, "format").unwrap_or(list);
     p.place(list.pin);
-    let step = p.surface.font(super::paint::font_role(&format.font)).height * super::paint::TEXT_SCALE;
-    // The definition's NumLines, else as many rows as the list's rect holds.
-    let rows = if list.lines > 0 {
-        usize::from(list.lines)
-    } else {
-        ((list.rect[3] / step).floor() as usize).max(1)
-    };
     // A message longer than the format's box breaks at spaces onto the next row (TextBreak Word).
-    let width = if format.text_box[0] > 0. { format.text_box[0] } else { list.rect[2] };
+    let width = if format.text_box[0] > 0. { format.text_box[0] } else { list.rect[2] } - part.indent;
     // On the statistics page wrap inside the strip left of its title, at the same glyph size.
     let width = band.map_or(width, |pixels| width.min((pixels / p.unit - 2.).max(1.)));
     let panel = p.surface.batch_mut().track_anchors.then(|| MessagePanel::new(step, width));
     let width = panel.as_ref().map_or(width, |s| s.width);
     let rows = if panel.is_some() { rows.min(MessagePanel::ROWS) } else { rows }.min(part.most);
-    let mut top = list.rect[1] + part.first * step;
-    // Under a list a mod keeps at the foot of the screen there is no room: go above it.
-    if part.first > 0. && top + rows as f64 * step > PLANE[1] {
-        top = list.rect[1] - (rows as f64 + 0.5) * step;
-    }
+    let [left, top] = [list.rect[0] + part.indent, list.rect[1] + part.first * step];
     let setting = Setting {
         font: &format.font,
         align: format.align,
@@ -2267,7 +2343,7 @@ fn messages(p: &mut Painter<'_>, v: &MessageList<'_>, part: Part, f: f32, band: 
         let solid = p.surface.solid_texture();
         let batch = p.surface.batch_mut();
         if batch.count + 1 < p.limit {
-            panel.draw(batch, p.matrix, solid, [list.rect[0], top], visible, strength);
+            panel.draw(batch, p.matrix, solid, [left, top], visible, strength);
         }
     }
     // Oldest at the top, newest at the bottom of the list.
@@ -2278,19 +2354,19 @@ fn messages(p: &mut Painter<'_>, v: &MessageList<'_>, part: Part, f: f32, band: 
             let ([a, b, c, d, g], color) = message_text(catalog, v.mode, e, format.color);
             p.glyph_limit = message_glyphs(e);
             let at = Rows {
-                at: [list.rect[0], top + row * step],
+                at: [left, top + row * step],
                 width,
                 step,
                 count: need,
             };
             let color = if panel.is_some() { MessagePanel::ink(color) } else { color };
             let color = faded(color, opacity as f32);
-            p.set_wrapped_after(setting, at, skip, color, format_args!("{a}{b}{c}{d}{g}"));
+            p.set_wrapped_after(setting, at, skip, color, part.chat, format_args!("{a}{b}{c}{d}{g}"));
         }
         row += room;
     }
     p.glyph_limit = labels;
-    [rows as f64, row]
+    row
 }
 
 /// Glyphs a message may hold: a chat line is a name and up to the wire's longest text.
@@ -2305,14 +2381,13 @@ fn message_glyphs(e: &Event<'_>) -> usize {
 /// the message list, with "Say:" or "Say Team:" in the channel's colour, the text after it
 /// and a blinking cursor.
 pub(super) fn chat_entry(p: &mut Painter<'_>, entry: &ChatEntry<'_>) {
-    const FONT: &str = "gamefont_small";
     p.place([0.; 2]);
     let left = p
         .catalog
         .layout
         .binding("MultilineText", "player1.message")
         .map_or(0.01 * PLANE[0], |list| list.rect[0]);
-    let height = p.line_height(FONT);
+    let height = p.line_height(ENTRY_FONT);
     let strip = [-3., CHAT_TOP - 3., p.window_width() + 6., height + 6.];
     let backdrop = p.art("tooltip_bg");
     if backdrop != 0 {
@@ -2327,7 +2402,7 @@ pub(super) fn chat_entry(p: &mut Painter<'_>, entry: &ChatEntry<'_>) {
     };
     let label = p.catalog.localized(key).map_or(word, str::trim);
     let setting = Setting {
-        font: FONT,
+        font: ENTRY_FONT,
         align: 0,
         valign: 0,
         shadow: true,

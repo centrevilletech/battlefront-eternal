@@ -63,19 +63,26 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
     catalog.layout = Layout::read(
         br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
             {"name":"position","values":[10,60]},{"name":"Rect","values":[500,150]},{"name":"NumLines","values":[8]},
-            {"name":"EventText","values":["player1.message"]}]}]}"#
+            {"name":"EventText","values":["player1.message"]}]},
+            {"name":"group","values":["player1jetpackbar"],"children":[{"name":"position","values":[4,280]},
+            {"name":"BarBitmap","values":["fuel"],"children":[{"name":"EventValue","values":["player1.jetFuelFraction"]},
+            {"name":"BitmapRect","values":[15,186]}]}]}]}"#
             .as_slice(),
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
     )
     .unwrap();
     let mut screens = Screens::new(catalog);
     let mut surface = OwnedUiSurface::default();
+    // The newest message runs past its rows, beside the jetpack bar.
+    let (name, long) = ("Cedar".repeat(9), "hold the ford ".repeat(17));
     let events: Vec<_> = (0..40)
         .map(|sequence| Event {
             sequence,
             until_tick: 900 + sequence,
             audience: Audience::All,
-            message: if sequence < 8 {
+            message: if sequence == 7 {
+                Message::Chat { sender: Some(&name), text: &long }
+            } else if sequence < 7 {
                 Message::Chat { sender: Some("Cedar"), text: "hold the ford until the others are back" }
             } else {
                 Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None }
