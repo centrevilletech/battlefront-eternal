@@ -4,18 +4,30 @@
 use super::props::{self, Station, Supplies, Supply, SupplyCandidate};
 use crate::gen::{Store, Unit, Vehicle};
 use crate::store::{DefId, Nullable, Ref};
+use bfe_family::GameFamily;
 use three::Vector3;
+
+/// Only the human award uses the timed hero bar. The same class in a
+/// Hero Assault roster slot takes ordinary healing. Keep negative item effects.
+pub(crate) fn unit_health_gain(family: GameFamily, unit: &Unit, amount: f64) -> f64 {
+    if unit.hero && unit.human && family == GameFamily::Swbf2 && amount > 0.0 {
+        0.0
+    } else {
+        amount
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
     Unit { reference: Ref<Unit>, life: f64, player: bool },
     Hull { reference: Ref<Vehicle>, life: f64 },
 }
-pub struct Prepared { classes: Vec<Option<bool>>, hulls:Vec<Option<(Ref<Vehicle>,bool)>>, ammunition: Vec<Vec<f64>> }
+pub struct Prepared { family: GameFamily, classes: Vec<Option<bool>>, hulls:Vec<Option<(Ref<Vehicle>,bool)>>, ammunition: Vec<Vec<f64>> }
 impl Default for Prepared {
-    fn default() -> Self { Self { classes: Vec::new(), hulls:Vec::new(), ammunition: Vec::new() } }
+    fn default() -> Self { Self { family: GameFamily::default(), classes: Vec::new(), hulls:Vec::new(), ammunition: Vec::new() } }
 }
 impl Prepared {
+    pub fn for_family(family: GameFamily) -> Self { Self { family, ..Self::default() } }
     pub fn class(&mut self, def: DefId, vehicle: bool) {
         self.classes.resize(self.classes.len().max(def.0 as usize + 1), None);
         self.classes[def.0 as usize] = Some(vehicle);
@@ -99,6 +111,7 @@ impl<W: World> Supplies for Pulse<'_, W> {
                 let Some(u) = self.s.unit.get_mut(reference).filter(|u| u.generation == life) else { return 0 };
                 let vehicle = !player && self.prepared.classes[u.class_def.0 as usize].expect("prepared supply class");
                 let (health, ammo) = if vehicle { (supply.vehicle_health, supply.vehicle_ammo) } else { (supply.health, supply.ammo) };
+                let health = unit_health_gain(self.prepared.family, u, health);
                 let mut gave = 0;
                 if let Some(next) = props::supply_health(u.combat.health, u.combat.max_health, health) { u.combat.health = next; gave |= 1; }
                 if ammo > 0.0 { for w in &mut u.combat.weapons {

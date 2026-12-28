@@ -3421,7 +3421,7 @@ impl BattleController {
             camera[1],
             camera[2],
         );
-        super::bug_report::Moment { battle, player, title: format!("{game} {map} {}", self.authority.mode()) }
+        super::bug_report::Moment { battle, player, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
     /// Either report text field is ready for keyboard or controller input.
@@ -3817,6 +3817,10 @@ impl BattleController {
         self.input.sync_swbf2_sprint(own.alive, sprinting, exhausted);
     }
 
+    fn live_turret_input(&self, active_gameplay: bool) -> bool {
+        active_gameplay && self.playback.is_none() && self.input.context() == Some(ControlContext::Turret)
+    }
+
     fn take_step_command(
         &mut self,
         generation: u32,
@@ -3829,7 +3833,7 @@ impl BattleController {
         self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
-        let ((command, mut look, flight, view), actions) = self.input.sample_battle(
+        let (mut commands, actions) = self.input.sample_battle(
             self.input_tick, generation, active_gameplay,
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
@@ -3842,7 +3846,17 @@ impl BattleController {
         } else {
             None
         };
-        self.turn_assist.step(&mut look, command.mouse_scale, turret);
+        let (command, look, ..) = &mut commands;
+        self.turn_assist.step(look, command.mouse_scale, turret);
+        // Apply the sight once, after assist and before local and online delivery
+        // split. Pending commands retain the sensitivity they were sampled with.
+        if self.live_turret_input(active_gameplay) {
+            let rates = self.rate_turret();
+            if let Some(online) = &mut self.scene.online {
+                online.cameras.turret_input(&mut commands, &actions, rates);
+            }
+        }
+        let (command, look, flight, view) = commands;
         (command, look, flight, view, actions)
     }
 
@@ -4176,6 +4190,11 @@ impl BattleController {
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
         if let Some(share) = self.gunner_share().filter(|_| !settings.interface.get_bool("turretTurnAssist")) {
             crate::input::TurnAssist::hold_to_speed(&mut loose, mouse_scale, share);
+        }
+        if self.live_turret_input(active_gameplay) {
+            if let Some(online) = &self.scene.online {
+                online.cameras.turret_look(&mut loose);
+            }
         }
         for (_, _, _, actions, _) in step_cmds.iter().flatten() {
             if actions.map {
@@ -5185,6 +5204,7 @@ impl BattleController {
     // Pausing is a cold diagnostic boundary: record the actual displayed view
     // and input acknowledgement without formatting on the steady render path.
     fn log_control_snapshot(&self) {
+        eprintln!("battle controls input: {}", self.input.controls_line());
         self.scene.log_graphics();
         let (receiver, sender, camera, replay) = match &self.authority {
             BattleAuthority::InstantAction {
@@ -5318,7 +5338,9 @@ impl BattleController {
         match overlays.route(&mut self.input, trigger, down, repeat, self.modifiers_chat) {
             shortcuts::Route::Physical => false,
             shortcuts::Route::Gameplay(key) => {
-                if !self.spawn_ctrl.is_open() && !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
+                // Same doorstep as normal gameplay keys: a player who moves with
+                // T or Y gets the same repeat handling (hold restored, no edge).
+                if !self.spawn_ctrl.is_open() { self.input.key_event(key, down, repeat, self.modifiers_shift_or_ctrl); }
                 true
             }
             shortcuts::Route::MenuKey(key) => {
@@ -5602,12 +5624,12 @@ impl BattleController {
             );
         }
 
-        // 7. Normal 3D gameplay input (`self.input`).
-        if !repeat {
-            if let Some(kc) = dom_code_to_keycode(code) {
-                self.input
-                    .key_with_modifiers(kc, down, self.modifiers_shift_or_ctrl);
-            }
+        // 7. Normal 3D gameplay input (`self.input`). Repeat presses go through too:
+        // held state is coalesced inside, and a first press the window library flags
+        // as a repeat (an earlier release it missed) must still move the soldier.
+        if let Some(kc) = dom_code_to_keycode(code) {
+            self.input
+                .key_event(kc, down, repeat, self.modifiers_shift_or_ctrl);
         }
     }
 

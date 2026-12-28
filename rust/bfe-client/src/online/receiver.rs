@@ -14,6 +14,11 @@ use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 use bfe_sim::wire::{store_world::{buffs, cloak}, PositionBounds};
 
+// Only the shared unit pool releases identities with tombstones. Items
+// and remote droids have independent slots and retain their inactive rows,
+// even when the id and generation match a unit removed in the same delta.
+const UNIT_KINDS: [u32; 4] = [k::SOLDIER, k::DROIDEKA, k::VEHICLE, k::TURRET];
+
 #[derive(Default, Clone, Copy)]
 pub struct Own {
     pub id: f64,
@@ -1007,9 +1012,8 @@ impl Receiver {
             }
             if kind == k::TOMBSTONE {
                 self.publications.push(row, &[]);
-                // Identity is shared across entity kinds, but a late tombstone
-                // cannot remove the newer generation that reused that identity.
-                for removed in k::SOLDIER..=k::REMOTE {
+                // A late tombstone cannot remove a newer generation.
+                for removed in UNIT_KINDS {
                     if let Some(&index) = self.indices.get(&(removed, id)) {
                         if self.facts[index][r::GENERATION] == row[r::GENERATION] {
                             self.indices.remove(&(removed, id));
@@ -1579,7 +1583,7 @@ impl Receiver {
             }
             if kind == k::TOMBSTONE {
                 self.publications.push(row, &[]);
-                for removed in k::SOLDIER..=k::REMOTE {
+                for removed in UNIT_KINDS {
                     if let Some(&index) = self.indices.get(&(removed, id)) {
                         if self.facts[index][r::GENERATION] == row[r::GENERATION] {
                             self.indices.remove(&(removed, id));
@@ -2226,6 +2230,23 @@ impl Receiver {
         let row = &self.facts[index];
         (row[r::GENERATION] == generation).then_some(row)
     }
+    /// Remote slots advance monotonically within an epoch. A missing or
+    /// older snapshot cannot confirm whether a newly announced life exists.
+    pub(super) fn remote_active(&self, id: u32, generation: u32) -> Option<bool> {
+        let own = self.own.remote.filter(|&(slot, _, _)| u32::from(slot) == id).map(|(_, life, _)| life);
+        if own.is_some_and(|life| life > generation) {
+            return Some(false);
+        }
+        if let Some(&index) = self.indices.get(&(k::REMOTE, id)) {
+            let row = &self.facts[index];
+            let life = row[r::GENERATION] as u32;
+            if life >= generation {
+                return Some(life == generation && row[r::ACTIVE] != 0.);
+            }
+        }
+        // The pilot's own correction may precede the shared snapshot.
+        (own == Some(generation)).then_some(true)
+    }
     #[cfg(test)]
     pub(crate) fn insert_fact(&mut self, kind: u32, row: [f64; r::STRIDE]) {
         let index = self.free.pop().unwrap();
@@ -2250,6 +2271,35 @@ impl Receiver {
         }
         seats
     }
+    /// Who sits where in a 2004 battle's vehicles, his team and the tick that says so, by the newest record of each man:
+    /// the live one if it is newer than the last snapshot that came whole, or else that snapshot's.
+    /// A part that comes after one of a later tick is not published, and once its tick is
+    /// acknowledged the server does not send it again. The last argument is the slot of his live
+    /// record, for another man than the player.
+    pub fn leases(&self, mut seat: impl FnMut((u32, u32, usize), u8, f64, Option<usize>)) {
+        let network = self.network.borrow();
+        let whole = network.completed().next();
+        let tick = whole.map_or(f64::NEG_INFINITY, |whole| whole.tick());
+        let live = |id: f64| [k::SOLDIER, k::DROIDEKA].iter().find_map(|&kind| self.indices.get(&(kind, id as u32)));
+        for rider in whole.iter().flat_map(|whole| whole.riders()).filter(|rider| rider.id != self.own.id) {
+            // Without a live record he has been removed since, or came in such a part.
+            let slot = live(rider.id).copied();
+            if slot.map_or(rider.here, |slot| self.facts[slot][r::TICK] <= tick) {
+                seat(rider.lease, rider.team, tick, slot);
+            }
+        }
+        for (slot, row) in self.active_slots() {
+            if row[r::TICK] > tick && row[r::ID] != self.own.id && matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA) {
+                if let Some(lease) = seat_lease(row) {
+                    seat(lease, row[r::TEAM] as u8, row[r::TICK], Some(slot));
+                }
+            }
+        }
+        // The own correction supersedes the player's delayed public lease.
+        if let Some(lease) = self.own.mount.filter(|_| self.own.mount_kind == k::VEHICLE) {
+            seat(lease, self.own.team, self.own.tick, None);
+        }
+    }
     pub fn active(&self) -> impl Iterator<Item = &[f64; r::STRIDE]> {
         self.indices.values().map(|&index| &self.facts[index]).chain(std::iter::once(&self.own_fact).filter(|_| {
             self.corrections != 0
@@ -2263,6 +2313,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bfe_sim::movement::soldier::swbf2::body::REVISION as SOLDIER_REVISION;
     #[test]
     fn server_messages_are_bounded_in_both_games() {
         use bfe_sim::wire::revisions::Plan;
@@ -2343,7 +2394,7 @@ mod tests {
             parts.extend(more);
         }
         let owns: Vec<Vec<u8>> = [6., 3., 9., 9., 12.].into_iter().map(own_datagram).collect();
-        let plan = || Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
+        let plan = || Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
         for second in [false, true] {
             let mut r = Rng(if second { 0x2005_5eed } else { 0x2004_5eed });
             let (mut read, mut refused, mut streams) = (0, 0, 0);
@@ -2537,6 +2588,53 @@ mod tests {
     }
 
     #[test]
+    fn recon_charge_keeps_the_inactive_remote_when_a_soldier_with_the_same_id_leaves() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+
+        // All three pools can issue id 2, generation 1. In the second snapshot
+        // the remote switches off before the soldier's removal is delivered.
+        let slot = |slot, cls, active| WireSlot { slot, entry: WireEntry {
+            cls, entity_id: 2., generation: 1., team: 1., class_id: 3., active,
+            definition_id: 1., seat_slot: -1., ..Default::default()
+        }};
+        let first = WireSnapshot { tick: 3., epoch: 1., world: vec![], slots: vec![
+            slot(0., WireClass::Soldier, false), slot(1., WireClass::Item, true), slot(2., WireClass::Remote, true),
+        ] };
+        let next = WireSnapshot { tick: 6., epoch: 1., world: vec![], slots: vec![
+            slot(1., WireClass::Item, true), slot(2., WireClass::Remote, false),
+        ] };
+        for writes in [None, Some(rev::WRITES)] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if let Some(writes) = writes {
+                receiver.control_family = bfe_family::GameFamily::Swbf2;
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(writes), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let mut encoder = Encoder::new(8);
+            for (snapshot, base) in [(&first, None), (&next, Some(&first))] {
+                for part in encoder.encode(snapshot, base, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, snapshot.tick * 50.);
+                }
+                if base.is_none() {
+                    // The paired own packet commits the baseline for the delta.
+                    let mut own = Writer::default();
+                    own_datagram_into(&mut own, OwnParts {
+                        epoch: 1., tick: 3., interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
+                        correction: None, summaries: None, cosmetics: None,
+                    }).unwrap();
+                    receiver.message(false, &own.0, 150.);
+                }
+                assert_eq!(receiver.fault, None);
+                assert_eq!(receiver.record(k::SOLDIER, 2., 1.).is_some(), base.is_none());
+                assert_eq!(receiver.remote_active(2, 1), Some(base.is_none()));
+                assert!(receiver.record(k::ITEM, 2., 1.).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn a_power_up_with_the_hull_id_and_generation_is_not_the_hull() {
         // A dropped power-up's slot 2, life 1 beside hull 2, generation 1: the
         // item's bucket comes first, so a lookup by id and generation alone
@@ -2632,7 +2730,7 @@ mod tests {
     #[test]
     fn checkpoint_parts_commit_with_the_accepted_correction() {
         use bfe_sim::wire::{checkpoint::{split, Anchor, Identity}, revisions::{Plan, Use, COMBAT, INPUT, SOLDIER}};
-        let carried = Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
+        let carried = Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (COMBAT, Use::Revision(1))] };
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed, receiver.swbf2_plan) = (true, true, Some(carried));
         let identity = |tick: u32| Identity { anchor: Anchor { epoch: 1, tick, subject: 7, life: 1 }, kind: COMBAT, revision: 1 };
@@ -2657,7 +2755,7 @@ mod tests {
         // knows, refuses a part: the server's table is wrong.
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION))] });
         receiver.message(false, &parts[0], 0.);
         assert_eq!(receiver.fault, Some("a Battlefront II record this match does not carry"));
         // A 2004 battle's receiver hands it to the released decoder.
@@ -2689,7 +2787,7 @@ mod tests {
             (receiver.registry, receiver.welcomed, receiver.swbf2_plan) = (true, true, Some(plan));
             receiver
         };
-        let base = vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1))];
+        let base = vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1))];
         let advertised = Plan { kinds: [base.clone(), vec![(91, Use::Skip(2))]].concat() };
         let mut skipped = receiver(advertised.clone());
         skipped.message(false, &part(91, 2), 0.);
@@ -2734,7 +2832,7 @@ mod tests {
             receiver.message(true, format!(r#"{{"type":"welcome","playerId":4,"tick":30{extra}}}"#).as_bytes(), 0.);
             (receiver.welcomed, receiver.fault, receiver.flight_ceiling)
         };
-        let plan = || Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1))] });
+        let plan = || Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SIT_OUT, Use::Revision(1))] });
         for ceiling in [40., 1800., 200., -12.5, 3.4028234663852886e38] {
             assert_eq!(welcome(plan(), &format!(r#","flightCeiling":{ceiling:?}"#)), (true, None, Some(ceiling)), "{ceiling}");
         }
@@ -2775,7 +2873,7 @@ mod tests {
         use bfe_sim::wire::revisions::{Plan, Use, INPUT, SOLDIER, SOLDIER_DISPLAY};
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SOLDIER_DISPLAY, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SOLDIER_DISPLAY, Use::Revision(1))] });
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
         let mut send = |receiver: &mut Receiver, tick: f64, life: f64, flags: u8| {
             let field = WireField { id: 100_005., schema: f64::from(DISPLAY_SCHEMA), generation: life, payload: vec![1, 0, 0, 128, flags] };
@@ -2884,7 +2982,7 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SOLDIER_DISPLAY, Use::Revision(1))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (SOLDIER_DISPLAY, Use::Revision(1))] });
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
         let field = |id: f64| WireField { id, schema: f64::from(DISPLAY_SCHEMA), generation: 1., payload: vec![1, 0, 0, 128, 1] };
         let at = |tick: f64, world: Vec<WireField>| WireSnapshot { tick, epoch: 1., slots: vec![], world };
@@ -3040,7 +3138,7 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.network.borrow_mut().admit_swbf2();
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (WORLD_ANIM, Use::Revision(world_anim::CLOCKS_ONLY))] });
         let mut payload = world_anim::CLOCKS_ONLY.to_le_bytes().to_vec();
         world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
         let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
@@ -3197,7 +3295,7 @@ mod tests {
     fn local_swbf2_receiver_decodes_swbf2_soldier_display_without_network_plan() {
         use bfe_sim::gen::{WireField, WireSnapshot};
         use bfe_sim::movement::soldier::swbf2::{
-            body::{self, DISPLAY_SCHEMA},
+            body::DISPLAY_SCHEMA,
             RollDirection,
         };
         let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -3206,7 +3304,7 @@ mod tests {
 
         // Revision 1 + 9-byte rolling-forward display (energy 0x8000, Forward<<1, start tick 37, heading 0).
         let mut payload = Vec::with_capacity(11);
-        payload.extend_from_slice(&body::REVISION.to_le_bytes());
+        payload.extend_from_slice(&1u16.to_le_bytes());
         payload.extend_from_slice(&[0, 128, (RollDirection::Forward as u8) << 1]);
         payload.extend_from_slice(&37u32.to_le_bytes());
         payload.extend_from_slice(&0u16.to_le_bytes());

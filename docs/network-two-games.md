@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-62`. The previous revision was `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-61`. This applies to
+`bfe-sim-62`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -154,7 +154,7 @@ shared framing changes.
 | Kind | Number | Writer | This build | Required | Carrier |
 | --- | ---: | --- | --- | --- | --- |
 | Input tables | 1 | client | revision 1 | yes | input packet actions and held codes |
-| Soldier own body | 2 | server | revision 1 | yes | own correction body `0x82` |
+| Soldier own body | 2 | server | revision 2 | yes | own correction body `0x82` |
 | Soldier display | 3 | server | revision 2 | no | world field `0x0203` |
 | Combat checkpoint | 4 | server | draft | | checkpoint parts |
 | Combat display | 5 | server | revision 2 | no | world field `0x0205` |
@@ -191,7 +191,7 @@ The server hello of a 2005 match keeps the released keys (`protocol`,
 ```json
 "battle": {"family": "swbf2", "mode": "eli", "map": "swbf2/kam9",
            "match": "5eed0123456789abcdef0123456789ab",
-           "records": "AQEAAQIBAAEDAQAAEgEAABgBAAEZAQAAGgEAARsBAAAcAQAB"}
+           "records": "AQEAAQICAAEDAQAAEgEAABgBAAEZAQAAGgEAARsBAAAcAQAB"}
 ```
 
 with exactly those five keys: `mode` a playlist token of 1 to 32 lowercase
@@ -470,12 +470,18 @@ The 2005 mover reports after each tick whether that tick lets a firearm fire
 (not while sprinting or rolling). The authority's combat and the client's
 replayed weapons both apply the same answer for the same tick.
 
-## Soldier records (revision 1)
+## Soldier records
 
 **Soldier body `0x82`** (kind 2) is a 2005 soldier's own-body correction
-inside the own correction envelope (schema 11): the revision (u16, 1), the
-compact soldier body of schema 6, unchanged, then a suffix of exact
-little-endian values:
+inside the own correction envelope (schema 11). Ground and Space matches
+require revision 2. All soldier classes now use 20 for horizontal jet
+acceleration when they omit `JetAcceleration`. A peer using revision 1
+would replay the same correction differently, so either side refuses a
+mismatch at the hello.
+
+Only the leading revision (`u16`, little-endian, 2) changes on the wire.
+The compact soldier body of schema 6 and the suffix keep their layout.
+The suffix stores the following values in little-endian order.
 
 - `energy:f64`, signed, within the class's energy floor and capacity;
 - `moves:u8`: bit 0 sprint, bits 1 and 2 the roll (0 none, 1 forward, 2
@@ -766,7 +772,7 @@ indices, finite clocks, deflect masks, target lives) before either the combo
 or the throw is restored. The soldier body's bits 3 and 4, once meant to say
 that a correction has a checkpoint (combo, thrown saber), carry the waiting
 trigger presses from `bfe-sim-41`: the checkpoint's presence needs another
-home (a byte of its own) in the next revision of kind 2.
+home (a byte of its own) in a future revision of kind 2.
 
 The authority applies a hero's block and its other durable edges one an
 application tick, in the order they were sent, within the life they were
@@ -918,6 +924,19 @@ records section into fixed stack storage with zero extra heap allocations and
 feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant
 Action and network players.
+
+**A stick turn in a seat** (both games, no record). In a pilot's seat, and at a
+2005 gun, the stick turns by its speed, and a gun's sight sends its turn keys
+the same way. A command that starts, changes or ends such a turn goes on its own
+tick, and in two packets beside the newest one. A packet has room for eight
+commands: those never sent yet come before the ones it repeats. Each command
+names the view context with its own axes, and equal contexts are written once. A
+held speed keeps the ordinary rate of one packet every second tick. On foot, and
+in a seat where only keys or the mouse turn, none of this applies. In a ship
+battle the pilot record above carries each command's stick.
+
+A key change waiting for its receipt is repeated only in the seat it was made
+in. The server counts a stick off its centre as activity, as it does a held key.
 
 **Starfighters, seats and cockpit state** (kind 17, revision 1, required in
 Space matches). Two carriers:

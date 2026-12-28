@@ -67,6 +67,30 @@ class StaleSideTests(unittest.TestCase):
 
 
 class CommandPostPresentationTests(unittest.TestCase):
+    def test_unlit_objective_does_not_hide_later_posts_or_change_capture_rules(self):
+        classes = {
+            'tower': {'base': 'commandpost', 'props': [
+                ('MaxHealth', '400'), ('NeutralizeTime', '8'), ('CaptureTime', '7'), ('MapScale', '4')]},
+            'outpost': {'base': 'commandpost', 'props': [
+                ('NeutralizeTime', '20'), ('CaptureTime', '15'), ('MapScale', '2'),
+                ('HoloOdf', 'lamp'), ('HoloTurnOnTime', '1.5'),
+                ('HoloImageGeometry', 'North Sun'), ('HoloImageGeometry', 'South Moon')]},
+            'lamp': {'base': 'hologram', 'props': [('HoloHeight', '5')]},
+        }
+        records = [{'name': name, 'class': kind, 'xfrm': IDENTITY, 'props': []}
+                   for name, kind in [('a', 'tower'), ('b', 'outpost'), ('c', 'outpost')]]
+        posts, settings, holo = extract.command_posts(records, classes, {}, [], 'island', {})
+        self.assertEqual([post['holoOdf'] for post in posts], [None, 'lamp', 'lamp'])
+        self.assertIs(holo, classes['lamp'])
+        self.assertEqual(settings, {
+            'neutralizeTime': 8, 'captureTime': 7, 'mapScale': 4, 'holoTurnOnTime': 1.5,
+            'logos': {'north': 'sun', 'south': 'moon'},
+        })
+
+        _, unlit, holo = extract.command_posts(records[:1], classes, {}, [], 'island', {})
+        self.assertIsNone(holo)
+        self.assertEqual(unlit['logos'], {})
+
     def test_campfires_and_drops_are_neither_drawn_nor_holograms(self):
         classes = {
             'com_bldg_controlzone': {'base': 'commandpost', 'props': [
@@ -81,7 +105,7 @@ class CommandPostPresentationTests(unittest.TestCase):
             {'name': 'cp9', 'class': 'com_bldg_untakeable_controlzone', 'xfrm': IDENTITY, 'props': [('Team', '1')]},
         ]
         regions = [{'name': 'CP1Capture', 'type': 'cylinder', 'matrix': extract.mat4(IDENTITY), 'size': [5, 2, 5]}]
-        posts, _ = extract.command_posts(records, classes, {}, regions, 'tatooine1', {})
+        posts, _, _ = extract.command_posts(records, classes, {}, regions, 'tatooine1', {})
         cp1, ts1, cp9 = posts
         self.assertEqual((cp1['team'], cp1['mapTexture'], cp1['mapScale'], cp1['holoOdf']), (3, 'hud_flag_icon', 2.5, 'com_holo_controlzone'))
         self.assertIsNotNone(cp1['capture'])

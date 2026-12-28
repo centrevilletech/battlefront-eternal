@@ -140,6 +140,9 @@ pub struct InstalledMod {
     pub missing_parts: Vec<String>,
 }
 
+/// Preparation lists lost maps separately from missing optional pieces.
+pub const MAP_LEFT_OUT: &str = "Map left out: ";
+
 impl InstalledMod {
     /// Whether this mod has add-on maps, preparable replacements or a Shader Patch look whose
     /// prepared overlay for the current generation is not ready yet.
@@ -608,10 +611,13 @@ impl ModContext {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}{SKIPPED_FOR_NOW}"));
             } else if let Some(error) = overlay_error(&root) {
                 record.problems.push(format!("{PREPARATION_FAILED}{error}"));
-            } else if prepared_ready && record.game == GameFamily::Swbf2 && !record.addon_dirs.is_empty()
-                && matches!(check, Ok(Some(..11)))
-            {
-                record.problems.push("Choose Prepare Again if soldiers are missing from this add-on.".into());
+            } else if prepared_ready && !record.addon_dirs.is_empty() {
+                match (record.game, check) {
+                    (GameFamily::Swbf2, Ok(Some(..12))) | (GameFamily::Swbf1, Ok(Some(..4))) => {
+                        record.problems.push("Choose Prepare Again if soldiers are missing or the server reports different map content.".into());
+                    }
+                    _ => {}
+                }
             }
         }
         let picture_path = record.local_picture.as_ref().and_then(|rel| {
@@ -2815,6 +2821,35 @@ mod tests {
     }
 
     #[test]
+    fn addon_folder_zip_and_collection_install_for_both_games() {
+        for (game, script) in [(GameFamily::Swbf1, LUA40), (GameFamily::Swbf2, LUA50)] {
+            let root = temp("map-layouts");
+            let ctx = context(&root, [true, true]);
+            let collection = root.join("AddOn");
+            let files = [("addme.script", script), ("Data/_LVL_PC/mission.lvl", script)];
+            for name in ["ABC", "DEF"] {
+                let folder = collection.join(name);
+                fs::create_dir_all(folder.join("Data/_LVL_PC")).unwrap();
+                for (path, data) in files {
+                    fs::write(folder.join(path), data).unwrap();
+                }
+            }
+            let archive = root.join("single.zip");
+            zip(&archive, &files);
+            for (path, dirs) in [(collection.join("ABC"), vec!["."]), (archive, vec!["."]), (collection, vec!["ABC", "DEF"])] {
+                let installed = install(&ctx, &path, None);
+                assert_eq!(installed.record.game, game);
+                assert_eq!(installed.record.addon_dirs, dirs);
+                assert!(installed.record.replaces.is_empty());
+                for dir in dirs {
+                    assert!(detect::addon_has_game_files(&installed.dir.join("source"), dir));
+                }
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
     fn a_2004_addon_is_told_apart_and_waits_for_its_game() {
         let root = temp("swbf1");
         let ctx = context(&root, [false, true]);
@@ -4571,13 +4606,13 @@ echo '@@{"event":"finished"}'
         let dir = record.active_prepared_dir(&ctx.mods_dir).unwrap();
         let path = bfe_content::layout::family_dir(&dir, record.game).join(".prepare-mod.json");
         let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for version in [10, 11] {
+        for version in [10, 11, 12] {
             receipt["version"] = version.into();
             fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
             let listed = ctx.installed(record.clone(), None);
             assert!(listed.prepared_ready);
             let reminder = listed.record.problems.iter().any(|p| p.contains("Prepare Again if soldiers are missing"));
-            assert_eq!(reminder, version == 10);
+            assert_eq!(reminder, version < 12);
         }
         let _ = fs::remove_dir_all(root);
     }
@@ -4831,6 +4866,17 @@ exit 1
         assert_eq!(installed.record.missions[0].id, "swbf1/qq1:cw:conquest");
         let mod_root = installed.dir.join("prepared").join(&generation);
         assert!(mod_root.join("maps/qq1/map.json").is_file(), "a 2004 root is the prepared folder itself");
+        let path = mod_root.join(".prepare-mod.json");
+        let original = fs::read(&path).unwrap();
+        let mut receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        for version in [3, 4] {
+            receipt["version"] = version.into();
+            fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+            let listed = ctx.installed(installed.record.clone(), None);
+            assert!(listed.prepared_ready);
+            assert_eq!(listed.record.problems.iter().any(|p| p.contains("different map content")), version == 3);
+        }
+        fs::write(&path, original).unwrap();
         assert_eq!(fs::read(mod_root.join("common/shell/shell.json")).unwrap(), b"mod catalog", "its own menu catalog stays");
         assert_eq!(fs::read(mod_root.join("common/common.json")).unwrap(), b"library", "the library's files are linked in");
         assert_eq!(fs::read(mod_root.join("sides/rep/units.json")).unwrap(), b"library side");

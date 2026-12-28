@@ -38,14 +38,14 @@ pub(crate) fn has_melee_weapon(record: &Value) -> bool {
 }
 
 /// A class's jetpack: none unless its properties give a jump or a push.
-/// Every jet number it names must be finite and nonnegative (an absent one
-/// is zero); `JetEnergyDrain` is the energy one ignition costs; `JetType`
-/// "hover" hovers.
+/// Jet numbers must be finite and nonnegative. JetAcceleration defaults
+/// to 20 for all soldiers. Other missing jet numbers default to zero.
 pub fn jetpack(record: &Value) -> Result<Option<Jetpack>, String> {
     let get = |name: &str| pairs(record).rev().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, v)| v);
     let number = |name: &str| match get(name) {
         Some(value) => value.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.)
             .ok_or_else(|| format!("invalid infantry property {name}")),
+        None if name == "JetAcceleration" => Ok(20.),
         None => Ok(0.),
     };
     let jump = number("JetJump")?;
@@ -454,13 +454,28 @@ mod tests {
         let bare = with(&[("JetPush", "2"), ("JetType", "hover"), ("JetFuelCost", ".36")]).unwrap().jetpack.unwrap();
         assert_eq!((bare.physics.push, bare.physics.cost, bare.physics.hover, bare.energy_cost), (2., 0.36, true, 0.));
         let energy = with(&[("JetJump", "2"), ("jetjump", "9"), ("JetEnergyDrain", "13")]).unwrap().jetpack.unwrap();
-        assert_eq!((energy.physics.jump, energy.physics.push, energy.physics.hover, energy.acceleration), (9., 0., false, 0.));
+        assert_eq!((energy.physics.jump, energy.physics.push, energy.physics.hover, energy.acceleration), (9., 0., false, 20.));
         assert_eq!(energy.energy_cost, 13.);
         assert_eq!(with(&[("JetPush", "3"), ("JetEnergyDrain", "0")]).unwrap().jetpack.unwrap().energy_cost, 0.);
         for (key, value) in [("JetJump", "NaN"), ("JetPush", "-1"), ("JetEnergyDrain", "fast"), ("JetFuelCost", "inf")] {
             let rows = [("JetJump", "4"), (key, value)];
             assert_eq!(with(&rows).unwrap_err(), format!("invalid infantry property {key}"), "{key} {value}");
         }
+    }
+
+    #[test]
+    fn jet_acceleration_defaults_independently_of_wings_and_ground_speed() {
+        let mut rows = vec![("JetPush", "6"), ("Acceleraton", "23"), ("JetType", "Hover")];
+        let rate = |rows: &[(&str, &str)]| jetpack(&record(rows)).unwrap().unwrap().acceleration;
+        assert_eq!(rate(&rows), 20.);
+        rows.push(("animatedaddon", "Wings"));
+        assert_eq!(rate(&rows), 20.);
+        rows.push(("JetAcceleration", "0"));
+        assert_eq!(rate(&rows), 0.);
+        rows.push(("jetacceleration", "17"));
+        assert_eq!(rate(&rows), 17.);
+        rows.push(("JetAcceleration", "-1"));
+        assert!(jetpack(&record(&rows)).is_err());
     }
 
     // The body takes the class's last readable Acceleration; the soldier

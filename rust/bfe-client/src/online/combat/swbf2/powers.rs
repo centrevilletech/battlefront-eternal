@@ -1728,6 +1728,7 @@ mod tests {
     fn buffs_from_snapshots_follow_local_and_remote_lives_without_cast_events() {
         use bfe_presentation::layout::{command as c, frame as f, header as h, VERSION};
         use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::movement::soldier::swbf2::body::REVISION as SOLDIER_REVISION;
         use bfe_sim::wire::{buffered::Encoder, revisions::{Plan, Use, BUFFS, INPUT, SOLDIER}, store_world::buffs, PositionBounds};
         let names: Vec<_> = BUFF_DEFAULTS.iter().enumerate().map(|(i, s)| (s.to_string(), i + 1)).collect();
         let pack = bfe_content::json::parse(r#"{"bindings":{"entc/custom":{"BuffDefenseEffect":[]}}}"#).unwrap();
@@ -1742,7 +1743,7 @@ mod tests {
             (receiver.registry, receiver.welcomed) = (true, true);
             if remote {
                 receiver.network.borrow_mut().admit_swbf2();
-                receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (BUFFS, Use::Revision(1))] });
+                receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(SOLDIER_REVISION)), (BUFFS, Use::Revision(1))] });
             }
             let mut encoder = Encoder::new(8);
             let mut send = |receiver: &mut Receiver, tick: f64, epoch: f64, rows: &[(u8, u8, u8)]| {

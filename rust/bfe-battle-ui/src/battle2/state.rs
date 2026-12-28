@@ -386,6 +386,9 @@ impl Default for Target<'_> {
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub struct Contact<'a> {
+    /// Battlefield heading for an up-pointing icon. Other symbols stay upright.
+    #[serde(default)]
+    pub yaw: Option<Sample>,
     #[serde(default)]
     pub post_number: Option<u32>,
     #[serde(default = "contact_scale")]

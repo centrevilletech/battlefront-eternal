@@ -267,7 +267,8 @@ either.
   AnimationSpeed. Backward plays the same steps in reverse at the same pace.
   The 2005 game does read MaxSpeed. Neither game's walker class reads
   MaxStrafeSpeed: a walker only moves along its heading, and A/D turn it
-  ("Steering a walker"). In 2004 MaxSpeed only tells the AI what to expect.
+  ("Steering a walker"). Neither carries sideways speed through a turn: only what it
+  slides along moves it off its heading. In 2004 MaxSpeed only tells the AI what to expect.
   How fast a walker starts and stops (its Acceleraton, and for an animal its
   gallop reached in 1/Acceleraton s) is the port's.
 
@@ -480,6 +481,11 @@ of reach; the AT-ST, AT-AT, AAT and the other enclosed seats show nobody,
 the player included: `VehicleDriver.presentRider` hides his body there every
 frame, since each correction from the world shows it again (otherwise it
 stands on top of the droid starfighter on Bespin: Platforms).
+
+A hull seat can name a pilot animation the prepared banks lack: of the stock
+2004 hulls only the gunship's passenger does (`standing`) without a stand-in
+clip. Its rider plays his own standing idle, still on the deck whatever the
+hull's speed and turns (`rust/bfe-presentation`, `units.rs`).
 
 In both games, an enclosed first-person camera hides the exterior hull and
 the protected riders aboard that particular vehicle. This keeps the rear
@@ -717,6 +723,14 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   over a quarter second: in a world on the tick clock (its fire point moves
   with it, so a round fired during the kick leaves from further back), and
   in every client from the shot, on the client's own clock.
+- A walker's turret, aimer and barrel nodes start from the model's rest pose
+  on every frame, crewed or empty, standing, walking or dying: only the aim
+  and the recoil move them, as the original draws them. Its clips' keys for
+  these nodes are left out class by class, in both games: two classes may
+  share a model and aim different nodes (`VehicleTemplate::clips_of`; the
+  2005 loader gives such a class a model record of its own). The AT-AT's clips key
+  its head half a turn round and its guns to match, so playing them put the
+  guns metres away from a head that follows its gunner.
 - `FireOutsideLimits` is per aimer (0 unless set): an aimer whose step had
   to be held back at its `AimerYawLimits` or `AimerPitchLimits` fires no
   round (the shot's turn still passes) unless it says 1. An axis
@@ -792,7 +806,12 @@ while nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than
 a tenth of the way, along or across) and its `BoostTurnSpeed` while it boosts,
 as that game does for players and bots alike. The class values: the AT-RT 0.8,
 0.6 and 0.4, the AT-ST 0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and
-0.03 radians a second. A 2004 walker turns at its `MaxTurnSpeed`.
+0.03 radians a second.
+
+A 2004 walker, animals among them, turns its hull at twice its `StoppedTurnSpeed` (0.1 where
+its class names none), walking or not: the AT-ST at 1, the spider walker and the AT-TE at
+0.2, the AT-AT at 0.1, the tauntaun and the kaadu at 2 radians a second. Its `MaxTurnSpeed` is
+only how far past the arc a driver's look must go in a second to ask for all of it.
 
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
@@ -812,7 +831,8 @@ reticle stays where they can fire. A look past the limit turns the hull after
 him, at most at its turn rate (`walker::steer_by_person`). His aim never
 leaves the arc: his look keeps the turn he is still owed, up to two ticks of
 it. The client's prediction runs the same rule and holds the look it has not sent yet to the
-same arc.
+same arc. The hull is drawn between its last two ticks, and so is the turn it gives his view:
+his camera does not step against the hull at high frame rates.
 
 - **2004:** A/D turn the hull at its turn rate and the view rides along with
   it. The mouse shares what the key leaves over.
