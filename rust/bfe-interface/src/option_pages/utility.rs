@@ -296,6 +296,21 @@ mod tests {
     }
 
     #[test]
+    fn utilities_leave_the_2004_squad_order_keys_available() {
+        let mut ctrl = controls(Swbf1);
+        let revision = ctrl.settings.revision;
+        for row in 0..3 {
+            begin(&mut ctrl, row);
+            for key in ["F1", "F2", "F3", "F4"] {
+                ctrl.on_key_down(key, false);
+                assert!(ctrl.capturing_utility(), "row {row} took {key}");
+            }
+            ctrl.on_key_down("Escape", false);
+        }
+        assert_eq!(ctrl.settings.revision, revision);
+    }
+
+    #[test]
     fn flight_and_stats_cannot_take_each_others_keys_in_2004() {
         let mut ctrl = controls(Swbf1);
         begin(&mut ctrl, 2);
