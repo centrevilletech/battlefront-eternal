@@ -2431,6 +2431,59 @@ fn recorder_uses_the_supplied_file_index_for_each_query() {
 }
 
 #[test]
+fn recorder_userscripts_prints_missions_in_order_each_with_its_configurations() {
+    // Several missions by several configurations: the printed runs stay in mission
+    // order with each mission's configurations in spec order, each configuration sees
+    // only its own extra file, and a configuration whose calls match a mission's first
+    // is printed as the same as it.
+    let probe = synthetic_chunk(
+        b"@probe.lua",
+        &[b"ScriptCB_IsFileExist", b"SIDE\\\\Skinchanger\\\\CW.lvl", b"FOUND", b"absent.lvl", b"MISSING",
+          b"ReadDataFile", b"side/army.lvl"],
+        &[
+            5, 1 | (1 << 24) | (1 << 6), 25 | (2 << 15) | (2 << 6), 7 | (2 << 6),
+            5, 1 | (1 << 24) | (3 << 6), 25 | (2 << 15) | (2 << 6), 7 | (4 << 6),
+            5 | (5 << 6), 1 | (1 << 24) | (6 << 6), 5 | (2 << 24) | (2 << 6),
+            5 | (3 << 24) | (4 << 6), 25 | (4 << 15) | (1 << 6),
+            27 | (1 << 15),
+        ],
+    );
+    let lvl = build_synthetic_lvl(&[("alpha", &probe), ("beta", &probe), ("gamma", &probe)]);
+    let dir = std::env::temp_dir().join(format!("bfe-userscripts-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mission = dir.join("missions.lvl");
+    let spec = dir.join("replay.json");
+    std::fs::write(&mission, &lvl).unwrap();
+    let missions: Vec<_> = ["alpha", "beta", "gamma"].iter()
+        .map(|name| serde_json::json!({"id": name, "archive": mission, "script": name}))
+        .collect();
+    std::fs::write(&spec, serde_json::json!({
+        "missions": missions,
+        "userScripts": [], "present": ["side/skinchanger/cw.lvl"],
+        "configurations": [{"id": "base"}, {"id": "custom", "present": ["absent.lvl"]}, {"id": "again"}]
+    }).to_string()).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bfe-script-tool"))
+        .arg("userscripts").arg(&spec).output().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replay: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let runs = replay["runs"].as_array().unwrap();
+    let order: Vec<(&str, &str)> = runs.iter()
+        .map(|run| (run["mission"].as_str().unwrap(), run["configuration"].as_str().unwrap()))
+        .collect();
+    assert_eq!(order, [
+        ("alpha", "base"), ("alpha", "custom"), ("alpha", "again"),
+        ("beta", "base"), ("beta", "custom"), ("beta", "again"),
+        ("gamma", "base"), ("gamma", "custom"), ("gamma", "again"),
+    ]);
+    for at in [0, 3, 6] {
+        assert_eq!(runs[at]["manifest"]["calls"][0]["args"][2].as_f64().unwrap(), 0., "base lacks the file");
+        assert_eq!(runs[at + 1]["manifest"]["calls"][0]["args"][2].as_f64().unwrap(), 1., "custom has it");
+        assert_eq!(runs[at + 2]["same"], "base", "again answers as base does");
+    }
+}
+
+#[test]
 fn recorder_preload_scripts_and_answered_queries_work_for_globals_and_manifests() {
     let enc_abx = |op: u32, a: u32, bx: u32| -> u32 { op | (bx << 6) | (a << 24) };
     let enc_abc = |op: u32, a: u32, b: u32, c: u32| -> u32 {

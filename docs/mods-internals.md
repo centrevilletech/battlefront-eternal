@@ -873,6 +873,14 @@ field identifies the exact body or sheet, so two choices can use different asset
 same authored name. A successful combination that restores the defaults keeps an empty
 set. The client and server then skip the individual changes for that combination.
 
+The replays run in batches of a bounded count, a few recorder processes at a time (by
+cores and free memory), and each phase logs its time. A batch whose recorder process
+fails or passes its allowance is split until the mission behind it stands alone and
+retried once; a second process failure fails the step naming that mission, so a mod is
+never marked complete with looks lost to a process failure. Errors the recorder itself
+reports for a replay stay per-mission, as they always were. All replay passes together
+have one total time limit.
+
 File queries during setup use the active game tree. The option flags belong to the
 selected configuration. Each prepared mission keeps its positive setup probes so the
 simulation can repeat those answers without reading the installation.

@@ -33,10 +33,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+import zero_memory
 from zero_family import script_tool, script_tool_args
 from zero_mod_options import load_options_spec
 from zero_mod_replace import SWBF2_NO_EFFECT_TARGETS, load_replaces
@@ -62,6 +66,26 @@ CONFIGURATION_LIMIT = 512
 # Missions replayed by one run of the script recorder, whose output stays in memory.
 MISSION_BATCH = 8
 RUN_TIMEOUT_SECONDS = 1800
+# Replays (missions by configurations) in one recorder run: small enough that a finished
+# batch lands, and progress with it, every few seconds on a slow computer, and that a
+# wedged batch can be split down to the mission that wedges.
+REPLAYS_PER_BATCH = 512
+# A batch's allowance: a base for starting the recorder on a computer whose antivirus
+# inspects each new program, then so much a replay (measured at a few milliseconds on a
+# fast computer, so a wide margin). A batch past it is stopped and split, never waited
+# on: see replay_recorded.
+BATCH_BASE_TIMEOUT = 20
+BATCH_PER_REPLAY_TIMEOUT = 0.25
+# Every replay pass of the step together may take this long: past it the step fails
+# plainly instead of holding the preparation for an hour.
+STEP_REPLAY_LIMIT_SECONDS = 1800
+# Distinct batches that fail before any batch has finished before the step gives up
+# plainly: a recorder that cannot run at all must say so in minutes, not retry forever.
+FAILED_BATCHES_BEFORE_GIVING_UP = 3
+# Recorders running at once at most, and what each is planned at: each holds its archives
+# and its printed record, and a computer with little memory must not be filled with them.
+MAX_REPLAY_WORKERS = 4
+RECORDER_MB = 512
 PROBLEM_LIMIT = 40
 # Calls that only ask the game something: nothing they do is left unread.
 QUERY_PREFIXES = ("Get", "Is", "ScriptCB_Get", "ScriptCB_Is", "uf_is", "uf_get", "print")
@@ -169,9 +193,126 @@ def step_progress(fraction):
         print("@@" + json.dumps({"event": "progress", "progress": round(fraction, 3)}), flush=True)
 
 
-def replay(missions, scripts, configurations, work, label, span=(0., 1.)):
-    """The script recorder's runs of each mission for each configuration, a few missions to a run
-    so no run's record grows past what it is allowed to print."""
+class _BatchFailed(Exception):
+    """One recorder run that did not finish, with the plain reason its replays carry."""
+
+
+class _Stalls:
+    """How the batches of the step's replay passes have gone, shared by their workers and
+    kept across passes: the step's total time limit, and a recorder whose first distinct
+    batches all fail being given up on plainly instead of retried per mission."""
+
+    def __init__(self, deadline):
+        self.lock = threading.Lock()
+        self.deadline = deadline
+        self.failed_batches = set()
+        self.succeeded = False
+        self.last_reason = ""
+
+    def attempt(self, origin):
+        """The seconds left for one recorder run of batch `origin`, or a plain failure."""
+        with self.lock:
+            if not self.succeeded and len(self.failed_batches - {origin}) >= FAILED_BATCHES_BEFORE_GIVING_UP:
+                raise RuntimeError(
+                    "The class looks could not be read: the script recorder did not finish "
+                    f"its first {FAILED_BATCHES_BEFORE_GIVING_UP} batches ({self.last_reason}). "
+                    "Close other programs and choose TRY AGAIN.")
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError(
+                    "The class looks could not be read: reading them passed the step's "
+                    f"{STEP_REPLAY_LIMIT_SECONDS} second limit ({self.last_reason or 'still running'}). "
+                    "Close other programs and choose TRY AGAIN.")
+            return left
+
+    def failure(self, origin, reason):
+        print(f"skins: a replay batch did not finish: {reason}", flush=True)
+        with self.lock:
+            self.failed_batches.add(origin)
+            self.last_reason = reason
+
+    def success(self):
+        with self.lock:
+            self.succeeded = True
+
+
+def _batch_timeout(replays, stalls, origin):
+    return max(1.0, min(RUN_TIMEOUT_SECONDS,
+                        BATCH_BASE_TIMEOUT + BATCH_PER_REPLAY_TIMEOUT * max(1, replays),
+                        stalls.attempt(origin)))
+
+
+def _attempt(exe, spec, path, stalls, origin):
+    """One recorder run's runs, or _BatchFailed with the plain reason it did not finish.
+    Only a failure of the recorder process itself lands here: an error the recorder
+    reports for one replay stays in its runs, as before."""
+    replays = len(spec["missions"]) * len(spec["configurations"])
+    timeout = _batch_timeout(replays, stalls, origin)
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    try:
+        run = subprocess.run([str(exe), *script_tool_args(), "userscripts", str(path)], capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        reason = f"the user script replay did not finish (timed out after {timeout:.0f} seconds)"
+        stalls.failure(origin, reason)
+        raise _BatchFailed(reason)
+    except OSError as error:
+        reason = f"the script recorder could not be run ({error})"
+        stalls.failure(origin, reason)
+        raise _BatchFailed(reason)
+    if run.returncode != 0:
+        tail = (run.stderr or run.stdout or "").strip().splitlines()
+        reason = (f"bfe-script-tool userscripts failed (rc={run.returncode})"
+                  + (f": {tail[-1][:200]}" if tail else ""))
+        stalls.failure(origin, reason)
+        raise _BatchFailed(reason)
+    try:
+        found = json.loads(run.stdout).get("runs")
+    except (ValueError, AttributeError):
+        found = None
+    if not isinstance(found, list):
+        reason = "bfe-script-tool userscripts printed no runs"
+        stalls.failure(origin, reason)
+        raise _BatchFailed(reason)
+    stalls.success()
+    return found
+
+
+def _run_batch(exe, scripts, choices, present, missions, start, work, label, stalls, origin):
+    """The runs of `missions` (the slice of the pass starting at `start`, of batch
+    `origin`): a batch whose recorder process fails is split until the mission behind
+    it stands alone, retried once alone, and then the step fails naming that mission.
+    A mod is never marked complete with looks lost to a process failure."""
+    spec = {
+        "userScripts": [{"archive": str(path), "script": name} for name, path in scripts],
+        "record": ["SetClassProperty", "SetAIVehicleNotifyRadius"],
+        "missions": [{"id": m["key"], "archive": m["archive"], "script": m["script"],
+                      "campaign": bool(m.get("campaign"))} for m in missions],
+        "present": present,
+        "configurations": choices,
+    }
+    path = work / f"{label}-{start}-{start + len(missions)}.json"
+    try:
+        return _attempt(exe, spec, path, stalls, origin)
+    except _BatchFailed as failed:
+        if len(missions) > 1:
+            half = len(missions) // 2
+            return (_run_batch(exe, scripts, choices, present, missions[:half], start, work, label, stalls, origin)
+                    + _run_batch(exe, scripts, choices, present, missions[half:], start + half, work, label,
+                                 stalls, origin))
+        try:
+            return _attempt(exe, spec, path, stalls, origin)
+        except _BatchFailed:
+            raise RuntimeError(
+                "The class looks could not be read: the script recorder did not finish "
+                f"{missions[0]['key']} ({failed}). Close other programs and choose TRY AGAIN.") from failed
+
+
+def _replay_batches(missions, scripts, configurations, work, label, span, jobs, stalls):
+    """Each batch's runs in mission order, the batches themselves run side by side (up to
+    `jobs` recorders): progress lands as each batch finishes, and no batch is waited on
+    past its allowance. Configurations that place the same files replay once under the
+    first one's name; their runs are read back under every name that places them."""
     exe = script_tool()
     if exe is None or not exe.exists():
         raise FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; reading user scripts requires bfe-script-tool")
@@ -180,33 +321,105 @@ def replay(missions, scripts, configurations, work, label, span=(0., 1.)):
     common = set(configurations[0][1]) if configurations else set()
     for _, present in configurations[1:]:
         common.intersection_update(present)
-    choices = [{"id": cid, "present": sorted(set(present) - common)} for cid, present in configurations]
-    runs = []
-    for at in range(0, len(missions), MISSION_BATCH):
-        spec = {
-            "userScripts": [{"archive": str(path), "script": name} for name, path in scripts],
-            "record": ["SetClassProperty", "SetAIVehicleNotifyRadius"],
-            "missions": [{"id": m["key"], "archive": m["archive"], "script": m["script"],
-                          "campaign": bool(m.get("campaign"))} for m in missions[at:at + MISSION_BATCH]],
-            "present": sorted(common),
-            "configurations": choices,
-        }
-        path = work / f"{label}-{at}.json"
-        path.write_text(json.dumps(spec), encoding="utf-8")
+    # Configurations over the same common index replay the same when what each adds to it
+    # is the same: those few flag files are the dedupe key, never the whole index.
+    unique, alias = [], {}
+    for cid, present in configurations:
+        delta = frozenset(set(present) - common)
+        for other, held in unique:
+            if held == delta:
+                alias[cid] = other
+                break
+        else:
+            unique.append((cid, delta))
+            alias[cid] = cid
+    choices = [{"id": cid, "present": sorted(delta)} for cid, delta in unique]
+    per = max(1, REPLAYS_PER_BATCH // len(unique)) if unique else MISSION_BATCH
+    batches = [(at, missions[at:at + per]) for at in range(0, len(missions), per)]
+    done = [0]
+    lock = threading.Lock()
+
+    def landed(batch):
+        with lock:
+            done[0] += len(batch)
+            step_progress(span[0] + (span[1] - span[0]) * done[0] / len(missions))
+
+    def expand(batch, runs):
+        held = {(r.get("mission"), r.get("configuration")): r for r in runs}
+        out = []
+        for mission in batch:
+            for cid, _ in configurations:
+                run = held.get((mission["key"], alias[cid]))
+                if run is not None:
+                    out.append({**run, "configuration": cid} if run.get("configuration") != cid else run)
+        return out
+
+    # Batches are read back in mission order as each lands, so a reader can reduce one
+    # before the next is held; progress counts them as they finish, in any order. Only a
+    # few batches are ever queued, and each is dropped as it is read.
+    if jobs <= 1 or len(batches) <= 1:
+        for index, (at, batch) in enumerate(batches):
+            runs = _run_batch(exe, scripts, choices, sorted(common), batch, at, work, label, stalls,
+                              (label, index))
+            landed(batch)
+            yield expand(batch, runs)
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            pending = {}
+
+            def submit(index):
+                at, batch = batches[index]
+                future = pool.submit(_run_batch, exe, scripts, choices, sorted(common), batch, at, work, label,
+                                     stalls, (label, index))
+                future.add_done_callback(lambda _done, held=batch: landed(held))
+                pending[index] = future
+
+            for index in range(min(2 * jobs, len(batches))):
+                submit(index)
+            for index, (_, batch) in enumerate(batches):
+                runs = pending.pop(index).result()
+                if index + 2 * jobs < len(batches):
+                    submit(index + 2 * jobs)
+                yield expand(batch, runs)
+
+
+def replay_workers(jobs):
+    """Recorders at once: the cores offered, the step's cap, and the free memory at
+    RECORDER_MB each (one whatever the memory, as the work must go on)."""
+    offered = int(jobs) if jobs else 0
+    if not offered:
         try:
-            run = subprocess.run([str(exe), *script_tool_args(), "userscripts", str(path)], capture_output=True,
-                                 text=True, encoding="utf-8", errors="replace", timeout=RUN_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(f"The user script replay timed out after {RUN_TIMEOUT_SECONDS} seconds") from error
-        if run.returncode != 0:
-            raise RuntimeError(f"bfe-script-tool userscripts failed (rc={run.returncode}): {(run.stderr or run.stdout).strip()}")
-        found = json.loads(run.stdout).get("runs")
-        if not isinstance(found, list):
-            raise ValueError("bfe-script-tool userscripts printed no runs")
-        runs.extend(found)
-        done = min(at + MISSION_BATCH, len(missions)) / len(missions)
-        step_progress(span[0] + (span[1] - span[0]) * done)
-    return runs
+            offered = int(os.environ.get("BFE_SKINS_JOBS") or 0)
+        except ValueError:
+            offered = 0
+    workers = max(1, min(MAX_REPLAY_WORKERS, offered)) if offered > 0 else min(4, os.cpu_count() or 1)
+    free = zero_memory.available()
+    room = zero_memory.UNKNOWN if free is None else free - zero_memory.RESERVE_MIN
+    return max(1, min(workers, max(1, room // (RECORDER_MB * zero_memory.MB))))
+
+
+def replay(missions, scripts, configurations, work, label, span=(0., 1.), jobs=None, stalls=None):
+    """The script recorder's runs of each mission for each configuration, in batches of a
+    bounded replay count so no run's record grows past what it is allowed to print."""
+    stalls = stalls or _Stalls(time.monotonic() + STEP_REPLAY_LIMIT_SECONDS)
+    return [run for batch in _replay_batches(missions, scripts, configurations, work, label, span,
+                                             replay_workers(jobs), stalls) for run in batch]
+
+
+def replay_recorded(missions, scripts, configurations, work, label, span=(0., 1.), jobs=None, stalls=None):
+    """replay() read batch by batch (recorded() of the whole pass): a batch's record is
+    reduced to its class properties as it lands and then dropped, so only a few batches'
+    prints ever stand in memory together. A "same" run names another configuration of
+    its own mission, always in its batch, so the reading is the whole pass's."""
+    stalls = stalls or _Stalls(time.monotonic() + STEP_REPLAY_LIMIT_SECONDS)
+    out, failed, errors = {}, set(), []
+    for batch in _replay_batches(missions, scripts, configurations, work, label, span,
+                                  replay_workers(jobs), stalls):
+        held, missed, more = recorded(batch)
+        out.update(held)
+        failed |= missed
+        errors += more
+    return out, failed, errors
 
 
 def value_text(value):
@@ -507,6 +720,7 @@ def main():
     parser.add_argument("--base", required=True, type=Path, help="the prepared library")
     parser.add_argument("--missions", required=True, type=Path, help="JSON list of {key, archive, script, campaign}")
     parser.add_argument("--mod-id", required=True)
+    parser.add_argument("--jobs", type=int, default=0, help="script recorders to run side by side")
     args = parser.parse_args()
     if not args.mod_id or not all(c.isalnum() or c in "-_." for c in args.mod_id) or args.mod_id.startswith("."):
         print(f"skins: invalid mod id {args.mod_id!r}", flush=True)
@@ -530,9 +744,19 @@ def main():
     scope = {g["id"]: g.get("scope") or "player-choice" for g in groups}
     default_id = {g["id"]: default_choice(g).get("id") for g in groups}
 
+    # Each phase's time goes to the preparation log: the next report of a slow step
+    # should settle which phase held it.
+    clock = [time.monotonic()]
+
+    def phase(name):
+        now = time.monotonic()
+        print(f"skins: {name} in {now - clock[0]:.1f}s", flush=True)
+        clock[0] = now
+
     # A choice that takes user scripts out is replayed with the scripts it leaves (and its own flag
     # files): what it changes is what the scripts it disables set.
     physical = physical_files(GAME, groups)
+    phase(f"listed {len(physical)} game files")
     switches = []
     for group, choice, left in script_switches(spec, scripts):
         scope.setdefault(group["id"], group.get("scope") or "player-choice")
@@ -550,20 +774,29 @@ def main():
     configurations.extend((cid, present_files(groups, chosen, physical)) for cid, chosen in singles)
     keys = [m["key"] for m in missions]
     work = Path(tempfile.mkdtemp(prefix="skins-", dir=PUBLIC))
+    stalls = _Stalls(time.monotonic() + STEP_REPLAY_LIMIT_SECONDS)
+    print(f"skins: {len(missions)} missions, {len(configurations)} configurations, "
+          f"{replay_workers(args.jobs)} recorders at once", flush=True)
     try:
         # The combinations are only known after the individual choices have
         # run. Reserve their own share and leave the final part for the assets.
         first = 0.5 / (1 + len(configurations) + len(switches))
-        alone, _, errors = recorded(replay(missions, [], [("mission", sorted(physical))], work, "alone",
-                                            (0., first)))
+        alone, _, errors = replay_recorded(missions, [], [("mission", sorted(physical))], work, "alone",
+                                            (0., first), jobs=args.jobs, stalls=stalls)
+        phase(f"replayed {len(missions)} missions alone")
         stop = first * (1 + len(configurations))
-        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first", (first, stop)))
+        runs, _, more = replay_recorded(missions, scripts, configurations, work, "first", (first, stop),
+                                         jobs=args.jobs, stalls=stalls)
+        phase(f"replayed {len(missions) * len(configurations)} choices")
         errors += more
         for at, (cid, left, present) in enumerate(switches):
-            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}",
-                                             (stop + first * at, stop + first * (at + 1))))
+            extra, _, more = replay_recorded(missions, left, [(cid, present)], work, f"switch-{at}",
+                                             (stop + first * at, stop + first * (at + 1)), jobs=args.jobs,
+                                             stalls=stalls)
             runs.update(extra)
             errors += more
+        if switches:
+            phase(f"replayed {len(switches)} script switches")
         singles_seen, _ = replays_of(keys, ["base"] + [cid for cid, _ in singles], alone, runs)
 
         # Groups that change the same classes are replayed together, choice by choice.
@@ -589,7 +822,9 @@ def main():
         combos = [(key, present_files(groups, chosen, physical))
                   for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
         if combos:
-            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos", (0.5, 0.9)))
+            extra, _, more = replay_recorded(missions, scripts, combos, work, "combos", (0.5, 0.9),
+                                              jobs=args.jobs, stalls=stalls)
+            phase(f"replayed {len(missions) * len(combos)} sets of choices")
             runs.update(extra)
             errors += more
     finally:
@@ -609,6 +844,7 @@ def main():
 
     step_progress(0.9)
     prepared = prepared_classes([args.prepared, args.base])
+    phase(f"read {len(prepared)} prepared classes")
     sources = SkinSources(GAME, out, problems)
     for number, mission in enumerate(missions, 1):
         key = mission["key"]
@@ -617,14 +853,17 @@ def main():
             reads = tuple(side_reads(mission, runs[key, cid].reads))
             found[cid] = resolve_look(sources, sources.scope(reads), prepared, properties)
         if number % MISSION_BATCH == 0 or number == len(missions):
-            step_progress(0.9 + 0.09 * number / len(missions))
-    written, texture_paths = sources.finish()
+            step_progress(0.9 + 0.07 * number / len(missions))
+    phase("wrote the bodies the looks name")
+    written, texture_paths = sources.finish(lambda part: step_progress(0.97 + 0.02 * part))
+    phase(f"wrote {len(texture_paths)} pictures")
     # A choice taking scripts out of a group with flag files counts as any other of the group (it
     # does more than place flag files, so it is never hidden).
     shown = singles + [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
                        if f"{g['id']}={c['id']}" in switched]
     write_rules(out, spec, scripts, groups, scope, per_mission, configs, clusters, prepared, texture_paths,
                 written, shown, problems, skin_requests={key: runs[key, "base"].skin_requests for key in per_mission})
+    phase("wrote the rules")
     return 0
 
 
