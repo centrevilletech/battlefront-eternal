@@ -1241,6 +1241,9 @@ impl SlintHost {
         match event {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::Focused(f) => {
+                if !f {
+                    focus_lost(self.root.window(), &mut self.pressed);
+                }
                 self.root
                     .window()
                     .dispatch_event(UiEvent::WindowActiveChanged(*f));
@@ -1259,9 +1262,7 @@ impl SlintHost {
                     position: self.cursor_position,
                 });
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.root.window().dispatch_event(UiEvent::PointerExited);
-            }
+            WindowEvent::CursorLeft { .. } => pointer_left(self.root.window(), self.pressed),
             WindowEvent::MouseInput { state, button, .. } if !locked => {
                 let (b, mask) = match button {
                     MouseButton::Left => (slint::platform::PointerEventButton::Left, 1),
@@ -1524,6 +1525,20 @@ impl SlintHost {
         self.root.invoke_release_editor();
         self.adapter.window.set_ime_allowed(true);
         Ok(report)
+    }
+}
+/// The pointer left the window. A held button keeps it (the system still reports its moves and its
+/// release), so a scroll bar or slider dragged past the window's edge stays in hand.
+pub(super) fn pointer_left(ui: &slint::Window, held: u8) {
+    if held == 0 {
+        ui.dispatch_event(UiEvent::PointerExited);
+    }
+}
+/// The window lost the focus: the release of a held button may go to another window, so a drag
+/// ends here.
+pub(super) fn focus_lost(ui: &slint::Window, held: &mut u8) {
+    if std::mem::take(held) != 0 {
+        ui.dispatch_event(UiEvent::PointerExited);
     }
 }
 fn key_text(key: &WinitKey) -> Option<slint::SharedString> {

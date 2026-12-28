@@ -5,6 +5,7 @@
 import { Theme } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton } from "button.slint";
+import { ScrollThumb } from "scroll-thumb.slint";
 
 // The screen font's "line-height: normal" it.
 export global SpawnCss {
@@ -1597,16 +1598,28 @@ export component ScoreTeamPanel inherits Rectangle {
                 }
             }
 
-            if root.total-rows > root.visible-rows && root.total-rows > 0 : Rectangle {
-                property <float> ratio: clamp(root.visible-rows * 1.0 / root.total-rows, 0.1, 1.0);
-                property <length> thumb-h: max(22px, parent.height * self.ratio);
-                property <int> max-off: max(1, root.total-rows - root.visible-rows);
-                property <float> pos: clamp(root.scroll-offset * 1.0 / self.max-off, 0.0, 1.0);
-                x: parent.width - 5px;
-                y: (parent.height - self.thumb-h) * self.pos;
-                width: 4px;
-                height: self.thumb-h;
-                background: Theme.bfe-scroll;
+            if root.total-rows > root.visible-rows && root.total-rows > 0 : ScrollThumb {
+                // The board scrolls by whole rows and shows the new ones on its next frame, so a
+                // drag counts from the row it last asked for.
+                property <length> row-share: self.height / max(1, root.visible-rows);
+                property <int> asked;
+                x: parent.width - 9px;
+                y: 0px;
+                width: 9px;
+                height: parent.height;
+                thumb-x: 4px;
+                min-thumb: max(22px, self.height * 0.1);
+                thumb-radius: 0px;
+                content-height: root.total-rows * self.row-share;
+                content-y: -root.scroll-offset * self.row-share;
+                grabbed => { self.asked = root.scroll-offset; }
+                scrolled(y) => {
+                    let row = round(-y / self.row-share);
+                    if (row != self.asked) {
+                        root.scrolled(root.team-id, row - self.asked);
+                        self.asked = row;
+                    }
+                }
             }
         }
     }

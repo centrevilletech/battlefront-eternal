@@ -497,6 +497,160 @@ fn browsing_ready_made_lists_only_replaces_the_playlist_on_confirm() {
     }
 }
 
+/// Instant Action's open ready-made lists, more than fit, as the pointer finds them.
+struct ReadyLists {
+    menu: Menu,
+    chosen: Rc<Cell<i32>>,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    bar: f32,
+}
+
+impl ReadyLists {
+    const LAST: i32 = 39;
+
+    fn new() -> Self {
+        let menu = Menu::new();
+        menu.resize([1280, 800], 1.25);
+        menu.root.set_active_screen("ia".into());
+        let ia = menu.root.global::<IaModel>();
+        ia.set_setup_page_index(-1);
+        let names = (0..=Self::LAST)
+            .map(|i| slint::format!("List {i}"))
+            .collect::<Vec<_>>();
+        ia.set_setup_ready_options(Rc::new(slint::VecModel::from(names)).into());
+        let chosen = Rc::new(Cell::new(-1));
+        let hit = chosen.clone();
+        ia.on_setup_ready_selected(move |index| hit.set(index));
+        let (x, y) = (820., 250.);
+        let mut lists = Self {
+            menu,
+            chosen,
+            x,
+            top: y,
+            bottom: y,
+            bar: x,
+        };
+        // Each choice closes the list, so every probe opens it afresh at its first row.
+        let row = |x, y| {
+            lists.open();
+            lists.row_at(x, y)
+        };
+        assert!(row(x, y).is_some(), "no ready-made list at {x}, {y}");
+        let reach = |dx: f32, dy: f32| {
+            (1..)
+                .map(|i| 2. * i as f32)
+                .find(|d| row(x + dx * d, y + dy * d).is_none())
+                .unwrap()
+        };
+        let (up, down, right) = (reach(0., -1.), reach(0., 1.), reach(1., 0.));
+        lists.top = y - up + 4.;
+        lists.bottom = y + down - 4.;
+        lists.bar = x + right + 2.;
+        lists
+    }
+
+    fn open(&self) {
+        let ia = self.menu.root.global::<IaModel>();
+        ia.set_setup_ready_open(false);
+        self.menu.settle();
+        ia.set_setup_ready_index(0);
+        ia.set_setup_ready_open(true);
+        self.menu.settle();
+    }
+
+    fn row_at(&self, x: f32, y: f32) -> Option<i32> {
+        self.chosen.set(-1);
+        self.menu.click(x, y);
+        Some(self.chosen.get()).filter(|row| *row >= 0)
+    }
+
+    fn send(&self, event: WindowEvent) {
+        self.menu.root.window().dispatch_event(event);
+        self.menu.settle();
+    }
+
+    fn to(&self, x: f32, y: f32) {
+        let position = slint::LogicalPosition::new(x, y);
+        self.send(WindowEvent::PointerMoved { position });
+    }
+
+    /// Takes the thumb to the middle of its track. The list is then halfway.
+    fn hold_halfway(&self) {
+        let (x, y) = (self.bar, (self.top + self.bottom) / 2.);
+        self.to(x, y);
+        self.send(WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn release(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+}
+
+#[test]
+fn a_scroll_bar_stays_in_hand_outside_the_window_until_its_release_or_a_lost_focus() {
+    use super::super::slint_ui::{focus_lost, pointer_left};
+
+    let lists = ReadyLists::new();
+    let window = lists.menu.root.window();
+    let middle = (lists.top + lists.bottom) / 2.;
+
+    // Out at the side halfway down the track, on down outside, released there and back in.
+    lists.open();
+    lists.hold_halfway();
+    lists.to(1100., middle);
+    pointer_left(window, 1);
+    lists.to(1100., 900.);
+    lists.release(1100., 900.);
+    pointer_left(window, 0);
+    lists.to(lists.bar, middle);
+    assert_eq!(lists.chosen.get(), -1, "the drag chose a list");
+    assert_eq!(
+        lists.row_at(lists.x, lists.bottom),
+        Some(ReadyLists::LAST),
+        "the drag ended at the window's edge"
+    );
+
+    // The same drag, but another window takes the focus.
+    lists.open();
+    lists.hold_halfway();
+    lists.to(1100., middle);
+    let mut held = 1;
+    focus_lost(window, &mut held);
+    assert_eq!(held, 0);
+    lists.to(1100., 900.);
+    lists.to(lists.bar, lists.bottom);
+    let row = lists.row_at(lists.x, lists.bottom).unwrap();
+    assert!(
+        row > 9 && row < ReadyLists::LAST - 5,
+        "row {row}: the drag outlived the focus"
+    );
+}
+
+#[test]
+fn the_d_pad_brings_its_row_back_after_a_drag() {
+    use super::super::gamepad::ready_list_key;
+    use crate::input::controller::PadKey;
+
+    let lists = ReadyLists::new();
+    let ia = lists.menu.root.global::<IaModel>();
+    lists.open();
+    lists.hold_halfway();
+    lists.to(lists.bar, 900.);
+    lists.release(lists.bar, 900.);
+    ready_list_key(&ia, PadKey::Down);
+    lists.menu.settle();
+    assert_eq!(ia.get_setup_ready_index(), 1);
+    assert_eq!(lists.row_at(lists.x, lists.top), Some(1));
+}
+
 #[test]
 fn replay_actions_stay_above_the_pad_hint_with_a_full_page() {
     let menu = Menu::new();
