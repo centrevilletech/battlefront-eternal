@@ -173,9 +173,9 @@ struct Hull {
     aboard: u16,
     crew: Option<(usize, u8, f64)>,
     team: u8,
-    // The latest evidence for the current holder, the latest tick known to be
-    // before the present crew (empty: the last one), the latest whole tick
-    // with nobody aboard, and when the hull was first seen empty since its crew.
+    // The latest tick the holder's crew is known aboard at, the latest known to
+    // be before that crew, the latest whole tick with nobody aboard, and when
+    // the hull was first seen empty since its crew.
     since: f64,
     before: f64,
     vacant: f64,
@@ -194,8 +194,6 @@ struct Hull {
 impl Hull {
     fn take(&mut self, team: u8, tick: f64) {
         if self.team != team {
-            // An exit can arrive before its tick is complete. Falling back to
-            // an older whole tick must not admit shots we already ruled out.
             self.before = self.before.max(self.since);
             self.team = team;
             (self.since, self.shown) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -227,10 +225,15 @@ impl Hull {
         }
         let Some(team) = crew else {
             self.vacant = self.vacant.max(tick);
+            if tick < self.since {
+                // The last crew came after that tick.
+                self.before = self.before.max(tick);
+            }
             return;
         };
-        if self.empty.is_some_and(|empty| tick > empty) {
+        if let Some(empty) = self.empty.filter(|empty| tick > *empty) {
             // A crew came and went since it was first seen empty.
+            self.before = self.before.max(empty);
             self.empty = Some(tick);
             self.changes += u32::from(self.shown <= tick);
         }
@@ -238,7 +241,9 @@ impl Hull {
             // A post stays that crew's.
             self.take(team, tick);
         }
-        if team != self.team {
+        if team == self.team {
+            self.since = self.since.max(tick);
+        } else {
             self.before = self.before.max(tick);
         }
     }
@@ -465,10 +470,9 @@ impl Feed {
                 });
             }
         }
-        let mut whole = f64::NEG_INFINITY;
         if self.by_crew {
             self.seated = [false; l::SLOTS];
-            whole = receiver.leases(|(id, generation, seat), team, tick, slot| {
+            receiver.leases(|(id, generation, seat), team, tick, slot| {
                 if let Some(slot) = slot {
                     self.seated[slot] = true;
                 }
@@ -483,9 +487,9 @@ impl Feed {
         // A wreck stays its last holder's for as long as it is here.
         for hull in self.hulls.iter_mut().filter(|hull| !hull.lost) {
             let stays = !hull.living || hull.command && self.by_crew;
-            // That it stays someone's says nothing of a crew never seen.
-            let left = if stays { (hull.team, f64::NEG_INFINITY) } else { (hull.spawned, whole) };
-            let (team, tick) = hull.crew.map_or(left, |(_, team, tick)| (team, tick));
+            // Whose it is while empty says nothing of a crew never seen.
+            let left = if stays { hull.team } else { hull.spawned };
+            let (team, tick) = hull.crew.map_or((left, f64::NEG_INFINITY), |(_, team, tick)| (team, tick));
             if hull.crew.is_some() && hull.empty.is_some() {
                 hull.board();
             }
@@ -500,7 +504,7 @@ impl Feed {
     /// Notes that the last frame had this vehicle on the map in full, before `follow` reads on.
     pub fn sighted(&mut self, id: u32, generation: u32) {
         if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (id, generation)) {
-            hull.shown = hull.shown.max(hull.since);
+            hull.shown = hull.shown.max(hull.since).max(hull.vacant);
         }
     }
 
@@ -815,8 +819,8 @@ impl Feed {
             hud.event(C::SHOT, unit.radar as f64, unit.generation as f64, delay, 0.);
             if let Some(hull) = self.hulls.iter_mut().find(|hull| hull.key == (unit.id, unit.generation)) {
                 hull.shown = hull.shown.max(shot.tick);
-                if hull.crew.is_some() {
-                    // They were aboard to fire it.
+                // The shooter was aboard then, unless his own boarding is still to come.
+                if hull.crew.is_some() && owner.is_some_and(|owner| owner.radar != 0 && self.seated[owner.radar - 1]) {
                     hull.since = hull.since.max(shot.tick);
                 }
             }

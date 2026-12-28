@@ -947,6 +947,74 @@ fn a_shot_that_comes_before_the_record_of_its_crew_keeps_showing_them() {
 }
 
 #[test]
+fn a_boarders_shot_that_comes_before_the_last_crews_exit_keeps_showing_them() {
+    for (class, side) in [(TANK, 2.), (WALKER, 1.), (WALKER, 2.)] {
+        let what = format!("class {class} of {side}");
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &crewed(class, side, 100., Some(2)));
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        // He gets out, and the next enemy boards and fires. The shot is here before either record.
+        let left = world.publish(&crewed(class, side, 100., None));
+        let boarding = world.publish(&crewed(class, side, 100., Some(3)));
+        receiver.publications.clear();
+        arrive(&mut receiver, boarding.tick, &[boarding.own]);
+        shot(&mut receiver, boarding.tick, 3, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+        receiver.publications.clear();
+        arrive(&mut receiver, left.tick, &left.parts);
+        arrive(&mut receiver, left.tick, &[left.own]);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "empty: {what}");
+        assert_eq!(hud.feed.aboard(20, 1), 0, "{what}");
+        arrive(&mut receiver, boarding.tick, &boarding.parts);
+        for _ in 0..3 {
+            assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "boarded: {what}");
+            assert_eq!(hud.feed.aboard(20, 1), 1, "{what}");
+        }
+    }
+    // One the last crew fired while aboard does not show the next, though no tick without them came whole.
+    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+    world.tick(&mut receiver, false, &crewed(TANK, 2., 100., Some(2)));
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+    let fired = world.publish(&crewed(TANK, 2., 100., Some(2)));
+    receiver.publications.clear();
+    arrive(&mut receiver, fired.tick, &[fired.own]);
+    shot(&mut receiver, fired.tick, 2, 20);
+    assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+    receiver.publications.clear();
+    let left = world.publish(&crewed(TANK, 2., 100., None));
+    arrive(&mut receiver, left.tick, &left.parts);
+    assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "the hull they left");
+    world.tick(&mut receiver, false, &crewed(TANK, 2., 100., Some(3)));
+    assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty());
+}
+
+#[test]
+fn a_shot_from_before_a_crew_no_frame_showed_does_not_show_the_hull_they_left() {
+    // The tick in which the hull stood empty before them is drawn, or not.
+    for (class, seen) in [(TANK, false), (TANK, true), (WALKER, false), (WALKER, true)] {
+        let what = format!("class {class}, seen: {seen}");
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., Some(2)));
+        let fired = receiver.latest;
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., None));
+        if seen {
+            assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        }
+        // Another enemy boards and gets out before the next frame.
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., Some(3)));
+        let now = receiver.latest;
+        world.tick(&mut receiver, false, &crewed(class, 2., 100., None));
+        shot(&mut receiver, fired, 2, 20);
+        assert!(draw(&mut hud, &mut model, &receiver).hulls.is_empty(), "{what}");
+        // His own late shot still shows the hull he left.
+        receiver.publications.clear();
+        shot(&mut receiver, now, 3, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1, "{what}");
+    }
+}
+
+#[test]
 fn a_shot_ruled_out_by_the_next_crew_stays_so_when_they_get_out() {
     // The tick in which the hull stood empty between the two crews is drawn, or not.
     for (class, seen) in [(TANK, false), (TANK, true), (WALKER, false), (WALKER, true)] {

@@ -2254,8 +2254,8 @@ impl Receiver {
     /// the live one if it is newer than the last snapshot that came whole, or else that snapshot's.
     /// A part that comes after one of a later tick is not published, and once its tick is
     /// acknowledged the server does not send it again. The last argument is the slot of his live
-    /// record, for another man than the player. Returns that snapshot's tick (-inf: none yet).
-    pub fn leases(&self, mut seat: impl FnMut((u32, u32, usize), u8, f64, Option<usize>)) -> f64 {
+    /// record, for another man than the player.
+    pub fn leases(&self, mut seat: impl FnMut((u32, u32, usize), u8, f64, Option<usize>)) {
         let network = self.network.borrow();
         let whole = network.completed().next();
         let tick = whole.map_or(f64::NEG_INFINITY, |whole| whole.tick());
@@ -2278,7 +2278,6 @@ impl Receiver {
         if let Some(lease) = self.own.mount.filter(|_| self.own.mount_kind == k::VEHICLE) {
             seat(lease, self.own.team, self.own.tick, None);
         }
-        tick
     }
     pub fn active(&self) -> impl Iterator<Item = &[f64; r::STRIDE]> {
         self.indices.values().map(|&index| &self.facts[index]).chain(std::iter::once(&self.own_fact).filter(|_| {
