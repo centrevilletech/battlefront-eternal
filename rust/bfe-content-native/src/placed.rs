@@ -670,7 +670,7 @@ fn push_rig_parts_swbf2(
         }).collect::<Result<Vec<_>, _>>()?;
         cache.insert(key.to_string(), (batches, colours));
     }
-    push_cached_rig_parts(result, cache, instance, resolved_name, key, rig, desc)
+    push_cached_rig_parts(result, cache, instance, resolved_name, key, rig, desc, GameFamily::Swbf2)
 }
 fn validate_rig_bones_json(bones: &[Value], model: &str) -> Result<(), String> {
     let len = bones.len();
@@ -733,8 +733,9 @@ fn push_rig_parts(
                 (serde_json::from_slice(&bytes).map_err(|e| e.to_string())?, Vec::new()),
             );
         }
-        push_cached_rig_parts(result, cache, instance, resolved_name, key, rig, desc)
+        push_cached_rig_parts(result, cache, instance, resolved_name, key, rig, desc, GameFamily::Swbf1)
 }
+#[allow(clippy::too_many_arguments)]
 fn push_cached_rig_parts(
     result: &mut Placements,
     cache: &BatchCache,
@@ -743,6 +744,7 @@ fn push_cached_rig_parts(
     key: &str,
     rig: &Value,
     desc: &Value,
+    family: GameFamily,
 ) -> Result<(), String> {
         let matrix: [f64; 16] = array(&desc["matrix"])?;
         if matrix.iter().any(|v| !v.is_finite()) {
@@ -795,6 +797,8 @@ fn push_cached_rig_parts(
         // cancelling them algebraically changes shader rounding at edges.
         let (batches, colours) = &cache[key];
         for (i, b) in batches.iter().enumerate() {
+            let mut center = array(&b["center"])?;
+            let mut radius = array(&b["radius"])?;
             // attachVehicleBatches hangs a separate turret/drum below its bone.
             // Both modelMatrix and its attached-mode inverse must retain that
             // parent, even though skinning cancels it in exact arithmetic.
@@ -803,6 +807,13 @@ fn push_cached_rig_parts(
                     .by_name
                     .get(name)
                     .ok_or("missing prop attachment bone")?;
+                if family == GameFamily::Swbf2 {
+                    // The batch sphere encloses model-space vertices. Culling applies the
+                    // moving bone's world matrix, so remove its bind transform first.
+                    // Otherwise a raised drum gets its pivot height twice.
+                    (center, radius) =
+                        bfe_render::math::sphere_to_world(&inverses[bone].elements, &center, radius);
+                }
                 skeleton
                     .tree
                     .node(skeleton.bones[bone])
@@ -828,8 +839,8 @@ fn push_cached_rig_parts(
                 weights: array(&b["weights"])?,
                 bones: bones.clone(),
                 bind_inverse: bind_inverse.elements,
-                center: array(&b["center"])?,
-                radius: array(&b["radius"])?,
+                center,
+                radius,
             });
         }
     Ok(())
@@ -868,8 +879,7 @@ mod tests {
     use super::*;
     use bfe_content::models::{ModelMap, Part as ModelPart};
 
-    #[test]
-    fn swbf2_bone_bound_part_keeps_model_space_vertices_while_swbf1_transforms_them() {
+    fn raised_turret() -> (Authored, ModelMap, MapCollision) {
         let props = bfe_content::json::parse(
             r#"{
                 "models": {
@@ -920,6 +930,12 @@ mod tests {
             }]),
         );
         let collision = MapCollision::load(&[], &[], &[], &[], &[]).unwrap();
+        (props, pack, collision)
+    }
+
+    #[test]
+    fn swbf2_bone_bound_part_keeps_model_space_vertices_while_swbf1_transforms_them() {
+        let (props, pack, collision) = raised_turret();
 
         // 2005 path: vertices stay at model space y = 2.5..3.0, bone attachment & joint index preserved.
         let p2 = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, None, None, 0, None).unwrap();
@@ -935,6 +951,33 @@ mod tests {
         assert_eq!(p1.parts.len(), 1);
         assert_eq!(p1.parts[0].attachment.as_deref(), Some("aimer_y"));
         assert_eq!(p1.parts[0].positions, vec![0.0, 5.0, 0.0, 1.0, 5.0, 0.0, 0.0, 5.5, 0.5]);
+        assert_eq!(p1.parts[0].center, [0.5, 5.25, 0.25]);
+    }
+
+    #[test]
+    fn swbf2_turret_top_stays_in_view_on_approach() {
+        use bfe_render::math::{mul, sphere_to_world, Frustum};
+        use three::{CoordinateSystem, Matrix4};
+
+        let (props, pack, collision) = raised_turret();
+        let placed = admit_swbf2_from_sources(
+            Some(&props), Some(&pack), None, &collision, None, None, None, 2, None,
+        ).unwrap();
+        let top = &placed.parts[0];
+        assert_eq!(top.attachment.as_deref(), Some("aimer_y"));
+        let (center, radius) = sphere_to_world(&top.matrix, &top.center, top.radius);
+
+        // At three metres the top is near the upper edge of the picture.
+        // Applying the pivot height twice puts its sphere above that edge.
+        let mut projection = Matrix4::default();
+        projection.make_perspective(-1., 1., 1., -1., 1., 30., CoordinateSystem::WebGL);
+        for (distance, visible) in [(7., true), (3., true), (1., false)] {
+            let mut view = Matrix4::default();
+            view.make_translation(-10., 0., 20. - distance);
+            let frustum = Frustum::from_matrix(&mul(&projection.elements, &view.elements));
+            assert_eq!(frustum.sphere(&center, radius), visible, "top at {distance} m");
+        }
+        assert_eq!(center, [10.5, 2.75, -19.75]);
     }
 
     #[test]
