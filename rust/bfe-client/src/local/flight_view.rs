@@ -448,6 +448,8 @@ pub(crate) struct ChaseSolver {
     place: Option<Vector3>,
     /// From hull to chase eye in camera axes, before a wall pulls the eye in.
     boom: Vector3,
+    /// Whether the last chase frame saw the pilot reversing.
+    reversing: bool,
     hfov: f64,
     /// The filtered clear fraction of the boom, and the last five rays'.
     kept: f64,
@@ -622,7 +624,11 @@ impl ChaseSolver {
             None => transformed(sec.track_center, &unbanked_mat),
         };
         let jump = snap || self.position.distance_to(&pivot) > CHASE_SNAP_DISTANCE;
-        let orbit = seat == 0 && trick == SpaceTrick::Immelmann && spec.trick_flip_detach > 0.0;
+        let reversing = seat == 0 && trick == SpaceTrick::Immelmann && spec.trick_flip_detach > 0.0;
+        // A long frame can skip the rest of the turn. Carry the boom through
+        // the first sample of the new heading before resuming the chase.
+        let orbit = reversing || (!jump && !fresh && self.reversing && trick == SpaceTrick::None);
+        self.reversing = reversing;
         let (aim_dir, project_x, offset) = if seat == 0 {
             let trick_detaches = match trick {
                 SpaceTrick::Loop | SpaceTrick::Immelmann => spec.trick_flip_detach > 0.0,
@@ -2127,7 +2133,7 @@ mod tests {
     fn an_immelmann_keeps_the_hull_in_frame_through_the_pitch_roll_and_recovery() {
         let spec = parse_craft_camera(Some(&synthetic_fighter_def()), [0.0; 3], [0.0; 3]);
         let lens = Lens::player(1.0, 1.0, 1.0);
-        for hz in [30, 60, 144] {
+        for (hz, stall) in [(30, false), (60, false), (144, false), (60, true)] {
             let dt = 1.0 / f64::from(hz);
             let mut solver = ChaseSolver::default();
             let mut at = Vector3::default();
@@ -2141,9 +2147,16 @@ mod tests {
                 let q = mul(pitch, roll);
                 let velocity = rotate(Vector3::new(0.0, 0.0, 72.0), q);
                 at = plus(at, velocity, dt);
+                // Keep flying while drawing misses the rest of the pitch and
+                // the entire roll. The battle caps its next frame at 100 ms.
+                if stall && (7..43).contains(&frame) {
+                    continue;
+                }
+                let resumed = stall && frame == 43;
+                let camera_dt = if resumed { 0.1 } else { dt };
                 let trick = if (0..2 * half).contains(&frame) { SpaceTrick::Immelmann } else { SpaceTrick::None };
                 let out = solver.step(
-                    &spec, 0, at, q, q, velocity, 80.0, 120.0, trick, None, false, (1, 1, 0), dt, &mut ClearSpace,
+                    &spec, 0, at, q, q, velocity, 80.0, 120.0, trick, None, false, (1, 1, 0), camera_dt, &mut ClearSpace,
                 );
                 let prior = last.replace(out.rotation);
                 if frame < 0 {
@@ -2164,7 +2177,7 @@ mod tests {
                     }
                 }
                 let step = out.rotation.angle_to(&prior.unwrap());
-                assert!(step < 1.5 * angle(1), "{hz} Hz frame {frame}: camera turned {step} radians");
+                assert!(resumed || step < 1.5 * angle(1), "{hz} Hz frame {frame}: camera turned {step} radians");
             }
             assert!(solver.position.z > at.z, "behind the new heading");
             assert!(rotate(Vector3::new(0.0, 0.0, -1.0), solver.rotation).z < -0.99);
