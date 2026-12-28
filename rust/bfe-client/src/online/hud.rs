@@ -569,6 +569,11 @@ pub struct Hud {
     pub scope_weapon: Option<usize>,
     pub zoom_first_person: bool,
     pub scoped: bool,
+    /// The drawn view is through the soldier's eyes this frame (first person,
+    /// or a scoped weapon's eye view), as the scene that drew it decided. A
+    /// weapon's scope picture shows zoomed through the eyes, whether the
+    /// weapon itself forces that view or the player chose it.
+    pub scope_view: bool,
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
@@ -1534,6 +1539,7 @@ impl Prepared {
             scope_weapon: None,
             zoom_first_person: false,
             scoped: false,
+            scope_view: false,
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
@@ -2279,7 +2285,7 @@ impl Hud {
                 if slot == 0 {
                     self.scope = def.scope;
                     self.scope_weapon = Some(idx);
-                    self.zoom_first_person = false;
+                    self.zoom_first_person = def.zoom_first_person;
                 }
                 let mut row = def.row;
                 let bottomless = row[W::ROUNDS_PER_CLIP] <= 0.;
@@ -2597,7 +2603,11 @@ impl Hud {
     }
 
     pub fn active_scope(&self) -> Option<&str> {
-        if !self.scoped || !self.zoom_first_person {
+        // Zoomed through the eyes: the player's own first-person view counts
+        // beside a weapon that forces it, as the 2004 HUD's scope does. A
+        // launcher or mortar sight therefore shows in first person even
+        // though its zoom leaves a third-person view alone.
+        if !self.scoped || !(self.zoom_first_person || self.scope_view) {
             return None;
         }
         let weapon = self.weapons.get(self.scope_weapon?)?;
@@ -3181,6 +3191,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires prepared 2005 Endor content in BFE_SWBF2_PREPARED"]
+    fn prepared_endor_scope_weapons_read_as_authored() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        let query = "?map=end1&era=gcw&mode=con&seed=1";
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut content = crate::scene::Scene::online_content_swbf2(&root, "end1", query, textures, None).unwrap();
+        let hud = Prepared::new(&mut content).unwrap();
+        let first_weapon = |class: &str| {
+            let meta = hud.class_meta.iter().find(|m| m.class_name == class).unwrap();
+            &hud.weapons[(meta.weapon_ids[0] - 1) as usize]
+        };
+        // A rifleman's blaster has no sight picture at all; zooming it in
+        // either view can only narrow the field of view.
+        let rifle = first_weapon("all_inf_rifleman_jungle");
+        assert_eq!(resolve_scope_texture(&rifle.scope_name, rifle.sniper_scope), None);
+        assert!(!rifle.zoom_first_person);
+        // A rocket launcher carries a sight picture its zoom does not force
+        // into first person; it is the first-person sight.
+        let launcher = first_weapon("all_inf_rocketeer_jungle");
+        assert_eq!(resolve_scope_texture(&launcher.scope_name, launcher.sniper_scope), Some("weapon_scope2"));
+        assert!(!launcher.zoom_first_person);
+        // A sniper rifle forces the eye view and carries the sniper sight.
+        let sniper = first_weapon("all_inf_sniper_jungle");
+        assert_eq!(resolve_scope_texture(&sniper.scope_name, sniper.sniper_scope), Some("weapon_scope3"));
+        assert!(sniper.zoom_first_person && sniper.sniper_scope);
+    }
+
+    #[test]
     #[ignore = "requires prepared 2005 Hoth content in BFE_SWBF2_PREPARED"]
     fn prepared_walker_pins_hot1() {
         check_prepared_walker_pins("hot1", "gcw", "imp_walk_atat", 2);
@@ -3564,6 +3602,31 @@ mod heading_tests {
     }
 
     #[test]
+    fn a_sight_shows_zoomed_through_the_eyes_and_drops_on_zoom_out() {
+        let mut hud = empty_hud();
+        hud.weapons.push(super::Weapon {
+            row: [0.; super::W::WORDS], channel: 0, scope: 0,
+            scope_name: "weapon_scope2".into(), sniper_scope: false, zoom_first_person: false,
+        });
+        hud.scope_weapon = Some(0);
+        // Unzoomed, and zoomed from the chase camera: no sight.
+        assert_eq!(hud.active_scope(), None);
+        hud.scoped = true;
+        assert_eq!(hud.active_scope(), None);
+        // The same zoom through the soldier's own eyes: the launcher sight.
+        hud.scope_view = true;
+        assert_eq!(hud.active_scope(), Some("weapon_scope2"));
+        // Zooming back out drops it again.
+        hud.scoped = false;
+        assert_eq!(hud.active_scope(), None);
+        // A weapon that forces the eye view shows its sight zoomed either way.
+        hud.scoped = true;
+        hud.scope_view = false;
+        hud.zoom_first_person = true;
+        assert_eq!(hud.active_scope(), Some("weapon_scope2"));
+    }
+
+    #[test]
     fn sniper_scope_falls_back_to_default_texture_when_scope_texture_omitted() {
         use super::resolve_scope_texture;
         assert_eq!(resolve_scope_texture("weapon_scope3", true), Some("weapon_scope3"));
@@ -3738,6 +3801,7 @@ mod heading_tests {
             sharp: None,
             zoom_first_person: false,
             scoped: false,
+            scope_view: false,
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,
