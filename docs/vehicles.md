@@ -732,10 +732,14 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   plane in third person. Weapons with no aimer nodes converge onto that
   target when it lies ahead of the muzzle for human crew; bots keep firing
   along their seat aim.
-- Unchanged and confirmed: the aim point is the camera ray's first hit up to
-  512 m (a bot's target's aim point); the reticle sits on the screen's
-  centre line at the height of the point 1024 m along the view aim; bolts
-  fly straight. BODY `PitchTurnFactor` and `YawTurnFactor` (the AT-AT's 0.5)
+- A player's guns aim at the first hit along the camera ray up to 512 m.
+  The simulation and client prediction both use projectile collision for
+  this ray, so a shield that stops bolts counts and a vehicle-only barrier
+  does not. The rounds still leave the muzzle and can hit intervening cover.
+  Bots still aim from the seat eye at their target's aim point.
+  The reticle sits on the screen's centre line at the height of the point
+  1024 m along the view aim. Bolts fly straight.
+  BODY `PitchTurnFactor` and `YawTurnFactor` (the AT-AT's 0.5)
   are read by nothing; only a turret seat's are.
 
 ### Standing on the ground

@@ -502,7 +502,11 @@ impl Hull {
             let origin = self.aim_origin(i);
             let sp = &self.pose.as_ref().unwrap().seats[i];
             let direction = if sp.aiming { sp.aim } else { self.seat_forward(i) };
-            let hit = w.cast(&origin, &direction, AIM_REACH, Some(self.body));
+            let hit = if self.is_human_seat(i) {
+                w.cast_sight(&origin, &direction, AIM_REACH, self.body)
+            } else {
+                w.cast(&origin, &direction, AIM_REACH, Some(self.body))
+            };
             let mut far = match hit {
                 Some(h) => h.distance,
                 None => AIM_REACH,
