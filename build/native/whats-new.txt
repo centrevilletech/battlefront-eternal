@@ -6,7 +6,7 @@
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: Battlefront II has a Stats key, and its command posts show the logo of the side that holds them. Thanks to pagea-dev, who wrote these and two of the fixes.
 New: You can now see your pilot's repair tool while it works, and hear the time bomb tick in Battlefront.
-New: Mods that need attention after an update can be repaired or prepared again from the Mods screen.
+New: The Mods screen repairs mods that need attention after an update, and names the step that is really running while a mod is prepared.
 New: Thanks to En-REEEE-Kay, oli36akathatguy and Sheogorath, whose reports led to most of the fixes in this preview.
 Fixed: You can shoot through the open bay of a parked ship from both sides in Battlefront II. Battles set to Classic keep the original hulls. Update clients and servers together.
 Fixed: Ships no longer shake when you turn, and the view no longer shakes after a respawn. Battlefront II remembers first person on foot.
