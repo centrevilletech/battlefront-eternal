@@ -607,6 +607,46 @@ pub(crate) fn command_hit_in(world_ctx: &mut crate::world::owner::World, index:u
     let hit=hit.map(|h|HitInfo{direction:h.direction.map(|p|Vector3::new(p[0],p[1],p[2])),amount:h.amount,typed:h.typed,generic:h.generic});
     mutate_in(world_ctx, index,value,attacker,hit,services);
 }
+
+/// Test probe: finds a living repairable turret or supply droid (`powerupstation`)
+/// and sets its health to `health`, returning `(building_index, max_health, center, radius)`.
+pub(crate) fn probe_damage_building_in(
+    world_ctx: &mut crate::world::owner::World,
+    turret: bool,
+    team: f64,
+    health: f64,
+) -> Option<(usize, f64, [f64; 3], f64)> {
+    let found = {
+        let props = f3::props_read(&world_ctx.units);
+        props.entries.iter().enumerate().find_map(|(index, entry)| {
+            if entry.unrepairable || !entry.settings.max_health.is_finite() || entry.settings.max_health <= 0.0 {
+                return None;
+            }
+            let is_turret = matches!(entry.target, RepairTarget::Turret(_));
+            if turret != is_turret {
+                return None;
+            }
+            if !turret && entry.settings.max_health > 200.0 {
+                return None;
+            }
+            if entry.team != 0.0 && team != 0.0 && entry.team != team {
+                return None;
+            }
+            let frame = entry.frame(&world_ctx.battle);
+            if !frame.alive() {
+                return None;
+            }
+            let (center, radius) = entry.trap_sphere.unwrap_or_else(|| frame.sphere(&entry.settings));
+            Some((index, entry.settings.max_health, [center.x, center.y, center.z], radius))
+        })
+    }?;
+    f3::with_bare_services_in(world_ctx, |world_ctx, services| {
+        if let Some(services) = services {
+            command_hit_in(world_ctx, found.0, health, None, None, services);
+        }
+    });
+    Some(found)
+}
 pub(crate) fn trap_show_in(world_ctx: &mut crate::world::owner::World, index: usize, trap: &mut traps::Trap, built: bool, services: WorldServices<'_>) {
     traps::HealthWorld::health_show(&mut BuildingWorld { w: world_ctx, index, services, hit: None }, trap, built);
 }

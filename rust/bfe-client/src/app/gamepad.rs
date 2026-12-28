@@ -939,7 +939,7 @@ impl StandaloneWindowApp {
                 .slint_ui
                 .as_ref()
                 .is_some_and(|u| !u.root.get_theme_picker_open() && (u.root.get_profile_editing() || u.mp_text_focused()))
-            || matches!(&self.state, AppState::Battle(b) if b.chat.is_open() || b.bug_message_lit())
+            || matches!(&self.state, AppState::Battle(b) if b.chat.is_open() || b.bug_text_lit())
     }
 
     fn pad_type(&mut self, key: Key, el: &ActiveEventLoop) -> bool {
@@ -986,8 +986,7 @@ impl StandaloneWindowApp {
                 }
                 return true;
             }
-            // The bug report's message: Start is done with typing and steps on to SEND (a
-            // line break has no pad button).
+            // Start finishes typing and advances to the next report control.
             if key == Key::Start {
                 battle.handle_key("Tab", true, false, &mut self.settings);
                 return true;

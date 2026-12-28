@@ -24,6 +24,8 @@ struct State {
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
 }
+/// The most commands one packet carries.
+const PACKET_COMMANDS: usize = 8;
 /// A backup command belongs to the body or seat that produced it. Never
 /// replay an infantry turn on the tick that boards a vehicle, or vice versa.
 #[derive(Clone, Copy)]
@@ -113,6 +115,10 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     last_sent: Option<LastInput>,
+    /// Ship battle commands with a press, oldest first, and the packets each
+    /// went in: every one goes with the newest command until it was in two, so
+    /// neither a slow frame's later commands nor one lost packet drop it.
+    presses: Vec<(LastInput, u8)>,
     /// The lane each `entity-edge-ack` goes on: `events`, which every server reads. Clients up to
     /// Preview 395 sent it as text on `state`, which servers up to Preview 395 drop, so they re-sent
     /// results already delivered; tests set `state` to replay that wire.
@@ -326,9 +332,10 @@ impl Sender {
             swbf2_melee_held: 0,
             soldier: SoldierInput::default(),
             use_held: false,
-            pilot_buf: Vec::with_capacity(64),
-            records_buf: Vec::with_capacity(96),
+            pilot_buf: Vec::with_capacity(1 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
+            records_buf: Vec::with_capacity(32 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
             last_sent: None,
+            presses: Vec::with_capacity(PACKET_COMMANDS),
             edge_ack_lane: Lane::Events,
             flight: None,
             turret_pad: [0.; 4],
@@ -583,6 +590,7 @@ impl Sender {
             self.latest = None;
             self.backup = None;
             self.last_sent = None;
+            self.presses.clear();
             self.pointer_count = 0;
             self.pointer_at = 0;
             self.infantry_count = 0;
@@ -1098,6 +1106,18 @@ impl Sender {
             revision: values[out::REVISION],
             pilot: pilot_controls,
         };
+        if let Some(controls) = pilot_controls {
+            let space = receiver.space_mounted();
+            let f = controls.flight;
+            // In a seat a tap of a trigger or the lock is down in one command only.
+            let was = self.latest.and_then(|s| s.pilot).unwrap_or_default().flight;
+            let tapped = space && (f.fire_primary && !was.fire_primary || f.fire_secondary && !was.fire_secondary
+                || f.lock_target && !was.lock_target);
+            if controls.has_press() || tapped {
+                if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
+                self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
+            }
+        }
         if values[out::RESET] != 0. {
             self.latest = None;
             self.backup = None;
@@ -1810,8 +1830,20 @@ impl Sender {
             let previous = sent.and_then(|last| last.previous(latest, receiver, space_mounted));
             let held = self.backup.filter(|s| self.use_backup && s.sequence < latest.sequence);
             let backup = if space_mounted { previous.or(held) } else { held.or(previous.filter(|_| turning)) };
-            let states = [backup.unwrap_or(latest), latest];
-            let commands = if backup.is_some() { 2 } else { 1 };
+            self.presses.retain(|(press, sent)| *sent < 2 && (press.state.sequence == latest.sequence
+                || press.previous(latest, receiver, space_mounted).is_some()));
+            let mut states = [latest; PACKET_COMMANDS];
+            let mut commands = 0;
+            // Room is kept for the backup and the newest command.
+            let presses = self.presses.iter().rev().take(PACKET_COMMANDS - 2).rev().map(|(press, _)| press.state);
+            for state in presses.chain(backup).chain([latest]) {
+                if !states[..commands].iter().any(|s| s.sequence == state.sequence) {
+                    states[commands] = state;
+                    commands += 1;
+                }
+            }
+            // The server takes a packet's commands in order.
+            states[..commands].sort_unstable_by(|a, b| a.sequence.total_cmp(&b.sequence));
             let mut edges = self.edge_count;
             loop {
                 let mut x = [0.; 2048];
@@ -1877,7 +1909,7 @@ impl Sender {
                     put(&mut x, &mut at, if code < codes { 1. } else { 0. });
                 }
                 let mut bytes = [0; 1100];
-                let mut pilot_entries = [bfe_sim::wire::space::PilotEntry::default(); 2];
+                let mut pilot_entries = [bfe_sim::wire::space::PilotEntry::default(); PACKET_COMMANDS];
                 let mut pilot_count = 0usize;
                 if receiver.swbf2_plan.as_ref().is_some_and(|p| {
                     p.of(bfe_sim::wire::revisions::PILOT)
@@ -1919,6 +1951,9 @@ impl Sender {
                                 }
                             }
                             self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, space_mounted));
+                            for (press, sent) in &mut self.presses {
+                                *sent += u8::from(states[..commands].iter().any(|s| s.sequence == press.state.sequence));
+                            }
                             let mut result = [0.; 4];
                             let words = [latest.sequence, latest.look[0], latest.look[1], latest.tick, latest.revision];
                             self.owner
@@ -3180,6 +3215,60 @@ mod tests {
             receiver.own.mount = Some((7, 1, 0));
             receiver.corrected_sequence = sent.state.sequence;
             assert!(sent.previous(next, &receiver, false).is_none(), "already acknowledged");
+        }
+    }
+
+    // A press in a ship battle reaches the server once, whichever of a slow
+    // frame's commands carries it and though the packet it first went in is
+    // lost: Use beside a parked ship on foot, take-off and the lock in it.
+    #[test]
+    fn a_ship_battles_presses_reach_the_server_once_at_any_frame_rate_and_through_a_lost_packet() {
+        use crate::generated_input::ClientAction;
+        use bfe_sim::wire::revisions::{plan, Supports, Table, SUPPORTS, WRITES_SPACE};
+        use bfe_sim::space::local::PilotControls;
+        let plan = plan(&Table::of(WRITES_SPACE), &Supports::of(SUPPORTS)).unwrap();
+        let command = |action: Option<ClientAction>| ClientCommand { actions: action.map_or(0, |a| 1 << a as u8), ..Default::default() };
+        let flown = |down: bool| ClientFlightCommand {
+            actions: if down { 1 << ClientFlightAction::Takeoff as u8 | 1 << ClientFlightAction::TargetLock as u8 } else { 0 }, ..Default::default()
+        };
+        for (seated, steps, lost) in [false, true].into_iter()
+            .flat_map(|seated| [1, 2, 3, 8].map(|steps| [(seated, steps, false), (seated, steps, true)])).flatten() {
+            for at in 0..steps {
+                let mut receiver = Receiver::new(serde_json::Value::Null);
+                (receiver.welcomed, receiver.complete, receiver.corrections, receiver.epoch) = (true, true, 1, 1.);
+                (receiver.own.generation, receiver.own.alive, receiver.latest) = (1., true, 100.);
+                receiver.swbf2_plan = Some(plan.clone());
+                if seated {
+                    let mut frame = crate::local::space::Frame::reserved(Default::default());
+                    frame.mount = Some(1);
+                    receiver.space.get_or_insert_with(|| crate::local::space::History::new(Default::default())).publish(&mut frame);
+                }
+                let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+                sender.feedback(&mut receiver);
+                let (mut taken, mut received) = (Vec::<PilotControls>::new(), 0);
+                for frame in 0..6 {
+                    let now = 1000. + f64::from(frame * steps) * (1000. / 60.);
+                    receiver.latest = 100. + f64::from(frame * steps);
+                    sender.feedback(&mut receiver);
+                    for step in 0..steps {
+                        let down = frame == 1 && step == at;
+                        sender.tick(&command((down && !seated).then_some(ClientAction::Use)), &ClientLook::default(), &flown(down && seated), &receiver, 40., now);
+                    }
+                    sender.swbf2_send_with(now, &mut receiver, |lane, text, bytes| {
+                        if lane == Lane::State && !text && bytes.starts_with(b"BNI1") && !(lost && frame == 1) {
+                            let packet = bfe_server::world_worker::decode_entity_input_with_records(bytes, bfe_family::GameFamily::Swbf2, Some(&plan)).unwrap();
+                            // The server's mailbox takes only commands newer than the last it took.
+                            for command in packet.packet.commands.iter().filter(|c| { let new = c.sequence > received; received = received.max(c.sequence); new }) {
+                                taken.extend(packet.pilot_entries().iter().find(|e| e.sequence == command.sequence).map(|e| e.controls));
+                            }
+                        }
+                        Ok(true)
+                    }).unwrap();
+                }
+                let count = |press: fn(&PilotControls) -> bool| taken.iter().filter(|c| press(c)).count();
+                let presses = (count(|c| c.use_pressed), count(|c| c.flight.takeoff_or_land), count(|c| c.flight.lock_target));
+                assert_eq!(presses, if seated { (0, 1, 1) } else { (1, 0, 0) }, "seated={seated} {steps} commands a frame, pressed in {at}, lost={lost}");
+            }
         }
     }
 

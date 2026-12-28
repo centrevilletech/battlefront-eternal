@@ -408,6 +408,9 @@ pub struct Shot {
     // The display resolves the posed gun before sound and rumble read
     // this same replay. A gun held at its authored limit emits no shot.
     pub(crate) suppressed: std::cell::Cell<bool>,
+    // Posed barrel muzzle origin and aim direction filled by display for mounted shots.
+    pub(crate) origin: std::cell::Cell<Option<[f64; 3]>>,
+    pub(crate) direction: std::cell::Cell<Option<[f64; 3]>>,
 }
 impl Shot {
     pub fn mount_key(&self) -> Option<(u32, u32, usize)> {
@@ -483,6 +486,8 @@ fn push_mounted_shots(
             gun: 0.,
             vehicle: Some(MountedGun { kind, identity: (id, generation), seat, slot, barrel }),
             suppressed: Default::default(),
+            origin: Default::default(),
+            direction: Default::default(),
         });
     }
 }
@@ -1224,6 +1229,8 @@ impl Replay {
                         gun,
                         vehicle: None,
                         suppressed: Default::default(),
+                        origin: Default::default(),
+                        direction: Default::default(),
                     });
                     self.walker_next = r.latest.max(self.walker_next) + delay;
                 }
@@ -2062,6 +2069,8 @@ fn push_infantry_shots(
             gun: 0.,
             vehicle: None,
             suppressed: Default::default(),
+            origin: Default::default(),
+            direction: Default::default(),
         });
     }
 }

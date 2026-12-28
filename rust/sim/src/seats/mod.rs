@@ -117,6 +117,11 @@ pub trait SeatWorld {
     /// CollisionWorld.cast: the first hit along a ray within `far`, leaving
     /// out `ignore` (a collision body, by the store's reference).
     fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<Ref<Body>>) -> Option<Hit>;
+    /// A player's turret sight follows projectile collision. Worlds without
+    /// collision categories can use the ordinary cast.
+    fn cast_sight(&mut self, origin: &Vector3, direction: &Vector3, far: f64, mount: Option<Ref<Body>>) -> Option<Hit> {
+        self.cast(origin, direction, far, mount)
+    }
     /// Support rays omit the JavaScript ignore-body argument entirely.
     /// Native worlds can use the ordinary unfiltered cast.
     fn cast_support(&mut self, origin: &Vector3, direction: &Vector3, far: f64) -> Option<Hit> {

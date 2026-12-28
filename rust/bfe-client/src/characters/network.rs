@@ -1550,6 +1550,7 @@ mod tests {
         let shot = Shot {
             suppressed: Default::default(),
             weapon: 0, button: 0, tick: 14., level: 0, spread: [0.; 2], position: [0.; 3],
+            origin: Default::default(), direction: Default::default(),
             aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0., vehicle: None,
         };
         (class, row, shot)

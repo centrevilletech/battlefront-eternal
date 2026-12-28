@@ -1054,7 +1054,7 @@ The Steam and GOG release still runs the 2004 game's sound library (Pandemic's "
   - 64 virtual voices, of which 32 are heard (`/audiomaxchannels` sets 8 to 32).
   - Every frame each voice scores (1 − `Bias`) × its level + `Bias` × `Priority`, its level being the gain with its bus and distance. The top 32 play; the rest keep time silently and resume in place.
   - The game's sounds set `Bias` 0.0001, so in practice the loudest are heard. Interface sounds use 0.5.
-  - A sound asked for while all 64 are in use gets a voice only by stealing the lowest-scoring one, and only if (1 − `Bias`) × its bus gain + `Bias` × `Priority` is strictly higher.
+  - A sound asked for while all 64 are in use gets a voice only by stealing the lowest-scoring one, and only if (1 − `Bias`) × its bus gain + `Bias` × `Priority` is strictly higher. A new voice has its score, for the listener's place in that frame, as soon as it starts, so another sound asked for in the same frame takes the quietest voice, whoever fired.
   - A sound whose level where it is asked for is exactly 0 (a 3D sound at or past its `MuteDistance`) doesn't start at all when the caller asks for that. The game's entity sounds all do: the one-shot player (impacts, among others) and the voices each entity keeps (weapons, a soldier's hurt and death voice). Streams are not culled this way (see the voice-over's queue below). A battle out of earshot takes no voices, and its shots can't steal the ones near.
 - **Buses:** a bus's gain is its `Gain` times its parent's, and a voice plays at clamp(bus gain × its rolled gain, 0, 1) × its distance gain.
   - Ducking: when the initial voice starts on a bus with `AttenuateBus`, the bus it names ramps linearly to 1 − `Attenuation` over `AttenuationLeadIn`. When the last ends, it ramps back to 1 over `AttenuationLeadOut` (defaults 0, 1 s, 1 s). Voice-over takes `main` (sound effects and music) down to 0.5 over half a second.
@@ -1287,15 +1287,42 @@ installed the moment it ends: its own files, then the shared files it wrote,
 its sound index entries merged into the installed index, then the receipt
 lists the step as done. A preparation stopped part-way therefore keeps every
 step that finished and loses only those still running; a step stopped while
-it was installed is not listed and runs again. Once every core step is done
-the `*` list is written again from the tree, and a shared file this
-preparation wrote before that no step names now is removed. Only freshly
-produced files are renamed into place.
-The producer reports an unexpected file in an extractor's directory that
-it cannot reproduce and preserves that file for inspection. It can retire
-a previously recorded, content-addressed script body when the installation
-supplies a different one. Publication uses paths discovered in the work
-directory. Absolute paths or parent components in a receipt cannot select
+it was installed is not listed and runs again. Once every map is done the
+tools know which shared sound and scripts are still needed. Cleanup waits
+for every core step to finish before setting aside obsolete files and
+writing the `*` list again from the tree.
+
+When a map, effects, side or common step produces a file already present at
+that path, identical bytes stay in place. If the bytes differ, the tools
+back up the existing file before installing the new one. This works even
+when a stop during installation left the file without a receipt row. For
+files the step no longer produces, the tools require a match against its
+last inventory before setting them aside. This also covers a side or map
+that no mission requests any more. Recorded, content-addressed script
+bodies and HUD pictures can be removed after their hashes are checked.
+The same backup rules cover shared sound and scripts. When maps share a
+stream, only the winning map's bytes can replace an existing stream.
+The tools save the original sound index if it changes, skipping intermediate
+versions written by the maps in the same run.
+
+A size alone cannot detect an edit of the same length. Each backup keeps
+the relative path with a `.bak` suffix under a fresh `.locks/retired-*/`
+folder. Backups survive retries and stay out of the inventory and exports.
+After verifying the updated library, you can remove backups you no longer
+need. Copy anything you want to keep outside the prepared folder before a
+full rebuild, which replaces that folder.
+
+If a file or folder blocks an output, the tools leave it in place and
+report its name. The client shows the first names on the failure screen.
+Choose **OPEN LOG FOLDER** for the full list in `prepare.log`. Move the
+listed files or folders to a backup outside the prepared folder and retry
+preparation. A standalone server library kept directly
+in the data folder has an additional check before extraction. It refuses
+any unrecorded file, even after a stop during installation. Move the
+reported file to a backup outside the data folder before running again.
+
+Publication uses paths discovered in the work and prepared directories.
+Absolute paths or parent components in a receipt cannot select
 a source or destination. Preparation rejects symbolic links, junctions and
 special files in the tree before extracting. An interrupted run keeps an
 unfinished receipt and rebuilds the affected steps.

@@ -175,4 +175,27 @@ impl World {
             (r.slot, r.gen, g.position, g.resting, team)
         })).collect()
     }
+
+    /// Test probe: sets a living vehicle's health to `max_health * fraction`, returning
+    /// `(target_id, max_health, sphere_center, sphere_radius, vehicles_index, slot_index)`
+    /// using the same repair lock sphere as `f3_hulls::sphere_in(world, r, false)`.
+    pub fn probe_damage_vehicle(&mut self, slot: u32, fraction: f64) -> Option<(u32, f64, [f64; 3], f64, usize, usize)> {
+        let index = self.sim.store.vehicles.vehicles.iter().position(|r| r.slot == slot)?;
+        let r = self.sim.store.vehicles.vehicles[index];
+        let (target_id, max_health, slot_index) = {
+            let v = self.sim.store.vehicle.get_mut(r)?;
+            if !v.alive || !v.max_health.is_finite() || v.max_health <= 0.0 {
+                return None;
+            }
+            v.health = (v.max_health * fraction).clamp(1.0, v.max_health);
+            (v.target_id as u32, v.max_health, v.slot_index as usize)
+        };
+        let (center, radius) = crate::units::f3_hulls::sphere_in(self, r, false);
+        Some((target_id, max_health, [center.x, center.y, center.z], radius, index, slot_index))
+    }
+
+    /// Test probe: sets a living repairable turret or supply droid's health to `health`.
+    pub fn probe_damage_building(&mut self, turret: bool, team: f64, health: f64) -> Option<(usize, f64, [f64; 3], f64)> {
+        crate::units::f3_props::probe_damage_building_in(self, turret, team, health)
+    }
 }

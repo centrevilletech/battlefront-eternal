@@ -35,6 +35,15 @@ pub fn swbf2_prepared_generation() -> u32 {
     })
 }
 
+/// The oldest 2005 generation whose map descriptions and buffers fit the current one's.
+/// Generation 24 changed only the pictures of the weapons on the HUD.
+pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
+
+/// Whether 2005 files prepared at `generation` can share buffers with the current one's.
+pub fn swbf2_layout_matches(generation: u32) -> bool {
+    (SWBF2_LAYOUT_GENERATION..=swbf2_prepared_generation()).contains(&generation)
+}
+
 /// Schema version of `bfe-mod.json`.
 pub const MOD_RECORD_SCHEMA: u32 = 1;
 
@@ -564,7 +573,7 @@ impl ModRecord {
     pub fn needs_swbf2_refresh(&self) -> bool {
         self.game == GameFamily::Swbf2
             && self.installed_at.is_some()
-            && self.prepared_generation.is_some_and(|generation| generation != swbf2_prepared_generation())
+            && self.prepared_generation.is_some_and(|generation| !swbf2_layout_matches(generation))
     }
 
     /// Directory holding this mod's currently recorded prepared generation, if any.
@@ -2124,13 +2133,13 @@ mod tests {
         let mut layer = invented_record("update", game, vec![ModKind::Map]);
         layer.installed_at = Some("2026-12-19".into());
         layer.replaces.push(ModReplacement { kind: ModKind::Other, target: "mission.lvl".into() });
-        layer.prepared_generation = Some(generation - 1);
+        layer.prepared_generation = Some(SWBF2_LAYOUT_GENERATION - 1);
         let receipt = |v| serde_json::json!({
             "family":"swbf2", "complete":true, "swbf2Version":v, "overlayFiles":[map]
         }).to_string();
         let previous = add_delta_mod(&mods, &layer, &[
             (map, r#"{"meshes":[{"vertexCount":3}]}"#),
-            (".prepare-mod.json", &receipt(generation - 1)),
+            (".prepare-mod.json", &receipt(SWBF2_LAYOUT_GENERATION - 1)),
         ]);
         let mut now = invented_record("compatible", game, vec![ModKind::Side]);
         now.installed_at = layer.installed_at.clone();
@@ -2166,7 +2175,7 @@ mod tests {
         layer.prepared_generation = Some(generation);
         let prepared = add_delta_mod(&mods, &layer, &[
             (map, r#"{"meshes":[{"vertexCount":6}],"world":"updated"}"#),
-            (".prepare-mod.json", &receipt(generation - 1)),
+            (".prepare-mod.json", &receipt(SWBF2_LAYOUT_GENERATION - 1)),
         ]);
         assert!(layer.active_prepared_dir(&mods).is_none());
         fs::write(family(prepared).join(".prepare-mod.json"), receipt(generation)).unwrap();
@@ -2177,9 +2186,14 @@ mod tests {
         assert_eq!(read_mod_state(&mods).unwrap(), state);
         assert_eq!(enabled_prepared(&mods, game, None).len(), 2);
 
-        // A portable library from the previous release still works on its own.
-        fs::write(base.join(crate::layout::SWBF2_PREPARE_STATE_FILE),
-            serde_json::json!({"swbf2Version":generation - 1,"complete":true}).to_string()).unwrap();
+        // The game data of a generation with the same layout carries the mods too.
+        let base_receipt = |v: u32| fs::write(base.join(crate::layout::SWBF2_PREPARE_STATE_FILE),
+            serde_json::json!({"swbf2Version":v,"complete":true}).to_string()).unwrap();
+        base_receipt(SWBF2_LAYOUT_GENERATION);
+        assert_ne!(battle(), library);
+
+        // A portable library of an earlier layout still works on its own.
+        base_receipt(SWBF2_LAYOUT_GENERATION - 1);
         assert_eq!(battle(), library);
         assert_eq!(read_mod_state(&mods).unwrap(), state);
         let _ = fs::remove_dir_all(root);

@@ -100,13 +100,30 @@ class PublishedSoundTests(unittest.TestCase):
             # So what the Enhanced sound's verification remembers of its inputs is still what is there,
             # and the verification has nothing to do.
             self.assertEqual(health.inputs(root / "audio", enhanced=True), remembered)
+            self.assertFalse(list((root / ".locks").glob("retired-*")))
             # Sound that did change is installed, and only it.
+            old_index = (root / products.SOUND_INDEX).read_bytes()
             new = {"audio/cor1cw/bank.bin": b"new" * 5000}
             products.publish_shared(root, work, self.stage(work, new, {**self.INDEX, "maps": {"cor1": "cor1cw", "dag1": "dag1cw"}}))
             after = {rel: os.stat(root / rel).st_mtime_ns for rel in names}
             self.assertEqual({rel for rel in names if after[rel] != before[rel]}, {"audio/cor1cw/bank.bin", products.SOUND_INDEX})
             self.assertEqual((root / "audio/cor1cw/bank.bin").read_bytes(), b"new" * 5000)
             self.assertEqual(json.loads((root / products.SOUND_INDEX).read_bytes())["maps"], {"cor1": "cor1cw", "dag1": "dag1cw"})
+            self.assertCountEqual([p.read_bytes() for p in (root / ".locks").rglob("*.bak")],
+                                  [self.FILES["audio/cor1cw/bank.bin"], old_index])
+
+    def test_only_the_original_index_is_backed_up_as_maps_add_their_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, work = Path(tmp) / "content", Path(tmp) / "work"
+            index = root / products.SOUND_INDEX
+            index.parent.mkdir(parents=True)
+            index.write_bytes(b"unrecorded")
+            writers = products.MapFiles(Path(tmp), {})
+            for key in ("loom", "spool", "weave"):
+                rows = self.stage(work, index={"maps": {key: key + "cw"}})
+                products.publish_shared(root, work, rows, map_key="map:" + key, writers=writers)
+            self.assertEqual(sorted(json.loads(index.read_bytes())["maps"]), ["loom", "spool", "weave"])
+            self.assertEqual([p.read_bytes() for p in (root / ".locks").rglob("*.bak")], [b"unrecorded"])
 
 
 class SharedSubLevelTests(unittest.TestCase):

@@ -525,7 +525,7 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 21] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 22] = [
     "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
@@ -547,6 +547,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 21] = [
     "ambientOcclusion",
     "audioLanguage2004",
     "audioLanguage",
+    "gameplayTips",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -591,7 +592,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 84] = [
+pub const DEFAULTS: [SettingDefault; 85] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -719,6 +720,8 @@ pub const DEFAULTS: [SettingDefault; 84] = [
     SettingDefault::b("invertMouse", false),
     // 40b. The 2005 turret's Mouse Turn Assist (the game's default: on).
     SettingDefault::b("turretTurnAssist", true),
+    // Both games' control hints in battle.
+    SettingDefault::b("gameplayTips", true),
     // 41. Top-right FPS and frame-timing stats line visibility.
     SettingDefault::b("showStats", true),
     // Profile name (`PROFILE MANAGEMENT`) and front-end visual theme (`"bf1"`, `"bf2"`, `"eternal"`).
@@ -1297,6 +1300,10 @@ impl Settings {
             // Other incomplete (shadowed) settings write only this session's edits.
             for key in self.changed.keys() {
                 if let Some(v) = self.values.get(key) {
+                    // Resetting the game page touches every row, even on an old profile.
+                    if key == "gameplayTips" && v.as_bool() == Some(true) {
+                        continue;
+                    }
                     values.insert(key.clone(), v.to_json());
                 }
             }
@@ -1444,7 +1451,7 @@ impl Settings {
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
         if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
-            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio") {
+            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips") {
             self.complete = true;
         }
 
@@ -1635,6 +1642,32 @@ mod tests {
         let odd = Settings::from_json_str(r#"{"complete":true,"values":{"fieldOfView":"wide","weaponFieldOfView":1}}"#);
         assert_eq!(odd.get_f64("fieldOfView"), 81.0);
         assert!(!odd.get_bool("weaponFieldOfView"));
+    }
+
+    // An untouched profile keeps its bytes; OFF is written and read back, and ON leaves the file again.
+    #[test]
+    fn gameplay_tooltips_default_on_and_are_written_only_when_off() {
+        let bytes = |s: &Settings| serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        assert!(Settings::new().get_bool("gameplayTips"));
+        let mut s = Settings::from_json_str(r#"{"complete":true,"values":{"showStats":false}}"#);
+        assert!(s.get_bool("gameplayTips"));
+        let before = bytes(&s);
+        assert!(!before.contains("gameplayTips"));
+        s.set("gameplayTips", false);
+        assert_eq!(s.to_desktop_snapshot().values["gameplayTips"], false);
+        let mut back = Settings::from_json_str(&bytes(&s));
+        assert!(!back.get_bool("gameplayTips"));
+        back.set("gameplayTips", true);
+        assert_eq!(bytes(&back), before);
+        let mut partial = Settings::from_json_str(r#"{"complete":false,"values":{}}"#);
+        partial.reset_keys(["gameplayTips", "showStats"]);
+        let reset = partial.to_desktop_snapshot();
+        assert!(!reset.complete);
+        assert!(!reset.values.contains_key("gameplayTips"));
+        assert!(reset.values.contains_key("showStats"));
+        // A value of the wrong kind keeps the default.
+        let odd = Settings::from_json_str(r#"{"complete":true,"values":{"gameplayTips":"no"}}"#);
+        assert!(odd.get_bool("gameplayTips"));
     }
 
     #[test]
@@ -1890,7 +1923,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 84);
+        assert_eq!(DEFAULTS.len(), 85);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

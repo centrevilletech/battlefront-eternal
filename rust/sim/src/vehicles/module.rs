@@ -36,6 +36,10 @@ struct Posed {
     generation: f64,
     pose: HullPose,
     turn_rates: Vec<f64>,
+    /// A walker's feet, for what they come down on.
+    feet: Option<super::feet::Feet>,
+    /// Its class's CollisionInflict: how much of a collision's damage it does to a soldier it hits.
+    inflict: f64,
 }
 /// Each posed hull's seats as an observer reads them (the client's
 /// `Vehicle.seats[i].yawRate/target/weapons[].barrel/aimers[]`): by hull
@@ -71,6 +75,7 @@ pub(crate) struct Fleet {
     templates: Option<HashMap<String, VehicleTemplate>>,
     defs: Option<HashMap<String, Value>>,
     poses: Vec<Option<Posed>>,
+    strikes: Option<f2::strikes::Strikes>,
     clock: Option<f64>,
     bytes: Vec<u8>,
     flight_env: Option<Environment>,
@@ -108,6 +113,7 @@ impl Fleet {
             templates: None,
             defs: None,
             poses: Vec::new(),
+            strikes: None,
             clock: None,
             bytes: Vec::new(),
             flight_env: None,
@@ -355,14 +361,18 @@ pub(crate) fn veh_pull_in(world_ctx: &mut crate::world::owner::World, slot: u32,
     }
     // The rig is the class's: made once a hull, kept over its lives.
     let made = match world_ctx.fleet.poses[slot as usize].take() {
-        Some(p) => Some((p.pose, p.turn_rates)),
-        None => new_pose_in(world_ctx, &name),
+        Some(p) => Some((p.pose, p.turn_rates, p.feet, p.inflict)),
+        None => new_pose_in(world_ctx, &name).map(|(pose, rates)| {
+            let feet = world_ctx.fleet.model_of(&name).and_then(|t| super::feet::Feet::new(&pose, &t.shape));
+            (pose, rates, feet, world_ctx.fleet.inflict_of(&name))
+        }),
     };
-    let Some((mut pose, turn_rates)) = made else { return 0 };
+    let Some((mut pose, turn_rates, mut feet, inflict)) = made else { return 0 };
+    if let Some(feet) = &mut feet { feet.rest(); }
     let ok = posing::pull(&mut pose, &world_ctx.fleet.input[..count as usize]);
     let mut pose = if ok && seed != 0 { seed_pose_in(world_ctx, r, pose) } else { pose };
     if f2::active_in(&world_ctx.fleet) { pose.rig.tree.update_matrix_world(pose.rig.root, true); }
-    world_ctx.fleet.poses[slot as usize] = Some(Posed { generation: if ok { generation } else { f64::NAN }, pose, turn_rates });
+    world_ctx.fleet.poses[slot as usize] = Some(Posed { generation: if ok { generation } else { f64::NAN }, pose, turn_rates, feet, inflict });
     ok as u32
 }
 
@@ -706,7 +716,7 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
             }
             // The hull holds its pose while it poses (nothing it calls
             // reaches the poses).
-            let Posed { generation, pose, turn_rates } = world.world_ctx.fleet.poses[r.slot as usize].take().expect("the hull's pose");
+            let Posed { generation, pose, turn_rates, feet, inflict } = world.world_ctx.fleet.poses[r.slot as usize].take().expect("the hull's pose");
             hull.pose = Some(pose);
             if hull.alive && !hull.rests(dt) {
                 posed[k] = true;
@@ -725,7 +735,7 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
                     hull.render(&mut world, alpha, dt, true);
                 }
             }
-            world.world_ctx.fleet.poses[r.slot as usize] = Some(Posed { generation, pose: hull.pose.take().expect("the hull's pose"), turn_rates });
+            world.world_ctx.fleet.poses[r.slot as usize] = Some(Posed { generation, pose: hull.pose.take().expect("the hull's pose"), turn_rates, feet, inflict });
             store_hull_in(world.world_ctx, &hull); recycle_hull_in(world.world_ctx, hull);
         }
     }
@@ -769,6 +779,14 @@ impl VehicleWorld for JsWorld<'_, '_> {
     fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Hit> { let world_ctx = &mut *self.world_ctx;
             world_ctx.fleet.collision.as_mut().expect("the vehicle collision world")
                 .cast_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), origin, direction, far, ignore)?
+    }
+
+    fn cast_sight(&mut self, origin: &Vector3, direction: &Vector3, far: f64, hull: BodyId) -> Option<Hit> {
+        let w = &mut *self.world_ctx;
+        w.fleet.collision.as_mut().expect("the vehicle collision world").cast_masked_in(
+            &mut w.collision.state, w.movement.flags_mut(), origin, direction, far, Some(hull),
+            bfe_content::collision::mask::ORDNANCE,
+        )?
     }
 
     fn push_walls(&mut self, hull: usize, probes: &[Vector3], radius: f64, q: &Quaternion, own: Option<&Quaternion>, previous: &Vector3, position: &mut Vector3, velocity: &mut Vector3, terrain: bool) -> bool { let world_ctx = &mut *self.world_ctx;
@@ -1164,6 +1182,15 @@ impl Fleet {
         let (hull, extras) = super::build::build(&source, 0, Ref::default(), 0);
         Some((hull.pose?, extras.seat_turn_rates))
     }
+    /// A class's CollisionInflict: 1 without one.
+    fn inflict_of(&self, name: &str) -> f64 {
+        let def = self.defs.as_ref().and_then(|defs| defs.get(name));
+        bfe_content::odf::num(bfe_content::odf::class_setting(def, "CollisionInflict"), 1.0)
+    }
+    /// A class's model in the vehicle pack.
+    fn model_of(&self, name: &str) -> Option<&VehicleTemplate> {
+        self.templates.as_ref()?.get(self.defs.as_ref()?.get(name)?.get("model").and_then(Value::as_str)?)
+    }
     fn flight_keys(family: bfe_family::GameFamily, flight_keys: &mut Option<HashMap<String, (Config, Option<GearClip>)>>, defs: &mut Option<HashMap<String, Value>>, templates: &mut Option<HashMap<String, VehicleTemplate>>, name: &str) -> (Config, Option<GearClip>) {
         let keys = flight_keys.get_or_insert_with(HashMap::new);
         if let Some(k) = keys.get(name) {
@@ -1199,8 +1226,93 @@ impl Fleet {
 
 
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod robustness_tests {
     use super::*;
+
+    #[test]
+    fn walker_driver_converges_on_the_first_surface_that_stops_the_bolt() {
+        use crate::vehicles::build::{build, HullSource};
+        use crate::vehicles::firing::WeaponGeometry;
+        use crate::vehicles::hull::Lease;
+        use bfe_content::{bvh, collision::mask, install::CollisionKernel, json::parse};
+
+        // An elevated chase sight and a lower cockpit sight over the same gun.
+        let template = VehicleTemplate {
+            name: "walker".into(),
+            rig: parse(r#"{"bones":[
+                {"name":"gun","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},
+                {"name":"tip","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1]}
+            ]}"#).unwrap(),
+            shape: bfe_content::collision::json_shape(&parse(r#"{"positions":[-1,0,0,1,0,1,0,2,2],"indices":[]}"#).unwrap()),
+            parts: Default::default(), clips: None, wheel_radii: vec![], muzzle_tips: vec![], gear_foot: None,
+        };
+        let def = parse(r#"{"base":"commandwalker","model":"walker",
+            "settings":{},
+            "seats":[{"settings":{"EyePointOffset":"0 2 0","TrackCenter":"0 8 0","TrackOffset":"0 0 10"},
+                       "weapons":[{"aimers":[{"node":"gun","FirePointName":"tip",
+                "AimerYawLimits":"-30 30","AimerPitchLimits":"-30 30"}]}]}]}"#).unwrap();
+        let mut owner = crate::world::owner::World::new();
+        let c = &mut owner.collision;
+        let mut points = Vec::new();
+        for z in [40., 150.] {
+            points.extend_from_slice(&[-30., -20., z, 30., -20., z, 0., 40., z]);
+        }
+        let indices = [0, 1, 2, 3, 4, 5];
+        let positions = c.positions(&points);
+        let tree = c.tree(positions, &indices, &bvh::build(bvh::Positions::F32(&points), &indices));
+        let world = c.world_new(tree, -1, -1);
+        owner.fleet.collision = Some(Collision::new(world as usize, None));
+        owner.fleet.clock = Some(0.);
+        crate::units::f3::f3_init_in(&mut owner, world, f64::NAN, 0);
+        let (own, _) = crate::space::tests::add_synthetic_box(
+            &mut owner, world as usize, [-5., -5., 4.], [5., 12., 5.], true,
+        );
+
+        for swbf2 in [false, true] {
+            let src = HullSource { name: "walker", def: &def, template: &template, slot: 0,
+                slot_matrix: &Matrix4::default().elements, swbf2 };
+            let (mut h, _) = build(&src, 0, Default::default(), 0);
+            h.alive = true;
+            h.body = own.slot;
+            let tip = h.pose.as_ref().unwrap().rig.named(Some("tip")).unwrap();
+            let keys = WeaponGeometry { direction_nodes: vec![Some(tip)], outside_limits: vec![0.], ..Default::default() };
+            for (first_person, tilt, height) in [(false, 0., 8.), (true, 0., 2.), (false, 0.2, 8.), (true, 0.2, 2.)] {
+                h.tilt = tilt;
+                for (front, range) in [(mask::ALL, 40.), (mask::ORDNANCE, 40.), (mask::VEHICLE, 150.)] {
+                    // Only Battlefront II supplies per-triangle collision categories.
+                    if !swbf2 && front != mask::ALL { continue; }
+                    let masks = [front, mask::ALL];
+                    owner.collision.set_tree_masks(tree, if swbf2 { &masks } else { &[] });
+                    let mut battle = JsWorld::new_in(&mut owner, 0);
+                    // A bot keeps the same target as the vehicle ray, ignoring its own hull.
+                    h.seats[0].lease = Some(Lease::default());
+                    h.aim_tick(&mut battle, 1., 1. / 60.);
+                    let probe = battle.cast(&h.aim_origin(0), &h.seat_forward(0), 512., Some(h.body)).unwrap();
+                    let stop = if front == mask::ORDNANCE { 150. } else { 40. };
+                    assert!((probe.point.z - stop).abs() < 1e-5);
+                    assert_eq!(h.pose.as_ref().unwrap().seats[0].target, Some(probe.point));
+                    h.seats[0].lease = Some(Lease { network_human: true, first_person, ..Default::default() });
+                    assert_eq!(battle.cast(&h.aim_origin(0), &h.seat_forward(0), 512., None).unwrap().body, Some(h.body));
+                    for _ in 0..120 {
+                        h.aim_tick(&mut battle, 1., 1. / 60.);
+                    }
+                    let mut muzzle = Vector3::default();
+                    let m = h.muzzle_of_seat(0, 0, &keys, |_| 0., &mut muzzle);
+                    assert!(!h.held_by_limits(0, 0, m.aimer, &keys));
+                    let target = h.pose.as_ref().unwrap().seats[0].target.unwrap();
+                    let dir = h.shot_direction(0, 0, m.aimer, &keys, &muzzle, Some(&target), None);
+                    let hit = crate::units::native::ordnance_cast_in(
+                        &mut owner, world as usize, v3(&muzzle), v3(&dir), 512., Some(own), true, false,
+                    ).expect("the bolt reaches the wall");
+                    let expected = Vector3::new(0., height * v8math::cos(tilt), range);
+                    assert!(vec(&hit.point).distance_to(&expected) < 1e-5,
+                        "swbf2={swbf2} first_person={first_person} tilt={tilt} mask={front} reticle={expected:?} hit={:?}", hit.point);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_ground_boost_follows_the_current_driver_after_promotion() {

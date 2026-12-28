@@ -106,8 +106,10 @@ pub(super) enum BattleUiAction {
     PauseConfirmAccepted,
     PauseConfirmCancelled,
     PauseThemeChanged(usize),
-    /// The bug report sheet: its message changed, a part took the keys, SEND, CANCEL.
+    /// Edits, focus changes and actions on the report sheet.
     BugEdited(String),
+    BugCredit(bool),
+    BugNickname(String),
     BugFocused(usize),
     BugSend,
     BugCancel,
@@ -206,6 +208,10 @@ pub(super) fn register_battle_callbacks(
     });
     let q = Rc::clone(actions);
     bm.on_bug_edited(move |text| push(&q, BattleUiAction::BugEdited(text.to_string())));
+    let q = Rc::clone(actions);
+    bm.on_bug_credit_changed(move |enabled| push(&q, BattleUiAction::BugCredit(enabled)));
+    let q = Rc::clone(actions);
+    bm.on_bug_nickname_edited(move |name| push(&q, BattleUiAction::BugNickname(name.to_string())));
     let q = Rc::clone(actions);
     bm.on_bug_focused(move |part| push(&q, BattleUiAction::BugFocused(part.max(0) as usize)));
     let q = Rc::clone(actions);
@@ -320,6 +326,8 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
     if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
+    // Classic draws its own board, but both its peek and end screens use Slint chat.
+    bm.set_classic_score_visible(!page_score && board_open && !pause_open);
     let swbf2 = battle.authority.family() == bfe_family::GameFamily::Swbf2;
     root.global::<super::slint_ui::Stats2Model>().set_active(swbf2);
     bm.set_pause_open(pause_open);
@@ -411,7 +419,8 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
         .filter(|message| fallback && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
         .map(|message| BattleChatLine {
-            text: message.formatted_line().into(),
+            prefix: message.formatted_prefix().into(),
+            text: message.text.as_str().into(),
             color: color(message.channel),
         }).collect::<Vec<_>>());
 }
@@ -957,15 +966,26 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
     if std::mem::take(&mut battle.bug.push_text) && bm.get_bug_text().as_str() != battle.bug.text {
         bm.set_bug_text(battle.bug.text.as_str().into());
     }
-    if !matches!(battle.pause_menu.top(), Some(PauseScreenState::BugReport { .. })) && bm.get_bug_text_focused() {
-        // The sheet went with the keys in its box: they are the game's again.
+    if !matches!(battle.pause_menu.top(), Some(PauseScreenState::BugReport { .. }))
+        && bm.get_pause_subscreen() == "bugreport"
+    {
+        // The global model outlives this sheet. Drop its copy of the choice and nickname.
         bm.set_bug_text_focused(false);
+        bm.set_bug_credit(false);
+        bm.set_bug_nickname(Default::default());
+        bm.set_bug_credit_invalid(false);
     }
 
     match battle.pause_menu.top() {
-        Some(PauseScreenState::BugReport { focus }) => {
+        Some(PauseScreenState::BugReport { focus, credit, nickname }) => {
             bm.set_pause_subscreen("bugreport".into());
             let view = battle.bug.view();
+            bm.set_bug_credit(*credit);
+            let nickname = if *credit { nickname.as_str() } else { "" };
+            if bm.get_bug_nickname().as_str() != nickname {
+                bm.set_bug_nickname(nickname.into());
+            }
+            bm.set_bug_credit_invalid(*credit && super::bug_report::credit_name(nickname).is_none());
             if bm.get_bug_focus() != *focus as i32 {
                 bm.set_bug_focus(*focus as i32);
             }
@@ -1332,6 +1352,8 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::BugEdited(text) => {
                 battle.bug.edited(&text);
             }
+            BattleUiAction::BugCredit(enabled) => battle.pause_menu.set_bug_credit(enabled),
+            BattleUiAction::BugNickname(name) => battle.pause_menu.edit_bug_nickname(name),
             BattleUiAction::BugFocused(part) => battle.pause_menu.focus_bug_report(part),
             BattleUiAction::BugSend => battle.pause_menu.press_bug_report(true),
             BattleUiAction::BugCancel => battle.pause_menu.press_bug_report(false),
