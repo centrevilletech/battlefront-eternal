@@ -201,6 +201,16 @@ struct BuildingWireState {
     max_health: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TurretAudioMeta {
+    class: u32,
+    weapon: u32,
+    position: [f64; 3],
+    yaw_rate: f32,
+    pitch_rate: f32,
+    pilot_type: bfe_sim::space::objects::SpaceTurretPilotType,
+}
+
 /// Online Space snapshot assembler owned by [`Receiver`].
 pub struct OnlineSpace {
     pub meta: Arc<SpaceClientMeta>,
@@ -219,8 +229,12 @@ pub struct OnlineSpace {
     seated: [Option<(u8, u8)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
+    turret_audio: Vec<TurretAudioMeta>,
     turrets_scratch: Vec<[i16; 2]>,
     doors_scratch: Vec<DoorSnap>,
+    door_hashes: Vec<u32>,
+    doors_seen: bool,
+    pending_door_events: Vec<audio_control::swbf2::vehicles::DoorEvent>,
     building_states: Vec<Option<BuildingWireState>>,
     pub door_states: Vec<SpaceDoorSnapshot>,
     guided: Vec<GuidedSnap>,
@@ -309,6 +323,36 @@ impl OnlineSpace {
         let prev_prop_matrices = world_anims.objects.iter().map(|o| o.base_matrix).collect();
         let slot_cap = meta.counts.fighters.max(MAX_FIGHTERS);
         let turret_count = meta.data.turret_buildings.len();
+        let turret_audio = meta
+            .data
+            .turret_buildings
+            .iter()
+            .map(|&bidx| {
+                meta.building_by_index
+                    .get(&bidx)
+                    .and_then(|&slot| meta.data.buildings.get(slot))
+                    .and_then(|b| {
+                        let t = b.turret.as_ref()?;
+                        Some(TurretAudioMeta {
+                            class: zero_hash(&b.class),
+                            weapon: zero_hash(&t.weapon.name),
+                            position: b.center,
+                            yaw_rate: t.turn_rate as f32,
+                            pitch_rate: t.pitch_rate as f32,
+                            pilot_type: t.pilot_type,
+                        })
+                    })
+                    .unwrap_or(TurretAudioMeta {
+                        class: 0,
+                        weapon: 0,
+                        position: [0.0; 3],
+                        yaw_rate: 0.0,
+                        pitch_rate: 0.0,
+                        pilot_type: bfe_sim::space::objects::SpaceTurretPilotType::Player,
+                    })
+            })
+            .collect();
+        let door_hashes = meta.data.doors.iter().map(|d| zero_hash(&d.class)).collect();
         let building_count = meta.data.buildings.len();
         let door_states = meta
             .data
@@ -346,8 +390,12 @@ impl OnlineSpace {
             seated: [None; 512],
             turret_aims: vec![[0.0; 2]; turret_count],
             prev_turret_aims: vec![[0.0; 2]; turret_count],
+            turret_audio,
             turrets_scratch: Vec::with_capacity(MAX_TURRETS),
             doors_scratch: Vec::with_capacity(MAX_DOORS),
+            door_hashes,
+            doors_seen: false,
+            pending_door_events: Vec::with_capacity(32),
             building_states: vec![None; building_count],
             door_states,
             guided: Vec::with_capacity(MAX_GUIDED),
@@ -404,6 +452,8 @@ impl OnlineSpace {
         self.turret_aims.fill([0.0; 2]);
         self.prev_turret_aims.fill([0.0; 2]);
         self.building_states.fill(None);
+        self.doors_seen = false;
+        self.pending_door_events.clear();
         for (dst, src) in self.door_states.iter_mut().zip(&self.meta.data.doors) {
             dst.previous_fraction = 0.0;
             dst.open_fraction = 0.0;
@@ -616,11 +666,36 @@ impl OnlineSpace {
                     for (idx, (dst, d)) in
                         self.door_states.iter_mut().zip(self.doors_scratch.iter()).enumerate()
                     {
+                        let was_open = dst.door_open;
+                        let was_locked = dst.locked;
                         dst.previous_fraction = dst.open_fraction;
                         dst.open_fraction = f64::from(d.open) / 255.0;
-                        dst.prev_door_open = dst.door_open;
+                        dst.prev_door_open = was_open;
                         dst.door_open = d.opening;
                         dst.locked = d.locked;
+                        if self.doors_seen
+                            && (was_open != dst.door_open || (!was_locked && dst.locked))
+                            && self.pending_door_events.len() < self.pending_door_events.capacity()
+                        {
+                            let class_hash = self.door_hashes.get(idx).copied().unwrap_or(0);
+                            if class_hash != 0 {
+                                use audio_control::swbf2::vehicles::DoorEvent;
+                                let position = self
+                                    .meta
+                                    .data
+                                    .doors
+                                    .get(idx)
+                                    .map_or(dst.position, |m| m.position);
+                                let ev = if dst.door_open {
+                                    DoorEvent::Open { class_hash, position }
+                                } else if dst.locked {
+                                    DoorEvent::Locked { class_hash, position }
+                                } else {
+                                    DoorEvent::Close { class_hash, position }
+                                };
+                                self.pending_door_events.push(ev);
+                            }
+                        }
                         let base_collidable = self
                             .meta
                             .data
@@ -633,6 +708,7 @@ impl OnlineSpace {
                             dst.open_fraction,
                         );
                     }
+                    self.doors_seen = true;
                     doors_updated = !self.door_states.is_empty();
                 }
             },
@@ -1085,6 +1161,13 @@ impl OnlineSpace {
                 _ => f.pose,
             };
             self.prev_fighters[slot] = Some((f.generation, f.pose));
+            let piloted = mount == Some(slot)
+                || f.state != SpaceFlightState::Landed
+                || f.thrusting
+                || self
+                    .seated
+                    .iter()
+                    .any(|s| matches!(s, Some((m, 0)) if usize::from(*m) == slot));
             frame.hulls.push(Hull {
                 id: slot,
                 generation: f.generation,
@@ -1096,10 +1179,11 @@ impl OnlineSpace {
                 max_health: f.max_health,
                 max_speed: f.max_speed,
                 thrusting: f.thrusting,
+                piloted,
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
-                // Boost speed, trick, bank, gear and the pilot flag are not on the wire
+                // Boost speed, trick, bank and gear are not on the wire
                 // (the own craft's trick comes with its prediction).
                 ..Default::default()
             });
@@ -1143,21 +1227,42 @@ impl OnlineSpace {
                 .get(&bidx)
                 .and_then(|&slot| self.building_states.get(slot))
                 .and_then(|s| *s);
+            let alive = state.map_or(true, |s| s.alive);
+            let meta = self.turret_audio[i];
+            let held = match meta.pilot_type {
+                bfe_sim::space::objects::SpaceTurretPilotType::SelfPiloted => alive,
+                bfe_sim::space::objects::SpaceTurretPilotType::Remote => {
+                    alive && (chair.is_some_and(|c| c.building == bidx) || cur != prev)
+                }
+                bfe_sim::space::objects::SpaceTurretPilotType::Player => false,
+            };
             frame.turrets.push(Aim {
                 building: bidx,
+                class: meta.class,
+                weapon: meta.weapon,
+                position: meta.position,
                 previous: prev,
                 current: cur,
-                alive: state.map_or(true, |s| s.alive),
+                yaw_rate: meta.yaw_rate,
+                pitch_rate: meta.pitch_rate,
+                alive,
                 health: state.map(|s| s.health),
-                // The gun's class, weapon, rates and fire state are not on the wire.
+                held,
                 ..Default::default()
             });
         }
         frame.turrets.sort_unstable_by_key(|t| t.building);
 
-        // 4. Ordnance guided rounds + launches / impacts / deaths (`0x0214`).
+        // 4. Ordnance guided rounds + launches / impacts / deaths (`0x0214`) + doors (`0x0215`).
         frame.rounds.clear();
+        frame.launches.clear();
         frame.deaths.clear();
+        frame.door_events.clear();
+        for ev in self.pending_door_events.drain(..) {
+            if frame.door_events.len() < frame.door_events.capacity() {
+                frame.door_events.push(ev);
+            }
+        }
         self.next_guided.clear();
         for g in &self.guided {
             let Some(&weapon) = self.meta.data.weapon_hashes.get(usize::from(g.weapon_idx)) else {
@@ -1228,6 +1333,9 @@ impl OnlineSpace {
                     .clamp(prev_tick.saturating_add(1), tick);
                 let origin = decode_pos_u24(&self.bounds, l.origin);
                 let vel = decode_vel(l.vel, 8.0);
+                if frame.launches.len() < frame.launches.capacity() {
+                    frame.launches.push((weapon, origin));
+                }
                 let serial = l.serial.into();
                 if let Some((_, existing)) = frame.rounds.iter_mut().find(|(_, r)| r.serial == serial)
                 {
@@ -3235,5 +3343,111 @@ mod tests {
         let expected_prev_x = -4.0 + 4.0 * (59.0 / 120.0);
         assert!((left.previous[12] - expected_prev_x).abs() < 1e-9, "opening animated previous={}", left.previous[12]);
         assert!((lamp.previous[13] - 1.0).abs() < 1e-9, "paused lamp previous={}", lamp.previous[13]);
+    }
+
+    #[test]
+    fn online_space_snapshot_populates_piloted_turret_audio_launches_and_doors() {
+        use bfe_sim::space::objects::SpaceDoor;
+        use bfe_sim::wire::space::write_fighter_chunk;
+
+        let (base_meta, _) = test_meta();
+        let mut meta_owned = Arc::try_unwrap(base_meta).ok().unwrap();
+        let weapon_hash = zero_hash("wpn_space_synth");
+        meta_owned.data.weapon_hashes = vec![weapon_hash];
+        meta_owned.data.doors = vec![SpaceDoor {
+            id: 0,
+            instance: 20,
+            name: "door_hangar".into(),
+            class: "door_synth".into(),
+            body: None,
+            matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 40., 5., -10., 1.],
+            position: [40., 5., -10.],
+            center: [40., 5., -10.],
+            door_trigger_radius: 4.0,
+            trigger_position: [40., 5., -10.],
+            opening_clip: None,
+            door_open: false,
+            prev_door_open: false,
+            previous_fraction: 0.0,
+            open_fraction: 0.0,
+            locked: false,
+            collidable: true,
+            visible: true,
+        }];
+        let meta = Arc::new(meta_owned);
+        let bounds = PositionBounds::default();
+        let mut online = OnlineSpace::new(meta.clone(), bounds);
+        let mut history = History::new(meta.counts);
+
+        // 1. Flying fighter -> `Hull.piloted == true`.
+        let mut craft = SpaceFighter::spawned_on_pad(
+            0, 1, 0, &meta.data.pads[0], 0, &meta.data.profiles[0], 0., None, None,
+        );
+        craft.state = SpaceFlightState::Flying;
+        let mut f_payload = REVISION.to_le_bytes().to_vec();
+        write_fighter_chunk(0, std::slice::from_ref(&craft), &bounds, &mut f_payload).unwrap();
+        online.receive_field(FIGHTER_SCHEMA, 0, &f_payload).unwrap();
+
+        // 2. Baseline closed door (tick 1) -> no initial join spam; then opening door (tick 2) -> DoorEvent::Open.
+        let mut d_closed = REVISION.to_le_bytes().to_vec();
+        d_closed.extend([1u8, 1u8, 0u8, 0x00]);
+        online.receive_field(PROPS_SCHEMA, 1, &d_closed).unwrap();
+        online.publish_snapshot_headless(1, 1, &mut history);
+        assert!(
+            history.latest().unwrap().door_events.is_empty(),
+            "first door snapshot on join must seed state without spurious door audio"
+        );
+
+        let mut d_open = REVISION.to_le_bytes().to_vec();
+        d_open.extend([1u8, 1u8, 128u8, 0x02]);
+        online.receive_field(PROPS_SCHEMA, 1, &d_open).unwrap();
+
+        // 3. Weapon launch event -> `frame.launches` carries `(weapon_hash, origin)`.
+        let origin = bfe_sim::wire::space::encode_pos_u24(&bounds, [120., 15., -30.]);
+        let vel = bfe_sim::wire::space::encode_vel([0., 0., 200.], 8.0);
+        let mut ev_payload = REVISION.to_le_bytes().to_vec();
+        ev_payload.extend([1u8, 1u8, 0u8, 0u8]); // tag=1 (events), 1 launch, 0 impacts, 0 deaths
+        ev_payload.extend(42u16.to_le_bytes()); // serial
+        ev_payload.push(0u8); // weapon_idx
+        ev_payload.push(1u8 << 4); // flags: tick_offset=0, team=1
+        for c in origin {
+            ev_payload.extend(&c.to_le_bytes()[..3]);
+        }
+        for v in vel {
+            ev_payload.extend(v.to_le_bytes());
+        }
+        online.receive_field(ORDNANCE_SCHEMA, 1, &ev_payload).unwrap();
+
+        // 4. Turret aim update -> `Aim` carries class, weapon, position, rates, and held state.
+        let mut aim_payload = REVISION.to_le_bytes().to_vec();
+        aim_payload.extend([0u8, 1u8]);
+        aim_payload.extend(1000i16.to_le_bytes());
+        aim_payload.extend((-200i16).to_le_bytes());
+        online.receive_field(PROPS_SCHEMA, 0, &aim_payload).unwrap();
+
+        online.publish_snapshot_headless(2, 1, &mut history);
+        let frame = history.latest().unwrap();
+
+        assert_eq!(frame.hulls.len(), 1);
+        assert!(frame.hulls[0].piloted, "flying online fighter must be marked piloted for engine audio");
+
+        assert_eq!(frame.turrets.len(), 1);
+        let tur = &frame.turrets[0];
+        assert_eq!(tur.class, zero_hash(&meta.data.buildings[0].class));
+        assert_eq!(tur.weapon, zero_hash(&meta.data.buildings[0].turret.as_ref().unwrap().weapon.name));
+        assert_eq!(tur.position, meta.data.buildings[0].center);
+        assert!(tur.yaw_rate > 0.0 && tur.pitch_rate > 0.0);
+        assert!(tur.held, "turning remote turret must be marked held for whir audio");
+
+        assert_eq!(frame.launches.len(), 1);
+        assert_eq!(frame.launches[0].0, weapon_hash);
+        assert!((frame.launches[0].1[0] - 120.0).abs() < 1.0);
+
+        assert_eq!(frame.door_events.len(), 1);
+        assert!(matches!(
+            frame.door_events[0],
+            audio_control::swbf2::vehicles::DoorEvent::Open { class_hash, position }
+                if class_hash == zero_hash("door_synth") && position == [40., 5., -10.]
+        ));
     }
 }

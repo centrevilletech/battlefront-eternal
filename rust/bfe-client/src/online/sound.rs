@@ -1974,18 +1974,7 @@ impl Sound {
             .copied()
             .filter(|i| *i != usize::MAX)
             .map_or(-1., |i| i as f64);
-        own[emitter::X..emitter::X + 3].copy_from_slice(
-            &prediction
-                .and_then(|p| p.body.as_ref())
-                .map_or_else(
-                    || {
-                        prediction
-                            .and_then(|p| p.fleet.state.as_ref())
-                            .map_or(receiver.own.position, |h| h.position)
-                    },
-                    |b| b.position,
-                ),
-        );
+        own[emitter::X..emitter::X + 3].copy_from_slice(&own_emitter_position(receiver, prediction));
         own[emitter::ALIVE] = receiver.own.alive as u8 as f64;
         own[emitter::GENERATION] = receiver.own.generation;
         own[emitter::HEALTH] = receiver.own.health;
@@ -2445,12 +2434,20 @@ impl Sound {
         // Space uses the sampled flight frame and its first-person cockpit.
         // Ground seats instead name the occupied hull by id and generation.
         if receiver.space.is_none() {
-            swbf2.director.own_vehicle_class = receiver.own.mount
+            let mount = receiver.own.mount
                 .filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)
-                .and_then(|(id, generation, _)| unit(receiver, id, generation))
-                .filter(|row| row[r::KIND] == k::VEHICLE as f64 && row[r::DEAD] == 0.)
-                .and_then(|row| registered(&self.actors, row[r::CLASS_ID] as usize))
+                .and_then(|(id, generation, _)| {
+                    receiver.active_slots().find(|(_, row)| {
+                        row[r::ID] == f64::from(id)
+                            && row[r::GENERATION] == f64::from(generation)
+                            && row[r::KIND] == k::VEHICLE as f64
+                            && row[r::DEAD] == 0.
+                    })
+                });
+            swbf2.director.own_vehicle_class = mount
+                .and_then(|(_, row)| registered(&self.actors, row[r::CLASS_ID] as usize))
                 .filter(|&class| class < swbf2.classes.len());
+            swbf2.vehicles.own_vehicle_emitter = mount.map(|(slot, _)| slot + 1);
         }
         let cap = self.hero_lives.len();
         let mut observe = |slot: usize, life: (f64, f64), raw_class: usize, alive: bool| {
@@ -2599,6 +2596,12 @@ impl Sound {
                     turret_fired[ti] = true;
                 }
             }
+            for &(weapon_hash, position) in &new.launches {
+                runtime.phase.push_space_audio_event(SpaceAudioEvent::RoundFired {
+                    weapon_hash,
+                    position,
+                });
+            }
             for (_, r) in &new.rounds {
                 if r.contact.is_some() {
                     runtime.phase.push_space_audio_event(SpaceAudioEvent::RoundHit {
@@ -2631,6 +2634,9 @@ impl Sound {
         }
 
         // 1. All live space hulls (player and bots): engines, boost cues, tricks, weapons.
+        runtime.phase.set_own_vehicle_emitter_swbf2(
+            frame.mount.filter(|&id| id < MAX_SPACE_HULLS).map(|id| hull_base + id),
+        );
         let mut hull_seen = [false; MAX_SPACE_HULLS];
         for hull in &frame.hulls {
             if hull.id >= MAX_SPACE_HULLS {
@@ -3330,6 +3336,46 @@ fn emitter_position(phase: &audio_control::phase::Phase, emitter: usize) -> [f64
     phase.emitters.get(emitter).map_or([0.0; 3], |row| {
         [row[emitter::X], row[emitter::Y], row[emitter::Z]]
     })
+}
+
+/// World position of the local player's own emitter (used for 2005 `soundspace` lookup).
+/// Tracks a mounted starfighter or exterior chair turret before falling back to infantry body,
+/// so local and online space flights never leave acoustics stuck inside the capital ship hangar.
+fn own_emitter_position(
+    receiver: &Receiver,
+    prediction: Option<&super::replay::Replay>,
+) -> [f64; 3] {
+    if let Some(crate::local::flight_view::OwnSpaceOverride::Pilot { matrix, .. }) =
+        prediction.and_then(|p| p.space.as_ref()).and_then(|s| s.override_pose.as_ref())
+    {
+        return [matrix.elements[12], matrix.elements[13], matrix.elements[14]];
+    }
+    if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|h| h.sample(receiver.clock.shown)) {
+        if let Some(mount) = frame.mount {
+            if let Some(hull) = frame.hulls.iter().find(|h| h.id == mount) {
+                return std::array::from_fn(|i| {
+                    hull.previous.position[i]
+                        + alpha * (hull.current.position[i] - hull.previous.position[i])
+                });
+            }
+        }
+        if let Some(chair) = frame.chair {
+            if let Some(turret) = frame.turrets.iter().find(|t| t.building == chair.building) {
+                return turret.position;
+            }
+            return [chair.matrix[12], chair.matrix[13], chair.matrix[14]];
+        }
+    }
+    prediction
+        .and_then(|p| p.body.as_ref())
+        .map_or_else(
+            || {
+                prediction
+                    .and_then(|p| p.fleet.state.as_ref())
+                    .map_or(receiver.own.position, |h| h.position)
+            },
+            |b| b.position,
+        )
 }
 
 fn unit_position(receiver: &Receiver, slot: u32, generation: u32) -> Option<[f64; 3]> {
@@ -4194,7 +4240,7 @@ mod batch_tests {
         });
         history.publish(&mut frame);
 
-        let step_once = |sound: &mut Sound, wall: f64, dt: f64, shown: f64| {
+        let step_once = |sound: &mut Sound, history: &History, wall: f64, dt: f64, shown: f64| {
             sound.runtime.clear_output();
             let f = &mut sound.runtime.phase.frame;
             f.fill(0.0);
@@ -4222,11 +4268,11 @@ mod batch_tests {
                 start[event::KIND] = event_kind::START as f64;
                 sound.runtime.events.push(start);
             }
-            sound.sync_space(&history, shown);
+            sound.sync_space(history, shown);
             sound.runtime.step(&mut sound.queries);
         };
 
-        step_once(&mut sound, 0.02, 1.0 / 60.0, 1.0);
+        step_once(&mut sound, &history, 0.02, 1.0 / 60.0, 1.0);
         let active_sounds: Vec<usize> = sound
             .runtime
             .phase
@@ -4245,11 +4291,103 @@ mod batch_tests {
         let started_after_tick1 = sound.runtime.phase.engine.stats[2];
 
         // A second render frame on the exact same sim tick (144 Hz vs 60 Hz) must not re-fire one-shots.
-        step_once(&mut sound, 0.03, 1.0 / 144.0, 1.0);
+        step_once(&mut sound, &history, 0.03, 1.0 / 144.0, 1.0);
         assert_eq!(
             sound.runtime.phase.engine.stats[2],
             started_after_tick1,
             "same sim tick must not double-fire space one-shots"
+        );
+
+        // Online space snapshots carry weapon launches in `frame.launches` (hull.weapons[i].fired is false).
+        // Each launch must trigger FireSound once per sim tick and never double-fire on repeat render frames.
+        let mut online_frame = Frame::reserved(Counts { fighters: 4, turrets: 2, rounds: 4, ..Default::default() });
+        online_frame.tick = 2;
+        online_frame.prev_tick = Some(1);
+        online_frame.launches.push((zero_hash("wpn_alpha"), [12., 0., 0.]));
+        history.publish(&mut online_frame);
+
+        let before_launch = sound.runtime.phase.engine.stats[2];
+        step_once(&mut sound, &history, 0.05, 1.0 / 60.0, 2.0);
+        let after_launch = sound.runtime.phase.engine.stats[2];
+        assert!(
+            after_launch > before_launch,
+            "online frame.launches must trigger FireSound"
+        );
+        step_once(&mut sound, &history, 0.06, 1.0 / 144.0, 2.0);
+        assert_eq!(
+            sound.runtime.phase.engine.stats[2],
+            after_launch,
+            "online frame.launches must not double-fire on same sim tick"
+        );
+    }
+
+    #[test]
+    fn own_emitter_position_tracks_mounted_space_craft_and_chair_turret() {
+        use crate::local::space::{Aim, Chair, Counts, Frame, History, Hull, Pose};
+
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        receiver.own.position = [10., 2., 5.]; // stale hangar coordinates
+        receiver.clock.shown = 10.5;
+
+        let mut history = History::new(Counts { fighters: 2, turrets: 1, rounds: 1, ..Default::default() });
+        let mut f1 = Frame::reserved(Counts { fighters: 2, turrets: 1, rounds: 1, ..Default::default() });
+        f1.tick = 10;
+        f1.mount = Some(1);
+        f1.hulls.push(Hull {
+            id: 1,
+            generation: 1,
+            previous: Pose { position: [1000., 20., 300.], ..Default::default() },
+            current: Pose { position: [1020., 20., 300.], ..Default::default() },
+            ..Default::default()
+        });
+        history.publish(&mut f1);
+        let mut f2 = Frame::reserved(Counts { fighters: 2, turrets: 1, rounds: 1, ..Default::default() });
+        f2.tick = 11;
+        f2.prev_tick = Some(10);
+        f2.mount = Some(1);
+        f2.hulls.push(Hull {
+            id: 1,
+            generation: 1,
+            previous: Pose { position: [1020., 20., 300.], ..Default::default() },
+            current: Pose { position: [1040., 20., 300.], ..Default::default() },
+            ..Default::default()
+        });
+        history.publish(&mut f2);
+        receiver.space = Some(history);
+
+        let craft_pos = own_emitter_position(&receiver, None);
+        assert!(
+            (craft_pos[0] - 1030.0).abs() < 1e-6 && (craft_pos[1] - 20.0).abs() < 1e-6,
+            "mounted space craft must interpolate hull position instead of stale hangar position: {craft_pos:?}"
+        );
+
+        // Switch to a remote chair turret: OWN emitter follows the turret position.
+        let mut f3 = Frame::reserved(Counts { fighters: 2, turrets: 1, rounds: 1, ..Default::default() });
+        f3.tick = 12;
+        f3.prev_tick = Some(11);
+        f3.chair = Some(Chair {
+            instance: 7,
+            building: 7,
+            class: 0,
+            matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.],
+            center: [0.; 3],
+            radius: 3.0,
+        });
+        f3.turrets.push(Aim {
+            building: 7,
+            position: [450., 80., -200.],
+            alive: true,
+            held: true,
+            ..Default::default()
+        });
+        receiver.space.as_mut().unwrap().publish(&mut f3);
+        receiver.clock.shown = 12.0;
+
+        let turret_pos = own_emitter_position(&receiver, None);
+        assert_eq!(
+            turret_pos,
+            [450., 80., -200.],
+            "chair turret operator must track turret position instead of stale infantry position"
         );
     }
 
