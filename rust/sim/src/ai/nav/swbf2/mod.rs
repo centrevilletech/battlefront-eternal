@@ -127,6 +127,8 @@ pub struct Swbf2Nav {
     pub(crate) wall_press: Vec<WallPress>,
     /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
     pub(crate) barrier_search: super::search::BarrierSearch,
+    /// Extra barrier tests shared by all soldiers leaving their first hub this tick.
+    exit_work: super::barriers::Work,
     /// Ground routes that found no way, by why: an observation for tests and
     /// tools; nothing in the battle reads it.
     pub refusals: RouteRefusals,
@@ -198,6 +200,10 @@ impl Swbf2Nav {
                 s.reserve();
                 s
             },
+            exit_work: super::barriers::Work {
+                count: 0.0,
+                cap: goto::EXIT_WORK_PER_TICK,
+            },
             refusals: RouteRefusals::default(),
         }
     }
@@ -216,6 +222,7 @@ impl Swbf2Nav {
     pub fn begin_tick(&mut self, tick: u32) {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
+            self.exit_work.count = 0.0;
             self.route_starts[1] = self.route_starts[1].max(self.route_starts[0]);
             self.route_starts[0] = 0;
             #[cfg(test)]
