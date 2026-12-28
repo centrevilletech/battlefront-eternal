@@ -205,7 +205,7 @@ fn hud() -> Hud {
     for slot in 0..2 {
         hud.posts.push(Post {
             id: PAD + slot, row: [0.; P::WORDS], label: String::new(), map: String::new(), region: None, counts: [[0.; PC::WORDS]; 8],
-            count: 0, building: false, seen: None, mobile: Some((slot, vec![(WALKER as usize, String::new(), true)])),
+            count: 0, building: false, seen: None, mobile: Some((slot, vec![super::MobileClass { id: WALKER as usize, label: String::new(), spawns: true }])),
         });
     }
     hud

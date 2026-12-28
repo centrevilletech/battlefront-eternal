@@ -353,6 +353,12 @@ fn weapon_lock(row: &[f64; W::WORDS], weapon: &bfe_sim::gen::Weapon) -> Option<L
     let duration = if row[W::LOCK_TIME] > 0. { row[W::LOCK_TIME] } else { row[W::MAX_PRESSED] };
     Some(Lock { key: (weapon.lock_target_id as u32, weapon.lock_generation as u32), progress: if duration > 0. { (weapon.lock_elapsed / duration).min(1.) } else { 0. } })
 }
+struct MobileClass {
+    id: usize,
+    label: String,
+    spawns: bool,
+}
+
 // Command-post identity is authored and stable for a battle. Summary fields
 // update its mutable capture facts in place. Capture regions and labels are
 // cold resources, while HudModel retains progress animation, icon state,
@@ -367,7 +373,7 @@ struct Post{id:usize,row:[f64;P::WORDS],label:String,
     // A command vehicle's post follows its published pad and current life.
     // Each class it may be has its registry id, its label and whether a
     // soldier can spawn at it (2004).
-    mobile: Option<(usize, Vec<(usize, String, bool)>)>,
+    mobile: Option<(usize, Vec<MobileClass>)>,
 }
 impl Post {
     // The capture region holds this point, while the post is in the battle
@@ -1243,12 +1249,12 @@ impl Prepared {
                 if !mobile_spawn_class(family, &class.record) { continue; }
                 let Some(id) = class.registry_id else { continue };
                 let label = class.record.get("label").and_then(bfe_content::Value::as_str).unwrap_or(name).to_string();
-                classes.push((id as usize, label, command_spawns(name)));
+                classes.push(MobileClass { id: id as usize, label, spawns: command_spawns(name) });
             }
             if classes.is_empty() { continue; }
             let name = format!("transport-{slot}");
             let Some(id) = defs.registry.posts.iter().position(|n| *n == name).map(|i| i + 1) else { continue };
-            let label = classes[0].1.clone();
+            let label = classes[0].label.clone();
             let mut row = [0.; P::WORDS];
             // The minimap draws placed posts and the vehicle's own marker.
             // Mobile posts are additional spawn choices, not a second icon.
@@ -1691,7 +1697,7 @@ impl Hud {
         if receiver.control_family == bfe_family::GameFamily::Swbf1 {
             // A class without spawn points is never listed.
             self.feed.settle(receiver, |pad, class| self.posts.iter().find(|post| post.mobile.as_ref().is_some_and(|(slot, classes)| {
-                pad == *slot as f64 && classes.iter().any(|(id, _, spawns)| *spawns && *id == class)
+                pad == *slot as f64 && classes.iter().any(|c| c.spawns && c.id == class)
             })).map(|post| post.id as u16));
         }
         self.feed.frame(sink, receiver, &self.radar);
@@ -2150,13 +2156,13 @@ impl Hud {
             if let Some((slot, classes)) = &post.mobile {
                 let hull = receiver.active().find(|row| row[r::KIND] == k::VEHICLE as f64
                     && row[r::SLOT] == *slot as f64 && row[r::HEALTH] > 0. && row[r::STATE] != 6.
-                    && classes.iter().any(|(id, _, _)| *id == row[r::CLASS_ID] as usize));
+                    && classes.iter().any(|c| c.id == row[r::CLASS_ID] as usize));
                 post.row[P::ACTIVE] = hull.is_some() as u8 as f64;
                 if let Some(hull) = hull {
                     post.row[P::TEAM] = self.feed.holder(hull[r::ID] as u32, hull[r::GENERATION] as u32).map_or(hull[r::TEAM], |(team, _)| f64::from(team));
                     post.row[P::X] = hull[r::POSITION];
                     post.row[P::Z] = hull[r::POSITION + 2];
-                    let label = &classes.iter().find(|(id, _, _)| *id == hull[r::CLASS_ID] as usize).unwrap().1;
+                    let label = &classes.iter().find(|c| c.id == hull[r::CLASS_ID] as usize).unwrap().label;
                     if post.label != *label {
                         post.label.clone_from(label);
                         post.map.clone_from(label);
@@ -3211,7 +3217,7 @@ mod tests {
             let mut pads = Vec::new();
             for (post, meta) in hud.posts.iter().zip(&hud.post_meta) {
                 let Some((slot, variants)) = &post.mobile else { continue };
-                assert!(variants.iter().any(|(id, _, _)| defs.registry.classes[id - 1].eq_ignore_ascii_case(class)));
+                assert!(variants.iter().any(|c| defs.registry.classes[c.id - 1].eq_ignore_ascii_case(class)));
                 assert_eq!(meta.name, format!("transport-{slot}"));
                 assert_eq!(defs.registry.posts[meta.id - 1], meta.name);
                 assert!(meta.spawnable && !meta.active && !meta.display_name.is_empty());
