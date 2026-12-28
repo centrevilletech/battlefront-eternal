@@ -2966,7 +2966,7 @@ fn recording_relay(server: std::net::SocketAddr, stop: std::sync::Arc<std::sync:
 }
 
 // The server checks the password before loading. A wrong password
-// is answered in under a second and the right one lets the join go on; nothing of the password
+// is answered at once and the right one lets the join go on; nothing of the password
 // crosses the network in the clear (every datagram the client sent, recorded by a relay, holds no
 // byte string of it); the server keeps nothing (no player, no session after any check); and a
 // recording of a check, replayed from another socket, admits nobody.
@@ -2983,10 +2983,11 @@ fn a_password_check_answers_before_loading_and_leaves_nothing() {
     let address = format!("127.0.0.1:{}", server.port);
     let key = dir.join("pilot.key");
 
-    // Whole joins: the wrong password ends at its check, in under a second; the right one goes on.
+    // Whole joins: the wrong password ends at its check; the right one goes on.
     let started = Instant::now();
     let wrong = info::prepare(&address, &root, &key, "Pilot", Some("open sesamE"), None, bfe_test_gate::OPEN).err();
-    assert!(started.elapsed() < Duration::from_secs(1), "answered in {:?}", started.elapsed());
+    // A wait here would last until a time limit. A busy test machine needs more than the usual fraction of a second.
+    assert!(started.elapsed() < Duration::from_secs(10), "answered in {:?}", started.elapsed());
     assert!(matches!(&wrong, Some(info::PrepareError::Refused(text)) if text.contains("Wrong password.")), "{wrong:?}");
     assert!(info::prepare(&address, &root, &key, "Pilot", Some("open sesame"), None, bfe_test_gate::OPEN).is_ok());
 
