@@ -334,10 +334,25 @@ collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
 
-**Battlefront II infantry navigation.** Revision `bfe-sim-61` lets soldiers
-continue a barrier search for the way out of their first planning hub.
-This changes bot paths in Classic and Enhanced. Update clients and servers
-together. Protocol 5, record layouts and prepared content stay the same.
+**Walkers, mounted guns, flight bounds and bot paths.** Revision
+`bfe-sim-61` changes these results:
+- A person's walker keeps its look inside the class's arc and has no side
+  speed. Hulls hurt the soldiers they run into, and feet those they come down
+  on.
+- A person's Battlefront II vehicle and turret guns aim at the first surface
+  that stops a bolt. Each seat numbers its own weapons from 0, and a seated
+  shooter's kills never count for the gun he carries.
+- Battlefront (2004) starfighters ignore manual roll, and only bots turn back
+  at the box round a map's collision.
+- Instant Action connects the player to ship seats in every Battlefront II
+  mode with craft.
+- A repair record names a vehicle by its entity id (`v12`) instead of its
+  place in the list of vehicles.
+- Battlefront II soldiers continue a barrier search for the way out of their
+  first planning hub, in Classic and Enhanced.
+
+Update clients and servers together. Protocol 5, record layouts and prepared
+content stay the same.
 
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,
