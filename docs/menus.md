@@ -222,7 +222,7 @@ end also the online and credits rows and STEAM & DISCORD,
   INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE, STATS LINE,
   SIMULATION RATE, RESET TO DEFAULTS.
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
-  when the graphics driver draws in software), FULLSCREEN, RESOLUTION,
+  when the graphics driver draws in software), FULLSCREEN, MONITOR, RESOLUTION,
   frame limit, adaptive resolution, render scale (0.25 to 2, with the size of
   the 3D view shown below), upscaler (its note what each costs) and
   sharpening, antialiasing, shadows, texture filtering, compressed
@@ -235,7 +235,10 @@ end also the online and credits rows and STEAM & DISCORD,
 
   FULLSCREEN starts on by default except on Omarchy and Hyprland. Change
   it here or press F11 in the menus or in battle. The game remembers either
-  choice. RESET TO DEFAULTS follows the current desktop again. In fullscreen,
+  choice. RESET TO DEFAULTS follows the current desktop again. MONITOR picks
+  the screen the fullscreen game fills and is remembered by name; on AUTOMATIC,
+  or with that monitor unplugged, the desktop picks. A window is placed by the
+  desktop. Monitors plugged in while the game runs show after a restart. In fullscreen,
   RESOLUTION uses the desktop mode unless you choose a monitor mode on
   Windows or X11 and confirm it within 15 seconds. Switching to a window
   during the preview cancels the change.

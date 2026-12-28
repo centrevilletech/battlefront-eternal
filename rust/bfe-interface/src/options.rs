@@ -413,6 +413,25 @@ fn mode_shape(w: u32, h: u32, desktop: (u32, u32)) -> Option<String> {
     ))
 }
 
+/// Monitors for the full screen (`monitor`): the desktop's own pick, then those the host lists ([`set_monitors`]).
+const CHOICES_MONITOR: [ChoiceItem; 1] = [ChoiceItem::s("auto", "AUTOMATIC")];
+static MONITORS: std::sync::RwLock<Option<&'static [ChoiceItem]>> = std::sync::RwLock::new(None);
+
+/// Installs the plugged-in monitors (name, label) as the `monitor` choices, after AUTOMATIC. Called once at start.
+pub fn set_monitors(monitors: &[(String, String)]) {
+    let leak = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    let mut items = CHOICES_MONITOR.to_vec();
+    items.extend(monitors.iter().map(|(name, label)| ChoiceItem::s(leak(name), leak(label))));
+    if let Ok(mut list) = MONITORS.write() {
+        *list = Some(Box::leak(items.into_boxed_slice()));
+    }
+}
+
+/// Rows that only act on the full screen: a windowed game shows them dimmed.
+pub(crate) fn needs_fullscreen(key: &str) -> bool {
+    matches!(key, "monitor" | "displayMode")
+}
+
 /// Choices available on the current display and graphics device.
 pub fn choices_of(spec: &OptionSpec) -> &'static [ChoiceItem] {
     if spec.key == "upscaler" {
@@ -420,6 +439,11 @@ pub fn choices_of(spec: &OptionSpec) -> &'static [ChoiceItem] {
     }
     if spec.key == "displayMode" {
         if let Some(list) = DISPLAY_MODES.read().ok().and_then(|l| *l) {
+            return list;
+        }
+    }
+    if spec.key == "monitor" {
+        if let Some(list) = MONITORS.read().ok().and_then(|l| *l) {
             return list;
         }
     }
@@ -762,7 +786,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 81] = [
+pub static OPTIONS: [OptionSpec; 82] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -939,6 +963,8 @@ pub static OPTIONS: [OptionSpec; 81] = [
         SliderFormat::Percent,
     ),
     OptionSpec::toggle("fullscreen", "video", "FULLSCREEN", None, ApplyMode::Live, None),
+    // `monitor`: the one the full screen fills (`auto`, or its name). Default: `"auto"`, the desktop picks.
+    OptionSpec::choice("monitor", "video", "MONITOR", None, ApplyMode::Live, None, &CHOICES_MONITOR),
     // 14b. `displayMode`: full-screen output resolution (`desktop`, or one of the monitor's modes as `WxH`).
     // Default: `"desktop"`; another mode switches the display while the game is full screen, with a
     // 15-second keep-or-revert confirmation (OptionsController).
@@ -1663,7 +1689,7 @@ pub static OPTIONS: [OptionSpec; 81] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 81] = [
+pub const OPTION_KEYS: [&str; 82] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1684,6 +1710,7 @@ pub const OPTION_KEYS: [&str; 81] = [
     "renderer",
     "vrHudScale",
     "fullscreen",
+    "monitor",
     "displayMode",
     "interfaceScale",
     "brightness",
@@ -1860,6 +1887,7 @@ pub fn option_note(
         "brightness" => "LIGHTEN OR DARKEN THE GAME WORLD. 100% RESTORES THE ORIGINAL BRIGHTNESS".to_string(),
         "contrast" => "ADJUST THE DIFFERENCE BETWEEN LIGHT AND DARK. 100% RESTORES THE ORIGINAL CONTRAST".to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
+        "monitor" => "THE SCREEN THE GAME FILLS IN FULLSCREEN".to_string(),
         "interfaceScale" => "AUTOMATIC FOLLOWS DISPLAY SCALE AND KEEPS HIGH-DENSITY SCREENS READABLE".to_string(),
         "vehicleFieldOfView" => "100%: EACH VEHICLE AND TURRET AS THE GAME HAS IT".to_string(),
         "flightFieldOfView" => "100%: EACH STARFIGHTER AS THE GAME HAS IT".to_string(),
@@ -1903,7 +1931,7 @@ pub fn format_option_value(
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> String {
-    if spec.key == "displayMode" && !settings.get_bool("fullscreen") {
+    if needs_fullscreen(spec.key) && !settings.get_bool("fullscreen") {
         return "WINDOWED".into();
     }
     let val = row_value(spec, settings);
@@ -1915,6 +1943,9 @@ pub fn format_option_value(
             } else if spec.key == "displayMode" {
                 // The saved mode may belong to another monitor or platform.
                 "DESKTOP".into()
+            } else if spec.key == "monitor" {
+                // The saved monitor is not plugged in: the desktop picks.
+                "AUTOMATIC".into()
             } else if matches!(spec.key, "audioLanguage" | "audioLanguage2004") {
                 // A profile may have come from a different installation.
                 ORIGINAL.label.to_string()
@@ -1959,7 +1990,7 @@ pub fn step_option(spec: &OptionSpec, settings: &mut Settings, dir: i32) -> bool
     let step_dir = if dir < 0 { -1 } else { 1 };
     match spec.kind {
         OptionKind::Choice => {
-            if spec.key == "displayMode" && !settings.get_bool("fullscreen") {
+            if needs_fullscreen(spec.key) && !settings.get_bool("fullscreen") {
                 return false;
             }
             let choices = choices_of(spec);
@@ -2020,7 +2051,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 83);
+        assert_eq!(DEFAULTS.len(), 84);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

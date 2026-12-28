@@ -16,6 +16,7 @@
 //!   mode the monitor cannot show never leaves the player stuck.
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Fullscreen, Window};
 
@@ -96,10 +97,42 @@ impl WindowMode {
 
 /// Borrow the selected resolution for each frame without cloning the profile string.
 pub(super) fn choice(settings: &bfe_interface::Settings) -> &str {
-    settings.overrides.get("displayMode")
-        .or_else(|| settings.values.get("displayMode"))
-        .and_then(bfe_interface::SettingValue::as_str)
-        .unwrap_or("desktop")
+    text(settings, "displayMode").unwrap_or("desktop")
+}
+
+/// The selected monitor's name, or "auto".
+pub(super) fn monitor_choice(settings: &bfe_interface::Settings) -> &str {
+    text(settings, "monitor").unwrap_or("auto")
+}
+
+fn text<'a>(settings: &'a bfe_interface::Settings, key: &str) -> Option<&'a str> {
+    settings.overrides.get(key).or_else(|| settings.values.get(key)).and_then(bfe_interface::SettingValue::as_str)
+}
+
+/// The desktop's full screen on the chosen monitor. AUTOMATIC, or a monitor not plugged in, leaves the pick to
+/// the desktop.
+pub(super) fn borderless(mut monitors: impl Iterator<Item = MonitorHandle>, name: &str) -> Fullscreen {
+    Fullscreen::Borderless(monitors.find(|m| m.name().as_deref() == Some(name)))
+}
+
+/// The monitor the full screen is on or goes to: the chosen one, else the window's own.
+fn target(window: &Window, name: &str) -> Option<MonitorHandle> {
+    window.available_monitors().find(|m| m.name().as_deref() == Some(name)).or_else(|| window.current_monitor())
+}
+
+/// Name and label of every monitor, left to right ("DP-8 2560x1440 144 HZ").
+/// shortcut: read at start only, a monitor plugged in later shows after a restart.
+pub(super) fn monitors(window: &Window) -> Vec<(String, String)> {
+    let mut all: Vec<_> = window.available_monitors().collect();
+    all.sort_by_key(|m| (m.position().x, m.position().y));
+    // The windowing library can list a Wayland monitor twice.
+    all.dedup_by_key(|m| m.name());
+    all.iter().filter_map(|m| {
+        let (name, size) = (m.name()?, m.size());
+        let hz = m.refresh_rate_millihertz().map_or(String::new(), |r| format!(" {} HZ", (r + 500) / 1000));
+        let label = format!("{} {}x{}{hz}", name.trim_start_matches(r"\\.\"), size.width, size.height);
+        Some((name, label))
+    }).collect()
 }
 
 /// `"WxH"` as (width, height); `"desktop"` and anything else is `None`.
@@ -116,16 +149,16 @@ fn wayland(window: &Window) -> bool {
 /// The monitor's modes. winit asserts that Windows reports each mode's refresh rate; Wine (and some
 /// virtual or remote displays) leave it out, and that assertion used to end the game at start. Such a
 /// monitor offers no modes (the option keeps DESKTOP).
-fn video_modes(monitor: &winit::monitor::MonitorHandle) -> Vec<winit::monitor::VideoModeHandle> {
+fn video_modes(monitor: &MonitorHandle) -> Vec<winit::monitor::VideoModeHandle> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monitor.video_modes().collect())).unwrap_or_default()
 }
 
 /// The monitor's modes the option offers, largest first (none where the platform cannot switch modes).
-pub fn modes(window: &Window) -> Vec<(u32, u32)> {
+pub fn modes(window: &Window, monitor: &str) -> Vec<(u32, u32)> {
     if wayland(window) {
         return vec![];
     }
-    let Some(monitor) = window.current_monitor() else { return vec![] };
+    let Some(monitor) = target(window, monitor) else { return vec![] };
     let mut modes: Vec<(u32, u32)> = video_modes(&monitor)
         .into_iter()
         .map(|m| (m.size().width, m.size().height))
@@ -137,48 +170,60 @@ pub fn modes(window: &Window) -> Vec<(u32, u32)> {
 }
 
 /// The desktop's own mode (the monitor's current size before any change).
-pub fn desktop(window: &Window) -> (u32, u32) {
-    window.current_monitor().map_or((0, 0), |m| (m.size().width, m.size().height))
+pub fn desktop(window: &Window, monitor: &str) -> (u32, u32) {
+    target(window, monitor).map_or((0, 0), |m| (m.size().width, m.size().height))
 }
 
 /// The full screen for a choice: the monitor's mode of that size (the desktop's refresh rate if it has it,
 /// else the highest), or the desktop's own mode (borderless).
-fn fullscreen_for(window: &Window, choice: &str) -> Fullscreen {
-    let Some((w, h)) = parse(choice) else { return Fullscreen::Borderless(None) };
-    let Some(monitor) = window.current_monitor() else { return Fullscreen::Borderless(None) };
+fn fullscreen_for(window: &Window, choice: &str, name: &str) -> Fullscreen {
+    let plain = || borderless(window.available_monitors(), name);
+    let Some((w, h)) = parse(choice) else { return plain() };
+    let Some(monitor) = target(window, name) else { return plain() };
     if wayland(window) {
-        return Fullscreen::Borderless(None);
+        return plain();
     }
     let desktop = monitor.refresh_rate_millihertz().unwrap_or(0);
     video_modes(&monitor)
         .into_iter()
         .filter(|m| m.size().width == w && m.size().height == h)
         .max_by_key(|m| (m.refresh_rate_millihertz() == desktop, m.refresh_rate_millihertz()))
-        .map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive)
+        .map_or_else(plain, Fullscreen::Exclusive)
 }
 
 #[derive(Default)]
 pub struct DisplayMode {
     /// The choice in effect on the display ("desktop" until a mode is set).
     applied: String,
+    /// The monitor choice the full screen was last asked for.
+    pub(super) monitor: String,
     /// X11: the watcher that restores the desktop mode if the game ends without doing it.
     watcher: Option<Child>,
 }
 
 impl DisplayMode {
     /// Every frame: the chosen mode while the game is full screen and focused, the desktop's otherwise.
-    pub fn update(&mut self, window: &Window, fullscreen: bool, focused: bool, choice: &str) {
+    pub fn update(&mut self, window: &Window, fullscreen: bool, focused: bool, choice: &str, monitor: &str) {
+        if fullscreen && monitor != self.monitor {
+            // The old monitor gets its own mode back first; a chosen mode follows on the next frame.
+            self.restore(window);
+            self.monitor = monitor.to_owned();
+            window.set_fullscreen(Some(borderless(window.available_monitors(), monitor)));
+            bfe_interface::options::set_display_modes(&modes(window, monitor), desktop(window, monitor));
+            eprintln!("monitor: {monitor}");
+            return;
+        }
         let want = if fullscreen && focused && parse(choice).is_some() && !wayland(window) { choice } else { "desktop" };
         let applied = if self.applied.is_empty() { "desktop" } else { self.applied.as_str() };
         if want == applied {
             return;
         }
         if want != "desktop" && self.watcher.is_none() {
-            self.watcher = watcher(window);
+            self.watcher = watcher(window, monitor);
         }
         // Leaving full screen (F11) already gave the desktop its mode back (winit restores it).
         if fullscreen {
-            window.set_fullscreen(Some(fullscreen_for(window, want)));
+            window.set_fullscreen(Some(fullscreen_for(window, want, monitor)));
         }
         eprintln!("display mode: {want}");
         self.applied = want.to_owned();
@@ -190,7 +235,7 @@ impl DisplayMode {
     /// Puts the desktop's mode back now (exit, drop).
     pub fn restore(&mut self, window: &Window) {
         if !self.applied.is_empty() && self.applied != "desktop" {
-            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            window.set_fullscreen(Some(borderless(window.available_monitors(), &self.monitor)));
             self.applied = "desktop".into();
         }
         self.stop_watcher();
@@ -206,11 +251,11 @@ impl DisplayMode {
 
 /// X11 only: `sh` waits on its standard input (a pipe the game holds) and then sets the output back to the
 /// desktop's mode with `xrandr`. A normal exit kills it after restoring; a crash closes the pipe and it runs.
-fn watcher(window: &Window) -> Option<Child> {
+fn watcher(window: &Window, monitor: &str) -> Option<Child> {
     if !window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))) {
         return None;
     }
-    let monitor = window.current_monitor()?;
+    let monitor = target(window, monitor)?;
     let name = monitor.name()?;
     let size = monitor.size();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {

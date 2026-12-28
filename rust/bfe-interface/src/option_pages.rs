@@ -395,7 +395,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         } else {
             0.0
         };
-        let windowed = spec.key == "displayMode" && !settings.get_bool("fullscreen");
+        let windowed = crate::options::needs_fullscreen(spec.key) && !settings.get_bool("fullscreen");
         let dim = windowed || spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
         let voice_note = ctx.audio_language_note(spec.key);
         let no_voices = voice_note.is_some() && spec.choices.len() == 1;
@@ -963,8 +963,8 @@ impl OptionsController {
                 // A reset can remove the VR slider and restart button above this row.
                 let sel = opts.items.get(opts.selected)
                     .and_then(|old| {
-                        // F11 can disable RESOLUTION while the player is on it.
-                        let id = if old.id == "displayMode" && !self.settings.get_bool("fullscreen") {
+                        // F11 can disable MONITOR and RESOLUTION while the player is on it.
+                        let id = if crate::options::needs_fullscreen(&old.id) && !self.settings.get_bool("fullscreen") {
                             "fullscreen"
                         } else {
                             old.id.as_str()
@@ -1598,6 +1598,33 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_is_chosen_in_fullscreen_and_saved_by_name() {
+        crate::options::set_monitors(&[("HDMI-1".into(), "HDMI-1 2560x1440 60 HZ".into()), ("DP-8".into(), "DP-8 2560x1440 144 HZ".into())]);
+        let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
+        ctrl.open_page("video");
+        let step = |ctrl: &mut OptionsController, dir| ctrl.apply_event(MenuInputEvent::StepOption { key: "monitor".into(), dir });
+        let shown = |ctrl: &OptionsController| {
+            let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+            opts.items.iter().find(|item| item.id == "monitor").unwrap().value_text.clone()
+        };
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        assert!(!ctrl.settings.to_desktop_snapshot().values.contains_key("monitor"), "an untouched profile keeps its bytes");
+        step(&mut ctrl, -1);
+        assert_eq!(shown(&ctrl), "DP-8 2560x1440 144 HZ");
+        assert_eq!(ctrl.settings.to_desktop_snapshot().values["monitor"], "DP-8");
+        // Not plugged in: the desktop picks, and the choice stays for its return.
+        ctrl.settings.set("monitor", "DP-9");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-9");
+        ctrl.settings.set("fullscreen", false);
+        step(&mut ctrl, 1);
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-9", "a window is placed by the desktop");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl), "WINDOWED");
+    }
+
+    #[test]
     fn a_new_resolution_goes_back_unless_the_player_keeps_it() {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720)], (1920, 1080));
         let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
@@ -1623,7 +1650,7 @@ mod tests {
 
         // Leaving fullscreen via F11 while trying a mode keeps the last confirmed
         // choice and returns focus to the toggle above the now-disabled resolution.
-        for _ in 0..3 {
+        for _ in 0..4 {
             ctrl.on_key_down("ArrowDown", false);
         }
         ctrl.on_key_down("ArrowRight", false);
@@ -1788,20 +1815,21 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 45);
+            assert_eq!(opts.items.len(), 46);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
             assert_eq!(opts.items[2].id, "fullscreen");
-            assert_eq!(opts.items[3].id, "displayMode");
-            assert_eq!(opts.items[4].id, "interfaceScale");
-            assert_eq!(opts.items[5].id, "brightness");
-            assert_eq!(opts.items[6].id, "contrast");
-            assert_eq!(opts.items[7].id, "fieldOfView");
-            assert_eq!(opts.items[11].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[3].id, "monitor");
+            assert_eq!(opts.items[4].id, "displayMode");
+            assert_eq!(opts.items[5].id, "interfaceScale");
+            assert_eq!(opts.items[6].id, "brightness");
+            assert_eq!(opts.items[7].id, "contrast");
+            assert_eq!(opts.items[8].id, "fieldOfView");
+            assert_eq!(opts.items[12].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[42].id, "deathCamera");
-            assert_eq!(opts.items[43].id, "reticleEffects");
+            assert_eq!(opts.items[43].id, "deathCamera");
+            assert_eq!(opts.items[44].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }
