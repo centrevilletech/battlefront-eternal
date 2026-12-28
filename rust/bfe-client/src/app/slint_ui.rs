@@ -747,7 +747,14 @@ impl SlintHost {
         }
         // The update line, else why there is no sound when the output device did not open.
         let problem;
-        let update_text = if shell.update_line.is_empty() { problem = crate::audio::problem(); problem.as_str() } else { shell.update_line.as_str() };
+        let update_text = if shell.refreshing_maps() {
+            "Updating the map list..."
+        } else if shell.update_line.is_empty() {
+            problem = crate::audio::problem();
+            problem.as_str()
+        } else {
+            shell.update_line.as_str()
+        };
         if self.root.get_update_text().as_str() != update_text {
             self.root.set_update_text(update_text.into());
         }

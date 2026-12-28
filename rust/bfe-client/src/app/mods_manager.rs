@@ -464,7 +464,13 @@ pub(super) enum Outcome {
     Leave,
 }
 
+struct Opening {
+    list: Receiver<Result<Vec<InstalledMod>, String>>,
+    dropped: Option<PathBuf>,
+}
+
 pub(super) struct ModsManager {
+    opening: Option<Opening>,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
     pub(super) game: GameFamily,
@@ -657,8 +663,9 @@ pub(super) fn context_for(settings: &super::settings::AppSettingsStore, content_
 }
 
 impl ModsManager {
-    pub(super) fn new(ctx: ModContext, prepared: [bool; 2]) -> Self {
-        let mut manager = Self {
+    fn empty(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        Self {
+            opening: None,
             ctx,
             tab: Tab::Installed,
             game: if prepared[1] || !prepared[0] { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
@@ -701,24 +708,49 @@ impl ModsManager {
             join: None,
             join_ready: None,
             repairs: Vec::new(),
-        };
-        manager.reload();
-        // With nothing installed the manager opens on what can be installed.
-        if manager.installed.is_empty() {
-            manager.tab = Tab::Featured;
-            manager.tab_cursor = 0;
-            manager.ensure_catalogue();
-        } else if !manager.installed.iter().any(|m| m.record.game == manager.game) {
-            manager.game = manager.installed[0].record.game;
         }
-        manager.settle_zone();
+    }
+
+    pub(super) fn new(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        let mut manager = Self::empty(ctx, prepared);
+        manager.reload();
+        manager.select_initial_tab();
         manager
+    }
+
+    /// Let the player leave while a large installation is being checked.
+    pub(super) fn open(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        let mut manager = Self::empty(ctx.clone(), prepared);
+        let (tx, list) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new().name("bfe-installed-mods".into()).spawn(move || {
+            let _ = tx.send(ctx.list_installed());
+        }) {
+            eprintln!("Cannot check installed mods: {error}");
+        }
+        manager.opening = Some(Opening { list, dropped: None });
+        manager
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    fn select_initial_tab(&mut self) {
+        // With nothing installed the manager opens on what can be installed.
+        if self.installed.is_empty() {
+            self.tab = Tab::Featured;
+            self.tab_cursor = 0;
+            self.ensure_catalogue();
+        } else if !self.installed.iter().any(|m| m.record.game == self.game) {
+            self.set_game(self.installed[0].record.game);
+        }
+        self.settle_zone();
     }
 
     /// The player opened the screen: what only needs preparing again is prepared, one mod after the
     /// other, as if they had pressed PREPARE. Each mod is tried once a start.
     pub(super) fn prepare_what_needs_it(&mut self) {
-        self.repairs = self.ctx.repairable();
+        self.repairs = self.ctx.repairs_among(&self.installed);
     }
 
     fn start_next_repair(&mut self) {
@@ -770,7 +802,11 @@ impl ModsManager {
 
     /// Reads the installed mods, their state and the conflicts again.
     pub(super) fn reload(&mut self) {
-        match self.ctx.list_installed() {
+        self.apply_installed(self.ctx.list_installed());
+    }
+
+    fn apply_installed(&mut self, list: Result<Vec<InstalledMod>, String>) {
+        match list {
             Ok(list) => {
                 self.installed = list;
                 self.error_text = None;
@@ -793,7 +829,7 @@ impl ModsManager {
         let active_profile = loaded_state.for_profile(self.ctx.profile.as_deref());
         self.classic_only = active_profile.classic_only;
         self.option_values = active_profile.options.clone();
-        self.conflicts = self.ctx.detect_conflicts(self.game).unwrap_or_default();
+        self.conflicts = self.ctx.conflicts_among(self.game, &self.installed);
         let shown = self.shown_rows().len();
         self.row = self.row.min(shown.saturating_sub(1));
         self.clamp_installed_detail();
@@ -1352,12 +1388,27 @@ impl ModsManager {
             self.row = 0;
             self.card = 0;
             self.card_detail = false;
-            self.conflicts = self.ctx.detect_conflicts(game).unwrap_or_default();
+            self.conflicts = self.ctx.conflicts_among(game, &self.installed);
         }
     }
 
     /// Work that finished, dialog answers, the featured list and pictures. Returns whether anything changed.
     pub(super) fn poll(&mut self) -> bool {
+        if let Some(opening) = &self.opening {
+            let list = match opening.list.try_recv() {
+                Ok(list) => list,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Checking installed mods stopped.".into()),
+            };
+            let dropped = self.opening.take().and_then(|o| o.dropped);
+            self.apply_installed(list);
+            self.select_initial_tab();
+            self.prepare_what_needs_it();
+            if let Some(path) = dropped {
+                self.inspect_path(path);
+            }
+            return true;
+        }
         let mut changed = false;
         if matches!(self.sheet, Some(Sheet::Progress(ref p)) if p.outcome.is_none()) {
             self.tick = self.tick.wrapping_add(1);
@@ -1761,6 +1812,10 @@ impl ModsManager {
     /// A file or folder dropped onto the window, picked, or named. While a featured mod's
     /// page download is awaited, the file is taken as that mod (its credits come with it).
     pub(super) fn inspect_path(&mut self, path: PathBuf) {
+        if let Some(opening) = &mut self.opening {
+            opening.dropped.get_or_insert(path);
+            return;
+        }
         if self.job.is_some() {
             self.add_note = Some(("One mod at a time: wait for the install on screen to finish.".to_string(), true));
             return;
@@ -2085,11 +2140,10 @@ impl ModsManager {
             Ok(()) => self.status = Some((format!("{name} is {}.", if on { "off" } else { "on" }), false)),
             Err(e) => self.status = Some((e, true)),
         }
+        self.reload();
         if !on {
             let also: Vec<String> = self
-                .ctx
-                .list_installed()
-                .unwrap_or_default()
+                .installed
                 .iter()
                 .filter(|m| m.enabled && m.record.id != id && !was_on.contains(&m.record.id))
                 .map(|m| m.record.name.clone())
@@ -2098,7 +2152,6 @@ impl ModsManager {
                 self.status = Some((format!("{name} is on, with {} it needs.", also.join(", ")), false));
             }
         }
-        self.reload();
         if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
             self.row = pos;
         }
@@ -2177,7 +2230,7 @@ impl ModsManager {
             }
             Err(e) => self.status = Some((e, true)),
         }
-        self.reload();
+        self.classic_only = self.ctx.classic_only();
         // Nothing with Classic only on.
         self.prepare_what_needs_it();
     }
@@ -2487,6 +2540,9 @@ impl ModsManager {
 
     /// One key (as the shell names keys; a pad's buttons arrive as these too).
     pub(super) fn key(&mut self, key: &str, shift: bool) -> Outcome {
+        if self.checking() {
+            return if key == "Escape" { Outcome::Leave } else { Outcome::Stay };
+        }
         if self.sheet.is_some() {
             self.sheet_key(key);
             return Outcome::Stay;
@@ -2980,6 +3036,21 @@ mod tests {
         assert_eq!(shown_reasons(&problems[..2]).len(), 2);
         let long = shown_reasons(&["x".repeat(240)]);
         assert_eq!(long[0].chars().count(), 180);
+    }
+
+    #[test]
+    fn back_works_while_the_installed_list_is_still_being_checked() {
+        let dir = temp_profile("pending-list");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::empty(ctx, [true, true]);
+        let (tx, list) = mpsc::channel();
+        manager.opening = Some(Opening { list, dropped: None });
+        assert!(!manager.poll());
+        assert_eq!(manager.key("Escape", false), Outcome::Leave);
+        tx.send(Ok(Vec::new())).unwrap();
+        assert!(manager.poll());
+        assert!(!manager.checking());
+        assert_eq!(manager.tab, Tab::Featured);
     }
 
     #[test]

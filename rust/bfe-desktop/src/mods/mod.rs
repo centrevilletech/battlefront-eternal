@@ -780,6 +780,12 @@ impl ModContext {
     /// missions there are no conflict). A mod whose update waits to be prepared counts as its
     /// kept prepared files ([`ModRecord::as_prepared`]).
     pub fn detect_conflicts(&self, family: GameFamily) -> Result<Vec<ModConflict>, String> {
+        Ok(self.conflicts_among(family, &self.list_installed()?))
+    }
+
+    /// The manager already checked the files when it read the installed list.
+    /// Rows stay put after a reorder, so use their load order for the winner.
+    pub fn conflicts_among(&self, family: GameFamily, installed: &[InstalledMod]) -> Vec<ModConflict> {
         type Found = BTreeMap<(ModConflictOver, String), (ModKind, String, Vec<String>)>;
         fn bring(found: &mut Found, over: ModConflictOver, key: String, target: &str, kind: ModKind, id: &str) {
             let (_, _, ids) = found.entry((over, key)).or_insert_with(|| (kind, target.to_string(), Vec::new()));
@@ -793,11 +799,13 @@ impl ModContext {
             bfe_content::layout::family_dir(&self.content_root, family)
         };
         let mut found = Found::new();
-        for item in self.list_installed()? {
+        let mut ordered: Vec<_> = installed.iter().collect();
+        ordered.sort_by_key(|item| item.order);
+        for item in ordered {
             if !item.enabled || item.record.game != family {
                 continue;
             }
-            let record = item.record.as_prepared();
+            let record = item.record.clone().as_prepared();
             let id = record.id.as_str();
             for rep in &record.replaces {
                 // One game file however a mod spells it (`User_Script_10.lvl` is `user_script_10.lvl`).
@@ -818,7 +826,7 @@ impl ModContext {
                 }
             }
         }
-        Ok(found
+        found
             .into_iter()
             .filter(|(_, (_, _, ids))| ids.len() > 1)
             .map(|((over, _), (kind, target, mod_ids))| ModConflict {
@@ -828,7 +836,7 @@ impl ModContext {
                 mod_ids,
                 over,
             })
-            .collect())
+            .collect()
     }
 
     /// What an archive (`.zip`, `.7z`) or folder is, without extracting anything.
@@ -1641,11 +1649,21 @@ impl ModContext {
         if self.toolchain.is_none() || self.classic_only() {
             return Vec::new();
         }
+        self.repair_candidates(&self.list_installed().unwrap_or_default())
+    }
+
+    /// Initial repair candidates from the same checked list the player sees.
+    pub fn repairs_among(&self, installed: &[InstalledMod]) -> Vec<String> {
+        if self.toolchain.is_none() || self.classic_only() {
+            return Vec::new();
+        }
+        self.repair_candidates(installed)
+    }
+
+    fn repair_candidates(&self, installed: &[InstalledMod]) -> Vec<String> {
         let prepared = self.prepared_games();
         let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
-        let mut found: Vec<InstalledMod> = self.list_installed()
-            .unwrap_or_default()
-            .into_iter()
+        let mut found: Vec<_> = installed.iter()
             .filter(|m| {
                 let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
                 let to_repair = match m.record.prepared_generation {
@@ -1664,7 +1682,7 @@ impl ModContext {
             .collect();
         let size = |m: &InstalledMod| m.record.prepared_bytes.max(m.record.archive_bytes);
         found.sort_by(|a, b| size(a).total_cmp(&size(b)));
-        found.into_iter().map(|m| m.record.id).collect()
+        found.into_iter().map(|m| m.record.id.clone()).collect()
     }
 
     /// Whether a work folder of the mod, of any generation, holds a finished preparation.

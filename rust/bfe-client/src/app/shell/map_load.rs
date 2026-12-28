@@ -51,6 +51,17 @@ pub(super) struct MapLoad {
     overlay: Option<(BackdropTextPlacement, Option<usize>)>,
 }
 
+/// Resolving a modded root can check tens of thousands of files and build a
+/// fresh overlay. The window only polls it. A new target drops the receiver,
+/// so a late result can never replace the next map's pictures.
+pub(super) struct Pending {
+    pub(super) family: GameFamily,
+    pub(super) map: String,
+    selection: Option<(String, String)>,
+    pub(super) retarget: bool,
+    result: mpsc::Receiver<bfe_content::mods::HeldRoot>,
+}
+
 impl ShellHost {
     pub(super) fn release_map_load(&mut self) {
         if let Some(load) = self.map_load.take() {
@@ -67,8 +78,7 @@ impl ShellHost {
         self.prepare_loading_for(planned.family, planned.map, Some(selection), audio)
     }
 
-    /// The loading screen of `map`. A 2005 map's comes from its prepared game data: when that
-    /// cannot be read the error is returned and the screen already shown stays.
+    /// Queue the online loading screen. Missing 2005 data falls back to the planet screen.
     pub(crate) fn prepare_family_loading(
         &mut self, family: GameFamily, map: &str, audio: &SharedAudioRouter,
     ) -> Result<(), String> {
@@ -78,18 +88,70 @@ impl ShellHost {
     fn prepare_loading_for(
         &mut self, family: GameFamily, map: &str, selection: Option<(&str, &str)>, audio: &SharedAudioRouter,
     ) -> Result<(), String> {
+        self.queue_loading(family, map, selection, false)?;
+        self.release_map_load();
+        self.suspend_movies();
+        self.loading_time = 0.;
+        self.loading_map = Some(map.into());
+        self.loading_planet.clear();
+        audio.set_live(None);
+        Ok(())
+    }
+
+    pub(super) fn queue_loading(
+        &mut self, family: GameFamily, map: &str, selection: Option<(&str, &str)>, retarget: bool,
+    ) -> Result<(), String> {
+        let root = self.content_dir.clone().ok_or("missing prepared content directory")?;
+        let id = map.to_owned();
+        let (tx, result) = mpsc::channel();
+        thread::Builder::new().name("bfe-loading-root".into()).spawn(move || {
+            let start = Instant::now();
+            let played = crate::app::instant::battle_root(&root, family, &id);
+            eprintln!("battle loading: {family:?} map files ready in {:.0} ms", start.elapsed().as_secs_f64() * 1000.);
+            let _ = tx.send(played);
+        }).map_err(|e| e.to_string())?;
+        self.pending_load = Some(Pending {
+            family, map: map.into(), selection: selection.map(|(era, mode)| (era.into(), mode.into())), retarget, result,
+        });
+        Ok(())
+    }
+
+    /// Instant Action passes the very same held root to admission. An online
+    /// connection chooses its own root according to the server's mod policy.
+    pub(crate) fn poll_loading(&mut self, audio: &SharedAudioRouter) -> Result<Option<bfe_content::mods::HeldRoot>, String> {
+        let Some(pending) = &self.pending_load else { return Ok(None) };
+        let played = match pending.result.try_recv() {
+            Ok(root) => root,
+            Err(mpsc::TryRecvError::Empty) => return Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => return Err("loading map files stopped".into()),
+        };
+        let Pending { family, map, selection, retarget, .. } = self.pending_load.take().unwrap();
         if family == GameFamily::Swbf1 {
-            self.release_map_load();
-            self.prepare_map_loading(map, audio);
-            return Ok(());
+            if retarget {
+                self.load_map_pictures(&map, Some(&played.root));
+            } else {
+                self.start_planet_loading(&map, Some(&played.root), audio);
+            }
+        } else {
+            let mission = selection.as_ref().map(|(era, mode)| (era.as_str(), mode.as_str()));
+            if let Err(error) = self.start_backdrop(&played.root, &map, mission, audio) {
+                if selection.is_some() {
+                    return Err(error);
+                }
+                // An online client may sit out a game it has not prepared.
+                eprintln!("battle loading: no Battlefront II loading screen here ({error})");
+                self.start_planet_loading("", None, audio);
+                self.name_loading_map(&map);
+            }
         }
-        let root = self
-            .content_dir
-            .as_deref()
-            .ok_or("missing prepared content directory")?;
-        let played = crate::app::instant::battle_root(root, family, map);
-        let root = played.root.clone();
-        let lib = Library::new(&root, false, 2048, 0)?;
+        Ok(Some(played))
+    }
+
+    fn start_backdrop(
+        &mut self, root: &Path, map: &str, selection: Option<(&str, &str)>, audio: &SharedAudioRouter,
+    ) -> Result<(), String> {
+        let family = GameFamily::Swbf2;
+        let lib = Library::new(root, false, 2048, 0)?;
         let path = lib.path("common/shell/load2.json")?;
         let script = selection.and_then(|(era, mode)| loading_script(&lib, map, era, mode));
         let data = PreparedBackdrop::read_mission(
@@ -189,55 +251,52 @@ impl ShellHost {
             load.sequence.tick();
             load.ticks += 1;
         }
-        if let MapLoadPhase::Showing(state) = load.sequence.phase(false, clock.fract()) {
-            let rows = state.tip.map_or(&[][..], |i| load.lines[i].as_slice());
-            let mut skin = self
-                .loading_art
-                .skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
-            // The map's own loading data names the lamps of the 2005 look.
-            if let Some(stock) = &mut skin.stock {
-                stock.lamp = load.textures.led;
-                stock.colours = load.data.colours;
-                stock.lamp_floor = load.data.bar.min_level;
-            }
-            // The overlay measures vector text; until it has, the game font's width stands in.
-            let word_width = match f64::from(self.loading_word_width) {
-                measured if measured > 0. => measured,
-                _ => self.fonts.medium.width(&load.word, 1., 0.),
-            };
-            let show = BackdropDraw {
-                textures: load.textures,
-                state,
-                tip: rows,
-                border: load.data.border,
-                max_tip_lines: load.data.max_lines,
-                leds: load.data.bar,
-                blink_rate: load.data.blink_rate,
-                tip_height: rows.len() as f64 * (self.fonts.small.height + 2.),
-                word_width,
-                ..Default::default()
-            };
-            let placement = draw_loading2(
-                &mut self.batch,
-                &self.fonts,
-                &show,
-                &load.data.title,
-                &load.data.label,
-                skin,
-                self.layout_size[0] as f64,
-                self.layout_size[1] as f64,
-            );
-            load.overlay = Some((placement, state.tip));
-        } else {
-            self.batch.begin();
-            load.overlay = None;
+        let state = load.sequence.display_frame(clock);
+        let rows = state.tip.map_or(&[][..], |i| load.lines[i].as_slice());
+        let mut skin = self
+            .loading_art
+            .skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
+        // The map's own loading data names the lamps of the 2005 look.
+        if let Some(stock) = &mut skin.stock {
+            stock.lamp = load.textures.led;
+            stock.colours = load.data.colours;
+            stock.lamp_floor = load.data.bar.min_level;
         }
+        // The overlay measures vector text; until it has, the game font's width stands in.
+        let word_width = match f64::from(self.loading_word_width) {
+            measured if measured > 0. => measured,
+            _ => self.fonts.medium.width(&load.word, 1., 0.),
+        };
+        let show = BackdropDraw {
+            textures: load.textures,
+            state,
+            tip: rows,
+            border: load.data.border,
+            max_tip_lines: load.data.max_lines,
+            leds: load.data.bar,
+            blink_rate: load.data.blink_rate,
+            tip_height: rows.len() as f64 * (self.fonts.small.height + 2.),
+            word_width,
+            ..Default::default()
+        };
+        let placement = draw_loading2(
+            &mut self.batch,
+            &self.fonts,
+            &show,
+            &load.data.title,
+            &load.data.label,
+            skin,
+            self.layout_size[0] as f64,
+            self.layout_size[1] as f64,
+        );
+        load.overlay = Some((placement, state.tip));
         self.upload_and_draw_batch();
     }
 
     /// A 2005 loading screen of `map` is already up (its clock runs on).
     pub(crate) fn shows_map_load(&self, map: &str) -> bool {
-        self.map_load.is_some() && self.loading_map.as_deref() == Some(map)
+        (self.map_load.is_some() && self.loading_map.as_deref() == Some(map))
+            || self.pending_load.as_ref().is_some_and(|pending| pending.family == GameFamily::Swbf2 && pending.map == map)
     }
 
     pub(super) fn map_load_left(&self) -> Option<f64> {

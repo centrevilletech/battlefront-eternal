@@ -631,6 +631,12 @@ root its own menu catalog listing the mod's maps.
   never brings back a sample or stream another mod replaced. The files are
   hard links only: a bank whose files cannot be linked plays its Classic
   sound. The base library is never modified.
+- Opening Mods checks the installed files in the background. The list,
+  conflicts and initial repair choices use the same check. After a change
+  the menus stay open while a worker refreshes the map list. Each new
+  battle lookup checks the preparation receipt again, even on a cache hit.
+  On Windows, a directory listing supplies file sizes for a run of files
+  in the same folder. Links and unlisted names get individual checks.
 - `mods/.overlay/` keeps the eight roots used last (a root used again counts
   as just used). A battle holds the root it is played from, from the moment
   it is composed until the battle ends (`hold_overlay`, an advisory shared

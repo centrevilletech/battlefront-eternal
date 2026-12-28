@@ -148,6 +148,9 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
     let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
     let mut outcome = Outcome::Stay;
     for action in applicable(pending, keys_pressed) {
+        if mgr.checking() && !matches!(action, ModsAction::Footer(0)) {
+            continue;
+        }
         // A sheet takes every click until it is answered.
         if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
             continue;
@@ -381,6 +384,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
 
     // Empty states.
     let (empty_title, empty_line, empty_action) = match mgr.tab {
+        Tab::Installed if mgr.checking() => ("CHECKING INSTALLED MODS...".into(), String::new(), String::new()),
         Tab::Installed => {
             let other = mgr.installed.len() - mgr.shown_rows().len();
             if let Some(err) = &mgr.error_text {

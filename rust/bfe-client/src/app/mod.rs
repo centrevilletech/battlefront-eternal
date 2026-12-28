@@ -4188,17 +4188,23 @@ impl StandaloneWindowApp {
                         drawn: self.loading_drawn,
                         left: self.shell.as_ref().map_or(f64::INFINITY, |shell| shell.battle_loading_left()),
                     };
-                    let result = work.advance(
-                        &root,
-                        target,
-                        self.opts.size,
-                        &self.settings,
-                        Arc::clone(&self.audio_router),
-                        &self.opts.server_target,
-                        self.opts.record || replays::enabled(&self.settings),
-                        pace,
-                        move || context.gl(),
-                    );
+                    let result = self.shell.as_mut().map_or(Ok(None), |shell| shell.poll_loading(&self.audio_router)).and_then(|played| {
+                        if matches!(target, BattleLoadTarget::InstantAction { .. }) && self.shell.as_deref().is_some_and(ShellHost::resolving_map) {
+                            return Ok(());
+                        }
+                        work.advance(
+                            &root,
+                            played,
+                            target,
+                            self.opts.size,
+                            &self.settings,
+                            Arc::clone(&self.audio_router),
+                            &self.opts.server_target,
+                            self.opts.record || replays::enabled(&self.settings),
+                            pace,
+                            move || context.gl(),
+                        )
+                    });
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = &mut self.shell {
@@ -4206,7 +4212,7 @@ impl StandaloneWindowApp {
                             match family {
                                 // First named now (a join): the planet screen from its start, with
                                 // its sounds, out of black.
-                                bfe_family::GameFamily::Swbf1 if shell.loading_map_unknown() => {
+                                bfe_family::GameFamily::Swbf1 if shell.needs_planet_loading(&map) => {
                                     shell.prepare_map_loading(&map, &self.audio_router)
                                 }
                                 bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
@@ -4364,6 +4370,10 @@ impl StandaloneWindowApp {
                     let message = session.message();
                     let panel = session.panel();
                     let frame = if let Some(shell) = &mut self.shell {
+                        if let Err(error) = shell.poll_loading(&self.audio_router) {
+                            eprintln!("battle loading: {error}");
+                            shell.prepare_map_loading("", &self.audio_router);
+                        }
                         shell.loading_text = message;
                         // The panel over whichever loading screen is up: the 2005 screen and the
                         // fallback card draw no slanted line.

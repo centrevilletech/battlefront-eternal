@@ -355,6 +355,9 @@ The original's screen behaves like this:
   a battle's), planned against the audio clock so each is heard with the
   frame that shows its moment.
 - **The load** runs beside the screen (`rust/bfe-client` `app/loading.rs`).
+  A worker resolves the map files while the window shows a moving loading
+  label. Instant Action keeps that folder for the loading art and battle.
+  An online battle chooses its own files according to the server's mod rules.
   A background thread reads the battle's content and admits the world (or,
   online, joins the server); the window thread keeps drawing the screen
   every frame and spends what is left of each 60 Hz frame on the GPU work
@@ -420,17 +423,17 @@ Only simulation ticks advance the sequence. A display frame, including a
 long frame, merely samples it. Drawing interpolates the LED intensity and
 label blink between ticks. Picture and tip counts, missing art,
 upload time, frame rate and worker readiness cannot change the deadline.
-At that tick the screen ends. A client still preparing the battle enters a
-separate readiness wait with no rotating tips or loading lights.
+At that tick the sequence ends. A client still preparing the battle
+keeps the last picture and tip on screen and pulses the loading lights
+until handover. This wait adds no ticks to the sequence.
 
 **Planned Enhanced backdrop.** The original loading pictures stretch on
 modern displays. An Enhanced option would render an empty 3D view of the
 incoming map at display resolution. The tips, title, lights and fixed
 length are independent of the backdrop source. Classic uses the picture.
 
-Which screen runs is `loading2::loading_screen_for(family)`, called
-by the client with the 2004 family. Incoming-map family wiring is pending. No
-2005 battle can be launched yet. Developers can sample the isolated draw
+The incoming map selects the screen through
+`loading2::loading_screen_for(family)`. Developers can sample the isolated draw
 example with `cargo run -p bfe-client --example loading_screen -- ROOT WORLD [LOOK [TICK [LANGUAGE [SEED [WIDTHxHEIGHT [OUTPUT.png]]]]]]`.
 It reads the prepared 2005 family root. An optional PNG captures the
 rendered frame at the chosen window size. The sample owns its textures,

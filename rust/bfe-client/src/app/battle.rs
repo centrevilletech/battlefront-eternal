@@ -1939,7 +1939,7 @@ impl BattleController {
     /// open_instant_action later creates display resources on the GL thread.
     /// The worker receives the AI policy snapshot before admitting tick zero.
     pub fn prepare_instant_action(
-        content_dir: &Path,
+        played: bfe_content::mods::HeldRoot,
         request: BattleRequest,
         playlist_index: usize,
         bots: &BotSettings,
@@ -1974,9 +1974,7 @@ impl BattleController {
         {
             return Err("invalid map name".into());
         }
-        let played = super::instant::battle_root(content_dir, family, &map_id);
-        let root = played.root.clone();
-        let content_dir = root.as_path();
+        let content_dir = played.root.as_path();
         let seed = instant_action_seed(super::bench::seed(), request.seed, playlist_index);
         if family == GameFamily::Swbf2 {
             use bfe_content_native::setup::{Ai, BattleOptions};
@@ -2040,6 +2038,7 @@ impl BattleController {
                 request: request.clone(), index: playlist_index as u32, era: era.clone(), craft_rigs: None };
             let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
             let map_name = map_id.as_str();
+            let started = std::time::Instant::now();
             let (admission, read) = std::thread::scope(|scope| {
                 let reader = std::thread::Builder::new()
                     .name("bfe-battle-scene".into())
@@ -2047,22 +2046,31 @@ impl BattleController {
                     .spawn_scoped(scope, move || {
                         let (query, mission) = announced.recv().ok()?;
                         scene_ready(Scene::prepare_scripted(content_dir, map_name, &query, &mission, textures, true, player.audio_language));
-                        Some((query, mission))
+                        let scene_at = started.elapsed();
+                        // Once the window has the scene, this reader is free to
+                        // fingerprint the same query while the world finishes.
+                        let fingerprint = bfe_content_native::fingerprint::hash_for_family(
+                            &DirFiles::from_resolved_root(content_dir, family), family, &query,
+                        );
+                        eprintln!("battle loading: scene sent at {:.0} ms, fingerprint at {:.0} ms",
+                            scene_at.as_secs_f64() * 1000., started.elapsed().as_secs_f64() * 1000.);
+                        Some((query, mission, fingerprint))
                     });
                 let admission = WorldThread::admit_scripted(content_dir, options, selection, preferences, move |query: &str, mission: &str| {
+                    eprintln!("battle loading: mission at {:.0} ms", started.elapsed().as_secs_f64() * 1000.);
                     let _ = announce.send((query.to_string(), mission.to_string()));
                 });
+                eprintln!("battle loading: world at {:.0} ms", started.elapsed().as_secs_f64() * 1000.);
                 let read = reader.ok().and_then(|reader| reader.join().ok().flatten());
                 (admission, read)
             });
             let (world, mut admitted) = admission?;
             let mission = admitted.mission_json.take().ok_or("missing admitted mission")?;
-            match read {
-                Some((query, read)) if query == admitted.query && read == mission => {}
-                Some((query, _)) => return Err(format!("world admitted {} but the scene was read for {query}", admitted.query)),
+            let fingerprint = match read {
+                Some((query, read, fingerprint)) if query == admitted.query && read == mission => fingerprint?,
+                Some((query, ..)) => return Err(format!("world admitted {} but the scene was read for {query}", admitted.query)),
                 None => return Err("the admission announced no mission to read the scene for".into()),
-            }
-            let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
+            };
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
             return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted, ai, played: Some(played) });
         }
@@ -6401,7 +6409,8 @@ mod startup_policy_tests {
         let mut request = BattleRequest::single("swbf2/tat2", Some("gcw")).unwrap();
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
-        let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
+        let played = crate::app::instant::battle_root(folder, GameFamily::Swbf2, "tat2");
+        let error = BattleController::prepare_instant_action(played, request, 0, &BotSettings::default(),
             IaPlayer { audio_language: "", name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
@@ -6572,7 +6581,9 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
+        let planned = request.battle_at(index);
+        let played = crate::app::instant::battle_root(root, planned.family, planned.map);
+        BattleController::prepare_instant_action(played, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
     }

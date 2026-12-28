@@ -236,6 +236,7 @@ impl Work {
     pub fn advance(
         &mut self,
         root: &Path,
+        played: Option<bfe_content::mods::HeldRoot>,
         target: &BattleLoadTarget,
         size: [i32; 2],
         settings: &AppSettingsStore,
@@ -268,9 +269,11 @@ impl Work {
                             playlist_index,
                         } => {
                             let scene = tx.clone();
-                            let language = snapshot.audio_language(request.battle_at(playlist_index).family);
+                            let planned = request.battle_at(playlist_index);
+                            let language = snapshot.audio_language(planned.family);
+                            let played = played.unwrap_or_else(|| super::instant::battle_root(&content_root, planned.family, planned.map));
                             let result = BattleController::prepare_instant_action(
-                                &content_root,
+                                played,
                                 request,
                                 playlist_index,
                                 &super::battle::BotSettings::read(&snapshot.interface),
