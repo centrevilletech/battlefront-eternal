@@ -335,6 +335,21 @@ mod transport_tests {
     use super::*;
 
     #[test]
+    fn a_line_is_its_channel_and_speaker_then_its_text() {
+        let line = |channel, name: &str| {
+            let message = ChatMessage { name: name.into(), text: "hold: here".into(), channel, time: 0.0, tick: None };
+            assert_eq!(message.formatted_line(), message.formatted_prefix() + "hold: here");
+            message.formatted_prefix()
+        };
+        assert_eq!(line(ChatChannel::Global, "Cedar"), "Cedar: ");
+        assert_eq!(line(ChatChannel::Team, "Кедр"), "[TEAM] Кедр: ");
+        // The server speaks under its own tag, whatever name came with the message.
+        assert_eq!(line(ChatChannel::Server, "Cedar"), "[SERVER] ");
+        assert_eq!(line(ChatChannel::Global, ""), "");
+        assert_eq!(line(ChatChannel::Team, ""), "[TEAM] ");
+    }
+
+    #[test]
     fn online_submission_waits_for_server_echo_and_cancel_sends_nothing() {
         let mut chat = ChatController::new("Player");
         chat.handle_key("KeyY", false, false, true, 0.0);

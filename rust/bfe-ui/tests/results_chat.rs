@@ -2,8 +2,9 @@
 
 use bfe_ui::{BattleChatLine, BattleModel, GameUi, Stats2Model, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
+use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{Color, ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
@@ -12,6 +13,10 @@ impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
     }
+}
+
+fn yellow(p: &Rgb8Pixel) -> bool {
+    p.r > 200 && p.g > 200 && p.b < 100
 }
 
 #[test]
@@ -25,22 +30,36 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     board.set_chat_prompt("TEAM: ".into());
     board.set_chat_color(Color::from_rgb_u8(80, 255, 112));
 
-    for (w, h, look, page) in [
-        (640, 360, "bf1", "table"),
-        (640, 400, "bf1", "table"),
-        (800, 600, "bf2", "details"),
-        (1280, 800, "eternal", "awards"),
-        (1920, 1080, "eternal", "table"),
-        (640, 400, "eternal", "classic"),
-        (1280, 800, "eternal", "peek"),
-        (640, 400, "bf1", "classic-peek"),
+    // The board's title, in the player's language, or blank to find what it covers.
+    let title = Rc::new(RefCell::new(""));
+    let theme = ui.global::<Theme>();
+    theme.set_french_text(true);
+    let shown = title.clone();
+    theme.on_localized_label(move |text| if text == "STATS" { (*shown.borrow()).into() } else { "".into() });
+
+    // Sizes are the screen's pixels; a scaled window lays out fewer.
+    for (w, h, scale, look, page, stats) in [
+        (640, 360, 1., "bf1", "table", "STATS"),
+        (640, 400, 1., "bf1", "table", "STATISTIQUES"),
+        (800, 600, 1., "bf2", "details", "STATISTIQUES"),
+        (1280, 800, 1., "eternal", "awards", "STATS"),
+        (1366, 768, 1., "bf2", "table", "STATISTIQUES"),
+        (1920, 1080, 1., "eternal", "table", "STATS"),
+        (1720, 720, 1., "bf1", "table", "STATS"),
+        (1280, 800, 1.25, "eternal", "details", "STATISTIQUES"),
+        (1280, 800, 2., "bf1", "table", "STATS"),
+        (1280, 800, 2., "eternal", "classic", "STATS"),
+        (640, 400, 1., "eternal", "classic", "STATS"),
+        (1280, 800, 1., "eternal", "peek", "STATS"),
+        (640, 400, 1., "bf1", "classic-peek", "STATS"),
     ] {
         let classic = page.starts_with("classic");
+        ui.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
         window.set_size(PhysicalSize::new(w, h));
         let theme = ui.global::<Theme>();
         theme.set_menu_theme(look.into());
-        theme.set_viewport_width(w as f32);
-        theme.set_viewport_height(h as f32);
+        theme.set_viewport_width(w as f32 / scale);
+        theme.set_viewport_height(h as f32 / scale);
         board.set_page_score_look(!classic);
         board.set_scoreboard_visible(!classic);
         board.set_classic_score_visible(classic);
@@ -61,7 +80,21 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             }));
             pixels
         };
+        *title.borrow_mut() = " ";
+        theme.set_french_text(false);
+        theme.set_french_text(true);
+        let untitled = render();
+        *title.borrow_mut() = stats;
+        theme.set_french_text(false);
+        theme.set_french_text(true);
         let empty = render();
+        let covered = empty.iter().zip(&untitled).enumerate().filter(|(_, (p, old))| p != old);
+        let (left, right) = covered.fold((w, 0), |(left, right), (i, _)| {
+            let x = i as u32 % w;
+            (left.min(x), right.max(x))
+        });
+        assert_eq!(left > right, classic, "title on {page} at {w}x{h}");
+        assert!(classic || right - left > h / 20, "title on {page} at {w}x{h}");
         let message = |prefix: &str, text: &str| {
             board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
                 prefix: prefix.into(),
@@ -114,12 +147,50 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             .filter_map(|(y, row)| {
                 row.iter()
                     .zip(&empty[y * w as usize..])
-                    .any(|(p, old)| p != old && p.r > 200 && p.g > 200 && p.b < 100)
+                    .any(|(p, old)| p != old && yellow(p))
                     .then_some(y)
             });
         let first = rows.next().expect("missing wrapped message");
         let last = rows.next_back().expect("missing last line");
-        assert_eq!(last - first > 22, h >= 400, "wrapping on {page} at {w}x{h}");
+        assert_eq!(
+            (last - first) as f32 > 22. * scale,
+            h as f32 >= 400. * scale,
+            "wrapping on {page} at {w}x{h}"
+        );
+
+        // A name in letters the menu font lacks, over as many lines as fit, stays whole too.
+        let foreign = message("[TEAM] Командир雷電雷電雷電雷電: ", &"Отступаем 退却 ".repeat(16));
+        assert!(foreign != message("[TEAM] Командир雷電雷電雷電雷電: ", ""), "foreign message lost on {page} at {w}x{h}");
+        // A log of one line repeated shows only whole lines, each the same rows of ink from the
+        // ring over the capital to the foot of the underscore.
+        let ink = |pixels: &[Rgb8Pixel]| {
+            pixels.chunks_exact(w as usize).filter(|row| row.iter().any(yellow)).count()
+        };
+        let repeated = |count: usize| {
+            board.set_chat_lines(ModelRc::new(VecModel::from(vec![BattleChatLine {
+                prefix: "".into(),
+                text: "ÅÉjgpq_".into(),
+                color: Color::from_rgb_u8(255, 255, 64),
+            }; count])));
+            ink(&render())
+        };
+        let (one, full) = (repeated(1), repeated(8));
+        assert!(one > 0 && full % one == 0, "cut line on {page} at {w}x{h}: {full} rows of {one}");
+        assert_eq!(full > one, h as f32 >= 400. * scale, "lines on {page} at {w}x{h}");
+        if full == one {
+            // On the one line a name cut short keeps a space before the message.
+            let last = |pixels: &[Rgb8Pixel]| {
+                (0..pixels.len()).filter(|&i| yellow(&pixels[i])).map(|i| i as u32 % w).max().unwrap()
+            };
+            // Narrow letters fill the name's share of the line to within a few pixels.
+            for letter in ["i", "l", "j", "t"] {
+                let prefix = format!("[TEAM] {}: ", letter.repeat(60));
+                let name = message(&prefix, "");
+                let both = message(&prefix, "Retreat!");
+                let start = (0..both.len()).filter(|&i| both[i] != name[i]).map(|i| i as u32 % w).min().unwrap();
+                assert!(start > last(&name) + 7, "no gap on {page}: {} then {start}", last(&name));
+            }
+        }
 
         let mut lines = vec![
             BattleChatLine {
@@ -146,13 +217,14 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
                     continue;
                 }
                 let (x, y) = (i as u32 % w, i as u32 / w);
+                // Above the Classic window, or the tabs.
                 let top = if classic { 0.113 } else { 0.122 };
                 assert!((y as f32) < h as f32 * top, "{page} at {w}x{h}: ({x}, {y})");
                 assert!(
-                    classic || x.abs_diff(w / 2) > 40,
+                    classic || x < left || x > right,
                     "chat over title on {page} at {w}x{h}: ({x}, {y}) typing={typing}"
                 );
-                newest |= p.r > 200 && p.g > 200 && p.b < 100;
+                newest |= yellow(p);
                 input |= x > w / 2 && p.r < 120 && p.g > 200 && p.b < 150;
             }
             assert!(newest, "newest message missing on {page} at {w}x{h}");
@@ -179,7 +251,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             .expect("missing in-play chat") as u32
             / w;
         assert!(
-            (h / 5..h / 5 + 40).contains(&y),
+            (h / 5..h / 5 + (40. * scale) as u32).contains(&y),
             "in-play chat moved to {y}"
         );
     }

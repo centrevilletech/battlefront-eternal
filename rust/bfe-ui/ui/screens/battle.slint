@@ -622,9 +622,21 @@ component ChatEntry inherits Surface {
 component ResultsChat inherits Rectangle {
     in property <length> column;
     property <length> size: clamp(2.3 * Theme.vh, 14px, 22px);
-    // Clip on whole lines, including the two that fit above a 640 by 400 Classic board.
-    property <length> pitch: round(self.size * Theme.font-natural-line / 1px) * 1px;
-    property <int> lines: max(1, floor(self.height / self.pitch));
+    // Clip on whole lines, including the two that fit above a 640 by 400 Classic board. A line is
+    // as tall as the renderer sets it: rounded to the screen's pixels, and taller where the newest
+    // message has letters from another font.
+    line-probe := Text {
+        visible: false;
+        text: "Ag" + BattleModel.chat-lines[BattleModel.chat-lines.length - 1].prefix
+            + BattleModel.chat-lines[BattleModel.chat-lines.length - 1].text;
+        font-family: Theme.font-family;
+        font-size: root.size;
+        font-weight: 400;
+    }
+    property <length> pitch: max(1px, line-probe.preferred-height);
+    // That height comes rounded up to a whole pixel, so a line may lack one of the empty space over
+    // its letters.
+    property <int> lines: max(1, floor((self.height + 1px) / self.pitch));
     opacity: BattleModel.chat-opacity;
     clip: true;
     if BattleModel.chat-lines.length > 0: Rectangle {
@@ -642,7 +654,7 @@ component ResultsChat inherits Rectangle {
             padding-left: 6px;
             padding-right: 6px;
             for line in BattleModel.chat-lines: Rectangle {
-                height: body.y + body.preferred-height;
+                height: max(sender.height, body.y + body.preferred-height);
                 // Keep short prefixes inline. A wide sender gets at most one line,
                 // or just over half the width when the whole strip is one line tall.
                 sender := Text {
@@ -655,11 +667,13 @@ component ResultsChat inherits Rectangle {
                     font-size: root.size;
                     font-weight: 400;
                     visible: root.lines == 1 || self.preferred-width > self.width;
-                    height: self.visible ? root.pitch : 0px;
+                    height: self.visible ? self.preferred-height : 0px;
                     overflow: elide;
                 }
                 body := Text {
-                    x: root.lines == 1 ? sender.width : 0px;
+                    // A name cut short has lost the space after it.
+                    x: root.lines > 1 ? 0px
+                        : sender.width + (sender.preferred-width > sender.width ? root.size * 0.35 : 0px);
                     y: root.lines == 1 ? 0px : sender.height;
                     width: parent.width - self.x;
                     height: self.preferred-height;
@@ -1321,7 +1335,8 @@ export component BattleScreen inherits Rectangle {
         x: 3 * Theme.vw;
         y: 0px;
         width: 94 * Theme.vw;
-        height: 11 * Theme.vh;
+        // In a small window most of the gap above it goes to a second line.
+        height: max(11 * Theme.vh, min(45.1px, 11.28 * Theme.vh));
         column: min(650px, 46 * Theme.vw);
     }
 
