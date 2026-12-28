@@ -7,7 +7,7 @@ import tempfile
 
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
-from zero_hud_icon import equipment, extent, parts, raster
+from zero_hud_icon import equipment, extent, hard_skin, parts, pose_weapon, raster
 from zero_model import material_textures
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
@@ -36,7 +36,7 @@ def named_nodes(data, sections, tag, names):
 
 
 def installed_nodes(game, tag, names):
-    """Fetch only explicitly referenced resources outside the admitted packages."""
+    """Keep each matching resource's archive open until the caller advances the iterator."""
     if not names:
         return
     for path in sorted(game.rglob("*")):
@@ -44,7 +44,7 @@ def installed_nodes(game, tag, names):
             continue
         with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for name, body, stop in named_nodes(data, iter_all_archives(data), tag, names):
-                yield name, data[body:stop]
+                yield name, data, body, stop
 
 
 def pixels(image):
@@ -63,7 +63,8 @@ def bitmap_images(names, textures, game):
             images[key] = pixels(image)
     missing = names - images.keys()
     ambiguous = set()
-    for name, data in installed_nodes(game, b"tex_", missing):
+    for name, archive, body, stop in installed_nodes(game, b"tex_", missing):
+        data = archive[body:stop]
         parsed = decode_texture(data, 0, len(data), lazy=True, decodable=SWBF2_DECODABLE)
         if not parsed or parsed[1] is None:
             raise ValueError(f"Unsupported installed class bitmap {name!r}")
@@ -75,20 +76,42 @@ def bitmap_images(names, textures, game):
     return images, ambiguous
 
 
-def named_models(names, sources, game):
+def named_models(names, sources, game, weapons):
     """Read the actual icon segments, including models without a HUD name prefix."""
-    models = {}
+    models, rotations = {}, {}
     budget = ArchiveBudget()
+    installed = None
+
+    def add_model(name, data, body, stop, sections=()):
+        nonlocal source_placements, installed
+        fields = list(checked_chunks(data, body, stop, budget))
+        model = parts(data, fields, budget)
+        models.setdefault(name, []).append(model)
+        if name not in weapons or not any(map(hard_skin, model)):
+            return
+        # An override may supply only the mesh. Prefer its own placement,
+        # then consult the shared HUD at most once for this map.
+        from zero_battle_ui2 import installed_weapon_placements, weapon_placements, weapon_rotation
+        if source_placements is None:
+            source_placements = weapon_placements(data, sections)
+        placements = source_placements
+        if name not in placements:
+            if installed is None:
+                installed = installed_weapon_placements(game)
+            placements = installed
+        if name in placements and pose_weapon(data, body, stop, name, model):
+            rotations[name] = weapon_rotation(name, placements)
+
     for data, sections in sources:
+        source_placements = None
         for name, body, stop in named_nodes(data, sections, b"modl", names - models.keys()):
             if name not in models:
-                fields = list(checked_chunks(data, body, stop, budget))
-                models[name] = [parts(data, fields, budget)]
+                add_model(name, data, body, stop, sections)
     # Keep the alternatives until they have been projected with their diffuse art.
-    for name, data in installed_nodes(game, b"modl", names - models.keys()):
-        fields = list(checked_chunks(data, 0, len(data), budget))
-        models.setdefault(name, []).append(parts(data, fields, budget))
-    return models
+    source_placements = {}
+    for name, data, body, stop in installed_nodes(game, b"modl", names - models.keys()):
+        add_model(name, data, body, stop)
+    return models, rotations
 
 
 def check_art_directory(directory):
@@ -158,7 +181,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
     names = references(classes, BITMAP_FIELDS) | {name.lower() for name in loose}
     tags = references(classes, MODEL_FIELDS)
     weapons = references({"wpnc": classes.get("wpnc", {})}, MODEL_FIELDS)
-    models = named_models(tags, sources, game)
+    models, rotations = named_models(tags, sources, game, weapons)
     diffuse = {part["texture"].lower() for choices in models.values() for model in choices
                for part in model if part["texture"]}
     bitmaps, ambiguous = bitmap_images(names | diffuse | (tags - models.keys()), textures, game)
@@ -175,7 +198,8 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
             continue
         # Map art takes precedence over the shared battle pictures. Keep its
         # own visible plane, texture and vertex alpha on weapon overrides.
-        choices = (equipment(model, bitmaps.get, extent(model)) if name in weapons
+        rotation = rotations.get(name)
+        choices = (equipment(model, bitmaps.get, extent(model, rotation), rotation) if name in weapons
                    else raster(model, bitmaps.get) for model in models[name])
         projection = next(choices)
         if any(other != projection for other in choices):
@@ -188,7 +212,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
             key = "mesh." + key
         aliases[name] = key
         images[key] = projection
-        extents[key] = extent(models[name][0])
+        extents[key] = extent(models[name][0], rotation)
         absent = {part["texture"].lower() for model in models[name] for part in model
                   if part["texture"] and part["texture"].lower() not in bitmaps}
         if absent:

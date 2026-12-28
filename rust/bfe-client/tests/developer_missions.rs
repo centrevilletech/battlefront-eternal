@@ -1007,6 +1007,103 @@ fn power_events_travel_with_the_publications() {
     assert_eq!(logged, published, "every drawn power event, and nothing else, travels");
 }
 
+/// The way the soldier of this unit slot faces, and his team.
+fn player_facing(context: &bfe_sim::abi::context::Context, slot_id: u32) -> (f64, i32) {
+    use bfe_sim::gen::{BlockHeader as B, Unit, UnitBody};
+    let units = context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).unwrap();
+    let stride = units[B::STRIDE] as usize;
+    let rows = units[B::ROWS] as usize;
+    let heap_at = units[B::HEAP] as usize;
+    let heap = &units[heap_at..heap_at + units[B::HEAP_WORDS] as usize];
+    for i in 0..rows {
+        let row = &units[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
+        if row[0] as u32 == slot_id {
+            let mut u = Unit::default();
+            u.take_full(row, heap);
+            if let UnitBody::Soldier(s) = u.soldier {
+                return (s.aim_yaw, u.team as i32);
+            }
+        }
+    }
+    (0.0, 0)
+}
+
+/// Use beside a parked craft boards it, for every ship type a side parks, in every mode the space maps
+/// offer, in Classic and Enhanced: the seats belong to the battle's craft, not to Space Assault.
+#[test]
+#[ignore = "requires the prepared Space maps"]
+fn instant_action_boards_every_parked_ship_in_every_space_mode() {
+    use bfe_client::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+    use bfe_sim::{abi::context::Context, space::{flight::SpaceFlightState, local::PilotControls}, units::infantry::Controls, world::admit::{mission::*, Options}};
+    let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    // BFE_BOARD_MAP: one map only, to run the maps side by side.
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    let mut failed = Vec::new();
+    for map in ["spa1", "spa3", "spa6", "spa7", "spa8", "spa9"].into_iter().filter(|m| only.as_deref().is_none_or(|o| o == *m)) {
+        let (era, sides) = if matches!(map, "spa3" | "spa6" | "spa7") { ("cw", ["rep", "cis"]) } else { ("gcw", ["all", "imp"]) };
+        for (mode, side, enhanced) in ["ass", "1flag"].into_iter().flat_map(|m| sides.map(|s| [(m, s, false), (m, s, true)])).flatten() {
+            let options = Options { family: bfe_content::GameFamily::Swbf2, map: map.into(), mode: mode.into(), side: side.into(),
+                seed: 7, enhanced, ..Default::default() };
+            let selection = MissionSelection { family: options.family, map: map.into(), era: era.into(), mode: mode.into(), seed: 7 };
+            let preferences = MissionPreferences { direct_spawn: true, bots_per_team: Some(0), ..Default::default() };
+            let context = Context::new();
+            let (prepared, _) = Prepared::developer_mission_in(context.clone(), &root, &options, &selection, preferences).unwrap();
+            let (player, unit) = (prepared.admission.handles.player, prepared.admission.player_id as u32);
+            let mut slot = PublicationSlot::new_preallocated();
+            let mut runtime = Runtime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot).unwrap();
+            let mut sequence = 0.;
+            let mut step = |use_pressed: bool| {
+                sequence += 1.;
+                let command = ClientCommand { tick: runtime.tick() + 1., sequence, generation: slot.infantry.map_or(1., |s| s.generation),
+                    has_mouse_scale: true, mouse_scale: 1., has_aspect: true, aspect: 16. / 9., look_count: 1, ..Default::default() };
+                runtime.submit(&command, &ClientLook::default(), &ClientFlightCommand { scale: 1., curve: 1., ..Default::default() }, runtime.tick(), None, false).unwrap();
+                runtime.infantry_input(sequence, Controls::default()).unwrap();
+                runtime.pilot_input(sequence, PilotControls { use_pressed, ..Default::default() }).unwrap();
+                runtime.step_into_slot(&mut slot).unwrap();
+                context.owned(|w| w.space()?.pilot_fighter(player).map(|f| f.id)).unwrap()
+            };
+            for _ in 0..60 {
+                step(false);
+            }
+            let team = player_facing(&context, unit).1;
+            let mut types = std::collections::BTreeMap::new();
+            context.owned(|w| for f in w.space().unwrap().fighters.iter().filter(|f| f.alive && f.team == team && f.state == SpaceFlightState::Landed) {
+                types.entry(f.profile_index).or_insert(f.id);
+            }).unwrap();
+            assert!(!types.is_empty(), "{map}:{mode} parks no craft for {side}");
+            for (profile, id) in types {
+                // The craft is set down with its own way out where the soldier stands, the only one his team has.
+                let (name, pad) = context.owned(|w| {
+                    let at = w.space_unit_position(w.space_player_unit(player).unwrap().reference()).unwrap();
+                    let space = w.space_mut().unwrap();
+                    for f in space.fighters.iter_mut().filter(|f| f.id == id || f.team == team) {
+                        f.team = if f.id == id { team } else { 0 };
+                    }
+                    let exit = space.fighters[id].dismount_position(&space.profiles[profile]);
+                    let pad = space.fighters[id].position;
+                    space.fighters[id].position = std::array::from_fn(|i| pad[i] + at[i] - exit[i]);
+                    (space.profiles[profile].class_name.clone(), pad)
+                }).unwrap();
+                // The hull follows in the next step.
+                step(false);
+                // The seat he is in after each of two presses.
+                let [boarded, left] = [(); 2].map(|()| {
+                    step(true);
+                    (0..5).map(|_| step(false)).last().flatten()
+                });
+                let left = left.is_none();
+                context.owned(|w| w.space_mut().unwrap().fighters[id].position = pad).unwrap();
+                println!("BOARD {map}:{era}:{mode} {side} enhanced={enhanced} {name} boarded={} left={left}", boarded == Some(id));
+                if boarded != Some(id) || !left {
+                    failed.push(format!("{map}:{mode}:{side}:{enhanced}:{name}"));
+                }
+            }
+            runtime.close();
+        }
+    }
+    assert!(failed.is_empty(), "the player stayed on foot: {failed:?}");
+}
+
 /// Instant Action Space Assault drives the same shared pilot and terminal seat
 /// controller as online: deploy on the hangar deck, board a parked fighter,
 /// take off, fire, return to the hangar and land, disembark, and operate an
@@ -1056,25 +1153,6 @@ fn instant_action_space_sortie_boards_flies_fires_lands_and_uses_chair_gun() {
             .unwrap();
     let player_handle = prepared.admission.handles.player;
     let mut slot = PublicationSlot::new_preallocated();
-    let player_yaw = |context: &Context, slot_id: u32| -> f64 {
-        use bfe_sim::gen::{BlockHeader as B, Unit, UnitBody};
-        let units = context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).unwrap();
-        let stride = units[B::STRIDE] as usize;
-        let rows = units[B::ROWS] as usize;
-        let heap_at = units[B::HEAP] as usize;
-        let heap = &units[heap_at..heap_at + units[B::HEAP_WORDS] as usize];
-        for i in 0..rows {
-            let row = &units[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
-            if row[0] as u32 == slot_id {
-                let mut u = Unit::default();
-                u.take_full(row, heap);
-                if let UnitBody::Soldier(s) = u.soldier {
-                    return s.aim_yaw;
-                }
-            }
-        }
-        0.0
-    };
     let player_slot_id = prepared.admission.player_id as u32;
     let mut runtime = Runtime::new_into_slot(
         *prepared.engine,
@@ -1149,7 +1227,7 @@ fn instant_action_space_sortie_boards_flies_fires_lands_and_uses_chair_gun() {
             .owned(|w| w.space_player_unit(player_handle).and_then(|k| w.space_unit_position(k.reference())))
             .unwrap()
             .unwrap();
-        let yaw = player_yaw(&context, player_slot_id);
+        let (yaw, _) = player_facing(&context, player_slot_id);
         let target = context
             .owned(|w| {
                 let s = w.space().unwrap();
@@ -1303,7 +1381,7 @@ fn instant_action_space_sortie_boards_flies_fires_lands_and_uses_chair_gun() {
             .owned(|w| w.space_player_unit(player_handle).and_then(|k| w.space_unit_position(k.reference())))
             .unwrap()
             .unwrap();
-        let yaw = player_yaw(&context, player_slot_id);
+        let (yaw, _) = player_facing(&context, player_slot_id);
         let target_xz = if wp_idx < waypoints.len() {
             let wp = waypoints[wp_idx];
             let d = ((wp[0] - pos[0]).powi(2) + (wp[1] - pos[2]).powi(2)).sqrt();

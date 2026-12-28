@@ -209,6 +209,43 @@ fn flight_prompts_minimap_range_and_localized_kill_feed_are_native() {
     assert_eq!(String::from_utf16(&h.messages[0].line[..h.messages[0].len]).unwrap(), "PILOT KILLED DROID");
 }
 #[test]
+fn switched_off_tooltips_hide_the_2004_hints_and_keep_every_flight_warning() {
+    let mut h = model();
+    for i in 0..7 {
+        h.input[H::PROMPT_TEXTS + i] = (i + 1) as f64;
+    }
+    h.input[H::POST_CHANGE] = 1.;
+    h.input[H::POST_CHANGE_TEXT] = 8.;
+    assert!(h.tooltips, "on by default");
+    for on in [true, false, true] {
+        h.tooltips = on;
+        let hint = |id: f64| if on { id } else { 0. };
+        h.input[H::FLIGHT_PILOT] = 0.;
+        assert_eq!(h.prompt_line(), hint(8.), "change unit");
+        h.input[H::FLIGHT_PILOT] = 1.;
+        h.input[H::FLIGHT_STATE] = 1.;
+        assert_eq!(h.prompt_line(), hint(1.), "take off");
+        h.input[H::FLIGHT_STATE] = 2.;
+        h.input[H::FLIGHT_CAN_LAND] = 1.;
+        assert_eq!(h.prompt_line(), hint(2.), "land");
+        for warning in 1..=5 {
+            h.input[H::FLIGHT_WARNING] = f64::from(warning);
+            assert_eq!(h.prompt_line(), f64::from(warning + 2));
+        }
+        h.input[H::FLIGHT_WARNING] = 0.;
+    }
+    // A hint switched back on fades in anew.
+    h.input[H::DT] = 0.25;
+    h.update();
+    h.update();
+    assert_eq!((h.prompt, h.prompt_age), (2., 0.25));
+    h.tooltips = false;
+    h.update();
+    h.tooltips = true;
+    h.update();
+    assert_eq!((h.prompt, h.prompt_age), (2., 0.));
+}
+#[test]
 fn visor_messages_wrap_long_names_without_scaling_or_tinting_desktop_text() {
     let mut h = model();
     h.fonts[0].height = 20.;

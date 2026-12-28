@@ -2528,6 +2528,7 @@ def main():
     parser.add_argument("map", nargs="?", default="bes2")
     parser.add_argument("--side", action="append", help="a side of the map's battles (repeatable; default rep): its units, and its archive "
                                                          "for placed classes the map's lacks. Every battle of the map is extracted either way")
+    parser.add_argument("--whole-side", action="store_true", help="also extract the whole 2005 army for missions that read it without package names")
     parser.add_argument("--unit", action="append", help="a unit to extract (repeatable; default: every unit the side's battles use)")
     parser.add_argument("--only", choices=("side", "common", "map", "audio", "water", "pieces", "energy", "attached", "haze"),
                         help="one part alone: the sides' units (--side), what every side shares (from the sides extracted so far "

@@ -528,6 +528,30 @@ mod robustness_tests {
     use super::*;
 
     #[test]
+    fn only_a_2005_pilot_can_roll_or_hold_the_wings_banked() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let mut collision = Collision::new(0, None);
+        let mut state = State::default();
+        let def = bfe_content::json::parse("{}").unwrap();
+        let map = MapRules::from_json(&def, -100.);
+        let environment = Environment::default();
+        let mut world = World { collision: &mut collision, state: &mut state, map: &map,
+            environment: &environment, tunings: Tunings::default(), members: &[],
+            teams: &[], relations: &[], body: u32::MAX };
+        for family in [Swbf1, Swbf2] {
+            let mut hull = Hull { driver: true, flying: true, alive: true, ..Hull::default() };
+            hull.flight.init(FlightClass::Fighter, crate::flight::Config::for_family(&def, family), &Quaternion::default());
+            hull.flight.state = Some(crate::flight::FlightState::Flying);
+            hull.step_flight(&mut world, STEP, &FlightInput { right: 1., ..Default::default() });
+            assert_eq!(hull.flight.roll_rate > 0., family == Swbf2, "{family:?} roll rate {}", hull.flight.roll_rate);
+            hull.quaternion.set_from_axis_angle(&Vector3::new(0., 0., 1.), 0.4);
+            hull.step_flight(&mut world, STEP, &FlightInput { roll_lock: 1., ..Default::default() });
+            assert_eq!(hull.flight.roll_lock, family == Swbf2);
+            assert_eq!(hull.flight.roll_rate < 0., family == Swbf1);
+        }
+    }
+
+    #[test]
     fn a_craft_shares_one_lock_in_2005_and_none_in_2004() {
         let mut collision = Collision::new(0, None);
         let mut state = State::default();

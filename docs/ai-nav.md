@@ -567,6 +567,15 @@ direction. Route orders use the planning graph. Combat approaches can end on
 a supported position within sight of their target. Capture approaches can end
 within the capture area's acceptance distance.
 
+One planning hub can cover an enclosed room. A soldier's first outgoing arc
+can point through a wall even when a door behind the soldier leads to that
+arc. If the local search reaches its 128 barrier tests and the single-barrier
+detour fails, a soldier can continue a search that started at its feet.
+This excludes droidekas and searches whose start was moved clear of a wall.
+All such exits share 1,536 extra barrier tests per tick in route order.
+The search checks the limit between nodes, so the last expansion can go
+over it. Later legs, lookahead and jump arcs keep their usual budgets.
+
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and
 headroom. A clear segment can shorten an approach within a supported floor or a

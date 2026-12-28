@@ -1780,6 +1780,35 @@ fn flat_admission(mission: FlatMission, seed: u32, target: Option<u32>, wall: bo
 }
 
 #[test]
+fn a_partial_army_keeps_the_same_starting_soldier_in_solo_and_network_play() {
+    use bfe_content::files::Files;
+    use crate::abi::context::Context;
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+
+    let (mut files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    let path = "sides/rep/units.json";
+    let mut army: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+    let preferences = MissionPreferences { direct_spawn: true, ..Default::default() };
+    for expected in ["rep_soldier", "rep_runner"] {
+        let mut world = Root::new();
+        let (admitted, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let query = format!("&unit={expected}&");
+        assert!(journal.resources.query.contains(&query));
+        peak_deployed_bots(&mut world, 8);
+        let context = Context::new();
+        let (_, resources) = context.world_network_mission_content(&files, &options, &selection, Default::default()).unwrap();
+        assert!(resources.query.contains(&query));
+        context.dispose().unwrap();
+        army["units"].as_object_mut().unwrap().remove(expected);
+        files.insert(path, serde_json::to_vec(&army).unwrap());
+    }
+    let err = admit_developer_mission(&mut Root::new(), &files, &options, &selection, preferences).err().unwrap();
+    let message = format!("{err:?}");
+    assert!(message.contains("available []") && message.contains(path) && message.contains("Prepare Again"), "{message}");
+}
+
+#[test]
 fn a_joining_player_starts_without_the_previous_occupants_mission_points() {
     use crate::abi::context::Context;
     use crate::battle::rules::events::{Event, FlagChange, FLAG_PICKUP_POINTS};
@@ -1851,6 +1880,15 @@ fn failed_mission_bind_releases_player_and_character() {
 
 fn prepared_world(mission: FlatMission, seed: u32, bots: u32) -> (Box<Root>,crate::world::admit::Admitted,ScriptTelemetryHandle) {
     prepared_world_at(prepared_root(), mission, seed, bots)
+}
+
+/// A prepared 2005 conquest battle at its first tick.
+pub(crate) fn prepared_battle(map: &str, era: &str) -> Box<Root> {
+    let entry = format!("{map}{}_con", if era == "cw" { "c" } else { "g" });
+    let (mut world, admitted, _) = prepared_world(FlatMission { map, era, mode: "con", entry: &entry, prepared: true }, 31, 8);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    flat_step(&mut world, admitted.units, &mut clock, 1);
+    world
 }
 
 fn prepared_world_at(root: PathBuf, mission: FlatMission, seed: u32, bots: u32)

@@ -475,3 +475,27 @@ fn published_nodes_follow_leg_sides_and_aimers_in_both_slots() {
         assert!(v.slot_nodes(usize::MAX, 0).is_none());
     }
 }
+
+#[test]
+fn leaving_the_pilot_seat_keeps_the_last_predicted_gear() {
+    let mut v = Vehicles::new();
+    let c = clip(&mut v);
+    let r = craft(&mut v, c);
+    for (state, last) in [(fs::LANDED, 1.), (fs::FLYING, 0.), (fs::TAKING_OFF, 0.25)] {
+        assert_eq!(gear(&mut v, r, 0., last, 0., 1., state, f64::NAN), last);
+        // A passenger or observer no longer has the private flight sample.
+        assert_eq!(gear(&mut v, r, 0., f64::NAN, 1., 1., state, f64::NAN), last);
+    }
+    assert_eq!(gear(&mut v, r, 0.125, f64::NAN, 1., 1., fs::FLYING, f64::NAN), 0.125);
+}
+
+#[test]
+fn a_reused_rig_starts_at_the_new_hulls_gear_even_for_the_same_generation() {
+    let mut v = Vehicles::new();
+    let c = clip(&mut v);
+    let r = craft(&mut v, c);
+    for (state, expected) in [(fs::FLYING, 0.), (fs::LANDED, 1.), (fs::FLYING, 0.)] {
+        assert_eq!(gear(&mut v, r, 0., f64::NAN, 1., 1., state, f64::NAN), expected);
+        v.unbind_rig(r);
+    }
+}

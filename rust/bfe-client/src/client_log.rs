@@ -86,6 +86,16 @@ pub fn write_to(folder: &Path, header: &str) {
     });
 }
 
+/// Held by a test that points the log at a folder of its own: there is one log per program.
+#[cfg(test)]
+pub static DISK_TESTS: Mutex<()> = Mutex::new(());
+
+/// Gives the file up again.
+#[cfg(test)]
+pub fn stop_writing() {
+    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// Prints a line as `eprintln!` does and keeps it (the crate's `eprintln!` is this).
 pub fn line(args: Arguments<'_>) {
     let text = args.to_string();
@@ -154,6 +164,7 @@ mod tests {
 
     #[test]
     fn the_file_has_each_line_and_a_caught_panic_at_once_and_keeps_the_start_before() {
+        let _disk = super::DISK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let folder = std::env::temp_dir().join(format!("bfe-client-log-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(super::CLIENT_FILE), "the start before\n").unwrap();
@@ -166,7 +177,7 @@ mod tests {
         assert!(text.contains("client-log-test on disk, server [address]"), "{text}");
         assert!(text.contains("client-log-test panic words") && text.contains("client_log.rs"), "{text}");
         assert_eq!(std::fs::read_to_string(folder.join(super::CLIENT_FILE_BEFORE)).unwrap(), "the start before\n");
-        *super::DISK.lock().unwrap() = None;
+        super::stop_writing();
         let _ = std::fs::remove_dir_all(folder);
     }
 }

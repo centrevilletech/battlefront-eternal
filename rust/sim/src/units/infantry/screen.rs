@@ -72,6 +72,23 @@ pub fn gauges(numbers: GaugeNumbers, heat: f64, overheated: bool, reload_left: f
     (uses_heat.then_some(heat.clamp(0., 1.) as f32), overheated, refire)
 }
 
+/// Loaded rounds, spare rounds and clip gauge for the 2005 soldier HUD.
+/// An award weapon inherits an ammo share, which can include part of a round.
+/// Count whole shots at the weapon's firing cost and tolerance. A reload pools
+/// the clip and reserve, so count the total before subtracting loaded shots.
+pub fn ammunition(weapon: &crate::gen::Weapon, rounds: f64, base: &str) -> (Option<u32>, Option<u32>, Option<f32>) {
+    if weapon.bottomless || weapon.per_shot <= 0. || !weapon.clip.is_finite()
+        || !rounds.is_finite() || rounds <= 0. || matches!(base, "melee" | "meleethrow")
+    {
+        return (None, None, None);
+    }
+    let shots = |share: f64| ((share + 1e-6) / weapon.per_shot) as u32;
+    let loaded = shots(weapon.clip);
+    let spare = weapon.reserve.is_finite().then(|| shots(weapon.clip + weapon.reserve).saturating_sub(loaded));
+    let clip = (f64::from(loaded) / rounds).clamp(0., 1.) as f32;
+    (Some(loaded), spare, Some(clip))
+}
+
 /// Live charge progress (`0..=1`) while a trigger hold is in progress, cleared
 /// immediately when the hold ends on fire or cancel.
 pub fn charge_fraction(charging: bool, held: f64, limit: f64, max_pressed: f64) -> Option<f32> {
@@ -233,12 +250,7 @@ impl World {
                         continue;
                     }
                     let base = text(&level.obj, "base");
-                    let rounds = level.obj.get("RoundsPerClip").num();
-                    let unlimited = rounds <= 0. || matches!(base, "melee" | "meleethrow");
-                    let count = |v: f64| {
-                        (!unlimited && v.is_finite())
-                            .then(|| (v * jsrt::conv::js_max(1., rounds) + 0.5).floor() as u32)
-                    };
+                    let (rounds, reserve, clip) = ammunition(w, level.obj.get("RoundsPerClip").num(), base);
                     let power = level.obj.get("EnergyDrain").num() > 0.
                         || base == "areaeffectweapon";
                     let numbers = GaugeNumbers {
@@ -258,16 +270,15 @@ impl World {
                         icon,
                         icon_fallback,
                         reticle: text(&level.obj, "ReticuleTexture"),
-                        rounds: count(w.clip),
-                        reserve: if w.bottomless { None } else { count(w.reserve) },
+                        rounds,
+                        reserve,
                         charge: charge_fraction(w.charging, w.held, w.limit, max_pressed),
                         ready_in: if power {
                             if w.reload_left > w.wait { w.reload_left } else { w.wait }
                         } else {
                             0.
                         },
-                        clip: (!unlimited && !w.bottomless && w.clip.is_finite())
-                            .then_some(w.clip.clamp(0., 1.) as f32),
+                        clip,
                         heat,
                         overheated,
                         refire,

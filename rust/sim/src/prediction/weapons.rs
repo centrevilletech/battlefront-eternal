@@ -567,6 +567,42 @@ mod waiting_press_tests {
         !session.shots.is_empty()
     }
 
+    #[test]
+    fn a_2005_award_swap_shows_only_the_rounds_the_rifle_can_fire() {
+        use crate::combat::combat::rearm;
+        use crate::gen::Combat;
+        use crate::units::infantry::screen::ammunition;
+
+        let mut session = Session { soldier_abilities: true, ..Session::default() };
+        for (id, rounds) in [(0, 10.), (1, 3.)] {
+            let fields = [
+                ("base", Js::Str("cannon".into())), ("channel", Js::Num(0.)),
+                ("RoundsPerClip", Js::Num(rounds)), ("ammo", Js::Num(2.)),
+                ("TriggerSingle", Js::Num(1.)), ("ShotDelay", Js::Num(0.1)), ("ReloadTime", Js::Num(0.2)),
+            ].into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+            session.defs.set(DefId(id), Session::class(Rc::new(JsObj { fields, def: None })));
+        }
+        // Four shots spent out of twenty. The same share of six is 4.8 rounds.
+        let mut combat = Combat { player: true, ..Default::default() };
+        let mut rifle = Weapon::create(DefId(0), &session.defs, true);
+        rifle.clip -= 4. * rifle.per_shot;
+        combat.weapons.push(rifle);
+        assert!(rearm(&mut combat, &[DefId(1)], &session.defs));
+        session.weapons = combat.weapons;
+
+        let hud = |s: &Session| ammunition(&s.weapons[0], 3., "cannon");
+        for (loaded, spare) in [(3, 1), (2, 1), (1, 1), (1, 0)] {
+            assert_eq!(hud(&session), (Some(loaded), Some(spare), Some(loaded as f32 / 3.)));
+            assert!(step(&mut session, true, true, false));
+            for _ in 0..15 {
+                assert!(!step(&mut session, false, false, false));
+            }
+        }
+        assert!(session.weapons[0].empty());
+        assert_eq!(hud(&session), (Some(0), Some(0), Some(0.)));
+        assert!(!step(&mut session, true, true, false));
+    }
+
     fn launcher(swbf2: bool) -> Session {
         let fields = [("base", Js::Str("launcher".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
             ("InitialSalvoDelay", Js::Num(0.25)), ("ShotDelay", Js::Num(0.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(4.0)),
