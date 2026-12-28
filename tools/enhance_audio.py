@@ -1775,13 +1775,19 @@ def stream_kinds(manifest):
 class Progress:
     """How much of this run's sound is made, by length (seconds): printed as
     an @@ progress line for prepare.py at most every two seconds when it asks
-    (BFE_STEP_PROGRESS). Sound found made before leaves the whole."""
+    (BFE_STEP_PROGRESS). Sound found made before leaves the whole. A step
+    that runs this tool once for each of several battles says which one this
+    is (BFE_STEP_PART, "2/44"), and the line then tells of the whole step."""
 
     def __init__(self, whole, battle=None):
         self.whole, self.made, self.said = whole, 0., 0.
         self.on = bool(os.environ.get("BFE_STEP_PROGRESS"))
         # Named in each line when one process makes several battles (serve).
         self.battle = battle
+        self.part, self.parts = 0, 1
+        at, _, of = os.environ.get("BFE_STEP_PART", "").partition("/")
+        if at.isdigit() and of.isdigit() and int(at) < int(of):
+            self.part, self.parts = int(at), int(of)
 
     def add(self, seconds, before=False):
         if before:
@@ -1791,7 +1797,8 @@ class Progress:
         now = time.time()
         if self.on and self.whole > 0 and now - self.said >= 2:
             self.said = now
-            line = {"event": "progress", "progress": round(min(self.made / self.whole, 1.), 3)}
+            done = (self.part + min(self.made / self.whole, 1.)) / self.parts
+            line = {"event": "progress", "progress": round(done, 3)}
             if self.battle is not None:
                 line["battle"] = self.battle
             print("@@" + json.dumps(line), flush=True)

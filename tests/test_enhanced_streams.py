@@ -411,6 +411,34 @@ class EnhancedStreamsTests(unittest.TestCase):
                 audio.Progress(3.).add(1.)
             self.assertEqual(quiet.getvalue(), "")
 
+    def test_a_step_of_several_battles_only_goes_forward(self):
+        """A mod's sound is made one battle to a run: each run's part counts on from
+        the last, or a reader that takes only a higher part would stand still."""
+        import contextlib
+        import io
+        import zero_mod_sound
+        runs = []
+
+        def run_tool(script, *args, env):
+            if "--plan-streams" not in args:
+                runs.append(env["BFE_STEP_PART"])
+            return True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch.object(zero_mod_sound, "banks_to_make", return_value=["silk", "tin", "wool"]), \
+                    mock.patch.object(zero_mod_sound, "seed", return_value=root):
+                self.assertTrue(zero_mod_sound.make(root / "mod", root, root / "out", 1, run_tool, {}))
+        said = io.StringIO()
+        for part in runs:
+            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1", "BFE_STEP_PART": part}), contextlib.redirect_stdout(said):
+                progress = audio.Progress(2.)
+                for _ in range(2):
+                    progress.said = 0.
+                    progress.add(1.)
+        self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()],
+                         [0.167, 0.333, 0.5, 0.667, 0.833, 1.])
+
 
 if __name__ == "__main__":
     unittest.main()

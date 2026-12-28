@@ -259,8 +259,9 @@ def make(public, base, out, jobs, run_tool, env):
         result = run_tool("enhance_audio.py", "--plan-streams", *banks, "--stream-session", session, env=env)
         if not result:
             return result
-        for bank in banks:
-            result = run_tool("enhance_audio.py", bank, "--stream-session", session, "--jobs", jobs, env=env)
+        for at, bank in enumerate(banks):
+            result = run_tool("enhance_audio.py", bank, "--stream-session", session, "--jobs", jobs,
+                              env=dict(env, BFE_STEP_PART=f"{at}/{len(banks)}"))
             if not result:
                 return result
         for bank in banks:
