@@ -422,10 +422,20 @@ fn a_rider_without_his_seats_clip_stands_on_the_moving_deck() {
         } else {
             // Killed aboard: his body keeps the heading it rode at.
             mount(&mut units, None, -1.0, false);
-            walk(&mut units, deck, [0.0; 2]);
+            walk(&mut units, deck + 1.0, [0.0; 2]);
             units.input[f::STRIDE + i::DEAD] = 1.0;
+            if own {
+                units.input[f::COMMANDS] = 1.0;
+                units.commands[c::ACTOR] = 0.0;
+                units.commands[c::KIND] = k::DIE as f64;
+                units.commands[c::CLIP] = 1.0;
+            } else {
+                units.input[f::STRIDE + i::DEATH_PENDING] = 1.0;
+                units.input[f::STRIDE + i::DEATH_CLIP] = 1.0;
+            }
             units.frame();
             let animation = units.actor_animation(0).unwrap();
+            assert_eq!(animation.action, bfe_pose::display::Action::Dead, "{case}");
             let off = animation.facing + animation.legs - deck;
             assert!(off.sin().abs() < 1e-6 && off.cos() > 0.0, "{case}: the corpse turned by {off}");
         }
