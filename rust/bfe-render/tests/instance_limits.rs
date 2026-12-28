@@ -32,6 +32,7 @@ struct MockDevice {
     cull_face: u32,
     trace_faces: bool,
     submissions: Vec<(Option<i32>, u32, u32, u32)>,
+    draw_trace: Vec<(u32, i32, usize, u32)>,
     tex_sizes: Vec<(u32, i32, i32)>,
     tex_image_calls: usize,
     tex_sub_calls: usize,
@@ -59,6 +60,7 @@ impl Default for MockDevice {
             cull_face: glow::BACK,
             trace_faces: false,
             submissions: Vec::new(),
+            draw_trace: Vec::new(),
             tex_sizes: Vec::new(),
             tex_image_calls: 0,
             tex_sub_calls: 0,
@@ -228,9 +230,10 @@ extern "system" fn gl_uniform_1i(_: i32, v: i32) {
 extern "system" fn gl_uniform_1f(_: i32, _: f32) {}
 extern "system" fn gl_uniform_2f(_: i32, _: f32, _: f32) {}
 extern "system" fn gl_uniform_mat4(_: i32, _: i32, _: u8, _: *const f32) {}
-extern "system" fn gl_draw_instanced(_: u32, _: i32, _: u32, _: *const c_void, primcount: i32) {
+extern "system" fn gl_draw_instanced(_: u32, count: i32, _: u32, indices: *const c_void, primcount: i32) {
     MOCK.with_borrow_mut(|d| {
         if d.record_events {
+            d.draw_trace.push((d.bound_tex, count, indices as usize, d.winding));
             d.drawn_bases.push((d.last_uniform_i, primcount));
             if d.trace_faces {
                 d.submissions.push((Some(d.last_uniform_i), d.frame_buffer, d.winding, d.cull_face));
@@ -493,6 +496,52 @@ fn mixed_row_and_blend_exhaustion_charges_each_omitted_item_once() {
     assert_eq!(mixed.instances.overflow.dropped_rows, 464);
     assert_eq!(mixed.instances.overflow.frame_drops, 476);
     assert_eq!(mixed.instances.overflow.total_drops(), 476);
+}
+
+#[test]
+fn a_blended_record_draws_each_group_with_its_own_texture_and_range() {
+    let mut r = synthetic_renderer(1024);
+    let vs = "#version 300 es\nuniform mat4 viewMatrix;\nuniform mat4 modelMatrix;\nin vec3 position;\nvoid main() { gl_Position = viewMatrix * modelMatrix * vec4(position, 1.0); }\n";
+    let fs = "#version 300 es\nprecision highp float;\nuniform float sunScale;\nout vec4 c;\nvoid main() { c = vec4(sunScale); }\n";
+    let prog = r.core.add_program(Kind::Rigid, vs, fs, &[("position".into(), 0)], &[]).unwrap();
+    let geo = r.core.add_geometry();
+    // Nine short indices: the first three are one group, the last six another.
+    r.core.geometry_index(geo, &[0, 0, 1, 0, 2, 0, 0, 0, 2, 0, 1, 0, 0, 0, 1, 0, 2, 0], glow::UNSIGNED_SHORT);
+    r.core.geometry_group(geo, 0, 3);
+    r.core.geometry_group(geo, 3, 6);
+    let mut textures = [0; 2];
+    let mut raw = [0; 2];
+    for i in 0..2 {
+        let gl_tex = unsafe { r.core.gl.create_texture().unwrap() };
+        MOCK.with_borrow(|d| raw[i] = d.next_id);
+        textures[i] = r.core.add_texture(gl_tex);
+    }
+    // Both passes of a double-sided fade: the back pass, then the front.
+    let blend = r.instances.add_blend(
+        &[1, glow::FUNC_ADD, glow::FUNC_ADD, glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA],
+        1, glow::LEQUAL, &[prog, 1, prog, 0],
+    );
+    r.core.input[shader::FRAME_OFFSETS[18] + 1] = 1000.0;
+    write_record(&mut r.core.input, 0, I::KIND_BLENDED_RIGID, 2, 0.0);
+    let at = I::IN_RECORDS;
+    r.core.input[at + I::REC_GEOMETRY] = geo as f64;
+    r.core.input[at + I::REC_TEXTURES] = textures[0] as f64;
+    r.core.input[at + I::REC_TEXTURES + 1] = textures[1] as f64;
+    r.core.input[at + I::REC_BLEND] = blend as f64;
+    r.instances.overflow.begin_frame();
+    r.instances.draw(&mut r.core, &identity_camera(), 1);
+    MOCK.with_borrow_mut(|d| d.draw_trace.clear());
+    r.instances.draw_blended(&mut r.core, 0);
+    // A texture, an index count, a byte offset and a winding a draw. The
+    // second group's six short indices start at byte 6 (3 * 2 bytes).
+    MOCK.with_borrow(|d| {
+        assert_eq!(d.draw_trace, vec![
+            (raw[0], 3, 0, glow::CW),
+            (raw[1], 6, 6, glow::CW),
+            (raw[0], 3, 0, glow::CCW),
+            (raw[1], 6, 6, glow::CCW),
+        ]);
+    });
 }
 
 #[test]

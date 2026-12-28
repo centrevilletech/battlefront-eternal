@@ -486,6 +486,13 @@ impl<C: HasContext> InstancePass<C> {
                 // other way for a back pass (and for a mirrored object).
                 state.cull(gl, stats, if side == 2 { 2 } else { 0 });
                 state.front_face(gl, stats, if (side == 1) != b.mirrored { glow::CW } else { glow::CCW });
+                // The row and the geometry are the pass's own; only the
+                // texture and the range change from group to group.
+                unsafe {
+                    gl.uniform_1_i32(program.instance_base.as_ref(), b.row as i32);
+                    gl.bind_vertex_array(Some(geo.vao));
+                }
+                stats.gl_calls += 2;
                 // Every group with its own texture, all of a pass's groups
                 // before the next pass, as an opaque record's draws bind them.
                 for g in 0..b.groups.max(1) {
@@ -493,12 +500,10 @@ impl<C: HasContext> InstancePass<C> {
                     if count <= 0 { continue; }
                     state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(b.textures[g] as usize).copied().unwrap_or(self.empty)));
                     unsafe {
-                        gl.uniform_1_i32(program.instance_base.as_ref(), b.row as i32);
-                        gl.bind_vertex_array(Some(geo.vao));
                         gl.draw_elements_instanced(glow::TRIANGLES, count, geo.index_type, start * geo.index_bytes, 1);
                     }
 
-                    stats.gl_calls += 3;
+                    stats.gl_calls += 1;
                     stats.instance_draws += 1;
                     core.profile.draw(count.max(0) as u64,1,1);
                     stats.pass_draws[PASS_INSTANCES] += 1;
