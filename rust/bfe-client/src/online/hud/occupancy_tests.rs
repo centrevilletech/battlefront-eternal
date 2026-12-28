@@ -724,11 +724,13 @@ fn a_shot_its_last_crew_fired_does_not_give_a_takeover_away() {
         assert_eq!(tick(enemy, &[]).1, 0);
     }
     // A crew first seen in a hull they took before shows by a shot of that very tick.
-    let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
-    world.tick(&mut receiver, false, &rows(enemy));
-    let now = receiver.latest;
-    shot(&mut receiver, now, 2, 20);
-    assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+    {
+        let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
+        world.tick(&mut receiver, false, &rows(enemy));
+        let now = receiver.latest;
+        shot(&mut receiver, now, 2, 20);
+        assert_eq!(draw(&mut hud, &mut model, &receiver).hulls.len(), 1);
+    }
     // A shot that outruns the record of who boarded waits for it, and then shows them,
     // even if the hull was first drawn, empty, when the tick they boarded in was in part here.
     let (mut hud, mut model, mut world, mut receiver) = (hud(), screen(), Authority::default(), client(false));
