@@ -240,6 +240,21 @@ fn fixture()->(bfe_content::files::MemFiles,bfe_sim::world::admit::Options) {
 }
 
 #[test]
+fn a_battle_starts_with_the_next_class_when_a_mods_army_lacks_its_first() {
+    let (mut files, mut options) = fixture();
+    let map = br#"{"missions":{"m":{"mission":{"name":"m","era":"cw","sides":["rep"],"teams":{"1":{"classes":[["rep_gone",10],["b",4]]}}}}}}"#;
+    files.insert("maps/test/map.json", map.to_vec());
+    options.unit = None;
+    let load = |files: &_| bfe_content::battle::Battle::load(&bfe_content::battle::Loader::new(files), &options.map, &options.query());
+    let battle = load(&files).unwrap();
+    assert_eq!((battle.unit.as_str(), battle.policy.class_name.as_str(), battle.policy.team), ("b", "b", 1.0));
+    let team = battle.world.get("mission").and_then(|m| m.get("teams")).and_then(|t| t.get("1"));
+    assert_eq!(bfe_content::mission::playable_classes(team), ["b"], "nobody may be given the class that is not there");
+    files.insert("maps/test/map.json", String::from_utf8(map.to_vec()).unwrap().replace("\"b\"", "\"lost\"").into_bytes());
+    assert!(load(&files).is_err_and(|e| e.contains("rep_gone isn't in")), "an army with none of them is still refused");
+}
+
+#[test]
 fn shared_context_keeps_equal_named_definitions_distinct_across_seams() {
     use bfe_sim::world::admit::rows::{combat,Cx};
     let (files,options)=fixture();

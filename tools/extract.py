@@ -20,6 +20,7 @@ import argparse
 import array
 import json
 import math
+import os
 import re
 import shutil
 import struct
@@ -1903,6 +1904,11 @@ def playable_units(side):
                 hero = team.get("hero")
                 if hero and (hero.startswith(side + "_") or hero in addon_classes or hero.lower() in addon_classes) and hero not in found:
                     found.append(hero)
+    # A mod's run leaves the installed add-ons out, and with them the only battles that field some of an army
+    # (Jabba's Palace its gamorreans): an army the mod replaces keeps what the library's holds and its own defines.
+    if addon_classes and side not in zero_addon.mod_sides():
+        have = {name.lower() for name in found}
+        found += [name for name in library_classes(side) if name.lower() in addon_classes and name.lower() not in have]
     # Missions may rely on the engine's faction fallback instead of
     # SetHeroClass. Snow Luke is a separate stock content variant.
     for hero in {"rep": ["rep_inf_macewindu"], "cis": ["cis_inf_countdooku"],
@@ -1911,6 +1917,15 @@ def playable_units(side):
         if hero not in found:
             found.append(hero)
     return found
+
+
+def library_classes(side):
+    """The classes the library a mod is prepared beside (BFE_BASE_CONTENT) holds of an army, sorted."""
+    base = os.environ.get("BFE_BASE_CONTENT", "").strip()
+    try:
+        return sorted(json.loads((Path(base) / "sides" / side / "units.json").read_bytes())["units"]) if base else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 ARCHIVE_CLASSES = {}

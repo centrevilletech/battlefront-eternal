@@ -124,8 +124,9 @@ fn spawn_point(cx: &Cx) -> Result<([f64; 3], f64), AdmitError> {
     let world = &cx.battle.world;
     let spawns = world.get("spawns");
     let descs = world.get("commandPosts").and_then(Value::as_array).unwrap_or(&[]);
-    let path_of = |desc: &Value| desc.get("spawnPath").and_then(Value::as_str).and_then(|p| spawns.and_then(|s| s.get(p))).filter(|v| v.truthy()).cloned();
-    // Posts start active; only their team and their path select them.
+    let path_of = |desc: &Value| desc.get("spawnPath").and_then(Value::as_str).and_then(|p| spawns.and_then(|s| s.get(p)))
+        .filter(|v| v.truthy() && v.as_array().is_none_or(|points| !points.is_empty())).cloned();
+    // Posts start active; only their team and their path select them. A mod's path may have no points.
     let own: Vec<Value> = descs.iter().filter(|d| to_number(d.get("team")) == cx.battle.policy.team).filter_map(|d| path_of(d)).collect();
     let choices: Vec<Value> = if own.is_empty() { descs.iter().filter_map(|d| path_of(d)).collect() } else { own };
     let points: Vec<[f64; 4]> = match choices.first().or_else(|| spawns.and_then(Value::as_object).and_then(|o| o.entries().next()).map(|(_, v)| v)) {

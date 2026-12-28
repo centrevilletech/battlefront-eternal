@@ -519,7 +519,7 @@ fn store_setup(cx: &mut Cx, registry: &Registry, definitions: &SourceDefinitions
     // number of items currently alive. A mine born later must not force a
     // source reallocation or change the protocol identity of a prior sample.
     let items = item_capacity(cx.battle, turrets);
-    if !items.is_finite() || items < 0.0 || items > 256.0 || items.fract() != 0.0 { return Err(error("invalid item capture capacity")); }
+    if !items.is_finite() || items < 0.0 || items > bfe_content::mission::ITEM_PLACES || items.fract() != 0.0 { return Err(error("invalid item capture capacity")); }
     // The identities and rows capture tracks: the released 256 and 512 for a
     // 2004 battle, the wire's whole slot domain for a 2005 one.
     let capture = crate::wire::bounds::Capacity::for_battle(cx.options.family);

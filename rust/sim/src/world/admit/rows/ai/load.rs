@@ -9,7 +9,7 @@ use bfe_content::battle::Battle;
 use bfe_content::files::Files;
 use bfe_content::js::{js_max, to_number};
 use bfe_content::mission::select_ai_mission;
-use bfe_content::value::Value;
+use bfe_content::value::{Object, Value};
 use std::rc::Rc;
 
 /// The original JSON bytes, not JSON.stringify(parsed). Native navigation
@@ -254,11 +254,31 @@ pub fn mission_calls(battle: &Battle) -> (Option<Value>, Vec<Value>) {
         })
         .and_then(|s| s.get("calls"))
         .filter(|v| !v.is_null());
-    let calls = authored
+    let mut calls = authored
         .and_then(Value::as_array)
         .map(<[Value]>::to_vec)
         .unwrap_or_else(|| calls_from_map_mission(battle.world.get("mission")));
+    if battle.family == bfe_family::GameFamily::Swbf1 {
+        trim_armies(&mut calls);
+    }
     (mission, calls)
+}
+
+/// The 2004 roster fields at most `MAX_TEAM_SIZE` a side, and a mod may ask for thousands
+/// (EGM's Hoth 2,300). Everything sized by the armies is sized by what they field.
+fn trim_armies(calls: &mut [Value]) {
+    for call in calls {
+        let Some([team, count]) = call.get("args").and_then(Value::as_array).filter(|_| {
+            call.get("name").and_then(Value::as_str) == Some("SetUnitCount")
+        }) else { continue };
+        let most = f64::from(crate::world::admit::rows::battle::MAX_TEAM_SIZE);
+        if matches!(to_number(Some(team)), 1.0 | 2.0) && to_number(Some(count)) > most {
+            *call = Value::Object(Rc::new(Object::from_written(vec![
+                (Rc::from("name"), Value::str("SetUnitCount")),
+                (Rc::from("args"), Value::Array(Rc::new(vec![team.clone(), Value::Number(most)]))),
+            ])));
+        }
+    }
 }
 
 fn count(value: f64, name: &str) -> Result<u32, AdmitError> {

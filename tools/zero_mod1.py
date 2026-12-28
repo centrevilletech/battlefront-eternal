@@ -439,7 +439,7 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
 
 
 def prepare_mod(args):
-    from prepare import MAP_IMPORT_VERSION, Ran, addon_content_error, emit, remove_map, run_steps, run_tool, say, step, unusable, why
+    from prepare import MAP_IMPORT_VERSION, Ran, addon_content_error, emit, plan_armies, remove_map, run_steps, run_tool, say, step, unusable, why
     from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
@@ -455,6 +455,7 @@ def prepare_mod(args):
     if not add_ons and not replaces:
         emit("error", message="The mod has no add-on folder or replacement files to prepare.")
         return 2
+    plan_armies(replaces)
 
     # The game and the mod only: the player's own installed add-ons stay out of the mod's run.
     mine = {add_on.folder for add_on in add_ons}

@@ -1281,7 +1281,12 @@ mod bot_settings {
         ctx.owned(|w| {
             use crate::gen::{Attacker, F3BlastNotice, F3BlastStage, EVENT_F3_BLAST};
             use crate::units::{f3, f3_props};
-            for _ in 0..2 {
+            for swbf2 in [true, true, false, false] {
+                if !swbf2 {
+                    // The 2004 game's own damage path, which a mod's turret without a wreck reaches.
+                    w.units.map_world_bounds = None;
+                    w.battle.rule_events = None;
+                }
                 let (alive, _, health, maximum, ..) = f3_props::building_core_in(w, 0).unwrap();
                 assert!(alive && health > 0.);
                 let first = w.sim.events.words().len();
@@ -1432,6 +1437,20 @@ mod bot_settings {
         let full = wire(*bolts.last().unwrap());
         assert!(full > 0.0);
         assert!(bolts.into_iter().all(|id| wire(id) == full));
+    }
+
+    #[test]
+    fn a_post_whose_spawn_path_has_no_points_leaves_the_battle_playable() {
+        use crate::abi::context::Context;
+        use bfe_content::{files::Files, GameFamily};
+        let mut files = bay_turret_files();
+        let map = String::from_utf8(files.read("maps/bay1/map.json").unwrap().to_vec()).unwrap();
+        let bare = r#""commandPosts": [{"name":"cp0","team":1,"spawnPath":"sp_bare","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,20,1,0,1]},"#;
+        let map = map.replace(r#""spawns": {"#, r#""spawns": {"sp_bare": [], "#).replace(r#""commandPosts": ["#, bare);
+        files.insert("maps/bay1/map.json", map.into_bytes());
+        let ctx = Context::new();
+        ctx.world_admit_for_family(&files, GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
+        ctx.owned(|w| assert_eq!(w.sim.store.command_posts.posts.len(), 2)).unwrap();
     }
 
     #[test]

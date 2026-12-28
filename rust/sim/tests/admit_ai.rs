@@ -726,3 +726,23 @@ fn a_2005_post_takes_its_sides_conquest_weights_and_vehicle_bans_from_its_placed
     assert_eq!(row.policy.attack, [100.0; 6]);
     assert_eq!(row.policy.bans, 0.0);
 }
+
+#[test]
+fn an_army_past_what_a_2004_side_fields_is_counted_at_what_it_fields() {
+    let mut battle = synthetic_battle();
+    battle.world = value(r#"{"mission":{"name":"m1","teams":{"1":{"units":2300},"2":{"units":28}}}}"#);
+    battle.ai_mission = Some(value(r#"{"scripts":{"m1":{"calls":[
+        {"name":"SetUnitCount","args":[1,2300]}, {"name":"SetUnitCount","args":[2,28]},
+        {"name":"SetUnitCount","args":[3,90]}, {"name":"SetReinforcementCount","args":[1,2300]}
+    ]}}}"#));
+    let args = |battle: &bfe_content::battle::Battle| -> Vec<[f64; 2]> {
+        mission_calls(battle).1.iter().map(|call| {
+            let args = call.get("args").and_then(Value::as_array).unwrap();
+            [0, 1].map(|i| bfe_content::js::to_number(args.get(i)))
+        }).collect()
+    };
+    let authored = vec![[1., 2300.], [2., 28.], [3., 90.], [1., 2300.]];
+    assert_eq!(args(&battle), [[1., 32.], [2., 28.], [3., 90.], [1., 2300.]]);
+    battle.family = bfe_family::GameFamily::Swbf2;
+    assert_eq!(args(&battle), authored);
+}

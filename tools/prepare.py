@@ -566,6 +566,14 @@ def remove_map(map_id):
 # The private memory one extraction (a map or an army) is planned to need with its archives mapped:
 # about the largest measured (2004 maps 268-639 MB, 2005 maps up to 321 MB, armies 243 MB).
 EXTRACTION_MB = {"swbf1": 500, "swbf2": 350}
+# A 2004 map reads its armies whole: with a mod that has 5 GB of them most maps held about 2 GB, one 4.1 GB.
+ARMY_SHARE = 0.3
+
+
+def plan_armies(replaces):
+    """Plans a 2004 mod's extractions with the size of the army archives it replaces."""
+    size = sum(path.stat().st_size for target, path in replaces.items() if target.startswith("side/"))
+    EXTRACTION_MB["swbf1"] = 500 + int(size * ARMY_SHARE) // zero_memory.MB
 
 
 def extraction_workers(jobs, free=None, total=None, running=0):
