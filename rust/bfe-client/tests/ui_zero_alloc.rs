@@ -25,6 +25,24 @@ fn counted(mut frame: impl FnMut()) -> u32 {
     .1
 }
 
+// The tooltip setting is read every frame, and hidden or shown the hints step without the heap.
+#[test]
+fn the_tooltip_setting_costs_no_allocation_per_frame() {
+    use bfe_battle_ui::battle2::{tips::slot, Hints, Tips};
+    let mut settings = bfe_interface::Settings::new();
+    let mut hints = Hints::default();
+    hints.want(slot::TAKE_OFF);
+    let mut tips = Tips::default();
+    for on in [true, false, true] {
+        settings.set("gameplayTips", on);
+        let allocations = counted(|| {
+            tips.advance(black_box(&settings).get_bool("gameplayTips"), black_box(hints), 1);
+            black_box(tips.strip());
+        });
+        assert_eq!(allocations, 0, "tooltips {on}");
+    }
+}
+
 #[test]
 fn browser_rows_cost_no_allocation_per_frame() {
     let rows: Vec<ServerEntry> = [

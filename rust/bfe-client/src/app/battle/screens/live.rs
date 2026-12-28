@@ -289,7 +289,7 @@ impl Live {
 
     pub fn apply_bindings(&mut self, settings: &bfe_interface::Settings) {
         if self.binding_revision != Some(settings.revision) {
-            super::apply_screen_bindings(&mut self.screens, settings);
+            super::refresh_screens(&mut self.screens, &mut self.tips, settings);
             self.binding_revision = Some(settings.revision);
         }
     }

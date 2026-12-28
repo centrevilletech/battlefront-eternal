@@ -63,6 +63,17 @@ pub(super) fn takeoff_caption<'a>(
     takeoff_hint(family, code, localized)
 }
 
+/// The take-off caption to show: the game pad's button while the pad is in use (`pad`), else the
+/// player's key. A settings change keeps the pad's.
+pub(super) fn flight_caption<'a>(
+    pad: Option<&'static str>,
+    family: GameFamily,
+    settings: &bfe_interface::Settings,
+    localized: impl FnOnce(&str) -> Option<&'a str>,
+) -> String {
+    pad.map_or_else(|| takeoff_caption(family, settings, localized), str::to_owned)
+}
+
 fn takeoff_hint<'a>(family: GameFamily, code: &str, localized: impl FnOnce(&str) -> Option<&'a str>) -> String {
     match family {
         GameFamily::Swbf1 => bfe_interface::key_name(code),
@@ -86,6 +97,20 @@ mod tests {
         assert_eq!(takeoff_hint(GameFamily::Swbf2, "AltLeft", label), "TEST LEFT");
         assert_eq!(takeoff_hint(GameFamily::Swbf2, "AltRight", |_| None), format!("RIGHT {}", bfe_interface::key_name("AltRight")));
         assert_eq!(takeoff_hint(GameFamily::Swbf2, "", label), "");
+    }
+
+    #[test]
+    fn a_settings_change_keeps_the_pads_take_off_button_until_the_keyboard_is_back() {
+        let mut settings = bfe_interface::Settings::new();
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let key = takeoff_caption(family, &settings, |_| None);
+            assert_ne!(key, "PAD A");
+            for on in [false, true] {
+                settings.set("gameplayTips", on);
+                assert_eq!(flight_caption(Some("PAD A"), family, &settings, |_| None), "PAD A");
+                assert_eq!(flight_caption(None, family, &settings, |_| None), key);
+            }
+        }
     }
 
     #[test]

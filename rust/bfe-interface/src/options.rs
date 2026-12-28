@@ -788,7 +788,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 82] = [
+pub static OPTIONS: [OptionSpec; 83] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -916,6 +916,9 @@ pub static OPTIONS: [OptionSpec; 82] = [
         Some("size"),
         &CHOICES_BATTLE_SIZE,
     ),
+    // `gameplayTips`: both games' control hints in battle (default `true`). Warnings, objectives and
+    // messages are not hints and always show.
+    OptionSpec::toggle("gameplayTips", "game", "GAMEPLAY TOOLTIPS", None, ApplyMode::Live, None),
     // 12. `showStats`: toggles the top-right FPS / frame-timing telemetry line.
     // Default: `true` (`ON`); shows or hides the live performance telemetry line.
     // Applies immediately (`ApplyMode::Live`) on the `GAME OPTIONS` page.
@@ -1691,7 +1694,7 @@ pub static OPTIONS: [OptionSpec; 82] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 82] = [
+pub const OPTION_KEYS: [&str; 83] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1705,6 +1708,7 @@ pub const OPTION_KEYS: [&str; 82] = [
     "aiDifficulty",
     "aiMode",
     "battleSize",
+    "gameplayTips",
     "showStats",
     "physicsRate",
     // 14..26: Video quality preset, frame pacing, upscaling, shadows, textures, water, and distance.
@@ -1854,6 +1858,7 @@ pub fn option_note(
     // The notes of rows with their own (`note`).
     let custom = match key {
         "fullscreen" => "PRESS F11 TO SWITCH BETWEEN FULLSCREEN AND WINDOWED MODE".to_string(),
+        "gameplayTips" => "SHOWS CONTROL HINTS IN BATTLE. WARNINGS AND OBJECTIVES ALWAYS SHOW".to_string(),
         "enhanceModAudio" => "USE EXTRA DISK SPACE FOR MOD SOUND WHEN INSTALLING OR PREPARING AGAIN. REQUIRES ENHANCED SOUND".to_string(),
         "serverBrowserPrivacy" => match settings.get_string(key).as_str() {
             "standard" => "PING CHECKS CAN REVEAL YOUR IP TO SERVERS EVEN IF YOU RELAY GAMEPLAY",
@@ -2076,7 +2081,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 84);
+        assert_eq!(DEFAULTS.len(), 85);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

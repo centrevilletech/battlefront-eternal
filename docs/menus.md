@@ -219,8 +219,10 @@ end also the online and credits rows and STEAM & DISCORD,
 [presence.md](presence.md)) and opens the pages:
 
 - **GAME OPTIONS:** VIEWPOINT (in a battle: `viewpoint`), FRIENDLY FIRE,
-  INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE, STATS LINE,
-  SIMULATION RATE, RESET TO DEFAULTS.
+  INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE,
+  GAMEPLAY TOOLTIPS, STATS LINE, SIMULATION RATE, RESET TO DEFAULTS.
+  Turning GAMEPLAY TOOLTIPS off (`gameplayTips`, on by default) hides both games' control
+  hints in battle ([hud.md](hud.md)) and applies at once.
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
   when the graphics driver draws in software), FULLSCREEN, MONITOR, RESOLUTION,
   frame limit, adaptive resolution, render scale (0.25 to 2, with the size of

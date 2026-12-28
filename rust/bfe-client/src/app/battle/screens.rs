@@ -56,11 +56,37 @@ impl<T> Presentation<T> {
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
-    screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
-        screens.catalog.localized(key)
-    });
-    screens.hero_keys = hero_key_captions(settings, |key| screens.catalog.localized(key));
+    screens.tooltips = settings.get_bool("gameplayTips");
+    // The game pad's captions stay through a settings change (`set_pad_captions`).
+    if screens.pad_hints.is_empty() {
+        screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
+            screens.catalog.localized(key)
+        });
+        screens.hero_keys = hero_key_captions(settings, |key| screens.catalog.localized(key));
+    }
     bind_keyboard_hints(screens, settings);
+}
+
+/// A settings change during the battle. Switching the hints off starts them over, also when they
+/// are back on before the battle draws again (both in one pause).
+pub(super) fn refresh_screens(screens: &mut Screens, tips: &mut bfe_battle_ui::battle2::Tips, settings: &bfe_interface::Settings) {
+    apply_screen_bindings(screens, settings);
+    if !screens.tooltips {
+        *tips = Default::default();
+    }
+}
+
+/// The captions and hints of the game pad in use, until `restore_key_captions`.
+pub(super) fn set_pad_captions(screens: &mut Screens, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
+    screens.takeoff_key = takeoff.into();
+    screens.hero_keys = [accept.into(), decline.into()];
+    screens.pad_hints = hints;
+}
+
+/// The player is back on the keyboard and mouse.
+pub(super) fn restore_key_captions(screens: &mut Screens, settings: &bfe_interface::Settings) {
+    screens.pad_hints.clear();
+    apply_screen_bindings(screens, settings);
 }
 
 /// PC templates name keys in the order of the actions below. A translated
@@ -154,6 +180,75 @@ mod tests {
             assert_eq!(screens.change_unit_hint, "Changer [X]");
             assert_eq!(screens.pad_hints, ["Pad"]);
         }
+    }
+
+    #[test]
+    fn the_tooltip_setting_reaches_the_battle_and_leaves_the_captions_alone() {
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        assert!(screens.tooltips);
+        for on in [false, true, false] {
+            settings.set("gameplayTips", on);
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.tooltips, on);
+            assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
+        }
+    }
+
+    // Every settings change refreshes the captions after the pad has set its own for the frame.
+    #[test]
+    fn a_settings_change_keeps_the_pads_captions_until_the_keyboard_is_back() {
+        use bfe_interface::hotkeys::ControlContext::Starfighter;
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        let mut tips = Default::default();
+        apply_screen_bindings(&mut screens, &settings);
+        let keys = screens.hero_keys.clone();
+        set_pad_captions(&mut screens, ["A", "LEFT", "RIGHT"], vec!["Pad".into()]);
+        for on in [false, true] {
+            settings.set("gameplayTips", on);
+            refresh_screens(&mut screens, &mut tips, &settings);
+            assert_eq!(screens.tooltips, on);
+            assert_eq!(screens.takeoff_key, "A");
+            assert_eq!(screens.hero_keys, ["LEFT", "RIGHT"]);
+            assert_eq!(screens.pad_hints, ["Pad"]);
+        }
+        // A key rebound meanwhile shows once the keyboard is back.
+        Starfighter.rebind(&mut settings, "takeoff", Some("KeyJ"));
+        refresh_screens(&mut screens, &mut tips, &settings);
+        assert_eq!(screens.takeoff_key, "A");
+        restore_key_captions(&mut screens, &settings);
+        assert_eq!(screens.takeoff_key, "J");
+        assert_eq!(screens.hero_keys, keys);
+        assert!(screens.pad_hints.is_empty());
+    }
+
+    #[test]
+    fn hints_switched_off_and_on_in_one_pause_start_over() {
+        use bfe_battle_ui::battle2::{tips::slot::TAKE_OFF, Hints, Tips};
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        let mut tips = Tips::default();
+        let mut hints = Hints::default();
+        hints.want(TAKE_OFF);
+        let shows = |tips: &mut Tips| {
+            tips.advance(true, hints, 30);
+            tips.strip().is_some()
+        };
+        assert!(shows(&mut tips));
+        // Shown once, the hint rests while its situation lasts.
+        tips.advance(true, hints, 60 * 60);
+        assert!(!shows(&mut tips));
+        // Another setting leaves it resting.
+        settings.set("showStats", false);
+        refresh_screens(&mut screens, &mut tips, &settings);
+        assert!(!shows(&mut tips));
+        // No battle frame draws between the two changes.
+        for on in [false, true] {
+            settings.set("gameplayTips", on);
+            refresh_screens(&mut screens, &mut tips, &settings);
+        }
+        assert!(shows(&mut tips));
     }
 
     #[test]
@@ -356,6 +451,11 @@ mod device_tests {
 }
 
 impl Live {
+    pub(super) fn restart_hints(&mut self) {
+        self.tips = Default::default();
+        self.tips_tick = None;
+    }
+
     /// A decided battle's statistics are due (the end display has run), or the battle goes on.
     pub(super) fn stats_due(&self) -> bool {
         self.screens.end.is_none_or(|end| end.stats_due())
@@ -544,9 +644,7 @@ impl Live {
                 // The control hints step once per battle tick, by what this tick's view asks of them.
                 let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
                 let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
-                for _ in 0..steps {
-                    self.tips.step(hints, 1. / 60.);
-                }
+                self.tips.advance(self.screens.tooltips, hints, steps);
                 if steps > 0 {
                     self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());
                 }
