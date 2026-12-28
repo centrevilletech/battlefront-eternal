@@ -957,9 +957,14 @@ fn hud_text_uses_its_own_font_at_the_games_size_and_counters_read_points_over_ta
 /// The 2005 definition's jetpack bar: a group turned 270 degrees at the left edge, a grey fill
 /// whose colour follows the warning, and a red strip as long as the class's least fuel, pulsing.
 fn jetpack_screens() -> Screens {
+    jetpack_screens_after("")
+}
+
+/// The same with the elements `before` (each with its comma) ahead of the bar.
+pub(super) fn jetpack_screens_after(before: &str) -> Screens {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
-        br#"{"file":"1playerhud","entries":[{"name":"group","values":["player1jetpackbar"],"children":[
+        [r#"{"file":"1playerhud","entries":["#, before, r#"{"name":"group","values":["player1jetpackbar"],"children":[
             {"name":"position","values":[-0.0092,0.4755,0,"Viewport"]},{"name":"rotation","values":[359.99,359.97,270.005]},
             {"name":"Scale","values":[0.146,0.146,0.146]},{"name":"FadeInTime","values":[0.1]},{"name":"FadeHoldTime","values":[2]},
             {"name":"fadeouttime","values":[1]},{"name":"EventEnable","values":["player1.jetFuelFraction"]},
@@ -975,8 +980,9 @@ fn jetpack_screens() -> Screens {
                 {"name":"Bitmap","values":["strippic"]},{"name":"BitmapRect","values":[1.189,0.182,"Left","Top","Viewport"]},
                 {"name":"position","values":[-0.657,0.117,0,"Viewport"]},{"name":"Scale","values":[1.0477,0.7404,1]},{"name":"ZOrder","values":[252]},
                 {"name":"color","values":[132,0,0]},{"name":"ColorPulseRate","values":[0]},{"name":"EventPulseRate","values":["player1.jetFuelWarning"]}]}
-        ]}]}"#
-        .as_slice(),
+        ]}]}"#]
+        .concat()
+        .as_bytes(),
         br#"{"file":"hudtransforms","entries":[{"name":"TransformNumberColor","values":["player1jetfuelcolor"],"children":[
             {"name":"NumberColor","values":[0,200,200,200]},{"name":"NumberColor","values":[1,2,0,0]},
             {"name":"EventInput","values":["player1.jetFuelWarning"]},{"name":"EventOutput","values":["player1.jetFuelColor"]}]}]}"#
@@ -1002,7 +1008,7 @@ fn jet_draw_order(screens: &mut Screens, tick: u32) -> Vec<u32> {
 }
 
 /// The test view with the player on foot.
-fn soldier_view() -> BattleView<'static> {
+pub(super) fn soldier_view() -> BattleView<'static> {
     let mut view = super::screens_tests::view();
     view.aim.visible = false;
     view.body = Some(Body {
