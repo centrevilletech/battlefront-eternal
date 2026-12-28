@@ -93,7 +93,8 @@ more.
 ### Spawning
 
 A bot normally spawns at the friendly post nearest its objective, measured
-like the Nearness factor above. In both
+like the Nearness factor above, at the first deployment and at every later
+one. In both
 games, bots in even roster slots can instead deploy near an empty vehicle
 their team can board. The vehicle must be within 40 m of a friendly spawn
 with no soldier bot on foot within 15 m of the vehicle. Classic picks a

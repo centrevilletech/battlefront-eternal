@@ -546,7 +546,8 @@ impl Nav {
         let far = h2(unit.position.x, unit.position.z, helper.destination.x, helper.destination.z) >= 2500.0
             // The local path knows no floors: it ended under a post on the deck above.
             || self.by_floor && (is_soldier_or_droid(unit) || unit.kind == kind::DROIDEKA)
-                && v8math::abs(unit.position.y - helper.destination.y) > ANOTHER_FLOOR;
+                && v8math::abs(unit.position.y - helper.destination.y) > ANOTHER_FLOOR
+                && self.walk_distance(unit.position, helper.destination, mask).is_some();
         let graph_ok = self.graph.as_ref().map(|g| g.table(mask) >= 0).unwrap_or(false);
         if !local && far && graph_ok {
             self.ground_graph_route(helper, unit, world, start);

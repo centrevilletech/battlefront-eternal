@@ -105,7 +105,7 @@ fn spawn_soldier(w: &mut Root, team: f64, human: bool) -> (Ref<Unit>, Ref<Charac
     (unit, character)
 }
 
-fn prepare_tail(w: &mut Root) {
+pub(crate) fn prepare_tail(w: &mut Root) {
     w.sim.calls.result(F4LiveSetup::WORDS, |row, heap| {
         F4LiveSetup::default().put(row, heap)
     });

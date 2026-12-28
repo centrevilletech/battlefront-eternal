@@ -370,7 +370,9 @@ impl NavGraph {
         let direct = flat(from, to);
         let (from_arc, starts) = self.walk_ends(from, mask);
         let (to_arc, ends) = self.walk_ends(to, mask);
-        if from_arc.is_some() && from_arc == to_arc {
+        // One hub or one link holds both points, or a hub's own link: the walk is straight, as the cursor has it.
+        let shared = starts.iter().flatten().any(|&hub| ends.contains(&Some(hub)));
+        if shared && (from_arc == to_arc || from_arc.is_none() || to_arc.is_none()) {
             return Some(direct);
         }
         let mut best = f64::INFINITY;
@@ -383,9 +385,11 @@ impl NavGraph {
                         best = v8math::min(best, length);
                         break;
                     }
+                    // The first choice with any weight.
                     let word = self.word(hub, table, end);
-                    let arc = self.hubs[hub].slots[(word & 7) as usize] as u32;
-                    if word == 0 || arc == UNUSED {
+                    let Some(slot) = word.to_le_bytes().into_iter().find(|choice| choice >> 3 != 0) else { break };
+                    let arc = self.hubs[hub].slots[(slot & 7) as usize] as u32;
+                    if arc == UNUSED {
                         break;
                     }
                     let next = self.other_end(arc as usize, hub);

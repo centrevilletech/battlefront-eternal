@@ -139,7 +139,8 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
         spawn_intersects_wall(self.w, at) || crate::ai::owned::walk::spawn_shut_in(self.w, at)
     }
     fn walk(&mut self,from:[f64;3],to:[f64;3])->Option<f64> {
-        self.w.ai.battle()?.state.navigation.nav.walk_distance(from.into(),to.into(),1)
+        // The callback scope holds the battle's AI while the tail runs.
+        self.services.ai.as_deref_mut()?.walk(from,to)
     }
     fn ship_duties(&mut self)->bool { self.w.space().is_some_and(|space|space.pilots.duties) }
     fn pilot_class(&mut self,class:Option<StrId>)->bool {
@@ -674,5 +675,39 @@ mod settle_tests {
         assert_eq!(super::unbury_spawn_in(&mut w, [0.0, 5.0, 0.0]), [0.0, 5.0, 0.0]);
         assert_eq!(super::unbury_spawn_in(&mut w, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
         assert_eq!(super::unbury_spawn_in(&mut w, [30.0, 1.0, 0.0]), [30.0, 1.0, 0.0]);
+    }
+    /// The spawn step of a running battle, where the callback scope holds the AI: a bot for the post on the deck
+    /// above waits at the post nearest on foot. An AI that measures no walks leaves the post nearest on the map.
+    #[test]
+    fn a_waiting_enhanced_bot_takes_the_post_nearest_on_foot() {
+        use crate::{battle::{f4_tail, script::tests::{prepare_tail, synthetic_world, tick_world}, spawning::make_teams}, gen::*};
+        for enhanced in [false, true] {
+            let mut w = synthetic_world();
+            prepare_tail(&mut w);
+            let mut settings = AiColdSettings { enhanced, ..Default::default() };
+            settings.capacity.scopes = 1;
+            let nav = crate::ai::nav::tests::two_decks();
+            w.ai.begin(nav, &settings, &mut w.sim.strings, Default::default()).activate();
+            let mut post = |team, position| {
+                let path = SpawnPath { present: true, points: vec![] };
+                let r = w.sim.store.post.insert(Post { active: true, team, position,
+                    ai: Some(PostAi { spawn_path: Some(path), ..Default::default() }), ..Default::default() });
+                w.sim.store.command_posts.posts.push(r);
+                r
+            };
+            let (below, ramp, above) = (post(1., [0., 0., 12.]), post(1., [100., 0., 6.]), post(2., [0., 17., 0.]));
+            w.sim.store.spawning.teams = make_teams(8.);
+            w.sim.store.spawning.teams[1].tickets = 50.;
+            let bot = w.sim.store.character.insert(Character { team: 1., objective: PostRef::Post(above),
+                spawn: Some(Spawn { timer: -1., ready: false, ..Default::default() }), ..Default::default() });
+            w.sim.store.spawning.characters.push(bot);
+            w.sim.store.spawning.teams[1].characters.push(bot);
+            let setup = F4TailSetup { classic: true, enhanced: true, registry_capacity: 8, ..Default::default() };
+            w.sim.calls.result(F4TailSetup::WORDS, |row, heap| setup.put(row, heap));
+            f4_tail::f4_tail_init_in(&mut w);
+            tick_world(&mut w, 1. / 60.);
+            let chosen = w.sim.store.character.get(bot).unwrap().spawn.as_ref().unwrap().post;
+            assert_eq!(chosen, PostRef::Post(if enhanced { ramp } else { below }), "enhanced {enhanced}");
+        }
     }
 }

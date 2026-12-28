@@ -2035,5 +2035,5 @@ fn write_seat_intent(
 #[test]
 fn classic_navigation_storage() {
     assert_eq!(std::mem::size_of::<HelperRow>(), 416);
-    assert_eq!(std::mem::size_of::<Nav>(), 1184);
+    assert_eq!(std::mem::size_of::<Nav>(), 1208);
 }

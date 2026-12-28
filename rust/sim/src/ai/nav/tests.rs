@@ -170,7 +170,12 @@ fn a_droideka_walking_its_route_looks_level_at_its_steering_point_only_with_the_
 
 /// Two decks 17 m apart with one ramp at the far end; every hub is authored at the lower deck's height, as on
 /// Cloud City. Hub 0 is the upper deck, 1 the ramp, 2 the lower deck; the decks are 12 m apart on the map.
-fn two_decks() -> super::Nav {
+pub(crate) fn two_decks() -> super::Nav {
+    decks(31 << 3)
+}
+
+/// The two decks with `out` as the lower deck's route word.
+fn decks(out: u32) -> super::Nav {
     let hub = |position: [f64; 3], arcs: [f64; 2]| HubRecord {
         name: None, position, radius: 3.0, arcs: arcs.into_iter().chain([255.0; 6]).collect(),
     };
@@ -182,7 +187,7 @@ fn two_decks() -> super::Nav {
     let mut words = vec![0u32; 5 * 3 * 3];
     for (from, to, slot) in [(0, 1, 0), (0, 2, 0), (1, 0, 0), (1, 2, 1), (2, 1, 0), (2, 0, 0)] {
         for table in 0..5 {
-            words[(from * 5 + table) * 3 + to] = 31 << 3 | slot;
+            words[(from * 5 + table) * 3 + to] = if from == 2 { out } else { 31 << 3 | slot };
         }
     }
     let mut nav = super::Nav::empty(super::PlannerOptions::default());
@@ -199,6 +204,11 @@ fn an_enhanced_walk_to_the_deck_above_takes_the_ramp_and_a_classic_one_ends_unde
     let walk = nav.walk_distance(below, above, 1).unwrap();
     assert!((200.0..201.0).contains(&walk), "over the ramp: {walk}");
     assert_eq!(nav.walk_distance(below, Vec3::new(1.0, 0.0, 12.0), 1), Some(1.0));
+    // One hub, or a hub and its own link: straight, not by the hub's centre.
+    let edge = Vec3::new(0.0, 0.0, 14.5);
+    assert_eq!(nav.walk_distance(edge, edge, 1), Some(0.0));
+    assert_eq!(nav.walk_distance(edge, Vec3::new(20.0, 0.0, 14.5), 1), Some(20.0));
+    assert_eq!(nav.walk_distance(Vec3::new(20.0, 0.0, 14.5), edge, 1), Some(20.0));
     // Flyers have no routing table.
     assert_eq!(nav.walk_distance(below, above, 32), None);
     for (by_floor, goal, routed) in [(false, above, false), (true, above, true), (true, Vec3::new(0.0, 5.0, 0.0), false)] {
@@ -208,5 +218,35 @@ fn an_enhanced_walk_to_the_deck_above_takes_the_ramp_and_a_classic_one_ends_unde
         let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
         nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), goal, super::goto::GotoMode::Route);
         assert_eq!(helper.cursor.is_some(), routed, "by floor {by_floor}, to {goal:?}");
+    }
+}
+
+#[test]
+fn damaged_routes_fall_back_to_the_flat_distance_and_the_local_walk() {
+    let (below, above) = (Vec3::new(0.0, 0.0, 12.0), Vec3::new(0.0, 17.0, 0.0));
+    // No route from the lower deck, an unused slot; and a first choice without weight before a good one.
+    for (word, walks) in [(0, false), (255, false), ((31 << 3) << 8 | 1, true)] {
+        let mut nav = decks(word);
+        nav.measure_walks();
+        assert_eq!(nav.walk_distance(below, above, 1).is_some(), walks, "{word:#x}");
+        assert_eq!(nav.spawn_walk(below, above), nav.walk_distance(below, above, 1));
+        let mut helper = super::goto::GroundGoto::new(nav.new_control());
+        let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
+        nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), above, super::goto::GotoMode::Route);
+        assert_eq!(helper.cursor.is_some(), walks, "{word:#x}");
+    }
+}
+
+#[test]
+fn a_kept_spawn_walk_is_the_measured_one() {
+    let mut nav = two_decks();
+    let at = |i: u32| Vec3::new(f64::from(i % 23) * 5.0, f64::from(i % 2) * 17.0, f64::from(i % 7) * 2.0);
+    assert_eq!(nav.spawn_walk(at(1), at(2)), None, "Classic keeps none");
+    nav.measure_walks();
+    // More pairs than there are places, each asked twice.
+    for i in (0..1200).chain(0..1200) {
+        let (from, to) = (at(i), at(i / 3 + 5));
+        assert_eq!(nav.spawn_walk(from, to), nav.walk_distance(from, to, 1), "{from:?} {to:?}");
+        assert_eq!(nav.spawn_walk(from, to), nav.walk_distance(from, to, 1));
     }
 }
