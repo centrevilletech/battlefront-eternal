@@ -305,9 +305,12 @@ latest correction. Mouse motion turns the view between commands. While the
 battle is paused the drawn fraction of a tick is held. After a stall the
 commands of the slow frame share the ticks the world ran meanwhile, and the
 command clock slows with a world that cannot keep 60 ticks a second. Other
-soldiers stay on the world display clock. Seats, droidekas, remote droids,
-space battles and frames without a usable prediction keep the local world's
-body samples. The chase view uses the released five-ray obstruction test.
+soldiers stay on the world display clock. Non-guided recon droids in both
+games replay pending movement, aim, zoom and primary shots over the local
+collision world, interpolating the last two predicted ticks and orbiting
+the predicted pivot directly while keeping obstruction and lens easing.
+Seats, droidekas, guided missiles, space battles and frames without a
+usable prediction keep the local world's body samples. The chase view uses the released five-ray obstruction test.
 When an obstruction pulls the near plane into the local soldier's bounds,
 the Battlefront II camera hides that silhouette until the view clears.
 Remote players still need the corresponding action publications. Directional deflection

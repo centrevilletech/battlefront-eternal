@@ -460,6 +460,8 @@ pub struct Combat {
     // By weapon (its place in the battle's weapon list), then by charge
     // level: a charge can fire another class of round (the bowcaster's).
     barrels: Vec<Vec<Option<Barrel>>>,
+    // Recon droid blaster barrels indexed by combat registry round id.
+    recon_barrels: Vec<Option<Barrel>>,
     // The same for the weapons that fire a rocket or shell, and those drawn now.
     launchers: Vec<Vec<Option<Launcher>>>,
     rockets: Vec<Rocket>,
@@ -1187,6 +1189,43 @@ impl Combat {
                     .collect()
             })
             .collect();
+        let mut recon_barrels = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
+        for (_, def) in defs.registry.definitions() {
+            if def.get("base").and_then(bfe_content::Value::as_str) != Some("droid") {
+                continue;
+            }
+            for gun in bfe_sim::world::admit::rows::recon::droid_guns(def)
+                .and_then(bfe_content::Value::as_array)
+                .unwrap_or_default()
+            {
+                let Some((round, elevate)) = predicted_round(gun, None, true) else { continue };
+                if round.get("base").and_then(bfe_content::Value::as_str) != Some("bolt") {
+                    continue;
+                }
+                let Some(definition) = defs
+                    .registry
+                    .definitions()
+                    .position(|(_, d)| d.same(round))
+                    .map(|at| at + 1)
+                else {
+                    continue;
+                };
+                let Some(style) = definitions.get(definition).copied().flatten() else { continue };
+                let or = |n: f64, default: f64| if n != 0. && !n.is_nan() { n } else { default };
+                if let Some(slot) = recon_barrels.get_mut(definition) {
+                    *slot = Some(Barrel {
+                        mounted: true,
+                        needs_spread: false,
+                        definition,
+                        style,
+                        speed: or(number(round, "Velocity"), 100.).clamp(1., 2000.),
+                        span: or(number(round, "LifeSpan"), 1.).min(1.),
+                        fade: number(round, "FadeOutTime"),
+                        elevate,
+                    });
+                }
+            }
+        }
         // The rockets and shells drawn ahead of the world (`launcher_flight`),
         // those the battle draws with a model or a trail.
         let launchers = weapon_records
@@ -1304,6 +1343,7 @@ impl Combat {
             orphans: Vec::with_capacity(64),
             cosmetics: Vec::with_capacity(COSMETICS),
             barrels,
+            recon_barrels,
             launchers,
             rockets: Vec::with_capacity(ROCKETS),
             grenade_world: GrenadeWorld { collision, world },
@@ -1501,6 +1541,64 @@ impl Combat {
                 barrel.speed
             );
         }
+    }
+    /// Draw a piloted recon droid's predicted blaster bolt ahead of the world.
+    /// `direction` already carries the spread applied by `recon::Authority::shoot`.
+    pub fn predict_recon(
+        &mut self,
+        definition: usize,
+        tick: f64,
+        channel: u32,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        cast: &mut dyn FnMut([f64; 3], [f64; 3], f64) -> Option<f64>,
+    ) {
+        let Some(barrel) = self.recon_barrels.get(definition).copied().flatten() else {
+            return;
+        };
+        if self.cosmetics.len() == COSMETICS {
+            return;
+        }
+        let len = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt();
+        if !len.is_finite() || len <= 1e-8 || !origin.iter().all(|n| n.is_finite()) {
+            return;
+        }
+        let direction = [direction[0] / len, direction[1] / len, direction[2] / len];
+        let reach = cast(origin, direction, barrel.speed * barrel.span).unwrap_or(f64::INFINITY);
+        let life = barrel.span.min(reach / barrel.speed);
+        self.serial = self.serial.wrapping_add(1).max(1);
+        let born = self.clock - (life * 60. - 1e-3).clamp(0., 1.) / 60.;
+        let flashed = self.mission_effects.as_mut().is_some_and(|mission| {
+            mission.observe_predicted_mounted(
+                self.own,
+                barrel.definition,
+                origin,
+                direction,
+                self.tick,
+                &mut self.effects,
+            )
+        });
+        self.cosmetics.push(Cosmetic {
+            key: self.serial,
+            style: barrel.style,
+            definition: barrel.definition,
+            tick,
+            channel,
+            origin,
+            direction,
+            offset: [0.; 3],
+            speed: barrel.speed,
+            span: barrel.span,
+            life,
+            born,
+            until: born + (life + barrel.fade).max(1.),
+            aimed: true,
+            claimed: false,
+            flashed,
+            world_ended: false,
+            flown: 0.,
+            fade: barrel.fade,
+        });
     }
     /// The player's own rocket or shell, fired this frame in his replay: drawn
     /// from now as a network projectile of its own, along the aim turned by the

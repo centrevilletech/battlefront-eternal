@@ -321,6 +321,7 @@ pub struct Sound {
     // The client's replay ran for the player's own body this frame.
     replaying: bool,
     mounted_feedback: super::mounted_feedback::MountedFeedback,
+    recon_feedback: super::mounted_feedback::MountedFeedback,
     assets: super::stream_assets::Assets,
     pub decoded: u64,
     pub voice_decoded: u64,
@@ -460,6 +461,7 @@ impl Sound {
             turret_seats: Vec::new(),
             replaying: false,
             mounted_feedback: Default::default(),
+            recon_feedback: Default::default(),
             assets: prepared.streams,
             decoded: 0,
             voice_decoded: 0,
@@ -1297,6 +1299,7 @@ impl Sound {
             self.reset_space |= self.space_tick.is_some();
             self.pending.clear();
             self.mounted_feedback = Default::default();
+            self.recon_feedback = Default::default();
             self.pending_effects.clear();
             self.held.clear();
             for row in &mut self.post_counts {
@@ -1434,6 +1437,32 @@ impl Sound {
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
                 if shot.suppressed.get() { continue; }
+                if let Some(recon) = shot.recon {
+                    let class = self
+                        .turret_fire
+                        .get(recon.round)
+                        .copied()
+                        .filter(|&c| c != usize::MAX && self.definition_known(recon.round));
+                    if let Some(class) = class {
+                        self.recon_feedback.remember(
+                            receiver.own.generation as u32,
+                            (0, 0, 0),
+                            recon.round,
+                            recon.channel as usize,
+                            shot.tick,
+                        );
+                        if self.pending_effects.len() == self.pending_effects.capacity() {
+                            self.pending_effects.remove(0);
+                            self.refused += 1;
+                        }
+                        self.pending_effects.push(super::sound_events::placed(
+                            event_kind::TURRET_FIRE,
+                            class,
+                            recon.origin,
+                        ));
+                    }
+                    continue;
+                }
                 let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
                 if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
                     // A 2005 fire sound plays where the round leaves the gun, as the world fires it
@@ -1560,13 +1589,26 @@ impl Sound {
                 && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
             {
                 let definition = self.cosmetic.definition as usize;
-                let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
-                if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
-                    if self.pending_effects.len() == self.pending_effects.capacity() {
-                        self.pending_effects.remove(0);
-                        self.refused += 1;
+                let owner_id = u32::from_le_bytes(field.bytes[8..12].try_into().unwrap());
+                let owner_gen = self.cosmetic.owner_generation as u32;
+                let claimed = owner_id as f64 == receiver.own.id
+                    && owner_gen as f64 == receiver.own.generation
+                    && self.recon_feedback.claim(
+                        owner_gen,
+                        (0, 0, 0),
+                        definition,
+                        self.cosmetic.channel as usize,
+                        self.cosmetic.execution_tick,
+                    );
+                if !claimed {
+                    let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
+                    if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
+                        if self.pending_effects.len() == self.pending_effects.capacity() {
+                            self.pending_effects.remove(0);
+                            self.refused += 1;
+                        }
+                        self.pending_effects.push(super::sound_events::placed(event_kind::TURRET_FIRE, class, at));
                     }
-                    self.pending_effects.push(super::sound_events::placed(event_kind::TURRET_FIRE, class, at));
                 }
             }
             // NetworkCombatViews dispatches the terminal's sound as well as
@@ -5370,6 +5412,49 @@ mod batch_tests {
         step(&mut sound, &mut receiver);
         assert_eq!(sound.event_counts[event_kind::TURRET_FIRE], 3);
         assert_eq!(sound.event_counts[event_kind::FIRE], 0);
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn predicted_recon_shot_plays_once_and_claims_returning_bolt() {
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "recon-claim");
+        sound.turret_fire = vec![usize::MAX, usize::MAX, 1];
+        sound.combat_count = 2;
+        receiver.own.id = 7.;
+        receiver.own.generation = 2.;
+        // Advance one empty frame to establish epoch 0 before recording a predicted shot.
+        step(&mut sound, &mut receiver);
+        // Simulate remembering a predicted recon shot at tick 10, then receiving
+        // our own returning bolt (claimed -> no duplicate) and another player's bolt (plays).
+        sound.recon_feedback.remember(2, (0, 0, 0), 2, 0, 10.);
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::COMBAT as f64;
+        row[r::SCHEMA] = 1.;
+        row[r::TICK] = 22.;
+        let mut bolt = [0u8; 130];
+        bolt[..4].copy_from_slice(&60u32.to_le_bytes());
+        bolt[4..8].copy_from_slice(&2u32.to_le_bytes());
+        bolt[8..12].copy_from_slice(&7u32.to_le_bytes());
+        bolt[12..16].copy_from_slice(&2u32.to_le_bytes()); // owner_generation = 2
+        bolt[20..28].copy_from_slice(&10f64.to_le_bytes()); // launch_tick = 10
+        bolt[117..125].copy_from_slice(&1f64.to_le_bytes()); // merge = 1
+        bolt[125..129].copy_from_slice(&10u32.to_le_bytes()); // execution_tick = 10
+        row[r::ID] = 1.;
+        receiver.publications.push(&row, &bolt);
+        // Same owner, second shot (not predicted) must play.
+        row[r::ID] = 2.;
+        bolt[20..28].copy_from_slice(&22f64.to_le_bytes());
+        bolt[125..129].copy_from_slice(&22u32.to_le_bytes());
+        receiver.publications.push(&row, &bolt);
+        // Different owner at tick 10 must also play.
+        row[r::ID] = 3.;
+        bolt[8..12].copy_from_slice(&9u32.to_le_bytes());
+        bolt[20..28].copy_from_slice(&10f64.to_le_bytes());
+        bolt[125..129].copy_from_slice(&10u32.to_le_bytes());
+        receiver.publications.push(&row, &bolt);
+        step(&mut sound, &mut receiver);
+        assert_eq!(sound.event_counts[event_kind::TURRET_FIRE], 2);
         drop(sound);
         let _ = std::fs::remove_file(path);
     }

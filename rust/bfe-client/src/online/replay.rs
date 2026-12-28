@@ -12,7 +12,7 @@ use bfe_sim::{
 };
 use std::{cell::RefCell, rc::Rc};
 mod recon;
-pub(crate) use recon::{ReconTurn, ReconView};
+pub(crate) use recon::{ReconShot, ReconTurn, ReconView};
 pub const COMMANDS: usize = 128;
 /// A correction this far (metres, counting the offset still easing) snaps the drawn body to the prediction.
 pub const SNAP: f64 = 2.5;
@@ -405,6 +405,8 @@ pub struct Shot {
     // A seated player's round: the mount and seat it left from, whose drawn
     // muzzle it starts at instead of a soldier's gun origin.
     pub vehicle: Option<MountedGun>,
+    // A piloted recon droid's round: combat definition id, channel, muzzle origin and direction.
+    pub recon: Option<ReconShot>,
     // The display resolves the posed gun before sound and rumble read
     // this same replay. A gun held at its authored limit emits no shot.
     pub(crate) suppressed: std::cell::Cell<bool>,
@@ -485,6 +487,7 @@ fn push_mounted_shots(
             walker: false,
             gun: 0.,
             vehicle: Some(MountedGun { kind, identity: (id, generation), seat, slot, barrel }),
+            recon: None,
             suppressed: Default::default(),
             origin: Default::default(),
             direction: Default::default(),
@@ -565,8 +568,9 @@ pub struct Replay {
     /// The yaw and pitch of the player's view in this frame, whatever he controls: the minimap's
     /// heading, and the aim his own droideka is drawn with.
     pub view: [f64; 2],
-    /// The pose shared by the 2005 recon droid, its camera and its instruments.
+    /// The pose shared by the recon droid, its camera and its instruments.
     pub(crate) recon: Option<ReconView>,
+    recon_replay: Box<recon::ReconReplay>,
     // The zoom the prediction will divide the next tick's look by, while it predicts the body.
     predicted_zoom: Option<f64>,
     life: [f64; 3],
@@ -745,6 +749,7 @@ impl Replay {
         let craft_hulls = space_meta.as_ref()
             .map(|meta| super::space_hulls::CraftHulls::new(&meta.data, &mut collision.borrow_mut(), installed.world));
         let fleet = Box::new(super::hull_replay::Fleet::new(content, &mut collision.borrow_mut(), installed.world)?);
+        let recon_replay = Box::new(recon::ReconReplay::new(content)?);
         crate::loading_work::checkpoint().await;
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
         owner.prepare_actor_collision(&collision.borrow().state, installed.world);
@@ -820,7 +825,7 @@ impl Replay {
             class: usize::MAX,
             body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
             smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
-            walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, predicted_zoom: None, life: [0.; 3],
+            walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, predicted_zoom: None, life: [0.; 3],
             ticks: 0,
             weapon_at: 0,
             weapon_count: 0,
@@ -959,6 +964,7 @@ impl Replay {
         if let Some(space) = &mut self.space {
             space.present(alpha, dt);
         }
+        self.recon = self.recon_replay.present(alpha, dt, loose);
         self.present_body(alpha, dt);
         if let Some(shown) = &mut self.displayed {
             turn_by_loose(&self.owner, loose, shown, zoom);
@@ -1002,7 +1008,13 @@ impl Replay {
     /// The local world still publishes the parked soldier while his droid is
     /// out. Keep that pose for drawing him, but let the pilot keep his aim.
     pub(crate) fn follow(&mut self, receiver: &Receiver, sender: &mut Sender, own: &mut super::receiver::Own, dt: f64) {
-        self.recon = ReconView::sample(self.recon, receiver, sender, dt);
+        if !self.recon_replay.active() {
+            self.recon = ReconView::sample(self.recon, receiver, sender, dt);
+        }
+        if let Some(recon) = self.recon {
+            sender.yaw = recon.aim[0];
+            sender.pitch = recon.aim[1];
+        }
         if let Some(body) = &self.displayed {
             own.position = body.position;
             own.posture = body.posture as usize;
@@ -1035,7 +1047,24 @@ impl Replay {
                 apply_local_infantry_aim(shown, r, sender);
             }
             self.restore_local_weapons(r, sender);
+        } else if r.own.alive && r.own.remote.is_some() && self.predict(r, sender).is_ok() && self.recon_replay.active() {
+            self.followed = true;
+            self.local_prediction = true;
+            self.recon = self.recon_replay.present(sender.history.loose.alpha, dt, &sender.history.loose);
+            self.body = r.infantry_view.as_ref().and_then(|view| view.sample(r.clock.shown));
+            self.displayed = self.body.clone();
+            if let Some(shown) = &mut self.displayed {
+                if let Some(constants) = self.classes.get(r.own.class).and_then(Option::as_ref) {
+                    let class = Soldier::take(constants, &[]);
+                    shown.max_turn = class.max_turn;
+                    shown.max_pitch = class.max_pitch;
+                    shown.pitch_limits = class.pitch_limits;
+                }
+                apply_local_infantry_aim(shown, r, sender);
+            }
+            self.restore_local_weapons(r, sender);
         } else {
+            self.recon_replay.reset();
             self.present_local_infantry(r, sender);
         }
     }
@@ -1160,8 +1189,19 @@ impl Replay {
             hulls.place(space, &mut collision_mut(&self.collision), &mut self.fleet.bodies.flags, self.shown_tick);
         }
         if r.own.remote.is_some() {
+            let mut collision = self.collision.borrow_mut();
+            self.recon_replay.predict(
+                r,
+                sender,
+                &mut self.words,
+                &self.fleet.bodies.flags,
+                self.world,
+                &mut collision.state,
+                &mut self.shots,
+            );
             return Ok(());
         }
+        self.recon_replay.reset();
         if r.own.alive
             && r.checkpoint_length != 0
             && bfe_sim::prediction::corrections::own_mounted(&r.checkpoint[..r.checkpoint_length])?.is_some()
@@ -1242,6 +1282,7 @@ impl Replay {
                         walker: true,
                         gun,
                         vehicle: None,
+                        recon: None,
                         suppressed: Default::default(),
                         origin: Default::default(),
                         direction: Default::default(),
@@ -2107,6 +2148,7 @@ fn push_infantry_shots(
             walker: false,
             gun: 0.,
             vehicle: None,
+            recon: None,
             suppressed: Default::default(),
             origin: Default::default(),
             direction: Default::default(),
