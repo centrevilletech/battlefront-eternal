@@ -684,7 +684,7 @@ impl ChaseSolver {
                 let rest = spec.min_cam_offset_3rd.unwrap_or(sec.track_offset);
                 let eye = add(pivot, rotate(rest, want_q));
                 let minimum = eye.distance_to(&unbanked_pos);
-                self.boom = if jump || fresh { minimum } else { self.boom.max(minimum) };
+                if jump || fresh || self.boom < minimum { self.boom = minimum; }
                 Vector3::new(0.0, 0.0, self.boom)
             } else if let Some(min_off) = spec.min_cam_offset_3rd {
                 if fwd_speed > 0.0 && spec.fov_effect_3rd > 0.0 {
