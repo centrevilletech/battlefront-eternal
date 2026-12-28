@@ -121,8 +121,12 @@ prepares the selected map and its placements. First-person models, HUD and
 holograms need the corresponding 2005 presentation resources. [Prepared mission format](formats.md)
 
 The script declares each team's membership, class limits and population.
-Each call to `AddUnitClass` appends a slot to that team's roster in script order.
-Slot zero supplies the default player class. Spare bot places go to slots
+`AddUnitClass` declares slots in script order. Solo and network admission
+skip classes absent from the loaded packages, non-infantry classes and
+infantry without a prepared body. The log names the class and the prepared
+file to check. The first available soldier on that team supplies the default
+player class. An unavailable explicit choice or an empty primary roster
+stops admission. Spare bot places go to slots
 in the same order, within the script's limits and the admission bot preference.
 `ScriptCB_GetASSNumBots` reads that preference. `ScriptCB_SetNumBots`
 requests a limit on living bots for armies with reserves. `SetUberMode(1)`

@@ -1780,6 +1780,35 @@ fn flat_admission(mission: FlatMission, seed: u32, target: Option<u32>, wall: bo
 }
 
 #[test]
+fn a_partial_army_keeps_the_same_starting_soldier_in_solo_and_network_play() {
+    use bfe_content::files::Files;
+    use crate::abi::context::Context;
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+
+    let (mut files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    let path = "sides/rep/units.json";
+    let mut army: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
+    let preferences = MissionPreferences { direct_spawn: true, ..Default::default() };
+    for expected in ["rep_soldier", "rep_runner"] {
+        let mut world = Root::new();
+        let (admitted, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let query = format!("&unit={expected}&");
+        assert!(journal.resources.query.contains(&query));
+        peak_deployed_bots(&mut world, 8);
+        let context = Context::new();
+        let (_, resources) = context.world_network_mission_content(&files, &options, &selection, Default::default()).unwrap();
+        assert!(resources.query.contains(&query));
+        context.dispose().unwrap();
+        army["units"].as_object_mut().unwrap().remove(expected);
+        files.insert(path, serde_json::to_vec(&army).unwrap());
+    }
+    let err = admit_developer_mission(&mut Root::new(), &files, &options, &selection, preferences).err().unwrap();
+    let message = format!("{err:?}");
+    assert!(message.contains("available []") && message.contains(path) && message.contains("Prepare Again"), "{message}");
+}
+
+#[test]
 fn a_joining_player_starts_without_the_previous_occupants_mission_points() {
     use crate::abi::context::Context;
     use crate::battle::rules::events::{Event, FlagChange, FLAG_PICKUP_POINTS};
