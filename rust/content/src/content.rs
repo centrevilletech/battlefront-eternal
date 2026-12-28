@@ -7,7 +7,7 @@
 use crate::actor::{build_actor, Actor};
 use crate::battle::Battle;
 use crate::bin_arrays::f32s;
-use crate::clips::{keep_last_tracks, load_clips, load_clips_by_crc, merge_clips, Clips, CrcBindStats};
+use crate::clips::{load_clips, load_clips_by_crc, merge_clips, vehicle_tracks, Clips, CrcBindStats};
 use crate::collision::{
     json_shape, range_shape, range_shape_local_swbf2, range_shape_transformed_swbf2,
     BodyTriangles, MapCollision,
@@ -651,7 +651,7 @@ impl Content {
                     Some(meta) => {
                         let names: Vec<String> = crate::derived::rig_bones(rig).into_iter().map(|b| b.name).collect();
                         let mut clips = load_clips(meta, &animation_floats, Some(&names))?;
-                        keep_last_tracks(&mut clips);
+                        vehicle_tracks(&mut clips, name, &names, def.get("classes"));
                         Some(clips)
                     }
                     None => None,

@@ -9,7 +9,7 @@
 //! count mismatch rejects adoption instead of selecting a JavaScript pose.
 
 use super::pose::HullPose;
-use bfe_content::clips::{keep_last_tracks, load_clips};
+use bfe_content::clips::{load_clips, vehicle_tracks};
 use bfe_content::content::VehicleTemplate;
 use bfe_content::value::{Object, Value};
 use std::rc::Rc;
@@ -43,7 +43,7 @@ pub fn templates(def: &Value, floats: &[f32], indices: &[u32], animations: Rc<[f
             Some(meta) => {
                 let names: Vec<String> = bfe_content::derived::rig_bones(rig).into_iter().map(|b| b.name).collect();
                 let mut clips = load_clips(meta, &animations, Some(&names))?;
-                keep_last_tracks(&mut clips);
+                vehicle_tracks(&mut clips, name, &names, def.get("classes"));
                 Some(clips)
             }
             None => None,
