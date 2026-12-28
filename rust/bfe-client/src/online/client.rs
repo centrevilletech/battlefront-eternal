@@ -102,6 +102,8 @@ pub struct Client {
     /// role: nothing more is read here, and the map-free session takes the
     /// connection (`hand_over`).
     sat_out: bool,
+    /// How this copy differs from the server's, for the sit-out screen (2005 battles).
+    difference: Option<bfe_content_native::fingerprint::compare::Difference>,
     /// The server's mods this battle needs, each as the player holds it (`info::needed_mods`):
     /// a sit-out the server gives names those the player lacks.
     pub needs: Vec<super::sitout::NeededMod>,
@@ -127,7 +129,7 @@ impl Swbf2Join {
 #[cfg(test)]
 #[test]
 fn a_join_whose_match_changed_drops_the_old_matchs_messages_instead_of_failing() {
-    let expected = super::match2005::Expected { mode: "hunt".into(), map: "swbf2/geo1".into(), token: "5eed".into(), content: None };
+    let expected = super::match2005::Expected { mode: "hunt".into(), map: "swbf2/geo1".into(), token: "5eed".into(), content: None, data: None };
     let mut join = Swbf2Join { expected, joined: None, held: Default::default() };
     let full = super::match2005::Held::MESSAGES;
     assert!((0..full).all(|_| join.arrived(false, false, Lane::State, &[1, 2, 3], 0.)), "held for the signed answer's check");
@@ -179,6 +181,7 @@ impl Client {
             frames: 0,
             swbf2: None,
             sat_out: false,
+            difference: None,
             needs: Vec::new(),
         })
     }
@@ -210,6 +213,7 @@ impl Client {
         let client = super::lobby_client::LobbyClient::resume(endpoint, join.expected, join.held);
         let mut session = super::sitout::SitOut::new(client, self.target.clone(), self.query.clone(), super::sitout::Why::OtherData);
         session.needs = self.needs.clone();
+        session.difference = self.difference.take();
         Some(session)
     }
     /// Checks a 2005 join's signed answer once the handshake has it (the
@@ -239,6 +243,7 @@ impl Client {
             // connection and what it held, unread (`hand_over`).
             if joined.role != super::match2005::Role::Battle {
                 self.sat_out = true;
+                self.difference = joined.difference;
                 return Ok(true);
             }
             // The predictor needs every soldier class's movement numbers, read

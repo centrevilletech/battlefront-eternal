@@ -6,6 +6,7 @@ use bfe_content::{files::Files,json,map::pick_swbf2_mission_strict,mission::{Que
 use sha2::{Sha256,Digest};
 use std::{collections::{BTreeMap,BTreeSet},rc::Rc};
 mod scripts;
+pub mod compare;
 pub mod play;
 mod order;
 mod geometry;

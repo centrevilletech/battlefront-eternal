@@ -1167,7 +1167,7 @@ impl LocalDedicatedServer {
         // loads first and computes the battle's one content digest, and until
         // it is admitted nothing is bound, signed, listed or welcomed. Its
         // admission's refusal is this start's error.
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, bfe_sim::wire::revisions::Table), String>>(1);
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, Option<Value>, bfe_sim::wire::revisions::Table), String>>(1);
         let (go_tx, go_rx) = mpsc::channel::<WorldLoop>();
         let root_for_tick = checked.root.clone();
         let query_for_tick = active_query.clone();
@@ -1189,7 +1189,7 @@ impl LocalDedicatedServer {
                             let _ = init_tx.send(Err("the Battlefront II battle's record table was not admitted".into()));
                             return;
                         };
-                        let _ = init_tx.send(Ok((host.fingerprint.clone(), records)));
+                        let _ = init_tx.send(Ok((host.fingerprint.clone(), host.content_data.clone(), records)));
                         host
                     }
                     Err(e) => {
@@ -1204,7 +1204,7 @@ impl LocalDedicatedServer {
                 swbf2_world_loop(&mut w, state);
             })
             .map_err(|e| format!("world thread failed to start: {e}"))?;
-        let (fp, records) = init_rx
+        let (fp, content_data, records) = init_rx
             .recv()
             .map_err(|e| format!("world thread failed to initialize: {e}"))??;
         let descriptor = match_descriptor_with_table(&checked, &match_token, records)
@@ -1236,6 +1236,7 @@ impl LocalDedicatedServer {
                 udp.room.configure(&config.local_moderation);
                 udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
+                udp.play = content_data.clone();
                 Ok(udp)
             })
         };
@@ -1244,7 +1245,7 @@ impl LocalDedicatedServer {
                 let mut u = port.udp.lock().map_err(|_| "previous game port unavailable")?;
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
-                u.play = None;
+                u.play = content_data.clone();
                 u.configure_routing(config)?;
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;

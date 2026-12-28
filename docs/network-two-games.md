@@ -202,7 +202,11 @@ hexadecimal digits (the same token the match announcement and the sit-out
 records carry), `records` the table. `fingerprint` is the match's verified
 content digest, `bfe-content-sha256-` and 64 lowercase hexadecimal digits,
 and so is `content` in a 2005 match's answer: an operator's content label
-never enters it. The client hello keeps `protocol`, `profile`, `simulation`,
+never enters it. The answer may carry one more key, `data`: what the server's
+copy tells of itself, `{"prepared": <generation>, "parts": {...}}`, with 12
+hexadecimal digits for each of `maps`, `armies`, `vehicles`, `bots`, `shared`
+and `rules`. It never decides a role, and a client that does not know it
+ignores it. The client hello keeps `protocol`, `profile`, `simulation`,
 `content` (the client's own digest for that map, or null without it) and
 `name` (control characters removed, at most 32 characters), and adds
 `battle` with the same first four keys and `supports`, the client's offer.
@@ -231,6 +235,13 @@ The server's admission of a 2005 match runs in this order:
    Any other client sits the battle out: `missing-content` without a digest,
    `content-mismatch` with another one. An operator's configured content
    label never stands in for the digest.
+
+A client sitting out for another digest compares `data` with its own
+(`fingerprint::compare`). The copy prepared by the earlier generation is the
+one to repair, so its screen names that player and REPAIR CONTENT. Two copies
+of one generation differ only when a game folder does, so both players are
+asked to verify their files and prepare again. Without `data`, or when no part
+differs, it shows the general text.
 
 The client checks the signed answer before any of the match's messages is
 read. It holds at most 64 messages and 256 KiB meanwhile, each reliable

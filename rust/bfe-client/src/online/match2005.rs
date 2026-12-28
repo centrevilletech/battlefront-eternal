@@ -4,6 +4,7 @@
 //! released hello and check.
 use bfe_sim::wire::revisions::{self, Descriptor, Plan, Request, Supports};
 use bfe_transport::layout::network_contract as contract;
+use bfe_content_native::fingerprint::compare::{self, Difference};
 use serde_json::{json, Value};
 
 /// The match discovery described: its mode, qualified map, match token, and
@@ -14,6 +15,9 @@ pub struct Expected {
     pub map: String,
     pub token: String,
     pub content: Option<String>,
+    /// What this client's copy tells of itself beside its digest
+    /// (`fingerprint::compare::describe`), compared with the server's when they differ.
+    pub data: Option<Value>,
 }
 
 /// Why a 2005 join cannot go on.
@@ -59,6 +63,8 @@ pub struct Joined {
     pub descriptor: Descriptor,
     pub plan: Plan,
     pub role: Role,
+    /// How this client's copy differs from the server's, when it sits out for that and both tell.
+    pub difference: Option<Difference>,
 }
 
 /// What a 2005 join holds before its signed answer is checked: at most 64
@@ -148,7 +154,7 @@ pub fn accept(server_hello: &[u8], expected: &Expected) -> Result<Joined, Refusa
         let records = revisions::Table::of(revisions::WRITES);
         let plan = revisions::plan(&records, &Supports::of(revisions::SUPPORTS)).map_err(|u| Refusal::Version(u.text()))?;
         let descriptor = Descriptor { mode: expected.mode.clone(), map: expected.map.clone(), token: expected.token.clone(), records };
-        return Ok(Joined { descriptor, plan, role: Role::SitOut });
+        return Ok(Joined { descriptor, plan, role: Role::SitOut, difference: None });
     }
     // A server whose answer names no 2005 match runs a 2004 battle now.
     let Some(battle) = field("battle") else { return Err(Refusal::Changed) };
@@ -162,7 +168,11 @@ pub fn accept(server_hello: &[u8], expected: &Expected) -> Result<Joined, Refusa
     // The verified digest of the match, never an operator's content label.
     let fingerprint = field("fingerprint").and_then(Value::as_str).filter(|f| digest(f)).ok_or(Refusal::Malformed)?;
     let role = if expected.content.as_deref() == Some(fingerprint) { Role::Battle } else { Role::SitOut };
-    Ok(Joined { descriptor, plan, role })
+    let difference = match (&expected.data, field("data")) {
+        (Some(ours), Some(server)) if role == Role::SitOut => compare::difference(ours, server),
+        _ => None,
+    };
+    Ok(Joined { descriptor, plan, role, difference })
 }
 
 #[cfg(test)]
@@ -175,7 +185,7 @@ mod tests {
 
     fn written(kind: u8) -> Entry { bfe_sim::wire::revisions::written(kind).unwrap() }
     fn expected() -> Expected {
-        Expected { mode: "eli".into(), map: "swbf2/kam9".into(), token: TOKEN.into(), content: None }
+        Expected { mode: "eli".into(), map: "swbf2/kam9".into(), token: TOKEN.into(), content: None, data: None }
     }
     const DIGEST: &str = "bfe-content-sha256-00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     fn signed(battle: Option<Value>) -> Vec<u8> {
@@ -196,7 +206,7 @@ mod tests {
         use bfe_sim::wire::revisions::Support;
         use bfe_transport::{crypto::{Identity, RetryTokens}, handshake::{ClientHandshake, Event, ServerHandshakes}, layout::limits};
         let longest = Expected { mode: "m".repeat(32), map: format!("swbf2/{}", "k".repeat(32)), token: "f".repeat(32),
-            content: Some(DIGEST.into()) };
+            content: Some(DIGEST.into()), data: None };
         let offer: Vec<Support> = (1..=32).map(|kind| Support { kind, min: 1, max: u16::MAX }).collect();
         let hello = hello_offering(&longest, &"\u{10ffff}".repeat(40), &Supports::of(&offer));
         let table: Vec<Entry> = (1..=32).map(|kind| Entry { kind, revision: u16::MAX, required: true }).collect();
@@ -243,6 +253,23 @@ mod tests {
         assert_eq!((request.token.as_str(), request.supports), (TOKEN, Supports::of(revisions::SUPPORTS)));
     }
 
+    // The digest alone seats a player. What both copies tell of themselves only explains a difference.
+    #[test]
+    fn a_server_that_tells_of_its_copy_says_who_must_act() {
+        let told = |generation: u32, armies: &str| json!({"prepared": generation, "parts": {"armies": armies}});
+        let join = |content: &str, server: Option<Value>| {
+            let ours = Expected { content: Some(content.into()), data: Some(told(26, "aa")), ..expected() };
+            let mut answer: Value = serde_json::from_slice(&signed(Some(descriptor(TOKEN, WRITES)))).unwrap();
+            if let Some(server) = server { answer["data"] = server; }
+            let joined = accept(&serde_json::to_vec(&answer).unwrap(), &ours).unwrap();
+            (joined.role, joined.difference.map(|difference| difference.act))
+        };
+        assert_eq!(join("other", Some(told(25, "bb"))), (Role::SitOut, Some(compare::Act::Host)));
+        assert_eq!(join("other", Some(json!(7))), (Role::SitOut, None));
+        assert_eq!(join("other", None), (Role::SitOut, None), "a server of an earlier version tells nothing");
+        assert_eq!(join(DIGEST, Some(told(25, "bb"))), (Role::Battle, None));
+    }
+
     #[test]
     fn the_signed_answer_must_name_the_same_match_and_a_readable_table() {
         let joined = accept(&signed(Some(descriptor(TOKEN, WRITES))), &expected()).unwrap();
@@ -276,7 +303,7 @@ mod tests {
     // server runs that now, and another version is refused as one.
     #[test]
     fn a_join_sitting_a_2004_battle_out_takes_the_released_answer_of_this_version() {
-        let sitting = Expected { mode: "conquest".into(), map: "kam1".into(), token: TOKEN.into(), content: None };
+        let sitting = Expected { mode: "conquest".into(), map: "kam1".into(), token: TOKEN.into(), content: None, data: None };
         let joined = accept(&signed(None), &sitting).unwrap();
         assert_eq!((joined.role, joined.descriptor.map.as_str(), joined.descriptor.token.as_str()), (Role::SitOut, "kam1", TOKEN));
         assert_eq!(joined.plan, revisions::plan(&Table::of(WRITES), &Supports::of(revisions::SUPPORTS)).unwrap());
