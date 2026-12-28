@@ -98,15 +98,8 @@ pub struct Authority {
     /// and the word offset after the last event handled.
     event_epoch: u32,
     event_offset: usize,
-    /// Each unit's life as the host last saw it (`binding.life`): slot,
-    /// store generation, life and the character playing it, for the
-    /// dispenser bindings a new life or a new player needs.
-    lives: Vec<(u32, u32, f64, Option<crate::store::Ref<gen::Character>>)>,
-    lives_known: bool,
     /// The units' facts the host reads, refilled when it reads them.
     units: UnitTable,
-    /// `bind_dispensers`' rows with a new life, kept for its next tick.
-    changed_lives: Vec<usize>,
     /// `c.bodies[i].enabled` them: the kernels' enabled
     /// flags written before every step (`bodiesIn`), toggled by the fleet's
     /// body changes and the buildings' shown states.
@@ -159,10 +152,7 @@ impl Default for Authority {
             journal_cursor: 0,
             event_epoch: 0,
             event_offset: 0,
-            lives: Vec::new(),
-            lives_known: false,
             units: UnitTable::default(),
-            changed_lives: Vec::new(),
             enabled: Vec::new(),
             written: Vec::new(),
             toggles: Vec::new(),
@@ -199,8 +189,7 @@ impl Default for Authority {
 impl Authority {
     /// What the host knows before the first tick: the body flags the client
     /// last wrote into the movement kernel during admission (`bodiesIn`
-    /// writes every body) and the lives the admission built, whose
-    /// dispensers it bound; later changes bind theirs.
+    /// writes every body).
     fn start(
         &mut self,
         context: &Context,
@@ -217,7 +206,6 @@ impl Authority {
         self.capture = capture;
         self.content = content;
         self.swbf2_contact_seq = 0;
-        self.bind_dispensers(context)?;
         self.started = true;
         Ok(())
     }
@@ -423,15 +411,13 @@ pub(crate) struct UnitFacts {
     /// `unit.generation`, the life.
     pub life: f64,
     pub team: f64,
-    /// The character playing it, if any.
-    pub character: Option<crate::store::Ref<gen::Character>>,
     first: u32,
     count: u32,
 }
 
 impl UnitTable {
     /// Refills the table; `weapons`: also the weapons' definitions (only the
-    /// drain and new lives' dispenser bindings read them).
+    /// drain reads them).
     pub(crate) fn refresh(&mut self, context: &Context, with_weapons: bool) -> Result<(), String> {
         let (rows, weapons) = (&mut self.rows, &mut self.weapons);
         rows.clear();
@@ -448,16 +434,12 @@ impl UnitTable {
                         gen: r.gen,
                         life: unit.generation,
                         team: unit.team,
-                        character: unit.character,
                         first,
                         count: if with_weapons { unit.combat.weapons.len() as u32 } else { 0 },
                     });
                 }
             })
             .map_err(|e| e.message().to_string())
-    }
-    pub(crate) fn rows(&self) -> &[UnitFacts] {
-        &self.rows
     }
     pub(crate) fn find(&self, slot: u32) -> Option<&UnitFacts> {
         self.rows.iter().find(|u| u.slot == slot)
