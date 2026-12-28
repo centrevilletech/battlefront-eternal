@@ -542,14 +542,16 @@ def vehicle_targets(model, cls, shapes, skeleton):
     head, the AT-AT's legs. A name the model lacks is passed over."""
     from extract import mul
     key, out = property_name(fnv1a('TargetableCollision')), []
-    for name in (v.lower() for k, v in cls['props'] if k == key):
-        shape = next((s for s in shapes.get(model, []) if s['name'].lower() == name), None)
+    for name in (v.strip().lower() for k, v in cls['props'] if k == key and v.strip()):
+        shape = next((s for s in shapes.get(model, []) if s.get('name', '').lower() == name), None)
         if not shape:
             continue
         matrix = shape['matrix']
         if skeleton and shape.get('parent') in skeleton['names']:
             matrix = mul(skeleton['model'][skeleton['names'].index(shape['parent'])], matrix)
-        out.append([matrix[12], matrix[13], matrix[14]])
+        point = matrix[12:15]
+        if all(math.isfinite(x) for x in point):
+            out.append(list(point))
     return out
 
 

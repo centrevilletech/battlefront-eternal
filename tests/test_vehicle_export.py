@@ -122,6 +122,14 @@ class VehicleExport(unittest.TestCase):
         self.assertEqual(vehicle_targets('walker',cls,shapes,skeleton),[[0,6.5,.25]])
         self.assertEqual(vehicle_targets('walker',{'props':[('OrdnanceCollision','p_leg')]},shapes,skeleton),[])
 
+    def test_missile_targets_skip_unnamed_and_nonfinite_shapes(self):
+        bad = IDENTITY.copy()
+        bad[12] = float('nan')
+        shapes = {'tank': [{'matrix': IDENTITY}, {'name': 'bad', 'matrix': bad}, {'name': 'pad', 'matrix': IDENTITY}]}
+        key = property_name(fnv1a('TargetableCollision'))
+        cls = {'props': [(key, ''), (key, 'bad'), (key, 'pad')]}
+        self.assertEqual(vehicle_targets('tank', cls, shapes, None), [[0, 0, 0]])
+
     def test_a_flyer_keeps_the_clips_that_move_more_than_its_root(self):
         # A takeoff whose only tracks the model has are DummyRoot's constant
         # lift (the cloud car's) poses nothing the port draws.

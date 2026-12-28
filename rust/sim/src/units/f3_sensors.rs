@@ -936,7 +936,8 @@ pub(crate) fn missile_target_in(world_ctx: &mut crate::world::owner::World, id: 
     let member = missile_member_in(world_ctx, id,generation)?;
     Some(match member {
         Member::Unit(_) => a3((Sensors { w: world_ctx }).volume(member).center),
-        _ => super::f3_hulls::target_part_in(world_ctx, member, position, heading)
+        _ => super::f3_hulls::for_member_in(world_ctx, member)
+            .and_then(|r| super::f3_hulls::target_part_in(world_ctx, r, position, heading))
             .unwrap_or_else(|| f3::target_in(world_ctx, registry::target_id(member)).unwrap().aim),
     })
 }
@@ -963,11 +964,11 @@ pub(crate) fn navigate_missile_in(world_ctx: &mut crate::world::owner::World,
             }
         }
         Some(member) => {
-            let part = super::f3_hulls::target_part_in(world_ctx, member, position, *velocity);
-            let hull = super::f3_hulls::for_member_in(world_ctx, member).is_some();
+            let hull = super::f3_hulls::for_member_in(world_ctx, member);
+            let part = hull.and_then(|r| super::f3_hulls::target_part_in(world_ctx, r, position, *velocity));
             let fact = f3::target_in(world_ctx, registry::target_id(member)).unwrap();
             crate::flight::targeting::MissileTarget {
-                position:v3(part.unwrap_or(if hull { fact.aim } else { fact.position })), velocity:Some(v3(fact.velocity)), roll_rate:fact.roll_rate,
+                position:v3(part.unwrap_or(if hull.is_some() { fact.aim } else { fact.position })), velocity:Some(v3(fact.velocity)), roll_rate:fact.roll_rate,
             }
         }
     };

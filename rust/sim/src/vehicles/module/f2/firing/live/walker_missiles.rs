@@ -22,6 +22,14 @@ fn misses(w: &mut World, name: &str) -> usize {
     let r = w.sim.store.vehicles.vehicles.iter().copied().find(|&r| string_text(w, w.sim.store.vehicle.get(r).unwrap().name) == name).unwrap_or_else(|| panic!("no {name}"));
     let v = w.sim.store.vehicle.get(r).unwrap();
     let (start, center, id, generation) = ([v.position[0], v.position[1] + 250., v.position[2]], v.center, v.target_id, v.target_generation);
+    // Reading a live target every tick must be allocation-free, including unmarked walkers.
+    use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+    ALLOCATIONS.set(0);
+    COUNTING.set(true);
+    let aim = crate::units::f3_sensors::missile_target_in(w, id, generation, start, [0., -1., 0.]);
+    COUNTING.set(false);
+    assert!(aim.is_some());
+    assert_eq!(ALLOCATIONS.get(), 0, "steering toward {name}");
     // The gunship's flight for whichever homing round this battle has.
     let defs = &mut defs_in(&mut w.ordnance).ordnance;
     let def = defs.iter().position(|d| d.base.is("missile") && matches!(d.turn_rate, Field::Num(t) if t > 0.)).unwrap();

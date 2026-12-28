@@ -1480,9 +1480,18 @@ pub fn resolve_startup_content(
     }
 
     if stale_content.is_some() {
+        // Without the original installation, a complete 2004 library from before
+        // missile targets still plays. Keep the normal update path above when
+        // the installation is available, and keep every other receipt check.
+        let playable = prepare_state.as_ref().is_some_and(|state| {
+            let Some(maps @ (17 | 18)) = state.map_import_version else { return false };
+            content_version.maps == 19
+                && record_family(state).is_none_or(|name| name == family.as_str())
+                && prepared_content_current(Some(state), &ContentVersion { maps, ..content_version })
+        });
         return Ok(StartupContentResult {
-            mode: StartupMode::Outdated,
-            content: None,
+            mode: if playable { StartupMode::Menu } else { StartupMode::Outdated },
+            content: stale_content.filter(|_| playable),
             install: None,
             installs,
             selected: None,
