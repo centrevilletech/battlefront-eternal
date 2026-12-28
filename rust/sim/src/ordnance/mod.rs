@@ -30,6 +30,13 @@ const MERGE: f64 = 8.0; // m over which a bolt drawn from the muzzle joins its p
 const FLOOR: f64 = -500.0;
 const FATRAY_RADIUS: f64 = 1.5;
 
+impl OrdnanceDef {
+    /// A direct hit is the only damage source for this kind of throw.
+    fn direct_throw(&self) -> bool {
+        self.base.is("sticky") && self.damage.positive() && !self.explosion_impact.truthy() && !self.explosion_expire.truthy()
+    }
+}
+
 /// What fire() makes of a class (fireRound's dispatch on base).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Base {
@@ -1185,14 +1192,16 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     fn step_grenade(&mut self, r: Ref<Grenade>, dt: f64) {
         let def = self.grenade(r).def;
         let fuse_life = self.ord(def).life_span.or(0.0);
-        let resting = {
+        let (resting, age) = {
             let g = self.grenade(r);
+            let age = g.flight;
             g.flight += dt;
-            g.resting
+            (g.resting, age)
         };
         if !resting {
             // How fast it sinks in water: 0.2 m/s in the 2004 game, 2 m/s for the 2005 sticky class.
-            let sink = if self.w.battle_family() == bfe_family::GameFamily::Swbf2 { -2.0 } else { -0.2 };
+            let swbf2 = self.w.battle_family() == bfe_family::GameFamily::Swbf2;
+            let sink = if swbf2 { -2.0 } else { -0.2 };
             let (sinking, previous, position) = {
                 let g = self.grenade(r);
                 if g.sinking == Some(true) {
@@ -1204,8 +1213,19 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 g.position = add_scaled(g.position, g.velocity, dt);
                 (g.sinking, g.previous, g.position)
             };
-            // Into the water: it sinks with its fuse running.
-            if sinking != Some(true) && self.w.water_crossing(previous, position).is_some() {
+            let water = if sinking == Some(true) { None } else { self.w.water_crossing(previous, position) };
+            // A spear carries direct damage and no blast. Only its first flight
+            // can hit a soldier. After a bounce or immersion it is an ordinary grenade.
+            let direct = swbf2 && sinking != Some(true) && self.grenade(r).touched != Some(true)
+                && self.ord(def).direct_throw();
+            if direct {
+                self.sweep_throw(r, previous, water.unwrap_or(position), age);
+                if self.grenade(r).gone == Some(true) {
+                    return;
+                }
+            }
+            // A surface that turned the throw before the water kept it dry.
+            if water.is_some() && !(direct && self.grenade(r).touched == Some(true)) {
                 let g = self.grenade(r);
                 g.sinking = Some(true);
                 g.velocity = [0.0, sink, 0.0];
@@ -1213,9 +1233,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                     g.fuse = Some(fuse_life);
                 }
             }
-            self.bounce(r);
-            if self.grenade(r).gone == Some(true) {
-                return;
+            if !direct {
+                self.bounce(r);
             }
             let g = self.grenade(r);
             g.quaternion = multiply(g.quaternion, axis_angle(g.spin, math::length(g.velocity) * dt * 2.0));
@@ -1235,40 +1254,39 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
     }
 
-    /// A spear carries direct damage and no blast. Test only its initial flight:
-    /// a grenade that has bounced or is sinking keeps the ordinary fuse rules.
-    fn direct_throw_hit(&mut self, r: Ref<Grenade>, origin: Vec3, ray: Vec3, far: f64) -> bool {
-        if self.w.battle_family() != bfe_family::GameFamily::Swbf2 {
-            return false;
+    /// Use the same unpadded segment for soldiers and scenery. A surface
+    /// within the grenade bounce margin can still be a tick away.
+    fn sweep_throw(&mut self, r: Ref<Grenade>, origin: Vec3, end: Vec3, age: f64) {
+        let ray = sub(end, origin);
+        let length = math::length(ray);
+        if length < 1e-6 {
+            return;
         }
+        let ray = divide(ray, length);
+        self.s().ordnance.start = origin;
+        let wall = self.w.cast(origin, ray, length, Out::Hit, Nullable::Undefined, None);
         let g = self.grenade(r);
-        if g.touched == Some(true) || g.sinking == Some(true) {
-            return false;
+        let (def, owner, velocity) = (g.def, g.owner, g.velocity);
+        let far = wall.map_or(length, |h| h.distance);
+        if let Some(hit) = self.cast_units(origin, ray, far, owner, None, None, None, true) {
+            let g = self.grenade(r);
+            g.position = hit.point;
+            g.gone = Some(true);
+            let surface = if self.w.is_droid(hit.unit) { 3.0 } else { 2.0 };
+            self.w.impact(Shot::Grenade(r), &ImpactInfo::Plain { point: hit.point, normal: hit.normal, surface });
+            let damage = self.scaled_def(def, age + hit.distance / math::length(velocity));
+            self.w.hit_unit(hit.unit, damage, Point::UnitHit(hit.point), owner, hit.part, ray);
+        } else if let Some(hit) = wall {
+            self.bounce_at(r, hit);
         }
-        let (def, owner, age) = (g.def, g.owner, g.flight);
-        let d = self.ord(def);
-        if !d.base.is("sticky") || !d.damage.positive() || d.explosion_impact.truthy() || d.explosion_expire.truthy() {
-            return false;
-        }
-        let Some(hit) = self.cast_units(origin, ray, far, owner, None, None, None, true) else { return false };
-        let g = self.grenade(r);
-        g.position = hit.point;
-        g.gone = Some(true);
-        let surface = if self.w.is_droid(hit.unit) { 3.0 } else { 2.0 };
-        self.w.impact(Shot::Grenade(r), &ImpactInfo::Plain { point: hit.point, normal: hit.normal, surface });
-        let damage = self.scaled_def(def, age);
-        self.w.hit_unit(hit.unit, damage, Point::UnitHit(hit.point), owner, hit.part, ray);
-        true
     }
 
     /// bounce: sweep from just behind where the grenade was to
     /// just past where it is.
     fn bounce(&mut self, r: Ref<Grenade>) {
-        let (position, previous, def) = {
-            let g = self.grenade(r);
-            (g.position, g.previous, g.def)
-        };
-        let ray = sub(position, previous);
+        let g = self.grenade(r);
+        let previous = g.previous;
+        let ray = sub(g.position, previous);
         let length = math::length(ray);
         if length < 1e-6 {
             return;
@@ -1276,13 +1294,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let ray = divide(ray, length);
         let start = add_scaled(previous, ray, -0.1);
         self.s().ordnance.start = start;
-        let hit = self.w.cast(start, ray, length + 0.3, Out::Hit, Nullable::Undefined, None);
-        // The scenery sweep starts 10 cm behind the grenade. Start the unit
-        // ray at the grenade itself and stop at any surface about to turn it.
-        if self.direct_throw_hit(r, previous, ray, hit.map_or(length, |h| h.distance - 0.1)) {
-            return;
+        if let Some(hit) = self.w.cast(start, ray, length + 0.3, Out::Hit, Nullable::Undefined, None) {
+            self.bounce_at(r, hit);
         }
-        let Some(hit) = hit else { return };
+    }
+
+    fn bounce_at(&mut self, r: Ref<Grenade>, hit: Hit) {
+        let def = self.grenade(r).def;
         let n = hit.normal;
         let v = self.grenade(r).velocity;
         let d = dot(v, n);
@@ -1468,8 +1486,8 @@ mod beam_tests {
             self.static_hit
         }
         fn cast_moving(&mut self, _: Vec3, _: Vec3, _: f64, _: Out, _: Nullable<Ref<Body>>) -> Option<Hit> { None }
-        fn raycast_units(&mut self, _: Vec3, _: Vec3, _: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>, _: Option<Ref<Vehicle>>, _: bool) -> Option<UnitHit> {
-            self.pierce_hits.first().copied()
+        fn raycast_units(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>, _: Option<Ref<Vehicle>>, _: bool) -> Option<UnitHit> {
+            self.pierce_hits.first().copied().filter(|u| u.distance < far)
         }
         fn raycast_units_piercing(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>) -> Vec<UnitHit> {
             self.pierce_hits.iter().copied().filter(|u| u.distance <= far).collect()
@@ -1561,6 +1579,40 @@ mod beam_tests {
         // 0.05 / 0.20 of 120 = 30 damage per pierced target on this tick.
         assert!((world.damaged[0].1 - 30.0).abs() < 1e-9);
         assert!((world.damaged[1].1 - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_direct_throw_can_hit_only_before_crossing_water_and_uses_the_age_at_impact() {
+        let unit = Ref::new(2, 1);
+        for distance in [0.25, 0.75] {
+            let mut defs = Defs::default();
+            defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                "base" => Field::Str("sticky".into()),
+                "Velocity" => Field::Num(60.),
+                "Gravity" => Field::Num(0.),
+                "Damage" => Field::Num(40.),
+                "LifeSpan" => Field::Num(2.),
+                _ => Field::Undefined,
+            }));
+            defs.swbf2_tuning.push(Swbf2OrdnanceTuning {
+                damage_final: Some(0.), damage_transition_period: 1. / 60., ..Default::default()
+            });
+            let hit = UnitHit { unit, distance, point: [0., 1. - distance, 0.], normal: UP, part: Nullable::Value(HitPart::Body) };
+            let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                static_hit: None, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
+                hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new() };
+            let mut cx = Cx::new(&mut world);
+            cx.fire_round(DefId(0), [0., 1., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+            cx.update(1. / 60.);
+            if distance < 0.6 {
+                assert_eq!(world.damaged, [(unit, 30.)], "one quarter of the damage transition has elapsed");
+                assert!(world.store.ordnance.grenades.is_empty());
+            } else {
+                assert!(world.damaged.is_empty());
+                let g = world.store.grenade.get(world.store.ordnance.grenades[0]).unwrap();
+                assert_eq!(g.sinking, Some(true));
+            }
+        }
     }
 
     #[test]
