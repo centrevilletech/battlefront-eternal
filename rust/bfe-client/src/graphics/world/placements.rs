@@ -145,7 +145,7 @@ impl Frame {
 
     fn apply(
         &mut self,
-        records: &[Record],
+        (records, first): (&[Record], usize),
         eye: [f64; 3],
         space: Option<[f64; 2]>,
         portals: Option<&crate::portals::PortalCuller>,
@@ -158,6 +158,9 @@ impl Frame {
             for (index, (binding, instance)) in
                 group.bindings.iter().zip(&mut group.instances).enumerate()
             {
+                if binding.row < first {
+                    continue;
+                }
                 let Some(row) = records.get(binding.row) else {
                     continue;
                 };
@@ -285,13 +288,17 @@ impl World {
             || space.is_some()
             || source.ground_anims.is_some()
             || source.bird_flock.is_some()
-            || source.fish.is_some()
             || !source.animations.is_empty()
             || !source.energy_records.is_empty()
             || source.portals.is_active();
-        if update {
+        // Fish occupy the last records and never cast shadows. Moving just
+        // those leaves the static transforms and shadow selection intact.
+        let first = if update { Some(0) } else {
+            source.fish.as_ref().map(|fish| source.records.len().saturating_sub(fish.record_count()))
+        };
+        if let Some(first) = first {
             self.placements
-                .apply(&source.records, eye, space, portals, &mut self.lamps, floor);
+                .apply((&source.records, first), eye, space, portals, &mut self.lamps, floor);
         }
         let groups = self.placements.groups.iter().map(|group| {
             group
@@ -326,7 +333,7 @@ impl World {
             );
         }
         self.placements
-            .apply(&[row], [0.; 3], band, None, &mut self.lamps, None);
+            .apply((&[row], 0), [0.; 3], band, None, &mut self.lamps, None);
     }
 }
 

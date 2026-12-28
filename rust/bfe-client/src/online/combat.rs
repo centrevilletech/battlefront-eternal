@@ -532,8 +532,8 @@ pub struct Combat {
     enhanced_deaths: Vec<Option<(f64, f64, bool)>>,
     /// Each combat definition's damage radius, in a battle with fish; empty in any other.
     fish_radii: Vec<f64>,
-    /// The frame's blasts, for the fish: where, and the damage radius.
-    pub(crate) water_blasts: Vec<([f64; 3], f64)>,
+    /// Position, radius and tick. Fish never take a place from a combat effect.
+    water_blasts: Vec<([f64; 3], f64, f64)>,
     /// The map's placed effects (torches, smoke, steam).
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
@@ -712,9 +712,6 @@ const ENHANCED_DEATH: usize = usize::MAX / 2;
 /// Pending effects from here up to ENHANCED_DEATH are a 2005 explosion's own
 /// pieces (this plus its combat definition).
 const CHUNK_BURST: usize = usize::MAX / 4;
-/// Pending effects from here up to CHUNK_BURST are blasts for the fish of a 2004 battle's
-/// water (this plus the explosion's combat definition).
-const FISH_BLAST: usize = usize::MAX / 8;
 /// A wreck's half size: a hull's, then a building's (m).
 const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
 /// What the Enhanced bolt, beam and sniper looks are drawn from: a class whose any of these an
@@ -1285,7 +1282,7 @@ impl Combat {
             droid_explosions,
             enhanced_deaths,
             fish_radii,
-            water_blasts: Vec::with_capacity(32),
+            water_blasts: Vec::with_capacity(if content.fish.is_empty() { 0 } else { 2048 }),
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
@@ -1692,6 +1689,15 @@ impl Combat {
     pub fn present_effect(&mut self, group: Option<usize>, position: [f64; 3], seed: u32) {
         self.defer(group, position, seed, self.tick, false);
     }
+    pub(crate) fn present_water_blasts(&mut self, mut blast: impl FnMut([f64; 3], f64)) {
+        let tick = self.tick;
+        self.water_blasts.retain(|&(at, radius, due)| {
+            if tick < due { return true; }
+            if pending_within_window(tick, due) { blast(at, radius); }
+            false
+        });
+    }
+
     fn defer(&mut self, group: Option<usize>, position: [f64; 3], id: u32, tick: f64, rail: bool) {
         if group.is_none() {
             return;
@@ -1800,6 +1806,7 @@ impl Combat {
                 mission.contacts.clear();
             }
             self.pending.clear();
+            self.water_blasts.clear();
             self.orphans.clear();
             self.cosmetics.clear();
             self.rockets.clear();
@@ -2075,8 +2082,10 @@ impl Combat {
                 if self.debris.bursts(definition) {
                     self.defer(Some(CHUNK_BURST + definition), position, id, stamp, false);
                 }
-                if self.fish_radii.get(definition).is_some_and(|radius| *radius > 0.) {
-                    self.defer(Some(FISH_BLAST + definition), position, id, stamp, false);
+                if let Some(&radius) = self.fish_radii.get(definition) {
+                    if radius > 0. && self.water_blasts.len() < self.water_blasts.capacity() {
+                        self.water_blasts.push((position, radius, stamp));
+                    }
                 }
                 // Enhanced destruction (2005): a blast, or a hull's wreck, at
                 // the explosion's own tick.
@@ -2420,10 +2429,6 @@ impl Combat {
                         self.enhanced_death(definition, position);
                     } else if let Some(definition) = group.and_then(|g| g.checked_sub(CHUNK_BURST)) {
                         self.debris.burst(definition, position, id);
-                    } else if let Some(definition) = group.and_then(|g| g.checked_sub(FISH_BLAST)) {
-                        if self.water_blasts.len() < self.water_blasts.capacity() {
-                            self.water_blasts.push((position, self.fish_radii[definition]));
-                        }
                     } else if rail && self.enhanced_sniper && self.rail_impacts.len() < self.rail_impacts.capacity() {
                         self.rail_impacts.push((group, position, id));
                     } else {

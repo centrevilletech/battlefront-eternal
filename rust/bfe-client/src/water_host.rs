@@ -509,9 +509,11 @@ impl WaterHost {
             return None;
         }
         let state = &mut collision.borrow_mut().state;
-        let grid = state.worlds[world as usize].grid?;
+        // Include fixed surfaces such as ice as well as terrain. Moving bodies
+        // (a boat crossing the water, for example) are not the bed.
         let ray = bfe_sim::collision::Ray { ox: x, oy: 1e5, oz: z, dx: 0., dy: -1., dz: 0. };
-        bfe_sim::collision::grid_raycast(state, grid, &ray, f64::INFINITY).map(|hit| hit.py)
+        let (code, hit) = bfe_sim::collision::world_cast_ray_in(state, world as usize, &ray, 2e5, 0., &[], &[]);
+        (code != bfe_sim::collision::MISS).then_some(hit.py)
     }
 
     pub(crate) fn surface_quality(&self) -> (f64, bool, f64) {

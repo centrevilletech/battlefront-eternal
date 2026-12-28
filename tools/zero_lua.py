@@ -7,6 +7,7 @@ code symbolically recovers each call with its literal arguments, which is all
 the port needs (teams, unit classes, counts, bleed thresholds, death regions).
 """
 
+import math
 import struct
 
 from ucfb import child, chunks, cstr_at
@@ -366,10 +367,14 @@ def mission_fish(chunk):
     length in metres (SetNumFishTypes, SetFishType), only ever drawn."""
     count, kinds = 0, {}
     for name, args in calls(load(chunk)):
-        if name == "SetNumFishTypes" and args and args[0] is not None:
-            count = min(max(int(args[0]), 0), 3)
-        elif name == "SetFishType" and len(args) >= 3 and None not in args[:3]:
-            kinds[int(args[0])] = {"texture": args[2], "size": round(args[1], 6)}
+        if name == "SetNumFishTypes" and args and type(args[0]) in (float, int):
+            count = int(min(args[0], 3)) if math.isfinite(args[0]) and args[0] > 0 else 0
+        elif name == "SetFishType" and len(args) >= 3:
+            index, size, texture = args[:3]
+            if (type(index) in (float, int) and index in (0, 1, 2)
+                    and type(size) in (float, int) and 0 < size <= 20 and round(size, 6) > 0
+                    and isinstance(texture, str) and texture.strip()):
+                kinds[int(index)] = {"texture": texture, "size": round(size, 6)}
     return [kinds[i] for i in range(count) if i in kinds]
 
 

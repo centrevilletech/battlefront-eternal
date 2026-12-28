@@ -323,14 +323,8 @@ impl Loader {
             any.iter()
                 .find_map(|t| t.get(&name.to_lowercase()).cloned())
         };
-        let mission = content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(Authored::as_str);
-        let mut fish = Vec::new();
-        for kind in mission.and_then(|name| metadata["fish"][name].as_array()).into_iter().flatten().take(3) {
-            let size = kind["size"].as_f64().filter(|size| *size > 0. && *size <= 20.);
-            if let (Some(size), Some(texture)) = (size, image(&mut textures, &map_table, kind["texture"].as_str())?) {
-                fish.push(crate::placed::fish::Kind { size, texture });
-            }
-        }
+        let fish = content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(Authored::as_str)
+            .map(|name| mission_fish(&mut textures, &map_path, name)).unwrap_or_default();
         let mut world = Vec::new();
         for record in metadata["meshes"]
             .as_array()
@@ -1726,6 +1720,19 @@ pub(crate) fn read_piece_pack(
     Ok(Some((pack, table(&dir, records.get("textures")))))
 }
 
+/// Missing or damaged optional drawings never prevent a battle from loading.
+fn mission_fish(textures: &mut Library, map: &str, name: &str) -> Vec<crate::placed::fish::Kind> {
+    let Ok(bytes) = textures.read(&format!("{map}/fish/fish.json")) else { return Vec::new() };
+    let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new() };
+    data["missions"][name].as_array().into_iter().flatten().take(3).filter_map(|kind| {
+        let size = kind["size"].as_f64().filter(|s| (0.000001..=20.).contains(s))?;
+        let key = kind["texture"].as_str()?;
+        let file = data["textures"][key].as_str()?;
+        let texture = textures.load(&format!("{map}/fish/{file}")).ok()?;
+        Some(crate::placed::fish::Kind { size, texture })
+    }).collect()
+}
+
 pub(crate) fn table(directory: &str, value: Option<&Authored>) -> BTreeMap<String, String> {
     value
         .and_then(Authored::as_object)
@@ -2290,6 +2297,28 @@ pub fn energy_pulse(floor: f64, speed: f64, seconds: f64) -> f64 {
 #[cfg(test)]
 mod placed_mesh_tests {
     use super::*;
+
+    #[test]
+    fn only_drawable_fish_of_the_selected_mission_load() {
+        let root = std::env::temp_dir().join(format!("bfe-fish-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("pond/fish");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut encoder = png::Encoder::new(std::fs::File::create(dir.join("0.png")).unwrap(), 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[7, 8, 9, 255]).unwrap();
+        std::fs::write(dir.join("fish.json"), r#"{"textures":{"good":"0.png","gone":"1.png"},
+            "missions":{"a":[{"size":-1,"texture":"good"},{"size":1,"texture":"gone"},{"size":0.5,"texture":"good"}]}}"#).unwrap();
+        let mut library = Library::new(&root, false, 4096, 0).unwrap();
+        assert!(mission_fish(&mut library, "pond", "b").is_empty());
+        let kinds = mission_fish(&mut library, "pond", "a");
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(kinds[0].size, 0.5);
+        std::fs::write(dir.join("fish.json"), "{").unwrap();
+        assert!(mission_fish(&mut library, "pond", "a").is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn mission_asteroid_counts_survive_the_authority_display_journal() {

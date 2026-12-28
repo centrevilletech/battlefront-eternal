@@ -45,7 +45,7 @@ Placed classes the engine draws without a model of their own, which the extracto
 
 | File | Contents |
 | --- | --- |
-| `maps/<map>/map.json`, `geom.bin`, `index.bin`, `textures/` | World meshes (near and far scene), terrain, the sky dome, lights, distances, spawn paths, regions, command posts; and `missions`, every battle fought in the world by mission name: its `mission` (teams, sides, attacker, `era`, `historical`), `spawnScreen` and `vehicles` pack; and `fish`, by mission name, where a battle has any. The runtime plays one (`rust/content` (`mission`)) |
+| `maps/<map>/map.json`, `geom.bin`, `index.bin`, `textures/` | World meshes (near and far scene), terrain, the sky dome, lights, distances, spawn paths, regions, command posts; and `missions`, every battle fought in the world by mission name: its `mission` (teams, sides, attacker, `era`, `historical`), `spawnScreen` and `vehicles` pack. The runtime plays one (`rust/content` (`mission`)) |
 | `maps/<map>/vehicles/<mission>/vehicles.json`, `models.bin`, `extras.bin`, `animations.bin`, `textures/` | Each battle's vehicle pack: its pads with the classes its teams take, and those classes' rigs, collision, seats, weapons and effects. A class's `targets` are the middles, in its model, of the collision parts missiles steer for |
 | `maps/<map>/lumi.bin` | The terrain's 256 x 256 soldier light map |
 | `maps/<map>/collision.bin`, `collision_index.bin`, `collision_poly.bin` | Building and prop collision in world space: triangles, and the polygon each triangle belongs to |
@@ -1450,11 +1450,11 @@ drift freely. Destroyed objects cannot be repaired or respawned. A
 
 A mission script puts fish in its map's water with `SetNumFishTypes(n)` (up
 to three) and `SetFishType(index, length, texture)`. Kashyyyk: Docks and
-Yavin 4: Temple do, each with one type 0.8 m long. `map.json` keeps them
-beside the missions, `"fish": {"kas2c": [{"texture": "fish", "size": 0.8}]}`,
-and the pictures with the map's other textures. They are only drawn: `fish`
-is outside the play digest, so a server whose copy has none takes players
-whose copy has them.
+Yavin 4: Temple do, each with one type 0.8 m long. The optional
+`maps/<map>/fish/fish.json` lists the types by mission in `missions`.
+Each type has a `texture` name and a `size` in metres. The `textures`
+table maps each name to a picture beside this file. The whole folder is
+outside both the content fingerprint and the play digest.
 
 As in the original, up to ten fish swim about 35 m ahead of the camera,
 halfway between the bed and the surface, at 3 m/s. They turn back where the

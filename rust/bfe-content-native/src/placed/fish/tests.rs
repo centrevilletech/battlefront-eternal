@@ -114,3 +114,33 @@ fn the_tail_starts_where_the_body_ends_and_places_without_a_fish_are_hidden() {
     }
     assert_eq!(drawn, 12);
 }
+
+#[test]
+fn blasts_need_water_above_the_bed_at_the_impact_and_each_fish() {
+    let (mut shoal, mut pond) = (shoal(), Pond { radius: 10., depth: 2., shelf: 4. });
+    for at in [[0., -8., 0.], [8., -5., 0.]] {
+        shoal.blast(at, 8., &mut pond);
+        assert!(shoal.fish.iter().all(Option::is_none));
+    }
+    shoal.blast([4., -5.1, 0.], 8., &mut pond);
+    assert!(shoal.fish.iter().any(Option::is_some));
+    for fish in shoal.fish.iter().flatten() {
+        let [x, y, z] = fish.at;
+        assert!(pond.bed(x, z).is_some_and(|bed| bed < pond.level() && bed <= y));
+    }
+}
+
+#[test]
+fn a_rematch_clears_fish_and_restarts_only_their_random_sequence() {
+    let (mut shoal, mut pond) = (shoal(), Pond { radius: 80., depth: 3., shelf: 0. });
+    for epoch in [1., 2.] {
+        shoal.sync_epoch(epoch);
+        assert!(shoal.fish.iter().all(Option::is_none));
+        assert_eq!(shoal.owed, 0.);
+        assert_eq!(shoal.seed, 0x9e37_79b9);
+        shoal.frame(STEP * 1.5, EYE, [0., 1.], &mut pond, |_, _| true);
+        shoal.blast([0., -6., 0.], 6., &mut pond);
+        shoal.sync_epoch(epoch);
+        assert_eq!(shoal.fish.iter().flatten().count(), 5);
+    }
+}

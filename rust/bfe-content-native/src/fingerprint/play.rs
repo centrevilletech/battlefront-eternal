@@ -14,7 +14,7 @@
 //! - the archive records (`source`, `shared`, `sources`): which archive a
 //!   file was prepared from and its checksum, never read by a battle;
 //! - the shared file's text, fonts and pictures;
-//! - a world's and an army's lighting, sky colours, foliage, fish and pictures;
+//! - a world's and an army's lighting, sky colours, foliage and pictures;
 //! - how the ground's pictures are laid over it (`GROUND_PRESENTATION`), which newer
 //!   preparations write and older ones do not;
 //! - the world's other meshes: a battle collides with the collision files, which count.
@@ -38,8 +38,8 @@ const RECORDS: [&str; 3] = ["source", "shared", "sources"];
 /// What the shared file holds only to draw and write.
 const COMMON_PRESENTATION: [&str; 5] = ["strings", "fonts", "textures", "rasterHud", "holograms"];
 /// What a world holds only to draw: no part of the battle reads these.
-const WORLD_PRESENTATION: [&str; 11] = [
-    "textures", "fish", "lighting", "lumi", "atmosphere", "weather", "minimap", "hologram", "foliage", "treeCanopies", "lightRegions",
+const WORLD_PRESENTATION: [&str; 10] = [
+    "textures", "lighting", "lumi", "atmosphere", "weather", "minimap", "hologram", "foliage", "treeCanopies", "lightRegions",
 ];
 
 /// What a world's ground meshes hold only to draw, added after the first play digests were
@@ -284,12 +284,14 @@ mod tests {
         }
     }
 
-    // A server whose copy was prepared before maps kept their fish admits a player whose copy has them.
     #[test]
-    fn the_fish_in_the_water_play_the_same_digest() {
-        let world = |fish: &str| with(english(), "maps/dune/map.json", &format!(r#"{{"name":"dune","meshes":[],{fish}"spawns":[]}}"#));
-        let newer = world(r#""fish":{"dune_b":[{"texture":"fish","size":0.8}]},"#);
-        assert_eq!(hash(&newer, QUERY).unwrap(), hash(&world(""), QUERY).unwrap());
+    fn the_fish_beside_a_map_change_neither_digest() {
+        let mut files = english();
+        let play = hash(&files, QUERY).unwrap();
+        let released = super::super::hash(&files, QUERY).unwrap();
+        files.insert("maps/dune/fish/fish.json", br#"{"missions":{"dune_b":[{"texture":"fish","size":0.8}]},"textures":{"fish":"0.png"}}"#.to_vec());
+        assert_eq!(hash(&files, QUERY).unwrap(), play);
+        assert_eq!(super::super::hash(&files, QUERY).unwrap(), released);
     }
 
     // What the battle is simulated from still counts, and the part it belongs to is the one that differs.

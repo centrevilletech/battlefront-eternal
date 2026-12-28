@@ -295,6 +295,13 @@ class ShellAndScreenTests(unittest.TestCase):
                          {'nab2a': 'nab2a', 'nab2c': 'nab2c', 'nab2c_h': None})
         self.assertNotIn('spawnScreen', world)
 
+    def test_bad_fish_in_a_mod_do_not_spoil_the_map_or_other_types(self):
+        for size, texture in [(float('nan'), 'a'), (float('inf'), 'a'), (-1, 'a'), ('bad', 'a'), (1, 42), (1, '')]:
+            calls = [('SetNumFishTypes', [3]), ('SetFishType', [0, size, texture]),
+                     ('SetFishType', [1, 0.75, 'minnow']), ('SetFishType', [2.2, 1, 'other'])]
+            with mock.patch.object(zero_lua, 'load'), mock.patch.object(zero_lua, 'calls', return_value=calls):
+                self.assertEqual(zero_lua.mission_fish(b''), [{'size': 0.75, 'texture': 'minnow'}])
+
     def test_each_battle_keeps_its_own_fish_beside_its_setup(self):
         kind = lambda *args: ('SetFishType', list(args))
         calls = {

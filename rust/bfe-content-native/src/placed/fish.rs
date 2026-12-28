@@ -1,7 +1,7 @@
 //! The fish of a Battlefront (2004) battle's water: up to twenty at once, swimming a little way
 //! ahead of the camera, and the dead ones a blast in the water floats up. Only ever drawn: no
 //! part of the battle reads them. Each is two rigid parts, a body and a tail that bends behind
-//! it, in the two renderers' shared placement pass, so every fish of a type is one instanced draw.
+//! it, in the two renderers' shared placement pass, so all fish of a type share two instanced draws.
 use super::{Part, Placements};
 use crate::{geometry::Geometry, loader::{material, MaterialKind, Mesh}, BattleContent};
 use bfe_render::instances as draw;
@@ -70,6 +70,7 @@ pub struct Shoal {
     drift: [f64; 2],
     seed: u32,
     owed: f64,
+    epoch: f64,
 }
 
 fn heading(yaw: f64) -> [f64; 2] {
@@ -102,7 +103,7 @@ fn shape(tail: bool) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
 impl Shoal {
     /// Append after all world props, as the birds are, so no authored prop changes its place.
     pub fn admit(content: &mut BattleContent, placed: &mut Placements) -> Result<Option<Self>, String> {
-        if content.fish.is_empty() || placed.parts.len() > 65536 - COUNT * PARTS {
+        if content.fish.is_empty() || placed.parts.len() + content.fish.len() * COUNT * PARTS > 65536 {
             return Ok(None);
         }
         let kinds = content.fish.clone();
@@ -145,7 +146,19 @@ impl Shoal {
     }
 
     fn new(kinds: Vec<Kind>, drift: [f64; 2]) -> Self {
-        Self { kinds, fish: [None; COUNT], drift, seed: 0x9e37_79b9, owed: 0. }
+        Self { kinds, fish: [None; COUNT], drift, seed: 0x9e37_79b9, owed: 0., epoch: 0. }
+    }
+
+    /// A rematch can keep the same scenery. Start its water afresh.
+    pub fn sync_epoch(&mut self, epoch: f64) {
+        if self.epoch != epoch {
+            *self = Self::new(std::mem::take(&mut self.kinds), self.drift);
+            self.epoch = epoch;
+        }
+    }
+
+    pub fn record_count(&self) -> usize {
+        COUNT * PARTS * self.kinds.len()
     }
 
     /// From 0 to 1, from the fish's own sequence.
@@ -172,14 +185,19 @@ impl Shoal {
 
     /// A blast kills none of the fish swimming there. It floats up dead ones, more for a wider blast.
     pub fn blast(&mut self, at: [f64; 3], radius: f64, water: &mut impl Water) {
-        if !(radius > 0. && at[1] <= water.level() + 0.3 && water.bed(at[0], at[2]).is_some()) {
+        if self.fish.iter().all(Option::is_some) { return; }
+        let level = water.level();
+        let wet = |bed: f64| bed < level && bed <= at[1];
+        if !(radius.is_finite() && radius > 0. && at[1] <= level + 0.3 && water.bed(at[0], at[2]).is_some_and(wet)) {
             return;
         }
         for _ in 0..=min(radius / 2., 8.) as usize {
             let kind = self.any_kind();
             let speed = 0.15 + 0.15 * self.random();
             let [x, z] = self.near([at[0], at[2]], min(radius / 2., 4.));
-            self.put(kind, State::Rises(speed), [x, at[1], z]);
+            if water.bed(x, z).is_some_and(wet) {
+                self.put(kind, State::Rises(speed), [x, at[1], z]);
+            }
         }
     }
 
@@ -202,8 +220,8 @@ impl Shoal {
             }
             if self.fish.iter().filter(|f| f.is_none()).count() > SPARE {
                 let [x, z] = self.near([eye[0] + 35. * ahead[0], eye[2] + 35. * ahead[1]], 10.);
-                if let Some(bed) = water.bed(x, z).filter(|bed| *bed < water.level()) {
-                    let kind = self.any_kind();
+                let kind = self.any_kind();
+                if let Some(bed) = water.bed(x, z).filter(|bed| water.level() - *bed >= self.kinds[kind].size / 2.) {
                     self.put(kind, State::Swims, [x, (bed + water.level()) / 2., z]);
                 }
             }
@@ -237,8 +255,10 @@ impl Shoal {
                     fish.turned += STEP;
                 }
                 let [x, z] = heading(fish.yaw);
-                fish.at[0] += x * SPEED * STEP;
-                fish.at[2] += z * SPEED * STEP;
+                let (x, z) = (fish.at[0] + x * SPEED * STEP, fish.at[2] + z * SPEED * STEP);
+                // A sharp bank or a falling surface can leave no room even after the turn.
+                let Some(bed) = water.bed(x, z).filter(|bed| level - *bed >= half) else { return false };
+                fish.at = [x, max(bed + half / 2., min(fish.at[1], level - half / 2.)), z];
                 true
             }
             State::Rises(speed) => {
@@ -254,7 +274,7 @@ impl Shoal {
                 let [x, z] = self.drift;
                 fish.at = [fish.at[0] + x * STEP, level + sin(fish.phase) * 0.01 * size, fish.at[2] + z * STEP];
                 // It goes where the water ends or the ground comes up.
-                water.bed(fish.at[0] + x * size, fish.at[2] + z * size).is_some_and(|bed| bed <= level)
+                water.bed(fish.at[0], fish.at[2]).is_some_and(|bed| bed < level)
             }
         }
     }
@@ -291,17 +311,18 @@ impl Shoal {
 
     /// Publish the poses, for both eyes, mirrors and either renderer.
     pub fn apply(&self, records: &mut [[f64; draw::REC_STRIDE]]) {
-        let rows = COUNT * PARTS * self.kinds.len();
+        let rows = self.record_count();
         let Some(first) = records.len().checked_sub(rows) else { return };
         let mut hidden = [0.; 16];
         (hidden[13], hidden[15]) = (AWAY, 1.);
-        for (i, row) in records[first..].iter_mut().enumerate() {
-            let (kind, slot, part) = (i / (COUNT * PARTS), i / PARTS % COUNT, i % PARTS);
-            let pose = self.fish[slot].filter(|f| f.kind == kind).map_or(hidden, |f| self.pose(&f)[part]);
-            row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&pose);
-            row[draw::REC_FLAGS] = f64::from(row[draw::REC_FLAGS] as u32 | draw::NO_SHADOW);
-            // The game draws its fish at four fifths of their picture's brightness.
-            row[draw::REC_LOOK + 3] = 0.8;
+        for (i, pair) in records[first..].chunks_exact_mut(PARTS).enumerate() {
+            let poses = self.fish[i % COUNT].filter(|f| f.kind == i / COUNT).map_or([hidden; PARTS], |f| self.pose(&f));
+            for (row, pose) in pair.iter_mut().zip(poses) {
+                row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&pose);
+                row[draw::REC_FLAGS] = f64::from(row[draw::REC_FLAGS] as u32 | draw::NO_SHADOW);
+                // The game draws its fish at four fifths of their picture's brightness.
+                row[draw::REC_LOOK + 3] = 0.8;
+            }
         }
     }
 }
